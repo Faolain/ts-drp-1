@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	closeFixtures,
@@ -29,11 +29,137 @@ import { type Dump, flipped, foreignWrite, type Row, rowId, stable } from "./fix
 //   reports `room-retention-ledger-shadow` with `equal`), or "off".
 // - `__roomRetentionLedgerLimits`: lowered `maxEpochs`, `maxBytes`, `maxProofBytes`.
 
+// The ledger's own facts, observed (never altered): every ledger the session creates or forks
+// reports the facts each record evicts under its window (`epoch < boundaryEpoch - maxEpochs`,
+// the window as specified), and every fact a stage-2 boundary trusts (a hit on a recorded
+// epoch's `excluded` or `cuts` key, the only way a ledger fact replaces a fresh verification),
+// each in the order it happened (`at`).
+interface LedgerFact {
+	readonly at: number;
+	readonly ledger: number;
+	readonly record: number;
+	readonly epoch: number;
+	readonly kind: "excluded" | "cuts";
+	readonly key: string;
+}
+const ledgerFacts = vi.hoisted(() => {
+	let clock = 0;
+	const log = {
+		records: [] as { ledger: number; boundaryEpoch: number; excluded: readonly string[]; maxEpochs: number }[],
+		evicted: [] as LedgerFact[],
+		trusted: [] as LedgerFact[],
+	};
+	type Facts = Readonly<{
+		trusts: ReadonlyMap<string, object>;
+		excluded: ReadonlySet<string>;
+		cuts: ReadonlySet<string>;
+		bytes: number;
+	}>;
+	type Record = Readonly<{ boundaryEpoch: number; excluded: readonly string[]; epochs: ReadonlyMap<number, Facts> }>;
+	type Ledger = Readonly<{
+		id: number;
+		current(): Record | undefined;
+		record(next: Record, bounds: Readonly<{ maxEpochs: number }>): unknown;
+		fork(): Ledger;
+	}>;
+	const observedSet = (
+		source: ReadonlySet<string>,
+		fact: (key: string) => Omit<LedgerFact, "at">
+	): ReadonlySet<string> => {
+		const view = new Set(source);
+		view.has = (key: string): boolean => {
+			const hit = Set.prototype.has.call(source, key);
+			if (hit) log.trusted.push({ ...fact(key), at: clock++ });
+			return hit;
+		};
+		return view;
+	};
+	const observedRecord = (ledger: number, record: Record): Record =>
+		Object.freeze({
+			...record,
+			epochs: new Map(
+				[...record.epochs].map(([epoch, facts]) => [
+					epoch,
+					Object.freeze({
+						...facts,
+						excluded: observedSet(facts.excluded, (key) => ({
+							ledger,
+							record: record.boundaryEpoch,
+							epoch,
+							kind: "excluded",
+							key,
+						})),
+						cuts: observedSet(facts.cuts, (key) => ({
+							ledger,
+							record: record.boundaryEpoch,
+							epoch,
+							kind: "cuts",
+							key,
+						})),
+					}),
+				])
+			),
+		});
+	// The ledger is frozen, so a Proxy could not replace its methods (a get trap must return a
+	// frozen data property's own value); this delegates to it instead.
+	const observed = (target: Ledger): Ledger =>
+		Object.freeze({
+			id: target.id,
+			get generation(): number {
+				return (target as unknown as { generation: number }).generation;
+			},
+			get released(): boolean {
+				return (target as unknown as { released: boolean }).released;
+			},
+			current: (): Record | undefined => {
+				const record = target.current();
+				return record === undefined ? undefined : observedRecord(target.id, record);
+			},
+			record: (next: Record, bounds: Readonly<{ maxEpochs: number }>): unknown => {
+				const floor = next.boundaryEpoch - Math.max(0, bounds.maxEpochs);
+				log.records.push({
+					ledger: target.id,
+					boundaryEpoch: next.boundaryEpoch,
+					excluded: next.excluded,
+					maxEpochs: bounds.maxEpochs,
+				});
+				for (const [epoch, facts] of next.epochs)
+					if (epoch < floor)
+						for (const kind of ["excluded", "cuts"] as const)
+							for (const key of facts[kind])
+								log.evicted.push({
+									at: clock++,
+									ledger: target.id,
+									record: next.boundaryEpoch,
+									epoch,
+									kind,
+									key,
+								});
+				return target.record(next, bounds);
+			},
+			drop: (): void => (target as unknown as { drop(): void }).drop(),
+			fork: (): Ledger => observed(target.fork()),
+			release: (): void => (target as unknown as { release(): void }).release(),
+			size: (): unknown => (target as unknown as { size(): unknown }).size(),
+		});
+	return { log, observed };
+});
+vi.mock("../packages/node/src/internal/room-retention-ledger.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../packages/node/src/internal/room-retention-ledger.js")>();
+	return {
+		...actual,
+		createRoomRetentionLedger: () => ledgerFacts.observed(actual.createRoomRetentionLedger() as never) as never,
+	};
+});
+
 type Event = Readonly<Record<string, unknown>>;
 const events: Event[] = [];
 let restore: (() => void) | undefined;
 beforeEach(() => {
 	events.length = 0;
+	ledgerFacts.log.records.length = 0;
+	ledgerFacts.log.evicted.length = 0;
+	ledgerFacts.log.trusted.length = 0;
 	restore = installEnvironment((event) => {
 		if (String(event.kind ?? "").startsWith("room-retention")) events.push(event);
 	});
@@ -307,12 +433,72 @@ describe("Track M2 RED: bounds and charges (14e)", () => {
 		const opened = await room("track-m2-red-9");
 		for (let epoch = 0; epoch < STEADY + 2; epoch++)
 			await rollover(opened.fixture, opened.creator, opened.recipient, epoch);
-		expect(events.filter((event) => event.kind === "room-retention-pass" && event.acquisition === "ledger")).toEqual(
-			[]
+		const { records, evicted, trusted } = ledgerFacts.log;
+		const factId = (fact: LedgerFact): string => JSON.stringify([fact.ledger, fact.epoch, fact.kind, fact.key]);
+		// A trusted fact that its ledger's window had already evicted before the trust.
+		const trustedAfterEviction = (fact: LedgerFact): boolean =>
+			evicted.some((gone) => factId(gone) === factId(fact) && gone.at < fact.at);
+		// Each ledger's boundaries in order, one per (ledger, epoch): a boundary that declined the
+		// ledger (the cold verified read then decides and records) reports `declined:<reason>`; one
+		// decided from the ledger reports only `recorded:boundary`; the first, `recorded:open-verification`.
+		const boundaries: { ledger: number; role: string; epoch: number; decision: string }[] = [];
+		for (const event of ledgerOf(events)) {
+			if (event.action !== "recorded" && event.action !== "declined") continue;
+			const ledger = (event.ledger as { id: number }).id,
+				epoch = Number(event.epoch);
+			const decision =
+				event.action === "declined" ? `declined:${String(event.reason)}` : `recorded:${String(event.source)}`;
+			const known = boundaries.find((boundary) => boundary.ledger === ledger && boundary.epoch === epoch);
+			if (known === undefined) boundaries.push({ ledger, role: String(event.role), epoch, decision });
+			else if (event.action === "declined") known.decision = decision;
+		}
+		// A boundary "meets an evicted fact" when the record it reads (the last one its ledger
+		// recorded before it) evicted a generation fact that record still names as excluded: the
+		// boundary can authenticate that generation only freshly, never from the ledger.
+		const meets = (boundary: (typeof boundaries)[number]): boolean => {
+			const prior = records
+				.filter((record) => record.ledger === boundary.ledger && record.boundaryEpoch < boundary.epoch)
+				.at(-1);
+			return (
+				prior !== undefined &&
+				evicted.some(
+					(fact) =>
+						fact.ledger === prior.ledger &&
+						fact.record === prior.boundaryEpoch &&
+						fact.kind === "excluded" &&
+						prior.excluded.includes(fact.key)
+				)
+			);
+		};
+		process.stdout.write(
+			`TRACK_M2_LEDGER_WINDOW ${JSON.stringify({
+				records: records.map((record) => [
+					record.ledger,
+					record.boundaryEpoch,
+					record.excluded.length,
+					record.maxEpochs,
+				]),
+				evicted: evicted.map((fact) => [fact.ledger, fact.record, fact.epoch, fact.kind]),
+				trusted: trusted.map((fact) => [fact.ledger, fact.record, fact.epoch, fact.kind, trustedAfterEviction(fact)]),
+				boundaries: boundaries.map((boundary) => [boundary.role, boundary.epoch, boundary.decision, meets(boundary)]),
+			})}\n`
 		);
-		expect(
-			ledgerOf(events).some((event) => event.action === "declined" && String(event.reason).includes("missing"))
-		).toBe(true);
+		// Every record ran under the lowered window.
+		expect(records.length).toBeGreaterThan(2);
+		expect(records.every((record) => record.maxEpochs === 1)).toBe(true);
+		// Not vacuous: the window evicts generation facts the record still names as excluded.
+		expect(boundaries.some(meets)).toBe(true);
+		// No ledger boundary trusts an evicted fact: each trusted fact is checked against the facts
+		// the window evicted before it was trusted, not against the absence of a ledger pass.
+		expect(trusted.filter(trustedAfterEviction)).toEqual([]);
+		// Every boundary that meets an evicted fact declines it as "missing" (the cold verified read
+		// decides), and so does every later boundary of that ledger.
+		for (const ledger of new Set(boundaries.map((boundary) => boundary.ledger))) {
+			const chain = boundaries.filter((boundary) => boundary.ledger === ledger);
+			const first = chain.findIndex(meets);
+			for (const boundary of first < 0 ? [] : chain.slice(first))
+				expect(boundary.decision, `${boundary.role} boundary at epoch ${boundary.epoch}`).toBe("declined:missing");
+		}
 		expect(
 			events.filter((event) => event.kind === "room-retention-pass" && event.outcome === "applied").length
 		).toBeGreaterThan(2);
