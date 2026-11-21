@@ -7322,7 +7322,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 					const roleData = creatorClosedPromotionRoleData(forward);
 					const owner = snapshotInventory.owner;
 					const required = currentCreatorMaintenanceRequiresSnapshotReceiptCapture(forward.reader.generations.length,
-						owner, images.ahe.value.control, forward.currentTrust.currentEpoch);
+						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch,
+						images.ahe.value.control?.sequence === 1);
 					const authenticated = !required ? undefined : forward.certificates.length === 0 && forward.installed.length !== 0
 						? installedPromotionSnapshotTurnoverInventory(snapshotInventory) : selectAuthenticatedSnapshotTurnoverInventory({
 						predecessorTrust: forward.predecessorTrust, recoveryRoleTransfer: forward.certificates[0]?.transfer ?? null,
@@ -7442,8 +7443,9 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 				forward.reader.generations.length,
 				snapshotInventory.owner,
-				ahe.value.control,
-				currentTrust.currentEpoch
+				ahe.value.control?.completed,
+				currentTrust.currentEpoch,
+				ahe.value.control?.sequence === 1
 			)
 		) {
 			receivedRecoveryScopes = await captureCreatorMaintenanceReceivedRecoveryScopes(input, frame, snapshotInventory, async () => {
@@ -16052,17 +16054,18 @@ function selectCurrentSnapshotTurnoverInventory(
  * Missing lookup remains unknown; this predicate grants no retirement authority.
  * @param generationCount - Full held native generation census.
  * @param owner - Original globally bounded snapshot owner status.
- * @param control - Original captured coordinator control (its completion and sequence), not a label grant.
+ * @param completed - Original captured coordinator completion, not a label grant.
  * @param currentEpoch - Same held source's current trust epoch.
+ * @param firstFence - Whether that completion is the control's first fence (its sequence is 1).
  * @returns Whether the original lookup loop must populate its bounded result.
  */
 function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 	generationCount: number,
 	owner: Pick<SnapshotRecoveryRoleInventory["owner"], "recoveryScopes" | "limits">,
-	control: Readonly<{ sequence: number; completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null }> | null | undefined,
-	currentEpoch: number
+	completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null | undefined,
+	currentEpoch: number,
+	firstFence = false
 ): boolean {
-	const completed = control?.completed;
 	return (
 		generationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2 ||
 		owner.recoveryScopes >= owner.limits.maxRecoveryScopes ||
@@ -16075,8 +16078,8 @@ function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 		// without domains (Track 47 (ii)), and the close after it meets the first
 		// mature recovery certificate, which only this turnover sizes. A later
 		// step-B fence keeps the close free of it, as before.
-		(currentEpoch >= 2 && control != null && completed != null && completed.throughEpoch + 1 === currentEpoch &&
-			(completed.domains !== undefined || control.sequence === 1))
+		(currentEpoch >= 2 && completed != null && completed.throughEpoch + 1 === currentEpoch &&
+			(completed.domains !== undefined || firstFence))
 	);
 }
 
@@ -16102,7 +16105,8 @@ export function readProspectiveCreatorSnapshotTurnoverForSizing(proof: CreatorIs
 		return Object.freeze({ ok: false, reason: "MAINTENANCE_TURNOVER_MIGRATION_UNAVAILABLE" });
 	const fullPool = owner.recoveryScopes >= owner.limits.maxRecoveryScopes;
 	if (!currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
-		forward.reader.generations.length, owner, capture.ahe.control, capture.currentTrust.currentEpoch
+		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch,
+		capture.ahe.control?.sequence === 1
 	)) return Object.freeze({ ok: true, required: false,
 		survivingScopes: Object.freeze(inventory.scopes.map(row => row.scope)), retiringScopes: Object.freeze([]) });
 	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(capture.closeHold, {
