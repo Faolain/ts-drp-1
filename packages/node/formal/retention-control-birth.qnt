@@ -43,6 +43,10 @@ module retentionControlBirth {
   //               collectible prefixes. The existing path's later pass of the boundary recomputes
   //               them on the journal its first pass left. Step B then keeps the previous floor
   //               epoch's records as holes for one more boundary.
+  //   noJournal - the decision ignores the physical journal (physicalJournalRows: []): a record
+  //               whose journal scope survives the decision (an own row outside the Cut that is not
+  //               settled yet, so the scope is not collectible, and no replay protects it) is
+  //               released, although the existing path keeps it as a hole.
   //
   // Invariants:
   //   onePass         - a boundary that stage 1 did not refuse (no step-B refusal) runs at most
@@ -70,9 +74,9 @@ module retentionControlBirth {
   pure val W = 1
 
   type Mutants = { prefix: bool, separate: bool, putBirth: bool, domainsOnly: bool, everyFence: bool,
-    noWindow: bool, preImageHoles: bool }
+    noWindow: bool, preImageHoles: bool, noJournal: bool }
   pure val FIXED: Mutants = { prefix: false, separate: false, putBirth: false, domainsOnly: false, everyFence: false,
-    noWindow: false, preImageHoles: false }
+    noWindow: false, preImageHoles: false, noJournal: false }
 
   // Per owner: incarnation (0: absent), who created it, the epoch it is completed through
   // (-1: never), and whether an original drain based on the current epoch completed.
@@ -115,6 +119,9 @@ module retentionControlBirth {
   // and whether step B ever wrote holes other than the existing path's for the same decision.
   var journal: Set[int]
   var replay: Set[int]
+  // Epochs whose journal scope holds an own row outside the Cut that is not settled yet: never
+  // collectible until it settles, and not replay-protected.
+  var unsettled: Set[int]
   var holes: Set[int]
   var holesDiverged: bool
   var m: Mutants
@@ -127,7 +134,7 @@ module retentionControlBirth {
     aheFence' = "none", aheFences' = 0, firstFence' = "none", matured' = false, sizingRefused' = false,
     laterTurnover' = false,
     ledgerFacts' = Set(), priorExcluded' = Set(), belowWindow' = Set(), trustedEvicted' = false, missing' = false,
-    journal' = Set(0), replay' = Set(), holes' = Set(), holesDiverged' = false,
+    journal' = Set(0), replay' = Set(), unsettled' = Set(), holes' = Set(), holesDiverged' = false,
   }
   action init = initWith(FIXED)
   action initPrefix = initWith({ ...FIXED, prefix: true })
@@ -137,6 +144,7 @@ module retentionControlBirth {
   action initEveryFence = initWith({ ...FIXED, everyFence: true })
   action initNoWindow = initWith({ ...FIXED, noWindow: true })
   action initPreImageHoles = initWith({ ...FIXED, preImageHoles: true })
+  action initNoJournal = initWith({ ...FIXED, noJournal: true })
 
   def absent(o: str): bool = inc.get(o) == 0
   def anyAbsent: bool = OWNERS.exists(o => absent(o))
@@ -153,7 +161,8 @@ module retentionControlBirth {
     else fence == "classified" or fences == 1
 
   // The issuance floor a boundary's decision sets, and the collectible journal prefixes it
-  // retires (every journal scope at or below the floor that no replay protects).
+  // retires (every journal scope at or below the floor that no replay protects and whose own
+  // outside rows are settled).
   pure def floorOf(b: int): int = b - 1
   pure def collectible(j: Set[int], r: Set[int], fl: int): Set[int] = j.filter(e => e <= fl and not(r.contains(e)))
   // closedIssuanceProtectedRecordsForRetirement: a record at or below the floor stays a hole while
@@ -162,7 +171,8 @@ module retentionControlBirth {
   pure def holesOn(j: Set[int], r: Set[int], fl: int): Set[int] = j.union(r).filter(e => e <= fl)
   // The existing path for the same decision: its first pass retires the collectible prefixes,
   // its later pass of the boundary recomputes the holes on the journal that pass left.
-  pure def existingHoles(j: Set[int], r: Set[int], fl: int): Set[int] = holesOn(j.exclude(collectible(j, r, fl)), r, fl)
+  pure def existingHoles(j: Set[int], r: Set[int], u: Set[int], fl: int): Set[int] =
+    holesOn(j.exclude(collectible(j, r.union(u), fl)), r, fl)
 
   // Frame for the ledger facts and the issuance owner.
   action ledgerUnchanged: bool = all {
@@ -173,7 +183,9 @@ module retentionControlBirth {
     ledgerFacts' = Set(), priorExcluded' = Set(), belowWindow' = belowWindow, trustedEvicted' = trustedEvicted,
     missing' = missing,
   }
-  action issuanceUnchanged: bool = all { journal' = journal, replay' = replay, holes' = holes, holesDiverged' = holesDiverged }
+  action issuanceUnchanged: bool = all {
+    journal' = journal, replay' = replay, unsettled' = unsettled, holes' = holes, holesDiverged' = holesDiverged,
+  }
 
   // Frame for the fence variables.
   action fenceUnchanged: bool = all {
@@ -267,11 +279,14 @@ module retentionControlBirth {
         // The issuance owner's completed control, written in the same transaction that retires
         // the decision's collectible journal prefixes.
         val fl = floorOf(boundary)
-        val after = journal.exclude(collectible(journal, replay, fl))
-        val written = if (m.preImageHoles) holesOn(journal, replay, fl) else holesOn(after, replay, fl)
+        val after = journal.exclude(collectible(journal, replay.union(unsettled), fl))
+        val written =
+          if (m.preImageHoles) holesOn(journal, replay, fl)
+          else if (m.noJournal) holesOn(Set(), replay, fl)
+          else holesOn(after, replay, fl)
         all {
-          journal' = after, replay' = replay, holes' = written,
-          holesDiverged' = (holesDiverged or written != existingHoles(journal, replay, fl)),
+          journal' = after, replay' = replay, unsettled' = unsettled, holes' = written,
+          holesDiverged' = (holesDiverged or written != existingHoles(journal, replay, unsettled, fl)),
         },
       },
     sameEpochDrain' = sameEpochDrain, boundary' = boundary, passes' = passes, seen' = seen, m' = m,
@@ -300,8 +315,8 @@ module retentionControlBirth {
     // control from the journal it finds; a later pass of the boundary sees the retired journal.
     val fl = floorOf(boundary)
     all {
-      journal' = journal.exclude(collectible(journal, replay, fl)), replay' = replay,
-      holes' = holesOn(journal, replay, fl), holesDiverged' = holesDiverged,
+      journal' = journal.exclude(collectible(journal, replay.union(unsettled), fl)), replay' = replay,
+      unsettled' = unsettled, holes' = holesOn(journal, replay, fl), holesDiverged' = holesDiverged,
     },
   }
 
@@ -319,11 +334,15 @@ module retentionControlBirth {
   // epoch's lull). The close right after the AHE control's first fence meets the first mature
   // recovery certificate: its issuance sizes only through the preclose (turnover) alternative.
   action nextBoundary: bool = {
-   // The closed epoch's accepted entries enter the journal; a replay may protect its scope.
+   // The closed epoch's accepted entries enter the journal; a replay may protect its scope, or
+   // an own row outside its Cut may leave it unsettled; earlier unsettled scopes may settle.
    nondet protect = Set(true, false).oneOf()
+   nondet outside = Set(true, false).oneOf()
+   nondet settled = unsettled.powerset().oneOf()
    all {
     stage == "done", boundary < MAX_BOUNDARY,
     journal' = journal.union(Set(boundary)), replay' = if (protect) replay.union(Set(boundary)) else replay,
+    unsettled' = (if (outside and not(protect)) unsettled.union(Set(boundary)) else unsettled).exclude(settled),
     holes' = holes, holesDiverged' = holesDiverged,
     ledgerFacts' = ledgerFacts, priorExcluded' = priorExcluded, belowWindow' = belowWindow,
     trustedEvicted' = trustedEvicted, missing' = false,
@@ -370,4 +389,6 @@ module retentionControlBirth {
   val noMissingDecline: bool = not(missing and belowWindow != Set())
   // Step B writes nonempty holes (a replay-protected scope at or below the floor) equal to the existing path's.
   val noStepBHoles: bool = not(holes != Set() and stage == "done" and ledger)
+  // Step B writes a hole whose only protection is a surviving (unsettled, not replayed) journal scope.
+  val noSurvivingScopeHole: bool = not(stage == "done" and ledger and holes.exists(e => not(replay.contains(e))))
 }
