@@ -35,6 +35,14 @@ module retentionControlBirth {
   //   everyFence - the turnover rule fires after every completed fence of the previous epoch,
   //               step B's included: the creator's close then turns over after every retention
   //               boundary (work on the rollover the retention path keeps off it).
+  //   noWindow  - the stage-2 ledger keeps every epoch's facts when it records a boundary (no
+  //               window filter in room-retention-ledger.ts `record`): a later ledger boundary
+  //               trusts a generation fact the window evicted instead of declining "missing".
+  //   preImageHoles - the code before the holes fix: the decision computes the issuance owner's
+  //               protected records (holes) from the journal BEFORE the same decision retires its
+  //               collectible prefixes. The existing path's later pass of the boundary recomputes
+  //               them on the journal its first pass left. Step B then keeps the previous floor
+  //               epoch's records as holes for one more boundary.
   //
   // Invariants:
   //   onePass         - a boundary that stage 1 did not refuse (no step-B refusal) runs at most
@@ -50,12 +58,21 @@ module retentionControlBirth {
   //                     fix that first fence always came from the existing path (domains).
   //   closeWorkAsBefore - a close after a later step-B fence (not the first) does not turn over,
   //                     exactly as before the fix (the rollover keeps no extra work).
+  //   neverTrustEvicted - no ledger boundary trusts a generation fact of an epoch the window
+  //                     evicted (below boundary - W when some record dropped it); such a
+  //                     boundary declines "missing" and stage 1 verifies cold.
+  //   holesAsExisting - the issuance control step B writes (floor, through, holes) equals the one
+  //                     the existing path leaves for the same decision from the same pre-state.
 
   pure val OWNERS = Set("ahe", "journal", "issuance")
   pure val MAX_BOUNDARY = 3
+  // The stage-2 ledger's window (RoomRetentionLedgerBounds.maxEpochs; tm2-red case 9 lowers it to 1).
+  pure val W = 1
 
-  type Mutants = { prefix: bool, separate: bool, putBirth: bool, domainsOnly: bool, everyFence: bool }
-  pure val FIXED: Mutants = { prefix: false, separate: false, putBirth: false, domainsOnly: false, everyFence: false }
+  type Mutants = { prefix: bool, separate: bool, putBirth: bool, domainsOnly: bool, everyFence: bool,
+    noWindow: bool, preImageHoles: bool }
+  pure val FIXED: Mutants = { prefix: false, separate: false, putBirth: false, domainsOnly: false, everyFence: false,
+    noWindow: false, preImageHoles: false }
 
   // Per owner: incarnation (0: absent), who created it, the epoch it is completed through
   // (-1: never), and whether an original drain based on the current epoch completed.
@@ -84,6 +101,22 @@ module retentionControlBirth {
   var matured: bool
   var sizingRefused: bool
   var laterTurnover: bool
+  // The stage-2 ledger's facts: the epochs whose generation facts the current record holds, the
+  // epochs of the generations that record authenticated as historical (`excluded`), the epochs
+  // some record had to evict under the window, whether a ledger boundary trusted one of those,
+  // and whether this boundary's ledger planner declined "missing".
+  var ledgerFacts: Set[int]
+  var priorExcluded: Set[int]
+  var belowWindow: Set[int]
+  var trustedEvicted: bool
+  var missing: bool
+  // The issuance owner: epochs whose accepted entries the journal holds, the epochs whose journal
+  // scope is replay-protected (never collectible), the holes of the completed issuance control,
+  // and whether step B ever wrote holes other than the existing path's for the same decision.
+  var journal: Set[int]
+  var replay: Set[int]
+  var holes: Set[int]
+  var holesDiverged: bool
   var m: Mutants
 
   action initWith(mu: Mutants): bool = all {
@@ -93,6 +126,8 @@ module retentionControlBirth {
     overwritten' = false, m' = mu,
     aheFence' = "none", aheFences' = 0, firstFence' = "none", matured' = false, sizingRefused' = false,
     laterTurnover' = false,
+    ledgerFacts' = Set(), priorExcluded' = Set(), belowWindow' = Set(), trustedEvicted' = false, missing' = false,
+    journal' = Set(0), replay' = Set(), holes' = Set(), holesDiverged' = false,
   }
   action init = initWith(FIXED)
   action initPrefix = initWith({ ...FIXED, prefix: true })
@@ -100,6 +135,8 @@ module retentionControlBirth {
   action initPutBirth = initWith({ ...FIXED, putBirth: true })
   action initDomainsOnly = initWith({ ...FIXED, domainsOnly: true })
   action initEveryFence = initWith({ ...FIXED, everyFence: true })
+  action initNoWindow = initWith({ ...FIXED, noWindow: true })
+  action initPreImageHoles = initWith({ ...FIXED, preImageHoles: true })
 
   def absent(o: str): bool = inc.get(o) == 0
   def anyAbsent: bool = OWNERS.exists(o => absent(o))
@@ -114,6 +151,29 @@ module retentionControlBirth {
     else if (mu.everyFence) true
     else if (mu.domainsOnly) fence == "classified"
     else fence == "classified" or fences == 1
+
+  // The issuance floor a boundary's decision sets, and the collectible journal prefixes it
+  // retires (every journal scope at or below the floor that no replay protects).
+  pure def floorOf(b: int): int = b - 1
+  pure def collectible(j: Set[int], r: Set[int], fl: int): Set[int] = j.filter(e => e <= fl and not(r.contains(e)))
+  // closedIssuanceProtectedRecordsForRetirement: a record at or below the floor stays a hole while
+  // the journal still holds an accepted entry of its scope (`physicalScopes`) or a replay
+  // protects it.
+  pure def holesOn(j: Set[int], r: Set[int], fl: int): Set[int] = j.union(r).filter(e => e <= fl)
+  // The existing path for the same decision: its first pass retires the collectible prefixes,
+  // its later pass of the boundary recomputes the holes on the journal that pass left.
+  pure def existingHoles(j: Set[int], r: Set[int], fl: int): Set[int] = holesOn(j.exclude(collectible(j, r, fl)), r, fl)
+
+  // Frame for the ledger facts and the issuance owner.
+  action ledgerUnchanged: bool = all {
+    ledgerFacts' = ledgerFacts, priorExcluded' = priorExcluded, belowWindow' = belowWindow,
+    trustedEvicted' = trustedEvicted, missing' = missing,
+  }
+  action ledgerCleared: bool = all {
+    ledgerFacts' = Set(), priorExcluded' = Set(), belowWindow' = belowWindow, trustedEvicted' = trustedEvicted,
+    missing' = missing,
+  }
+  action issuanceUnchanged: bool = all { journal' = journal, replay' = replay, holes' = holes, holesDiverged' = holesDiverged }
 
   // Frame for the fence variables.
   action fenceUnchanged: bool = all {
@@ -141,7 +201,20 @@ module retentionControlBirth {
       all { stage' = if (m.separate and anyAbsent) "born" else "planned" },
     inc' = inc, bornBy' = bornBy, through' = through, sameEpochDrain' = sameEpochDrain, nextInc' = nextInc,
     boundary' = boundary, refused' = refused, ledger' = ledger, overwritten' = overwritten, m' = m,
-    fenceUnchanged,
+    fenceUnchanged, issuanceUnchanged,
+    // The ledger planner (stage 2) decides the boundary's first pass when the ledger holds facts:
+    // it trusts a prior excluded generation only by its epoch's ledgered fact. One whose fact the
+    // window evicted is declined "missing", and stage 1 decides the boundary from a cold read.
+    if (ledger and stage == "idle" and priorExcluded.subseteq(ledgerFacts))
+      all {
+        trustedEvicted' = (trustedEvicted or priorExcluded.intersect(belowWindow) != Set()), missing' = missing,
+        ledgerFacts' = ledgerFacts, priorExcluded' = priorExcluded, belowWindow' = belowWindow,
+      }
+    else
+      all {
+        missing' = (missing or (ledger and stage == "idle")), trustedEvicted' = trustedEvicted,
+        ledgerFacts' = ledgerFacts, priorExcluded' = priorExcluded, belowWindow' = belowWindow,
+      },
   }
 
   // `separate`: the absent controls are created in their own transaction before step B.
@@ -157,7 +230,7 @@ module retentionControlBirth {
     stage' = "planned",
     through' = through, sameEpochDrain' = sameEpochDrain, boundary' = boundary, passes' = passes, refused' = refused,
     ledger' = ledger, overwritten' = overwritten, m' = m,
-    fenceUnchanged,
+    fenceUnchanged, ledgerUnchanged, issuanceUnchanged,
   }
 
   // Step B: one strict room transaction. It re-reads every control; a control that differs from
@@ -169,7 +242,7 @@ module retentionControlBirth {
       all {
         refused' = true, stage' = "original",
         inc' = inc, bornBy' = bornBy, through' = through, nextInc' = nextInc, overwritten' = overwritten, ledger' = false,
-        fenceUnchanged,
+        fenceUnchanged, ledgerCleared, issuanceUnchanged,
       }
     else
       val created = OWNERS.filter(o => seen.get(o) == 0)
@@ -182,6 +255,24 @@ module retentionControlBirth {
         refused' = refused, stage' = "done", ledger' = true,
         // Step B's AHE target: the completed kind-3 control, without participant domains.
         fenceCompleted("retention"),
+        // The boundary's record: every generation of an earlier epoch is authenticated as
+        // historical; `record` keeps the facts of epochs inside the window only.
+        val excluded = 0.to(MAX_BOUNDARY).filter(e => e < boundary)
+        val kept = if (m.noWindow) excluded else excluded.filter(e => e >= boundary - W)
+        all {
+          ledgerFacts' = kept, priorExcluded' = excluded,
+          belowWindow' = belowWindow.union(excluded.filter(e => e < boundary - W)),
+          trustedEvicted' = trustedEvicted, missing' = missing,
+        },
+        // The issuance owner's completed control, written in the same transaction that retires
+        // the decision's collectible journal prefixes.
+        val fl = floorOf(boundary)
+        val after = journal.exclude(collectible(journal, replay, fl))
+        val written = if (m.preImageHoles) holesOn(journal, replay, fl) else holesOn(after, replay, fl)
+        all {
+          journal' = after, replay' = replay, holes' = written,
+          holesDiverged' = (holesDiverged or written != existingHoles(journal, replay, fl)),
+        },
       },
     sameEpochDrain' = sameEpochDrain, boundary' = boundary, passes' = passes, seen' = seen, m' = m,
   }
@@ -204,6 +295,14 @@ module retentionControlBirth {
     boundary' = boundary, passes' = passes, refused' = refused, seen' = seen, ledger' = false, overwritten' = overwritten, m' = m,
     // Each existing pass completes the coordinator's fence with its participant domains.
     fenceCompleted("classified"),
+    ledgerCleared,
+    // Each existing pass retires the collectible journal prefixes and completes the issuance
+    // control from the journal it finds; a later pass of the boundary sees the retired journal.
+    val fl = floorOf(boundary)
+    all {
+      journal' = journal.exclude(collectible(journal, replay, fl)), replay' = replay,
+      holes' = holesOn(journal, replay, fl), holesDiverged' = holesDiverged,
+    },
   }
 
   // Another original owner creates a control at any time (the readiness job creates the
@@ -213,14 +312,21 @@ module retentionControlBirth {
     inc' = inc.set(o, nextInc + 1), bornBy' = bornBy.set(o, "other"), nextInc' = nextInc + 1,
     through' = through, sameEpochDrain' = sameEpochDrain, boundary' = boundary, stage' = stage, passes' = passes,
     refused' = refused, seen' = seen, ledger' = ledger, overwritten' = overwritten, m' = m,
-    fenceUnchanged,
+    fenceUnchanged, ledgerUnchanged, issuanceUnchanged,
   }
 
   // The close of the boundary's epoch, its issuance first, then the next boundary (the next
   // epoch's lull). The close right after the AHE control's first fence meets the first mature
   // recovery certificate: its issuance sizes only through the preclose (turnover) alternative.
-  action nextBoundary: bool = all {
+  action nextBoundary: bool = {
+   // The closed epoch's accepted entries enter the journal; a replay may protect its scope.
+   nondet protect = Set(true, false).oneOf()
+   all {
     stage == "done", boundary < MAX_BOUNDARY,
+    journal' = journal.union(Set(boundary)), replay' = if (protect) replay.union(Set(boundary)) else replay,
+    holes' = holes, holesDiverged' = holesDiverged,
+    ledgerFacts' = ledgerFacts, priorExcluded' = priorExcluded, belowWindow' = belowWindow,
+    trustedEvicted' = trustedEvicted, missing' = false,
     boundary' = boundary + 1, stage' = "idle", passes' = 0, refused' = false,
     sameEpochDrain' = OWNERS.mapBy(o => false),
     inc' = inc, bornBy' = bornBy, through' = through, nextInc' = nextInc, seen' = seen, ledger' = ledger,
@@ -233,6 +339,7 @@ module retentionControlBirth {
       sizingRefused' = (sizingRefused or (firstSuccessor and not(turns))),
       laterTurnover' = (laterTurnover or (not(firstSuccessor) and aheFence == "retention" and turns)),
     },
+   }
   }
 
   action step = any {
@@ -247,7 +354,10 @@ module retentionControlBirth {
   val bornCompleted: bool = OWNERS.forall(o => bornBy.get(o) == "stepB" implies through.get(o) >= 1)
   val issuanceSizes: bool = not(sizingRefused)
   val closeWorkAsBefore: bool = not(laterTurnover)
-  val allSafety: bool = onePass and birthInStepB and noOverwrite and bornCompleted and issuanceSizes and closeWorkAsBefore
+  val neverTrustEvicted: bool = not(trustedEvicted)
+  val holesAsExisting: bool = not(holesDiverged)
+  val allSafety: bool = onePass and birthInStepB and noOverwrite and bornCompleted and issuanceSizes and closeWorkAsBefore and
+    neverTrustEvicted and holesAsExisting
 
   // Witnesses (expected to be violated in FIXED: the states are reachable).
   val noStepBBirth: bool = OWNERS.forall(o => bornBy.get(o) != "stepB")
@@ -256,4 +366,8 @@ module retentionControlBirth {
   // The close after a first fence step B wrote sizes; a third boundary decides on step B.
   val noBirthFenceClose: bool = not(matured and firstFence == "retention" and not(sizingRefused))
   val noThirdLedgerBoundary: bool = not(boundary == 3 and stage == "done" and ledger and passes == 1)
+  // A ledger boundary meets a fact the window evicted and declines it "missing" (case 9 is not vacuous).
+  val noMissingDecline: bool = not(missing and belowWindow != Set())
+  // Step B writes nonempty holes (a replay-protected scope at or below the floor) equal to the existing path's.
+  val noStepBHoles: bool = not(holes != Set() and stage == "done" and ledger)
 }
