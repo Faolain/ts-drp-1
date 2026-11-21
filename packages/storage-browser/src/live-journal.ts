@@ -93,6 +93,7 @@ import {
 } from "./internal/native-read-reservation.js";
 import {
 	chargeRetentionRow,
+	RETENTION_ABSENT_BASE,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
@@ -2679,17 +2680,7 @@ function createJournalStoreOver(
 				if (captured.control === null) {
 					const beforeBirth = unavailable();
 					if (beforeBirth !== undefined) return beforeBirth;
-					const bytes = new Uint8Array(32);
-					crypto.getRandomValues(bytes);
-					const born: LiveJournalRetirementControl = {
-						kind: "v3-live-journal-retirement-control-1",
-						objectId,
-						incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
-					};
+					const born = journalRetirementControlBirth(objectId);
 					let writeError: unknown;
 					try {
 						await readRetirementSnapshot(objectId, {
@@ -2801,17 +2792,7 @@ function createJournalStoreOver(
 				captured = await session.run(async (transaction) => {
 					const snapshot = await readRetirementSnapshot(objectId, undefined, true, transaction);
 					if (snapshot.image.scopeCount === 0 || snapshot.control !== null) return snapshot;
-					const bytes = new Uint8Array(32);
-					crypto.getRandomValues(bytes);
-					const born: LiveJournalRetirementControl = {
-						kind: "v3-live-journal-retirement-control-1",
-						objectId,
-						incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
-					};
+					const born = journalRetirementControlBirth(objectId);
 					await readRetirementSnapshot(
 						objectId,
 						{ expected: null, imageDigest: snapshot.image.imageDigest, next: born },
@@ -2968,6 +2949,26 @@ export function acquireBrowserRoomJournalRetirement(
 	return entry.acquire(session, input);
 }
 
+/**
+ * The journal owner's original control birth: a fresh incarnation, nothing prepared or
+ * completed. The one birth both the original acquisitions and the retention path's step B create.
+ * @param objectId - Exact object address.
+ * @returns The born control (not yet written).
+ */
+function journalRetirementControlBirth(objectId: string): LiveJournalRetirementControl {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return {
+		kind: "v3-live-journal-retirement-control-1",
+		objectId,
+		incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
+}
+
 function sameJournalScope(left: LiveJournalScope, right: LiveJournalScope): boolean {
 	return left.objectId === right.objectId && left.epoch === right.epoch && left.anchorDigest === right.anchorDigest;
 }
@@ -2986,7 +2987,9 @@ function journalRetentionCorrupt(detail: string): never {
  * already fenced by the current control. The target control is the original prepare and
  * commit of the same preparation the per-owner install composes (journal rows before
  * their header: a prefix header stays, its membership carrier stripped exactly as the
- * existing completed-drain acknowledgement strips it).
+ * existing completed-drain acknowledgement strips it). An absent control of an installed
+ * journal is born here and completed in the same transaction; its base is the absence
+ * digest and its write never overwrites (Track 47 (ii)).
  */
 const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({
 	owner: "journal" as const,
@@ -2998,15 +3001,19 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			const store = (logical: string): IDBObjectStore =>
 				transaction.objectStore(roomStoreName(transaction.db, "journal", logical));
 			const rawControl: unknown = await requestResult(store("retirementControls").get(objectId));
-			if (rawControl === undefined) retentionStale("journal:control-absent");
-			chargeRetentionRow(book, "journal", "retirementControls", objectId, rawControl);
+			// Track 47 (ii): an absent control is born here, inside step B's transaction.
+			const birth = rawControl === undefined;
 			let control: LiveJournalRetirementControl;
-			try {
-				const decoded = retirementControl(rawControl, objectId);
-				if (decoded === null) return journalRetentionCorrupt("control");
-				control = decoded;
-			} catch {
-				return journalRetentionCorrupt("control");
+			if (birth) control = journalRetirementControlBirth(objectId);
+			else {
+				chargeRetentionRow(book, "journal", "retirementControls", objectId, rawControl);
+				try {
+					const decoded = retirementControl(rawControl, objectId);
+					if (decoded === null) return journalRetentionCorrupt("control");
+					control = decoded;
+				} catch {
+					return journalRetentionCorrupt("control");
+				}
 			}
 			if (control.active !== null) retentionStale("journal:active");
 			const drain = control.drain ?? null;
@@ -3017,11 +3024,13 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			const { revision: _revision, drain: _drain, ...state } = control as LiveJournalRetirementControl & {
 				drain?: unknown;
 			};
-			const base = retentionValueDigest("retirementControls", objectId, state);
+			const base = birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state);
 			const range = IDBKeyRange.bound([objectId], [objectId, []]);
 			const scopeCount = await requestResult(store("scopes").count(range));
 			if (!journalRetirementImageCountsFit(scopeCount, 0))
 				throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:scopes");
+			// The original birth needs an installed journal.
+			if (birth && scopeCount === 0) retentionStale("journal:not-installed");
 			const headerRows: unknown[] = await requestResult(store("scopes").getAll(range, scopeCount + 1));
 			if (headerRows.length !== scopeCount) retentionStale("journal:scope-census");
 			const headers = headerRows.map((raw) => {
@@ -3180,7 +3189,7 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			return Object.freeze<RoomRetentionSectionDraft>({
 				owner: "journal" as const,
 				base,
-				control: roomRetentionControlDigest(encodeJournalRetirementControl(control)),
+				control: roomRetentionControlDigest(birth ? null : encodeJournalRetirementControl(control)),
 				through,
 				deletes: Object.freeze(deletes),
 				rewrites: Object.freeze(rewrites),
@@ -3236,7 +3245,9 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 							await requestResult(writeStore("scopes").put(value));
 						}
 						writeBook.write({ kind: "control", owner: "journal" });
-						await requestResult(writeStore("retirementControls").put(target.value));
+						// A birth never overwrites: a row created since the re-plan fails the transaction.
+						const controls = writeStore("retirementControls");
+						await requestResult(birth ? controls.add(target.value) : controls.put(target.value));
 					}),
 			});
 		}),

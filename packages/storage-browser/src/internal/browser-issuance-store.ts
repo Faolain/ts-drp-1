@@ -129,6 +129,7 @@ import {
 } from "./native-read-reservation.js";
 import {
 	chargeRetentionRow,
+	RETENTION_ABSENT_BASE,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
@@ -1018,15 +1019,7 @@ class BrowserIssuanceImplementation {
 		let snapshot = await this.#retirementSnapshot(objectId);
 		this.#assertAvailable();
 		if (snapshot.control === null) {
-			const born: DurableIssuanceRetirementControl = {
-				kind: "v3-issuance-retirement-control-1",
-				objectId,
-				incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-				revision: 0,
-				sequence: 0,
-				active: null,
-				completed: null,
-			};
+			const born: DurableIssuanceRetirementControl = issuanceRetirementControlBirth(objectId);
 			const transaction = this.#startTransaction("readwrite"),
 				terminal = transactionResult(transaction);
 			let primary: unknown;
@@ -1738,15 +1731,7 @@ class BrowserIssuanceImplementation {
 					throw issuanceRetirementRefusal("native issuance quote currency changed");
 			}
 			if (control === null)
-				control = {
-					kind: "v3-issuance-retirement-control-1",
-					objectId: scope.objectId,
-					incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				};
+				control = issuanceRetirementControlBirth(scope.objectId);
 			const plan =
 				capturedContext?.planEffect === undefined ? undefined : rows.plans.find((p) => this.#sameScope(p.scope, scope));
 			if (capturedContext?.planEffect !== undefined && plan === undefined)
@@ -2177,15 +2162,7 @@ class BrowserIssuanceImplementation {
 					throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 				const withEffects = captured[0]!.planEffect !== undefined;
 				if (withEffects && plan === null) throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
-				const control = priorControl ?? {
-					kind: "v3-issuance-retirement-control-1" as const,
-					objectId: scope.objectId,
-					incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				};
+				const control = priorControl ?? issuanceRetirementControlBirth(scope.objectId);
 				const [head, ...following] = captured;
 				const requested = captureIssuancePendingUnsignedIntent(
 					{
@@ -3311,13 +3288,34 @@ export function acquireBrowserRoomIssuanceStoreRetirement(
 }
 
 /**
+ * The issuance owner's original control birth: a fresh incarnation, nothing prepared or
+ * completed. The one birth the original acquisitions, ordinary issues and the retention
+ * path's step B create.
+ * @param objectId - Exact object address.
+ * @returns The born control (not yet written).
+ */
+function issuanceRetirementControlBirth(objectId: string): DurableIssuanceRetirementControl {
+	return {
+		kind: "v3-issuance-retirement-control-1",
+		objectId,
+		incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
+}
+
+/**
  * Slices 14a/14b step B: the issuance owner's retention section (role 16: nothing is
  * deleted). Inside the acting room transaction it reads the control and the original
  * bounded row census of the object, charges both, and rechecks the original preparation
  * row law for the planner's protected records. Ordinary issuance mutations advance the
  * control's revision by one and nothing else, so the decision's base is the control
  * without that counter; the target is composed in the acting transaction from the
- * control actually read, through the original prepare and commit transitions.
+ * control actually read, through the original prepare and commit transitions. An absent
+ * control is born here and completed in the same transaction; its base is the absence digest
+ * and its write never overwrites (Track 47 (ii)).
  * @param databaseName - The session's room database.
  * @param store - A genuine room-mode issuance store (or its maintenance capability) of
  * this database, when the caller holds one.
@@ -3342,13 +3340,16 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				const raw: unknown = await requestResult(
 					transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls")).get(objectId)
 				);
-				if (raw === undefined) return retentionStale("issuance:control-absent");
-				chargeRetentionRow(book, "issuance", "retirementControls", objectId, raw);
+				// Track 47 (ii): an absent control is born here, inside step B's transaction.
+				const birth = raw === undefined;
+				if (!birth) chargeRetentionRow(book, "issuance", "retirementControls", objectId, raw);
 				let control: DurableIssuanceRetirementControl | null;
 				let rows: IssuanceRetirementRows;
 				let image: ReturnType<typeof issuanceRetirementImage>;
 				try {
-					control = await browserRetirementControl(transaction, objectId);
+					control = birth
+						? issuanceRetirementControlBirth(objectId)
+						: await browserRetirementControl(transaction, objectId);
 					rows = await browserRetirementRows(transaction, objectId);
 					image = issuanceRetirementImage(rows, objectId);
 				} catch (cause) {
@@ -3407,8 +3408,8 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				const section: RoomRetentionSectionDraft = Object.freeze({
 					owner: "issuance" as const,
 					// Ordinary mutations advance only the revision counter: the base is the rest.
-					base: retentionValueDigest("retirementControls", objectId, state),
-					control: roomRetentionControlDigest(encodeIssuanceRetirementControl(current)),
+					base: birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state),
+					control: roomRetentionControlDigest(birth ? null : encodeIssuanceRetirementControl(current)),
 					through,
 					deletes: Object.freeze([]),
 					rewrites,
@@ -3443,7 +3444,8 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 							if (planBefore === null) await requestResult(controls.delete(browserRetirementPlanBeforeKey(objectId)));
 							else if (planBefore !== undefined)
 								await requestResult(controls.put({ objectId: browserRetirementPlanBeforeKey(objectId), record: planBefore }));
-							await requestResult(controls.put(target.value));
+							// A birth never overwrites: a row created since the re-plan fails the transaction.
+							await requestResult(birth ? controls.add(target.value) : controls.put(target.value));
 						}),
 				});
 				return section;
@@ -3582,15 +3584,7 @@ export async function acquireBrowserRoomIssuanceRetirement(
 			control = await browserRetirementControl(transaction, objectId),
 			image = issuanceRetirementImage(rows, objectId);
 		if (control !== null) return { control, image, rows };
-		const born: DurableIssuanceRetirementControl = {
-			kind: "v3-issuance-retirement-control-1",
-			objectId,
-			incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-			revision: 0,
-			sequence: 0,
-			active: null,
-			completed: null,
-		};
+		const born: DurableIssuanceRetirementControl = issuanceRetirementControlBirth(objectId);
 		await requestResult(
 			transaction
 				.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"))

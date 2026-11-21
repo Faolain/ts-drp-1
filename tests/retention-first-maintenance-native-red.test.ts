@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test helpers: inferred fixture shapes. */
 import { setImmediate as nextTurn } from "node:timers/promises";
-
 import { afterEach, expect, it } from "vitest";
 
 import type { LongRoomOptions } from "./fixtures/canvas-chat-lull/long-room-driver.js";
@@ -101,7 +100,9 @@ it.each([
 				epoch: adopted,
 				result: String(lull.result),
 				ms: Math.round(Number(lull.ms) * 10) / 10,
-				declined: window.filter((event) => event.kind === "room-retention-declined").map((event) => String(event.reason)),
+				declined: window
+					.filter((event) => event.kind === "room-retention-declined")
+					.map((event) => String(event.reason)),
 				passes: window
 					.filter((event) => event.kind === "room-retention-pass")
 					.map((event) => ({ outcome: event.outcome, acquisition: event.acquisition, reason: event.reason })),

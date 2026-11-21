@@ -46,6 +46,7 @@ import {
 } from "./internal/native-read-reservation.js";
 import {
 	chargeRetentionRow,
+	RETENTION_ABSENT_BASE,
 	type RoomRetentionContext,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
@@ -2443,15 +2444,7 @@ function createSnapshotStoreOver(
 				if (captured.image.scopeCount === 0 && captured.control === null)
 					throw failure("incomplete", "snapshot retirement object is not installed");
 				if (captured.control === null) {
-					const born: SnapshotRetirementControl = {
-						kind: "snapshot-retirement-control-1",
-						objectId,
-						incarnation: crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
-					};
+					const born = snapshotRetirementControlBirth(objectId);
 					let primary: unknown;
 					try {
 						await transact(database, "readwrite", async (transaction) => {
@@ -2569,15 +2562,7 @@ function createSnapshotStoreOver(
 				const control = await readControl(transaction, objectId),
 					image = await nativeImage(transaction, objectId);
 				if (control !== null || image.scopeCount === 0) return { control, image };
-				const born: SnapshotRetirementControl = {
-					kind: "snapshot-retirement-control-1",
-					objectId,
-					incarnation: crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				};
+				const born = snapshotRetirementControlBirth(objectId);
 				await requestResult(
 					transaction
 						.objectStore(roomStoreName(transaction.db, "snapshot", "retirementControls"))
@@ -2623,7 +2608,10 @@ function createSnapshotStoreOver(
 	 * are charged at their exact canonical length; chunk payloads stay under this owner's
 	 * own bounded accounting and are named by digest only. Deleting needs the original
 	 * creator turnover authority (consumed only when writing) and the retired scopes'
-	 * exclusive dependency guard, borrowed and checked before the first write.
+	 * exclusive dependency guard, borrowed and checked before the first write. An absent
+	 * control of an installed object is born here (a turnover then has no prior control, as
+	 * the original turnover after a birth) and completed in the same transaction; its base is
+	 * the absence digest and its write never overwrites (Track 47 (ii)).
 	 * @param authority - The creator's turnover authority, required when scopes retire.
 	 * @returns The section.
 	 */
@@ -2663,9 +2651,14 @@ function createSnapshotStoreOver(
 		const owner = await ownerStatus(transaction);
 		if (owner.migration !== "ready" || owner.classificationIntent !== undefined) retentionStale("snapshot:migration");
 		const controlRaw: unknown = await requestResult(objectStore("retirementControls").get(objectId));
-		if (controlRaw === undefined) return retentionStale("snapshot:control-absent");
-		const base = chargeRetentionRow(book, "snapshot", "retirementControls", objectId, controlRaw);
-		const control = snapshotRetirementContract.decodeControl(controlRaw);
+		// Track 47 (ii): an absent control is born here, inside step B's transaction.
+		const birth = controlRaw === undefined;
+		const base = birth
+			? RETENTION_ABSENT_BASE
+			: chargeRetentionRow(book, "snapshot", "retirementControls", objectId, controlRaw);
+		const control = birth
+			? snapshotRetirementControlBirth(objectId)
+			: snapshotRetirementContract.decodeControl(controlRaw);
 		if (control.objectId !== objectId) throw failure("poisoned", "snapshot retirement control key disagrees");
 		if (control.active !== null) retentionStale("snapshot:active");
 		// Survivors (14b): with a turnover, every recovery scope and chunk (survivors and
@@ -2688,6 +2681,8 @@ function createSnapshotStoreOver(
 		const count = await requestResult(objectStore("scopes").count(range));
 		if (count > snapshotRetirementContract.maxScopes)
 			throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:scopes");
+		// The original birth needs an installed object.
+		if (birth && count === 0) retentionStale("snapshot:not-installed");
 		const rawRows: unknown[] = await requestResult(objectStore("scopes").getAll(range, count + 1));
 		if (rawRows.length !== count) retentionStale("snapshot:scope-census");
 		const rows = rawRows.map((raw) => {
@@ -2747,11 +2742,12 @@ function createSnapshotStoreOver(
 			let decision: Parameters<typeof snapshotRetirementContract.turnoverFrontier>[1];
 			if (authority === undefined)
 				// Planning: the same fields, never written; the write path consumes the authority.
+				// A born control has no prior control (as the original turnover after a birth).
 				decision = Object.freeze({
 					certificateDigest: turnover.certificateDigest,
 					currentHead: Object.freeze({ ...turnover.currentHead }),
 					survivorScope,
-					priorRetirementControl: control,
+					...(birth ? {} : { priorRetirementControl: control }),
 				});
 			else {
 				let consumed: ReturnType<typeof snapshotQuarantineContract.consumeRecoveryRoleRetirementDecision>;
@@ -2768,7 +2764,7 @@ function createSnapshotStoreOver(
 				}
 				if (
 					consumed.classification !== undefined ||
-					consumed.priorRetirementControl === undefined ||
+					(consumed.priorRetirementControl === undefined) !== birth ||
 					consumed.certificateDigest !== turnover.certificateDigest ||
 					JSON.stringify(consumed.currentHead) !== JSON.stringify(turnover.currentHead) ||
 					JSON.stringify(scopeKey(consumed.survivorScope)) !== JSON.stringify(scopeKey(survivorScope))
@@ -2878,7 +2874,7 @@ function createSnapshotStoreOver(
 		return Object.freeze<RoomRetentionSectionDraft>({
 			owner: "snapshot" as const,
 			base,
-			control: roomRetentionControlDigest(snapshotRetirementContract.encodeControl(control)),
+			control: roomRetentionControlDigest(birth ? null : snapshotRetirementContract.encodeControl(control)),
 			through,
 			deletes: Object.freeze(deletes),
 			rewrites: Object.freeze(rewrites),
@@ -2943,7 +2939,9 @@ function createSnapshotStoreOver(
 							await requestResult(writeStore("owner").put(ownerValue));
 						}
 						writeBook.write({ kind: "control", owner: "snapshot" });
-						await requestResult(writeStore("retirementControls").put(target.value, objectId));
+						// A birth never overwrites: a row created since the re-plan fails the transaction.
+						const controls = writeStore("retirementControls");
+						await requestResult(birth ? controls.add(target.value, objectId) : controls.put(target.value, objectId));
 						await borrowed?.check();
 					} finally {
 						await borrowed?.release();
@@ -2991,6 +2989,24 @@ function createSnapshotStoreOver(
 			section: retentionSection,
 		});
 	return store;
+}
+
+/**
+ * The snapshot owner's original control birth: a fresh incarnation, nothing prepared or
+ * completed. The one birth both the original acquisitions and the retention path's step B create.
+ * @param objectId - Exact object address.
+ * @returns The born control (not yet written).
+ */
+function snapshotRetirementControlBirth(objectId: string): SnapshotRetirementControl {
+	return {
+		kind: "snapshot-retirement-control-1",
+		objectId,
+		incarnation: crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
 }
 
 // Genuine room-mode snapshot owners, with their room database and session acquisition.

@@ -22174,10 +22174,13 @@ function roomRetentionLimits(): RoomRetentionTransactionLimits {
 }
 
 /**
- * Whether every owner control is in a state the retention path continues from: each
- * control exists (births stay on the existing path), nothing is active, no drain or
- * summary work of the existing path is pending, and no existing-path work of THIS
- * closed epoch is in flight (its resume owns it). Observation of currency only.
+ * Whether every owner control is in a state the retention path continues from: nothing
+ * is active, no drain or summary work of the existing path is pending, and no
+ * existing-path work of THIS closed epoch is in flight (its resume owns it). An absent
+ * control is no reason: step B creates it inside the decision's one room transaction
+ * (its owner's original birth, then prepare and commit), with the absence digest as its
+ * base, so creation is part of the decision's atomicity (Track 47 (ii)). Observation of
+ * currency only.
  * @returns The first reason to keep the existing path, or undefined.
  */
 function roomRetentionDeclineReason(input: Readonly<{
@@ -22190,19 +22193,19 @@ function roomRetentionDeclineReason(input: Readonly<{
 	floorEpoch: number;
 }>): string | undefined {
 	const {ahe, journal, snapshot, signing} = input;
-	if (ahe === null) return "ahe-birth";
-	if (ahe.active !== null || ahe.nominee != null || ahe.binding != null) return "ahe-active";
-	if (ahe.completed !== null && (ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
+	if (ahe !== null && (ahe.active !== null || ahe.nominee != null || ahe.binding != null)) return "ahe-active";
+	if (ahe !== null && ahe.completed !== null &&
+		(ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
 		return "ahe-drain";
 	if (input.floor.control.active !== null) return "floor-active";
-	if (snapshot === null) return "snapshot-birth";
-	if (snapshot.active !== null) return "snapshot-active";
-	if (journal === null || journal === undefined) return "journal-birth";
-	if (journal.active !== null) return "journal-active";
-	const journalDrain = journal.drain ?? null;
-	if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
-	if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
-		return "journal-same-epoch";
+	if (snapshot !== null && snapshot.active !== null) return "snapshot-active";
+	if (journal != null) {
+		if (journal.active !== null) return "journal-active";
+		const journalDrain = journal.drain ?? null;
+		if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
+		if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
+			return "journal-same-epoch";
+	}
 	if (signing !== null) {
 		if (signing.active !== null) return "signing-active";
 		const drain = signing.drain;
@@ -22213,8 +22216,8 @@ function roomRetentionDeclineReason(input: Readonly<{
 		if (drain != null && drain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1) return "signing-same-epoch";
 	}
 	const issuance = input.issuance as Readonly<{ active?: unknown }> | null | undefined;
-	if (issuance === null || issuance === undefined) return "issuance-birth";
-	if (issuance.active !== null) return "issuance-active";
+	if (issuance === undefined) return "issuance-unobserved";
+	if (issuance !== null && issuance.active !== null) return "issuance-active";
 	return undefined;
 }
 
@@ -22562,11 +22565,14 @@ async function applyRoomRetentionPass(plan: RoomRetentionPassPlan): Promise<bool
 				let snapshotAuthority: Readonly<{ capability: object; custody: object }> | undefined;
 				if (selection.snapshot.retire.length !== 0) {
 					const turnover = plan.turnover;
-					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined && priorSnapshotControl !== null, "snapshot-unavailable");
+					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined, "snapshot-unavailable");
 					const capability = Object.freeze({}), custody = Object.freeze({});
+					// An absent snapshot control is born in step B: the turnover then has no prior
+					// control, as the existing turnover after a birth.
 					retirementDecisions.set(capability, Object.freeze({ owner: input.snapshotStore, custody,
 						protectedScopes: Object.freeze(turnover.kept.map(scope => Object.freeze({ ...scope }))),
-						decision: Object.freeze({ ...turnover.decision, priorRetirementControl: priorSnapshotControl }) }));
+						decision: Object.freeze({ ...turnover.decision,
+							...(priorSnapshotControl === null ? {} : { priorRetirementControl: priorSnapshotControl }) }) }));
 					snapshotAuthority = Object.freeze({ capability, custody });
 				}
 				const applyStarted = performance.now();
@@ -22770,24 +22776,25 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 		}
 	}
 	// Each owner control exactly as this acquisition read it (14b): the owner's canonical
-	// control encoding; the signing owner's exact control frame.
+	// control encoding, or the absence digest of a control step B creates (Track 47 (ii));
+	// the signing owner's exact control frame (its image commits an absent row too).
 	const signingControlFrame = signingRows.find(bytes => {
 		const frame = decodeCanonical(bytes) as unknown[];
 		return Array.isArray(frame) && frame[0] === "storageMeta" && frame[1] === `signing-retirement:${input.objectId}`;
 	});
 	const issuanceControl = nativeIssuance.control as DurableIssuanceRetirementControl | null;
-	const controls: RoomRetentionControls | undefined = source.aheControl === null || journal.control === null ||
-		snapshotImage.control === null || signingControlFrame === undefined || issuanceControl === null
+	const controls: RoomRetentionControls | undefined = signingControlFrame === undefined
 		? undefined
 		: Object.freeze({
-			ahe: roomRetentionControlDigest(encodeAheRetirementControl(source.aheControl)),
-			journal: roomRetentionControlDigest(encodeJournalRetirementControl(journal.control)),
-			snapshot: roomRetentionControlDigest(snapshotRetirementContract.encodeControl(snapshotImage.control)),
+			ahe: roomRetentionControlDigest(source.aheControl === null ? null : encodeAheRetirementControl(source.aheControl)),
+			journal: roomRetentionControlDigest(journal.control === null ? null : encodeJournalRetirementControl(journal.control)),
+			snapshot: roomRetentionControlDigest(snapshotImage.control === null ? null
+				: snapshotRetirementContract.encodeControl(snapshotImage.control)),
 			signing: roomRetentionControlDigest(signingControlFrame),
-			issuance: roomRetentionControlDigest(encodeIssuanceRetirementControl(issuanceControl)),
+			issuance: roomRetentionControlDigest(issuanceControl === null ? null : encodeIssuanceRetirementControl(issuanceControl)),
 		});
 	if (aheImage === undefined) return Object.freeze({ declined: "ahe-image" });
-	if (controls === undefined) return Object.freeze({ declined: "control-birth" });
+	if (controls === undefined) return Object.freeze({ declined: "signing-control-frame" });
 	const survivorBasis: RoomRetentionSurvivorBasis = Object.freeze({
 		aheImage,
 		snapshotImage: snapshotImage.image.imageDigest,

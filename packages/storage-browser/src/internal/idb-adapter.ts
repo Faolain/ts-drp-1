@@ -74,6 +74,7 @@ import {
 	admitBrowserRetirementControl,
 	advanceBrowserRetirementControl,
 	BrowserBoundedReadPrefetch,
+	browserRetirementControlBirth,
 	loadBrowserBoundedReadRequest,
 	readBrowserRetirementControl,
 	writeBrowserRetirementControl,
@@ -573,16 +574,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		) {
 			return { ok: false, refusal: { ok: false, reason: "READ_STALE_ROLE_VIEW" }, latch: false };
 		}
-		const control = compare?.next ??
-			current ?? {
-				kind: "ahe-retirement-control-2" as const,
-				objectId,
-				incarnation: controlIncarnation(),
-				revision: 0,
-				sequence: 0,
-				active: null,
-				completed: null,
-			};
+		const control = compare?.next ?? current ?? browserRetirementControlBirth(objectId);
 		const bytes = encodeAheRetirementControl(control);
 		const admitted = await admitBrowserRetirementControl(transaction, objectId, bytes);
 		if (!admitted.ok) {
@@ -1707,12 +1699,6 @@ function headFingerprint(head: ExpectedHead): string {
 
 function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 	return a.byteLength === b.byteLength && a.every((byte, index) => byte === b[index]);
-}
-
-function controlIncarnation(): string {
-	const bytes = new Uint8Array(32);
-	crypto.getRandomValues(bytes);
-	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
