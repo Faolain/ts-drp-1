@@ -22718,11 +22718,23 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 	const censusFacts = record(source.census);
 	const nativeIssuance = censusFacts.nativeIssuance as Readonly<{ rows: IssuanceRetirementRows; control?: unknown }> | undefined;
 	requireLaw(nativeIssuance !== undefined && nativeIssuance !== null && nativeIssuance.control !== undefined, "snapshot-unavailable");
+	// The holes are those of the journal this decision leaves: its own collectible prefixes are
+	// retired in the same step-B transaction. The existing path reaches the same holes in its
+	// later pass of the boundary, recomputed after its journal pass retired these prefixes; from
+	// the journal before them, every record of a retired prefix's scope would stay a hole for
+	// one more boundary (Track 47 (ii) follow-up).
+	const retiredJournalEntries = new Set(journalDetails.collectiblePrefixes.flatMap(prefix => prefix.rows.map(row =>
+		JSON.stringify([prefix.scope.objectId, prefix.scope.epoch, prefix.scope.anchorDigest, row.journalSequence]))));
+	const decidedJournalRows = journal.canonicalRows.filter(bytes => {
+		const frame = decodeCanonical(bytes);
+		return !(Array.isArray(frame) && (frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
+			retiredJournalEntries.has(JSON.stringify(frame[1])));
+	});
 	const issuance = Object.freeze(closedIssuanceProtectedRecordsForRetirement({ objectId: input.objectId,
 		throughEpoch: through, rows: nativeIssuance.rows, control: nativeIssuance.control as DurableIssuanceRetirementControl | null,
 		intent: (nativeIssuance.control as DurableIssuanceRetirementControl | null)?.active?.preparation,
 		censusRows: censusFacts.rows, protectedReplayScopes: journalDetails.protectedReplayScopes,
-		physicalJournalRows: journal.canonicalRows,
+		physicalJournalRows: decidedJournalRows,
 		dependenciesClassified: !source.unclassifiedSigning && !source.unclassifiedGenerationReplay }));
 	const snapshot: RoomRetentionSelection["snapshot"] = source.turnover === undefined
 		? Object.freeze({ retire: Object.freeze([]), turnover: null })
