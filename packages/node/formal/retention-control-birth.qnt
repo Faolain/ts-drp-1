@@ -25,6 +25,16 @@ module retentionControlBirth {
   //               step B's atomicity), then step B completes them.
   //   putBirth  - step B creates with an unconditional write and an absent base that does not
   //               fold into the decision, so a control created after planning is overwritten.
+  //   domainsOnly - 09fc6929: step B's births are right, but the close's snapshot-turnover rule
+  //               (currentCreatorMaintenanceRequiresSnapshotReceiptCapture) still recognizes a
+  //               completed AHE fence of the previous epoch only by the participant domains the
+  //               existing path's coordinator writes. Step B's fence has none, so the close right
+  //               after a fence step B wrote first runs no turnover, and its issuance sizing has no
+  //               preclose alternative for the first mature recovery certificate:
+  //               MAINTENANCE_POST_ADOPTION_BRANCH_UNAVAILABLE (track-m/o/m2).
+  //   everyFence - the turnover rule fires after every completed fence of the previous epoch,
+  //               step B's included: the creator's close then turns over after every retention
+  //               boundary (work on the rollover the retention path keeps off it).
   //
   // Invariants:
   //   onePass         - a boundary that stage 1 did not refuse (no step-B refusal) runs at most
@@ -35,12 +45,17 @@ module retentionControlBirth {
   //   noOverwrite     - a control, once created, is never replaced by another creation (its
   //                     incarnation is stable).
   //   bornCompleted   - a control step B created is completed through the boundary it created it in.
+  //   issuanceSizes   - the close right after the AHE control's first completed fence (the first
+  //                     mature recovery certificate) turns over, so its issuance sizes. Before the
+  //                     fix that first fence always came from the existing path (domains).
+  //   closeWorkAsBefore - a close after a later step-B fence (not the first) does not turn over,
+  //                     exactly as before the fix (the rollover keeps no extra work).
 
   pure val OWNERS = Set("ahe", "journal", "issuance")
-  pure val MAX_BOUNDARY = 2
+  pure val MAX_BOUNDARY = 3
 
-  type Mutants = { prefix: bool, separate: bool, putBirth: bool }
-  pure val FIXED: Mutants = { prefix: false, separate: false, putBirth: false }
+  type Mutants = { prefix: bool, separate: bool, putBirth: bool, domainsOnly: bool, everyFence: bool }
+  pure val FIXED: Mutants = { prefix: false, separate: false, putBirth: false, domainsOnly: false, everyFence: false }
 
   // Per owner: incarnation (0: absent), who created it, the epoch it is completed through
   // (-1: never), and whether an original drain based on the current epoch completed.
@@ -58,6 +73,17 @@ module retentionControlBirth {
   var seen: str -> int
   var ledger: bool
   var overwritten: bool
+  // The AHE control's completed fence: "none", "classified" (the existing path's coordinator,
+  // with participant domains) or "retention" (step B, no domains); how many completions it has
+  // had (its sequence); the kind of its first fence; whether the close after the first fence
+  // happened; whether a close's issuance sizing refused; whether a close after a later step-B
+  // fence turned over.
+  var aheFence: str
+  var aheFences: int
+  var firstFence: str
+  var matured: bool
+  var sizingRefused: bool
+  var laterTurnover: bool
   var m: Mutants
 
   action initWith(mu: Mutants): bool = all {
@@ -65,16 +91,41 @@ module retentionControlBirth {
     sameEpochDrain' = OWNERS.mapBy(o => false), nextInc' = 1,
     boundary' = 1, stage' = "idle", passes' = 0, refused' = false, seen' = OWNERS.mapBy(o => 0), ledger' = false,
     overwritten' = false, m' = mu,
+    aheFence' = "none", aheFences' = 0, firstFence' = "none", matured' = false, sizingRefused' = false,
+    laterTurnover' = false,
   }
   action init = initWith(FIXED)
   action initPrefix = initWith({ ...FIXED, prefix: true })
   action initSeparate = initWith({ ...FIXED, separate: true })
   action initPutBirth = initWith({ ...FIXED, putBirth: true })
+  action initDomainsOnly = initWith({ ...FIXED, domainsOnly: true })
+  action initEveryFence = initWith({ ...FIXED, everyFence: true })
 
   def absent(o: str): bool = inc.get(o) == 0
   def anyAbsent: bool = OWNERS.exists(o => absent(o))
   def anySameEpoch: bool = OWNERS.exists(o => sameEpochDrain.get(o))
   def owner(by: str): str = if (refused) "backstop" else by
+
+  // The close's snapshot-turnover rule on the AHE control's completed fence of the previous
+  // epoch. FIXED: the existing path's fence (domains), or the control's first fence whoever
+  // wrote it (sequence 1: step B's birth fence takes the place of the existing path's).
+  def turnover(mu: Mutants, fence: str, fences: int): bool =
+    if (fence == "none") false
+    else if (mu.everyFence) true
+    else if (mu.domainsOnly) fence == "classified"
+    else fence == "classified" or fences == 1
+
+  // Frame for the fence variables.
+  action fenceUnchanged: bool = all {
+    aheFence' = aheFence, aheFences' = aheFences, firstFence' = firstFence, matured' = matured,
+    sizingRefused' = sizingRefused, laterTurnover' = laterTurnover,
+  }
+  // A completion of the AHE control's fence by `kind`.
+  action fenceCompleted(kind: str): bool = all {
+    aheFence' = kind, aheFences' = aheFences + 1,
+    firstFence' = if (aheFences == 0) kind else firstFence,
+    matured' = matured, sizingRefused' = sizingRefused, laterTurnover' = laterTurnover,
+  }
 
   // Stage 1 (or the ledger boundary) plans one decision from the controls it reads.
   action plan: bool = all {
@@ -90,6 +141,7 @@ module retentionControlBirth {
       all { stage' = if (m.separate and anyAbsent) "born" else "planned" },
     inc' = inc, bornBy' = bornBy, through' = through, sameEpochDrain' = sameEpochDrain, nextInc' = nextInc,
     boundary' = boundary, refused' = refused, ledger' = ledger, overwritten' = overwritten, m' = m,
+    fenceUnchanged,
   }
 
   // `separate`: the absent controls are created in their own transaction before step B.
@@ -105,6 +157,7 @@ module retentionControlBirth {
     stage' = "planned",
     through' = through, sameEpochDrain' = sameEpochDrain, boundary' = boundary, passes' = passes, refused' = refused,
     ledger' = ledger, overwritten' = overwritten, m' = m,
+    fenceUnchanged,
   }
 
   // Step B: one strict room transaction. It re-reads every control; a control that differs from
@@ -116,6 +169,7 @@ module retentionControlBirth {
       all {
         refused' = true, stage' = "original",
         inc' = inc, bornBy' = bornBy, through' = through, nextInc' = nextInc, overwritten' = overwritten, ledger' = false,
+        fenceUnchanged,
       }
     else
       val created = OWNERS.filter(o => seen.get(o) == 0)
@@ -126,6 +180,8 @@ module retentionControlBirth {
         nextInc' = nextInc + 1,
         overwritten' = (overwritten or created.exists(o => inc.get(o) != 0)),
         refused' = refused, stage' = "done", ledger' = true,
+        // Step B's AHE target: the completed kind-3 control, without participant domains.
+        fenceCompleted("retention"),
       },
     sameEpochDrain' = sameEpochDrain, boundary' = boundary, passes' = passes, seen' = seen, m' = m,
   }
@@ -146,6 +202,8 @@ module retentionControlBirth {
     else
       all { through' = through, sameEpochDrain' = OWNERS.mapBy(o => o == "journal"), stage' = "original" },
     boundary' = boundary, passes' = passes, refused' = refused, seen' = seen, ledger' = false, overwritten' = overwritten, m' = m,
+    // Each existing pass completes the coordinator's fence with its participant domains.
+    fenceCompleted("classified"),
   }
 
   // Another original owner creates a control at any time (the readiness job creates the
@@ -155,15 +213,26 @@ module retentionControlBirth {
     inc' = inc.set(o, nextInc + 1), bornBy' = bornBy.set(o, "other"), nextInc' = nextInc + 1,
     through' = through, sameEpochDrain' = sameEpochDrain, boundary' = boundary, stage' = stage, passes' = passes,
     refused' = refused, seen' = seen, ledger' = ledger, overwritten' = overwritten, m' = m,
+    fenceUnchanged,
   }
 
-  // The next boundary (the next epoch's lull).
+  // The close of the boundary's epoch, its issuance first, then the next boundary (the next
+  // epoch's lull). The close right after the AHE control's first fence meets the first mature
+  // recovery certificate: its issuance sizes only through the preclose (turnover) alternative.
   action nextBoundary: bool = all {
     stage == "done", boundary < MAX_BOUNDARY,
     boundary' = boundary + 1, stage' = "idle", passes' = 0, refused' = false,
     sameEpochDrain' = OWNERS.mapBy(o => false),
     inc' = inc, bornBy' = bornBy, through' = through, nextInc' = nextInc, seen' = seen, ledger' = ledger,
     overwritten' = overwritten, m' = m,
+    val turns = turnover(m, aheFence, aheFences)
+    val firstSuccessor = aheFences > 0 and not(matured)
+    all {
+      aheFence' = aheFence, aheFences' = aheFences, firstFence' = firstFence,
+      matured' = (matured or aheFences > 0),
+      sizingRefused' = (sizingRefused or (firstSuccessor and not(turns))),
+      laterTurnover' = (laterTurnover or (not(firstSuccessor) and aheFence == "retention" and turns)),
+    },
   }
 
   action step = any {
@@ -176,10 +245,15 @@ module retentionControlBirth {
   val birthInStepB: bool = OWNERS.forall(o => bornBy.get(o) != "outside")
   val noOverwrite: bool = not(overwritten)
   val bornCompleted: bool = OWNERS.forall(o => bornBy.get(o) == "stepB" implies through.get(o) >= 1)
-  val allSafety: bool = onePass and birthInStepB and noOverwrite and bornCompleted
+  val issuanceSizes: bool = not(sizingRefused)
+  val closeWorkAsBefore: bool = not(laterTurnover)
+  val allSafety: bool = onePass and birthInStepB and noOverwrite and bornCompleted and issuanceSizes and closeWorkAsBefore
 
   // Witnesses (expected to be violated in FIXED: the states are reachable).
   val noStepBBirth: bool = OWNERS.forall(o => bornBy.get(o) != "stepB")
   val noBackstopBirth: bool = OWNERS.forall(o => bornBy.get(o) != "backstop")
   val noSecondLedgerBoundary: bool = not(boundary == 2 and stage == "done" and ledger and passes == 1)
+  // The close after a first fence step B wrote sizes; a third boundary decides on step B.
+  val noBirthFenceClose: bool = not(matured and firstFence == "retention" and not(sizingRefused))
+  val noThirdLedgerBoundary: bool = not(boundary == 3 and stage == "done" and ledger and passes == 1)
 }
