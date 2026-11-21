@@ -7322,7 +7322,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 					const roleData = creatorClosedPromotionRoleData(forward);
 					const owner = snapshotInventory.owner;
 					const required = currentCreatorMaintenanceRequiresSnapshotReceiptCapture(forward.reader.generations.length,
-						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch);
+						owner, images.ahe.value.control, forward.currentTrust.currentEpoch);
 					const authenticated = !required ? undefined : forward.certificates.length === 0 && forward.installed.length !== 0
 						? installedPromotionSnapshotTurnoverInventory(snapshotInventory) : selectAuthenticatedSnapshotTurnoverInventory({
 						predecessorTrust: forward.predecessorTrust, recoveryRoleTransfer: forward.certificates[0]?.transfer ?? null,
@@ -7442,7 +7442,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 				forward.reader.generations.length,
 				snapshotInventory.owner,
-				ahe.value.control?.completed,
+				ahe.value.control,
 				currentTrust.currentEpoch
 			)
 		) {
@@ -16052,23 +16052,31 @@ function selectCurrentSnapshotTurnoverInventory(
  * Missing lookup remains unknown; this predicate grants no retirement authority.
  * @param generationCount - Full held native generation census.
  * @param owner - Original globally bounded snapshot owner status.
- * @param completed - Original captured coordinator completion, not a label grant.
+ * @param control - Original captured coordinator control (its completion and sequence), not a label grant.
  * @param currentEpoch - Same held source's current trust epoch.
  * @returns Whether the original lookup loop must populate its bounded result.
  */
 function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 	generationCount: number,
 	owner: Pick<SnapshotRecoveryRoleInventory["owner"], "recoveryScopes" | "limits">,
-	completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null | undefined,
+	control: Readonly<{ sequence: number; completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null }> | null | undefined,
 	currentEpoch: number
 ): boolean {
+	const completed = control?.completed;
 	return (
 		generationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2 ||
 		owner.recoveryScopes >= owner.limits.maxRecoveryScopes ||
 		// At the first successor the authenticated union has only its current
 		// inherited snapshot, not a mature two-rollback transfer. Classification
 		// fences may be completed here but cannot create turnover eligibility.
-		(currentEpoch >= 2 && completed?.domains !== undefined && completed.throughEpoch + 1 === currentEpoch)
+		// A fence of the previous epoch requires it when the coordinator wrote it
+		// (its participant domains) or when it is the control's FIRST fence
+		// (sequence 1): the retention path's step B now writes that birth fence
+		// without domains (Track 47 (ii)), and the close after it meets the first
+		// mature recovery certificate, which only this turnover sizes. A later
+		// step-B fence keeps the close free of it, as before.
+		(currentEpoch >= 2 && control != null && completed != null && completed.throughEpoch + 1 === currentEpoch &&
+			(completed.domains !== undefined || control.sequence === 1))
 	);
 }
 
@@ -16094,7 +16102,7 @@ export function readProspectiveCreatorSnapshotTurnoverForSizing(proof: CreatorIs
 		return Object.freeze({ ok: false, reason: "MAINTENANCE_TURNOVER_MIGRATION_UNAVAILABLE" });
 	const fullPool = owner.recoveryScopes >= owner.limits.maxRecoveryScopes;
 	if (!currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
-		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch
+		forward.reader.generations.length, owner, capture.ahe.control, capture.currentTrust.currentEpoch
 	)) return Object.freeze({ ok: true, required: false,
 		survivingScopes: Object.freeze(inventory.scopes.map(row => row.scope)), retiringScopes: Object.freeze([]) });
 	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(capture.closeHold, {
