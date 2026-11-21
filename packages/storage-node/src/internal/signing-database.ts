@@ -188,7 +188,8 @@ export class SqliteSigningDatabase {
 		this.#filename = filename;
 		const identity = statSync(filename);
 		this.#fileIdentity = { dev: identity.dev, ino: identity.ino };
-		this.#reads = new SqliteNativeReadReservationOwner(filename);
+		// No disposable session here: the per-move signing image reservation reuses one idle connection.
+		this.#reads = new SqliteNativeReadReservationOwner(filename, undefined, { keepIdle: true });
 	}
 
 	/** Each physical alias must independently present the original native custody. */

@@ -11,8 +11,9 @@
 //   fix        - the implementation: a cleanly released connection is kept idle; the next acquisition
 //                reuses it only while the path still names the file it opened (device and inode),
 //                else closes it and opens fresh, which refuses a lost store; close() closes it.
-//   fresh      - the pre-fix rule: every acquisition opens (and every release closes) a connection.
-//                Safe, but one open per acquisition: violates opensBounded (the per-move cost).
+//   fresh      - the pre-fix rule (and the rule every owner that does not opt in keeps): every
+//                acquisition opens (and every release closes) a connection. Safe, but one open per
+//                acquisition: violates opensBounded (the per-move cost).
 //   noIdentity - broken control: reuses the idle connection without the identity check. After a
 //                replacement it holds exclusion on the old file (violates exclusionOnNamedFile); after
 //                a loss it "reserves" a store that no longer exists instead of refusing.
