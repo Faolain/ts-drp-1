@@ -19,6 +19,7 @@ import {
 	normalizeSettlementSourceAuthorities,
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "./contract.js";
+import { potentialEntryCharge } from "./potential-entry-width.js";
 import { durablePreimageHeader } from "./preimage-header.js";
 import { settlementReserveRowWidths } from "./settlement-reserve-width.js";
 import {
@@ -334,10 +335,11 @@ const WIDEST_HANDED_BACK = Object.freeze({fromIntent: Number.MAX_SAFE_INTEGER, r
 
 /**
  * The four fixed entry alternatives a potential custody row may end as (the widest is charged): manual
- * review, frontier expiry, refused-replay hand-back, replaced-source transform. Pinned by
- * tests/potential-entry-widths.test.ts, which fails if a field is added here without it.
+ * review, frontier expiry, refused-replay hand-back, replaced-source transform. Their charge is a codec
+ * constant (potential-entry-width.ts). Pinned by tests/potential-entry-widths.test.ts, which fails if a
+ * field is added here without it.
  */
-export const ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES = Object.freeze([
+const ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES = Object.freeze([
 	Object.freeze({ disposition: "manual-review", replacementSequence: null }),
 	Object.freeze({ disposition: "expire", replacementSequence: null, sourceResolutionKind: "frontier" }),
 	Object.freeze({ disposition: "expire", replacementSequence: null, handedBack: WIDEST_HANDED_BACK }),
@@ -348,48 +350,6 @@ export const ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES = Object.freeze([
 		sourceResolutionScope: "replaced-source",
 	}),
 ]);
-type IssuancePotentialEntryCharge = Readonly<{
-	widths: readonly number[];
-	width: number;
-	shape: IssuanceUnsignedCanonicalShape;
-}>;
-let potentialEntryCharge: IssuancePotentialEntryCharge | undefined;
-/**
- * Each potential-row entry alternative's width with its four unknown source fields at their widest
- * (a safe-integer sequence and three 32-byte digests), the widest of them, and the widest shape. These
- * depend only on the codec, so they are computed once.
- * @returns The widths (in ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES order), their maximum and the shape.
- */
-export function issuancePotentialEntryCharge(): IssuancePotentialEntryCharge {
-	if (potentialEntryCharge !== undefined) return potentialEntryCharge;
-	const digest = 1 + unsignedVaruintWidth(32) + 32;
-	const integer = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength;
-	const leaf = Object.freeze({ items: 1, maxDepth: 0 });
-	const widths = ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES.map((entryFields) =>
-		unsignedRecordWidth(entryFields, {
-			sourceSequence: integer,
-			sourceDigest: digest,
-			sourceContextDigest: digest,
-			sourceResolutionDigest: digest,
-		})
-	);
-	const shapes = ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES.map((entryFields) =>
-		unsignedRecordShape(entryFields, {
-			sourceSequence: leaf,
-			sourceDigest: leaf,
-			sourceContextDigest: leaf,
-			sourceResolutionDigest: leaf,
-		})
-	);
-	return (potentialEntryCharge = Object.freeze({
-		widths: Object.freeze(widths),
-		width: Math.max(...widths),
-		shape: Object.freeze({
-			items: Math.max(...shapes.map((shape) => shape.items)),
-			maxDepth: Math.max(...shapes.map((shape) => shape.maxDepth)),
-		}),
-	}));
-}
 
 /** An entry a refused replay may still hand back: an unreplaced, unresolved rebase/transform decision
  * (the contract's one-way hand-back arrival, assertSettlementPlanProgressTransition). */
@@ -483,8 +443,12 @@ export function issuanceSourceCustodyPlanResourceForSizing(scope: DurableIssueSc
 	// A potential row ends in manual review, resolved from the settlement frontier (expire plus the
 	// frontier kind), handed back by a refused replay (expire plus the widest handedBack), or replaced
 	// with its source resolved as a replaced source; the widest is charged.
-	// The alternatives and their widths are codec constants (issuancePotentialEntryCharge).
-	const { width: entryWidth, shape: entryShape } = issuancePotentialEntryCharge();
+	// The alternatives and their widths are codec constants (potential-entry-width.ts).
+	const { width: entryWidth, shape: entryShape } = potentialEntryCharge(
+		ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES,
+		unsignedRecordWidth,
+		unsignedRecordShape
+	);
 	// Potential rows need not be current APPs. Counting all of them is a positive
 	// bound only; actual retention must still authenticate and classify each row.
 	for (let index = 0; index < maxSourceCount; index++) { entryWidths.push(entryWidth); entryShapes.push(entryShape); }
