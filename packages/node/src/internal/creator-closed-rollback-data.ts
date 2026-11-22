@@ -14916,9 +14916,11 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<
 					compiler.product(receivedCount, compiler.subtract(compiler.references(descriptorTemplate).items, compiler.references(localDescriptor).items))),
 				compiler.references(descriptorTemplate).maxDepth);
 		};
-		yield;
 		const groupRows = groupEntries.map((_, index) => descriptorRows(index, descriptorEligibility[index]!));
 		const successorDescriptorCount = inputNumber("journal.successor.count", current.successorFenceCount);
+		// The stage turn sits after the descriptor statements (localDescriptor .. successorDescriptorCount),
+		// which the classifier page geometry test runs on their own as one straight-line block.
+		yield;
 		const successorDescriptors = array(successorDescriptorCount,
 			descriptor(inputNumber("journal.successor.frame", journal.successorFenceFrameByteLength)));
 		const prefixes = tuple([...groupRows, successorDescriptors].map(group => record({scope: journalScope,
