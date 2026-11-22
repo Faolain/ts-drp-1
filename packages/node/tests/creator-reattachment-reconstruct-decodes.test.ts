@@ -1,6 +1,6 @@
-import type { DetachedClosureCandidate } from "@ts-drp/control-plane";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
+import type { DetachedClosureCandidate } from "@ts-drp/control-plane";
 import { digestBlob } from "@ts-drp/storage";
 import { afterEach, describe, expect, it } from "vitest";
 

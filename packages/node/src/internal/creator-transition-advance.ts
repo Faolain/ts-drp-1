@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import type { DetachedClosureCandidate } from "@ts-drp/control-plane";
 import { inspectCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-advance";
 import { inspectBoundedCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-checkpoint-advance";
@@ -169,26 +170,62 @@ export const CREATOR_CHECKPOINT_PROOF_MAX_BYTES = encodeCanonical(checkpointProo
  * callers still open the complete signed point with the original verifier. */
 export function reconstructCreatorReattachmentCheckpoint(closure: CreatorTransitionClosure): Uint8Array | undefined {
 	try {
-		const proof = uniqueCreatorTransitionCandidate(closure.candidates, CHECKPOINT_PROOF_KIND);
-		const acl = uniqueCreatorTransitionCandidate(closure.candidates, "drp-v3-latched-acl");
+		// One decode per candidate, inside this call only: it answers the three selections
+		// (uniqueCreatorTransitionCandidate's decode-only rule) and, through its exactness, the
+		// canonical-form reads of the selected records (canonicalCreatorDataRecord's rule).
+		const parsed = closure.candidates.map(candidate => parseReattachmentCandidate(candidate.bytes));
+		const unique = (kind: string): number | undefined => {
+			let found: number | undefined, count = 0;
+			parsed.forEach((entry, index) => { if (entry !== undefined && entry.record.kind === kind) { found = index; count++; } });
+			return count === 1 ? found : undefined;
+		};
+		const canonical = (index: number | undefined): Readonly<Record<string, unknown>> | undefined => {
+			const entry = index === undefined ? undefined : parsed[index], candidate = index === undefined ? undefined : closure.candidates[index];
+			return entry === undefined || candidate === undefined ? undefined
+				: entry.exact ? entry.record : canonicalCreatorDataRecord(candidate.bytes);
+		};
+		const proofIndex = unique(CHECKPOINT_PROOF_KIND), aclIndex = unique("drp-v3-latched-acl");
+		const proof = proofIndex === undefined ? undefined : closure.candidates[proofIndex];
+		const acl = aclIndex === undefined ? undefined : closure.candidates[aclIndex];
 		if (proof === undefined || acl === undefined || proof.bytes.byteLength > CREATOR_CHECKPOINT_PROOF_MAX_BYTES ||
 			!exactCreatorTransitionOccurrence(closure.closure, proof) || !exactCreatorTransitionOccurrence(closure.closure, acl)) return undefined;
-		const record = capturePromotionRecord(canonicalCreatorDataRecord(proof.bytes), ["kind", "version",
+		const record = capturePromotionRecord(canonical(proofIndex), ["kind", "version",
 			"exactCanonicalPredecessorTrustStateRecordBytes", "exactCanonicalPredecessorSettlementBytes"]);
 		if (record === undefined || record.kind !== CHECKPOINT_PROOF_KIND || record.version !== 1) return undefined;
 		const trust = capturePromotionBytes(record.exactCanonicalPredecessorTrustStateRecordBytes, 8192),
 			settlement = capturePromotionBytes(record.exactCanonicalPredecessorSettlementBytes, CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES);
 		if (trust === undefined || settlement === undefined) return undefined;
-		const current = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state"),
-			currentEpoch = current === undefined ? undefined : canonicalCreatorDataRecord(current.bytes)?.currentEpoch,
+		const currentIndex = unique("drp-anchor-trust-state"),
+			currentEpoch = canonical(currentIndex)?.currentEpoch,
 			previousEpoch = canonicalCreatorDataRecord(trust)?.currentEpoch;
 		// An adjacent successor can retain an older immutable proof reference.
 		// It is not that successor's checkpoint representation.
 		if (typeof currentEpoch !== "number" || previousEpoch !== currentEpoch - 1 ||
-			canonicalCreatorDataRecord(acl.bytes)?.epoch !== previousEpoch) return undefined;
+			canonical(aclIndex)?.epoch !== previousEpoch) return undefined;
 		return encodeCreatorReattachmentCheckpoint({exactCanonicalPredecessorTrustStateRecordBytes: trust,
 			exactCanonicalPredecessorSettlementBytes: settlement, exactCanonicalPredecessorAclBytes: acl.bytes});
 	} catch {return undefined;}
+}
+
+/**
+ * One reattachment candidate's single decode: the decoded record (as decodeCanonical returns it:
+ * decodeCanonicalExactness decodes the same value with the same limits and errors) and whether
+ * that decode proved canonical form. A view whose length or backing could be intercepted keeps
+ * the original decode and leaves the canonical-form read to canonicalCreatorDataRecord.
+ * @param bytes - One candidate's bytes.
+ * @returns The record and its exactness, or undefined for a non-record or a refused decode.
+ */
+function parseReattachmentCandidate(bytes: Uint8Array): Readonly<{ record: Readonly<Record<string, unknown>>; exact: boolean }> | undefined {
+	try {
+		const plain = bytes instanceof Uint8Array && Object.getPrototypeOf(bytes) === Uint8Array.prototype &&
+			!["buffer", "byteLength", "byteOffset", "length"].some(name => Object.hasOwn(bytes, name)) && bytes.buffer instanceof ArrayBuffer;
+		const { value, exact } = plain ? decodeCanonicalExactness(bytes) : { value: decodeCanonical(bytes), exact: false };
+		return value !== null && typeof value === "object" && !Array.isArray(value)
+			? { record: value as Readonly<Record<string, unknown>>, exact }
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** A signed remote point carries snapshot authority independently of the local
