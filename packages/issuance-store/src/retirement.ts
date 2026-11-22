@@ -20,6 +20,7 @@ import {
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "./contract.js";
 import { durablePreimageHeader } from "./preimage-header.js";
+import { settlementReserveRowWidths } from "./settlement-reserve-width.js";
 import {
 	type DurableIssueCommit,
 	type DurableIssueScope,
@@ -1065,12 +1066,39 @@ export function issuanceSettlementReserveSource(
 	const outbox = { ...scope, authorSequence: source.authorSequence, digest: source.digest, publishState: "published" };
 	return Object.freeze({
 		rowCount: 2,
-		logicalBytes: encodeCanonical(source, unsignedEncodingLimits).byteLength +
-			(source.signature === undefined ? SETTLEMENT_RESERVE_SIGNATURE_BYTES : 0) +
-			encodeCanonical(outbox, unsignedEncodingLimits).byteLength + SETTLEMENT_RESERVE_PLAN_ENTRY_BYTES +
-			SETTLEMENT_RESERVE_SCALAR_BYTES + maxDependencies * SETTLEMENT_RESERVE_DEPENDENCY_BYTES + 1 +
-			unsignedVaruintWidth(maxDependencies),
+		logicalBytes: settlementReserveSourceBytes(
+			encodeCanonical(source, unsignedEncodingLimits).byteLength,
+			source.signature === undefined,
+			encodeCanonical(outbox, unsignedEncodingLimits).byteLength,
+			maxDependencies
+		),
 	});
+}
+
+/**
+ * One own row's reserved bytes from its row and outbox row widths (issuanceSettlementReserveSource's sum).
+ * @param sourceWidth - The row's canonical width.
+ * @param unsigned - Whether the row still lacks its signature.
+ * @param outboxWidth - Its published outbox row's canonical width.
+ * @param maxDependencies - The room's dependency bound.
+ * @returns The reserved bytes.
+ */
+function settlementReserveSourceBytes(
+	sourceWidth: number,
+	unsigned: boolean,
+	outboxWidth: number,
+	maxDependencies: number
+): number {
+	return (
+		sourceWidth +
+		(unsigned ? SETTLEMENT_RESERVE_SIGNATURE_BYTES : 0) +
+		outboxWidth +
+		SETTLEMENT_RESERVE_PLAN_ENTRY_BYTES +
+		SETTLEMENT_RESERVE_SCALAR_BYTES +
+		maxDependencies * SETTLEMENT_RESERVE_DEPENDENCY_BYTES +
+		1 +
+		unsignedVaruintWidth(maxDependencies)
+	);
 }
 
 /**
@@ -1134,10 +1162,19 @@ export function issuanceSettlementReplacementReserveCharge(
 	const fixed = issuanceSettlementReserveFixed(hasPlan, maxDependencies);
 	let rowCount = fixed.rowCount;
 	let logicalBytes = fixed.logicalBytes;
+	// unsignedRowsWidth just encoded every row under the same limits: an ordinary row's widths follow from the
+	// codec's width rules (settlement-reserve-width.ts); any other row is encoded as before.
+	const measure = sources.length === 0 ? undefined : settlementReserveRowWidths(scope);
 	for (const source of sources) {
-		const charge = issuanceSettlementReserveSource(scope, source, maxDependencies);
-		rowCount += charge.rowCount;
-		logicalBytes += charge.logicalBytes;
+		const widths = measure?.(source);
+		if (widths === undefined) {
+			const charge = issuanceSettlementReserveSource(scope, source, maxDependencies);
+			rowCount += charge.rowCount;
+			logicalBytes += charge.logicalBytes;
+		} else {
+			rowCount += 2;
+			logicalBytes += settlementReserveSourceBytes(widths.source, !widths.signed, widths.outbox, maxDependencies);
+		}
 	}
 	const refused = issuanceSettlementReserveRefusal(final, { rowCount, logicalBytes });
 	if (refused !== undefined)
