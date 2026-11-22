@@ -17783,19 +17783,15 @@ async function issueReplacementBatch(
 		const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(registration));
 		if (maintenance?.readBoundedRecoveryCensus === undefined)
 			throw new TypeError("replacement source is outside its native issuance custody");
-		// One census for the chunk; every row is checked against it as against its own read.
-		const census = await maintenance.readBoundedRecoveryCensus({
-			objectId: scope.objectId,
-			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
-		});
+		// One census for the chunk and one custody check after it; every row is checked against it as
+		// against its own read.
+		const quoted = await chunkReplacementSignContexts(registration, rows.map((row) => row.input), custody, maintenance);
 		let context: Readonly<{ expectedIssuanceImageDigest?: string; expectedIssuanceControlBytes?: Uint8Array | null }> | undefined;
-		for (const row of rows) {
-			const quoted = await ownedReplacementSignContext(registration, row.input, census);
+		for (const own of quoted)
 			context ??= ObjectFreeze({
-				expectedIssuanceImageDigest: quoted.expectedIssuanceImageDigest,
-				expectedIssuanceControlBytes: quoted.expectedIssuanceControlBytes,
+				expectedIssuanceImageDigest: own.expectedIssuanceImageDigest,
+				expectedIssuanceControlBytes: own.expectedIssuanceControlBytes,
 			});
-		}
 		const issuer = createAdmissionBoundTransactionalVertexIssuer({
 			author: scope.author,
 			preparedBlueprintAdmission: registration.payload.admission,
@@ -19340,12 +19336,51 @@ function deriveOwnedReplacement(
 	return derived;
 }
 
+/** The recovery censuses a drain chunk read and then checked its replacement custody after (module-private). */
+const custodyCheckedChunkCensuses = new WeakSet<object>();
+
+/**
+ * A batched drain chunk's sign contexts: ONE recovery census read, ONE custody check after it, then every
+ * row's context derived from that census (ownedReplacementSignContext with the shared census). With the
+ * shared census a row's derivation reads nothing and awaits nothing, so the one check after the read covers
+ * every row as each row's own pair of checks did (two checks per row before). Each row is still checked
+ * inside the batched transaction before its signature and twice at its delivery: those checks are not made
+ * inside any snapshot this check read, so they stay per row.
+ * @param registration - The live plane issuing the chunk.
+ * @param inputs - The chunk's captured replacement inputs, all held under `custody`.
+ * @param custody - The one native replacement custody held for the chunk.
+ * @param maintenance - The plane's original issuance store maintenance (its bounded recovery census).
+ * @returns Each row's sign context, in order.
+ */
+async function chunkReplacementSignContexts(
+	registration: V3PlaneRegistration,
+	inputs: readonly CapturedLocalIssueInput[],
+	custody: LocalReplacementCustody,
+	maintenance: NonNullable<ReturnType<typeof durableIssuancePruningMaintenanceForStore>>
+): Promise<readonly DurableIssueSignContext[]> {
+	if (maintenance.readBoundedRecoveryCensus === undefined)
+		throw new TypeError("replacement source is outside its native issuance custody");
+	for (const input of inputs)
+		if (input.settlementCustody !== custody) throw new TypeError("a replacement chunk shares one custody");
+	const census = await maintenance.readBoundedRecoveryCensus({
+		objectId: registration.issuanceScope.objectId,
+		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
+	});
+	if (!currentRegistration(registration)) throw new TypeError("replacement source owner was revoked");
+	await custody.check();
+	custodyCheckedChunkCensuses.add(census);
+	const contexts: DurableIssueSignContext[] = [];
+	for (const input of inputs) contexts.push(await ownedReplacementSignContext(registration, input, census));
+	return ObjectFreeze(contexts);
+}
+
 /** Captures mechanical source/plan currency for the existing native reservation. */
 async function ownedReplacementSignContext(
 	registration: V3PlaneRegistration,
 	input: CapturedLocalIssueInput,
-	// One census a batched chunk read once for all its rows (own-object sources only); every row is
-	// still checked against it exactly as against its own read.
+	// One census a batched chunk read once for all its rows and checked its custody after
+	// (chunkReplacementSignContexts; own-object sources only); every row is still checked against it
+	// exactly as against its own read.
 	sharedCensus?: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus
 ): Promise<DurableIssueSignContext> {
 	const selected = input.settlementSource;
@@ -19367,6 +19402,8 @@ async function ownedReplacementSignContext(
 	)
 		throw new TypeError("replacement source is outside its native issuance custody");
 	if (sharedCensus !== undefined && externalSource) throw new TypeError("a shared replacement census is own-object only");
+	if (sharedCensus !== undefined && !custodyCheckedChunkCensuses.has(sharedCensus))
+		throw new TypeError("a shared replacement census was not custody-checked after its read");
 	const census =
 		sharedCensus ??
 		(await maintenance.readBoundedRecoveryCensus({
@@ -19374,17 +19411,21 @@ async function ownedReplacementSignContext(
 			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
 		}));
 	if (!currentRegistration(registration)) throw new TypeError("replacement source owner was revoked");
-	await input.settlementCustody?.check();
 	let sourceCensus = census;
-	if (externalSource) {
-		if (sourceMaintenance?.readBoundedRecoveryCensus === undefined)
-			throw new TypeError("replacement source is outside its native issuance custody");
-		sourceCensus = await sourceMaintenance.readBoundedRecoveryCensus({
-			objectId: selected.row.scope.objectId,
-			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
-		});
+	// A row's own read is followed by its own custody checks. A chunk's shared census already was
+	// (chunkReplacementSignContexts), and the rest of this derivation reads nothing.
+	if (sharedCensus === undefined) {
+		await input.settlementCustody?.check();
+		if (externalSource) {
+			if (sourceMaintenance?.readBoundedRecoveryCensus === undefined)
+				throw new TypeError("replacement source is outside its native issuance custody");
+			sourceCensus = await sourceMaintenance.readBoundedRecoveryCensus({
+				objectId: selected.row.scope.objectId,
+				limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
+			});
+		}
+		await input.settlementCustody?.check();
 	}
-	await input.settlementCustody?.check();
 	const row = sourceCensus.rows.issued.find(
 		(candidate) =>
 			candidate.author === selected.row.scope.author &&
