@@ -405,6 +405,31 @@ A guard experiment (diag `diag/tooc-writer-guard`: no slice turn while this thre
 writer) did not fix the issuance-admission collisions. The holder spans other genuine host turns
 too, so the collisions come from the default, not from slicing alone.
 
+### Rejoin completion release under the default (open)
+
+`creator-rejoin-recovery-composition`, "releases completion after its final consumer ...: false",
+expects the revoked member's epoch-2 closed membership to be `missing` at epoch 11. Under the
+default it is `present`. Probes on diag `diag/tooc-rejoin-probe` (box runs `tooc-rejoin-p1` and
+`tooc-rejoin-p2`):
+
+| Scheduled lull | Result | Membership before an explicit lull | Explicit lulls at epoch 11 |
+|---|---|---|---|
+| both roles (default) | fails 3 of 3 | `present` | `maintained` 3 times; it never converges or releases |
+| both off | passes 2 of 2 | `missing` | `maintained`, then `not-needed` |
+| creator off only | passes | `missing` | `not-needed` |
+| member off only | passes | `missing` | `maintained`, then `not-needed` |
+
+With both lulls on, the member's lull runs settling passes (`recipient-lull-turnover-settle`,
+settled) at epochs 5, 7 and 9, before each skip install's own turnover. With the creator's lull
+off, the member's lull is not due at 5 and 7. With the member's lull off, only the installs'
+turnovers run. Either way the epoch-2 membership is released. So a member's settling lull passes,
+when they run before the install's turnover, leave the epoch-2 closed membership retained. Later
+lulls run passes each time and release nothing. This is a real retention difference, and possibly
+recurring lull work, not a timing race. The test is not opted out. A run at the base 870f4a36c with
+the lull forced on (diag `diag/tooc-rejoin-base`, box run `tooc-rejoin-base1`, pending) decides
+whether browser hosts, whose binding already defaults the lull on, have it today, or whether this
+track's slicing introduced it.
+
 ### Co-located lulls overlap (open)
 
 With the default on, a creator's lull and a member's lull in the same process run at the same time.
