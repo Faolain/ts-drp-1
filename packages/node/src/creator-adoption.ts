@@ -1163,27 +1163,39 @@ function sameReceivedTurnoverBoundary(left: ReceivedTurnoverBoundary, right: Rec
  * below the received epoch minus that bound that nothing else protects (the retirement
  * control's protected scopes) loses its header's protection inside the install's
  * turnover, which retires it. While the journal holds one, the install turns over.
- * Observation only; an unavailable read turns over. */
-async function receivedWindowEdgeScopeRetained(source: CreatorRecipientSource): Promise<boolean> {
+ * A settling lull reads the same scopes at the same head (its current epoch is the one the
+ * install receives from) and runs one more pass while they remain: once its completed pass
+ * has unprotected such an empty header, its next pass retires it (runReceivedRecoveryTurnoverPass).
+ * Observation only. Returns the retained edge scopes (JSON [objectId, epoch, anchor]), or
+ * undefined when the read is unavailable. */
+async function receivedWindowEdgeScopes(source: CreatorRecipientSource): Promise<ReadonlySet<string> | undefined> {
 	const edge = source.currentTrust.currentEpoch + 1 - AHE_BOUNDED_READ_LIMITS.maxObjectGenerations;
-	if (edge < 1) return false;
+	if (edge < 1) return new Set();
 	try {
 		const read = await source.liveJournalStore.readRetirementImage?.({objectId: source.objectId});
-		if (read === undefined || !read.ok) return true;
+		if (read === undefined || !read.ok) return undefined;
 		const protectedScopes = read.value.control?.completed?.protectedScopes ?? [];
+		const retained = new Set<string>();
 		for (const bytes of read.value.canonicalRows) {
 			const frame = decodeCanonical(bytes);
 			if (!Array.isArray(frame) || frame[0] !== "scopes") continue;
 			const key: unknown = frame[1];
-			if (!Array.isArray(key) || typeof key[1] !== "number" || typeof key[2] !== "string") return true;
+			if (!Array.isArray(key) || typeof key[1] !== "number" || typeof key[2] !== "string") return undefined;
 			const epoch = key[1];
 			if (epoch >= 1 && epoch <= edge && !protectedScopes.some(scope =>
-				scope.objectId === key[0] && scope.epoch === epoch && scope.anchorDigest === key[2])) return true;
+				scope.objectId === key[0] && scope.epoch === epoch && scope.anchorDigest === key[2]))
+				retained.add(JSON.stringify([key[0], epoch, key[2]]));
 		}
-		return false;
+		return retained;
 	} catch {
-		return true;
+		return undefined;
 	}
+}
+
+/** The one predicate the install's skip and the lull's settle share: the received successor
+ * would push a retained closed scope out of the window (an unavailable read counts). */
+function receivedWindowEdgeScopeRetained(scopes: ReadonlySet<string> | undefined): boolean {
+	return scopes === undefined || scopes.size > 0;
 }
 
 /** The closed journal scopes that still hold accepted entries (the physical replay detail
@@ -1258,9 +1270,19 @@ async function settlementSourceHeldIn(source: CreatorRecipientSource, removed: R
  * next lull, and the rows, their settlement entries and the unsettled epoch they carry
  * outlived the settlement window by one epoch. A further pass runs only when a drained
  * scope still holds an own settlement source as a protected hole (settlementSourceHeldIn):
- * a member with no own held row (receive-only) pays no extra pass.
- * `settled`: no such source remains. An unreadable journal or the pass bound leaves it
- * false, so the caller records no boundary and the install turns over as before. */
+ * a member with no own held row (receive-only) pays no extra pass for it.
+ *
+ * The install also turns over while a closed scope it would push out of the window is
+ * retained (receivedWindowEdgeScopeRetained), so the lull settles to that same predicate:
+ * a pass whose completed checkpoint unprotected an empty edge header leaves the header to a
+ * next pass, which retires it. That next pass was the own-source pass above until the
+ * retention decision took its issuance holes from the journal it leaves (f8d0acf6): its first
+ * pass releases the own rows, so the own-source pass no longer runs, and without this the
+ * header stayed for the install's turnover at every epoch of a full window.
+ * `settled`: no such source remains and no edge scope is retained. An unreadable journal, an
+ * edge scope that a further pass left unchanged, or the pass bound leaves it false
+ * (the edge ones observed as `recipient-lull-edge-unsettled`), so the caller records no
+ * boundary and the install turns over as before. */
 type ReceivedTurnoverPassInput = Readonly<{
 	source: CreatorRecipientSource;
 	snapshotStore: SnapshotRecoveryStore<SnapshotVerificationReceipt>;
@@ -1275,7 +1297,10 @@ type ReceivedTurnoverPassState = {
 	readonly maxPasses: number;
 	pass: number;
 	detail: ReadonlySet<string> | undefined;
+	/** The retained window-edge scopes a completed settling pass left (JSON), when it asked for another. */
+	edge: string | undefined;
 	settled: boolean;
+	/** A completed settling pass asked for another (an own source or the window edge). */
 	drained: boolean;
 	done: boolean;
 	readonly retired: GenerationRecord[];
@@ -1295,7 +1320,7 @@ async function beginReceivedRecoveryTurnoverPasses(input: ReceivedTurnoverPassIn
 	finally {await releaseCreatorRecoveryReader(census, censusFailed, censusPrimary, "creator recipient signing census cleanup failed");}
 	return {maxPasses: 2 + epochs.size + AHE_BOUNDED_READ_LIMITS.maxObjectGenerations, pass: 0,
 		detail: input.settle === true ? await journalDetailScopes(input.source) : undefined,
-		settled: input.settle !== true, drained: false, done: false, retired: []};
+		edge: undefined, settled: input.settle !== true, drained: false, done: false, retired: []};
 }
 
 /** One original turnover pass (one sealed census, one reconciliation). Sets `state.done` at the end. */
@@ -1333,9 +1358,24 @@ async function runReceivedRecoveryTurnoverPass(input: ReceivedTurnoverPassInput,
 		const detail = state.detail;
 		const removed = new Set([...detail].filter(scope => !after.has(scope)));
 		// Settled unless a drained scope still holds an own settlement source (the
-		// member's own rows a further pass would release).
-		if (removed.size === 0 || !(await settlementSourceHeldIn(source, removed))) { state.settled = true; state.done = true; return; }
-		// One more pass decides the issuance on the drained journal.
+		// member's own rows a further pass would release) or the install's own predicate
+		// still holds (an edge scope a further pass retires).
+		const held = removed.size > 0 && await settlementSourceHeldIn(source, removed);
+		if (!held) {
+			const edge = await receivedWindowEdgeScopes(source);
+			if (!receivedWindowEdgeScopeRetained(edge)) { state.settled = true; state.done = true; return; }
+			// A further pass retires an edge header its predecessor unprotected; one that left
+			// the same edge scopes would leave them again (the install's turnover retires them).
+			const key = edge === undefined ? undefined : JSON.stringify([...edge].sort());
+			if (key === undefined || key === state.edge) {
+				observeEdgeUnsettled(input, key === undefined ? "unreadable" : "stalled", edge);
+				state.done = true;
+				return;
+			}
+			state.edge = key;
+			if (pass === state.maxPasses - 1) observeEdgeUnsettled(input, "bound", edge);
+		}
+		// One more pass decides the issuance on the drained journal (and retires the edge header).
 		state.detail = after;
 		state.drained = true;
 		if (pass === state.maxPasses - 1) state.done = true;
@@ -1346,6 +1386,20 @@ async function runReceivedRecoveryTurnoverPass(input: ReceivedTurnoverPassInput,
 		if (state.drained) { state.done = true; return; }
 		throw new TypeError("creator recipient bounded retirement did not stabilize");
 	}
+}
+
+/** A settling lull that ends with the window edge retained: no boundary is recorded and the
+ * install's turnover (the backstop) runs. Reported to the proof observer and the console, so a
+ * gate run shows each one. */
+function observeEdgeUnsettled(input: ReceivedTurnoverPassInput, reason: "bound" | "stalled" | "unreadable",
+	edge: ReadonlySet<string> | undefined): void {
+	const event = {kind: "recipient-lull-edge-unsettled", epoch: input.source.currentTrust.currentEpoch, reason,
+		scopes: edge === undefined ? null : [...edge].sort()};
+	try {
+		const observer = Reflect.get(globalThis, "__warmProofEvent");
+		if (typeof observer === "function") observer(event);
+		console.warn("::v3-lull-edge-unsettled", JSON.stringify(event));
+	} catch { /* Diagnostics never alter the original owner outcome. */ }
 }
 
 function observeTurnoverSettle(input: ReceivedTurnoverPassInput, state: ReceivedTurnoverPassState): void {
@@ -1739,7 +1793,7 @@ export async function receiveCreatorSuccessorAdoption(
 		if (reconciledBoundary !== undefined && !promoted && !checkpointRequested) {
 			const boundary = await captureReceivedTurnoverBoundary(source, input.snapshotStore, current.candidates);
 			if (boundary !== undefined && sameReceivedTurnoverBoundary(boundary, reconciledBoundary) &&
-				!(await receivedWindowEdgeScopeRetained(source))) {
+				!receivedWindowEdgeScopeRetained(await receivedWindowEdgeScopes(source))) {
 				observeReceivedTurnover("reconciled");
 				return false;
 			}
