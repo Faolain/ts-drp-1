@@ -3142,7 +3142,8 @@ describe("readiness-local journal geometry ownership", () => {
 		const owner = ts.createSourceFile("builder.ts", declaration("buildCreatorOrdinaryFinishingResourceProgramForSizing"),
 			ts.ScriptTarget.Latest, true).statements[0] as ts.FunctionDeclaration;
 		expect(owner.asteriskToken).toBeDefined();
-		const outer = owner.body!.statements.find(ts.isTryStatement)!;
+		// The build's own try block (after the observer's), which holds every stage.
+		const outer = owner.body!.statements.filter(ts.isTryStatement).at(-1)!;
 		const yields: ts.YieldExpression[] = [];
 		const visit = (node: ts.Node): void => {if (ts.isYieldExpression(node)) yields.push(node); ts.forEachChild(node, visit);};
 		visit(owner.body!);
