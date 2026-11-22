@@ -5,6 +5,9 @@ import * as contract from "../../issuance-store/src/contract.js";
 import * as issuanceTypes from "../../issuance-store/src/types.js";
 import * as preimageHeader from "../../issuance-store/src/preimage-header.js";
 import * as verifiedOnce from "../../issuance-store/src/verified-once.js";
+import * as canonicalKeyWidth from "../../issuance-store/src/canonical-key-width.js";
+import * as potentialEntryWidth from "../../issuance-store/src/potential-entry-width.js";
+import * as settlementReserveWidth from "../../issuance-store/src/settlement-reserve-width.js";
 import {captureIssuanceNativeSignInput, issuanceUnsignedSuccessorFenceRevisionDeltas,
 	issuanceUnsignedSuccessorFenceWidths} from "../../issuance-store/src/retirement.js";
 import {readCreatorOrdinaryPreimageCapacityForSizing} from "../src/internal/creator-closed-rollback-data.js";
@@ -168,8 +171,11 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 		const compiled=ts.transpileModule(oracleSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 		// 8d5fdaf5: retirement.ts also imports ./preimage-header.js and ./verified-once.js;
 		// the oracle resolves them to the genuine modules (unknown modules refuse).
+		// 62a0f817f..20e3f821f: and the codec width modules ./canonical-key-width.js, ./potential-entry-width.js and
+		// ./settlement-reserve-width.js.
 		const modules:Record<string,unknown>={"@ts-drp/canonical":canonical,"./contract.js":contract,"./types.js":issuanceTypes,
-			"./preimage-header.js":preimageHeader,"./verified-once.js":verifiedOnce};
+			"./preimage-header.js":preimageHeader,"./verified-once.js":verifiedOnce,"./canonical-key-width.js":canonicalKeyWidth,"./potential-entry-width.js":potentialEntryWidth,
+			"./settlement-reserve-width.js":settlementReserveWidth};
 		const exports:any={};new Function("exports","require",compiled)(exports,(name:string)=>{
 			if(!Object.hasOwn(modules,name))throw Error(`oracle module unavailable:${name}`);return modules[name];});
 		for(const sequence of [0,127,128]) for(const received of [false,true]) {

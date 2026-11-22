@@ -7360,6 +7360,8 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 		canonicalRowsShape: Readonly<Record<"ordinaryPending" | "ordinaryFinal" | "successorPending" | "successorFinal", {items: number; maxDepth: number}>>};
 	async function fixture(next = 2, retained = 2, foreign = true, presentControl = true) {
 		const codec = await import("../../issuance-store/src/retirement.js"), contract = await import("../../issuance-store/src/contract.js");
+		// 62a0f817f: the extracted widths read the codec's key and empty-record widths from their own module.
+		const widths = await import("../../issuance-store/src/canonical-key-width.js");
 		const path = new URL("../../issuance-store/src/retirement.ts", import.meta.url);
 		const file = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 		const extract = (name: string) => {
@@ -7378,7 +7380,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			// 1515daab: source-custody plan sizing and its native read bound joined the owner.
 			"sourceCustodyPlanWidths", "checkSourceCustodyNativeWidths",
 			"issuanceOrdinaryFinishingCapacityWidths",
-		].map(extract).join("\n")}\nissuanceOrdinaryFinishingCapacityWidths;`, {...codec, ...contract});
+		].map(extract).join("\n")}\nissuanceOrdinaryFinishingCapacityWidths;`, {...codec, ...contract, ...widths});
 		const scope = {objectId: "room", author: "1".repeat(64)}, foreignScope = {...scope, author: "2".repeat(64)};
 		const bytes = (selected: Scope, sequence: number, payload = "short") => encodeCanonical({kind: "drp-vertex", protocolMajor: 3,
 			...selected, authorSequence: sequence, epoch: 3, anchor: "a".repeat(64), dependencies: ["a".repeat(64)],
@@ -7409,7 +7411,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			array(children: readonly {items: number; maxDepth: number}[]): {items: number; maxDepth: number};
 			record(known: object, unknown: object): {items: number; maxDepth: number}}>(`${constant("invalid")}\n${constant("unsignedEncodingLimits")}\n${[
 			"unsignedCanonicalShape", "unsignedArrayShape", "unsignedRecordShape"].map(extract).join("\n")}\n
-			({shape: unsignedCanonicalShape, array: unsignedArrayShape, record: unsignedRecordShape});`, {...codec, ...contract});
+			({shape: unsignedCanonicalShape, array: unsignedArrayShape, record: unsignedRecordShape});`, {...codec, ...contract, ...widths});
 		return {codec, contract, owner, rows, scope, foreignScope, input, intent, signed, constant, extract, shapes};
 	}
 	function dominates(bound: Width, exact: Width) {
