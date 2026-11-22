@@ -26540,6 +26540,10 @@ export async function observeCreatorProtectedRecoveryRoles(
 		if (reader.head.kind !== "present") throw new RoleRefusal(roleFailure("ahe-empty", debt));
 		checkAbort(captured.signal);
 		const accounting = createCreatorClosedRollbackProofAccounting(reader.blobs);
+		// On Node the store answers synchronously, so the selection and each authentication below start
+		// a host task of their own once a background walk's slice is spent. Each still reads the image
+		// this bounded read captured; the final currency and floor checks refuse a moved one.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const { currentRows, pendingRows, publication } = selectProtectedRoleImage(reader, floor.state, captured.objectId);
 		const currentGeneration = currentRows[0] as GenerationRecord;
 		const used = new Set([...currentRows, ...pendingRows].map((g) => g.generationId));
@@ -26555,6 +26559,7 @@ export async function observeCreatorProtectedRecoveryRoles(
 				);
 		const pinRecord = record(captured.exactCanonicalPinnedGenesisTrustStateRecordBytes);
 		debt = { owner: "ahe", role: "current", objectId: captured.objectId, generationId: currentGeneration.generationId };
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		let current = await authenticateRole(
 			captured,
 			reader,
@@ -26573,6 +26578,7 @@ export async function observeCreatorProtectedRecoveryRoles(
 				objectId: captured.objectId,
 				generationId: pendingRows[0]?.generationId,
 			};
+			{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 			pending = await authenticateRole(
 				captured,
 				reader,
