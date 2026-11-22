@@ -3,6 +3,7 @@ import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { describe, expect, it } from "vitest";
+import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 // Execute the private production classifier and SAME-source owner statements.
 // Authenticated source custody and native ports are controlled premises here;
@@ -40,7 +41,9 @@ if (privateStart < 0 || privateEnd < privateStart) throw Error("PRIVATE_CLASSIFI
 const privateCallsite = source.slice(privateStart, privateEnd);
 function execute<T>(code: string, context: Record<string, unknown>): T {
 	const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
-	const imports = { decodeCanonical, encodeCanonical, compareBytes, record: decodeCanonical,
+	// The production owner takes a background slice turn between scopes (Track 50); outside a
+	// background walk it returns undefined, so the evaluated code runs as before.
+	const imports = { backgroundCheckpoint, decodeCanonical, encodeCanonical, compareBytes, record: decodeCanonical,
 		closedRetirementBytes: encodeCanonical, closedRetirementEqual: equal,
 		closedJournalNativeObservationEqual: equal, journalRetirementFrameDigest,
 		// Genuine target custody is a controlled premise of this source-owner

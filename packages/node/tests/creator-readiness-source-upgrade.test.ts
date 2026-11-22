@@ -4,6 +4,7 @@ import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonica
 import { openAuthorFenceOperation } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { applySettlementPlanEffect } from "../../issuance-store/src/contract.js";
 import { describe, expect, it } from "vitest";
+import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
 
 const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
@@ -56,6 +57,9 @@ function fixture() {
 		publishes++; events.push("publish"); registry.set(token, value);
 	}};
 	const context = {
+		// The production owner takes a background slice turn before each sizing call (Track 50);
+		// outside a background walk it returns undefined, so the evaluated code runs as before.
+		backgroundCheckpoint,
 		creatorOrdinaryIssuanceProofFacts: (value: object) => proofFacts.get(value),
 		creatorOrdinaryIssuanceSourceFacts: (value: object) => registry.get(value),
 		CREATOR_ORDINARY_PROOF_MAX_BYTES: maxBytes,
