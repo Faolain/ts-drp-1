@@ -3297,7 +3297,11 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(input: Readonly<{
 	try {
 		const pinBytes = input.exactCanonicalPinnedGenesisTrustStateRecordBytes, pin = canonicalCreatorDataRecord(pinBytes);
 		if (pin === undefined || !genuineRecoveryTrust(input.creatorTrust, pinBytes)) return undefined;
-		const carrier = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-anchor-trust-state"),
+		// One synchronous opener owns syntax for all of its selectors, including the closed-cut evidence's
+		// (this call's own reader, never kept past the call). Every selected candidate's exact bytes are
+		// still opened and authenticated below.
+		const syntax = createCreatorCanonicalSyntaxReader();
+		const carrier = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
 			value = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes);
 		if (!(value?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
 			!(value.detachedCurrentAnchorSignature instanceof Uint8Array)) return undefined;
@@ -3307,11 +3311,11 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(input: Readonly<{
 			compareBytes(carrier!.bytes, encodeCanonical({...pin, currentEpoch: trust.currentEpoch, currentAnchorDigest: trust.currentAnchorDigest,
 				exactCanonicalCurrentAnchorPreimageBytes: value.exactCanonicalCurrentAnchorPreimageBytes,
 				detachedCurrentAnchorSignature: value.detachedCurrentAnchorSignature})) !== 0) return undefined;
-		const evidence = openCreatorTransitionClosedCutEvidence({closure: input.closure, floorTrust: trust});
+		const evidence = openCreatorTransitionClosedCutEvidenceOwned({closure: input.closure, floorTrust: trust}, syntax);
 		const binding = evidence === undefined ? undefined : inspectCreatorClosedCutSuccessorBinding({successorTrust: trust,
 			exactCanonicalCutValueBytes: evidence.cut.bytes});
-		const acl = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-v3-latched-acl", trust.currentEpoch - 1),
-			projection = uniqueCreatorTransitionCandidate(input.closure.candidates, "v3-live-generation-2", trust.currentEpoch);
+		const acl = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-v3-latched-acl", trust.currentEpoch - 1, undefined, syntax),
+			projection = uniqueCreatorTransitionCandidate(input.closure.candidates, "v3-live-generation-2", trust.currentEpoch, undefined, syntax);
 		if (evidence === undefined || evidence.representation !== "settlement" || evidence.currentAclDigest === undefined ||
 			binding?.ok !== true || binding.cut.forwardPromotion !== undefined || acl === undefined || projection === undefined ||
 			!openCanonicalLatchedAclSnapshot({exactCanonicalLatchedAclBytes: acl.bytes, expectedAclDigest: evidence.currentAclDigest,
