@@ -5406,7 +5406,11 @@ const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, reco
 	// Outbox page reads the pending-publication walk made (publishPending's selection), and the rows
 	// they returned. On a browser store each read is a native page of up to 64 rows behind the
 	// filtered issuance store, each row validated against its issued closure.
-	publicationOutboxReads: 0, publicationOutboxRows: 0};
+	publicationOutboxReads: 0, publicationOutboxRows: 0,
+	// Rows the pending-publication walk marked published, and the registration tasks that marked more than
+	// one: each task holds the plane's one serial gate, so a task publishing several rows delays every
+	// queued issue, ingress and settlement task behind it.
+	publicationMarks: 0, publicationTasksOverOneRow: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
@@ -20340,6 +20344,7 @@ async function publishPending(
 			digest: new Uint8ArrayConstructor(row.digest),
 			scope: ObjectFreeze({ ...row.scope }),
 		});
+		v3SettlementWorkCounts.publicationMarks += 1;
 	} catch {
 		return egressFailure("publication-state-unknown", "v3 publication state is unknown");
 	}
@@ -20461,7 +20466,18 @@ function enqueuePendingPublication(registration: V3PlaneRegistration): Promise<V
 			admission
 		);
 	}
-	return enqueueRegistrationTask(registration, () => () => publishPending(registration), admission);
+	return enqueueRegistrationTask(
+		registration,
+		() => async () => {
+			const marksBefore = v3SettlementWorkCounts.publicationMarks;
+			try {
+				return await publishPending(registration);
+			} finally {
+				if (v3SettlementWorkCounts.publicationMarks - marksBefore > 1) v3SettlementWorkCounts.publicationTasksOverOneRow += 1;
+			}
+		},
+		admission
+	);
 }
 
 interface RetainedReplayPrefix {

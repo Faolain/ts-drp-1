@@ -576,6 +576,7 @@ async function rebaseDrainCost(count: number) {
 				replacementCustodyChecks: after.replacementCustodyChecks - before.replacementCustodyChecks,
 				publicationOutboxReads: after.publicationOutboxReads - before.publicationOutboxReads,
 				publicationOutboxRows: after.publicationOutboxRows - before.publicationOutboxRows,
+				publicationTasksOverOneRow: after.publicationTasksOverOneRow - before.publicationTasksOverOneRow,
 			};
 			const result = { count, installMs: Math.round(ms), perRowMs: Math.round(ms / count), plan, work };
 			process.stdout.write(`REBASE_DRAIN_COST ${JSON.stringify(result)}\n`);
@@ -657,6 +658,10 @@ it("a drain chunk checks its custody once for its sign contexts: N and 2N rows p
 // profile, 11 calls per install) and the room's publishAccepted called it once per accepted row plus a
 // final empty read. One walk now publishes the rows of the page it read, in order, each sent before it is
 // marked: outbox page reads per further row fall from one to the page's share.
+// Each pending-publication task still publishes at most one row (2026-11-22): a task holds the plane's
+// one serial gate, and a walk that published a whole page in one task held the member's own issue tasks
+// behind up to a page of sends and marks (Ryzen 1x: worst member issue 3.8 s against 2.1 s, and moves
+// not reaching the host). The page is cached on the registration and served one row per task.
 it("a drain publishes its accepted rows from one outbox page per walk: N and 2N rows", async () => {
 	const small = await rebaseDrainCost(4);
 	const large = await rebaseDrainCost(8);
@@ -664,6 +669,10 @@ it("a drain publishes its accepted rows from one outbox page per walk: N and 2N 
 	const perRow = (large.work.publicationOutboxReads - small.work.publicationOutboxReads) / 4;
 	process.stdout.write(`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`);
 	expect(perRow, "publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)").toBeLessThanOrEqual(0.5);
+	expect(
+		[small.work.publicationTasksOverOneRow, large.work.publicationTasksOverOneRow],
+		"pending-publication tasks that published more than one row (each holds the plane's serial gate)"
+	).toEqual([0, 0]);
 }, 1_500_000);
 
 // Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the
