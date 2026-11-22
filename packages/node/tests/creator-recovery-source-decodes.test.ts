@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { CREATOR_AUTHOR_SETTLEMENT_KIND } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { decodeCreatorReattachmentCheckpoint } from "@ts-drp/protocol-v3/creator-checkpoint";
@@ -149,5 +149,115 @@ describe("default recovery source opener decodes", () => {
 		// selections of N each: 9 + 1 + 2 + 6 x 7 = 54. Bound: the reconstruction's pass, the point, ONE selection
 		// decode per candidate and the two records = 2N + 5 (19).
 		expect(decodes).toBeLessThanOrEqual(2 * candidates + 5);
+	});
+
+	it("selects a signed-branch source's carrier, cut and commit QC with one selection decode per candidate", () => {
+		// The anchor-chain path (no evidence job): verifyCreatorRecoveryBranch, then
+		// openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch, whose carrier, cut and QC selections each decoded
+		// every candidate when no reader was passed. The chain, pin and checkpoint verifiers are controlled premises.
+		let checkpoints = 0;
+		const trust = {
+			objectId: "room",
+			currentEpoch: 5,
+			currentAnchorDigest: "h5",
+			genesisAnchorDigest: "h0",
+			profileId: "profile",
+		};
+		const opener = execute<(input: unknown) => { ok: boolean; reason?: string }>(
+			`${[
+				"failure",
+				"record",
+				"exactCandidate",
+				"capturePromotionClosure",
+				"verifyCreatorRecoveryBranch",
+				"openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch",
+				"openCreatorSnapshotRecoverySourceTrustOwned",
+			]
+				.map(declaration)
+				.join("\n")}
+			(input => openCreatorSnapshotRecoverySourceTrustOwned(input));`,
+			{
+				AHE_BOUNDED_READ_LIMITS,
+				CREATOR_AUTHOR_SETTLEMENT_KIND,
+				canonicalCreatorDataRecord,
+				capturePromotionArray,
+				capturePromotionBytes,
+				capturePromotionRecord,
+				capturePromotionRef,
+				createCreatorCanonicalSyntaxReader,
+				createCreatorClosedRollbackProofAccounting: (): { charge(): boolean } => ({ charge: (): boolean => true }),
+				decodeCanonical,
+				decodeCreatorReattachmentCheckpoint,
+				digestBlob,
+				encodeCanonical,
+				exactCreatorTransitionOccurrence,
+				genuineRecoveryTrust: () => true,
+				inspectCreatorHistoricalAnchorChain: (): unknown => ({
+					ok: true,
+					identities: [4, 3, 2, 1, 0].map((epoch) => ({ epoch, anchorDigest: `h${epoch}`, aclDigest: "acl" })),
+				}),
+				openCurrentAnchorTrust: (): unknown => ({
+					ok: true,
+					trust: { ...trust, currentEpoch: 0, currentAnchorDigest: "h0" },
+				}),
+				openCreatorCheckpointTrust: (): unknown => {
+					checkpoints++;
+					return { ok: false, reason: "fixture" };
+				},
+				openCreatorForwardPromotionCheckpointTrust: (): unknown => {
+					checkpoints++;
+					return { ok: false, reason: "fixture" };
+				},
+				reconstructCreatorReattachmentCheckpoint,
+				uniqueCreatorTransitionCandidate,
+			}
+		);
+		const records: unknown[] = [
+			{ ...trust, kind: "drp-anchor-trust-state", currentEpoch: 4, currentAnchorDigest: "h4" },
+			{
+				kind: "drp-hard-epoch-cut",
+				epoch: 3,
+				objectId: "room",
+				snapshotManifestDigest: "m3",
+				payload: new Uint8Array(512),
+			},
+			{ kind: "drp-seal-qc", epoch: 3, phase: "commit", payload: new Uint8Array(512) },
+			{ kind: "drp-v3-latched-acl", epoch: 3, members: ["a", "b"] },
+			...Array.from({ length: 3 }, (_, index) => ({ kind: `other-${index}`, epoch: 3, payload: new Uint8Array(512) })),
+		];
+		const candidates = records.map((value) => {
+			const bytes = encodeCanonical(value),
+				digest = digestBlob(bytes);
+			if (!digest.ok) throw Error("RECOVERY_SOURCE_DECODES_DIGEST");
+			return { bytes, ref: { digest: digest.value, byteLength: bytes.byteLength } };
+		});
+		const envelopes = [4, 3, 2, 1].map((epoch) => ({
+			objectId: "room",
+			exactCanonicalAnchorPreimageBytes: encodeCanonical({ epoch }),
+			detachedAnchorSignature: new Uint8Array(64),
+			exactCanonicalParametersCarrierBytes: encodeCanonical({ limit: 64 }),
+		}));
+		const input = {
+			currentTrust: trust,
+			closure: { candidates, closure: candidates.map((value) => value.ref) },
+			anchorChain: envelopes,
+			exactCanonicalPinnedGenesisTrustStateRecordBytes: encodeCanonical({
+				...trust,
+				currentEpoch: 0,
+				currentAnchorDigest: "h0",
+			}),
+		};
+		let decodes = 0;
+		observeCanonicalCalls((kind) => {
+			if (kind === "decode") decodes++;
+		});
+		const result = opener(input);
+		observeCanonicalCalls(undefined);
+		expect(checkpoints).toBe(1);
+		expect(result.ok).toBe(false);
+		// Before: the reconstruction's pass finding no proof (N), the pin record, the carrier, cut and QC selections
+		// (3N), the carrier and cut records and two envelope reads: 7 + 1 + 21 + 2 + 2 = 33. Bound: the reconstruction's
+		// pass, ONE selection decode per candidate, the pin record and the two envelope reads = 2N + 3 (17).
+		expect(decodes).toBeLessThanOrEqual(2 * candidates.length + 3);
 	});
 });
