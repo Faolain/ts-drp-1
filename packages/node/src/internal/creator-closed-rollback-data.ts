@@ -6211,11 +6211,25 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(source: CreatorOrd
 		await checkpoint();
 		if (!frame.alive || frame.headerConsumersRevoked) return;
 		const totals = proofMaterialOwners.get(frame.accounting)!.captureKnownResourceTotals();
-		derived = buildCreatorOrdinaryFinishingResourceProgramForSizing({source, capture: preparedCapture, current: preparation.current,
+		const stages = buildCreatorOrdinaryFinishingResourceProgramForSizing({source, capture: preparedCapture, current: preparation.current,
 			application: Object.freeze({byteLength: value.byteLength, items: value.items, maxDepth: value.maxDepth}),
 			nativeCapacity: preparation.nativeCapacity, unsignedByteLength: preparation.nativeCapacity.preimage,
 			received: false, knownCarriers: Object.freeze([]), nativeControlRevisionDelta: 0, knownResourceTotals: totals,
 			lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(source)}, options, createCreatorNoneResourceProgramCompiler());
+		// In a creator lull the build takes a background slice turn between two of its stages once the
+		// lane's slice is spent (outside the lane no turn is due and the stages run back to back). A
+		// frame revoked at a turn stops the build there: no later stage runs and nothing is published.
+		for (;;) {
+			const next = stages.next();
+			if (next.done === true) {
+				derived = next.value;
+				break;
+			}
+			const turn = backgroundCheckpoint();
+			if (turn === undefined) continue;
+			await turn;
+			if (!frame.alive || frame.headerConsumersRevoked) return;
+		}
 	} catch (cause) {
 		// Unsupported numerical schema/hook: no prepared state escapes. Preserve
 		// the exact decline for the existing bounded observer instead of guessing
@@ -14496,7 +14510,7 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 	if ((facts.current.runtime.kind === "received-append") !== (received !== undefined)) return undefined;
 	const knownCarriers = Object.freeze([unsignedBytes.slice(), facts.current.candidate.exactCanonicalEpochVertexBytes.slice(),
 		facts.current.candidate.exactCanonicalOperationBytes.slice(), ...(received === undefined ? [] : [received.signature.slice()])]);
-	const derived = buildCreatorOrdinaryFinishingResourceProgramForSizing({source: facts.sourceFacts, capture: facts.proofFacts.capture,
+	const derived = runCreatorOrdinarySizingStages(buildCreatorOrdinaryFinishingResourceProgramForSizing({source: facts.sourceFacts, capture: facts.proofFacts.capture,
 		current: facts.current, application: facts.applicationResource.value, nativeCapacity,
 		unsignedByteLength: unsignedBytes.byteLength, received: received !== undefined, knownCarriers,
 		nativeControlRevisionDelta: facts.settlementCapacity?.nativeControlRevisionDelta ?? 0,
@@ -14504,7 +14518,7 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 		...(facts.sourceFacts.capacity.readiness?.reader !== options.reader ? {} : {
 			lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(facts.sourceFacts,
 				facts.sourceFacts.capacity.material.projectCurrentProtected(proof.accounting))
-		})}, options, compiler, onCompilationFailure);
+		})}, options, compiler, onCompilationFailure));
 	if (derived === undefined) return undefined;
 	const owner = proofMaterialOwners.get(proof.accounting);
 	if (owner === undefined || maintenanceWidthSum([owner.projectByteLengths(derived.capacity.knownCarriers).whole,
@@ -14513,11 +14527,25 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 	} catch { return undefined; } // Preserve the original scalar numerical-miss boundary.
 }
 
+/** Runs every stage of a staged sizing build in this call (no host turn). */
+function runCreatorOrdinarySizingStages<T>(stages: Generator<void, T, void>): T {
+	for (;;) {
+		const next = stages.next();
+		if (next.done === true) return next.value;
+	}
+}
+
 /** Resource-only schema construction. Candidate admission/receipts and the
  * original complete-current-book fit stay outside this pure numerical owner.
  * Explicit readiness preparation supplies symbolic geometry, never a signed
- * candidate or an ordinary runtime/admission capability. */
-function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
+ * candidate or an ordinary runtime/admission capability.
+ *
+ * A generator of its stages: each bare `yield` sits between two complete statements, and the result
+ * is the generator's return value. The scalar caller runs every stage in one call
+ * (runCreatorOrdinarySizingStages); readiness preparation in a creator lull takes a background slice
+ * turn between stages and stops at a revoked frame. All input is captured by the caller before the
+ * first stage and the compiler is the build's own, so the stages read nothing another task writes. */
+function* buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 	source: CreatorOrdinaryIssuanceSourceFacts;
 	capture: Omit<CreatorOrdinaryResourceDimensionFacts["proofFacts"]["capture"], "journalFrames"> &
 		Readonly<{journalFrames?: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}>;
@@ -14532,7 +14560,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 	lifetimeMaterial?: CreatorOrdinaryFinishingLifetimeMaterial;
 }>, options: CreatorOrdinaryCapacityOptions,
 	compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>, onCompilationFailure?: () => void
-): CreatorOrdinaryCapacityDerivation | undefined {
+): Generator<void, CreatorOrdinaryCapacityDerivation | undefined, void> {
 	let commit: (() => void) | undefined;
 	try {
 		const observer = Reflect.get(globalThis, "__warmProofEvent");
@@ -14575,6 +14603,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			} catch { /* Bounded numerical diagnostic, never retirement authority. */ }
 			return undefined;
 		}
+		yield;
 		const {beforeBirthGenerationDrains} = generationCapacity;
 		const limits = {maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128};
 		const actual = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
@@ -14625,6 +14654,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (!creatorPristineSigningSourceMatchesForSizing({objectId: runtime.objectId, currentEpoch: runtime.epoch,
 			currentAnchorDigest: runtime.anchorDigest, signerId: members[0].signerId,
 			storageIncarnation: options.storageIncarnation, actualRows: capture.signingRows})) return undefined;
+		yield;
 		const successorAcl = record({...fields(aclValue), epoch: integer});
 		const scope = record({objectId: runtime.objectId, epoch: integer, anchor: digest, manifestDigest: digest});
 		const pair = record({scope, incarnation: primitive("0".repeat(36))});
@@ -14639,9 +14669,11 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			signerSetByteLength: trustRecord.exactCanonicalSignerSetBytes.byteLength, snapshotChunkBytes: current.parameters.snapshotChunkBytes,
 			application, successorAcl, recoveryRoles, catalog: current.blueprint.catalog}, compiler === undefined ? undefined : {compiler});
 		if (artifacts === undefined) return undefined;
+		yield;
 		const signing = readCreatorPlacementSigningCapacityForSizing({objectId: runtime.objectId, signerId: members[0].signerId,
 			storageIncarnation: options.storageIncarnation, ...artifacts}, compiler === undefined ? undefined : {compiler});
 		if (signing === undefined) return undefined;
+		yield;
 		const {receivedPreimages, preimage, fencePreimage, runtimeWidths, issuance} = input.nativeCapacity;
 		const witnessLengths = [...current.currentSignedPreimageByteLengths, input.unsignedByteLength];
 		const originalWitnesses = canonicalArrayResourcesForSizing(witnessLengths.map(byteLength => canonicalRecordResourceForSizing({vertexDigest: digest,
@@ -14664,6 +14696,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			compiler.outputResource("membership", membership);
 			firstStageThroughNode = compiler.checkpoint();
 		}
+		yield;
 		const journalInput = {canonicalPreimageByteLength: preimage, canonicalAuthorByteLength: primitive(runtime.issuanceScope.author).byteLength,
 			successorAnchorByteLength: artifacts.anchor.byteLength, parametersByteLength: parametersBytes.byteLength,
 			closedMembershipByteLength: membership.byteLength,
@@ -14672,6 +14705,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			...journalInput, actualCanonicalRows: capture.journal.canonicalRows,
 			currentScope: {objectId: runtime.objectId, epoch: runtime.epoch, anchorDigest: runtime.anchorDigest}})
 			: capture.preparedJournal.projection.quote(journalInput);
+		yield;
 		const inventory = recordValue(source.inventoryBytes), owner = recordValue(closedRetirementBytes(inventory.owner));
 		if (!Array.isArray(inventory.scopes) || inventory.legacyScopes !== undefined || owner.migration !== "ready" ||
 			owner.classificationIntent !== undefined || owner.legacyUnclassifiedScopes !== 0 || owner.legacyUnclassifiedContentBytes !== 0 ||
@@ -14703,6 +14737,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (owner.recoveryScopes < retired.length || owner.recoveryContentBytes < retiredContent ||
 			owner.recoveryScopes - retired.length + 1 > owner.limits.maxRecoveryScopes ||
 			owner.recoveryContentBytes - retiredContent + content > owner.limits.maxRecoveryContentBytes) return undefined;
+		yield;
 		const snapshotCapacity = readCreatorOrdinaryNoneSnapshotCapacityForSizing({objectId: runtime.objectId, epoch: runtime.epoch,
 			snapshotScopes: capture.snapshot.image.scopes, latestClosedScope, maintenance});
 		if (snapshotCapacity === undefined) return undefined;
@@ -14742,6 +14777,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const partition = record({recordDigests, identities, protectedIndices: array(generationCountTerm, integer), retireIndices: array(generationCountTerm, integer)});
 		const domains = tuple([3, 4, 8, 16, 32, 192].map(role => tuple([primitive(role), bytes32, bytes32, integer, bytes32, bytes32, integer])));
 		const labels = {throughEpoch: integer, decisionDigest: digest, sourceProofDigest: digest};
+		yield;
 		const journalAuthors = nativeFrames.flatMap(({frame, row}) => {
 			if (frame[0] === "scopes") return [];
 			const author = row.localAuthor ?? row.local_author;
@@ -14756,6 +14792,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const authorWidth = inputResource("author.maximum", authorMaximum);
 		const protectedRecords = array(inputNumber("issued.count", rows.issued.length + Number(!input.received) + current.successorFenceCount +
 			settlementAdoptionReserveProtections(current.successorFenceCount, !input.received)), record({author: authorWidth, authorSequence: integer, digest}));
+		yield;
 		const oldSigning = closedSigningControl(capture.signingRows, runtime.objectId);
 		const signingData = closedSigningDataRows(capture.signingRows, runtime.objectId), signingFrames = signingData.map(raw => decodeCanonical(raw) as unknown[]);
 		const incarnations = capture.signingRows.flatMap(raw => {
@@ -14782,6 +14819,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const participantPreps = [record({...labels, protectedScopes: array(protectedSnapshotCountTerm, pair)}), record({...labels, protectedScopes: protectedHeaders}),
 			record({...labels, floorEpoch: integer, protectedRecords, planRewrite: inputResource("issuance.planRewrite",
 				issuance.planRewriteResource ?? nil)}), maximum(signingPrep, summaryPrep)];
+		yield;
 		const preparation = record({head, floorEpoch: integer, floorAnchor: digest, decisionDigest: digest, sourceProofDigest: digest,
 			generationRecordDigests: recordDigests, snapshotScopes: snapshotHoles, protectedIndices: array(snapshotCountTerm, integer),
 			retireIndices: array(snapshotCountTerm, integer), domains});
@@ -14795,6 +14833,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const generationPreparation = record({head, floorEpoch: integer, floorAnchor: digest, decisionDigest: digest, sourceProofDigest: digest,
 			generationRecordDigests: recordDigests, snapshotScopes: snapshotHoles, protectedIndices: array(snapshotCountTerm, integer),
 			retireIndices: array(snapshotCountTerm, integer), domains, generationSource});
+		yield;
 		const episodeCount = 2 * (1 + signingEpochCount + generationCount);
 		const horizon = creatorOrdinaryAssertCounterHorizon;
 		const controls = [capture.snapshot.control, capture.journal.control, native.control ?? null, oldSigning];
@@ -14806,6 +14845,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		horizon(capture.ahe.control, 3 * episodeCount + 4, episodeCount);
 		horizon(capture.floorImage.control, 2 * episodeCount + 2, 0);
 		if (source.head.revision > Number.MAX_SAFE_INTEGER - 2 || runtime.epoch > Number.MAX_SAFE_INTEGER - 2) return undefined;
+		yield;
 		const birthSlots = {objectId: runtime.objectId, incarnation: digest, revision: integer, sequence: integer, active: nil, completed: nil};
 		const baseFields: Readonly<Record<string, CanonicalResourceFootprint | string>>[] = controls.map((control, index) => {
 			if (control != null) {
@@ -14835,6 +14875,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			entries: summaryEntries, sourceDataDigest: digest, resumeBasisDigest: digest, eligibilityFence: signingPrep});
 		const signingPlan = maximum(evidencePlan, summaryPlan);
 		const signingDrain = record({plan: signingPlan, cursor: integer, batches: integer, remainingDataDigest: digest});
+		yield;
 		// SAME closedJournalMembershipPrefix descriptor schema: only received
 		// rows embed their full native frame. Local rows retain all five native
 		// references; their RAW/PRE/signature carriers remain separately charged.
@@ -14875,12 +14916,14 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 					compiler.product(receivedCount, compiler.subtract(compiler.references(descriptorTemplate).items, compiler.references(localDescriptor).items))),
 				compiler.references(descriptorTemplate).maxDepth);
 		};
+		yield;
 		const groupRows = groupEntries.map((_, index) => descriptorRows(index, descriptorEligibility[index]!));
 		const successorDescriptorCount = inputNumber("journal.successor.count", current.successorFenceCount);
 		const successorDescriptors = array(successorDescriptorCount,
 			descriptor(inputNumber("journal.successor.frame", journal.successorFenceFrameByteLength)));
 		const prefixes = tuple([...groupRows, successorDescriptors].map(group => record({scope: journalScope,
 			highWatermark: integer, rows: group, snapshot: nil})));
+		yield;
 		const headerDrain = (capture.preparedJournal?.projection ?? prepareJournalOrdinaryFinishingCapacityProjection({
 			actualCanonicalRows: capture.journal.canonicalRows, currentScope: {objectId: runtime.objectId, epoch: runtime.epoch,
 				anchorDigest: runtime.anchorDigest}})).snapshot.headerDrain;
@@ -14907,6 +14950,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		() => digest, footprintPlan).observed as CanonicalResourceFootprint;
 		// The single-epoch plan bound (closedJournalCurrentEpochPlanWidthForSizing in the exact composer): the candidate
 		// scope's own rows, whatever their eligibility now, must fit the plan that retires them two closes later.
+		yield;
 		const candidateGroup = groupEntries.findIndex(([key]) => key === candidateScopeKey);
 		if (candidateGroup < 0) throw new TypeError("ORDINARY_NONE_DESCRIPTOR_CURRENT_SCOPE_MISSING");
 		const currentEpochPlan = closedJournalDrainPlanCarriers({baseControl: completed[1],
@@ -14914,6 +14958,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 				rows: descriptorRows(candidateGroup, 1)}]}, () => digest, footprintPlan).plan as CanonicalResourceFootprint;
 		compiler?.limit(compiler.references(currentEpochPlan).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1);
 		if (currentEpochPlan.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined;
+		yield;
 		const nativeProgressFields = journalRetirementNativeProgressFields({...baseFields[1], revision: integer, sequence: integer,
 			active: nil, completed: participantPreps[1]}, digest, integer, integer, integer, digest);
 		// SAME original nested drain fields are a direct encoded child, not an
@@ -14929,6 +14974,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const journalControl = maximum(semanticJournalProgress,
 			record({...(controls[1] == null ? baseFields[1] : fields(closedJournalObservationControl(controls[1]))),
 				revision: integer, sequence: integer}));
+		yield;
 		const participantBounds = participantPreps.map((prep, index) => {
 			const base = baseFields[index]!;
 			return record({...base, revision: integer, sequence: integer,
@@ -14943,6 +14989,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const floorImage = record(roomHeadImageFields({scope: actual(capture.floorImage.scope), state: floorDuringSwap, control: floorControl}));
 		const floorPoint = record({scope: actual(capture.floorImage.scope), state: floorDuringSwap, control: floorControl,
 			imageDigest: digest, metadataBytes: integer});
+		yield;
 		const aheBase = capture.ahe.control == null ? {kind: "ahe-retirement-control-2", ...birthSlots} : fields(capture.ahe.control);
 		const completion = record({...boundCompletionPayload({floorEpoch: Number.MAX_SAFE_INTEGER, decisionDigest: digest,
 			sourceProofDigest: digest, snapshotHoles, generationHoles: recordDigests, generationIdentities: identities, domains,
@@ -14959,6 +15006,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const aheControl = record({...nominatedFutureControlFields(ahePreparedFields, "stage", nominee),
 			revision: integer, sequence: integer, active: record(ahePreparedFields.active),
 			completed: aheCompletedBound});
+		yield;
 		// Evidence/summary metadata preserves the complete OLD completion in PREP,
 		// but neither its NEW active preparation nor NEW completion has a GEN source.
 		const serialAhePreparedFields = boundPreparedFields({...aheBase, revision: 0, completed: aheCompletedBound},
@@ -14974,6 +15022,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			record({key: aheKey, record: bytes(width(aheControl))})]);
 		const ahePoint = record({head, imageDigest: digest, metadataBytes: integer});
 		const aheObservation = record({control: aheControl, head, imageDigest: digest, metadataBytes: integer});
+		yield;
 		const futureNative = creatorOrdinaryFutureNativeResourceForSizing({current},
 			{receivedPreimages, preimage, fencePreimage, runtimeWidths, issuance}, journal.successorFenceFrameByteLength);
 		const nativeRows = inputResource("native.rows", futureNative.rows);
@@ -15011,6 +15060,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const finalRuntimeTerms = [runtimeEnvelopeTerms[0]!, runtimeEnvelopeTerms[3]!];
 		const runtimeEnvelopeTerm = compiler?.maximum(...finalRuntimeTerms) ?? Math.max(...finalRuntimeTerms.map(value => typeof value === "number" ? value : value.value));
 		const runtimeEnvelope = typeof runtimeEnvelopeTerm === "number" ? runtimeEnvelopeTerm : runtimeEnvelopeTerm.value;
+		yield;
 		const snapshotImage = record({imageDigest: digest, scopeCount: integer, chunkCount: integer, metadataBytes: integer, scopes: snapshotPairs});
 		const snapshotWrapper = record({control: participantBounds[0], image: snapshotImage});
 		const journalImage = record({imageDigest: digest, scopeCount: integer, rowCount: integer, byteCharge: integer});
@@ -15025,10 +15075,12 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 				successorAnchorDigest: digest, cutRef: reference, commitQcRef: reference, manifestDigest: digest, payloadDigest: digest,
 				stateDigest: digest, closedAclDigest: digest, successorAclDigest: digest, payloadByteLength: integer,
 				representation: current.successorFenceCount === 0 ? "aggregate-retirement" : "settlement"})])});
+		yield;
 		const sourceBranches = readCreatorClosedRetirementSourceCapacityForSizing({summary: sourceSummary, floor,
 			rows: generations, snapshots: snapshotPairs, snapshotImage, journalImage, cut: artifacts.cut,
 			journalPrefixes: prefixes, journalHeaders, signingDetails: evidenceEntries, summarySource, generationSource}, compiler === undefined ? undefined : {compiler});
 		const sourceAndDecision = Math.max(...sourceBranches.map(branch => branch.byteLength));
+		yield;
 		// Original installClosedRetirementSource suppresses row prefixes and new
 		// signing details for generation work, even when classification found them.
 		// Independent header work survives; retain its complete empty-prefix source.
@@ -15041,6 +15093,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const signingPhysical = sum(...signingData.map(raw => raw.byteLength), signing.allPhaseOccurrenceBytes, signingControlFrame.byteLength, aheFrame.byteLength);
 		const signingPhysicalTerm = compiler?.sum(inputNumber("signing.rawBytes", sum(...signingData.map(raw => raw.byteLength))),
 			compiler.output("signing.allPhaseOccurrenceBytes"), width(signingControlFrame), width(aheFrame));
+		yield;
 		if (compiler !== undefined) {
 			compiler.limit(signingPhysicalTerm!, AHE_BOUNDED_READ_LIMITS.maxUnionBytes);
 			for (const [value, maxBytes, maxItems, maxDepth] of [
@@ -15073,6 +15126,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// material). A local public row is a native reference, never a hybrid with
 		// received PRE/signature fields. Full signed material, native wrappers and
 		// every conservative scope/page count remain separately present below.
+		yield;
 		const publicRow = record({scope: journalScope, journalSequence: integer, vertexDigest: digest, sourceKind: "local-issued",
 			author: authorWidth, authorSequence: integer});
 		const token = record({kind: "v3-live-journal-snapshot-token-1", scope: journalScope, highWatermark: integer,
@@ -15101,6 +15155,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (journal.scopeCount !== groupEntries.length + 1) return undefined;
 		if (compiler !== undefined) compiler.limit(compiler.number(inputNumber("journal.scopes", journal.scopeCount)),
 			groupEntries.length + 1, groupEntries.length + 1);
+		yield;
 		const classifierBranches = creatorOrdinaryJournalClassifierResultCapacityForSizing({base: classifierResultBase,
 			retained: record({scope: journalScope, reason: "source-coverage-incomplete"}),
 			groups: [...groupRows, successorDescriptors].map((group, index) => ({
@@ -15123,6 +15178,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// census/signing observations above. Ordinary I and successor jobs retain
 		// the complete wrapper and native limit. Keep every distinct reconstructed
 		// RAW header/row/control; no whole close material is removed.
+		yield;
 		const journalRawSupplement = creatorOrdinaryJournalRawSupplementForSizing(capture.journal, source.knownProtectedMaterial);
 		const rawSourcePhysical = sum(runtimeEnvelope, signingPhysical, journal.canonicalRowByteLengthsTotal,
 			nativeProgress.byteLength, journalPlan.byteLength, snapshotWrapper.byteLength, snapshotWrapper.byteLength,
@@ -15194,6 +15250,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// each runtime entry uses that phase's full original overhead. Final/serial
 		// coverage stays in rawSourcePhysical/runtimeEnvelope above, and cold coverage keeps
 		// both inventories. No current I charge or prior UNKNOWN is removed.
+		yield;
 		const successorObservations = current.successorFenceCount === 0 ? [] : creatorIssuanceMaintenanceObservationCarriers({
 			journal: {control: journalControl, image: journalImage,
 				canonicalRows: inputResource("journal.rows", journal.canonicalRows)},
@@ -15220,6 +15277,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			sum(lifetimeBase("serial"), rawSourcePhysical, generationMetadataEpisode, generationSource.byteLength, 4 * aheFrame.byteLength, headerOnlyDrain),
 			sum(lifetimeBase("cold"), futureInventory.byteLength, futureInventory.byteLength, newFact.byteLength),
 		]);
+		yield;
 		let sealedProgram: CreatorOrdinarySourceResourceProgram | undefined;
 		if (compiler !== undefined && firstStageThroughNode !== undefined) {
 			const sourceDecisionTerm = compiler.maximum(...sourceBranches.map(branch => compiler.sum(width(branch.source), width(branch.decision))));
@@ -15264,6 +15322,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 					finalSigning: compiler.output("signing.finalPhaseBytes"), signingControl: width(signingControlFrame), aheControl: width(aheFrame)})));
 			// Each observation is one carrier the job encodes with closedRetirementBytes: the same cap.
 			successorObservations.forEach(value => compiler.limit(compiler.references(value).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1));
+			yield;
 			const roots = [compiler.maximum(compiler.sum(lifetimeBaseTerm("closeAdopt"), rawSourcePhysicalTerm, currentTurnoverTerm, generationTransitions, compiler.product(2, width(floorImage)), compiler.product(6, width(aheControl))),
 				compiler.sum(lifetimeBaseTerm("currentTurnover"), rawSourcePhysicalTerm, currentTurnoverTerm, generationTransitions, compiler.product(2, width(floorImage)), compiler.product(6, width(aheControl))), ...successorJobTerms),
 				compiler.sum(lifetimeBaseTerm("serial"), rawSourcePhysicalTerm, metadataTerm, drainTerm),

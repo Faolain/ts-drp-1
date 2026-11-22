@@ -3073,7 +3073,8 @@ describe("readiness-local journal geometry ownership", () => {
 			},
 			proofMaterialOwners: new WeakMap([[frame.accounting, {captureKnownResourceTotals: () => ({knownBytes: 0, protectedBytes: 0, unknownEncodedBytes: 0})}]]),
 			creatorOrdinaryFinishingLifetimeMaterialForSizing: () => ({}), createCreatorNoneResourceProgramCompiler: () => ({}),
-			buildCreatorOrdinaryFinishingResourceProgramForSizing: (input: any) => {
+			// The build is a generator of its stages (the owner may take a host turn between two of them).
+			buildCreatorOrdinaryFinishingResourceProgramForSizing: function* (input: any) {
 				state.compiled = input.capture; expect(sourceFacts.capacity).toEqual({});
 				return {program: {}, commit: () => {state.programCommitted = true;}};
 			},
