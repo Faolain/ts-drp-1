@@ -53,6 +53,7 @@ import type {
 import {
 	captureLiveJournalSignedAnchorReadObservation,
 	advanceJournalRetirementMutationControl,
+	journalCompletedDrainAcknowledgedImage,
 	encodeJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
@@ -11792,7 +11793,10 @@ async function acknowledgeClosedJournalDrain(input: Readonly<{
 				state.residualImageDigest === read.image.imageDigest && read.drainSource !== undefined &&
 				closedRetirementEqual(read.drainSource.control, state.plan.baseControl) &&
 				closedRetirementEqual(read.drainSource.image, state.plan.sourceImage), "floor-stale");
-			image = read.image; rows = read.readExactCanonicalRows();
+			// The acknowledgement sheds the drained prefix headers' closed membership, as the next
+			// append's advance does; its readback below expects exactly that image.
+			const acknowledged = journalCompletedDrainAcknowledgedImage(read.readExactCanonicalRows(), state.plan.prefixes);
+			image = acknowledged.image; rows = acknowledged.canonicalRows;
 			expected = advanceJournalRetirementMutationControl(read.control);
 			// Compact known request/postimage and delivered outcome are distinct
 			// carriers. No UNKNOWN credit or old-source subtraction is introduced.
