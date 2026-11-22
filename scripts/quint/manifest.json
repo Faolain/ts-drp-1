@@ -5829,6 +5829,55 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/signing-currency-revision-proof.qnt",
+			"modules": [
+				{
+					"main": "signingCurrencyRevisionProof",
+					"step": "step",
+					"tests": [
+						"fixProvesByRevisionTest",
+						"fixReprovesAfterChangeTest",
+						"txnPaysPerCheckTest",
+						"noRevisionAcceptsStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }
