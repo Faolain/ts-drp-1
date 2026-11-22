@@ -14,10 +14,13 @@ import {
 // Track Z, RED first. The owner made the room database with retention the default for NEW
 // rooms (2026-10-21), with the recovery-pool lull scheduled by the library once per epoch:
 // the creator's after its adoption, each recipient's (Writer and receive-only) after its
-// install. Existing rooms keep the host they were created on, with no migration, and get no
-// new scheduling. Node SQLite hosts are unchanged. Each case drives the shipped Canvas or
-// Chat composition through genuine seal, adoption, export and install, with no explicit lull
-// and no automatic (idle) lull, on fake-indexeddb (tests/fixtures/track-z/default-room.ts).
+// install. Existing rooms keep the host they were created on, with no migration. Node SQLite
+// hosts keep their storage. Since the owner's decision of 2026-11-22 (Track 50) the scheduled lull
+// is the SDK's default on every host, so an existing six-database room and a Node SQLite room
+// run it too; an application opts out with `recoveryPoolScheduledLull: false`. Each case drives
+// the shipped Canvas or Chat composition through genuine seal, adoption, export and install, with
+// no explicit lull and no automatic (idle) lull, on fake-indexeddb
+// (tests/fixtures/track-z/default-room.ts).
 
 const rooms = new Set<TrackZRoom>();
 afterEach(async () => {
@@ -49,6 +52,28 @@ const lullSummary = (room: TrackZRoom) =>
 			])
 		)
 	);
+
+/**
+ * Each role ran exactly one lull, the scheduled one, in each of `epochs`, and no lull of any epoch
+ * was triggered otherwise or ran twice (no explicit lull is called).
+ * @param room - The room.
+ * @param epochs - The epochs whose scheduled lull must have run.
+ */
+const expectScheduledLulls = (room: TrackZRoom, epochs: readonly number[]): void => {
+	const summary = lullSummary(room);
+	for (const role of ["creator", "recipient"] as const) {
+		const byEpoch = lullsByEpoch(room.events[role]);
+		for (const epoch of epochs)
+			expect(
+				byEpoch.get(epoch)?.map((event) => event.trigger),
+				`${role} epoch ${epoch}: ${summary}`
+			).toEqual(["scheduled"]);
+		for (const [epoch, list] of byEpoch) {
+			expect(list, `${role} epoch ${epoch}: ${summary}`).toHaveLength(1);
+			expect(list[0]?.trigger, summary).toBe("scheduled");
+		}
+	}
+};
 
 const SIX_DATABASE_NAME =
 	/^(creator|recipient)(--ahe|--drp-issuance-v1|--drp-live-journal-v1|--drp-snapshot-quarantine-v1)?$/u;
@@ -100,7 +125,7 @@ it.each([
 	1_800_000
 );
 
-it("an existing six-database room reopens on its own host with default options, unchanged, and runs no scheduled lull", async () => {
+it("an existing six-database room reopens on its own host with default options, unchanged, and runs the default scheduled lull", async () => {
 	const opts = options("canvas", "receive-only");
 	const room = await openTrackZRoom(opts, "six-database");
 	rooms.add(room);
@@ -131,19 +156,20 @@ it("an existing six-database room reopens on its own host with default options, 
 		JSON.stringify(after)
 	).toBe(true);
 	expect(after.some(([, version]) => version === 7)).toBe(false);
-	for (const role of ["creator", "recipient"] as const) {
-		expect(kinds(room.events[role], "recovery-pool-lull"), role).toEqual([]);
+	// The reopened sessions schedule one lull per epoch (epochs 2 to 4 after the reopen; a lull held
+	// for the last epoch may not have been requested yet, and the reopen cancels a held one).
+	expectScheduledLulls(room, [2, 3]);
+	for (const role of ["creator", "recipient"] as const)
 		expect(kinds(room.events[role], "room-retention"), role).toEqual([]);
-	}
 }, 1_800_000);
 
-it("a Node SQLite room is unchanged: no scheduled lull and no room retention", async () => {
+it("a Node SQLite room keeps no room retention and runs the default scheduled lull", async () => {
 	const opts = options("canvas", "receive-only");
 	const room = await openTrackZRoom(opts, "node");
 	rooms.add(room);
 	await playEpochs(room, opts, 4);
-	for (const role of ["creator", "recipient"] as const) {
-		expect(kinds(room.events[role], "recovery-pool-lull"), role).toEqual([]);
+	// A lull held for the last epoch may not have been requested yet.
+	expectScheduledLulls(room, [1, 2, 3]);
+	for (const role of ["creator", "recipient"] as const)
 		expect(kinds(room.events[role], "room-retention"), role).toEqual([]);
-	}
 }, 1_800_000);
