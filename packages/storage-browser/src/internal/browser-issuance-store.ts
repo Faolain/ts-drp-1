@@ -166,10 +166,6 @@ type NativeIssueCurrency = {
 	readonly imageDigest: string;
 	readonly controlBytes: Uint8Array;
 };
-type NativeIssueReservation = {
-	readonly pending: DurableIssuancePendingUnsignedIntent;
-	readonly currency?: NativeIssueCurrency;
-};
 type NativeIssueJob = {
 	readonly transaction: IDBTransaction;
 	readonly terminal: Promise<void>;
@@ -1704,21 +1700,42 @@ class BrowserIssuanceImplementation {
 		return result;
 	}
 
-	async #reserveUnsigned(
+	/**
+	 * One readwrite transaction makes this attempt's unsigned intent durable as `entered` before any
+	 * crypto: the reservation and its entered marker are one write (the single-issue form of the batch
+	 * marker). The signing job's writer is queued behind it BEFORE it can commit, so no writer of any
+	 * connection interposes between the durable entered intent and this attempt's job. An existing
+	 * intent resumes only with the exact same bytes and context; `inheritedEntered` reports whether it
+	 * was already entered (crypto debt even before this attempt).
+	 * @param scope - Addressed lineage.
+	 * @param prior - The lineage the issue selected its ordinal from.
+	 * @param bytes - Exact canonical unsigned vertex bytes.
+	 * @param context - Optional native sign context (quote currency, plan effect, replacement reserve).
+	 * @returns The job (its writer, readback and the entered intent) and whether the intent was inherited entered.
+	 */
+	async #reserveEntered(
 		scope: DurableIssueScope,
 		prior: DurableLineage,
 		bytes: Uint8Array,
 		context?: Parameters<DurableUnsignedVertexSignAdmission>[2]
-	): Promise<NativeIssueReservation> {
+	): Promise<{ job: NativeIssueJob; inheritedEntered: boolean }> {
 		const captured = captureIssuanceNativeSignInput({ scope, exactCanonicalUnsignedVertexBytes: bytes });
 		if (captured.sequence !== prior.next) throw issuanceRetirementRefusal("unsigned intent ordinal changed");
 		const capturedContext = captureIssuanceNativeSignContext(context);
-		const transaction = this.#startTransaction("readwrite"),
-			terminal = transactionResult(transaction);
+		if (this.#readReservations.view()) throw issuanceRetirementRefusal("join issuance native read view before signing");
+		const marker = this.#startTransaction("readwrite"),
+			markerTerminal = transactionResult(marker);
+		void markerTerminal.catch(() => undefined);
 		let inheritedEntered = false;
+		let markerJoined = false;
+		let transaction: IDBTransaction | undefined;
+		let terminal: Promise<void> | undefined;
+		let observedTerminal: Promise<void> | undefined;
+		let readback: Promise<readonly unknown[]> | undefined;
+		let turn: ReturnType<typeof issuanceWriteTurn> | undefined;
 		try {
-			let rows = await browserRetirementRows(transaction, scope.objectId);
-			const raw = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([scope.objectId, scope.author]));
+			let rows = await browserRetirementRows(marker, scope.objectId);
+			const raw = await requestResult(marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).get([scope.objectId, scope.author]));
 			const lineage =
 				raw === undefined
 					? { next: 0, exhausted: false, prunedThroughAuthorSequence: null }
@@ -1728,7 +1745,8 @@ class BrowserIssuanceImplementation {
 			inheritedEntered = existing?.phase === "entered";
 			if (!durableIssuanceLineagesEqual(lineage, prior))
 				throw issuanceRetirementRefusal("unsigned intent lineage changed");
-			let control = await browserRetirementControl(transaction, scope.objectId);
+			let control = await browserRetirementControl(marker, scope.objectId);
+			const priorControl = control;
 			if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
 				const image = issuanceRetirementImage(rows, scope.objectId);
 				const expectedControl = capturedContext.expectedIssuanceControlBytes;
@@ -1763,101 +1781,65 @@ class BrowserIssuanceImplementation {
 					authorSequence: captured.sequence,
 					canonicalPreimageBytes: captured.bytes,
 					digest: captured.digest,
-					phase: existing?.phase ?? "reserved",
+					phase: "entered",
 					...(plan === undefined
 						? {}
 						: { planEffect: capturedContext?.planEffect, exactCanonicalPlanBytes: encodeCanonical(plan) }),
 				},
 				scope
 			);
-			if (existing !== undefined && !this.#bytesEqual(encodeCanonical(existing), encodeCanonical(pending)))
+			// Only the SAME intent (bytes, context, incarnation) resumes an existing one, of either phase.
+			if (existing !== undefined && !this.#bytesEqual(encodeCanonical({ ...existing, phase: "entered" }), encodeCanonical(pending)))
 				throw issuanceRetirementRefusal("another unsigned intent owns the selected ordinal");
-			await browserRetirementRow(transaction, scope, prior.next, captured.bytes, captured.digest);
+			await browserRetirementRow(marker, scope, prior.next, captured.bytes, captured.digest);
 			if (raw === undefined) rows = { ...rows, lineages: [...rows.lineages, { ...scope, ...lineage }] };
-			issuanceUnsignedPostimageCharge(rows, scope, pending);
-			// A fresh Writer move only: a resumed intent is already durable and is never refused here.
-			if (existing === undefined && capturedContext?.settlementReplacementReserve !== undefined)
-				issuanceSettlementReplacementReserveCharge(rows, scope, pending, capturedContext.settlementReplacementReserve);
 			const pendingRows = {
 				...rows,
 				lineages: rows.lineages.map((l) => (this.#sameScope(l, scope) ? { ...l, pendingUnsigned: pending } : l)),
 			};
+			// Charged before the write (G21): the eventual pair, then the image of the ENTERED intent this
+			// write makes durable (issuanceRetirementImage refuses past the byte bound). A refusal writes
+			// nothing and signs nothing.
+			issuanceUnsignedPostimageCharge(rows, scope, pending);
+			// A fresh Writer move only: a resumed intent is already durable and is never refused here.
+			if (existing === undefined && capturedContext?.settlementReplacementReserve !== undefined)
+				issuanceSettlementReplacementReserveCharge(rows, scope, pending, capturedContext.settlementReplacementReserve);
 			const pendingImage = issuanceRetirementImage(pendingRows, scope.objectId);
 			this.#assertAvailable();
-			if (existing === undefined) {
-				if ((await browserRetirementControl(transaction, scope.objectId)) === null)
+			const writes = existing === undefined || existing.phase !== "entered";
+			if (writes) {
+				if (priorControl === null)
 					await requestResult(
-						transaction
-							.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"))
+						marker
+							.objectStore(roomStoreName(marker.db, "issuance", "retirementControls"))
 							.add({ objectId: scope.objectId, record: encodeIssuanceRetirementControl(control) })
 					);
 				await requestResult(
 					// Validation normalizes an absent watermark for arithmetic, not a native rewrite.
-					transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).put({
+					marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).put({
 						...(raw === undefined ? { ...scope, ...lineage } : raw),
 						pendingUnsigned: pending,
 					})
 				);
-				await browserBumpRetirement(transaction, scope.objectId);
+				await browserBumpRetirement(marker, scope.objectId);
 			}
-			// This exact post-reserved source is volatile custody for the next
-			// writer, not persistent quote authority or a second budget ledger.
+			// This exact post-entered source is volatile custody for the job, not persistent quote
+			// authority or a second budget ledger.
 			const currency =
 				capturedContext?.expectedIssuanceImageDigest === undefined
 					? undefined
 					: {
 							imageDigest: pendingImage.imageDigest,
-							controlBytes: encodeIssuanceRetirementControl(
-								existing === undefined ? advanceIssuanceRetirementControl(control) : control
-							),
+							controlBytes: encodeIssuanceRetirementControl(writes ? advanceIssuanceRetirementControl(control) : control),
 						};
-			await terminal;
-			return { pending, ...(currency === undefined ? {} : { currency }) };
-		} catch (error) {
-			try {
-				transaction.abort();
-			} catch {
-				/* Original terminal owns outcome. */
-			}
-			await terminal.catch(() => undefined);
-			if (
-				inheritedEntered &&
-				!this.#hasCode(error, "ISSUANCE_STORE_CLOSED") &&
-				!this.#hasCode(error, "ISSUANCE_RECOVERY_CORRUPT") &&
-				!this.#hasCode(error, "ISSUANCE_OUTCOME_UNKNOWN")
-			)
-				throw new DurableIssuanceUnknownOutcomeError(scope, { cause: error });
-			throw error;
-		}
-	}
-
-	async #beginIssueJob(scope: DurableIssueScope, reservation: NativeIssueReservation): Promise<NativeIssueJob> {
-		const { pending } = reservation;
-		if (this.#readReservations.view()) throw issuanceRetirementRefusal("join issuance native read view before signing");
-		// The entered marker joins durably before crypto. An inherited entered
-		// marker never becomes a no-entry cancellation merely because this attempt closes.
-		const marker = this.#startTransaction("readwrite"),
-			markerTerminal = transactionResult(marker);
-		void markerTerminal.catch(() => undefined);
-		const entered = captureIssuancePendingUnsignedIntent({ ...pending, phase: "entered" }, scope);
-		let transaction: IDBTransaction | undefined;
-		let terminal: Promise<void> | undefined;
-		let observedTerminal: Promise<void> | undefined;
-		let readback: Promise<readonly unknown[]> | undefined;
-		let turn: ReturnType<typeof issuanceWriteTurn> | undefined;
-		let markerJoined = false;
-		let inheritedEntered = pending.phase === "entered";
-		try {
-			// Queue the original writer BEFORE the entered marker can join. No
-			// foreign same-intent signer may interpose between that durable marker
-			// and this attempt's native job. Entered debt still never clears from
-			// local no-entry knowledge.
+			// Queue the job writer BEFORE the entered intent can join: no writer interposes between the
+			// durable intent and this attempt's job.
 			transaction = this.#startTransaction("readwrite");
 			terminal = transactionResult(transaction);
 			void terminal.catch(() => undefined);
 			turn = issuanceWriteTurn(transaction);
-			// Born while open, behind this exact writer. Only its committed
-			// terminal postimage is read here, never uncommitted RW state as NEW.
+			// Born while open, behind this exact writer. Only its committed terminal postimage is read
+			// here, never uncommitted RW state as NEW.
 			const observation = this.#startTransaction("readonly");
 			observedTerminal = transactionResult(observation);
 			void observedTerminal.catch(() => undefined);
@@ -1869,9 +1851,9 @@ class BrowserIssuanceImplementation {
 				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "issuanceOutbox")).get(key)),
 				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "settlementPlans")).get([scope.objectId, scope.author])),
 			]).then(
-				async (raw) => {
+				async (values) => {
 					await observationJoined;
-					return raw;
+					return values;
 				},
 				async (error: unknown) => {
 					await observationJoined.catch(() => undefined);
@@ -1879,72 +1861,23 @@ class BrowserIssuanceImplementation {
 				}
 			);
 			void readback.catch(() => undefined);
-			const raw = await requestResult(marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).get([scope.objectId, scope.author]));
-			const lineage = copyNativeLineage(raw, scope);
-			const control = await browserRetirementControl(marker, scope.objectId);
-			inheritedEntered ||=
-				lineage?.pendingUnsigned?.phase === "entered" ||
-				(lineage !== undefined && durableIssuanceLineageConsumed(lineage, pending.authorSequence));
-			if (
-				!lineage?.pendingUnsigned ||
-				!control ||
-				control.incarnation !== pending.incarnation ||
-				!this.#bytesEqual(encodeCanonical(lineage.pendingUnsigned), encodeCanonical(pending))
-			)
-				throw issuanceRetirementRefusal("unsigned intent marker changed");
-			const markerRows =
-				reservation.currency === undefined ? undefined : await browserRetirementRows(marker, scope.objectId);
-			if (
-				reservation.currency !== undefined &&
-				markerRows !== undefined &&
-				(issuanceRetirementImage(markerRows, scope.objectId).imageDigest !== reservation.currency.imageDigest ||
-					!issuanceRetirementBytesEqual(encodeIssuanceRetirementControl(control), reservation.currency.controlBytes))
-			)
-				throw issuanceRetirementRefusal("native issuance reserved currency changed");
-			await browserRetirementRow(marker, scope, pending.authorSequence, pending.canonicalPreimageBytes, pending.digest);
-			this.#assertAvailable();
-			if (pending.phase !== "entered") {
-				await requestResult(marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).put({ ...raw, pendingUnsigned: entered }));
-				await browserBumpRetirement(marker, scope.objectId);
-			}
-			const currency =
-				markerRows === undefined
-					? undefined
-					: {
-							imageDigest: issuanceRetirementImage(
-								{
-									...markerRows,
-									lineages: markerRows.lineages.map((row) =>
-										this.#sameScope(row, scope) ? { ...row, pendingUnsigned: entered } : row
-									),
-								},
-								scope.objectId
-							).imageDigest,
-							controlBytes: encodeIssuanceRetirementControl(
-								pending.phase === "entered" ? control : advanceIssuanceRetirementControl(control)
-							),
-						};
-			await markerTerminal;
+			await markerTerminal; // the entered intent survives an escaped signature
 			markerJoined = true;
 			return {
-				transaction,
-				terminal,
-				readback,
-				pending: entered,
-				...(currency === undefined ? {} : { currency }),
-				turn,
+				job: { transaction, terminal, readback, pending, ...(currency === undefined ? {} : { currency }), turn },
+				inheritedEntered,
 			};
 		} catch (error) {
 			turn?.stop();
 			try {
 				marker.abort();
 			} catch {
-				/* Preserve original terminal. */
+				/* Original terminal owns outcome. */
 			}
 			try {
 				transaction?.abort();
 			} catch {
-				/* Preserve original terminal. */
+				/* Original terminal owns outcome. */
 			}
 			await markerTerminal.catch(() => undefined);
 			await terminal?.catch(() => undefined);
@@ -1994,9 +1927,9 @@ class BrowserIssuanceImplementation {
 			if (typeof sign !== "function") throw invalid("sign must be a function");
 			if (this.#readReservations.view())
 				throw issuanceRetirementRefusal("join issuance native read view before signing");
-			const reservation = await this.#reserveUnsigned(detached, prior, bytes, context);
-			inheritedEntered = reservation.pending.phase === "entered";
-			const owned = await this.#beginIssueJob(detached, reservation);
+			const reserved = await this.#reserveEntered(detached, prior, bytes, context);
+			inheritedEntered = reserved.inheritedEntered;
+			const owned = reserved.job;
 			job = owned;
 			await owned.turn.run(async () => {
 				this.#assertAvailable();
