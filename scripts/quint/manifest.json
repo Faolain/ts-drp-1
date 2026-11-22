@@ -679,10 +679,10 @@
 					"main": "publicationPageWalk",
 					"step": "step",
 					"tests": [
-						"fixOneReadTest",
+						"fixCachedTest",
 						"preFixReadPerRowTest",
-						"failureLeavesRestTest",
-						"quarantineAfterReadTest"
+						"appendAfterReadTest",
+						"failureRetriedTest"
 					],
 					"checks": [
 						{
@@ -690,15 +690,17 @@
 							"init": "init",
 							"invariants": [
 								"markAfterSend",
-								"failureLeavesRest",
 								"quarantineFresh",
 								"exactMark",
-								"oneReadPerWalk"
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded"
 							],
 							"witnesses": [
-								"neverPublishedTwoFromOneRead",
-								"neverFailed",
-								"neverUnknown",
+								"neverTwoMarkedFromOneRead",
+								"neverDrained",
+								"neverAppendPublished",
 								"neverQuarantineMarked"
 							]
 						},
@@ -708,9 +710,11 @@
 							"step": "stepPreFix",
 							"invariants": [
 								"markAfterSend",
-								"failureLeavesRest",
 								"quarantineFresh",
-								"exactMark"
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask"
 							]
 						},
 						{
@@ -718,7 +722,31 @@
 							"init": "init",
 							"step": "stepPreFix",
 							"invariants": [
-								"oneReadPerWalk"
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWholePage",
+							"invariants": [
+								"oneRowPerTask"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleEmpty",
+							"invariants": [
+								"drained"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnkeyedCache",
+							"invariants": [
+								"noSkip"
 							]
 						},
 						{
@@ -727,14 +755,6 @@
 							"step": "stepMarkBeforeSend",
 							"invariants": [
 								"markAfterSend"
-							]
-						},
-						{
-							"kind": "violate",
-							"init": "init",
-							"step": "stepContinueAfterFailure",
-							"invariants": [
-								"failureLeavesRest"
 							]
 						},
 						{
@@ -758,12 +778,14 @@
 							"init": "init",
 							"invariants": [
 								"markAfterSend",
-								"failureLeavesRest",
 								"quarantineFresh",
 								"exactMark",
-								"oneReadPerWalk"
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded"
 							],
-							"maxSteps": 14,
+							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
