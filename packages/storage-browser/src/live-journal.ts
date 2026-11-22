@@ -1,6 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import {
 	advanceJournalRetirementMutationControl,
+	journalRetirementMutationShedScopes,
 	captureJournalRetirementControl,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
@@ -428,25 +429,24 @@ function admitRetirementControl(raw: unknown, selected: LiveJournalScope): LiveJ
 }
 function advanceRetirementControl(transaction: IDBTransaction, control: LiveJournalRetirementControl | null): void {
 	if (control !== null) {
-		if (control.drain != null) {
-			if (control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
-				throw new Error("retirement-fenced");
-			for (const prefix of control.drain.plan.prefixes) {
-				const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")),
-					request = scopes.get(scopeKey(prefix.scope));
-				request.addEventListener(
-					"success",
-					() => {
-						if (request.result === undefined) return;
-						const retained = { ...request.result } as Record<string, unknown>;
-						if (Object.hasOwn(retained, "closedMembershipBytes")) {
-							delete retained.closedMembershipBytes;
-							scopes.put(retained);
-						}
-					},
-					{ once: true }
-				);
-			}
+		if (control.drain != null && control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
+			throw new Error("retirement-fenced");
+		// A completed drain's prefixes and every scope an acknowledgement left owed.
+		for (const shed of journalRetirementMutationShedScopes(control)) {
+			const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")),
+				request = scopes.get(scopeKey(shed));
+			request.addEventListener(
+				"success",
+				() => {
+					if (request.result === undefined) return;
+					const retained = { ...request.result } as Record<string, unknown>;
+					if (Object.hasOwn(retained, "closedMembershipBytes")) {
+						delete retained.closedMembershipBytes;
+						scopes.put(retained);
+					}
+				},
+				{ once: true }
+			);
 		}
 		const next = advanceJournalRetirementMutationControl(control);
 		transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).put(nativeRetirementRecord(next));
@@ -1452,8 +1452,8 @@ function appendWriter(
 											const selectedScope = fromRawScope(value).scope;
 											if (indexedDB.cmp(scopeKey(selectedScope), scopeKey(scope.scope)) === 0) return postScope;
 											if (
-												control?.drain?.plan.prefixes.some(
-													(prefix) => indexedDB.cmp(scopeKey(prefix.scope), scopeKey(selectedScope)) === 0
+												journalRetirementMutationShedScopes(control ?? null).some(
+													(shed) => indexedDB.cmp(scopeKey(shed), scopeKey(selectedScope)) === 0
 												)
 											) {
 												const retained = { ...(value as Record<string, unknown>) };
@@ -1675,8 +1675,8 @@ function appendLocalBatchWriter(
 					const selectedScope = fromRawScope(value).scope;
 					if (indexedDB.cmp(scopeKey(selectedScope), scopeKey(scope.scope)) === 0) return postScope;
 					if (
-						sourceImage.control?.drain?.plan.prefixes.some(
-							(prefix) => indexedDB.cmp(scopeKey(prefix.scope), scopeKey(selectedScope)) === 0
+						journalRetirementMutationShedScopes(sourceImage.control ?? null).some(
+							(shed) => indexedDB.cmp(scopeKey(shed), scopeKey(selectedScope)) === 0
 						)
 					) {
 						const retained = { ...(value as Record<string, unknown>) };
@@ -2449,7 +2449,7 @@ function createJournalStoreOver(
 						selected.scope
 					);
 					admitRetirementMutation(control, selected.scope);
-					const clearScopes = control?.drain?.plan.prefixes.map((prefix) => prefix.scope) ?? [];
+					const clearScopes = journalRetirementMutationShedScopes(control);
 					const postScopes = before.scopes.map((value) => {
 						const scope = fromRawScope(value).scope,
 							retained = { ...(value as Record<string, unknown>) };

@@ -53,6 +53,9 @@ import type {
 import {
 	captureLiveJournalSignedAnchorReadObservation,
 	advanceJournalRetirementMutationControl,
+	acknowledgeJournalRetirementDrainControl,
+	journalRetirementOwedSizingControl,
+	journalRetirementOwedSizingMargin,
 	encodeJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
@@ -6244,8 +6247,9 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(source: CreatorOrd
 	if (derived?.program === undefined || application === undefined || journal === undefined || !frame.alive || frame.headerConsumersRevoked) return;
 	const limits = {maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128};
 	const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+	// Widest revision, and (G22) the owed list at its bound, never the observed one.
 	const control = originalJournal.control === null ? null :
-		{...originalJournal.control, revision: Number.MAX_SAFE_INTEGER};
+		{...journalRetirementOwedSizingControl(originalJournal.control), revision: Number.MAX_SAFE_INTEGER};
 	const image = {...originalJournal.image, scopeCount: Number.MAX_SAFE_INTEGER, rowCount: Number.MAX_SAFE_INTEGER, byteCharge: Number.MAX_SAFE_INTEGER};
 	// The carrier's control holds a drain plan by digest (closedJournalObservationControl); the source-bound append's
 	// FULL materialized control is its own separately charged occurrence (journalContextControlWidth).
@@ -11811,7 +11815,7 @@ async function acknowledgeClosedJournalDrain(input: Readonly<{
 				closedRetirementEqual(read.drainSource.control, state.plan.baseControl) &&
 				closedRetirementEqual(read.drainSource.image, state.plan.sourceImage), "floor-stale");
 			image = read.image; rows = read.readExactCanonicalRows();
-			expected = advanceJournalRetirementMutationControl(read.control);
+			expected = acknowledgeJournalRetirementDrainControl(read.control);
 			// Compact known request/postimage and delivered outcome are distinct
 			// carriers. No UNKNOWN credit or old-source subtraction is introduced.
 			for (const bytes of [...closedJournalReconstructedControlCarriers(expected),
@@ -13949,7 +13953,9 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(input: Readonly<{
 		const currentKey = JSON.stringify([runtime.objectId, runtime.epoch, runtime.anchorDigest]);
 		const oldIssuedBytes = sum(...rows.issued.map(row => closedRetirementBytes(row).byteLength));
 		const oldNativeControlBytes = closedJournalNativeControlCarriers(capture.journal);
-		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength));
+		// G22: plus the owed list at its bound over the observed one (journalRetirementOwedSizingControl).
+		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength),
+			capture.journal.control === null ? 0 : journalRetirementOwedSizingMargin(runtime.objectId, capture.journal.control.owedScopes));
 		const journalContextBound = capture.journal.control === null ? 0 : state.journalContextControlWidth;
 		// The ordinary domain has exactly the registered PRE fields and at most
 		// sixteen dependency digests. The ORIGINAL field owner inserts operation
@@ -14850,7 +14856,8 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<
 		const baseFields: Readonly<Record<string, CanonicalResourceFootprint | string>>[] = controls.map((control, index) => {
 			if (control != null) {
 				if (!isRecord(control)) throw new TypeError("ORDINARY_NONE_NATIVE_CONTROL_INVALID");
-				const captured = fields(control);
+				// G22: the journal control is sized with its owed list at the bound, never the observed one.
+				const captured = fields(index === 1 ? journalRetirementOwedSizingControl(control as LiveJournalRetirementControl) : control);
 				return index !== 3 ? captured : Object.freeze(Object.fromEntries(Object.entries(captured)
 					.map(([key, value]) => [key, inputResource(`signing.base.${key}`, value)])));
 			}
@@ -14969,7 +14976,7 @@ function* buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<
 		const semanticJournalProgress = record(journalRetirementControlFields({version2: true,
 			objectId: runtime.objectId, incarnation: baseFields[1]!.incarnation, revision: integer, sequence: integer,
 			active: nil, completed: participantPreps[1], drain: record({plan: observedJournalPlan, cursor: integer,
-				batches: integer, residualImageDigest: digest})}));
+				batches: integer, residualImageDigest: digest}), owedScopes: baseFields[1]!.owedScopes}));
 		// NEW plan projection is not permission to shrink an OLD/resumed plan.
 		// Retain every old field (including drain), widening only monotone counters. An old drain's plan rides in this
 		// carrier by digest too (closedJournalObservationControl); its exact bytes are the native carriers charged apart.

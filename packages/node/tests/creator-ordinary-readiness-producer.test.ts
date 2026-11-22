@@ -690,7 +690,7 @@ function terminalJournalAcknowledgement() {
 		// Row-by-row journal equality (as strict as one whole-array encode; the harness compares the arrays).
 		closedJournalRowsEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 		journalRetirementDrainItemCount: () => 1,
-		advanceJournalRetirementMutationControl: (control: any) => ({...control, revision: control.revision + 1, drain: null}),
+		acknowledgeJournalRetirementDrainControl: (control: any) => ({...control, revision: control.revision + 1, drain: null}),
 		closedJournalNativeControlCarriers: (read: any) => [encodeCanonical(read.control)],
 		closedJournalReconstructedControlCarriers: (control: any) => [encodeCanonical(control)],
 		joinedClosedRetirementRead: async (read: any, use: () => Promise<void>) => {try {await use();} finally {await read.release();}},

@@ -292,6 +292,11 @@ export interface LiveJournalRetirementControl {
 	readonly completed: null | LiveJournalRetirementPreparation;
 	/** Version2 only. One bounded native checkpoint, not a second retirement owner. */
 	readonly drain?: LiveJournalRetirementDrainState | null;
+	/** Version2 only, and present only when non-empty: the scopes of acknowledged completed drains
+	 * whose closed membership witness the next genuine journal mutation sheds. The acknowledgement
+	 * keeps the journal image; the mutation that sheds them clears this list. At most
+	 * LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX scopes, ascending, distinct. No deletion authority. */
+	readonly owedScopes?: readonly LiveJournalScope[];
 }
 
 /** Mechanical exact native-prefix description; only the original caller authenticates eligibility. */

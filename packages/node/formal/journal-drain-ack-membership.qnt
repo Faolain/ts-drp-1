@@ -44,12 +44,16 @@ module journalDrainAckMembership {
   //                       header witness.
   //
   // Inits (expected; quint run and quint verify):
-  //   initCurrent  - the code at HEAD: violates released (the lull acknowledges first).
+  //   initCurrent  - the code before candidate B: violates released (the lull acknowledges first).
   //   initAckSheds - rejected (7999dc875): the acknowledgement sheds: violates ackKeepsImage.
   //   initDrainSheds  - candidate A: the drain's completing batch sheds its prefix headers' witness
   //                     (in the residual image the acknowledgement keeps): violates drainIntact.
-  //   initOwed     - candidate B: the acknowledgement keeps the completed prefixes in the control and
-  //                  the next genuine mutation sheds them: every property holds.
+  //   initOwed     - candidate B (landed): the acknowledgement keeps the completed prefixes in the
+  //                  control (owedScopes) and the next genuine mutation sheds them: every property holds.
+  //                  The owed list's bound (7, LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX: beginDrain refuses
+  //                  a drain whose acknowledgement would owe more) and a record written before B (it owes
+  //                  nothing and releases on its next mutation) are TS-tested on both native journals
+  //                  (tests/journal-drain-ack-owed.test.ts), not modelled here: one scope.
   //   initAckDefers - candidate C: settle passes skip the acknowledgement while a completed prefix
   //                   holds a witness: violates noExtraHold.
   //   initEager    - mutant, a lull sheds the witness without a completed drain: violates noEarly.

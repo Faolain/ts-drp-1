@@ -1,5 +1,6 @@
 import {
 	advanceJournalRetirementMutationControl,
+	journalRetirementMutationShedScopes,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
 	type AppendAcceptedVertexInput,
@@ -594,9 +595,8 @@ function advanceJournalMutation(
 			control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan)
 		)
 			throw new Error("retirement-fenced");
-		if (control.drain != null) {
-			for (const prefix of control.drain.plan.prefixes) clearCompletedMembership(prefix.scope);
-		}
+		// A completed drain's prefixes and every scope an acknowledgement left owed.
+		for (const scope of journalRetirementMutationShedScopes(control)) clearCompletedMembership(scope);
 		writeRetirementControl(database, advanceJournalRetirementMutationControl(control));
 	}
 }
@@ -2358,7 +2358,7 @@ export function createNodeDurableLiveJournalStore(
 						const after = retirementImage(database, selected.scope.objectId, [], {
 							scope: selected.scope,
 							bytes: selected.exactCanonicalMembershipBytes,
-							clearScopes: mutation?.drain?.plan.prefixes.map((p) => p.scope) ?? [],
+							clearScopes: journalRetirementMutationShedScopes(mutation),
 						});
 						const next = mutation === null ? null : advanceJournalRetirementMutationControl(mutation);
 						expectedAfter = {

@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain} from "@ts-drp/canonical";
 import {canonicalArrayResourcesForSizing, canonicalBytesResourceForSizing, canonicalRecordResourceForSizing, canonicalValueResourceForSizing} from "@ts-drp/canonical/resource";
 import {issuanceOrdinaryFinishingCapacityWidths} from "../../issuance-store/src/retirement.js";
-import {captureJournalRetirementControl, encodeJournalRetirementNativeCarriers, journalRetirementNativeProgressFields, LIVE_JOURNAL_RETIREMENT_LIMITS} from "../../live-journal/src/retirement.js";
+import {captureJournalRetirementControl, encodeJournalRetirementNativeCarriers, journalRetirementNativeProgressFields, journalRetirementOwedSizingMargin, LIVE_JOURNAL_RETIREMENT_LIMITS} from "../../live-journal/src/retirement.js";
 import {AHE_BOUNDED_READ_LIMITS, boundPreparedFields, boundCompletedFields, boundCompletionPayload} from "@ts-drp/storage";
 import {createCreatorClosedRollbackProofAccounting, createCreatorNoneResourceProgramCompiler, evaluateCreatorNoneResourceProgramForSizing,
 	creatorOrdinaryPreimageResourceGeometryForSizing, readCreatorOrdinaryPreimageCapacityForSizing,
@@ -936,7 +936,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 				canonicalPrimitiveResourceForSizing: (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact"),
 				maintenanceWidthSum: sum, issuanceOrdinaryFinishingCapacityWidths: (request: Parameters<typeof issuanceOrdinaryFinishingCapacityWidths>[0]) => {
 					calls.issuance.push(structuredClone(request)); return issuanceOrdinaryFinishingCapacityWidths(request);
-				}, LIVE_JOURNAL_RETIREMENT_LIMITS,
+				}, LIVE_JOURNAL_RETIREMENT_LIMITS, journalRetirementOwedSizingMargin,
 				creatorOrdinaryPreimageResourceGeometryForSizing,
 				closedJournalNativeControlCarriers: (value: any) => value.control === null ? [encodeCanonical(null)] : value.exactCanonicalControlCarriers,
 				creatorOrdinaryJournalRawSupplementForSizing: () => 0,
