@@ -673,6 +673,105 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/publication-page-walk.qnt",
+			"modules": [
+				{
+					"main": "publicationPageWalk",
+					"step": "step",
+					"tests": [
+						"fixOneReadTest",
+						"preFixReadPerRowTest",
+						"failureLeavesRestTest",
+						"quarantineAfterReadTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"failureLeavesRest",
+								"quarantineFresh",
+								"exactMark",
+								"oneReadPerWalk"
+							],
+							"witnesses": [
+								"neverPublishedTwoFromOneRead",
+								"neverFailed",
+								"neverUnknown",
+								"neverQuarantineMarked"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"markAfterSend",
+								"failureLeavesRest",
+								"quarantineFresh",
+								"exactMark"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"oneReadPerWalk"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMarkBeforeSend",
+							"invariants": [
+								"markAfterSend"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepContinueAfterFailure",
+							"invariants": [
+								"failureLeavesRest"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepQuarantineAtRead",
+							"invariants": [
+								"quarantineFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepBlindMark",
+							"invariants": [
+								"exactMark"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"failureLeavesRest",
+								"quarantineFresh",
+								"exactMark",
+								"oneReadPerWalk"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/closed-retirement-resume-classification.qnt",
 			"modules": [
 				{
