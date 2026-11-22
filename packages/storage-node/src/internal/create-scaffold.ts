@@ -188,10 +188,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public readRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> {
-		return afterBackgroundSlice(() => this.#readRetirementControl(objectId));
+		return afterBackgroundSlice(() => this.readRetirementControlNow(objectId));
 	}
 
-	#readRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> {
+	private readRetirementControlNow(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> {
 		const input = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!input.ok) return Promise.resolve(input);
 		if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" });
@@ -305,10 +305,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public acquireRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
-		return afterBackgroundSlice(() => this.#acquireRetirementControl(objectId));
+		return afterBackgroundSlice(() => this.acquireRetirementControlNow(objectId));
 	}
 
-	#acquireRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
+	private acquireRetirementControlNow(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
 		const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!prepared.ok) return Promise.resolve(prepared);
 		if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" });
@@ -622,10 +622,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public acquireBoundedActiveRead(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
-		return afterBackgroundSlice(() => this.#acquireBoundedActiveRead(input));
+		return afterBackgroundSlice(() => this.acquireBoundedActiveReadNow(input));
 	}
 
-	#acquireBoundedActiveRead(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
+	private acquireBoundedActiveReadNow(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
 		const prepared = prepareBoundedRead(input);
 		if (!prepared.ok) return Promise.resolve(prepared);
 		const result = this.runBoundedSteps(boundedActiveReadSteps(prepared.value));
@@ -641,10 +641,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	public acquireBoundedRecoveryRoleRead(
 		input: AheBoundedRecoveryRoleReadInput
 	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
-		return afterBackgroundSlice(() => this.#acquireBoundedRecoveryRoleRead(input));
+		return afterBackgroundSlice(() => this.acquireBoundedRecoveryRoleReadNow(input));
 	}
 
-	#acquireBoundedRecoveryRoleRead(
+	private acquireBoundedRecoveryRoleReadNow(
 		input: AheBoundedRecoveryRoleReadInput
 	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
 		const prepared = prepareBoundedRecoveryRoleRead(input);
@@ -817,10 +817,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private run(command: unknown): Promise<StoreResult<unknown>> {
-		return afterBackgroundSlice(() => this.#run(command));
+		return afterBackgroundSlice(() => this.runNow(command));
 	}
 
-	#run(command: unknown): Promise<StoreResult<unknown>> {
+	private runNow(command: unknown): Promise<StoreResult<unknown>> {
 		const prepared = prepareStorageAdapterCommand(command);
 		if (!prepared.ok) return Promise.resolve(prepared);
 		if (this.closed) {
