@@ -279,6 +279,8 @@
 					"tests": [
 						"memoWarmCallEncodesNothingTest",
 						"memoDataRecordStillEncodedTest",
+						"memoConstantAlternativeOnceTest",
+						"preFixEncodesConstantAlternativeTest",
 						"preFixEncodesEveryKeyTest",
 						"brokenServesAcrossKnownChangeTest"
 					],

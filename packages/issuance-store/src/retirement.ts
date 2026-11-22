@@ -331,6 +331,65 @@ const WIDEST_HAND_BACK_REASON = (Object.keys(SETTLEMENT_HAND_BACK_REASONS) as Se
 /** The widest `handedBack` a refused replay's hand-back can write on an entry (its fromIntent at most a safe integer). */
 const WIDEST_HANDED_BACK = Object.freeze({fromIntent: Number.MAX_SAFE_INTEGER, reason: WIDEST_HAND_BACK_REASON});
 
+/**
+ * The four fixed entry alternatives a potential custody row may end as (the widest is charged): manual
+ * review, frontier expiry, refused-replay hand-back, replaced-source transform. Pinned by
+ * tests/potential-entry-widths.test.ts, which fails if a field is added here without it.
+ */
+export const ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES = Object.freeze([
+	Object.freeze({ disposition: "manual-review", replacementSequence: null }),
+	Object.freeze({ disposition: "expire", replacementSequence: null, sourceResolutionKind: "frontier" }),
+	Object.freeze({ disposition: "expire", replacementSequence: null, handedBack: WIDEST_HANDED_BACK }),
+	Object.freeze({
+		disposition: "transform",
+		replacementSequence: Number.MAX_SAFE_INTEGER,
+		sourceResolutionKind: "replacement",
+		sourceResolutionScope: "replaced-source",
+	}),
+]);
+type IssuancePotentialEntryCharge = Readonly<{
+	widths: readonly number[];
+	width: number;
+	shape: IssuanceUnsignedCanonicalShape;
+}>;
+let potentialEntryCharge: IssuancePotentialEntryCharge | undefined;
+/**
+ * Each potential-row entry alternative's width with its four unknown source fields at their widest
+ * (a safe-integer sequence and three 32-byte digests), the widest of them, and the widest shape. These
+ * depend only on the codec, so they are computed once.
+ * @returns The widths (in ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES order), their maximum and the shape.
+ */
+export function issuancePotentialEntryCharge(): IssuancePotentialEntryCharge {
+	if (potentialEntryCharge !== undefined) return potentialEntryCharge;
+	const digest = 1 + unsignedVaruintWidth(32) + 32;
+	const integer = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength;
+	const leaf = Object.freeze({ items: 1, maxDepth: 0 });
+	const widths = ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES.map((entryFields) =>
+		unsignedRecordWidth(entryFields, {
+			sourceSequence: integer,
+			sourceDigest: digest,
+			sourceContextDigest: digest,
+			sourceResolutionDigest: digest,
+		})
+	);
+	const shapes = ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES.map((entryFields) =>
+		unsignedRecordShape(entryFields, {
+			sourceSequence: leaf,
+			sourceDigest: leaf,
+			sourceContextDigest: leaf,
+			sourceResolutionDigest: leaf,
+		})
+	);
+	return (potentialEntryCharge = Object.freeze({
+		widths: Object.freeze(widths),
+		width: Math.max(...widths),
+		shape: Object.freeze({
+			items: Math.max(...shapes.map((shape) => shape.items)),
+			maxDepth: Math.max(...shapes.map((shape) => shape.maxDepth)),
+		}),
+	}));
+}
+
 /** An entry a refused replay may still hand back: an unreplaced, unresolved rebase/transform decision
  * (the contract's one-way hand-back arrival, assertSettlementPlanProgressTransition). */
 function refusedReplayHandBackPossible(entry: SettlementPlan["entries"][number]): boolean {
@@ -423,17 +482,8 @@ export function issuanceSourceCustodyPlanResourceForSizing(scope: DurableIssueSc
 	// A potential row ends in manual review, resolved from the settlement frontier (expire plus the
 	// frontier kind), handed back by a refused replay (expire plus the widest handedBack), or replaced
 	// with its source resolved as a replaced source; the widest is charged.
-	const entryAlternatives = [{disposition: "manual-review", replacementSequence: null},
-		{disposition: "expire", replacementSequence: null, sourceResolutionKind: "frontier"},
-		{disposition: "expire", replacementSequence: null, handedBack: WIDEST_HANDED_BACK},
-		{disposition: "transform", replacementSequence: Number.MAX_SAFE_INTEGER, sourceResolutionKind: "replacement",
-			sourceResolutionScope: "replaced-source"}];
-	const entryWidth = Math.max(...entryAlternatives.map(entryFields => unsignedRecordWidth(entryFields,
-		{sourceSequence: integer, sourceDigest: digest, sourceContextDigest: digest, sourceResolutionDigest: digest})));
-	const entryAlternativeShapes = entryAlternatives.map(entryFields => unsignedRecordShape(entryFields,
-		{sourceSequence: leaf, sourceDigest: leaf, sourceContextDigest: leaf, sourceResolutionDigest: leaf}));
-	const entryShape = Object.freeze({items: Math.max(...entryAlternativeShapes.map(shape => shape.items)),
-		maxDepth: Math.max(...entryAlternativeShapes.map(shape => shape.maxDepth))});
+	// The alternatives and their widths are codec constants (issuancePotentialEntryCharge).
+	const { width: entryWidth, shape: entryShape } = issuancePotentialEntryCharge();
 	// Potential rows need not be current APPs. Counting all of them is a positive
 	// bound only; actual retention must still authenticate and classify each row.
 	for (let index = 0; index < maxSourceCount; index++) { entryWidths.push(entryWidth); entryShapes.push(entryShape); }
