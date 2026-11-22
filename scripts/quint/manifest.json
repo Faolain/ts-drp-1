@@ -589,6 +589,90 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/chunk-custody-checks.qnt",
+			"modules": [
+				{
+					"main": "chunkCustodyChecks",
+					"step": "step",
+					"tests": [
+						"fixOneCheckTest",
+						"preFixTwoChecksPerRowTest",
+						"lossBeforeReadRefusedBeforeTest",
+						"lossAfterCheckRefusedInsideTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedBefore",
+								"neverRefusedInside"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"boundedPreTransactionChecks"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepCheckBeforeRead",
+							"invariants": [
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoRowCheck",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRegain",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/closed-retirement-resume-classification.qnt",
 			"modules": [
 				{
