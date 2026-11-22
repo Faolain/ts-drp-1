@@ -1751,9 +1751,12 @@
 					"main": "givenBackOwnRowOrigin",
 					"step": "step",
 					"tests": [
+						"declineGenuineNewerTest",
 						"genuineNewerTest",
 						"replacedReissuedChainTest",
 						"replacedReissuedTest",
+						"thirdHandBackDeclineNoSameMoveTest",
+						"thirdHandBackDecliningTest",
 						"thirdHandBackNoSameMoveTest",
 						"thirdHandBackTest",
 						"twiceFixedTest",
@@ -1847,6 +1850,42 @@
 							"claim": "chain-record rule closes the replaced-reissued residual"
 						},
 						{
+							"kind": "hold",
+							"init": "initDeclining",
+							"invariants": [
+								"safety",
+								"authorOrder"
+							],
+							"claim": "the decline of a superseded given-back move (fix/kept-move-superseded) loses no move"
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixDeclining",
+							"invariants": [
+								"noLoss"
+							],
+							"claim": "sameMove keeps a self-carrier supersededBy from declining M"
+						},
+						{
+							"kind": "hold",
+							"init": "initThirdDeclining",
+							"invariants": [
+								"noLoss",
+								"noDuplicate"
+							],
+							"claim": "the documented stale carrier (third hand-back) never makes the policy decline M"
+						},
+						{
+							"kind": "violate",
+							"init": "initThirdDeclineNoSameMove",
+							"invariants": [
+								"noLoss"
+							],
+							"samples": 500,
+							"maxSteps": 30,
+							"claim": "without sameMove the decline loses M: the check is load-bearing"
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
@@ -1855,6 +1894,81 @@
 							"maxSteps": 7,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initDeclining",
+							"invariants": [
+								"noLoss"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "the decline loses no move (Apalache; safety at 7 steps took 1785 s on a loaded host, noLoss 214 s for the pre-fix-origin scope)"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/given-back-superseded-no-revert.qnt",
+			"modules": [
+				{
+					"main": "givenBackSupersededNoRevert",
+					"step": "step",
+					"tests": [
+						"fixDeclinesTest",
+						"preFixRevertLastsWhileBehindTest",
+						"preFixRevertsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverSuperseded",
+								"neverDeclined"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"newestCarried",
+								"accounted"
+							],
+							"witnesses": [
+								"neverKeptNewer"
+							],
+							"claim": "before the fix nothing is lost in the session: the defect is the revert and its wait"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noOwnRevert"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noOwnRevert"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
 						}
 					]
 				}
