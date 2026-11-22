@@ -1682,6 +1682,49 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-syntax-reader-exactness.qnt",
+			"modules": [
+				{
+					"main": "creatorSyntaxReaderExactness",
+					"step": "step",
+					"tests": [
+						"fixSkipsExactTest",
+						"preFixReencodesExactTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"exactImpliesReencodes"
+							],
+							"witnesses": [
+								"neverAcceptedExact",
+								"neverRecheckedAfterRewrite",
+								"neverRefusedDecodable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"exactNeverReencoded"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"answersOriginalRule"
+							],
+							"claim": "the pre-fix reader already answers the original rule; the fix keeps it while skipping proved-exact re-encodes"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-unpublished-fence-census.qnt",
 			"modules": [
 				{
