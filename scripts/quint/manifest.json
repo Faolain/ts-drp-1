@@ -1527,6 +1527,64 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-seal-source-authentication.qnt",
+			"modules": [
+				{
+					"main": "creatorSealSourceAuthentication",
+					"step": "step",
+					"tests": [
+						"fixReplaysUnchangedTest",
+						"fixMutatedRowMissesTest",
+						"preFixAuthenticatesTwiceTest",
+						"hashOnlyAnswersWrongTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"replayed",
+								"mutatedThenFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"authenticatedOnce"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"answersFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHashOnly",
+							"invariants": [
+								"answersFresh"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-successor-lineage-admission.qnt",
 			"modules": [
 				{
