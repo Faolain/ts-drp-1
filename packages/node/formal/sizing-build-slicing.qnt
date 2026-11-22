@@ -30,7 +30,7 @@ module sizingBuildSlicing {
   // Inits (expected):
   //   init            - the fix: every property holds.
   //   initUnsliced    - before the fix (no turn inside the build): violates taskBound only.
-  //   initCoarse      - mutant, one stage costs more than BOUND - SLICE + 1 (14 units at the 4 ms
+  //   initCoarse      - mutant, one stage costs more than BOUND - SLICE + 1 (15 units at the 4 ms
   //                     slice): violates taskBound only.
   //   initLiveRead    - mutant, a stage reads the live source state instead of the captured input:
   //                     violates sameEnd and sameDecisions.
@@ -50,10 +50,10 @@ module sizingBuildSlicing {
 
   // Stage costs: the build's total (17) is over BOUND; each stage is at most BOUND - SLICE + 1 = 13
   // (the lane's slice is 4 ms, cooperative-work.ts BACKGROUND_SLICE_MS), except the coarse mutant's
-  // stage 2 (14: a turn is due only once SLICE has run, so a task can reach SLICE - 1 plus one whole
-  // stage).
+  // stage 2 (15: a turn is due only once SLICE has run, so the task that reaches stage 2 may already
+  // hold stage 1, 2 units, and 2 + 15 is over BOUND).
   pure def cost(m: Mode, i: int): int =
-    if (m.coarse and i == 2) 14
+    if (m.coarse and i == 2) 15
     else if (i == 1) 2 else 3
 
   // A stage's contribution and its decline decision, from the input value it reads.
