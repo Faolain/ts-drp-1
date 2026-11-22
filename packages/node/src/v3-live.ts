@@ -5396,7 +5396,10 @@ function releaseOrdinaryIssuanceRuntimeHold(value: unknown): Promise<void> {
  * process-wide scalars; never authority, never reset by the runtime.
  */
 const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, recoveryCensusReuses: 0, retainedContractPreparations: 0, sourceExpirySignatures: 0,
-	ownFenceScans: 0, ownFenceAuthentications: 0, dependencyTurnCensusReads: 0, maxDependencyTurnCensusReads: 0};
+	ownFenceScans: 0, ownFenceAuthentications: 0, dependencyTurnCensusReads: 0, maxDependencyTurnCensusReads: 0,
+	// A drain's batched preparation turns (withActiveRebaseDependencies with a source batch), and the
+	// complete census reads their own holds made (each one classifies every active source again).
+	preparationTurns: 0, preparationTurnCensusReads: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
@@ -14020,6 +14023,10 @@ async function withActiveRebaseDependencies(
 	const turnCensusReads = turnHold === undefined ? undefined : recoveryCloseHoldCensusReads.get(turnHold)?.();
 	if (turnCensusReads !== undefined) {
 		v3SettlementWorkCounts.dependencyTurnCensusReads += turnCensusReads;
+		if (ArrayIsArray(selected)) {
+			v3SettlementWorkCounts.preparationTurns += 1;
+			v3SettlementWorkCounts.preparationTurnCensusReads += turnCensusReads;
+		}
 		v3SettlementWorkCounts.maxDependencyTurnCensusReads = Math.max(
 			v3SettlementWorkCounts.maxDependencyTurnCensusReads,
 			turnCensusReads

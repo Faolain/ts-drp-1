@@ -571,6 +571,8 @@ async function rebaseDrainCost(count: number) {
 				recoveryCensusReads: after.recoveryCensusReads - before.recoveryCensusReads,
 				nativeCensusReads: censusAfter.reads - censusBefore.reads,
 				fullCensusReads: censusAfter.fullReads - censusBefore.fullReads,
+				preparationTurns: after.preparationTurns - before.preparationTurns,
+				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
 			};
 			const result = { count, installMs: Math.round(ms), perRowMs: Math.round(ms / count), plan, work };
 			process.stdout.write(`REBASE_DRAIN_COST ${JSON.stringify(result)}\n`);
@@ -599,6 +601,48 @@ it("a drain replacing displaced rows pays its dependency turns once per drain, n
 		[small.work.recoveryCensusReads, large.work.recoveryCensusReads],
 		"complete census reads per drain chunk, 4 rows vs 16"
 	).toSatisfy(([few, many]: number[]) => many! / chunks(16) <= few! / chunks(4) + 2);
+}, 1_500_000);
+
+// cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 1). A drain's batched preparation
+// turn classified its whole recovery census six times: the seal, the borrow check, the turn's own
+// checkWhile pair and a nested checkWhile pair inside the preparation. A turn with active sources was
+// never eligible for the hold's unchanged-census cell, so every check was a complete census: the
+// outbox walk, every row's classification and each active source's issued read and authentication,
+// costing time in proportion to the author's settlement state (rs6 profile, box bx_pn5cx5sd: 30-370 ms
+// per census, 6 per 8-row chunk: the drain's "44-94 ms per row" of preparation). The seal stays the
+// complete census: it authenticates every active source afresh under the current trust. Later checks
+// of the same turn reuse that classification only while every input reads back byte-identical (native
+// census, each active source's exact native row, outbox pages, replay) under the same bound trust
+// context and the same held reservation.
+it("a drain's preparation turn classifies its census once: N and 2N rows per chunk", async () => {
+	const small = await rebaseDrainCost(4);
+	const large = await rebaseDrainCost(8);
+	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
+	expect([small.work.preparationTurns, large.work.preparationTurns], "one preparation turn per chunk").toEqual([1, 1]);
+	// Complete census reads per preparation turn: the seal only (six before), for N and 2N rows.
+	expect(
+		[small.work.preparationTurnCensusReads, large.work.preparationTurnCensusReads],
+		"complete census reads per preparation turn, 4 rows vs 8"
+	).toEqual([small.work.preparationTurns, large.work.preparationTurns]);
+	// Each complete census authenticates every active source again: per further row, one
+	// authentication per preparation turn (six before).
+	const authentications = (work: typeof small.work, rows: number) => work.preparationTurnCensusReads * rows;
+	expect(authentications(large.work, 8) - authentications(small.work, 4), "active-source authentications per further row").toBeLessThanOrEqual(4);
+}, 1_500_000);
+
+// Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the
+// drain's reused preparation checks must equal the complete census byte for byte, and the drain still
+// replaces every row.
+it("a drain's reused preparation checks equal the complete census byte for byte (debug cross-check)", async () => {
+	const prior = process.env.TS_DRP_DEBUG_CENSUS_REUSE;
+	process.env.TS_DRP_DEBUG_CENSUS_REUSE = "1";
+	try {
+		const checked = await rebaseDrainCost(8);
+		expect(checked.plan.rebase, "replaced rows under the cross-check").toBe(8);
+	} finally {
+		if (prior === undefined) delete process.env.TS_DRP_DEBUG_CENSUS_REUSE;
+		else process.env.TS_DRP_DEBUG_CENSUS_REUSE = prior;
+	}
 }, 1_500_000);
 
 // A move given back is no longer waiting in the room: the application holds it. Its expired row
