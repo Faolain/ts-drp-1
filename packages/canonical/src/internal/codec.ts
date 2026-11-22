@@ -221,6 +221,64 @@ function isPlainObject(value: object): boolean {
 	return prototype === Object.prototype || prototype === null;
 }
 
+/**
+ * A property key as a canonical array index.
+ *
+ * @param key - An own string key.
+ * @returns The index (decimal, no leading zero, below 2^32 - 1), else -1.
+ */
+function arrayIndex(key: string): number {
+	const length = key.length;
+	if (length === 0 || length > 10) return -1;
+	const first = key.charCodeAt(0);
+	if (first < 48 || first > 57 || (first === 48 && length > 1)) return -1;
+	let index = first - 48;
+	for (let position = 1; position < length; position++) {
+		const code = key.charCodeAt(position);
+		if (code < 48 || code > 57) return -1;
+		index = index * 10 + code - 48;
+	}
+	return index < 4_294_967_295 ? index : -1;
+}
+
+/** A plain object's own string-keyed property, as one encoder step reads it. */
+interface OwnProperty {
+	readonly key: string;
+	readonly descriptor: PropertyDescriptor;
+}
+
+/**
+ * Reads a plain object's own properties exactly as `Object.keys(Object.getOwnPropertyDescriptors(value))`
+ * observes them, without building the descriptor table (most of a small object's encode cost):
+ * one [[OwnPropertyKeys]], then one [[GetOwnProperty]] per key (symbols included) in that order,
+ * all before any value is traversed. The string keys whose descriptor exists come back in the order an
+ * ordinary object enumerates them: canonical array indices ascending, then the rest in key order.
+ * An ordinary object's own keys already are in that order; only a Proxy's list can need the re-sort.
+ *
+ * @param value - A plain object (already checked).
+ * @returns Its own string-keyed properties, in enumeration order.
+ */
+function ownProperties(value: object): OwnProperty[] {
+	const properties: OwnProperty[] = [];
+	let ordered = true;
+	let named = false;
+	let lastIndex = -1;
+	for (const key of Reflect.ownKeys(value)) {
+		const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+		if (typeof key !== "string" || descriptor === undefined) continue;
+		properties.push({ key, descriptor });
+		if (!ordered) continue;
+		const index = arrayIndex(key);
+		if (index < 0) named = true;
+		else if (named || index < lastIndex) ordered = false;
+		else lastIndex = index;
+	}
+	if (ordered) return properties;
+	const indices = properties.filter(({ key }) => arrayIndex(key) >= 0);
+	indices.sort((left, right) => arrayIndex(left.key) - arrayIndex(right.key));
+	return [...indices, ...properties.filter(({ key }) => arrayIndex(key) < 0)];
+}
+
 function encodeInternal(
 	value: unknown,
 	active: Set<object>,
@@ -374,7 +432,7 @@ function encodeInternal(
 			throw new CanonicalEncodingError("symbol keys are outside the canonical domain");
 		}
 		const entries: { keyBytes: Uint8Array; valueBytes: EncodedValue }[] = [];
-		for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+		for (const { key, descriptor } of ownProperties(value)) {
 			if (!descriptor.enumerable) continue;
 			if (!Object.hasOwn(descriptor, "value")) {
 				throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
@@ -751,11 +809,10 @@ function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, dep
 		if (Object.getOwnPropertySymbols(value).length !== 0) {
 			throw new CanonicalEncodingError("symbol keys are outside the canonical domain");
 		}
-		const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+		const properties = ownProperties(value);
 		const regionStart = writer.offset;
 		const entries: SortedEntry[] = [];
-		for (const key of Object.keys(descriptors)) {
-			const descriptor = descriptors[key]!;
+		for (const { key, descriptor } of properties) {
 			if (!descriptor.enumerable) continue;
 			if (!Object.hasOwn(descriptor, "value")) {
 				throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
