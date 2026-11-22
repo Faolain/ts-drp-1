@@ -5829,6 +5829,62 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/canonical/formal/canonical-object-descriptor-reads.qnt",
+			"modules": [
+				{
+					"main": "canonicalObjectDescriptorReads",
+					"step": "step",
+					"tests": [
+						"fixReordersProxyListTest",
+						"tableObservesTheSameTest",
+						"rawOrderBreaksTest",
+						"lazyBreaksTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noDescriptorTable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTable",
+							"invariants": [
+								"noDescriptorTable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRawOrder",
+							"invariants": [
+								"ordinaryTraversal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLazy",
+							"invariants": [
+								"readsBeforeValues"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noDescriptorTable"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }
