@@ -3297,11 +3297,17 @@ type CreatorRecoveryVerifiedBranch = Readonly<{
 	pinBytes: Uint8Array;
 }>;
 
+/**
+ * Runs one pure signature/closure opener: the original, or the close's authentication replay
+ * (creator-close-authentication-replay.ts), which answers only an identical input.
+ */
+export type CreatorAuthenticationOpener = <A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A) => R;
+
 function verifyCreatorRecoveryBranch(currentTrust: CurrentAnchorTrust,
 	envelopes: readonly (CreatorRecoveryEnvelope | undefined)[], pinBytes: Uint8Array,
-	syntax?: CreatorTransitionSyntax): CreatorRecoveryVerifiedBranch | undefined {
+	syntax?: CreatorTransitionSyntax, authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)): CreatorRecoveryVerifiedBranch | undefined {
 	const chain = inspectCreatorHistoricalAnchorChain({currentTrust, envelopes});
-	const pinRecord = syntax === undefined ? canonicalCreatorDataRecord(pinBytes) : syntax.record(pinBytes), pin = openCurrentAnchorTrust({
+	const pinRecord = syntax === undefined ? canonicalCreatorDataRecord(pinBytes) : syntax.record(pinBytes), pin = authenticate("recovery-branch-pin-trust", openCurrentAnchorTrust, {
 		exactCanonicalTrustStateRecordBytes: pinBytes, expectedObjectId: currentTrust.objectId,
 		pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
 	});
@@ -3316,7 +3322,7 @@ function verifyCreatorRecoveryBranch(currentTrust: CurrentAnchorTrust,
  * Changed branches replace the inventory. Overflow is an uncached original
  * verification, never an admission refusal or proof credit. No native image,
  * floor, progress, inventory or retirement capability is retained here. */
-function createCreatorRecoveryEvidenceOwner() {
+function createCreatorRecoveryEvidenceOwner(authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)) {
 	const syntax = createCreatorCanonicalSyntaxReader();
 	let branch: CreatorRecoveryVerifiedBranch | undefined;
 	let context: CurrentAnchorTrust | undefined;
@@ -3347,10 +3353,11 @@ function createCreatorRecoveryEvidenceOwner() {
 	});
 	return Object.freeze({
 		syntax,
+		authenticate,
 		branch(currentTrust: CurrentAnchorTrust, envelopes: readonly (CreatorRecoveryEnvelope | undefined)[], pinBytes: Uint8Array) {
 			if (sameBranch(currentTrust, envelopes, pinBytes)) return branch;
 			branch = undefined; context = undefined; sources.length = 0; retainedBytes = 0;
-			const verified = verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes, syntax);
+			const verified = verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes, syntax, authenticate);
 			if (verified !== undefined && branchBytes(verified) <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes) {
 				branch = verified; context = Object.freeze({...currentTrust}); retainedBytes = branchBytes(verified);
 			}
@@ -3361,7 +3368,7 @@ function createCreatorRecoveryEvidenceOwner() {
 			const previous = verified === branch ? sources.find(source => sameClosure(source.closure, closure)) : undefined;
 			if (previous !== undefined) return charge(previous.result.derivedPredecessorTrustStateRecordBytes)
 				? detachedResult(previous.result) : failure("RECOVERY_ROLE_INPUT_INVALID");
-			const result = openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...verified, closure}, charge, syntax);
+			const result = openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...verified, closure}, charge, syntax, authenticate);
 			const bytes = closure.candidates.reduce((sum, candidate) => sum + candidate.bytes.byteLength, 0) +
 				(result.ok ? result.derivedPredecessorTrustStateRecordBytes.byteLength : 0);
 			if (result.ok && verified === branch && sources.length < AHE_BOUNDED_READ_LIMITS.maxObjectGenerations &&
@@ -3378,8 +3385,8 @@ type CreatorRecoveryEvidenceOwner = ReturnType<typeof createCreatorRecoveryEvide
  * accepted. Public byte openers retain their full defensive paths. Releasing
  * after the acquisition's original joins discards all immutable facts; deferred
  * callers then use the original cold implementation. */
-export function createCreatorSnapshotRecoveryEvidenceJob() {
-	let owner: CreatorRecoveryEvidenceOwner | undefined = createCreatorRecoveryEvidenceOwner();
+export function createCreatorSnapshotRecoveryEvidenceJob(authenticate?: CreatorAuthenticationOpener) {
+	let owner: CreatorRecoveryEvidenceOwner | undefined = createCreatorRecoveryEvidenceOwner(authenticate);
 	return Object.freeze({
 		// The original acquisition borrows this genuine job-owned DATA reader;
 		// no caller can inject parsed records or an alternative syntax provider.
@@ -3562,7 +3569,8 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 		pinBytes: Uint8Array;
 	}>,
 	charge: (bytes: Uint8Array) => boolean,
-	syntax?: ReturnType<typeof createCreatorCanonicalSyntaxReader>
+	syntax?: ReturnType<typeof createCreatorCanonicalSyntaxReader>,
+	authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)
 ): ReturnType<typeof openCreatorSnapshotRecoverySourceTrust> {
 	try {
 		const {closure, currentTrust, envelopes, chain, pin, pinRecord, pinBytes} = input;
@@ -3608,17 +3616,17 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 						});
 		if (derived === undefined || !charge(derived)) return failure("RECOVERY_ROLE_INPUT_INVALID");
 		const cutRecord = record(cut, syntax),
+			forwardPromotion = cutRecord?.forwardPromotion !== undefined,
 			opened =
 				n === 1
-					? openCreatorSuccessorTrust({
+					? authenticate("verified-branch-successor-trust", openCreatorSuccessorTrust, {
 							currentTrust: pin.trust,
 							exactCanonicalTrustStateRecordBytes: carrier.bytes,
 							exactCanonicalCutValueBytes: cut.bytes,
 							exactCanonicalCommitQcBytes: qc.bytes,
 						})
-					: (cutRecord?.forwardPromotion === undefined
-							? openCreatorCheckpointTrust
-							: openCreatorForwardPromotionCheckpointTrust)({
+					: authenticate(forwardPromotion ? "verified-branch-forward-promotion-checkpoint-trust" : "verified-branch-checkpoint-trust",
+						forwardPromotion ? openCreatorForwardPromotionCheckpointTrust : openCreatorCheckpointTrust, {
 							detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 							exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 							exactCanonicalPredecessorTrustStateRecordBytes: derived,
@@ -3697,6 +3705,25 @@ export function resolveCreatorNativeCheckpointRecoveryTransfer(value: VerifiedCr
 			operationalSources: Object.freeze([] as const),
 			additionalRollbackSources: Object.freeze(found.roles.additionalRollbackSources.map(source => Object.freeze({...source}))),
 			classifiedScopes: Object.freeze(found.roles.classifiedScopes.map(scope => Object.freeze({...scope})))})});
+}
+
+/**
+ * Whether a value is one of the genuine write-once authentication capabilities a source acquisition's
+ * pure openers take or return: a creator anchor trust, a checkpoint point or attachment, a recovery
+ * role transfer, an author settlement. Each is a frozen object registered once in a module-scoped
+ * table that is never deleted from or rewritten, carries no per-frame or per-acquisition state, and
+ * resolves only to detached copies. The close's authentication replay compares and shares these by
+ * identity (creator-close-authentication-replay.ts); everything else it treats as data.
+ * @param value - Any object.
+ * @returns Whether it is such a genuine capability.
+ */
+export function isCreatorAuthenticationCapability(value: object): boolean {
+	return checkpointAttachments.has(value as VerifiedCreatorCheckpointAttachment) ||
+		checkpointPoints.has(value as VerifiedCreatorCheckpointPoint) ||
+		recoveryRoleTransfers.has(value as VerifiedCreatorSnapshotRecoveryRoleTransfer) ||
+		nativeCheckpointRecoveryTransfers.has(value as VerifiedCreatorSnapshotRecoveryRoleTransfer) ||
+		resolveSealRecoveryTrust(value as CurrentAnchorTrust) !== undefined ||
+		resolveCreatorAuthorSettlement(value as VerifiedCreatorAuthorSettlement) !== undefined;
 }
 
 function openNativeCheckpointRecoveryRoleReadback(captured: Readonly<Record<string, unknown>>): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> {
@@ -3993,7 +4020,8 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 			!samePromotionValue(roles.previousClose, recoveryScopeForCut(priorRecord))
 		)
 			return failure("RECOVERY_ROLE_TRANSFER_INVALID");
-		const opened = openCreatorCheckpointTrust({
+		const authenticate: CreatorAuthenticationOpener = evidenceOwner?.authenticate ?? ((_name, open, ...args) => open(...args));
+		const opened = authenticate("readback-checkpoint-trust", openCreatorCheckpointTrust, {
 			detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 			exactCanonicalPredecessorTrustStateRecordBytes: priorCarrier.bytes,
