@@ -3458,14 +3458,18 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 			const bytes = pointBytes;
 			const point = bytes === undefined ? undefined : decodeCreatorReattachmentCheckpoint(bytes);
 			const pinRecord = canonicalCreatorDataRecord(pinBytes), currentTrust = c.currentTrust as CurrentAnchorTrust;
-			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state"),
+			// One synchronous opener owns syntax for its six selectors over this one closure (the job's reader
+			// when an evidence job owns one, else this call's own, never kept past the call). Every selected
+			// candidate's exact bytes are still opened and authenticated below.
+			const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
+			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
 				trustRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
 				n = Number(trustRecord?.currentEpoch);
-			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", n - 1),
-				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", n - 1, "commit"),
-				projection = uniqueCreatorTransitionCandidate(closure.candidates, "v3-live-generation-2", n),
-				acl = uniqueCreatorTransitionCandidate(closure.candidates, "drp-v3-latched-acl", n - 1),
-				settlement = uniqueCreatorTransitionCandidate(closure.candidates, CREATOR_AUTHOR_SETTLEMENT_KIND);
+			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", n - 1, undefined, syntax),
+				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", n - 1, "commit", syntax),
+				projection = uniqueCreatorTransitionCandidate(closure.candidates, "v3-live-generation-2", n, undefined, syntax),
+				acl = uniqueCreatorTransitionCandidate(closure.candidates, "drp-v3-latched-acl", n - 1, undefined, syntax),
+				settlement = uniqueCreatorTransitionCandidate(closure.candidates, CREATOR_AUTHOR_SETTLEMENT_KIND, undefined, undefined, syntax);
 			if (point === undefined || pinRecord === undefined || carrier === undefined || trustRecord === undefined ||
 				cut === undefined || qc === undefined || projection === undefined || acl === undefined || settlement === undefined ||
 				!Number.isSafeInteger(n) || n < 2 || n > currentTrust.currentEpoch ||
