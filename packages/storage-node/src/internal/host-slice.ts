@@ -19,3 +19,13 @@ export function afterBackgroundSlice<T>(operation: () => T): T | Promise<Awaited
 	const turn = backgroundCheckpoint();
 	return turn === undefined ? operation() : (turn.then(operation) as Promise<Awaited<T>>);
 }
+
+/**
+ * The same slice boundary, for an owner that awaits it itself between two complete native
+ * operations (never inside a transaction). Storage owners that must not name the node package
+ * (the live-journal adapter, D.93.34 p4 governance) take it here, as they reach the room head.
+ * @returns The host turn to await before the next operation, or undefined to continue in this task.
+ */
+export function backgroundSliceTurn(): Promise<void> | undefined {
+	return backgroundCheckpoint();
+}

@@ -70,11 +70,11 @@ import {
 	journalResidualImageDebug,
 } from "@ts-drp/live-journal";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
-import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import { backgroundSliceTurn } from "./internal/host-slice.js";
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
@@ -1998,7 +1998,7 @@ export function createNodeDurableLiveJournalStore(
 
 	const readPage = async (input: LiveJournalPageInput): Promise<LiveJournalPageResult> => {
 		{
-			const turn = backgroundCheckpoint();
+			const turn = backgroundSliceTurn();
 			if (turn !== undefined) await turn;
 		}
 		const blocked = unavailable();
@@ -2186,7 +2186,7 @@ export function createNodeDurableLiveJournalStore(
 	// SQLite point reads complete synchronously inside the admitted native owner.
 	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async input => {
 		{
-			const turn = backgroundCheckpoint();
+			const turn = backgroundSliceTurn();
 			if (turn !== undefined) await turn;
 		}
 		const blocked = unavailable();
@@ -2435,7 +2435,7 @@ export function createNodeDurableLiveJournalStore(
 		input: Readonly<{ objectId: string }>
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementImageObservation>> => {
 		{
-			const turn = backgroundCheckpoint();
+			const turn = backgroundSliceTurn();
 			if (turn !== undefined) await turn;
 		}
 		const blocked = unavailable();
@@ -2581,7 +2581,7 @@ export function createNodeDurableLiveJournalStore(
 		input: Readonly<{ objectId: string }>
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => {
 		{
-			const turn = backgroundCheckpoint();
+			const turn = backgroundSliceTurn();
 			if (turn !== undefined) await turn;
 		}
 		const blocked = unavailable();
@@ -2831,7 +2831,7 @@ export function createNodeDurableLiveJournalStore(
 		acquireRetirementControl,
 		acquireNativeReadReservation: async (input: Readonly<{ objectId: string }>) => {
 			{
-				const turn = backgroundCheckpoint();
+				const turn = backgroundSliceTurn();
 				if (turn !== undefined) await turn;
 			}
 			const blocked = unavailable();
