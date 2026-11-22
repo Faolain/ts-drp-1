@@ -574,6 +574,8 @@ async function rebaseDrainCost(count: number) {
 				preparationTurns: after.preparationTurns - before.preparationTurns,
 				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
 				replacementCustodyChecks: after.replacementCustodyChecks - before.replacementCustodyChecks,
+				publicationOutboxReads: after.publicationOutboxReads - before.publicationOutboxReads,
+				publicationOutboxRows: after.publicationOutboxRows - before.publicationOutboxRows,
 			};
 			const result = { count, installMs: Math.round(ms), perRowMs: Math.round(ms / count), plan, work };
 			process.stdout.write(`REBASE_DRAIN_COST ${JSON.stringify(result)}\n`);
@@ -646,6 +648,22 @@ it("a drain chunk checks its custody once for its sign contexts: N and 2N rows p
 	const perRow = (large.work.replacementCustodyChecks - small.work.replacementCustodyChecks) / 4;
 	process.stdout.write(`CHUNK_CUSTODY_CHECKS ${JSON.stringify({ small: small.work.replacementCustodyChecks, large: large.work.replacementCustodyChecks, perRow })}\n`);
 	expect(perRow, "replacement custody checks per further row, 4 rows vs 8 (five before)").toBeLessThanOrEqual(3);
+}, 1_500_000);
+
+// cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step R: IDB round trips per install). The
+// pending-publication walk published one row per call: each call read the outbox again from the
+// publication cursor (on a browser store a native page of up to 64 rows behind the filtered issuance
+// store, each row validated against its issued closure: 126 IndexedDB requests per call on the 4x
+// profile, 11 calls per install) and the room's publishAccepted called it once per accepted row plus a
+// final empty read. One walk now publishes the rows of the page it read, in order, each sent before it is
+// marked: outbox page reads per further row fall from one to the page's share.
+it("a drain publishes its accepted rows from one outbox page per walk: N and 2N rows", async () => {
+	const small = await rebaseDrainCost(4);
+	const large = await rebaseDrainCost(8);
+	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
+	const perRow = (large.work.publicationOutboxReads - small.work.publicationOutboxReads) / 4;
+	process.stdout.write(`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`);
+	expect(perRow, "publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)").toBeLessThanOrEqual(0.5);
 }, 1_500_000);
 
 // Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the

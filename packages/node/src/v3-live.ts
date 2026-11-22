@@ -5402,7 +5402,11 @@ const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, reco
 	preparationTurns: 0, preparationTurnCensusReads: 0,
 	// Native replacement custody checks (LocalReplacementCustody.check: the AHE head, every held
 	// reservation and the whole-floor image read again), wherever they are made.
-	replacementCustodyChecks: 0};
+	replacementCustodyChecks: 0,
+	// Outbox page reads the pending-publication walk made (publishPending's selection), and the rows
+	// they returned. On a browser store each read is a native page of up to 64 rows behind the
+	// filtered issuance store, each row validated against its issued closure.
+	publicationOutboxReads: 0, publicationOutboxRows: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
@@ -20248,9 +20252,11 @@ async function publishPending(
 	while (selectedRow === undefined) {
 		let rawPage: unknown;
 		try {
+			v3SettlementWorkCounts.publicationOutboxReads += 1;
 			rawPage = await registration.issuanceStore.readOutboxPage(
 				afterKey === undefined ? { scope, limit: 1 } : { afterKey, limit: 1, scope }
 			);
+			if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
 		} catch {
 			return egressFailure("store-failed", "v3 publication store read failed");
 		}
