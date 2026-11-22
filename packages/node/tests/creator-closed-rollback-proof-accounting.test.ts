@@ -1,5 +1,5 @@
 import "@ts-drp/protocol-v3";
-import {createWorkCheckpoint} from "../src/internal/cooperative-work.js";
+import {backgroundCheckpoint, createWorkCheckpoint} from "../src/internal/cooperative-work.js";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -2815,7 +2815,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 		transpiled.set(code, js);
 	}
-	const imports = { createWorkCheckpoint, encodeCanonical, decodeCanonical, closedRetirementBytes: encodeCanonical,
+	const imports = { backgroundCheckpoint, createWorkCheckpoint, encodeCanonical, decodeCanonical, closedRetirementBytes: encodeCanonical,
 		closedObservationCarrierBytes: encodeCanonical, closedWarmSourceBytes: encodeCanonical, detachClosedCaptureJournal,
 		closedJournalObservationControl,
 		CREATOR_ORDINARY_PROOF_MAX_BYTES, CREATOR_MAINTENANCE_PROOF_MAX_BYTES: maintenanceProofMaxBytes(),
