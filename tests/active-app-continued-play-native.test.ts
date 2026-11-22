@@ -34,7 +34,7 @@ import {
 	rooms,
 } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery } from "./fixtures/track-m/settlement-room.js";
-import { sqliteFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
+import { sqliteDirectoryFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 import {
 	createV3RoomRolloverPolicy,
@@ -130,7 +130,7 @@ function physicalCensus(directory: string) {
 							name,
 							bytes: stat.size,
 							kind: name.endsWith("-wal") ? "wal" : name.endsWith("-shm") ? "sharedMemory" : "primaryOrOther",
-							tables: name.endsWith(".sqlite") ? sqliteFileCensus(path) : undefined,
+							tables: name.endsWith(".sqlite") ? sqliteDirectoryFileCensus(path) : undefined,
 						},
 					]
 				: [];
