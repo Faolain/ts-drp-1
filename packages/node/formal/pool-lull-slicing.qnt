@@ -6,8 +6,10 @@ module poolLullSlicing {
   // On Node, SQLite answers synchronously, so an awaited native call resumes the walk in the same
   // microtask drain: before the fix a lull pass (its reads, its decision, its transaction) and often
   // several passes ran in one host task (up to 270 ms measured), starving 20-30 Hz movement. The fix
-  // starts the walk's next native operation after a host turn once the lane's slice (8 ms) is spent,
-  // but only between complete native operations, never inside a transaction.
+  // starts the walk's next native operation after a host turn once the lane's slice is spent, but
+  // only between complete native operations, never inside a transaction. The slice was 8 ms (half
+  // the task bound); a garbage-collection pause (5 to 9 ms measured on Node) landing in the last step
+  // of a full slice outlasted the bound, so the slice is now 4 ms (a quarter of the bound).
   //
   // Abstraction (one lull of one role, time in units of about 2 ms, one native operation each):
   //   A pass is R reads (each a native operation; the last one decides from the generations it
@@ -18,6 +20,11 @@ module poolLullSlicing {
   //   clean (g <= CLOSE_LIMIT) stops the lull.
   //   Host turns: at a pass boundary (both rules), and, sliced, before an operation once the task
   //   has run SLICE units, unless that operation is inside the open transaction.
+  //   A garbage-collection pause of up to GC units may land in any operation, at most once per host
+  //   task (a scavenge is triggered by allocation, which one task's few operations do not repeat).
+  //   GC is 4 units (8 ms). In real time the worst task is a prefix under the slice (4 ms) plus one
+  //   step (up to 6.5 ms) plus a pause, so a step and pause above 12 ms together can still outlast
+  //   the bound (a 9 ms pause on the 6.5 ms transaction); the model does not cover that residual.
   //
   // Properties:
   //   taskBound     - no host task of the lull runs longer than BOUND (16 ms: half a 30 Hz tick).
@@ -32,6 +39,10 @@ module poolLullSlicing {
   // Inits (expected):
   //   init          - the fix (sliced, preemption): every property holds.
   //   initUnsliced  - before the fix (host turns only at pass boundaries): violates taskBound only.
+  //   initSlice8    - the 8 ms slice (SLICE8 units): violates taskBound only (a pause in the last
+  //                   operation of a full slice, or in the transaction it starts).
+  //   initNoGc      - the 8 ms slice without pauses: every property holds (what the 8 ms slice
+  //                   was sized for).
   //   initMidTxn    - mutant, yields inside the transaction: violates atomic.
   //   initDrop      - mutant, a sliced continuation resumes at the same operation of the next pass:
   //                   violates noLost and sameDecisions.
@@ -40,14 +51,17 @@ module poolLullSlicing {
   //   sliceWitness is violated under init (a lull sliced mid-pass that finishes is reachable).
   pure val R = 6
   pure val W = 3
-  pure val SLICE = 4
+  pure val SLICE = 2
+  pure val SLICE8 = 4
   pure val BOUND = 8
+  pure val GC = 4
   pure val FLOOR = 3
   pure val MAX_G = 7
   pure val CLOSE_LIMIT = 5
 
-  type Mode = { slice: bool, midTxn: bool, drop: bool, dup: bool, preempt: bool }
-  pure val FIX: Mode = { slice: true, midTxn: false, drop: false, dup: false, preempt: true }
+  type Mode = { slice: bool, midTxn: bool, drop: bool, dup: bool, preempt: bool, sliceUnits: int, gc: bool }
+  pure val FIX: Mode = { slice: true, midTxn: false, drop: false, dup: false, preempt: true, sliceUnits: SLICE,
+                         gc: true }
 
   var mode: Mode
   var g0: int
@@ -65,12 +79,13 @@ module poolLullSlicing {
   var fgInTxn: bool
   var passStartedWhileSealWaiting: bool
   var midPassTurns: int
+  var gcInTask: bool
 
   pure def plan(g0v: int): int = if (g0v > FLOOR) g0v - FLOOR else 0
   // The transaction is open between its first and its last operation.
   def insideTxn: bool = op > R and op < R + W
   def clean: bool = g <= CLOSE_LIMIT
-  def sliceDue: bool = mode.slice and task >= SLICE and (mode.midTxn or not(insideTxn))
+  def sliceDue: bool = mode.slice and task >= mode.sliceUnits and (mode.midTxn or not(insideTxn))
 
   action initWith(m: Mode): bool = all {
     mode' = m,
@@ -92,9 +107,12 @@ module poolLullSlicing {
     fgInTxn' = false,
     passStartedWhileSealWaiting' = false,
     midPassTurns' = 0,
+    gcInTask' = false,
   }
   action init = initWith(FIX)
   action initUnsliced = initWith({ ...FIX, slice: false })
+  action initSlice8 = initWith({ ...FIX, sliceUnits: SLICE8 })
+  action initNoGc = initWith({ ...FIX, sliceUnits: SLICE8, gc: false })
   action initMidTxn = initWith({ ...FIX, midTxn: true })
   action initDrop = initWith({ ...FIX, drop: true })
   action initDup = initWith({ ...FIX, dup: true })
@@ -111,7 +129,7 @@ module poolLullSlicing {
     mode' = mode, g0' = g0, g' = g, pass' = pass, op' = op, task' = task, maxTask' = maxTask,
     applied' = applied, decided' = decided, sealWaiting' = sealWaiting, sealWaitUnits' = sealWaitUnits,
     fgInTxn' = fgInTxn, passStartedWhileSealWaiting' = passStartedWhileSealWaiting,
-    midPassTurns' = midPassTurns,
+    midPassTurns' = midPassTurns, gcInTask' = gcInTask,
   }
 
   action finish = all {
@@ -123,15 +141,16 @@ module poolLullSlicing {
     mode' = mode, g0' = g0, g' = g, pass' = pass, op' = op, task' = task, maxTask' = maxTask,
     applied' = applied, decided' = decided, sealWaiting' = sealWaiting, sealWaitUnits' = sealWaitUnits,
     fgInTxn' = fgInTxn, passStartedWhileSealWaiting' = passStartedWhileSealWaiting,
-    midPassTurns' = midPassTurns,
+    midPassTurns' = midPassTurns, gcInTask' = gcInTask,
   }
 
-  // One native operation, in the current host task.
+  // One native operation, in the current host task (a pause may land in it).
   action runOp = all {
     state == "running",
     not(sliceDue),
     op != 0 or (pass < plan(g0) and not(mode.preempt and sealWaiting and clean)),
-    val ran = task + 1
+    nondet pause = (if (mode.gc and not(gcInTask)) Set(0, GC) else Set(0)).oneOf()
+    val ran = task + 1 + pause
     val last = op == R + W - 1
     all {
       task' = ran,
@@ -143,6 +162,7 @@ module poolLullSlicing {
       applied' = if (last) applied.set(pass, applied.get(pass) + 1) else applied,
       pass' = if (last) pass + 1 else pass,
       op' = if (last) 0 else op + 1,
+      gcInTask' = (gcInTask or pause > 0),
     },
     mode' = mode, g0' = g0, sealWaiting' = sealWaiting, state' = state, fgInTxn' = fgInTxn,
     midPassTurns' = midPassTurns,
@@ -157,6 +177,7 @@ module poolLullSlicing {
     nondet seal = Set(true, false).oneOf()
     sealWaiting' = (sealWaiting or seal),
     task' = 0,
+    gcInTask' = false,
     fgInTxn' = (fgInTxn or insideTxn),
     midPassTurns' = if (op != 0) midPassTurns + 1 else midPassTurns,
     // Mutants: a sliced continuation that resumes at the same operation of the next pass (the rest
@@ -173,7 +194,7 @@ module poolLullSlicing {
     mode' = mode, g0' = g0, g' = g, pass' = pass, op' = op, task' = task, maxTask' = maxTask,
     applied' = applied, decided' = decided, sealWaiting' = sealWaiting, sealWaitUnits' = sealWaitUnits,
     state' = state, fgInTxn' = fgInTxn, passStartedWhileSealWaiting' = passStartedWhileSealWaiting,
-    midPassTurns' = midPassTurns,
+    midPassTurns' = midPassTurns, gcInTask' = gcInTask,
   }
 
   action step = any { preemptAtBoundary, finish, runOp, hostTurn, stutter }

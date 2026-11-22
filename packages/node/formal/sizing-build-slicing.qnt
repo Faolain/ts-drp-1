@@ -20,7 +20,7 @@ module sizingBuildSlicing {
   //
   // Properties:
   //   taskBound          - no host task of the build runs longer than BOUND (16 ms, half a 30 Hz
-  //                        tick). It holds because every stage costs at most BOUND - SLICE.
+  //                        tick). It holds because every stage costs at most BOUND - SLICE + 1.
   //   noDup, noLost      - every stage before the cursor ran exactly once, in order.
   //   sameDecisions      - the build declines exactly where the unsliced build declines.
   //   sameEnd            - a finished build's result is the unsliced result.
@@ -30,7 +30,8 @@ module sizingBuildSlicing {
   // Inits (expected):
   //   init            - the fix: every property holds.
   //   initUnsliced    - before the fix (no turn inside the build): violates taskBound only.
-  //   initCoarse      - mutant, one stage costs more than BOUND - SLICE + 1: violates taskBound only.
+  //   initCoarse      - mutant, one stage costs more than BOUND - SLICE + 1 (14 units at the 4 ms
+  //                     slice): violates taskBound only.
   //   initLiveRead    - mutant, a stage reads the live source state instead of the captured input:
   //                     violates sameEnd and sameDecisions.
   //   initDrop        - mutant, a continuation after a turn skips a stage: violates noLost, sameEnd
@@ -40,18 +41,19 @@ module sizingBuildSlicing {
   //   initNoRevoke    - mutant, no frame check after a turn: violates noStageAfterRevoke.
   //   sliceWitness is violated under init (a build that turned mid-way and finished is reachable).
   pure val N = 6
-  pure val SLICE = 8
+  pure val SLICE = 4
   pure val BOUND = 16
   pure val NO_DECLINE = N
 
   type Mode = { slice: bool, coarse: bool, liveRead: bool, drop: bool, dup: bool, revokeCheck: bool }
   pure val FIX: Mode = { slice: true, coarse: false, liveRead: false, drop: false, dup: false, revokeCheck: true }
 
-  // Stage costs: the build's total (17) is over BOUND; each stage is at most BOUND - SLICE = 8,
-  // except the coarse mutant's stage 2 (10: a turn is due only once SLICE has run, so a task can
-  // reach SLICE - 1 plus one whole stage).
+  // Stage costs: the build's total (17) is over BOUND; each stage is at most BOUND - SLICE + 1 = 13
+  // (the lane's slice is 4 ms, cooperative-work.ts BACKGROUND_SLICE_MS), except the coarse mutant's
+  // stage 2 (14: a turn is due only once SLICE has run, so a task can reach SLICE - 1 plus one whole
+  // stage).
   pure def cost(m: Mode, i: int): int =
-    if (m.coarse and i == 2) 10
+    if (m.coarse and i == 2) 14
     else if (i == 1) 2 else 3
 
   // A stage's contribution and its decline decision, from the input value it reads.

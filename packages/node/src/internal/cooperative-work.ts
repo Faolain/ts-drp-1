@@ -38,11 +38,13 @@ let running: Lane;
 let progress = 0;
 /**
  * One slice of a background walk: once the current host task has run this long since the walk's
- * slice began in it, the walk's next checkpoint (`backgroundCheckpoint`) starts a new task. Half
- * the task bound below, so a slice plus one indivisible step (a native transaction, measured at
- * up to 6.5 ms) stays inside it.
+ * slice began in it, the walk's next checkpoint (`backgroundCheckpoint`) starts a new task. A
+ * quarter of the task bound below, so a slice plus one indivisible step (a native transaction or a
+ * stage between two checkpoints, measured at up to 6.5 ms) plus a garbage-collection pause landing
+ * in it (measured at 5 to 9 ms on Node) stays inside it. At half the bound (8 ms) a pause in a full
+ * slice's last step outlasted it.
  */
-export const BACKGROUND_SLICE_MS = 8;
+export const BACKGROUND_SLICE_MS = 4;
 /**
  * The longest host task a background walk may hold: half a 30 Hz movement tick (Profile M's
  * ephemeral rate is 20 to 30 Hz), so a tick is never late by more than half its period.
