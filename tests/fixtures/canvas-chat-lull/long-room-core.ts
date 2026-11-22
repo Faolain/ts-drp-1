@@ -22,6 +22,7 @@ import {
 	type LongRoomOptions,
 	type ObservedEvent,
 	type RoleEndpoint,
+	type SealRace,
 	type StoreCensus,
 	toBase64,
 	type WireOffer,
@@ -705,6 +706,70 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				remote: remoteResult ?? null,
 				local: { ms: localResult.ms, settledAfterLull: localResult.settledAt >= lullEnd },
 				accepted: acceptedOrder.slice(mark),
+			};
+		},
+		// A rollover that arrives mid-lull. The lull starts; inside its first retirement selection
+		// (its boundary entered, a pass in flight) the seal of `epoch` is requested synchronously,
+		// from the observer, and both are joined. Counted from this role's event list, between the
+		// request and the lull's settlement (the seal waits behind the lull in the room's lifecycle
+		// FIFO): the lull's boundaries that started then ("recovery-pool-lull-step") and those at
+		// which the waiting close was already clean; then, until the seal returned, the close's own
+		// retirement selections and inline turnovers.
+		lullRacingSeal: async (epoch: number): Promise<SealRace> => {
+			const events = env.events ?? [];
+			const count = (
+				from: number,
+				to: number,
+				kind: string,
+				where: (event: Readonly<Record<string, unknown>>) => boolean = () => true
+			) => events.slice(from, to).filter((event) => event.kind === kind && where(event)).length;
+			// Assigned from the observer and the lull's settlement (casts keep them unnarrowed).
+			let settledAt = undefined as number | undefined;
+			let settledIndex = 0;
+			let request = undefined as Readonly<{ index: number; at: number; pending: boolean }> | undefined;
+			let sealed = undefined as ReturnType<typeof room.sealEpoch> | undefined;
+			const requestSeal = (): void => {
+				if (sealed !== undefined) return;
+				request = { index: events.length, at: performance.now(), pending: settledAt === undefined };
+				sealed = room.sealEpoch();
+				sealed.catch(() => undefined);
+			};
+			const unsubscribe =
+				env.subscribe?.((event) => {
+					if (event.kind === "closed-retirement-selection") requestSeal();
+				}) ?? ((): void => undefined);
+			let result: unknown;
+			try {
+				result = await room.maintainRecoveryPool();
+			} finally {
+				settledAt = performance.now();
+				settledIndex = events.length;
+				unsubscribe();
+			}
+			const entered = sealed !== undefined;
+			requestSeal();
+			const closed = await required(sealed);
+			const done = performance.now();
+			const at = required(request);
+			if (!closed.ok || closed.epoch !== epoch)
+				throw new TypeError(`CANVAS_CHAT_LULL_SEAL_REFUSED ${JSON.stringify(closed)}`);
+			const lullEnd = at.pending ? settledIndex : at.index;
+			const step = "recovery-pool-lull-step";
+			return {
+				lull: kindOf(result),
+				entered,
+				pendingAtRequest: at.pending,
+				selectionsAfterRequest: count(at.index, lullEnd, "closed-retirement-selection"),
+				stepsAfterRequest: count(at.index, lullEnd, step),
+				cleanStepsAfterRequest: count(at.index, lullEnd, step, (event) => event.closeClean === true),
+				cleanStepKinds: events
+					.slice(at.index, lullEnd)
+					.filter((event) => event.kind === step && event.closeClean === true)
+					.map((event) => String(event.step)),
+				sealSelections: count(lullEnd, events.length, "closed-retirement-selection"),
+				sealInlineTurnovers: count(lullEnd, events.length, "creator-close-inline-turnover"),
+				waitedMs: at.pending ? Math.max(0, required(settledAt) - at.at) : 0,
+				sealMs: done - at.at,
 			};
 		},
 		accepted: async (from: number) => acceptedOrder.slice(from),

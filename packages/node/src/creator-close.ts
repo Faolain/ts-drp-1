@@ -2488,7 +2488,8 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3CreatorCloseRegistration,
 	input: BindCreatorLiveCloseInput, actor: CreatorActor, generationCount: number,
 	seal: () => Promise<CreatorSnapshotRecoveryCloseHold | undefined>, acknowledgeCompletedJournalDrain = false,
-	requireClosedWorkflowCompletion = false, currentTrust?: CurrentAnchorTrust): Promise<"complete"> {
+	requireClosedWorkflowCompletion = false, currentTrust?: CurrentAnchorTrust,
+	beforePass?: () => Promise<void>): Promise<"complete"> {
 	if (input.promotionContext === undefined) throw new TypeError("creator retirement authority is unavailable");
 	const signingRead = await actor.captureRetirementOwners().acquireEvidence();
 	const signingEpochs = new Set<number>();
@@ -2520,6 +2521,8 @@ async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3Creato
 			// The prior pass joined its readers and effects. A fresh hold below
 			// supplies all authority for the next bounded maintenance pass.
 			await yieldToHost();
+			// The prior pass joined: a boundary of an opt-in lull (observation only).
+			await beforePass?.();
 			const closeHold = await seal();
 			const checkpoint = await maintenance.reconcile(closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion);
 			if (checkpoint !== "fresh-summary-required") return checkpoint;
@@ -4089,6 +4092,15 @@ export async function bindCreatorLiveClose(
 						owner.recoveryScopes >= owner.limits.maxRecoveryScopes - 1;
 					if (owner.recoveryScopes >= owner.limits.maxRecoveryScopes || resume || capacityMaintenance ||
 						promotionPoolMaintenance) {
+						// Which of the close's own triggers put the pool turnover on the rollover path.
+						try {
+							const observer = Reflect.get(globalThis, "__warmProofEvent");
+							if (typeof observer === "function") observer({kind: "creator-close-inline-turnover",
+								epoch: registration.currentTrust.currentEpoch, recoveryScopes: owner.recoveryScopes,
+								maxRecoveryScopes: owner.limits.maxRecoveryScopes, generations: capacity.value.generations.length,
+								scopes: owner.recoveryScopes >= owner.limits.maxRecoveryScopes, capacity: capacityMaintenance,
+								resume, promotion: promotionPoolMaintenance});
+						} catch { /* Observation cannot alter the close. */ }
 						// Keep this SAME close's unfinished request across lost delivery.
 						// Turnover can reduce the pool before an intent exists; retries
 						// must still reacquire the original whole authenticated proof.
@@ -5186,6 +5198,34 @@ export async function bindCreatorLiveClose(
 							maxRecoveryScopes: owner.limits.maxRecoveryScopes, generations: capacity.value.generations.length,
 							maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations}))
 							return Object.freeze({kind: "not-needed"});
+						const currentEpoch = registration.currentTrust.currentEpoch;
+						// Point reads of exactly the close's own triggers (the capacity page, the scope
+						// pool and the resume rule, with the early-turnover token this lull would hand
+						// it): a close admitted now would turn nothing over. Never authority.
+						const closeClean = async (): Promise<boolean> => {
+							if (retirementReconciliationPending || registration.retirementReconstruction !== undefined) return false;
+							const page = await native.readGenerationPage({objectId: registration.objectId,
+								limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
+							if (!page.ok || page.value.generations.length > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2) return false;
+							const pool = await input.snapshotStore.recoveryStatus();
+							if (pool.migration !== "ready" || pool.recoveryScopes >= pool.limits.maxRecoveryScopes) return false;
+							const control = await native.readRetirementControl?.(registration.objectId);
+							if (control === undefined || !control.ok) return false;
+							const token = captureCreatorEarlyTurnoverToken(currentEpoch, control.value);
+							return !creatorCloseRetirementResumeRequired({reconciliationPending: false, reconstructionPresent: false,
+								intent: control.value, currentEpoch, ...(token === undefined ? {} : {earlyTurnover: token})});
+						};
+						// Each boundary of this lull (a bounded pass, the ledger decision, the readiness
+						// capture) and whether a close admitted there would be clean. Observation only:
+						// the point reads run only with an observer installed.
+						const observeStep = async (step: "pass" | "ledger" | "capture"): Promise<void> => {
+							try {
+								const observer = Reflect.get(globalThis, "__warmProofEvent");
+								if (typeof observer !== "function") return;
+								const clean = await closeClean();
+								observer({kind: "recovery-pool-lull-step", epoch: currentEpoch, step, closeClean: clean});
+							} catch { /* Observation cannot alter maintenance. */ }
+						};
 						if (!available() || maintenanceJobs.size !== 0 || promotionSource !== undefined || recoverySource !== undefined)
 							return busy;
 						// Same admitted-job join as readiness: stop waits for it, and the
@@ -5205,6 +5245,7 @@ export async function bindCreatorLiveClose(
 									// Slice 14b stage 2: an opted-in room host decides this boundary from its
 									// plane's verified-fact ledger when it can; otherwise the original below.
 									if (!requireClosedWorkflowCompletion && input.promotionContext !== undefined) {
+										await observeStep("ledger");
 										const ledger = await reconcileCreatorRoomRetentionFromLedger({...input.promotionContext,
 											objectId: registration.objectId, store: registration.store,
 											snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
@@ -5222,7 +5263,7 @@ export async function bindCreatorLiveClose(
 										generations.value.generations.length, async () => {
 											if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 											return seal();
-										}, true, requireClosedWorkflowCompletion, registration.currentTrust);
+										}, true, requireClosedWorkflowCompletion, registration.currentTrust, () => observeStep("pass"));
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 									return checkpoint;
 								}), {deferrable: true, after: () => runInBackgroundLane(async () => {
@@ -5233,6 +5274,8 @@ export async function bindCreatorLiveClose(
 										throw new TypeError("creator pool retirement intent is unavailable", {cause: control});
 									earlyTurnover = control === undefined ? undefined :
 										captureCreatorEarlyTurnoverToken(registration.currentTrust.currentEpoch, control.value);
+									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+									await observeStep("capture");
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 									// Same cold readiness capture the original boundary uses after maintenance.
 									await registration.prepareOrdinaryNativeMetadataForReadiness();

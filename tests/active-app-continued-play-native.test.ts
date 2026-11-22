@@ -312,6 +312,17 @@ it.skipIf(!enabled)(
 		}[] = [];
 		const floorTransitionObservations: unknown[] = [];
 		const diagnosticRestores: (() => void)[] = [];
+		// Track 49: every recovery-pool turnover a creator close ran inside itself (its own proof
+		// event), so app mode can require that none lands on the rollover path once the pool is mature.
+		const inlineTurnovers: Readonly<Record<string, unknown>>[] = [];
+		{
+			const previousObserver = Reflect.get(globalThis, "__warmProofEvent");
+			Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => {
+				if (event.kind === "creator-close-inline-turnover") inlineTurnovers.push({ ...event, at: performance.now() });
+				if (typeof previousObserver === "function") previousObserver(event);
+			});
+			diagnosticRestores.push(() => Reflect.set(globalThis, "__warmProofEvent", previousObserver));
+		}
 		if (traceWork) {
 			const originalYield = cooperativeWork.yieldToHost;
 			diagnosticRestores.push(
@@ -1147,6 +1158,14 @@ it.skipIf(!enabled)(
 				flushEpoch(epoch);
 			}
 			if (rolloverMode === "app") record({ kind: "rollover-windows", rolloverWindows: evaluateWindows(true) });
+			record({ kind: "inline-turnovers", inlineTurnovers });
+			if (rolloverMode === "app")
+				// Track 49: no rollover window carries a pool turnover once the bounded pool is mature
+				// (the creator's first maintained lull runs at epoch 3 or 4; the pool first fills at 4).
+				expect(
+					inlineTurnovers.filter((event) => typeof event.epoch === "number" && event.epoch >= 5),
+					"creator closes that turned the recovery pool over inline"
+				).toEqual([]);
 			expect(counters.rejected, "ephemeral publication exceptions").toEqual([0, 0]);
 			record({
 				kind: "complete",

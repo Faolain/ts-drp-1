@@ -32,6 +32,45 @@ export interface LongRoomOptions {
 	readonly lullMoves: number;
 	/** Close and reopen both roles from their persisted stores after this epoch (1-based). */
 	readonly reopenAfter?: number;
+	/**
+	 * Both roles' lulls run only after the epochs (1-based) that are multiples of this (default 1,
+	 * every epoch). 2 is the active continued-play cadence: one maintenance step per two rollovers.
+	 * A skipped lull is recorded as "skipped".
+	 */
+	readonly lullEvery?: number;
+	/**
+	 * On the epochs whose lulls run (see `lullEvery`), the creator first starts one more lull
+	 * right before its seal and requests the seal while that lull is still running (once its
+	 * retirement selection is observed): a rollover that arrives mid-lull. See `SealRace`.
+	 */
+	readonly lullRacesSeal?: boolean;
+}
+
+/** A seal requested while the creator's lull runs (`lullRacesSeal`). Observation only. */
+export interface SealRace {
+	/** The racing lull's result. */
+	readonly lull: string;
+	/** The lull's retirement selection was observed before the seal was requested. */
+	readonly entered: boolean;
+	/** The lull had not settled when the seal was requested. */
+	readonly pendingAtRequest: boolean;
+	/** The creator's retirement selections after the seal request and before the lull settled:
+	 * passes the rollover waited behind. */
+	readonly selectionsAfterRequest: number;
+	/** The lull's boundaries ("recovery-pool-lull-step": a pass, the ledger decision, the
+	 * readiness capture) that started after the seal request, before the lull settled. */
+	readonly stepsAfterRequest: number;
+	/** Of those, the ones at which the waiting close was already clean (work it did not need). */
+	readonly cleanStepsAfterRequest: number;
+	readonly cleanStepKinds: readonly string[];
+	/** Retirement selections after the lull settled and until the seal returned (the close's own). */
+	readonly sealSelections: number;
+	/** Inline pool turnovers of the waiting close ("creator-close-inline-turnover"). */
+	readonly sealInlineTurnovers: number;
+	/** Milliseconds from the seal request until the lull settled. */
+	readonly waitedMs: number;
+	/** Milliseconds from the seal request until the seal returned. */
+	readonly sealMs: number;
 }
 
 export type StoreCensus = Readonly<Record<string, readonly [rows: number, bytes: number]>>;
@@ -102,6 +141,9 @@ export interface EpochRecord {
 	/** The creator's proof events per window. */
 	readonly windows: Readonly<{ seal: WindowEvents; adopt: WindowEvents; lull: WindowEvents; other: WindowEvents }>;
 	readonly lullIngress?: LullIngress;
+	/** `lullRacesSeal`: the seal of this epoch was requested while a creator lull ran. The seal
+	 * window then also holds that lull's events; this record splits them. */
+	readonly sealRace?: SealRace;
 	/** Both roles were closed and reopened from their persisted stores after this epoch. */
 	readonly reopened?: Readonly<{ ms: number; state: boolean; authority: number | null }>;
 	/** Whatever the platform's `sample` hook returned after this epoch (e.g. long tasks). */
@@ -179,6 +221,9 @@ export interface RoleEndpoint {
 	/** Creator: `maintainRecoveryPool()` with `rows` delivered and one local move (`ordinal`)
 	 * issued while it runs, both joined; see long-room-core.ts. */
 	lullWithIngress(rows: readonly WireRow[], epoch: number, ordinal: number): Promise<LullWithIngressResult>;
+	/** Creator: starts `maintainRecoveryPool()`, requests the seal of `epoch` while it runs (once
+	 * its retirement selection is observed) and joins both; see long-room-core.ts. */
+	lullRacingSeal?(epoch: number): Promise<SealRace>;
 	/** Hex digests of every vertex this role accepted, in acceptance order, from index `from`. */
 	accepted(from: number): Promise<string[]>;
 	census(): Promise<StoreCensus>;
@@ -281,8 +326,15 @@ export async function driveLongRoom(
 			await sameState();
 			if (hooks.settleMs !== undefined) await sleep(hooks.settleMs);
 			const other = [...(await creator.drainEvents())];
+			const lullDue = (epoch + 1) % (options.lullEvery ?? 1) === 0;
 			stage = "seal";
-			const seal = await creator.seal(epoch);
+			let seal: number;
+			let sealRace: SealRace | undefined;
+			if (options.lullRacesSeal === true && lullDue) {
+				if (creator.lullRacingSeal === undefined) throw new TypeError("CANVAS_CHAT_LULL_RACE_UNSUPPORTED");
+				sealRace = await creator.lullRacingSeal(epoch);
+				seal = sealRace.sealMs;
+			} else seal = await creator.seal(epoch);
 			const sealEvents = await creator.drainEvents();
 			stage = "adopt";
 			const adopt = await creator.adopt();
@@ -299,7 +351,8 @@ export async function driveLongRoom(
 			stage = "creator-lull";
 			let creatorLull: Readonly<{ ms: number; kind: string }>;
 			let lullIngress: LullIngress | undefined;
-			if (options.lullMoves === 0) creatorLull = await creator.lull();
+			if (!lullDue) creatorLull = { ms: 0, kind: "skipped" };
+			else if (options.lullMoves === 0) creatorLull = await creator.lull();
 			else {
 				// Moves that arrive while the creator's lull runs (G23): the Writer recipient's
 				// moves are issued first, then handed to the creator's ingress once its lull has
@@ -364,7 +417,7 @@ export async function driveLongRoom(
 			}
 			const lullEvents = await creator.drainEvents();
 			stage = "recipient-lull";
-			const recipientLull = await recipient.lull();
+			const recipientLull = lullDue ? await recipient.lull() : { ms: 0, kind: "skipped" };
 			// The local lull move reaches the recipient before the census and the next epoch.
 			if (lullIngress !== undefined) {
 				const deliveries: number[] = [];
@@ -418,13 +471,14 @@ export async function driveLongRoom(
 					other: windowEvents(other),
 				},
 				...(lullIngress === undefined ? {} : { lullIngress }),
+				...(sealRace === undefined ? {} : { sealRace }),
 				...(reopened === undefined ? {} : { reopened }),
 				...(sample === undefined ? {} : { sample }),
 			};
 			epochs.push(record);
 			hooks.write?.(record);
 			hooks.log?.(
-				`CANVAS_CHAT_LULL ${label} epoch=${epoch + 1} lulls=${record.lulls.creator}/${record.lulls.recipient} seal=${seal.toFixed(0)} (retire ${record.windows.seal.retirementSelections}) adopt=${adopt.toFixed(0)} install=${install.toFixed(0)} lull=${creatorLull.ms.toFixed(0)} (retire ${record.windows.lull.retirementSelections})/${recipientLull.ms.toFixed(0)}${lullIngress === undefined ? "" : ` ingress=${lullIngress.order.join(",")} actions=${lullIngress.deliveredActions.join(",")} entered=${String(lullIngress.entered)} pending=${String(lullIngress.pendingAtDelivery)} afterLull=${String(lullIngress.remoteSettledAfterLull)}/${String(lullIngress.localSettledAfterLull)} fifo=${String(lullIngress.fifo)} admitted=${String(lullIngress.allAdmitted)}`}${reopened === undefined ? "" : ` reopen=${reopened.ms.toFixed(0)}`}`
+				`CANVAS_CHAT_LULL ${label} epoch=${epoch + 1} lulls=${record.lulls.creator}/${record.lulls.recipient} seal=${seal.toFixed(0)} (retire ${record.windows.seal.retirementSelections}) adopt=${adopt.toFixed(0)} install=${install.toFixed(0)} lull=${creatorLull.ms.toFixed(0)} (retire ${record.windows.lull.retirementSelections})/${recipientLull.ms.toFixed(0)}${lullIngress === undefined ? "" : ` ingress=${lullIngress.order.join(",")} actions=${lullIngress.deliveredActions.join(",")} entered=${String(lullIngress.entered)} pending=${String(lullIngress.pendingAtDelivery)} afterLull=${String(lullIngress.remoteSettledAfterLull)}/${String(lullIngress.localSettledAfterLull)} fifo=${String(lullIngress.fifo)} admitted=${String(lullIngress.allAdmitted)}`}${sealRace === undefined ? "" : ` race=${sealRace.lull} afterRequest=${sealRace.selectionsAfterRequest} steps=${sealRace.stepsAfterRequest} clean=${sealRace.cleanStepsAfterRequest}[${sealRace.cleanStepKinds.join(",")}] waited=${sealRace.waitedMs.toFixed(0)} sealRetire=${sealRace.sealSelections} inline=${sealRace.sealInlineTurnovers}`}${reopened === undefined ? "" : ` reopen=${reopened.ms.toFixed(0)}`}`
 			);
 		}
 	} catch (error) {
