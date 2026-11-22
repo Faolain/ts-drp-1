@@ -19,13 +19,14 @@ import {
 // beside the existing boundary's first pass: it plans from the SAME acquisition, plans
 // its first decision's exact rows in a discarded room transaction, and writes nothing;
 // the existing passes then run unchanged. The issuance holes the decisions would commit
-// must equal the holes the existing planner selects from that SAME acquisition (the
-// first pass, beside which the probe ran). A later pass of the same lull may release
-// further holes at the same cut once their last journal consumer is gone (07252cc7:
-// the cut is a monotone frontier, not intent identity); that pass plans from a newer
-// pre-state, so it is compared only for safety: every hole the existing planner still
-// holds after the lull is one the decisions hold too. Rows the existing planner deletes
-// that the decisions do not are reported (a retention gap retains more; it is never unsafe).
+// must equal the holes the existing planner holds after the whole lull: a decision retires
+// its journal prefixes in the same step-B transaction that completes the issuance control,
+// so it holds exactly what the existing path holds once its later pass of the lull has
+// released the holes whose last journal consumer its first pass retired (07252cc7: the cut
+// is a monotone frontier, not intent identity). Against the existing first pass, beside
+// which the probe ran on the SAME acquisition, the decisions never hold a hole that pass did
+// not select. Rows the existing planner deletes that the decisions do not are reported (a
+// retention gap retains more; it is never unsafe).
 
 type Dump = Record<string, [unknown, unknown][]>;
 type Event = Readonly<Record<string, unknown>>;
@@ -170,6 +171,10 @@ interface LullReport {
 	readonly holeDetail?: unknown;
 	/** Holes the existing planner holds after the whole lull that the decisions would release. */
 	readonly releasedHoles: readonly string[];
+	/** Holes the decisions hold that the existing first pass (same acquisition) did not select. */
+	readonly inventedHoles: readonly string[];
+	/** Whether the decisions' holes are exactly the existing first pass's (same acquisition). */
+	readonly firstPass: "equal" | "differ" | "none";
 }
 
 async function lull(
@@ -204,6 +209,8 @@ async function lull(
 			gap: [],
 			holes: "none",
 			releasedHoles: [],
+			inventedHoles: [],
+			firstPass: "none",
 		});
 		return;
 	}
@@ -221,6 +228,9 @@ async function lull(
 	const existingHoles = existingFirst?.holes ?? null;
 	const finalHoles = (issuanceHoles(post) ?? []) as readonly unknown[];
 	const plannedHoles = new Set(((holes ?? []) as readonly unknown[]).map(stable));
+	const firstHoles = new Set(((existingHoles ?? []) as readonly unknown[]).map(stable));
+	const heldHoles = new Set(finalHoles.map(stable));
+	const equal = plannedHoles.size === heldHoles.size && [...plannedHoles].every((hole) => heldHoles.has(hole));
 	reports.push({
 		epoch,
 		who,
@@ -229,9 +239,11 @@ async function lull(
 		deleted: deleted.size,
 		unsafe: [...named].filter((id) => !deleted.has(id)),
 		gap: [...deleted].filter((id) => !named.has(id)),
-		holes: stable(holes) === stable(existingHoles) ? "equal" : "differ",
-		...(stable(holes) === stable(existingHoles) ? {} : { holeDetail: { planned: holes, existing: existingHoles } }),
+		holes: equal ? "equal" : "differ",
+		...(equal ? {} : { holeDetail: { planned: holes, existing: finalHoles, existingFirst: existingHoles } }),
 		releasedHoles: finalHoles.map(stable).filter((hole) => !plannedHoles.has(hole)),
+		inventedHoles: [...plannedHoles].filter((hole) => !firstHoles.has(hole)),
+		firstPass: stable(holes) === stable(existingHoles) ? "equal" : "differ",
 	});
 }
 
@@ -273,6 +285,12 @@ function verdict(label: string, reports: readonly LullReport[]): void {
 		if (report.planned) expect(report.holes, `${at}: issuance holes`).toBe("equal");
 		// Safety: the decisions never release a hole the existing planner still holds after the lull.
 		expect(report.releasedHoles, `${at}: holes the decisions would release`).toEqual([]);
+		// The decisions never hold a hole the existing first pass did not select from the same acquisition.
+		expect(report.inventedHoles, `${at}: holes the existing first pass did not select`).toEqual([]);
+		// The receive-only recipient's existing path releases no hole in a later pass of its lull: its
+		// decisions hold exactly what the existing first pass selected from the same acquisition.
+		if (report.planned && report.who === "recipient")
+			expect(report.firstPass, `${at}: issuance holes against the existing first pass`).toBe("equal");
 	}
 	// The probe ran on both peers once their pools were in steady turnover.
 	for (const who of ["creator", "recipient"] as const)

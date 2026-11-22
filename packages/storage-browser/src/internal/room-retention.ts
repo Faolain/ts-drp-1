@@ -3,6 +3,7 @@ import {
 	ROOM_RETENTION_LIMITS,
 	ROOM_RETENTION_OWNERS,
 	type RoomRetentionApplied,
+	roomRetentionControlDigest,
 	type RoomRetentionDecision,
 	roomRetentionDecisionDigest,
 	type RoomRetentionKey,
@@ -147,6 +148,16 @@ export function chargeRetentionRow(
 export function retentionValueDigest(store: string, key: RoomRetentionKey, value: unknown): string {
 	return roomRetentionRowDigest(retentionRowBytes(store, key, value));
 }
+
+/**
+ * Track 47 (ii): the decision base of an owner whose control row is absent. Step B creates
+ * that control in its own transaction (the owner's original birth, then its prepare and
+ * commit), so creation is part of the decision's atomicity. The base is the absence digest,
+ * never a row digest: a control created after planning (by the original path or another
+ * original owner) changes the re-planned decision digest and step B refuses. Nothing is
+ * charged for an absent row.
+ */
+export const RETENTION_ABSENT_BASE: string = roomRetentionControlDigest(null);
 
 /**
  * Refuses a stale decision.

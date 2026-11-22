@@ -7322,7 +7322,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 					const roleData = creatorClosedPromotionRoleData(forward);
 					const owner = snapshotInventory.owner;
 					const required = currentCreatorMaintenanceRequiresSnapshotReceiptCapture(forward.reader.generations.length,
-						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch);
+						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch,
+						images.ahe.value.control?.sequence === 1);
 					const authenticated = !required ? undefined : forward.certificates.length === 0 && forward.installed.length !== 0
 						? installedPromotionSnapshotTurnoverInventory(snapshotInventory) : selectAuthenticatedSnapshotTurnoverInventory({
 						predecessorTrust: forward.predecessorTrust, recoveryRoleTransfer: forward.certificates[0]?.transfer ?? null,
@@ -7443,7 +7444,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				forward.reader.generations.length,
 				snapshotInventory.owner,
 				ahe.value.control?.completed,
-				currentTrust.currentEpoch
+				currentTrust.currentEpoch,
+				ahe.value.control?.sequence === 1
 			)
 		) {
 			receivedRecoveryScopes = await captureCreatorMaintenanceReceivedRecoveryScopes(input, frame, snapshotInventory, async () => {
@@ -16097,13 +16099,15 @@ function selectCurrentSnapshotTurnoverInventory(
  * @param owner - Original globally bounded snapshot owner status.
  * @param completed - Original captured coordinator completion, not a label grant.
  * @param currentEpoch - Same held source's current trust epoch.
+ * @param firstFence - Whether that completion is the control's first fence (its sequence is 1).
  * @returns Whether the original lookup loop must populate its bounded result.
  */
 function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 	generationCount: number,
 	owner: Pick<SnapshotRecoveryRoleInventory["owner"], "recoveryScopes" | "limits">,
 	completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null | undefined,
-	currentEpoch: number
+	currentEpoch: number,
+	firstFence = false
 ): boolean {
 	return (
 		generationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2 ||
@@ -16111,7 +16115,14 @@ function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 		// At the first successor the authenticated union has only its current
 		// inherited snapshot, not a mature two-rollback transfer. Classification
 		// fences may be completed here but cannot create turnover eligibility.
-		(currentEpoch >= 2 && completed?.domains !== undefined && completed.throughEpoch + 1 === currentEpoch)
+		// A fence of the previous epoch requires it when the coordinator wrote it
+		// (its participant domains) or when it is the control's FIRST fence
+		// (sequence 1): the retention path's step B now writes that birth fence
+		// without domains (Track 47 (ii)), and the close after it meets the first
+		// mature recovery certificate, which only this turnover sizes. A later
+		// step-B fence keeps the close free of it, as before.
+		(currentEpoch >= 2 && completed != null && completed.throughEpoch + 1 === currentEpoch &&
+			(completed.domains !== undefined || firstFence))
 	);
 }
 
@@ -16137,7 +16148,8 @@ export function readProspectiveCreatorSnapshotTurnoverForSizing(proof: CreatorIs
 		return Object.freeze({ ok: false, reason: "MAINTENANCE_TURNOVER_MIGRATION_UNAVAILABLE" });
 	const fullPool = owner.recoveryScopes >= owner.limits.maxRecoveryScopes;
 	if (!currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
-		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch
+		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch,
+		capture.ahe.control?.sequence === 1
 	)) return Object.freeze({ ok: true, required: false,
 		survivingScopes: Object.freeze(inventory.scopes.map(row => row.scope)), retiringScopes: Object.freeze([]) });
 	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(capture.closeHold, {
@@ -22217,10 +22229,13 @@ function roomRetentionLimits(): RoomRetentionTransactionLimits {
 }
 
 /**
- * Whether every owner control is in a state the retention path continues from: each
- * control exists (births stay on the existing path), nothing is active, no drain or
- * summary work of the existing path is pending, and no existing-path work of THIS
- * closed epoch is in flight (its resume owns it). Observation of currency only.
+ * Whether every owner control is in a state the retention path continues from: nothing
+ * is active, no drain or summary work of the existing path is pending, and no
+ * existing-path work of THIS closed epoch is in flight (its resume owns it). An absent
+ * control is no reason: step B creates it inside the decision's one room transaction
+ * (its owner's original birth, then prepare and commit), with the absence digest as its
+ * base, so creation is part of the decision's atomicity (Track 47 (ii)). Observation of
+ * currency only.
  * @returns The first reason to keep the existing path, or undefined.
  */
 function roomRetentionDeclineReason(input: Readonly<{
@@ -22233,19 +22248,19 @@ function roomRetentionDeclineReason(input: Readonly<{
 	floorEpoch: number;
 }>): string | undefined {
 	const {ahe, journal, snapshot, signing} = input;
-	if (ahe === null) return "ahe-birth";
-	if (ahe.active !== null || ahe.nominee != null || ahe.binding != null) return "ahe-active";
-	if (ahe.completed !== null && (ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
+	if (ahe !== null && (ahe.active !== null || ahe.nominee != null || ahe.binding != null)) return "ahe-active";
+	if (ahe !== null && ahe.completed !== null &&
+		(ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
 		return "ahe-drain";
 	if (input.floor.control.active !== null) return "floor-active";
-	if (snapshot === null) return "snapshot-birth";
-	if (snapshot.active !== null) return "snapshot-active";
-	if (journal === null || journal === undefined) return "journal-birth";
-	if (journal.active !== null) return "journal-active";
-	const journalDrain = journal.drain ?? null;
-	if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
-	if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
-		return "journal-same-epoch";
+	if (snapshot !== null && snapshot.active !== null) return "snapshot-active";
+	if (journal != null) {
+		if (journal.active !== null) return "journal-active";
+		const journalDrain = journal.drain ?? null;
+		if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
+		if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
+			return "journal-same-epoch";
+	}
 	if (signing !== null) {
 		if (signing.active !== null) return "signing-active";
 		const drain = signing.drain;
@@ -22256,8 +22271,8 @@ function roomRetentionDeclineReason(input: Readonly<{
 		if (drain != null && drain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1) return "signing-same-epoch";
 	}
 	const issuance = input.issuance as Readonly<{ active?: unknown }> | null | undefined;
-	if (issuance === null || issuance === undefined) return "issuance-birth";
-	if (issuance.active !== null) return "issuance-active";
+	if (issuance === undefined) return "issuance-unobserved";
+	if (issuance !== null && issuance.active !== null) return "issuance-active";
 	return undefined;
 }
 
@@ -22605,11 +22620,14 @@ async function applyRoomRetentionPass(plan: RoomRetentionPassPlan): Promise<bool
 				let snapshotAuthority: Readonly<{ capability: object; custody: object }> | undefined;
 				if (selection.snapshot.retire.length !== 0) {
 					const turnover = plan.turnover;
-					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined && priorSnapshotControl !== null, "snapshot-unavailable");
+					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined, "snapshot-unavailable");
 					const capability = Object.freeze({}), custody = Object.freeze({});
+					// An absent snapshot control is born in step B: the turnover then has no prior
+					// control, as the existing turnover after a birth.
 					retirementDecisions.set(capability, Object.freeze({ owner: input.snapshotStore, custody,
 						protectedScopes: Object.freeze(turnover.kept.map(scope => Object.freeze({ ...scope }))),
-						decision: Object.freeze({ ...turnover.decision, priorRetirementControl: priorSnapshotControl }) }));
+						decision: Object.freeze({ ...turnover.decision,
+							...(priorSnapshotControl === null ? {} : { priorRetirementControl: priorSnapshotControl }) }) }));
 					snapshotAuthority = Object.freeze({ capability, custody });
 				}
 				const applyStarted = performance.now();
@@ -22747,11 +22765,23 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 	const censusFacts = record(source.census);
 	const nativeIssuance = censusFacts.nativeIssuance as Readonly<{ rows: IssuanceRetirementRows; control?: unknown }> | undefined;
 	requireLaw(nativeIssuance !== undefined && nativeIssuance !== null && nativeIssuance.control !== undefined, "snapshot-unavailable");
+	// The holes are those of the journal this decision leaves: its own collectible prefixes are
+	// retired in the same step-B transaction. The existing path reaches the same holes in its
+	// later pass of the boundary, recomputed after its journal pass retired these prefixes; from
+	// the journal before them, every record of a retired prefix's scope would stay a hole for
+	// one more boundary (Track 47 (ii) follow-up).
+	const retiredJournalEntries = new Set(journalDetails.collectiblePrefixes.flatMap(prefix => prefix.rows.map(row =>
+		JSON.stringify([prefix.scope.objectId, prefix.scope.epoch, prefix.scope.anchorDigest, row.journalSequence]))));
+	const decidedJournalRows = journal.canonicalRows.filter(bytes => {
+		const frame = decodeCanonical(bytes);
+		return !(Array.isArray(frame) && (frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
+			retiredJournalEntries.has(JSON.stringify(frame[1])));
+	});
 	const issuance = Object.freeze(closedIssuanceProtectedRecordsForRetirement({ objectId: input.objectId,
 		throughEpoch: through, rows: nativeIssuance.rows, control: nativeIssuance.control as DurableIssuanceRetirementControl | null,
 		intent: (nativeIssuance.control as DurableIssuanceRetirementControl | null)?.active?.preparation,
 		censusRows: censusFacts.rows, protectedReplayScopes: journalDetails.protectedReplayScopes,
-		physicalJournalRows: journal.canonicalRows,
+		physicalJournalRows: decidedJournalRows,
 		dependenciesClassified: !source.unclassifiedSigning && !source.unclassifiedGenerationReplay }));
 	const snapshot: RoomRetentionSelection["snapshot"] = source.turnover === undefined
 		? Object.freeze({ retire: Object.freeze([]), turnover: null })
@@ -22813,24 +22843,25 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 		}
 	}
 	// Each owner control exactly as this acquisition read it (14b): the owner's canonical
-	// control encoding; the signing owner's exact control frame.
+	// control encoding, or the absence digest of a control step B creates (Track 47 (ii));
+	// the signing owner's exact control frame (its image commits an absent row too).
 	const signingControlFrame = signingRows.find(bytes => {
 		const frame = decodeCanonical(bytes) as unknown[];
 		return Array.isArray(frame) && frame[0] === "storageMeta" && frame[1] === `signing-retirement:${input.objectId}`;
 	});
 	const issuanceControl = nativeIssuance.control as DurableIssuanceRetirementControl | null;
-	const controls: RoomRetentionControls | undefined = source.aheControl === null || journal.control === null ||
-		snapshotImage.control === null || signingControlFrame === undefined || issuanceControl === null
+	const controls: RoomRetentionControls | undefined = signingControlFrame === undefined
 		? undefined
 		: Object.freeze({
-			ahe: roomRetentionControlDigest(encodeAheRetirementControl(source.aheControl)),
-			journal: roomRetentionControlDigest(encodeJournalRetirementControl(journal.control)),
-			snapshot: roomRetentionControlDigest(snapshotRetirementContract.encodeControl(snapshotImage.control)),
+			ahe: roomRetentionControlDigest(source.aheControl === null ? null : encodeAheRetirementControl(source.aheControl)),
+			journal: roomRetentionControlDigest(journal.control === null ? null : encodeJournalRetirementControl(journal.control)),
+			snapshot: roomRetentionControlDigest(snapshotImage.control === null ? null
+				: snapshotRetirementContract.encodeControl(snapshotImage.control)),
 			signing: roomRetentionControlDigest(signingControlFrame),
-			issuance: roomRetentionControlDigest(encodeIssuanceRetirementControl(issuanceControl)),
+			issuance: roomRetentionControlDigest(issuanceControl === null ? null : encodeIssuanceRetirementControl(issuanceControl)),
 		});
 	if (aheImage === undefined) return Object.freeze({ declined: "ahe-image" });
-	if (controls === undefined) return Object.freeze({ declined: "control-birth" });
+	if (controls === undefined) return Object.freeze({ declined: "signing-control-frame" });
 	const survivorBasis: RoomRetentionSurvivorBasis = Object.freeze({
 		aheImage,
 		snapshotImage: snapshotImage.image.imageDigest,
