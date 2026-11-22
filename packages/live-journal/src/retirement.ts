@@ -2437,38 +2437,6 @@ function residualImageOfFrames(frames: readonly NativeFrame[]): LiveJournalRetir
 		throw new Error("journal residual image diverged from a full capture");
 	return spliced;
 }
-/**
- * The journal a completed drain's acknowledgement leaves: every drained prefix header sheds its closed
- * membership witness, exactly as the next append's advance does (the completed scopes of
- * journalFutureAppendPostimageWidths, and each adapter's advance). Every other frame is unchanged. Without
- * this an acknowledgement, which drops the drain record, left those witnesses with nothing that would ever
- * shed them (Track 50: a member lull's settling passes acknowledge, an install's turnover does not).
- * @param frames - The exact canonical frames of the completed drain's residual image.
- * @param prefixes - The completed drain plan's prefixes.
- * @returns The frames and image after the acknowledgement, and whether any header changed.
- */
-export function journalCompletedDrainAcknowledgedImage(
-	frames: readonly Uint8Array[],
-	prefixes: LiveJournalRetirementDrainPlan["prefixes"]
-): Readonly<{ canonicalRows: readonly Uint8Array[]; image: LiveJournalRetirementImage; changed: boolean }> {
-	let changed = false;
-	const updated = decodeNativeFrames(frames).map((frame): NativeFrame => {
-		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object" ||
-			!prefixes.some((prefix) => equalNative(frame.key, [prefix.scope.objectId, prefix.scope.epoch, prefix.scope.anchorDigest])))
-			return frame;
-		const field = Object.hasOwn(frame.row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes";
-		if (!Object.hasOwn(frame.row, field)) return frame;
-		const row = { ...(frame.row as Record<string, unknown>) };
-		delete row[field];
-		changed = true;
-		return Object.freeze({ ...frame, row, bytes: journalRetirementCanonicalRow(frame.table, frame.key, row) });
-	});
-	return Object.freeze({
-		canonicalRows: Object.freeze(updated.map((frame) => frame.bytes)),
-		image: residualImageOfFrames(updated),
-		changed,
-	});
-}
 /** Debug mode (TS_DRP_DEBUG_RESIDUAL_IMAGE=1): every derived residual image is also captured in full and compared. */
 export function journalResidualImageDebug(): boolean {
 	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
@@ -2924,10 +2892,8 @@ function createCapturedJournalRetirementControlRead(
 					state.cursor !== journalRetirementDrainItemCount(state.plan) ||
 					image.imageDigest !== state.residualImageDigest)
 					throw new TypeError("retirement-transition");
-				// The SAME compact delta a subsequent genuine append applies: the control
-				// advance, and the drained prefix headers shed their closed membership
-				// (the adapter applies that header effect; journalCompletedDrainAcknowledgedImage).
-				// No accepted entry or other header byte changes.
+				// The SAME compact delta already used by a subsequent genuine append,
+				// without inventing an operation or changing any data/header bytes.
 				return advanceCapturedJournalRetirementMutationControl(own);
 			});
 		},

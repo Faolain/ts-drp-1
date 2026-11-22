@@ -1223,21 +1223,20 @@ export function createNodeDurableLiveJournalStore(
 	// UPDATEs may cross the permanent scope fence. No callback/await or untrusted
 	// SQL runs while this gate is set; other connections retain their denying predicate.
 	let deletingScope: LiveJournalScope | undefined;
-	// Only exact scopes in the completed native drain may shed this opaque
-	// witness. No callback/await crosses this fixed connection-local gate.
-	const clearCompletedMembership = (scope: LiveJournalScope): void => {
-		deletingScope = scope;
-		try {
-			configuredStatement(
-				database,
-				"UPDATE scopes SET closed_membership_bytes=NULL WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL"
-			).run(...scopeParameters(scope));
-		} finally {
-			deletingScope = undefined;
-		}
-	};
 	const advanceMutation = (control: LiveJournalRetirementControl | null): void =>
-		advanceJournalMutation(database, control, clearCompletedMembership);
+		advanceJournalMutation(database, control, (scope) => {
+			// Only exact scopes in the completed native drain may shed this opaque
+			// witness. No callback/await crosses this fixed connection-local gate.
+			deletingScope = scope;
+			try {
+				configuredStatement(
+					database,
+					"UPDATE scopes SET closed_membership_bytes=NULL WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL"
+				).run(...scopeParameters(scope));
+			} finally {
+				deletingScope = undefined;
+			}
+		});
 	try {
 		enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
@@ -2691,8 +2690,6 @@ export function createNodeDurableLiveJournalStore(
 					// The rows verified current at the transaction's last row read (see adoptCommittedImage).
 					let verified: Readonly<JournalImageEntry> | undefined, opened: JournalImageCurrency | undefined,
 						proved: JournalImageCurrency | undefined;
-					// A completed drain's acknowledgement sheds the drained headers' closed membership.
-					let acknowledgedImage: string | undefined;
 					try {
 						beginJournalTransaction(database, "BEGIN IMMEDIATE");
 						active = true;
@@ -2756,17 +2753,6 @@ export function createNodeDurableLiveJournalStore(
 							proved = journalConnectionCurrency(database);
 						} else if (next.drain != null && actual.drain == null)
 							validateDrainNativeRows(database, next, drainRowsProof(verified, nextCarriers.planBytes));
-						else if (next.drain == null && actual.drain != null) {
-							// The completed drain leaves the control: its prefix headers shed their closed
-							// membership, the same effect the next append's advance has (advanceJournalMutation).
-							// Left in place, nothing would name the drain again and the witness stayed for good.
-							if (actual.drain.cursor < journalRetirementDrainItemCount(actual.drain.plan))
-								throw new Error("retirement-fenced");
-							attempted = true;
-							for (const prefix of actual.drain.plan.prefixes) clearCompletedMembership(prefix.scope);
-							acknowledgedImage = retirementImage(database, objectId).imageDigest;
-							verified = undefined;
-						}
 						attempted = true;
 						writeRetirementNativeCarriers(database, objectId, nextCarriers);
 						const written = journalConnectionCurrency(database);
@@ -2793,9 +2779,7 @@ export function createNodeDurableLiveJournalStore(
 						if (actual === null) return failed("outcome-unknown");
 						const bytes = retirementCodec.encode(actual);
 						const nextImage =
-							deletions !== undefined && deletions.length > 0
-								? next.drain?.residualImageDigest
-								: (acknowledgedImage ?? image.imageDigest);
+							deletions !== undefined && deletions.length > 0 ? next.drain?.residualImageDigest : image.imageDigest;
 						if (
 							sameRetirementNativeCarriers(bytes, nextCarriers) &&
 							nativeImage.imageDigest === nextImage

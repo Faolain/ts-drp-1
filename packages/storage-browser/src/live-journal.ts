@@ -452,37 +452,6 @@ function advanceRetirementControl(transaction: IDBTransaction, control: LiveJour
 		transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).put(nativeRetirementRecord(next));
 	}
 }
-/**
- * The scope headers a transition leaves when it drops a completed drain from the control (its
- * acknowledgement): each drained prefix header sheds its closed membership, the same effect the next
- * append's advance has (advanceRetirementControl). Undefined when the transition keeps or begins a drain.
- * @param scopes - The raw scope headers of the image the transition was checked against.
- * @param control - The control before the transition.
- * @param next - The control after it.
- * @returns The headers after the transition and the headers it rewrites, or undefined.
- */
-function completedDrainAcknowledgedScopes(
-	scopes: readonly unknown[],
-	control: LiveJournalRetirementControl | null,
-	next: LiveJournalRetirementControl
-): Readonly<{ scopes: readonly unknown[]; rewritten: readonly Record<string, unknown>[] }> | undefined {
-	const drain = control?.drain;
-	if (drain == null || next.drain != null) return undefined;
-	const rewritten: Record<string, unknown>[] = [];
-	const after = scopes.map((value) => {
-		const scope = fromRawScope(value).scope;
-		if (
-			!Object.hasOwn(value as object, "closedMembershipBytes") ||
-			!drain.plan.prefixes.some((prefix) => indexedDB.cmp(scopeKey(prefix.scope), scopeKey(scope)) === 0)
-		)
-			return value;
-		const retained = { ...(value as Record<string, unknown>) };
-		delete retained.closedMembershipBytes;
-		rewritten.push(retained);
-		return retained;
-	});
-	return { scopes: after, rewritten };
-}
 function admitRetirementMutation(control: LiveJournalRetirementControl | null, selected: LiveJournalScope): void {
 	if (!journalRetirementMutationAllows(control, selected)) throw new Error("retirement-fenced");
 }
@@ -665,14 +634,6 @@ async function retirementSnapshot(
 							: requestResult(scopesStore.delete(scopeKey(selected.scope)))
 					)
 				);
-			}
-			if (write.deletions === undefined) {
-				const acknowledged = completedDrainAcknowledgedScopes(scopes, control, write.next);
-				if (acknowledged !== undefined) {
-					if (control?.drain != null && control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
-						throw new Error("retirement-fenced");
-					await Promise.all(acknowledged.rewritten.map((value) => requestResult(scopesStore.put(value))));
-				}
 			}
 			await requestResult(controlStore.put(write.nextCarriers === undefined
 				? nativeRetirementRecord(write.next)
@@ -2786,14 +2747,8 @@ function createJournalStoreOver(
 							try {
 								const actual = await readRetirementSnapshot(objectId);
 								if (actual.control === null) return failed("outcome-unknown");
-								const acknowledged =
-									deletions === undefined ? completedDrainAcknowledgedScopes(captured.scopes, current, next) : undefined;
 								const expectedImage =
-									deletions !== undefined
-										? next.drain?.residualImageDigest
-										: acknowledged === undefined || acknowledged.rewritten.length === 0
-											? captured.image.imageDigest
-											: journalRetirementImage(acknowledged.scopes, captured.rows).imageDigest;
+									deletions === undefined ? captured.image.imageDigest : next.drain?.residualImageDigest;
 								if (sameCapturedRetirementNativeCarriers(retirementCodec.encode(actual.control), nextCarriers) && actual.image.imageDigest === expectedImage)
 									return { ok: true, value: actual.control };
 								if (

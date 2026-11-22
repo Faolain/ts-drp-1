@@ -87,7 +87,6 @@ export {
 	advanceJournalRetirementControl,
 	advanceJournalRetirementMutationControl,
 	journalRetirementImage,
-	journalCompletedDrainAcknowledgedImage,
 	createJournalRetirementImageCapture,
 	journalRetirementImageOfCapturedFrames,
 	journalResidualImageDebug,
