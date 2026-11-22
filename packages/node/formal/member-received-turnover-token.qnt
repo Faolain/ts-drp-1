@@ -20,8 +20,11 @@
 //             so the install's classification authenticates one historical source fewer
 //             than a lull's at the same head. A closed journal scope at or below that edge
 //             (received epoch - maxObjectGenerations) that nothing else protects loses its
-//             header's protection inside the install's turnover and is retired there; no
-//             lull (which has no received successor) can retire it. The window slides at
+//             header's protection inside the install's turnover and is retired there. A
+//             lull's completed pass can unprotect that empty header too, and a further pass
+//             of the same lull then retires it (observed at every full-window head of the
+//             c4-rr browser runs, .logs/realtime-resume-2026-11-10/c4-rr); a further pass that
+//             leaves the same edge scopes, or the pass bound, does not. The window slides at
 //             every head advance, so an edge scope may appear at each commit;
 //   owed      own issued rows a pass's journal drain left protected. A pass that drains
 //             a closed journal scope decides the issuance holes from the journal as it was
@@ -85,7 +88,13 @@
 //                        base violates it; a scheduled lull after an explicit one, or a
 //                        recovery's discharge, can still repeat one and is not counted);
 //   cutsReconciled     - liveness: every head a member behind the creator is at is
-//                        eventually reconciled, unless the session is terminal.
+//                        eventually reconciled, unless the session is terminal;
+//   settleAgrees       - a lull never leaves its token while an edge scope stays retained:
+//                        the lull's settled and the install's skip are one predicate
+//                        (receivedWindowEdgeScopeRetained), so a settled lull's install skips
+//                        (the cand/int7-c4 regression: HOLES_FIRST settles to its own sources
+//                        only, leaves the token with the edge retained, and every install at a
+//                        full-window head turns over; the skip itself stays sound).
 //
 // Mutants (broken controls):
 //   SHIPPED          - the 7125cdb1 token: plane, epoch and inventory; no work binding and
@@ -99,6 +108,9 @@
 //                      boundary (the alternative fix; holds);
 //   UNSETTLED        - 509d145d: work binding and edge check, but the lull runs one round
 //                      and leaves what its drain unprotected owed (violates skipSeesWork);
+//   HOLES_FIRST      - cand/int7-c4 (7e16ee27): the settling lull settles to its own sources
+//                      only; since f8d0acf6 no own-source pass runs to retire the edge header
+//                      (violates settleAgrees; holds safety);
 //   base             - no token: the install always turns over (violates noRedundant);
 //   STALE            - a room-level "the lull ran" flag: not keyed by plane, epoch or
 //                      inventory, never consumed or cleared (violates skipSound and
@@ -110,6 +122,10 @@
 //                      (violates skipSound and noLeftUnreconciled);
 //   noDischarge      - the stuck-member fix removed: recovery leaves a halted reopen
 //                      (violates refusalEscapable).
+//
+// Checking (2026-11-22, quint 0.32.0, Apalache 0.56.1 on openjdk@17): see scripts/quint/manifest.json
+// for the gated checks. init holds safetyAll; initHolesFirst violates settleAgrees (holesFirstEdgeTest is
+// the 4-step-install witness: follow to a slid head, a lull that settles with the edge retained).
 module memberReceivedTurnoverToken {
   pure val MAX_EPOCH = 4
   pure val MAX_FAILURES = 2
@@ -119,17 +135,22 @@ module memberReceivedTurnoverToken {
   // The token's bindings, each its own flag so each can be removed alone.
   type Mutants = { token: bool, skipWithoutToken: bool, noDischarge: bool,
     matchPlane: bool, matchEpoch: bool, matchInv: bool, consume: bool, clearOnEntry: bool,
-    matchWork: bool, checkEdge: bool, invalidateOnAbandon: bool, invalidateOnSettle: bool, settleLull: bool }
+    matchWork: bool, checkEdge: bool, invalidateOnAbandon: bool, invalidateOnSettle: bool, settleLull: bool,
+    settleEdge: bool }
   pure val SOUND: Mutants = { token: true, skipWithoutToken: false, noDischarge: false,
     matchPlane: true, matchEpoch: true, matchInv: true, consume: true, clearOnEntry: true,
-    matchWork: true, checkEdge: true, invalidateOnAbandon: false, invalidateOnSettle: false, settleLull: true }
+    matchWork: true, checkEdge: true, invalidateOnAbandon: false, invalidateOnSettle: false, settleLull: true,
+    settleEdge: true }
   // The token shipped in 7125cdb1: no binding to the member's own work, no edge check.
-  pure val SHIPPED: Mutants = { ...SOUND, matchWork: false, checkEdge: false, settleLull: false }
+  pure val SHIPPED: Mutants = { ...SOUND, matchWork: false, checkEdge: false, settleLull: false, settleEdge: false }
   // 509d145d: the sound token, but a lull runs one round of passes (no settling).
-  pure val UNSETTLED: Mutants = { ...SOUND, settleLull: false }
+  pure val UNSETTLED: Mutants = { ...SOUND, settleLull: false, settleEdge: false }
+  // cand/int7-c4 (7e16ee27): the settling lull settles to its own sources only, not to the
+  // install's edge predicate (since f8d0acf6 no own-source pass retires the edge header).
+  pure val HOLES_FIRST: Mutants = { ...SOUND, settleEdge: false }
   // A room-level "the lull ran" flag: no binding at all.
   pure val STALE: Mutants = { ...SOUND, matchPlane: false, matchEpoch: false, matchInv: false, consume: false,
-    clearOnEntry: false, matchWork: false, checkEdge: false, settleLull: false }
+    clearOnEntry: false, matchWork: false, checkEdge: false, settleLull: false, settleEdge: false }
   type Token = { e: int, p: int, i: int, w: int }
   pure val NO_TOKEN: Token = { e: NONE, p: NONE, i: NONE, w: NONE }
   // Bounded plan rewrites (abandonments and settlement resolutions) per behavior.
@@ -157,6 +178,7 @@ module memberReceivedTurnoverToken {
   var staleSkip: bool
   var edge: bool
   var owed: bool
+  var settledWithEdge: bool  // ghost: a lull left a token while an edge scope stays retained
   var reconciled: Set[int]
   var lulledAt: int
   var badSkip: bool
@@ -174,7 +196,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = SOUND,
   }
   action initBase = all {
@@ -182,7 +204,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, token: false },
   }
   action initStaleToken = all {
@@ -190,7 +212,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = STALE,
   }
   action initNoPlane = all {
@@ -198,7 +220,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchPlane: false },
   }
   action initNoEpoch = all {
@@ -206,7 +228,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchEpoch: false },
   }
   action initNoInv = all {
@@ -214,7 +236,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchInv: false },
   }
   action initNoConsume = all {
@@ -222,7 +244,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, consume: false },
   }
   action initNoClear = all {
@@ -230,7 +252,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, clearOnEntry: false },
   }
   action initNoPlaneNoClear = all {
@@ -238,7 +260,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchPlane: false, clearOnEntry: false },
   }
   action initOnlyInv = all {
@@ -246,7 +268,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchPlane: false, matchEpoch: false, consume: false, clearOnEntry: false },
   }
   action initSkipWithoutToken = all {
@@ -254,7 +276,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, skipWithoutToken: true },
   }
   action initNoDischarge = all {
@@ -262,7 +284,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, noDischarge: true },
   }
   action initShipped = all {
@@ -270,7 +292,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = SHIPPED,
   }
   action initAbandonOnly = all {
@@ -278,7 +300,7 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SHIPPED, checkEdge: true, invalidateOnAbandon: true },
   }
   action initAllMutators = all {
@@ -286,23 +308,23 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
-    m' = { ...SHIPPED, checkEdge: true, invalidateOnAbandon: true, invalidateOnSettle: true, settleLull: true },
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
+    m' = { ...SHIPPED, checkEdge: true, invalidateOnAbandon: true, invalidateOnSettle: true, settleLull: true, settleEdge: true },
   }
   action initWorkOnly = all {
     creatorEpoch' = 0, headEpoch' = 0, headPending' = false, regEpoch' = 0, regStatus' = "active",
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
-    m' = { ...SOUND, checkEdge: false },
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
+    m' = { ...SOUND, checkEdge: false, settleEdge: false },
   }
   action initUnsettled = all {
     creatorEpoch' = 0, headEpoch' = 0, headPending' = false, regEpoch' = 0, regStatus' = "active",
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = UNSETTLED,
   }
   action initEdgeOnly = all {
@@ -310,14 +332,22 @@ module memberReceivedTurnoverToken {
     completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
     terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
     reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
-    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
     m' = { ...SOUND, matchWork: false },
+  }
+  action initHolesFirst = all {
+    creatorEpoch' = 0, headEpoch' = 0, headPending' = false, regEpoch' = 0, regStatus' = "active",
+    completed' = NONE, recoveryRequired' = false, phase' = "idle", target' = NONE, candidate' = NONE,
+    terminal' = false, failures' = 0, deaths' = 0, plane' = 0, inv' = 0, token' = NO_TOKEN, cleanAt' = NONE,
+    reconciled' = Set(), lulledAt' = NONE, badSkip' = false, leftUnreconciled' = false, redundant' = false, recovered' = false,
+    work' = 0, cleanWork' = NONE, staleSkip' = false, edge' = false, owed' = false, settledWithEdge' = false,
+    m' = HOLES_FIRST,
   }
 
   // Unchanged-variable groups.
   action keepGhost = all {
     recovered' = recovered, cleanAt' = cleanAt, reconciled' = reconciled, lulledAt' = lulledAt, badSkip' = badSkip,
-    leftUnreconciled' = leftUnreconciled, redundant' = redundant, m' = m,
+    leftUnreconciled' = leftUnreconciled, redundant' = redundant, m' = m, settledWithEdge' = settledWithEdge,
   }
   // The member's own work and the reconciliation's view of it.
   action keepWork = all { work' = work, cleanWork' = cleanWork, staleSkip' = staleSkip, edge' = edge, owed' = owed }
@@ -364,6 +394,7 @@ module memberReceivedTurnoverToken {
     creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, completed' = completed,
     target' = target, candidate' = candidate, terminal' = terminal, failures' = failures, deaths' = deaths, inv' = inv,
     lulledAt' = lulledAt, badSkip' = badSkip, leftUnreconciled' = leftUnreconciled, redundant' = redundant, recovered' = true, m' = m,
+    settledWithEdge' = settledWithEdge,
   }
   action recoverFails: bool = all {
     phase == "started", recoveryRequired, failures < MAX_FAILURES,
@@ -440,7 +471,7 @@ module memberReceivedTurnoverToken {
       creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, regEpoch' = regEpoch,
       regStatus' = regStatus, recoveryRequired' = recoveryRequired, target' = target, candidate' = candidate,
       terminal' = terminal, failures' = failures, deaths' = deaths, plane' = plane,
-      lulledAt' = lulledAt, leftUnreconciled' = leftUnreconciled, m' = m,
+      lulledAt' = lulledAt, leftUnreconciled' = leftUnreconciled, m' = m, settledWithEdge' = settledWithEdge,
     }
   }
   // A transient failure inside the receive. Inside the turnover it may leave a partial
@@ -459,6 +490,7 @@ module memberReceivedTurnoverToken {
       target' = target, candidate' = candidate, terminal' = terminal, deaths' = deaths, plane' = plane,
       token' = token, reconciled' = reconciled, lulledAt' = lulledAt, badSkip' = badSkip,
       leftUnreconciled' = leftUnreconciled, recovered' = recovered, redundant' = redundant, m' = m, keepWork,
+      settledWithEdge' = settledWithEdge,
     }
   }
   // The install retains its received scope (inventory changes) and begins the head advance.
@@ -469,7 +501,7 @@ module memberReceivedTurnoverToken {
     completed' = completed, recoveryRequired' = recoveryRequired, target' = target, candidate' = candidate,
     terminal' = terminal, failures' = failures, deaths' = deaths, plane' = plane, token' = token,
     cleanAt' = cleanAt, reconciled' = reconciled, lulledAt' = lulledAt, badSkip' = badSkip, recovered' = recovered, redundant' = redundant,
-    m' = m,
+    m' = m, settledWithEdge' = settledWithEdge,
   }
   action commit: bool = all {
     phase == "pending", phase' = "committed", headPending' = false, headEpoch' = target,
@@ -500,49 +532,55 @@ module memberReceivedTurnoverToken {
   // unchanged boundary its pass resumes the same decision and keeps what was owed; after a
   // change it decides afresh (releasing what was owed) and its own drain may leave rows owed.
   def lullOwed(drains: bool): bool = if (m.settleLull) false else if (lullReconciledNow) owed else drains
+  // The window edge. A lull's completed pass unprotects an empty edge header; only a further
+  // pass of the same lull retires it (`clears`; a further pass that leaves the same edge scopes,
+  // or the pass bound, is `not(clears)`). With settleEdge the lull settles to the install's own
+  // predicate (creator-adoption.ts receivedWindowEdgeScopeRetained): it runs that further pass,
+  // and when the edge stays retained it is unsettled and leaves no token (the install's turnover
+  // retires the edge, the backstop). HOLES_FIRST (cand/int7-c4): the lull settles to its own
+  // sources only; since f8d0acf6 its first pass releases them, no further pass runs, the edge
+  // stays and the token is left anyway (the install then turns over at every full-window head).
+  def lullClearsEdge(cl: bool): bool = m.settleEdge and edge and cl
+  def lullEdgeAfter(ca: bool): bool = edge and not(lullClearsEdge(ca))
+  def lullLeavesToken(ct: bool): bool = m.token and not(m.settleEdge and lullEdgeAfter(ct))
+  def lullInv(re: bool, ci: bool): int =
+    if ((re and not(lullReconciledNow)) or lullClearsEdge(ci)) inv + 1 else inv
   val lullBoundary = not(terminal) and phase == "idle" and resolves and headEpoch >= 2 and not(recoveryRequired)
   val lullEnabled = lullBoundary and lulledAt != headEpoch
+  // The lull's passes for one choice of what they retire, drain and clear at the edge.
+  action lullPasses(retires: bool, drains: bool, clears: bool, lulled: int): bool = {
+    // A reconciliation of an already reconciled state retires nothing.
+    val nextInv = lullInv(retires, clears)
+    all {
+      completed' = max(completed, headEpoch - 1), inv' = nextInv,
+      token' = if (lullLeavesToken(clears)) { e: headEpoch, p: plane, i: nextInv, w: work } else NO_TOKEN,
+      cleanAt' = headEpoch, cleanWork' = work, work' = work, staleSkip' = staleSkip, edge' = lullEdgeAfter(clears),
+      reconciled' = reconciled.union(Set(headEpoch)), lulledAt' = lulled,
+      owed' = lullOwed(drains),
+      settledWithEdge' = (settledWithEdge or (lullLeavesToken(clears) and lullEdgeAfter(clears))),
+      recovered' = recovered, redundant' = redundant,
+      creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, regEpoch' = regEpoch,
+      regStatus' = regStatus, recoveryRequired' = recoveryRequired, phase' = phase, target' = target,
+      candidate' = candidate, terminal' = terminal, failures' = failures, deaths' = deaths, plane' = plane,
+      badSkip' = badSkip, leftUnreconciled' = leftUnreconciled, m' = m,
+    }
+  }
   // An application's explicit maintainRecoveryPool() (or a session without scheduled
   // lulls): the same passes at any idle boundary; not counted as redundant.
   action explicitLull: bool = {
     nondet retires = Set(true, false).oneOf()
     nondet drains = Set(true, false).oneOf()
-    // A reconciliation of an already reconciled state retires nothing.
-    val nextInv = if (retires and not(lullReconciledNow)) inv + 1 else inv
-    all {
-      lullBoundary,
-      completed' = max(completed, headEpoch - 1), inv' = nextInv,
-      token' = if (m.token) { e: headEpoch, p: plane, i: nextInv, w: work } else NO_TOKEN,
-      cleanAt' = headEpoch, cleanWork' = work, work' = work, staleSkip' = staleSkip, edge' = edge, reconciled' = reconciled.union(Set(headEpoch)), lulledAt' = lulledAt,
-      owed' = lullOwed(drains),
-      recovered' = recovered, redundant' = redundant,
-      creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, regEpoch' = regEpoch,
-      regStatus' = regStatus, recoveryRequired' = recoveryRequired, phase' = phase, target' = target,
-      candidate' = candidate, terminal' = terminal, failures' = failures, deaths' = deaths, plane' = plane,
-      badSkip' = badSkip, leftUnreconciled' = leftUnreconciled, m' = m,
-    }
+    nondet clears = Set(true, false).oneOf()
+    all { lullBoundary, lullPasses(retires, drains, clears, lulledAt) }
   }
-  // The scheduled lull's step for one choice of what its passes retire and drain.
-  action lullStep(retires: bool, drains: bool): bool = {
-    // A reconciliation of an already reconciled state retires nothing.
-    val nextInv = if (retires and not(lullReconciledNow)) inv + 1 else inv
-    all {
-      lullEnabled,
-      completed' = max(completed, headEpoch - 1), inv' = nextInv,
-      token' = if (m.token) { e: headEpoch, p: plane, i: nextInv, w: work } else NO_TOKEN,
-      cleanAt' = headEpoch, cleanWork' = work, work' = work, staleSkip' = staleSkip, edge' = edge, reconciled' = reconciled.union(Set(headEpoch)), lulledAt' = headEpoch,
-      owed' = lullOwed(drains),
-      recovered' = recovered, redundant' = redundant,
-      creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, regEpoch' = regEpoch,
-      regStatus' = regStatus, recoveryRequired' = recoveryRequired, phase' = phase, target' = target,
-      candidate' = candidate, terminal' = terminal, failures' = failures, deaths' = deaths, plane' = plane,
-      badSkip' = badSkip, leftUnreconciled' = leftUnreconciled, m' = m,
-    }
-  }
+  // The scheduled lull's step for one choice of what its passes retire, drain and clear.
+  action lullStep(retires: bool, drains: bool, clears: bool): bool =
+    all { lullEnabled, lullPasses(retires, drains, clears, headEpoch) }
   action lull: bool = {
     nondet retires = Set(true, false).oneOf()
     nondet drains = Set(true, false).oneOf()
-    lullStep(retires, drains)
+    nondet clears = Set(true, false).oneOf()
+    lullStep(retires, drains, clears)
   }
   // A failed lull: admission halts and the next install recovers first. Its passes may
   // have completed the control or retired a scope before the failure; the state is dirty.
@@ -559,7 +597,7 @@ module memberReceivedTurnoverToken {
       creatorEpoch' = creatorEpoch, headEpoch' = headEpoch, headPending' = headPending, regEpoch' = regEpoch,
       phase' = phase, target' = target, candidate' = candidate, terminal' = terminal, deaths' = deaths,
       plane' = plane, reconciled' = reconciled, badSkip' = badSkip, leftUnreconciled' = leftUnreconciled,
-      recovered' = recovered, redundant' = redundant, m' = m, keepWork,
+      recovered' = recovered, redundant' = redundant, m' = m, keepWork, settledWithEdge' = settledWithEdge,
     }
   }
   // Process death (or close and reopen) at any point: a new plane handle; a pending head
@@ -579,6 +617,7 @@ module memberReceivedTurnoverToken {
     terminal' = false, plane' = plane + 1, token' = token,
     creatorEpoch' = creatorEpoch, completed' = completed, target' = target, failures' = failures, inv' = inv,
     lulledAt' = lulledAt, badSkip' = badSkip, leftUnreconciled' = leftUnreconciled, recovered' = recovered, redundant' = redundant, m' = m,
+    settledWithEdge' = settledWithEdge,
   }
 
   // The member rewrites its own settlement plan outside the lifecycle FIFO, at any point
@@ -636,10 +675,14 @@ module memberReceivedTurnoverToken {
   val skipSeesWork = not(staleSkip)
   val safety = safetyWithoutWork and skipSeesWork
   val noRedundant = not(redundant)
+  // The lull's settled and the install's skip agree: a lull never leaves a token while the
+  // install's own predicate (an edge scope retained) will turn over anyway.
+  val settleAgrees = not(settledWithEdge)
+  val safetyAll = safety and settleAgrees
 
   val vars = (creatorEpoch, headEpoch, headPending, regEpoch, regStatus, completed, recoveryRequired, phase, target,
     candidate, terminal, failures, deaths, plane, inv, token, cleanAt, reconciled, lulledAt, badSkip, leftUnreconciled,
-    redundant, m, work, cleanWork, staleSkip, edge, owed)
+    redundant, m, work, cleanWork, staleSkip, edge, owed, settledWithEdge)
   // Liveness: under weak fairness of the member's own steps, every head >= 2 a member
   // behind the creator is at is reconciled once (its Cut), or the session is terminal.
   // (A member that stays at its last head after a failed lull and a restart reconciles
@@ -694,19 +737,37 @@ module memberReceivedTurnoverToken {
     .then(lull).then(creatorAdvanceW).then(installToTurnover)
     .then(all { assert(skips), turnover })
     .then(all { assert(not(skipSeesWork)), creatorAdvanceW })
+  // The settling lull's further pass leaves the edge scope (stalled or the pass bound): the lull is
+  // unsettled, leaves no token, and the install's turnover retires the edge (the backstop).
   run soundEdgeTurnsOverTest = init.then(creatorAdvanceW).then(follow).then(creatorAdvanceW).then(followSlid)
-    .then(lull).then(creatorAdvanceW).then(installToTurnover)
+    .then(lullStep(false, false, false)).then(all { assert(edge and token == NO_TOKEN and settleAgrees), creatorAdvanceW })
+    .then(installToTurnover)
     .then(all { assert(not(skips) and tokenMatches == false), turnover })
-    .then(all { assert(not(edge) and lullReconciledNow and safety and not(redundant)), creatorAdvanceW })
+    .then(all { assert(not(edge) and lullReconciledNow and safetyAll and not(redundant)), creatorAdvanceW })
+  // The fix (fix/lull-settles-window-edge): the settling lull's further pass retires the edge header
+  // its completed pass unprotected; the install then skips (no turnover at a full-window head).
+  run soundEdgeLullClearsTest = init.then(creatorAdvanceW).then(follow).then(creatorAdvanceW).then(followSlid)
+    .then(lullStep(false, false, true)).then(all { assert(not(edge) and token.e == headEpoch and settleAgrees), creatorAdvanceW })
+    .then(installToTurnover)
+    .then(all { assert(skips and tokenMatches and reconciledNow), turnover })
+    .then(all { assert(safetyAll and not(redundant)), creatorAdvanceW })
+  // The c4 regression (HOLES_FIRST): the lull settles after its own sources and leaves its token
+  // with the edge retained; the install's predicate refuses it and turns over (settleAgrees fails;
+  // the skip itself stays sound).
+  run holesFirstEdgeTest = initHolesFirst.then(creatorAdvanceW).then(follow).then(creatorAdvanceW).then(followSlid)
+    .then(lullStep(false, false, true)).then(all { assert(edge and token.e == headEpoch and not(settleAgrees)), creatorAdvanceW })
+    .then(installToTurnover)
+    .then(all { assert(not(skips) and not(tokenMatches)), turnover })
+    .then(all { assert(not(edge) and safety and not(settleAgrees)), creatorAdvanceW })
   // The silent-Writer regression: a lull whose drain leaves own rows protected. One round
   // (509d145d) leaves them owed and the install skips their release; the settling lull leaves
   // nothing owed, and the install still skips (no slowdown).
   run unsettledLullSkipsOwedTest = initUnsettled.then(creatorAdvanceW).then(follow).then(creatorAdvanceW).then(follow)
-    .then(lullStep(false, true)).then(all { assert(owed), creatorAdvanceW }).then(installToTurnover)
+    .then(lullStep(false, true, false)).then(all { assert(owed), creatorAdvanceW }).then(installToTurnover)
     .then(all { assert(skips and tokenMatches and not(reconciledNow)), turnover })
     .then(all { assert(not(skipSeesWork) and safetyWithoutWork), creatorAdvanceW })
   run settledLullSkipsTest = init.then(creatorAdvanceW).then(follow).then(creatorAdvanceW).then(follow)
-    .then(lullStep(false, true)).then(all { assert(not(owed)), creatorAdvanceW }).then(installToTurnover)
+    .then(lullStep(false, true, false)).then(all { assert(not(owed)), creatorAdvanceW }).then(installToTurnover)
     .then(all { assert(skips and tokenMatches and reconciledNow), turnover })
     .then(all { assert(skipSeesWork and safety and not(redundant)), creatorAdvanceW })
 }

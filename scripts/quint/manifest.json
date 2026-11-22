@@ -2450,6 +2450,8 @@
 						"shippedEdgeSkipsTest",
 						"soundAbandonTurnsOverTest",
 						"soundEdgeTurnsOverTest",
+						"soundEdgeLullClearsTest",
+						"holesFirstEdgeTest",
 						"unsettledLullSkipsOwedTest",
 						"workOnlyMissesEdgeTest"
 					],
@@ -2458,8 +2460,17 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safetyAll"
 							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHolesFirst",
+							"invariants": [
+								"settleAgrees"
+							],
+							"samples": 2000,
+							"maxSteps": 30
 						},
 						{
 							"kind": "violate",
