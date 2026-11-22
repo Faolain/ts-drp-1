@@ -73,6 +73,18 @@ export interface SealRace {
 	readonly sealMs: number;
 }
 
+/** Host tasks while one role's lull ran, from a measuring host (`RunHooks.probeLulls`). Observation only. */
+export interface LullTasks {
+	/** Turns of a setImmediate chain that ran throughout the lull. */
+	readonly turns: number;
+	/** The longest gap between two of its turns (ms): the longest host task while the lull ran. */
+	readonly longestTaskMs: number;
+	/** Gaps longer than 16 ms. */
+	readonly tasksOver16: number;
+	/** The background lane's own slices over its task bound during the lull, where reported. */
+	readonly slicesOverBound?: number;
+}
+
 export type StoreCensus = Readonly<Record<string, readonly [rows: number, bytes: number]>>;
 
 /** The creator's proof events in one window, by kind (only the kinds the tests read). */
@@ -144,6 +156,8 @@ export interface EpochRecord {
 	/** `lullRacesSeal`: the seal of this epoch was requested while a creator lull ran. The seal
 	 * window then also holds that lull's events; this record splits them. */
 	readonly sealRace?: SealRace;
+	/** Host tasks while each role's lull ran (`RunHooks.probeLulls`). */
+	readonly lullTasks?: Readonly<{ creator?: LullTasks; recipient?: LullTasks }>;
 	/** Both roles were closed and reopened from their persisted stores after this epoch. */
 	readonly reopened?: Readonly<{ ms: number; state: boolean; authority: number | null }>;
 	/** Whatever the platform's `sample` hook returned after this epoch (e.g. long tasks). */
@@ -217,7 +231,7 @@ export interface RoleEndpoint {
 	/** Decision B: a reopened Writer confirms the creator's statement; returns the room's verdict. */
 	confirmCurrent?(statement: unknown): Promise<string>;
 	/** `maintainRecoveryPool()`: wall time and result kind. */
-	lull(): Promise<Readonly<{ ms: number; kind: string }>>;
+	lull(): Promise<Readonly<{ ms: number; kind: string; tasks?: LullTasks }>>;
 	/** Creator: `maintainRecoveryPool()` with `rows` delivered and one local move (`ordinal`)
 	 * issued while it runs, both joined; see long-room-core.ts. */
 	lullWithIngress(rows: readonly WireRow[], epoch: number, ordinal: number): Promise<LullWithIngressResult>;
@@ -349,7 +363,7 @@ export async function driveLongRoom(
 			other.push(...(await creator.drainEvents()));
 
 			stage = "creator-lull";
-			let creatorLull: Readonly<{ ms: number; kind: string }>;
+			let creatorLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }>;
 			let lullIngress: LullIngress | undefined;
 			if (!lullDue) creatorLull = { ms: 0, kind: "skipped" };
 			else if (options.lullMoves === 0) creatorLull = await creator.lull();
@@ -417,7 +431,9 @@ export async function driveLongRoom(
 			}
 			const lullEvents = await creator.drainEvents();
 			stage = "recipient-lull";
-			const recipientLull = lullDue ? await recipient.lull() : { ms: 0, kind: "skipped" };
+			const recipientLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }> = lullDue
+				? await recipient.lull()
+				: { ms: 0, kind: "skipped" };
 			// The local lull move reaches the recipient before the census and the next epoch.
 			if (lullIngress !== undefined) {
 				const deliveries: number[] = [];
@@ -472,6 +488,14 @@ export async function driveLongRoom(
 				},
 				...(lullIngress === undefined ? {} : { lullIngress }),
 				...(sealRace === undefined ? {} : { sealRace }),
+				...(creatorLull.tasks === undefined && recipientLull.tasks === undefined
+					? {}
+					: {
+							lullTasks: {
+								...(creatorLull.tasks === undefined ? {} : { creator: creatorLull.tasks }),
+								...(recipientLull.tasks === undefined ? {} : { recipient: recipientLull.tasks }),
+							},
+						}),
 				...(reopened === undefined ? {} : { reopened }),
 				...(sample === undefined ? {} : { sample }),
 			};
