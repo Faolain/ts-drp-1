@@ -182,3 +182,40 @@ boundary where every prior step completed and joined.
   `noInCloseTurnover`.
 - **Box (my own, at most 2):** the RED red before and green after; the touched suites; the phase-mark
   ABAB (15f12c23-on-c3 against fix-on-c3) with steal recorded; the Chromium gate.
+
+## Results (2026-11-22, boxes, Node SQLite and Chromium)
+
+- **RED before the fix.**
+  - The pre-empt case fails at 22c4f6452: on raced epochs 6, 8 and 10 the lull ran a capture step the
+    close did not need, and the seal waited 0.98 to 1.4 s.
+  - Continued play in app mode at 22c4f6452 has 13 in-close turnovers. All are capacity
+    turnovers at g = 7, s = 3.
+- **Green at 19c8e14c4.**
+  - The pre-empt case passes 3/3. A raced seal waits only for the passes its own close needs
+    (0 clean steps after the request; the capture is skipped). It waits about 1.0 to 1.15 s.
+  - The touched suites pass. Two cases fail identically at the base 15f12c238 and are not caused by
+    this track: tz-roomdb (recipient epoch 5) and trackx-gate (`successorReadPause` stub).
+- **Phase-mark ABAB.** Grid continued play, app mode, 30 epochs, one box, steal mean 0.2%.
+  A is 15f12c23 on c3; B is the fix on c3.
+
+  | Run | Rollover windows p50 / p95 / max | In-close turnovers | Seals queued ≥ 100 ms |
+  |---|---|---|---|
+  | A1 | 1721 / 3109 / 3631 ms | 15 | 1 |
+  | B1 | 445 / 567 / 829 ms | 0 | 0 |
+  | A2 | 2338 / 5175 / 5407 ms | 15 | 3 |
+  | B2 | 634 / 865 / 875 ms | 0 | 0 |
+
+- **Chromium gate, 30 epochs, two runs per side.**
+  - Fix on c3 (steal 0.3%): both runs pass, with 0/0 missing.
+  - 15f12c23 on c3: both runs fail "member issues above 5000 ms in a rollover window", with 6
+    issues (steal 1.3%) and 16 issues (steal 10.8%).
+- **Residual.** One of two continued-play app runs at 19c8e14c4 without marks failed a
+  baseline receive window. The window got 19 receives against more than 25 expected. A policy
+  rollover had landed just before that window, so the per-close lull started after the adoption ran
+  inside the 1 s window. Its 25 to 80 ms tasks, and one of 265 ms, held the 10 ms ephemeral timer.
+  The rerun had no rollover before a window. It passed, with 0 in-close turnovers and at least 90
+  receives in every window.
+  - Before this track, the lull ran only at the harness's explicit maintenance step, so it never fell
+    in a measured window.
+  - The lull's work is unchanged: about 2 to 3.5 s of wall time per close, in tasks up to about 300 ms.
+    Slicing that work finer is outside this track and is left open.
