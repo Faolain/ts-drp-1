@@ -3450,6 +3450,10 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		if (closure === undefined || pinBytes === undefined || values === undefined)
 			return failure("RECOVERY_ROLE_INPUT_INVALID");
 		if (!genuineRecoveryTrust(c.currentTrust, pinBytes)) return failure("RECOVERY_ROLE_TRUST_INVALID");
+		// One synchronous opener owns syntax for its selectors over this call's closures (the job's reader when an
+		// evidence job owns one, else this call's own, never kept past the call). Every selected candidate's exact
+		// bytes are still opened and authenticated below.
+		const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
 		// A received point's exact native capsule authenticates its historical
 		// snapshot identity independently of absent remote epochs. This creates
 		// no local CAS, writable session, replay or retirement authorization.
@@ -3458,10 +3462,6 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 			const bytes = pointBytes;
 			const point = bytes === undefined ? undefined : decodeCreatorReattachmentCheckpoint(bytes);
 			const pinRecord = canonicalCreatorDataRecord(pinBytes), currentTrust = c.currentTrust as CurrentAnchorTrust;
-			// One synchronous opener owns syntax for its six selectors over this one closure (the job's reader
-			// when an evidence job owns one, else this call's own, never kept past the call). Every selected
-			// candidate's exact bytes are still opened and authenticated below.
-			const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
 			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
 				trustRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
 				n = Number(trustRecord?.currentEpoch);
@@ -3580,7 +3580,7 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 			branch = evidence === undefined ? verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes)
 				: evidence.branch(currentTrust, envelopes, pinBytes);
 		if (branch === undefined) return failure("RECOVERY_ROLE_ANCHOR_INVALID");
-		return evidence === undefined ? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...branch, closure}, charge)
+		return evidence === undefined ? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...branch, closure}, charge, syntax)
 			: evidence.source(branch, closure, charge);
 	} catch {
 		return failure("RECOVERY_ROLE_INPUT_INVALID");
