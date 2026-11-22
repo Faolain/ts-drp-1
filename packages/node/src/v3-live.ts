@@ -696,6 +696,13 @@ export interface V3PlaneHandle {
 		input: Readonly<{ readonly authorSequence: number; readonly digest: string }>
 	): Promise<V3EgressResult>;
 	publishPending(): Promise<V3EgressResult>;
+	/**
+	 * publishPending, served from the outbox page cached on the plane: still one row per registration
+	 * task (each task holds the plane's serial gate for at most one send), but the rows of one outbox
+	 * read serve the following tasks while the cursor stays aligned with the cache. Callers loop until
+	 * "empty", as with publishPending.
+	 */
+	publishPendingCached?(): Promise<V3EgressResult>;
 	republishRetained(): Promise<V3EgressResult>;
 	beginTerminalTransition(): Promise<V3TerminalTransitionResult>;
 	deactivate(): void;
@@ -3398,6 +3405,11 @@ interface V3PlaneRegistration {
 	creatorSupersededClosure?: Set<string>;
 	pendingIngressBytes: number;
 	publicationCursor: number | undefined;
+	/**
+	 * The rest of the last outbox page publishPendingCached read (PublicationPageCache): served one row
+	 * per task while its next row follows the publication cursor, dropped on any failure or misalignment.
+	 */
+	publicationPage?: PublicationPageCache;
 	/** The native egress pool bounds distinct selectors. Targeted retained replies
 	 * share an entered replay; completion/broadcast callers share only a queued cut. */
 	replayableEgress?: Map<string, V3ReplayableEgressDemand>;
@@ -6126,6 +6138,7 @@ async function reclaimV3RuntimeKernel(input: D109dRuntimeReclamationInput): Prom
 					predecessor.blueprintHandle = undefined;
 					predecessor.quarantinedDigests = emptyQuarantine;
 					predecessor.publicationCursor = undefined;
+					predecessor.publicationPage = undefined;
 					predecessor.rebaseCursor = undefined;
 					predecessor.rebaseSnapshot = undefined;
 				}
@@ -20230,9 +20243,16 @@ async function readRebaseOutbox(
 	return ObjectFreeze({ kind: "displaced" as const, ok: true as const, source: resultSource });
 }
 
+// The source of the one-record pages publishPendingCached walks (cachedPublicationPageSource): it answers
+// a one-record page after `afterKey` from the outbox page cached on the plane, or reads a page.
+interface PublicationPageSource {
+	read(afterKey: readonly [string, string, number] | undefined): Promise<unknown>;
+}
+
 async function publishPending(
 	registration: V3PlaneRegistration,
-	completionRow?: SnapshottedOutboxRow
+	completionRow?: SnapshottedOutboxRow,
+	pageSource?: PublicationPageSource
 ): Promise<V3EgressResult> {
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (registration.retainedBootstrapHold) {
@@ -20256,11 +20276,14 @@ async function publishPending(
 	while (selectedRow === undefined) {
 		let rawPage: unknown;
 		try {
-			v3SettlementWorkCounts.publicationOutboxReads += 1;
-			rawPage = await registration.issuanceStore.readOutboxPage(
-				afterKey === undefined ? { scope, limit: 1 } : { afterKey, limit: 1, scope }
-			);
-			if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
+			if (pageSource !== undefined) rawPage = await pageSource.read(afterKey);
+			else {
+				v3SettlementWorkCounts.publicationOutboxReads += 1;
+				rawPage = await registration.issuanceStore.readOutboxPage(
+					afterKey === undefined ? { scope, limit: 1 } : { afterKey, limit: 1, scope }
+				);
+				if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
+			}
 		} catch {
 			return egressFailure("store-failed", "v3 publication store read failed");
 		}
@@ -20477,6 +20500,130 @@ function enqueuePendingPublication(registration: V3PlaneRegistration): Promise<V
 			}
 		},
 		admission
+	);
+}
+
+/** Rows one outbox read of publishPendingCached caches (one drain chunk). */
+export const V3_PUBLICATION_PAGE_ROWS = 8;
+
+/** The rest of one outbox page, for the plane's scope, after the row at `after`. */
+interface PublicationPageCache {
+	readonly objectId: string;
+	readonly author: string;
+	after: number;
+	readonly rows: { readonly row: unknown; readonly sequence: number }[];
+}
+
+// The author sequence of a detached outbox page row, read through own data descriptors only (no getter
+// runs); undefined when the row is not a well-formed snapshot. publishPending still authenticates and
+// classifies every row it is served.
+function outboxRowSequence(row: unknown): number | undefined {
+	try {
+		if (row === null || typeof row !== "object") return undefined;
+		const commit = ObjectGetOwnPropertyDescriptor(row, "commit");
+		if (commit === undefined || !("value" in commit) || commit.value === null || typeof commit.value !== "object")
+			return undefined;
+		const sequence = ObjectGetOwnPropertyDescriptor(commit.value, "authorSequence");
+		return sequence !== undefined && "value" in sequence && NumberIsSafeInteger(sequence.value) && sequence.value >= 0
+			? (sequence.value as number)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The page source of publishPendingCached. A one-record page after `afterKey` is served from the page
+ * cached on the plane only while the cache is for the plane's scope and its next row follows `afterKey`
+ * (the publication cursor). Otherwise the cache is dropped and one outbox read of up to
+ * V3_PUBLICATION_PAGE_ROWS rows from `afterKey` answers the first row and caches the rest (up to the
+ * first row that is malformed or out of order). A read that finds nothing answers empty, so a row
+ * appended after any earlier read is always read before an empty answer. Every served row still goes
+ * through publishPending: authenticated and classified, the quarantine checked when the walk reaches it,
+ * sent before its exact mark.
+ * @param registration - The live plane.
+ * @returns The page source for one publishPending call.
+ */
+function cachedPublicationPageSource(registration: V3PlaneRegistration): PublicationPageSource {
+	return ObjectFreeze({
+		read: async (afterKey: readonly [string, string, number] | undefined): Promise<unknown> => {
+			const scope = copiedScope(registration.issuanceScope);
+			if (scope === undefined) return ObjectFreeze([null]);
+			const position = afterKey === undefined ? -1 : afterKey[2];
+			const cache = registration.publicationPage;
+			if (
+				cache !== undefined &&
+				cache.objectId === scope.objectId &&
+				cache.author === scope.author &&
+				cache.after === position &&
+				cache.rows.length > 0
+			) {
+				const next = cache.rows.shift()!;
+				cache.after = next.sequence;
+				if (cache.rows.length === 0) registration.publicationPage = undefined;
+				return ObjectFreeze([next.row]);
+			}
+			registration.publicationPage = undefined;
+			v3SettlementWorkCounts.publicationOutboxReads += 1;
+			const raw = await registration.issuanceStore.readOutboxPage(
+				afterKey === undefined
+					? { scope, limit: V3_PUBLICATION_PAGE_ROWS }
+					: { afterKey, limit: V3_PUBLICATION_PAGE_ROWS, scope }
+			);
+			const page = captureOutboxPage(raw, V3_PUBLICATION_PAGE_ROWS);
+			// A malformed page reaches publishPending's own refusal unchanged.
+			if (page === undefined) return raw;
+			v3SettlementWorkCounts.publicationOutboxRows += page.length;
+			if (page.length === 0) return ObjectFreeze([]);
+			const first = page.read(0);
+			let after = outboxRowSequence(first);
+			if (after !== undefined && after > position) {
+				const firstSequence = after;
+				const rows: { readonly row: unknown; readonly sequence: number }[] = [];
+				for (let index = 1; index < page.length; index += 1) {
+					const row = page.read(index);
+					const sequence = outboxRowSequence(row);
+					if (row === undefined || sequence === undefined || sequence <= after) break;
+					rows.push(ObjectFreeze({ row, sequence }));
+					after = sequence;
+				}
+				if (rows.length > 0) {
+					registration.publicationPage = { objectId: scope.objectId, author: scope.author, after: firstSequence, rows };
+				}
+			}
+			return ObjectFreeze([first ?? null]);
+		},
+	});
+}
+
+/**
+ * One publishPending task served from the plane's cached outbox page (publishPendingCached): one row per
+ * task, as publishPending. Any failure drops the cache, so the next task reads again from the cursor.
+ * @param registration - The live plane.
+ * @returns The task's publication result.
+ */
+function enqueuePendingPublicationCached(registration: V3PlaneRegistration): Promise<V3EgressResult> {
+	if (registration.terminalState === "terminal") return enqueuePendingPublication(registration);
+	return enqueueRegistrationTask(
+		registration,
+		() => async () => {
+			const marksBefore = v3SettlementWorkCounts.publicationMarks;
+			try {
+				const result = await publishPending(registration, undefined, cachedPublicationPageSource(registration));
+				if (!result.ok) registration.publicationPage = undefined;
+				return result;
+			} catch (error) {
+				registration.publicationPage = undefined;
+				throw error;
+			} finally {
+				if (v3SettlementWorkCounts.publicationMarks - marksBefore > 1) v3SettlementWorkCounts.publicationTasksOverOneRow += 1;
+			}
+		},
+		{
+			pool: "pending-publication" as const,
+			refuse: (): V3EgressResult =>
+				egressFailure("admission-rejected", "v3 pending publication task capacity exhausted; retry after admitted work joins"),
+		}
 	);
 }
 
@@ -25520,6 +25667,10 @@ function makeV3PlaneHandle(registration: V3PlaneRegistration): V3PlaneHandle {
 			registration.receiveOnly || registration.mode === "snapshot-closed"
 				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
 				: enqueuePendingPublication(registration),
+		publishPendingCached: (): Promise<V3EgressResult> =>
+			registration.receiveOnly || registration.mode === "snapshot-closed"
+				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
+				: enqueuePendingPublicationCached(registration),
 		republishRetained: (): Promise<V3EgressResult> =>
 			registration.mode === "snapshot-closed"
 				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
