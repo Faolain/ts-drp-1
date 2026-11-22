@@ -8398,6 +8398,10 @@ async function acquireClosedData(
 				const proved: CurrentAnchorTrust[] = [];
 				const sourceReader = reader;
 				for (const cut of retainedCuts) {
+					// Each cut's source trust opening starts a host task of its own once a background walk's
+					// slice is spent (Node's store answers synchronously); it reads the captured bounded read,
+					// and the final currency and floor checks below refuse a moved one.
+					{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 					const matches = sourceReader.generations
 						.map((row, index) => ({ row, closure: view(sourceReader, index) }))
 						.filter(

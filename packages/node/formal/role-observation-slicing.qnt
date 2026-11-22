@@ -14,6 +14,11 @@ module roleObservationSlicing {
   // currency and floor checks are unchanged, so a write in a turn only refuses the observation, as
   // it already did across the observation's native awaits on the browser.
   //
+  // The same shape covers closed data acquisition's retained-cut loop (acquireClosedData): each cut's
+  // source trust opening reads the captured bounded read, and the acquisition's final checks
+  // (checkWhile: currency, then the floor) are unchanged. The fix takes a checkpoint before each
+  // cut; initPaired (two steps after the read with no turn between them) is its pre-fix shape.
+  //
   // Abstraction (time in units of about 2 ms, as pool-lull-slicing.qnt): the steps are the bounded
   // read (2 units), the selection (3), the current authentication (3) and, when pending, the pending
   // authentication (3). A turn is taken at a checkpoint once the task has run SLICE units (4 ms).
