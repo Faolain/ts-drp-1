@@ -271,6 +271,62 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/record-width-memo.qnt",
+			"modules": [
+				{
+					"main": "recordWidthMemo",
+					"step": "step",
+					"tests": [
+						"memoWarmCallEncodesNothingTest",
+						"memoDataRecordStillEncodedTest",
+						"preFixEncodesEveryKeyTest",
+						"brokenServesAcrossKnownChangeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedWarmEmptyCall",
+								"reachedDataCall"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"widthExact"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/admitted-move-state-limit-race.qnt",
 			"modules": [
 				{
