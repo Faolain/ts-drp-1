@@ -180,3 +180,59 @@ it("while the member is behind, a block never stays on an older placement across
 	}
 	expect(policy.status().kept, "nothing is left kept").toEqual([]);
 }, 30_000);
+
+it("after a reload, the room's supersededBy declines a superseded given-back move and signs nothing", async () => {
+	const { room, accepted, listed, declined } = memberRoom();
+	// A reloaded page: this policy has no history; only the room's durable listing names the newer move.
+	const older = placement(0, 1);
+	const newer = placement(0, 2);
+	const status = room.settlementStatus;
+	room.settlementStatus = () => {
+		const current = status();
+		return {
+			...current,
+			undelivered: current.undelivered.map((given) => ({
+				...given,
+				supersededBy: { authorSequence: 9, operation: newer },
+			})),
+		};
+	};
+	listed.set("8:0", { handBack: { sourceSequence: 8, intent: 0 }, operations: [older] });
+	const reported: unknown[] = [];
+	const policy = memberPolicy(reported);
+	policy.bind(room);
+	await sleep(3_000);
+	expect(accepted, "nothing is signed: the newer move is carried by its own row").toEqual([]);
+	expect(declined).toEqual([{ sourceSequence: 8, intent: 0 }]);
+	expect(listed.size).toBe(0);
+	expect(reported.filter((error) => error instanceof rollover.V3RoomKeptMoveSuperseded)).toHaveLength(1);
+	expect(policy.status().kept).toEqual([]);
+}, 30_000);
+
+it("after a reload, a supersededBy that carries the move itself is no supersession: the move is offered with its record", async () => {
+	const { room, accepted, listed, declined } = memberRoom();
+	const older = placement(0, 1);
+	const status = room.settlementStatus;
+	// A stale carrier row of the same move (track 46 known issue): the same operation, a later sequence.
+	room.settlementStatus = () => {
+		const current = status();
+		return {
+			...current,
+			undelivered: current.undelivered.map((given) => ({
+				...given,
+				supersededBy: { authorSequence: 9, operation: { ...older } },
+			})),
+		};
+	};
+	listed.set("8:0", { handBack: { sourceSequence: 8, intent: 0 }, operations: [older] });
+	const reported: unknown[] = [];
+	const policy = memberPolicy(reported);
+	policy.bind(room);
+	await sleep(3_000);
+	expect(declined, "the move is never declined").toEqual([]);
+	expect(
+		accepted.map((move) => ({ operation: move.operation, handBack: move.handBack })),
+		"offered once, with its record"
+	).toEqual([{ operation: older, handBack: { sourceSequence: 8, intent: 0 } }]);
+	expect(reported.filter((error) => error instanceof rollover.V3RoomKeptMoveSuperseded)).toEqual([]);
+}, 30_000);
