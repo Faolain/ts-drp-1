@@ -152,7 +152,13 @@ it.each(["close", "foreign-native-control"] as const)(
 		const gate = holdReleasedParticipant();
 		let maintenance: Promise<unknown> | undefined, closing: Promise<unknown> | undefined;
 		try {
-			const fixture = await creatorDeliveryRoom({ profile: "settlement", writers: 0 });
+			// The interrupted maintenance is the test's own explicit lull; a scheduled lull would settle
+			// the epoch first and the explicit call would answer with that settled result.
+			const fixture = await creatorDeliveryRoom({
+				profile: "settlement",
+				writers: 0,
+				sessionOptions: { recoveryPoolScheduledLull: false },
+			});
 			let creator = await fixture.open(0);
 			// Settlement admission reserves the adoption fence and the later fences
 			// issued while its work is retained, and closed epochs stay retained until

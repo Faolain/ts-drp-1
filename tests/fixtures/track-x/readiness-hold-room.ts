@@ -18,6 +18,7 @@ import {
 	waitForV3RoomStartupForDiagnostics,
 } from "../../../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
+import { awaitNativeWriterFree } from "../../../packages/storage-node/src/internal/native-writer-gate.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
 import { fakeNetwork } from "../phase-4b-v3/live-snapshot.js";
@@ -32,6 +33,9 @@ import { directories, heads, hex, required, rooms } from "../track-m/room-retent
 // deliver rows; they never change an argument or a result. Rows can be
 // delivered as gossip (through the plane's message queue) or as retained history (straight
 // to the plane's input pool), as the genuine room transport delivers them.
+
+/** The delivery read's wait for an in-process holder of the issuance writer reservation. */
+const DELIVERY_WRITER_WAIT_MS = 10_000;
 
 const defaultParameters = Object.freeze({
 	maxDependencies: 16,
@@ -92,6 +96,11 @@ export async function readinessHoldRoom(
 		createOperationAdmissionPolicy?: CreateV3RoomSessionInput["createOperationAdmissionPolicy"];
 		/** Replaces parts of every peer's zone application (for example, its resource bound reader). */
 		wrapApplication?: (zone: ReturnType<typeof createV3ZoneApplication>) => ReturnType<typeof createV3ZoneApplication>;
+		/**
+		 * False: every peer runs without the scheduled lull (`recoveryPoolScheduledLull: false`), for a
+		 * test whose path is the unscheduled one. Unset keeps the SDK default.
+		 */
+		scheduledLull?: false;
 	}> = {}
 ) {
 	const directory = options.directory ?? mkdtempSync(join(tmpdir(), "track-x-readiness-hold-"));
@@ -263,6 +272,7 @@ export async function readinessHoldRoom(
 			...(options.createOperationAdmissionPolicy === undefined
 				? {}
 				: { createOperationAdmissionPolicy: options.createOperationAdmissionPolicy }),
+			...(options.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
 			databaseName: name,
 			issuanceDatabaseName: name,
 			migrationDatabaseNamespace: name,
@@ -407,7 +417,20 @@ export async function readinessHoldRoom(
 		heads.delete(opened.floor);
 	};
 	const publishedAfter = async (index: number, after: number | null, scopeObjectId = objectId) => {
-		const store = await storageHost.openIssuance(`peer-${index}`);
+		// The room's own walks (its scheduled lull's native read reservation, an issue job) hold this
+		// store's writer reservation across host turns, and node:sqlite cannot wait for a holder in
+		// this same thread: a second connection's admission fails busy. The delivery read waits on the
+		// in-process writer gate first, as the room's own writers do, and opens before any await.
+		const name = `peer-${index}`;
+		const issuanceFile = `${join(
+			directory,
+			`${createHash("sha256")
+				.update(JSON.stringify(["issuance", name]))
+				.digest("hex")}.sqlite`
+		)}.drp-issuance-v1.sqlite`;
+		if (!(await awaitNativeWriterFree(issuanceFile, DELIVERY_WRITER_WAIT_MS)))
+			throw new Error(`TRACK_X_DELIVERY_WRITER_HELD ${name}`);
+		const store = await storageHost.openIssuance(name);
 		try {
 			const author = required(identities[index]).author;
 			return await store.readOutboxPage({

@@ -53,7 +53,9 @@ it.each([
 			if (typeof event === "object" && event !== null && Reflect.get(event, "kind") === "recipient-received-turnover")
 				turnovers.push(event as TurnoverEvent);
 		});
-		const fixture = await readinessHoldRoom({ writers: 2 });
+		// The path under test is an install that runs its received turnover. A member's scheduled
+		// lull runs that turnover first at the same epoch, and the install then skips it by design.
+		const fixture = await readinessHoldRoom({ writers: 2, scheduledLull: false });
 		const creator = await fixture.open(0);
 		const member = await fixture.open(1);
 		const other = await fixture.open(2);
