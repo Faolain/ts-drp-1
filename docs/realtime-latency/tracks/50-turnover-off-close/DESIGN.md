@@ -1,6 +1,6 @@
 # Pool turnover off the rollover path in continued play (design)
 
-Status: design, before code. Branch `fix/turnover-off-close`, from `fix/retention-first-maintenance`
+Status: implemented, with lull slicing and the default-on scheduled lull. Branch `fix/turnover-off-close`, from `fix/retention-first-maintenance`
 15f12c238 (which this track does not change).
 
 ## The finding
@@ -86,11 +86,11 @@ right after the adoption. Continued-play app mode opens its sessions with the sh
 default (`recoveryPoolScheduledLull: true`). This is harness fidelity: app mode stands for the Grid
 pages, and the pages run with it on.
 
-**Owner decision (flagged, not implemented):** whether the SDK should default
-`recoveryPoolScheduledLull` to true on every host (Node included), with `false` as the opt-out. Today a
-Node-hosted application that lulls less than once per close keeps one in-close turnover per two
-closes. Changing the default changes the lull cadence of every native fixture that drives its own
-explicit lulls (Track M, canvas-chat-lull), so it needs the owner's approval.
+**Owner decision (flagged here, then approved 2026-11-22 and implemented, see the last section):**
+whether the SDK should default `recoveryPoolScheduledLull` to true on every host (Node included),
+with `false` as the opt-out. Without it, a Node-hosted application that lulls less than once per
+close keeps one in-close turnover per two closes. Changing the default changes the lull cadence of
+every native fixture that drives its own explicit lulls (Track M, canvas-chat-lull).
 
 ### (b) A waiting seal pre-empts the lull at a safe boundary
 
@@ -209,13 +209,272 @@ boundary where every prior step completed and joined.
   - Fix on c3 (steal 0.3%): both runs pass, with 0/0 missing.
   - 15f12c23 on c3: both runs fail "member issues above 5000 ms in a rollover window", with 6
     issues (steal 1.3%) and 16 issues (steal 10.8%).
-- **Residual.** One of two continued-play app runs at 19c8e14c4 without marks failed a
-  baseline receive window. The window got 19 receives against more than 25 expected. A policy
-  rollover had landed just before that window, so the per-close lull started after the adoption ran
-  inside the 1 s window. Its 25 to 80 ms tasks, and one of 265 ms, held the 10 ms ephemeral timer.
-  The rerun had no rollover before a window. It passed, with 0 in-close turnovers and at least 90
-  receives in every window.
+- **Residual (found at 19c8e14c4, addressed below).** One of two continued-play app runs at
+  19c8e14c4 without marks failed a baseline receive window. The window got 19 receives against more
+  than 25 expected. A policy rollover had landed just before that window, so the per-close lull
+  started after the adoption ran inside the 1 s window. Its 25 to 80 ms tasks, and one of 265 ms,
+  held the 10 ms ephemeral timer.
+  - The rerun had no rollover before a window. It passed, with 0 in-close turnovers and at least 90
+    receives in every window.
   - Before this track, the lull ran only at the harness's explicit maintenance step, so it never fell
     in a measured window.
-  - The lull's work is unchanged: about 2 to 3.5 s of wall time per close, in tasks up to about 300 ms.
-    Slicing that work finer is outside this track and is left open.
+
+## Slicing the lull into host tasks (coordinator follow-up, 2026-11-22)
+
+Goal: no single lull task blocks the event loop long enough to starve the ephemeral timer.
+
+### Budget
+
+Profile M moves at 20 to 30 Hz. The budget is no host task over **16 ms**, half a 30 Hz tick
+(`BACKGROUND_TASK_BOUND_MS`). The lane's slice is **8 ms** (`BACKGROUND_SLICE_MS`). That leaves room
+for one indivisible native transaction after the slice is spent; the longest one measured was 6.5 ms.
+
+### Attribution: what the 265 ms task was
+
+The lull's wall time was never one large computation. Node's SQLite binding (`DatabaseSync`) answers
+synchronously, so an awaited native call resumes in the same microtask drain. A whole chain of
+native reads, decodes and authentications, often several retirement passes, then ran in one host
+task. IndexedDB yields per request, so the browser never had this shape.
+
+Profiles (`.logs/realtime-resume-2026-11-10/tooc-slice/lullprof1..4`, attribution by `lull-tasks.py`)
+put the long tasks in:
+
+- the recovery-role readback (`acquireRecoveryRoleCertificate` → `openNativeCheckpointRecoveryRoleReadback`),
+  one material after another;
+- the closed-journal details (`prepareClosedJournalDetails`), one scope after another;
+- the excluded-generation authentication and the reconcile reads (signing summaries and details,
+  journal headers, the generation source);
+- the store entries: issuance, journal, room head, snapshot transfer and signing retirement.
+
+### Design
+
+- `packages/node/src/internal/cooperative-work.ts`, `backgroundCheckpoint()`. While a background walk
+  is active and its slice (8 ms) is spent, it returns a plain `setTimeout(0)` turn. The turn is a
+  macrotask, so timers and I/O run. It does not wait behind foreground work, and the lane is restored
+  after the turn. Otherwise it returns undefined and the walk continues in the same task.
+  - Counters (`readBackgroundLaneCounts`): `slices`, `slicesOverBound` (over 16 ms), `longestSliceMs`
+    and `sliceTurns`.
+- The walk awaits the checkpoint only **between** complete native operations:
+  - at each store entry, through storage-node `host-slice.ts` `afterBackgroundSlice`;
+  - per material in the recovery-role readback: a generator drives it, the sync driver keeps the old
+    sync API, and `openCreatorSnapshotRecoveryRoleReadbackSliced` yields between steps;
+  - per scope and before the membership prefix in the journal details;
+  - per selected generation in the excluded-generation authentication;
+  - before each reconcile read;
+  - in signing retirement, after the release and before each write transaction.
+- Never inside a transaction. The issuance CAS takes no turn between its COMMIT and its readback.
+- The decisions, their inputs and the pass order are unchanged. Pre-emption still decides at pass
+  boundaries.
+
+### Evidence
+
+- **RED** c8fc802f7, `tests/creator-lull-slice-native.test.ts`. It runs the shipped canvas and chat
+  rooms' lulls (canvas-chat-lull long room, 8 epochs, a probe per lull). The assertion: no lull host
+  task is longer than 16 ms.
+  - The room database is on tmpfs (`/dev/shm`). WAL commits at `synchronous=FULL` measured p99 10 to
+    66 ms, max 72 ms on the box, and an fsync is indivisible. The test measures scheduling, not the
+    disk.
+  - Continued play gains a deterministic case for the shape of the failed run: a rollover right
+    before a measured window, then the window's maximum timer gap at most 26 ms, and at least one
+    background turn taken.
+- **Quint** 873b2e101, `packages/node/formal/pool-lull-slicing.qnt`. It checks: the same end state,
+  the same capacity decisions, still pre-empts, and no lost or duplicated pass.
+  - `init` (the fix) holds every property.
+  - `initUnsliced` violates only `taskBound`.
+  - The mutants violate what they should: yielding mid-transaction breaks `atomic`; dropping a pass
+    breaks `noLost` and `sameDecisions`; replaying one breaks `noDup`; no pre-emption breaks
+    `noSealWaits`.
+  - Results: run 15/15 at 70 steps, verify 9/9 at 30 steps
+    (`.logs/realtime-resume-2026-11-10/pool-lull-slicing-quint/`).
+- **Fix** 253bf58b0. On the box, tmpfs, unprofiled (`tooc-slice/runs/`, `lull-summary.py`):
+
+  | | Creator lull longest task | Creator tasks over 16 ms per lull | Recipient lull longest task | Lull wall (creator) |
+  |---|---|---|---|---|
+  | RED c8fc802f7 | 25.8 to 44.0 ms | 16 to 26 | 85.7 to 138.5 ms | 0.80 to 1.05 s |
+  | Fix 253bf58b0 (3 runs) | 11.2 to 20.6 ms; most lulls under 16 | 0 to 3 | 10.6 to 21.7 ms; most under 16 | 0.80 to 1.39 s |
+
+  The lull's wall time is about the same: slicing moves the work into more tasks, not less.
+
+  Continued play, the deterministic rollover-before-window case, on disk:
+
+  | | Max timer gap | Receives in the window |
+  |---|---|---|
+  | RED | 34.6 ms | 180 |
+  | Fix | 29.7 ms | 152 |
+
+  The failed run at the base got 19 receives in that window.
+
+### What remains over 16 ms (open)
+
+Both slice REDs still fail at the fix, by a small margin: 1 to 3 tasks of 16 to 22 ms in some lulls.
+Each one is a single synchronous call with no native operation inside to yield at:
+
+- `buildCreatorOrdinaryFinishingResourceProgramForSizing`, inside
+  `prepareCreatorOrdinarySourceReadinessForSizing`: 12 to 20 ms in one call (lullprof3, lullprof4). It
+  is owned by the MiB track. Splitting it needs the coordinator's approval. The fix only takes a turn
+  before each call, in the callers.
+- V8 garbage-collection pauses of 5 to 9 ms inside an otherwise short task.
+- Occasional `authenticateRole` and certificate decoding of one large role.
+- On disk, a `synchronous=FULL` WAL commit (up to 72 ms measured). This is indivisible and outside
+  any scheduling fix.
+
+The continued-play window gap at the fix, 29.7 ms against 26, is the same CPU-bound tasks of 16 to
+20 ms.
+
+## Scheduled lull on by default on every host (owner decision, 2026-11-22)
+
+`recoveryPoolScheduledLull` now defaults to true in the SDK (`v3-room.ts`: `!== false`), not only in
+the browser binding. An application can still pass `false`.
+
+- RED 67be51f27 (`tests/scheduled-lull-default-native.test.ts`): a Node SQLite session created without
+  the option schedules one lull per close on both roles, and an explicit `false` still opts out.
+- Fix 3ba2bafd9.
+- The Quint models are unchanged. `pool-turnover-off-close.qnt` and `scheduled-lull-export-order.qnt`
+  model a session whose scheduler exists. The default only decides whether a session gets one, which
+  is outside both models' state.
+- `tests/track-z-scheduled-lull-readiness-hold.test.ts` exercised an unscheduled Writer. It now passes
+  `false` explicitly for the Writer.
+- The continued-play harness option for app mode is now redundant. It is kept, with a note, and
+  harness mode now runs with the default too.
+
+### What the default changed in other tests
+
+- Fixtures that drive every lull themselves now pass `false` (a86f7cb3c): Track M's
+  room-retention and settlement rooms, and the canvas-chat long room unless a test asks for the
+  default. With the default on, an explicit lull in an epoch whose scheduled lull already settled
+  returns that settled result, so those fixtures saw one lull fewer than they drive. Track Z's
+  default room keeps the default, and its two cases now assert one scheduled lull per epoch per role
+  (dc0a7907c).
+- The full suite found four more of the same kind (7ece9f656). Each passes at 870f4a36c and failed
+  only under the default:
+  - recipient-lull-reopen-close and its four-epoch variant;
+  - member-install-after-lull-turnover (chat-membership-shares gains `scheduledLull: false`);
+  - member-lull-turnover-cost (track-m-apps `openRole` gains `scheduledLull: false` per role);
+  - creator-pending-bootstrap-turnover. Its substitution cases write the recipient's issuance
+    database through a raw connection with no writer gate, which met the lull's native read
+    reservation (`BEGIN IMMEDIATE`) held across a slice turn.
+- Two fixes for regressions from the slicing, found by the full suite rather than by the default:
+  - 11214eed5: the proof-accounting test evaluates source with an explicit import map, which lacked
+    `backgroundCheckpoint`.
+  - d3931fcc8: the fresh-process 6a harnesses wrap the stores in a `Proxy`. An ES `#private` method
+    called with the proxy as receiver throws, so the store entries that `afterBackgroundSlice` defers
+    failed there. They are TypeScript `private` methods now. Behaviour and Quint are unchanged.
+- One harness collision, found in the phase-mark ABAB (B1 of `tooc-ph3`, "database is locked" in
+  `sqliteFileCensus`), fixed by 6a3260c98. The continued-play and endurance censuses read every
+  `.sqlite` file of a room directory, including the snapshot dependency coordination files. A
+  dependency file's exclusive mode is an open `BEGIN EXCLUSIVE` in DELETE journal mode.
+  `acquireDependencyLocks` holds it across `schedule()`, which now takes a background turn once the
+  slice is spent, so the census in a timer task met a held lock. The census now records
+  `#held-exclusive` for a held dependency lock and still fails on any other busy file
+  (`tests/native-directory-census-held-lock.test.ts`).
+  - The product side needs no change. In the same process, a foreground shared acquisition that
+    meets a held exclusion refuses with `recovery-full`. The browser host already does the same.
+    On Node, before slicing, the two could not interleave inside one lull.
+
+### Full suite against the base
+
+One full `pnpm test` per side on the same box, JSON reporter
+(`.logs/realtime-resume-2026-11-10/tooc-full1`): base 870f4a36c has 1,498 failed tests in 311 files,
+d3931fcc8 has 1,542 in 330. The 45 new failures are all classified:
+
+- Opt-outs and harness fixes listed above (7ece9f656, 6a3260c98) and below.
+- 1a4fac9b4: two more source-evaluating harnesses in `packages/node/tests`
+  (`creator-journal-classification-compound`, `creator-readiness-source-upgrade`) lacked
+  `backgroundCheckpoint` in their import maps, like 11214eed5.
+- 2e7b8fa2a: the p4 parity governance case forbids the live-journal owner files from naming
+  `@ts-drp/node`. `live-journal.ts` now takes its slice turn through `host-slice.ts`
+  (`backgroundSliceTurn`). The other five governance cases fail identically at the base.
+- b03b18ede:
+  - The canvas and recipient long-room issuance-retention tests drive both roles' lulls after a
+    census that opens a second issuance handle, so they opt out.
+  - `creator-maintenance-host-turn` interrupts its own explicit lull, so it opts out.
+  - `member-received-install-pending-ingress` tests an install that runs its received turnover,
+    so it opts out via a new `readinessHoldRoom` option.
+  - The Track X delivery read (`publishedAfter`) opened a second issuance connection while the
+    scheduled lull's native read reservation held the writer, and admission failed busy. It now
+    waits on the in-process writer gate (`awaitNativeWriterFree`, 10 s), as the room's own writers
+    do. This fixed `track-x-received-outside-journal-red`, `track-x-replaced-source-journal-refusal`
+    and `room-state-legacy-bound` without an opt-out.
+- Pass alone (load): `phase-3a1b-p4-node-live-journal-red`, `track-aa-retained-replay-owner`.
+- `creator-lull-slice` (this track's RED) failed under the suite's parallel load: 17 to 30 ms
+  tasks, one to three per run. It measures wall time, and the suite runs many workers per core.
+- `creator-rejoin-recovery-composition`, "releases completion ...: false": a real retention
+  difference under the default, below.
+
+A guard experiment (diag `diag/tooc-writer-guard`: no slice turn while this thread holds a native
+writer) did not fix the issuance-admission collisions. The holder spans other genuine host turns
+too, so the collisions come from the default, not from slicing alone.
+
+### Co-located lulls overlap (open)
+
+With the default on, a creator's lull and a member's lull in the same process run at the same time.
+Each slice stays within 16 ms, but the two walks' `setTimeout(0)` turns resume in the same timers
+phase, so one event-loop iteration can run one slice of each, back to back: 16 to 38 ms in the slice
+test's co-located rooms (`tooc-slice/runs/tooc-ddiag1`, `verify-tooc-ddiag2`, `verify-tooc-ddiag3`).
+In a real deployment each peer is its own process, and continued play (one process per role) does
+not have this shape.
+
+A single FIFO pump that resumes one background turn per iteration (`setImmediate`, diag branch
+`diag/tooc-default-slice`, draft model `background-slice-iteration.qnt`) made it worse, not better,
+and was dropped.
+
+Slice turns also do not wait behind registered foreground work, unlike `hostTurn("background")`.
+Before slicing the whole chain held the foreground anyway. The foreground-issue test counts only
+`createWorkCheckpoint` turns and fails identically at the base ("expected 0 > 20").
+
+### Event loop during lulls, continued play
+
+Grid continued play, app mode, 30 epochs, timer gaps (`cp-lull.py`) in the steps that carry a lull:
+
+| Run | p50 | p95 | p99 | max | Receive-window failures |
+|---|---|---|---|---|---|
+| Before slicing, 19c8e14c4 (the failed run) | 29.8 ms | 95.1 ms | 185.9 ms | 456.5 ms | 1 of 2 runs |
+| Fix + default 3ba2bafd9, on disk, 5 runs (`tooc-cp5`) | 17.2 ms | 40.2 ms | 58.5 ms | 116.9 ms | 0 of 5 |
+| Fix + default 3ba2bafd9, tmpfs (`tooc-shm2`) | 15.4 ms | 35.8 ms | 48.6 ms | 81.5 ms | 0 |
+| Final 6a3260c98, on disk, 5 runs, second box (`tooc-cp6`) | 18.8 ms | 45.8 ms | 76.1 ms | 298.6 ms | 0 of 5 |
+
+All five runs on disk pass, with 0 in-close turnovers and at least 42 receives in every window. About
+4% of slices run over 16 ms (506 of 13,225 on disk). The steps without a lull (baseline-before) have
+p99 19.7 ms and max 38.2 ms. The remaining tail on disk is the WAL fsync
+and the CPU-bound calls listed above; on tmpfs the max drops from 116.9 to 81.5 ms.
+
+The final batch (`tooc-cp6`, steal mean 1.1%) also passes 5/5 with 0 in-close turnovers, and every
+window gets at least 33 receives. Its tail is heavier, and its lulls ran about 40% more slices per run
+(3,768 against 2,645 on average). The 298.6 ms gap is in an explicit `maintenance-5` step. The
+largest gaps overall, up to 770 ms, fall in transition steps (the close and the adoption), outside
+this track's slicing. Baseline-before steps: p99 25.2 ms, max 68.7 ms.
+
+### Phase-mark ABAB and Chromium gate, slicing plus default
+
+- **ABAB.** Grid continued play, app mode, 30 epochs, one box. A is 15f12c23 on c3 with phase
+  marks (db664b840). B is the same plus this track up to the default (diag branch
+  `diag/tooc-slice-phases`, never merge). Results in `.logs/realtime-resume-2026-11-10/tooc-abab/tooc-ph3`
+  and `tooc-ph4`. Steal mean 2.3% and 1.7%, no stalled windows.
+
+  | Run | Result | Rollover windows p50 / p95 / max | In-close turnovers |
+  |---|---|---|---|
+  | ph3 A1 | pass | 801 / 2299 / 4630 ms | 13 |
+  | ph3 B1 | census collision (fixed by 6a3260c98, above) | n/a | n/a |
+  | ph3 A2 | pass | 2766 / 5859 / 7232 ms | 13 |
+  | ph3 B2 | pass | 506 / 833 / 913 ms | 0 |
+  | ph4 A1 | **fail**: receive window, 22 receives against more than 25 | 2111 / 4294 / 5566 ms | 14 |
+  | ph4 B1 | **fail**: `followRollover`, writer epoch 6 against creator 7 (below) | n/a | n/a |
+  | ph4 A2 | pass | 1349 / 4317 / 6956 ms | 13 |
+  | ph4 B2 | pass | 636 / 1211 / 1337 ms | 0 |
+
+  The B windows match the pre-slicing fix (445 to 634 ms p50, 829 to 875 ms max). The lull's wall
+  time is unchanged by slicing: maintained creator lulls take a median of 2.45 s (ph3 B2), against
+  2.29 and 3.05 s before slicing.
+- **ph4 B1 (open).** The member's install of one rollover took 10.8 s, while the median is about
+  1 s and the longest of 98 installs in seven other sliced runs is 2.05 s. During it, the
+  creator's scheduled lull ran for 7.3 s in the same process, against a median of 2.45 s. The
+  process was CPU-bound throughout: 13.3 s of CPU in 10.8 s of wall, timer gaps p50 25 ms, max
+  272 ms. Meanwhile the creator's policy rolled over again on the Writer's settled moves (budget
+  trigger). When the Writer reached the epoch `followRollover` had waited for, the creator was one
+  epoch ahead, and the equality check failed. `followRollover` is off limits, so it is unchanged.
+  This is the co-located overlap above in its worst form: a creator lull and a member install
+  share one event loop, and slice turns do not wait behind foreground work.
+- **Chromium gate ×2**, 30 epochs, c3 plus 15f12c23 plus this track up to the default (diag
+  branch `diag/tooc-c3-slice` 2af3b6445): both runs pass, with 0/0 missing. Member issue p50/p95 is
+  96 ms / 1.7 s and 93 ms / 1.8 s, creator frame p99 19 ms, steal 0.4%
+  (`gate-tooc-slice-cr1`). The base, 15f12c23 on c3, failed both of its runs earlier (above).
