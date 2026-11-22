@@ -1,4 +1,5 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
 	captureRoomHead,
 	captureRoomHeadFence,
@@ -350,8 +351,11 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 	}
 	const authority: NodeRoomHeadAuthority = {
 		initialization,
-		// eslint-disable-next-line @typescript-eslint/require-await
 		read: async (input) => {
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
 			const { scope } = inputScope(input, ["scope"]);
 			return transact(false, () => {
 				const image = load(scope);
@@ -365,8 +369,11 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 		begin: (input) => apply("begin", input),
 		commit: (input) => apply("commit", input),
 		acquireNativeReadReservation: reserve,
-		// eslint-disable-next-line @typescript-eslint/require-await
 		readRetirementImage: async (input) => {
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
 			const { scope } = inputScope(input, ["scope"]);
 			ensureOpen();
 			const memo = retirementMemo;
@@ -394,6 +401,10 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 			});
 		},
 		acquireRetirementControl: async (input) => {
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
 			const { scope } = inputScope(input, ["scope"]),
 				held = await reserve(input);
 			let original: RoomHeadImage;
@@ -422,6 +433,10 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 				kind: "prepare" | "abort" | "commit" | "fence",
 				value: RoomHeadFenceCommitment
 			): Promise<RoomHeadControl> {
+				{
+					const turn = backgroundCheckpoint();
+					if (turn !== undefined) await turn;
+				}
 				if (released || consumed) throw new Error("ROOM_HEAD_OBSERVATION_RELEASED");
 				const commitment = captureRoomHeadFence(value);
 				consumed = true;

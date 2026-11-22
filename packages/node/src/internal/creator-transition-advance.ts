@@ -71,6 +71,7 @@ import {
 	type StorageObjectId,
 } from "@ts-drp/storage";
 
+import { backgroundCheckpoint } from "./cooperative-work.js";
 import { openCreatorCloseHistory } from "./creator-close-history.js";
 import { creatorMemberFrontierWidth, recordCreatorMemberFrontierWidth, resolveCreatorSourceCustody, type VerifiedCreatorSourceCustody } from "./creator-source-custody.js";
 import { deriveReceivedCreatorTransitionCandidates, matchesCreatorAdoptionReferences } from "./creator-adoption-references.js";
@@ -3700,6 +3701,52 @@ export function resolveCreatorNativeCheckpointRecoveryTransfer(value: VerifiedCr
 }
 
 function openNativeCheckpointRecoveryRoleReadback(captured: Readonly<Record<string, unknown>>): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> {
+	const steps = nativeCheckpointRecoveryRoleReadbackSteps(captured);
+	for (;;) {
+		const next = steps.next();
+		if (next.done === true) return next.value;
+	}
+}
+
+/**
+ * The same verification as `openCreatorSnapshotRecoveryRoleReadback` for a native checkpoint or
+ * local recovery input, with a host slice boundary before each source material's verification (a
+ * background walk's next material then starts in a new host task once the lane's slice is spent;
+ * every other caller runs it in one task, as before). Every material is still verified in full,
+ * in the same order, from the input captured once on entry.
+ * @param input - As for `openCreatorSnapshotRecoveryRoleReadback`.
+ * @returns Its result.
+ */
+export async function openCreatorSnapshotRecoveryRoleReadbackSliced(
+	input: unknown
+): Promise<ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback>> {
+	let checkpoint: Readonly<Record<string, unknown>> | undefined;
+	try {
+		checkpoint = capturePromotionRecord(input, [
+			"kind",
+			"checkpoint",
+			"currentTrust",
+			"exactCanonicalNativeHeadBytes",
+			"sourceMaterials",
+			"exactCanonicalPinnedGenesisTrustStateRecordBytes",
+		]);
+	} catch {
+		return failure("RECOVERY_ROLE_INPUT_INVALID");
+	}
+	if (checkpoint?.kind !== "native-checkpoint-recovery" && checkpoint?.kind !== "native-local-recovery")
+		return openCreatorSnapshotRecoveryRoleReadbackOwned(input);
+	const steps = nativeCheckpointRecoveryRoleReadbackSteps(checkpoint);
+	for (;;) {
+		const next = steps.next();
+		if (next.done === true) return next.value;
+		const turn = backgroundCheckpoint();
+		if (turn !== undefined) await turn;
+	}
+}
+
+function* nativeCheckpointRecoveryRoleReadbackSteps(
+	captured: Readonly<Record<string, unknown>>
+): Generator<void, ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback>, void> {
 	try {
 		const attachment = checkpointAttachments.get(captured.checkpoint as VerifiedCreatorCheckpointAttachment);
 		const adjacent = captured.kind === "native-local-recovery" && captured.checkpoint === null;
@@ -3728,6 +3775,7 @@ function openNativeCheckpointRecoveryRoleReadback(captured: Readonly<Record<stri
 			materials.push({generation: generation.value, closure, snapshot: material.snapshot});
 		}
 		for (const material of materials) {
+			yield;
 			const {generation, closure} = material;
 			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state"),
 				carrierRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes), epoch = Number(carrierRecord?.currentEpoch);

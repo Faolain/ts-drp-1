@@ -401,7 +401,9 @@ export async function runLongRoom(
 				})
 			)
 		);
-		return hooks.probeLulls === true ? ([probed(creator), probed(recipient)] as const) : ([creator, recipient] as const);
+		return hooks.probeLulls === true
+			? ([probed(creator), probed(recipient)] as const)
+			: ([creator, recipient] as const);
 	};
 	try {
 		let endpoints = await open(false);

@@ -36,7 +36,6 @@ import {
 import { settlementDelivery } from "./fixtures/track-m/settlement-room.js";
 import { sqliteFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
-import { readBackgroundLaneCounts } from "../packages/node/src/internal/cooperative-work.js";
 import {
 	createV3RoomRolloverPolicy,
 	type V3RoomRolloverEvent,
@@ -762,13 +761,13 @@ it.skipIf(!enabled)(
 				};
 				let measurement: Readonly<Record<string, unknown>> = {};
 				let value!: Value;
-				const laneBefore = readBackgroundLaneCounts();
+				const laneBefore = cooperativeWork.readBackgroundLaneCounts();
 				try {
 					value = await work();
 				} finally {
 					const stopped = performance.now(),
 						cpuAfter = process.cpuUsage(),
-						laneAfter = readBackgroundLaneCounts();
+						laneAfter = cooperativeWork.readBackgroundLaneCounts();
 					quantum(stopped, cpuAfter);
 					measurement = {
 						kind: "step",

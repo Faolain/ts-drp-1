@@ -77,10 +77,9 @@ it.each<[AppKind, RecipientMode]>([
 		);
 		// Not vacuous: every mature creator lull maintained the pool and was measured, with the probe
 		// turning throughout.
-		expect(
-			measured.filter((lull) => lull.role === "creator").length,
-			summary
-		).toBeGreaterThanOrEqual(EPOCHS - MATURE_FROM + 1);
+		expect(measured.filter((lull) => lull.role === "creator").length, summary).toBeGreaterThanOrEqual(
+			EPOCHS - MATURE_FROM + 1
+		);
 		expect(
 			measured.filter((lull) => lull.turns < 10).map((lull) => lull.epoch),
 			summary

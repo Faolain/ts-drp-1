@@ -105,6 +105,7 @@ import {
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "@ts-drp/issuance-store/maintenance";
+import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import { statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
@@ -1167,6 +1168,10 @@ class NodeIssuanceImplementation {
 	async acquireNativeReadReservation(
 		input: Readonly<{ objectId: string }>
 	): ReturnType<SqliteNativeReadReservationOwner["acquire"]> {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		captureIssuanceRetirementObject(input);
 		const native = await this.#readReservations.acquire();
@@ -1196,8 +1201,11 @@ class NodeIssuanceImplementation {
 		}
 	}
 	// Native point capture is synchronous; the Promise port retains rejected argument/native failures.
-	// eslint-disable-next-line @typescript-eslint/require-await
 	async readBoundedRecoveryCensus(input: unknown): Promise<DurableIssuanceRecoveryCensus> {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		this.#censusEnrollment = undefined;
 		const captured = captureDurableIssuanceRecoveryCensusInput(input);
@@ -1409,6 +1417,10 @@ class NodeIssuanceImplementation {
 
 	// Async preserves promise rejection for input/native failures.
 	async acquireRetirementControl(input: { readonly objectId: string }): Promise<DurableIssuanceRetirementControlRead> {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		const objectId = captureIssuanceRetirementObject(input);
 		let snapshot = this.#retirementSnapshot(objectId);
@@ -1466,11 +1478,22 @@ class NodeIssuanceImplementation {
 		const captured = snapshot.image;
 		// Native SQLite CAS is synchronous; the capability keeps async delivery.
 		return createIssuanceRetirementControlRead(control, captured, async (next, p) => {
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
+			this.#assertAvailable();
+			// The expected target is a pure function of the captured snapshot: computed in its own
+			// slice, before the writer is taken (the CAS below rechecks the source against it).
+			const expectedRows = issuanceRetirementTransitionRows(control, next, snapshot.rows);
+			const expectedImage = issuanceRetirementImage(expectedRows, objectId);
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
 			this.#assertAvailable();
 			const contended = this.#writerFree("issuance retirement transition failed");
 			if (contended !== undefined) await contended;
-			const expectedRows = issuanceRetirementTransitionRows(control, next, snapshot.rows);
-			const expectedImage = issuanceRetirementImage(expectedRows, objectId);
 			let began = false;
 			let primary: unknown;
 			try {
@@ -1567,6 +1590,10 @@ class NodeIssuanceImplementation {
 		});
 	}
 	async readRetirementPlanBefore(input: { readonly objectId: string }): Promise<Uint8Array | null> {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		const objectId = captureIssuanceRetirementObject(input);
 		const row = configuredStatement(this.#database, "SELECT record FROM retirement_plan_before WHERE object_id=?")
@@ -2877,6 +2904,10 @@ class NodeIssuanceImplementation {
 
 	async inspectPruningState(scope: DurableIssueScope): Promise<DurableIssuancePruningState> {
 		await Promise.resolve();
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		assertDurableIssueScope(scope);
 		const detached = copyDurableIssueScope(scope);
@@ -2910,6 +2941,10 @@ class NodeIssuanceImplementation {
 
 	async #prunePrefix(input: unknown, authenticatedSettled: boolean): Promise<DurableIssuancePruningReceipt> {
 		const captured = captureDurableIssuancePruningInput(input);
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		this.#assertAvailable();
 		const contended = this.#writerFree("issuance pruning failed");
 		if (contended !== undefined) await contended;

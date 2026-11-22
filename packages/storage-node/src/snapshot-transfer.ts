@@ -31,6 +31,7 @@ import { realpathSync } from "node:fs";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
+import { afterBackgroundSlice } from "./internal/host-slice.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
@@ -748,11 +749,13 @@ export function createNodeSnapshotQuarantineStore(
 		try { session?.assertCurrent(); } catch (primary) { return Promise.reject(primary); }
 		if (closed) return Promise.reject(failure("closed", "snapshot quarantine store is closed"));
 		const selected = tail
-			.then(() => {
-				session?.assertCurrent();
-				if (terminated) throw failure("closed", "snapshot quarantine store is closed");
-				return operation();
-			})
+			.then(() =>
+				afterBackgroundSlice(() => {
+					session?.assertCurrent();
+					if (terminated) throw failure("closed", "snapshot quarantine store is closed");
+					return operation();
+				})
+			)
 			.catch((error: unknown) => {
 				if (isError(error)) throw error;
 				throw failure("storage-failed", "Node snapshot quarantine operation failed", error);

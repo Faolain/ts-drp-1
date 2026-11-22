@@ -216,7 +216,7 @@ import {
 	type ClosedEpochRetirementMetadataRead,
 	validateClosedEpochRetirementMetadataDomain,
 } from "./closed-epoch-cleanup.js";
-import { createWorkCheckpoint, yieldToHost } from "./cooperative-work.js";
+import { backgroundCheckpoint, createWorkCheckpoint, yieldToHost } from "./cooperative-work.js";
 import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
@@ -257,6 +257,7 @@ import {
 	prepareCreatorTransitionAdvanceRecheck,
 	openCreatorForwardPromotion,
 	openCreatorSnapshotRecoveryRoleReadback,
+	openCreatorSnapshotRecoveryRoleReadbackSliced,
 	openCreatorSnapshotRecoverySourceTrust,
 	openCreatorOrdinaryHistoricalSnapshotSource,
 	openCreatorTransitionClosedCutEvidence,
@@ -2263,6 +2264,8 @@ async function acquireRecoveryRoleCertificate(
 			const sourceTrusts = new Set<CurrentAnchorTrust>([pin.trust, currentTrust, predecessorTrust]);
 			const linkAnchors: {epoch: number; anchorDigest: string}[] = [];
 			for (const generation of reader.generations) {
+				// A slice boundary between two generations' source verification (Track 50).
+				{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 				const closure = view(reader, reader.generations.indexOf(generation));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"), carrierRecord = readRecord(carrier.bytes);
 				const epoch = Number(carrierRecord.currentEpoch);
@@ -2308,7 +2311,7 @@ async function acquireRecoveryRoleCertificate(
 				}
 				sources.push({exactCanonicalGenerationBytes: encodeGenerationRecordV1(generation), closure, snapshot});
 			}
-			const opened = openCreatorSnapshotRecoveryRoleReadback({kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
+			const opened = await openCreatorSnapshotRecoveryRoleReadbackSliced({kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
 				checkpoint: checkpoint ?? null, currentTrust,
 				exactCanonicalNativeHeadBytes: encodeHeadRecordV1(expectedHead), sourceMaterials: sources,
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
@@ -6001,6 +6004,8 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 	let enrollReadiness: (() => void) | undefined;
 	if (readiness !== undefined && applicationControlCapture?.preparation !== undefined) {
 		const facts = creatorOrdinaryIssuanceSourceFacts(source)!;
+		// A slice boundary before the readiness sizing (Track 50); it rechecks currency first.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		enrollReadiness = await prepareCreatorOrdinarySourceReadinessForSizing(facts, applicationControlCapture.preparation,
 			frame, {...capture, nativeIssuance: native}, readiness, readAvailable);
 	}
@@ -6095,6 +6100,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			nativeIssuance: detach(capture.nativeIssuance), journal: detachClosedCaptureJournal(capture.journal),
 			capacity: {material: createCreatorOrdinaryFinishingMaterialIndex(knownMaterial, knownMaterialUses)},
 		});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const enroll = await prepareCreatorOrdinarySourceReadinessForSizing(sourceFacts, prepared.preparation,
 			facts.frame, capture, options, async () => {available();});
 		if (enroll === undefined) return decline("complete-finishing-preparation-inconclusive");
@@ -9346,6 +9352,9 @@ async function authenticateExcludedHistoricalGenerations(
 	}
 	const proved: CurrentAnchorTrust[] = [];
 	for (const item of selected) {
+		// A slice boundary between two generations' authentication (Track 50).
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
+		checkAbort(input.signal);
 		if (item.n === 0 && item.closure.candidates.length === 1 &&
 			compareBytes(item.closure.candidates[0]!.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0) {
 			// The initial trust-only native publication is not a usable live
@@ -10577,7 +10586,11 @@ async function prepareClosedJournalDetails(
 	const retainedScopes: ClosedJournalDetailClassification["retainedScopes"][number][] = [];
 	let scannedRows = 0;
 	let usedClosedMembership = false;
+	// Decoded once for every scope's header lookup (the image is immutable here).
+	let decodedRows: readonly unknown[] | undefined;
 	for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
+		// A slice boundary between two scopes (Track 50); the held check below follows it.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		await held?.check();
 		held?.checkAvailable?.();
 		const retain = (reason: ClosedJournalDetailClassification["retainedScopes"][number]["reason"]): void => {
@@ -10598,7 +10611,7 @@ async function prepareClosedJournalDetails(
 		let authenticated = input.authenticatedScopes.some(value => closedRetirementEqual(value, scope));
 		if (!incomplete && held?.readClosedJournalAuthority !== undefined &&
 			!authorities.some(value => closedRetirementEqual(value.scope, scope))) {
-			const headers = input.image.canonicalRows.map(bytes => decodeCanonical(bytes)).filter(frame =>
+			const headers = (decodedRows ??= input.image.canonicalRows.map(bytes => decodeCanonical(bytes))).filter(frame =>
 				Array.isArray(frame) && frame[0] === "scopes" &&
 				closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])) as unknown[][];
 			const header = headers.length === 1 ? headers[0]![2] as Record<string, unknown> : undefined;
@@ -10627,6 +10640,7 @@ async function prepareClosedJournalDetails(
 			// R5b: the held classification's own durable floor, nothing pending (else `incomplete`).
 			...(held === undefined ? {} : {installedThroughEpoch: () =>
 				input.floor.pending === null && input.floor.stable.objectId === input.objectId ? input.floor.stable.epoch : undefined})};
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) { await turn; await held?.check(); held?.checkAvailable?.(); } }
 		const membershipPrefix = held === undefined ? await prepareClosedJournalMembershipPrefix(membershipInput) :
 			await closedJournalMembershipPrefix({...membershipInput, check: held.check});
 		held?.checkAvailable?.();
@@ -25193,6 +25207,9 @@ async function reconcileSnapshotRecoveryRoles(
 			nativeGenerationSource.reclamation.closedEpoch + 1 === roles.floor.stable.epoch &&
 			closedRetirementEqual(nativeGenerationSource.reclamation.expectedHead, closeFacts.summary.head) &&
 			(aheControl.value?.active !== null || aheControl.value?.completed?.generationDrain?.phase === "pending");
+		// Slice boundaries between the classifiers below (Track 50): each classifies captured inputs
+		// only, and the held checks after them recheck currency.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Slice 14b: the retention path selects summaries after its evidence decision
 		// (the existing fresh rule, evaluated on the state that decision leaves).
 		const signingSummaries = continuingGeneration || retentionDeferred
@@ -25208,6 +25225,7 @@ async function reconcileSnapshotRecoveryRoles(
 					summary: closeFacts.summary,
 					accounting: sourceFrame.accounting,
 				});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const signingDetails =
 			signingSummaries !== undefined || continuingGeneration
 				? { rows: signingRows, reconstructed: false, entries: Object.freeze([]) }
@@ -25222,6 +25240,7 @@ async function reconcileSnapshotRecoveryRoles(
 						summary: closeFacts.summary,
 						accounting: sourceFrame.accounting,
 					});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Summary retirement advances from the ACTUAL residual journal, not the
 		// prior detail drain's OLD reconstruction. Header selection must use that
 		// same image: otherwise a header already lawfully removed in the detail
@@ -25236,6 +25255,7 @@ async function reconcileSnapshotRecoveryRoles(
 			...(signingSummaries === undefined && journalReconstructed ? {resumePlan: journalPlan!} : {}),
 			floor: roles.floor, closeAnchors: sourceFrame.closeDependencies.dependencyAnchors, protectedScopes: closeUnion.snapshotScopes,
 			proofs: roleProofs, unclassified: unclassifiedSigning });
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Slice 14b: the retention path selects its AHE units itself (same classifier).
 		const generationSource = !retentionDeferred &&
 			(continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0))

@@ -70,6 +70,7 @@ import {
 	journalResidualImageDebug,
 } from "@ts-drp/live-journal";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -1995,8 +1996,11 @@ export function createNodeDurableLiveJournalStore(
 		}) as LiveJournalReadinessResult;
 	};
 
-	// eslint-disable-next-line @typescript-eslint/require-await -- SQLite work is synchronous behind the async port.
 	const readPage = async (input: LiveJournalPageInput): Promise<LiveJournalPageResult> => {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let page: Readonly<Record<string, unknown>>;
@@ -2181,6 +2185,10 @@ export function createNodeDurableLiveJournalStore(
 
 	// SQLite point reads complete synchronously inside the admitted native owner.
 	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async input => {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let selected: ReturnType<typeof captureJournalClosedMembershipReadInput>;
@@ -2426,6 +2434,10 @@ export function createNodeDurableLiveJournalStore(
 	const readRetirementImage: LiveJournalRetirementImageReader = async (
 		input: Readonly<{ objectId: string }>
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementImageObservation>> => {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let objectId: string;
@@ -2567,8 +2579,11 @@ export function createNodeDurableLiveJournalStore(
 	Object.freeze(readRetirementImage);
 	const acquireRetirementControl = async (
 		input: Readonly<{ objectId: string }>
-		// eslint-disable-next-line @typescript-eslint/require-await -- Original SQLite work is synchronous behind the async port.
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => {
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let objectId: string;
@@ -2815,6 +2830,10 @@ export function createNodeDurableLiveJournalStore(
 		readRetirementImage,
 		acquireRetirementControl,
 		acquireNativeReadReservation: async (input: Readonly<{ objectId: string }>) => {
+			{
+				const turn = backgroundCheckpoint();
+				if (turn !== undefined) await turn;
+			}
 			const blocked = unavailable();
 			if (blocked !== undefined) throw new Error(blocked.kind);
 			captureJournalRetirementObject(input);
