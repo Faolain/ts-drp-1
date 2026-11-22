@@ -480,6 +480,73 @@ once the slice (now 4 ms) is spent, so at most 4 ms precede the transaction. The
 indivisible; moving it off the event loop needs a durability change (an asynchronous commit or
 `synchronous=NORMAL`), which this track does not make.
 
+### Item 1: naming the steps between 4 and 16 ms (coordinator direction, 2026-11-22)
+
+The bound and the RED are unchanged. Diag branch `diag/tooc-attr4` (b411b3e7d, never merge) lowers the
+profile hook's floor to 4 ms (`LULL_PROFILE_FLOOR_MS`), adds a GC observer per lull and, with
+`LULL_HEAP=1`, a sampling heap profile per lull. One fresh box (`tooc-attr4a`: 6 CPU-profiled runs, 3
+heap runs, steal 0.02 to 0.17% per run). Scripts `tooc-slice/attr4.py` and `heap4.py`; outputs in
+`tooc-slice/tooc-attr4a/` (`attr4-steps.txt`, `gc-in-tasks.txt`, `heap4-alloc.txt`,
+`heap4-codec-callers*.txt`).
+
+18,107 tasks fell between 4 and 16 ms, most of them slice-bounded at 4 to 5 ms. A task's step is the
+deepest first-party frame holding at least half of its samples. Steps with a tail over 8 ms:
+
+| Step (file:function) | Tasks >= 8 ms | >= 12 ms | Max ms | Owner |
+|---|---|---|---|---|
+| no single first-party majority (SQLite get/all/prepare, canonical writeValue/encode/decode, GC, hashDomain) | 107 | 20 | 15.8 | spread |
+| `node/src/internal/creator-closed-rollback-data.ts:acquireRecoveryRoleCertificate` | 96 | 4 | 14.4 | other track |
+| `node/src/internal/creator-transition-advance.ts:nativeCheckpointRecoveryRoleReadbackSteps` | 77 | 2 | 13.7 | other track |
+| `node/src/internal/creator-closed-rollback-data.ts:acquireClosedData` | 54 | 0 | 10.8 | other track |
+| `node/src/v3-live.ts:readCreatorRecoveryDependencyCensus` | 41 | 2 | 12.7 | other track |
+| `storage-node/src/internal/create-scaffold.ts:compareControl` | 40 | 1 | 12.6 | other track |
+| `node/src/internal/creator-closed-rollback-data.ts:observeCreatorProtectedRecoveryRoles` | 29 | 0 | 11.8 | other track (sliced here, 73fcd37d1) |
+| `storage-node/src/internal/host-slice.ts:afterBackgroundSlice` | 28 | 0 | 11.7 | this track's boundary; the operation after the turn is the caller's |
+| `node/src/internal/creator-closed-rollback-data.ts:classifyClosedSigningSummaries` | 17 | 1 | 12.3 | other track |
+| `node/src/internal/creator-closed-rollback-data.ts:authenticateRole` | 14 | 0 | 10.2 | other track |
+| `node/src/internal/creator-transition-advance.ts:openCreatorSnapshotRecoveryRoleReadbackOwned` | 10 | 0 | 11.2 | other track |
+| `node/src/internal/creator-closed-rollback-data.ts:(anon)` | 9 | 0 | 10.4 | other track |
+
+What this track owns stays under 9 ms: the staged sizing build
+(`buildCreatorOrdinaryFinishingResourceProgramForSizing` max 8.1 ms,
+`prepareCreatorOrdinarySourceReadinessForSizing` 8.6 ms) and the slice boundary above, whose long
+tasks are the callers' native operations. Nothing owned is left to slice. Of the 97 profiled tasks of
+16 ms or more, almost all are the probe itself (`probedLull` and profiler start, 0 to 2 samples); the
+real ones are `reconcileSnapshotRecoveryRoles` (17.0 ms) and a creator-closed-rollback-data closure
+(16.6 ms).
+
+**GC.** A collection pause sits inside 90% of the 12 to 16 ms tasks (40% of their time) and 71% of the
+8 to 12 ms tasks, mostly scavenges (368 minor, 39 incremental, 10 weak-callback in tasks of 8 ms or
+more). Per maintained lull (132 lulls): about 33 collections and 35 ms of pauses (creator median
+41 ms over a median 1,095 ms lull); the longest pause per lull has median 1.9 ms, p90 7.8 ms, worst
+15.9 ms. Allocation per maintained lull (heap runs): creator median 617 MB, recipient 375 MB; the
+canonical codec allocates 235 MB of it. Nearest first-party callers of that codec allocation (MB per
+lull): `creator-transition-advance.ts` `uniqueCreatorTransitionCandidate` (via `record`) 31.4,
+`creator-closed-rollback-data.ts` closures 18.6, `creator-snapshot-data.ts`
+`canonicalCreatorDataRecordByExactness` 18.5, `protocol-v3` `decodeCanonicalWithExactness` 13.8,
+`closedRetirementEqual` 11.7, `seal` `signing-storage-codec` `check` 8.7, `seal-vote-intent`
+`readSigningRetirementDataImage` 8.4 (21.0 inclusive). The largest single one is about 5% of the
+creator's allocation: `uniqueCreatorTransitionCandidate` decodes every candidate in full when no
+syntax reader is passed, and most of its roughly 85 call sites (in files other tracks own) pass
+none. No one step
+allocates heavily enough to change the pause profile alone, so no allocation change is made here;
+the list goes to the coordinator. The probe's own `turn` closure allocates 27 MB per lull (an
+artifact of the diag branch).
+
+**The RED, unprofiled, at d6e1e000b (diag tree, hooks off), fresh box, per-run steal.** Two batches
+of 8 (`tooc-slice/tooc-red4a`, `tooc-red4b`; `red4.py`). Steal over 2% marks a run noisy:
+
+| | Runs | Pass | Failing runs: worst task |
+|---|---|---|---|
+| quiet (steal <= 2%) | 14 | 5 | 16 to 68 ms |
+| noisy (steal > 2%) | 2 | 0 | 35, 37 ms |
+
+The quiet runs split cleanly by how much CPU the same test took. Seven runs used 4,400 to 5,700
+jiffies (36 to 46 s): 5 pass, and the 2 failures are one task each (18 ms, 16.x ms). Seven used
+8,600 to 12,800 jiffies (67 to 99 s) for the same work, with steal 0.9 to 1.8% and a load average
+near 1 (nothing else ran in the box): none pass, with 4 to 16 lulls over the bound per run. So the
+failures follow the box's effective CPU speed in that window, which steal only partly reports.
+
 ## Scheduled lull on by default on every host (owner decision, 2026-11-22)
 
 `recoveryPoolScheduledLull` now defaults to true in the SDK (`v3-room.ts`: `!== false`), not only in
@@ -564,7 +631,7 @@ A guard experiment (diag `diag/tooc-writer-guard`: no slice turn while this thre
 writer) did not fix the issuance-admission collisions. The holder spans other genuine host turns
 too, so the collisions come from the default, not from slicing alone.
 
-### Rejoin completion release under the default (open: root cause found, fix needs a decision)
+### Rejoin completion release under the default (fixed: candidate B, 2026-11-22)
 
 `creator-rejoin-recovery-composition`, "releases completion after its final consumer ...: false",
 expects the revoked member's epoch-2 closed membership to be `missing` at epoch 11. Under the
@@ -648,6 +715,45 @@ scope over epochs, each with a settle lull and an install in either order:
   (a list of owed scopes that survives the acknowledgement) in `live-journal` and both adapters, and
   the control's width in the readiness sizing, which belongs to the MiB track. That needs the
   coordinator's decision.
+
+**Fix: candidate B (coordinator approval 2026-11-22; RED 4c1609164, fix ec6044018).**
+
+- The control-2 record gains an optional `owedScopes` key, present only when non-empty, so every
+  record written before B is byte-identical. The acknowledgement keeps the image, drops the drain
+  and records owed = sorted distinct (owed + the plan's prefix scopes) minus its retired empty
+  headers. A genuine mutation (an append or a membership write) sheds the drain's prefixes plus the
+  owed scopes and clears the list (`journalRetirementMutationShedScopes`, the same on Node and in the
+  browser).
+- The bound is 7 owed scopes (`LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX`, the AHE object generation
+  limit). Capture refuses more. `beginDrain` refuses a drain whose acknowledgement would owe more
+  (retirement-transition, observer site `owed-bound`) before anything is written; the room's next
+  genuine mutation clears the list and the drain is retried.
+- Frozen surfaces: none. No protocol-v3 package digest covers `live-journal`, no frozen-surface test
+  pins the control, and it is never on a wire (a local native record). Spec 14a's journal mark row
+  (`control-1 | 2`) is unchanged: the mark is still the completed control.
+- Backward compatibility: a pre-B record decodes as owing nothing, and the room works and releases a
+  pre-B completed drain on its next mutation (RED, both adapters). Older code reading a B record with
+  the key rejects it as malformed, which fails closed (G16). G25: the record is read and written
+  only under the same native CAS as before. No schema change; the control byte ceiling (2,097,152)
+  is unchanged because the image bound dominates.
+- G22: readiness charges the control with its owed list at the bound, never the observed one
+  (`journalRetirementOwedSizingControl` in the readiness geometry and the finishing program's
+  journal base fields; `journalRetirementOwedSizingMargin` on the window's native control bound).
+  Property test: 400 random controls, every owed count 0 to 7, sized >= written for the full control
+  and for the native carrier.
+- Limitation: witnesses a pre-B acknowledgement already leaked are recorded nowhere, so B cannot
+  shed them; they stay retained. New acknowledgements no longer leak.
+- Evidence: the RED (`tests/journal-drain-ack-owed.test.ts`) fails 6 of 8 at d6e1e000b (the two
+  passes are the pre-B guards) and passes 8 of 8 with B. `creator-rejoin-recovery-composition-native`
+  passes 15 of 15 with B, including "releases completion ...: false", under the default. The model
+  (`journal-drain-ack-membership.qnt`): quint run and verify give counterexamples for the base
+  (`released`) and the reverted fix (`ackKeepsImage`) and hold for B
+  (`.logs/realtime-resume-2026-11-10/journal-drain-ack-quint/b-impl-01/`). Regression batch with B,
+  27 files, all pass (`journal-drain-ack-quint/b5-reg2/status.txt`).
+- Golden path with B (Grid continued play, app mode, 30 epochs, on disk, one box, steal 0.02%,
+  `journal-drain-ack-quint/b5-cp`): 3 of 3 pass, 0 in-close turnovers, at least 91 receives in every
+  window; lull-step timer gaps p50 15.5, p95 35.3, p99 49.5, max 174.2 ms (baseline-before steps p99
+  17.4, max 30.7 ms). Comparable to the tip without B (p99 45 to 56 ms above).
 
 ### Co-located lulls overlap (open)
 
