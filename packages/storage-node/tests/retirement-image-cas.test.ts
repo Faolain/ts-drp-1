@@ -3317,6 +3317,71 @@ test("R10 completed journal drain acknowledgement compacts only terminal metadat
 	} finally {raw.close(); await store.close(); await rm(directory, {recursive: true, force: true});}
 });
 
+// Track 50, rejoin leak (docs/realtime-latency/tracks/50-turnover-off-close/DESIGN.md): a member's lull
+// acknowledges its completed journal drain, and an install's turnover leaves the drain for the next
+// append. A drained prefix header's closed membership was shed only by that append's advance; after an
+// acknowledgement nothing named the drain any more, so the membership was kept for good. Both ends of
+// a completed drain now shed it.
+test("R10 a completed drain's acknowledgement sheds its drained headers' closed membership, as the next append does", async () => {
+	const directories: string[] = [], stores: ReturnType<typeof createRetirementStore>[] = [];
+	const old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: old.scope.objectId};
+	const membershipBytes = encodeCanonical({kind: "mechanical-ack-membership", epoch: old.scope.epoch});
+	const read = {scope: old.scope, maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes};
+	// One store through a completed drain of the old scope, whose header carries a closed membership.
+	const completedDrain = async () => {
+		const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-ack-membership-"));
+		directories.push(directory);
+		const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
+		stores.push(store);
+		if (!store.readRetirementImage || !store.acquireRetirementControl || !store.recordClosedMembership || !store.readClosedMembership)
+			throw new Error("original journal lifecycle ports unavailable");
+		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
+		succeed(await store.appendAccepted({scope: old.scope, sourceKind: "local-issued", author: "creator",
+			authorSequence: 0, vertexDigest: "a".repeat(64)}));
+		const before = must(await store.readRetirementImage(selector));
+		succeed(await store.recordClosedMembership({scope: old.scope, exactCanonicalMembershipBytes: membershipBytes,
+			expectedNativeImage: {imageDigest: before.image.imageDigest,
+				controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control)}}));
+		const prepare = must(await store.acquireRetirementControl(selector));
+		must(await prepare.prepareFence({throughEpoch: 1, protectedScopes: [current.scope],
+			decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64)})); await prepare.release();
+		const commit = must(await store.acquireRetirementControl(selector)); must(await commit.commitPrepared()); await commit.release();
+		const source = must(await store.readRetirementImage(selector));
+		if (source.control === null) throw Error("original preparation missing");
+		const rows = source.canonicalRows.flatMap(bytes => {
+			const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
+			return table !== "accepted_entries" ? [] : [{journalSequence: row.journal_sequence as number,
+				vertexDigest: row.vertex_digest as string, author: row.local_author as string,
+				authorSequence: row.local_author_sequence as number, nativeFrameDigest: journalRetirementFrameDigest(bytes)}];
+		});
+		const begin = must(await store.acquireRetirementControl(selector));
+		must(await begin.beginDrain({baseControl: source.control, sourceImage: source.image,
+			prefixes: [{scope: old.scope, highWatermark: 1, rows}]})); await begin.release();
+		const batch = must(await store.acquireRetirementControl(selector)); must(await batch.drainBatch()); await batch.release();
+		expect(await store.readClosedMembership(read)).toMatchObject({ok: true, kind: "present"});
+		return store;
+	};
+	try {
+		const acknowledged = await completedDrain(), appended = await completedDrain();
+		const ack = must(await acknowledged.acquireRetirementControl!(selector));
+		must(await ack.acknowledgeCompletedDrain()); await ack.release();
+		succeed(await appended.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator",
+			authorSequence: 1, vertexDigest: "c".repeat(64)}));
+		expect(await appended.readClosedMembership!(read), "the next append sheds it").toEqual({ok: true, kind: "missing"});
+		expect(await acknowledged.readClosedMembership!(read), "the acknowledgement sheds it").toEqual({ok: true, kind: "missing"});
+		const header = async (store: ReturnType<typeof createRetirementStore>) =>
+			must(await store.readRetirementImage!(selector)).canonicalRows.find(bytes => {
+				const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
+				return table === "scopes" && key[1] === old.scope.epoch;
+			});
+		expect(await header(acknowledged), "the drained header the acknowledgement leaves is the one an append leaves")
+			.toEqual(await header(appended));
+	} finally {
+		for (const store of stores) await store.close();
+		for (const directory of directories) await rm(directory, {recursive: true, force: true});
+	}
+});
+
 test("R10 completed journal drain widths match actual mutation and retain protected membership", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-completed-widths-"));
 	const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
