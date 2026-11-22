@@ -6743,7 +6743,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			},
 		});
 	const scheduledLulls = input.recoveryPoolScheduledLull === true ? createHeldLull() : undefined;
-	// Track 49: a creator lull that a waiting close preempted owes the rest right after that
+	// Track 50: a creator lull that a waiting close preempted owes the rest right after that
 	// rollover. It is requested after the next adoption and held exactly like the scheduled lull
 	// (the export goes ahead of it; every other admission requests it first). With the scheduled
 	// lull on, that epoch's scheduled lull is the owed one.
@@ -11111,7 +11111,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// One creator close of the current epoch, in the lifetime FIFO. A creator restore currency check
 	// decides first (sealing signs with the finality key); a refused creator never seals. From its
 	// request until its transition starts it is counted in `sealsWaiting`, so a creator lull ahead of
-	// it in the FIFO yields at its next safe boundary (Track 49).
+	// it in the FIFO yields at its next safe boundary (Track 50).
 	const sealEpochNow = (): Promise<CreatorLiveCloseResult> => {
 		let waiting = true;
 		sealsWaiting += 1;

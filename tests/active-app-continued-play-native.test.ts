@@ -312,7 +312,7 @@ it.skipIf(!enabled)(
 		}[] = [];
 		const floorTransitionObservations: unknown[] = [];
 		const diagnosticRestores: (() => void)[] = [];
-		// Track 49: every recovery-pool turnover a creator close ran inside itself (its own proof
+		// Track 50: every recovery-pool turnover a creator close ran inside itself (its own proof
 		// event), so app mode can require that none lands on the rollover path once the pool is mature.
 		const inlineTurnovers: Readonly<Record<string, unknown>>[] = [];
 		{
@@ -455,7 +455,7 @@ it.skipIf(!enabled)(
 				// App mode opens its sessions as the shipped pages do: the browser binding turns the
 				// per-epoch scheduled lull on for every new room (examples/v3-room createV3RoomSession,
 				// the owner's choice of 2026-10-21). One lull per close is what keeps the pool turnover
-				// out of the close (Track 49); the SDK default on a Node host stays opt-in.
+				// out of the close (Track 50); the SDK default on a Node host stays opt-in.
 				...(rolloverMode === "app" ? { sessionOptions: { recoveryPoolScheduledLull: true } } : {}),
 				onAccepted: (receiver, digest, author) => {
 					// The creator's policy counts every vertex its room accepts (the shipped page's onAcceptedVertex).
@@ -1165,7 +1165,7 @@ it.skipIf(!enabled)(
 			if (rolloverMode === "app") record({ kind: "rollover-windows", rolloverWindows: evaluateWindows(true) });
 			record({ kind: "inline-turnovers", inlineTurnovers });
 			if (rolloverMode === "app")
-				// Track 49: no rollover window carries a pool turnover once the bounded pool is mature
+				// Track 50: no rollover window carries a pool turnover once the bounded pool is mature
 				// (the creator's first maintained lull runs at epoch 3 or 4; the pool first fills at 4).
 				expect(
 					inlineTurnovers.filter((event) => typeof event.epoch === "number" && event.epoch >= 5),

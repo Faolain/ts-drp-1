@@ -2523,7 +2523,7 @@ async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3Creato
 			// supplies all authority for the next bounded maintenance pass.
 			await yieldToHost();
 			// The prior pass joined: a boundary of an opt-in lull. A close waiting behind the lull
-			// stops it here only where that close would be clean (Track 49); every pass already
+			// stops it here only where that close would be clean (Track 50); every pass already
 			// run is complete, joined and acknowledged, and the release below joins this job.
 			if (await beforePass?.() === true) return "complete";
 			const closeHold = await seal();
@@ -5218,7 +5218,7 @@ export async function bindCreatorLiveClose(
 							return !creatorCloseRetirementResumeRequired({reconciliationPending: false, reconstructionPresent: false,
 								intent: control.value, currentEpoch, ...(token === undefined ? {} : {earlyTurnover: token})});
 						};
-						// Track 49: a close waiting behind this lull (yieldTo) stops it at its next boundary
+						// Track 50: a close waiting behind this lull (yieldTo) stops it at its next boundary
 						// (a bounded pass, the ledger decision, the readiness capture), but only where that
 						// close would be clean. The rest is headroom the session owes after that rollover,
 						// never the close's own work. Never on a resume run.

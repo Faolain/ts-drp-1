@@ -8,8 +8,8 @@ import {
 	runLongRoom,
 } from "./fixtures/canvas-chat-lull/node-long-room.js";
 
-// Track 49: pool turnover off the rollover path in continued play
-// (docs/realtime-latency/tracks/49-turnover-off-close/DESIGN.md).
+// Track 50: pool turnover off the rollover path in continued play
+// (docs/realtime-latency/tracks/50-turnover-off-close/DESIGN.md).
 //
 // Grid continued play (app mode, 30 epochs) turned the recovery pool over inside 12 to 18 of 30
 // creator closes, 2.2 to 3.8 s each, and twice queued a seal about 7.5 s behind the creator's

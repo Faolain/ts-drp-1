@@ -2,7 +2,7 @@ import { encodeAheRetirementControl, type AheRetirementControl } from "@ts-drp/s
 
 /**
  * Outcome of an explicit, opt-in recovery-pool maintenance boundary. `preempted`: a waiting
- * close stopped the lull at a boundary where that close runs no turnover (Track 49); the
+ * close stopped the lull at a boundary where that close runs no turnover (Track 50); the
  * session owes the rest of the lull right after that rollover.
  */
 export type CreatorRecoveryPoolResult = Readonly<
