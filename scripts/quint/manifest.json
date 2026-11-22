@@ -501,6 +501,94 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/prepare-turn-census-checks.qnt",
+			"modules": [
+				{
+					"main": "prepareTurnCensusChecks",
+					"step": "step",
+					"tests": [
+						"fixClassifiesOnceTest",
+						"preFixClassifiesSixTimesTest",
+						"revocationBeforeSealRefusedTest",
+						"revocationAfterSealRefusedTest",
+						"pageWriteBeforeDeriveRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedAfterSeal",
+								"neverReused"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepFixWriter",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverWriteBeforeDeriveRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePagesWriter",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnoreTrust",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoOuterEnd",
+							"invariants": [
+								"noAcceptAfterWriteBeforeDerive"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"boundedClassification"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/closed-retirement-resume-classification.qnt",
 			"modules": [
 				{
