@@ -10136,4 +10136,23 @@ describe("protected recovery role observation slices between its steps", () => {
 			expect(isCheckpoint(block.statements[index - 1])).toBe(true);
 		}
 	});
+	// The same shape in closed data acquisition: each retained cut's source trust opening (about 12 ms
+	// profiled for the cuts of one acquisition) reads the captured bounded read, and the final
+	// currency and floor checks are unchanged.
+	it("takes a background slice checkpoint before each retained cut's source trust opening in closed data acquisition", () => {
+		const owner = ts.createSourceFile("acquire.ts", declaration("acquireClosedData"), ts.ScriptTarget.Latest, true)
+			.statements[0] as ts.FunctionDeclaration;
+		const loops: ts.ForOfStatement[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isForOfStatement(node) && node.expression.getText() === "retainedCuts" &&
+				node.statement.getText().includes("openCreatorSnapshotRecoverySourceTrust(")) loops.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(owner.body!);
+		expect(loops).toHaveLength(1);
+		const body = loops[0]!.statement as ts.Block, first = body.statements[0];
+		expect(first !== undefined && ts.isBlock(first) && first.statements.length === 2 &&
+			/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0]!.getText()) &&
+			/^if \(turn !== undefined\) await turn;$/.test(first.statements[1]!.getText())).toBe(true);
+	});
 });
