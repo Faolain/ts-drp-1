@@ -106,6 +106,11 @@ export interface ChatSharesRoomOptions {
 	 * Node SQLite host. Floors and archives stay SQLite files.
 	 */
 	readonly storage?: "node" | "browser-room";
+	/**
+	 * The session's `recoveryPoolScheduledLull` for every peer. Unset keeps the SDK default (one
+	 * scheduled lull per close, every host); a test that drives every lull itself passes false.
+	 */
+	readonly scheduledLull?: false;
 }
 
 const track = Object.freeze({
@@ -337,6 +342,7 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 				: {}),
 			...(openOptions.receiveOnly === true ? { receiveOnly: true as const } : {}),
+			...(options.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
 			...(openOptions.localIssueCurrencyHoldMs === undefined
 				? {}
 				: { localIssueCurrencyHoldMs: openOptions.localIssueCurrencyHoldMs }),

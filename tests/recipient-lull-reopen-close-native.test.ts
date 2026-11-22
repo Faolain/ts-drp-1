@@ -138,6 +138,9 @@ async function lullFixture() {
 			storageHost: selectedHost,
 			author: identity.localAuthorId,
 			...(options.receiveOnly ? { receiveOnly: true as const } : {}),
+			// Each rollover drives both roles' lulls itself and reads what the lull just did (its
+			// result, its retained repair request); a scheduled lull would settle the epoch first.
+			recoveryPoolScheduledLull: false,
 			...(identity === creator ? { creatorFinalitySigner: await creator.acquireLocalAuthorFinalitySigner() } : {}),
 			creatorInvite: invite,
 			databaseName: name,

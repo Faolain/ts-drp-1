@@ -61,6 +61,9 @@ it("a receive-only member's lull runs no confirming turnover pass and its instal
 				filename: join(directory, `${role}-external-floor.sqlite`),
 				initialization: { kind: "create" as const },
 			}),
+		// Every lull here is the test's own (`creator.lull()`, `member.lull()`), each measured from
+		// its own events; a scheduled lull would settle the epoch first.
+		scheduledLull: false as const,
 	};
 	try {
 		const creator = await openRole(options, 0, env);
