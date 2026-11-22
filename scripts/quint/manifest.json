@@ -329,6 +329,73 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/settlement-reserve-width.qnt",
+			"modules": [
+				{
+					"main": "settlementReserveWidth",
+					"step": "step",
+					"tests": [
+						"fixDeepEpochConstantEncodesTest",
+						"fixVaruintClassesExactTest",
+						"fixExtraFieldFallsBackTest",
+						"preFixEncodesTwicePerRowTest",
+						"underChargeSignedRowTest",
+						"noGuardExtraFieldTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedDeepEpoch",
+								"reachedMixedRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderCharge",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initNoGuard",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 4,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/admitted-move-state-limit-race.qnt",
 			"modules": [
 				{
