@@ -226,8 +226,10 @@ Goal: no single lull task blocks the event loop long enough to starve the epheme
 ### Budget
 
 Profile M moves at 20 to 30 Hz. The budget is no host task over **16 ms**, half a 30 Hz tick
-(`BACKGROUND_TASK_BOUND_MS`). The lane's slice is **8 ms** (`BACKGROUND_SLICE_MS`). That leaves room
-for one indivisible native transaction after the slice is spent; the longest one measured was 6.5 ms.
+(`BACKGROUND_TASK_BOUND_MS`). The lane's slice is **4 ms** (`BACKGROUND_SLICE_MS`, a74389978; it was
+8 ms until then). That leaves room for one indivisible step after the slice is spent (the longest
+native transaction measured was 6.5 ms) plus a garbage-collection pause landing in it (5 to 9 ms on
+Node). At 8 ms, a pause in a full slice's last step outlasted the bound; see "Item 1 at the tip".
 
 ### Attribution: what the 265 ms task was
 
@@ -249,7 +251,7 @@ put the long tasks in:
 ### Design
 
 - `packages/node/src/internal/cooperative-work.ts`, `backgroundCheckpoint()`. While a background walk
-  is active and its slice (8 ms) is spent, it returns a plain `setTimeout(0)` turn. The turn is a
+  is active and its slice (4 ms; 8 ms before a74389978) is spent, it returns a plain `setTimeout(0)` turn. The turn is a
   macrotask, so timers and I/O run. It does not wait behind foreground work, and the lane is restored
   after the turn. Otherwise it returns undefined and the walk continues in the same task.
   - Counters (`readBackgroundLaneCounts`): `slices`, `slicesOverBound` (over 16 ms), `longestSliceMs`
@@ -320,6 +322,163 @@ Each one is a single synchronous call with no native operation inside to yield a
 
 The continued-play window gap at the fix, 29.7 ms against 26, is the same CPU-bound tasks of 16 to
 20 ms.
+
+### Slicing the readiness sizing build (coordinator approval, 2026-11-22)
+
+The coordinator approved slicing `buildCreatorOrdinaryFinishingResourceProgramForSizing` on this
+branch. Its decisions, its early returns and the program it compiles are unchanged.
+
+- RED b4ca78802, corrected by 4e61ccd48 (`creator-closed-rollback-proof-accounting.test.ts`,
+  "readiness-local journal geometry ownership"):
+  - the readiness owner drives the build in stages, with a background slice turn between two of
+    them (none when no turn is due);
+  - a frame revoked at that turn stops the build there: no later stage, nothing published, and the
+    final check still runs;
+  - the real build is a generator with at least 16 bare yields, each a statement of its own try
+    block or of the block that seals the program, and never inside a nested function or loop.
+
+  The correction: the RED took the function's first try statement, which is the observer's.
+- Model bc65986a0, `sizing-build-slicing.qnt`, with logs in
+  `.logs/realtime-resume-2026-11-10/sizing-build-slicing-quint`:
+  - the fix holds `taskBound`, `noDup`, `noLost`, `sameDecisions`, `sameEnd`, `noStageAfterRevoke`
+    and `noPublishRevoked`;
+  - unsliced (before the fix) and a coarse stage each violate only `taskBound`;
+  - the mutants (a live read, a dropped stage, a replayed stage, no revocation check) each violate
+    their property.
+- Fix 391ad34e4. The build is a generator of its stages: 31 bare yields between complete statements.
+  - The scalar caller runs every stage in one call (`runCreatorOrdinarySizingStages`): no await, and
+    the same try boundary.
+  - Readiness preparation calls `backgroundCheckpoint()` between stages, then stops if the frame was
+    revoked.
+  - Input is captured before the first stage, and the compiler belongs to the build, so no stage
+    reads state that another task writes.
+
+### Item 1 at the tip: the 16 ms RED (2026-11-22)
+
+The bound (16 ms) and the RED (`tests/creator-lull-slice-native.test.ts`) are unchanged. The two boxes
+differ: h2 (AMD Ryzen 9 9950X) shows little CPU steal; r1 (AMD EPYC 4585PX) shows about nine times as
+much (`/proc/stat` steal 118,864 against 13,513 ticks over the same uptime), and stolen time inside a
+task counts toward its length. h2 is the idle box below.
+
+**At 4e61ccd48 (8 ms slice), h2, 5 runs: 3 of 10 cases pass.** The long tasks were 16 to 25 ms (up to
+34 ms profiled). Each was a slice prefix of up to 8 ms plus one indivisible step, often with a 5 to
+9 ms collection pause in it (`tooc-slice/tooc-slice-prof2/attr-*.txt`): a recovery-role readback
+material (about 9 ms), the protected role observation (`authenticateRole`), the signing summary
+classification, `openCreatorSnapshotRecoverySourceTrust` in `acquireClosedData`, a signing retirement
+acquire, the retirement intent's `prepareBound`, and the sizing build stage.
+
+**Smaller slices, a74389978 (4 ms).** The coordinator's direction for the pauses: smaller slices, not
+a different bound.
+
+Counted as the RED counts (maintained lulls from epoch 5):
+
+| Box, slice | Runs | Cases passing | Tasks over 16 ms, all runs | Longest | Median lull wall, creator / recipient |
+|---|---|---|---|---|---|
+| h2, 8 ms (4e61ccd48) | 5 | 3 of 10 | 43 | 28.3 ms | 1,072 / 739 ms |
+| h2, 4 ms (constant patched) | 3 | 5 of 6 | 1 | 16.1 ms | 1,110 / 762 ms |
+| h2, 4 ms (a74389978) | 5 | 8 of 10 | 5, all in the recipient's lulls | 19.3 ms | 1,036 / 653 ms |
+| r1, 8 ms | 2 | 1 of 4 | 12 | 27.1 ms | 1,040 / 626 ms |
+| r1, 4 ms (constant patched) | 3 | 2 of 6 | 20 | 28.6 ms | 1,344 / 1,006 ms |
+
+Logs: `tooc-slice/slice4-exp/` (patched constant on both boxes) and `tooc-slice/tooc-slice4c/` (h2 at
+a74389978). On h2 the lull's wall time is unchanged. The model (`pool-lull-slicing.qnt`, now with a
+pause of up to 8 ms in any operation, once per task) holds every property at 4 ms and violates
+`taskBound` only at 8 ms with pauses (`initSlice8`); at 8 ms without pauses it holds (`initNoGc`),
+which is what the 8 ms slice was sized for. In real time the worst task is a prefix under 4 ms plus
+one step plus a pause, so a step and a pause above 12 ms together can still outlast the bound. Run
+12/12 and verify 12/12 as expected (`.logs/realtime-resume-2026-11-10/pool-lull-slicing-quint/slice4-gc/`).
+The sizing-build model takes the 4 ms slice too; its coarse mutant's stage had to grow to 15 units
+to stay a counterexample (3ee916295; run 13/13 and verify 13/13,
+`.logs/realtime-resume-2026-11-10/sizing-build-slicing-quint/slice4/`).
+
+**The protected role observation, 7b677672e (RED) and 73fcd37d1 (fix).** Profiles at a74389978 (h2,
+`tooc-slice4c/prof1..3`, `attr-*.txt`) put the two longest remaining tasks (42 and 34 ms profiled) in
+`observeCreatorProtectedRecoveryRoles`, in a member lull: after the bounded read, the role image
+selection (6.6 ms profiled) and both role authentications (12 ms) ran in one host task, with up to
+15 ms of collection on top. The fix takes a background slice checkpoint before the selection and
+before each authentication. Every step still reads the image the bounded read captured (its
+transaction is committed before it returns), and the final currency check and floor re-read are
+unchanged, so a write during a turn refuses the observation (`ahe-stale`, `floor-stale`), as it
+already could across the observation's native awaits on the browser. Outside a background walk the
+checkpoint returns undefined and nothing changes. The rest of the profiled tasks over 16 ms were
+single steps of 16.5 to 20 ms profiled with a large collection share (`reconcileSnapshotRecoveryRoles`,
+`prepareClosedJournalMembershipPrefix`, one readback material).
+
+- RED 7b677672e (`creator-closed-rollback-proof-accounting.test.ts`, "protected recovery role
+  observation slices between its steps"): a checkpoint is the statement right before the selection
+  and before each authentication.
+- Model `role-observation-slicing.qnt`: the fix holds `taskBound`, `noDup`, `noLost`, `sameResult` and
+  `noStalePublish`; unsliced and a mutant without the turn between the two authentications violate
+  `taskBound` only; an authentication reading the live image violates `sameResult`; no final checks
+  violates `noStalePublish`. Run 12/12 and verify 12/12 as expected
+  (`.logs/realtime-resume-2026-11-10/role-observation-slicing-quint/`).
+- The RED fails at 7b677672e and passes at 73fcd37d1 (h2, `tooc-role1`: the whole file, 363 tests).
+
+**The retained cuts in closed data acquisition, 50b2253fd (RED) and d493320bd (fix).** At 73fcd37d1,
+h2 (`tooc-role1`, a quiet hour: creator lull median 956 ms) passed 11 of 12 cases over 6 runs, with
+one task of 16.4 ms. The profiles there had a single task over 16 ms: `acquireClosedData` opening
+every retained cut's source trust (`openCreatorSnapshotRecoverySourceTrust`) in one task (16.5 ms
+profiled, no collection). The fix takes a checkpoint before each cut. Each opening reads the
+captured bounded read, and the acquisition's final `checkWhile` (currency, then the floor) is
+unchanged. The model above names this loop as the same shape (`initPaired` is its pre-fix form).
+The RED fails at 50b2253fd and passes at d493320bd (h2, `tooc-cut1`, 363 tests).
+
+**The RED at the tip (d493320bd): it does not pass reliably.** The box got slower after the quiet
+hour (creator lull median 1,028 to 2,013 ms against 956), with little extra steal:
+
+| Run set (h2 unless noted) | Commit | Cases passing | Tasks over 16 ms |
+|---|---|---|---|
+| `tooc-role1`, 6 runs, quiet hour | 73fcd37d1 | 11 of 12 | 1 (16.4 ms) |
+| `tooc-abcut` A, 3 runs, paired | 73fcd37d1 | 2 of 6 | 12; longest per failing lull 16.0 to 22.9 ms |
+| `tooc-abcut` B, 3 runs, paired | d493320bd | 3 of 6 | 6; longest per failing lull 17.9 to 22.7 ms |
+| `tooc-tip2`, 6 runs | d493320bd | 4 of 12 | 9, 16.3 to 25.0 ms |
+| r1 `tooc-s2ab`, 4 ms, 3 runs, paired | d493320bd | 1 of 6 | 16, up to 23.6 ms |
+| r1 `tooc-s2ab`, 2 ms slice (patched), 3 runs, paired | d493320bd | 1 of 6 | 12, up to 31.4 ms |
+
+(`tooc-cut1` at d493320bd, 6 runs, failed every run during a steal burst on h2: about 6,400 steal
+ticks in 5 minutes. The paired `tooc-abcut` was run to separate it, and showed no difference between
+73fcd37d1 and d493320bd. Its `status.txt` records `rc=0` for every run by a script error; the
+results above are read from the logs.)
+
+Attribution of what is left: the failing tasks are single, scattered, in both roles and both rooms,
+16 to 25 ms. The profile hook records only tasks of 16 ms or more, and profiled runs produce fewer
+of them than plain runs (the profiled runs at 73fcd37d1 had one), so the remaining steps cannot be
+named from profiles. They fit the model's residual: a prefix under 4 ms, one step between two
+checkpoints (up to about 8 ms), and a collection pause, plus host noise on these boxes. A 2 ms slice
+does not help (r1 paired above), so smaller slices are not the lever. Splitting further means
+finding and cutting steps below the profiler's floor, many of them in code other tracks own. This
+item is blocked short of a reliable pass.
+
+**Golden path at the tip (Grid continued play, app mode, 30 epochs, on disk, h2).** Three runs at
+d493320bd (`tooc-slice/tooc-tip2/cp`), then a paired run against 7b6d204b8, the ph6 B commit
+(`tooc-slice/tooc-cpab`):
+
+| Run | Commit | Result | Timer gap p95 / p99 / max | Worst member rollover issue | Stalls of 500 ms or more |
+|---|---|---|---|---|---|
+| tip1 | d493320bd | pass | 31.8 / 56.3 / 943.9 ms | 159 ms | (stalls not kept) |
+| tip2 | d493320bd | pass | 31.4 / 56.3 / 886.2 ms | 826 ms | (stalls not kept) |
+| tip3 | d493320bd | pass | 30.8 / 49.1 / 2,383.8 ms | 116 ms | (stalls not kept) |
+| B1 | 7b6d204b8 | pass | 35.6 / 53.6 / 1,662.4 ms | 158 ms | 10 |
+| T1 | d493320bd | pass | 30.8 / 50.2 / 1,517.9 ms | 1,418 ms | 9 |
+| B2 | 7b6d204b8 | pass | 36.1 / 54.0 / 494.4 ms | 860 ms | 0 |
+| T2 | d493320bd | pass | 29.2 / 45.1 / 163.2 ms | 700 ms | 0 |
+
+ph6 B on the same box earlier had p95 40 to 41 ms, p99 69 to 74 ms, max 329 to 428 ms. Every run
+passes. The tip's p95 and p99 are lower than the paired base's. The maxima are not from this branch:
+the stall probe puts each long gap in a process that was off CPU (a 1.5 to 2.4 s gap with 18 to 76 ms
+of CPU and file-system writes), the base had them too in the same hour (B1), and they come and go
+together (B2 and T2 have none). That is the box's disk in that hour, the synchronous WAL commit
+below.
+
+**fsync.** In the RED the room database is on tmpfs, so no fsync is measured. On disk, the WAL commit's
+fsync (`synchronous=FULL`, p99 10 to 66 ms, up to 72 ms on the box) runs inside the host task of the
+transaction it commits: a native transaction runs BEGIN to COMMIT synchronously in one task, and the
+lull takes its slice turn only at the store entry, before BEGIN, never between BEGIN and COMMIT. So
+the fsync lands inside the lull's slice turns, not in a separate commit. What a turn could still move
+is the slice prefix before the transaction: the store entry's checkpoint already starts a new task
+once the slice (now 4 ms) is spent, so at most 4 ms precede the transaction. The fsync itself stays
+indivisible; moving it off the event loop needs a durability change (an asynchronous commit or
+`synchronous=NORMAL`), which this track does not make.
 
 ## Scheduled lull on by default on every host (owner decision, 2026-11-22)
 
@@ -405,7 +564,7 @@ A guard experiment (diag `diag/tooc-writer-guard`: no slice turn while this thre
 writer) did not fix the issuance-admission collisions. The holder spans other genuine host turns
 too, so the collisions come from the default, not from slicing alone.
 
-### Rejoin completion release under the default (open)
+### Rejoin completion release under the default (open: root cause found, fix needs a decision)
 
 `creator-rejoin-recovery-composition`, "releases completion after its final consumer ...: false",
 expects the revoked member's epoch-2 closed membership to be `missing` at epoch 11. Under the
@@ -424,11 +583,71 @@ settled) at epochs 5, 7 and 9, before each skip install's own turnover. With the
 off, the member's lull is not due at 5 and 7. With the member's lull off, only the installs'
 turnovers run. Either way the epoch-2 membership is released. So a member's settling lull passes,
 when they run before the install's turnover, leave the epoch-2 closed membership retained. Later
-lulls run passes each time and release nothing. This is a real retention difference, and possibly
-recurring lull work, not a timing race. The test is not opted out. A run at the base 870f4a36c with
-the lull forced on (diag `diag/tooc-rejoin-base`, box run `tooc-rejoin-base1`, pending) decides
-whether browser hosts, whose binding already defaults the lull on, have it today, or whether this
-track's slicing introduced it.
+lulls run passes each time and release nothing. This is a real retention difference, not a timing
+race. The test is not opted out.
+
+**The base has it.** At 870f4a36c with the lull forced on (diag `diag/tooc-rejoin-base`), the case
+fails 3 of 3; forced off, it passes 2 of 2. Browser hosts, whose binding already defaulted the lull
+on, have the leak today. This track's slicing did not introduce it.
+
+**Root cause.** A completed drain's prefix headers shed their closed membership witness only when the
+next genuine journal mutation (an append or a membership write) advances a control that still holds
+the completed drain (`advanceJournalMutation` on Node, `advanceRetirementControl` in the browser). A
+member lull's settle passes acknowledge their completed drain (`acknowledgeCompletedDrain`). The
+acknowledgement drops the drain record and sheds nothing. When the lull runs before the install's
+turnover, the epoch-2 scope's entries are already drained, the drain record is gone, and no later
+plan names the scope, so its witness is kept for good. The install's own turnover leaves its
+completed drain for its next append, which sheds it. That is why either lull alone, or neither,
+releases it.
+
+Instrumented probe (diag `diag/tooc-rejoin-probe` 1caa0ff60, box runs `tooc-rejoin-p3-none` and
+`-p3-creator`, `.logs/realtime-resume-2026-11-10/tooc-rejoin/`): with both lulls on, the member
+lull's settle passes ran at epochs 3, 5 (2 passes), 7 (3) and 9 (3). At epoch 9 the first pass drained
+the epoch-2 scope (journal detail before `[2]`, after `[]`) and acknowledged it, and the install's
+turnover then ran without naming it. With the creator's lull off, the installs cut the member's lulls
+short, the installs' turnovers did the drains, and the membership was `missing`.
+
+**No recurring lull work.** The three explicit lulls that answered `maintained` at epoch 11 ran no
+pass. With the scheduled lull on, an explicit lull in an epoch the scheduled lull already settled
+returns that lull's result (one lull per epoch when scheduled). The probe recorded no pass for them;
+the scheduled lull at epoch 11 ran one pass and settled. The leak is retained bytes (one witness per
+drained scope whose drain a lull acknowledged first), not repeated work.
+
+**First fix reverted.** 7999dc875 (RED a357834e3, model cb371f4c9) shed the witness in the
+acknowledgement itself. That changes the journal image, and the acknowledgement must keep it: it is
+the terminal step of the completed workflow, and a further pass under the same stored source (same
+decision and source proof digests, drain gone) requires the journal image to equal the source's
+(`installClosedRetirementSource`, `journalNative`, `checkSourceImage`). Box run `tooc-ackfix1` at
+7999dc875: 12 of 24 suites failed, with `floor-stale` (`RETIREMENT_SOURCE_IMAGE`) and rooms that
+stopped (`v3 plane is not accepting new application operations`, `blueprint epoch was already
+folded`). The same suites pass at cb371f4c9 (`tooc-ackbase2`) and again after the revert 7d77e9c0a
+(`tooc-sz1`).
+
+**Candidates.** `packages/node/formal/journal-drain-ack-membership.qnt` (revised) models one closed
+scope over epochs, each with a settle lull and an install in either order:
+
+| Init | released | noEarly | ackKeepsImage | noExtraHold | drainIntact |
+|---|---|---|---|---|---|
+| current code | **violated** | holds | holds | holds | holds |
+| shed in the acknowledgement (7999dc875) | holds | holds | **violated** | holds | holds |
+| A: the drain's completing batch sheds | holds | holds | holds | holds | **violated** |
+| B: the acknowledgement keeps the completed prefixes owed in the control; the next genuine mutation sheds them | holds | holds | holds | holds | holds |
+| C: settle passes skip the acknowledgement while a completed prefix holds a witness | holds | holds | holds | **violated** | holds |
+| mutant: a lull sheds without a completed drain | holds | **violated** | holds | holds | holds |
+
+- `drainIntact`: while the control holds a completed drain, a pass rebuilds the drain's source from
+  the residual frames plus the plan's retired items, and that image must equal the plan's
+  `sourceImage` (`deriveDrainSource`). The plan carries no header witness, so A cannot shed before
+  the drain record leaves.
+- `noExtraHold`: C is the behaviour before the settle acknowledgement. The member's own issued rows
+  of a drained scope then stay protected for one more epoch (the settlement-window problem the settle
+  acknowledgement fixed). A scope drains once its completion's last consumer is gone, which is also
+  when its witness is still there to shed, so C would skip the acknowledgement in exactly the cases
+  that matter (not measured beyond the rejoin case).
+- B is the only candidate that keeps every property. It changes the journal retirement control
+  (a list of owed scopes that survives the acknowledgement) in `live-journal` and both adapters, and
+  the control's width in the readiness sizing, which belongs to the MiB track. That needs the
+  coordinator's decision.
 
 ### Co-located lulls overlap (open)
 
@@ -499,6 +718,19 @@ this track's slicing. Baseline-before steps: p99 25.2 ms, max 68.7 ms.
   epoch ahead, and the equality check failed. `followRollover` is off limits, so it is unchanged.
   This is the co-located overlap above in its worst form: a creator lull and a member install
   share one event loop, and slice turns do not wait behind foreground work.
+- **ph6 (one more ABAB pair, coordinator item 5).** Same A (db664b840). B is 7b6d204b8 (this track
+  through the default and its harness fixes). One box, steal sampled
+  (`.logs/realtime-resume-2026-11-10/tooc-abab/tooc-ph6`).
+
+  | Run | Result | Rollover windows over 3 s | In-close turnovers | Creator lulls maintained |
+  |---|---|---|---|---|
+  | A1 | pass (305 s) | 12 of 31 (max 7,457 ms) | 8 | 14 |
+  | B1 | pass (227 s) | 0 of 30 | 0 | 27 |
+  | A2 | pass (268 s) | 10 of 30 (max 6,698 ms) | 7 | 13 |
+  | B2 | pass (229 s) | 0 of 30 | 0 | 27 |
+
+  B did not fail `followRollover` again and A never failed, so there was nothing to investigate.
+  ph4 B1 stays a single occurrence.
 - **Chromium gate ×2**, 30 epochs, c3 plus 15f12c23 plus this track up to the default (diag
   branch `diag/tooc-c3-slice` 2af3b6445): both runs pass, with 0/0 missing. Member issue p50/p95 is
   96 ms / 1.7 s and 93 ms / 1.8 s, creator frame p99 19 ms, steal 0.4%
