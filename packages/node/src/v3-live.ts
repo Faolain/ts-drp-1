@@ -11658,6 +11658,25 @@ function censusReuseDebug(): boolean {
 	return env?.TS_DRP_DEBUG_CENSUS_REUSE === "1";
 }
 
+/** The active sources a held census cell may key by their exact native issued rows, or undefined.
+ * Eligible: no active source, or every one an own-object row (frozen) that the census reads through
+ * the registration's own issuance store, the store whose complete native census the cell compares
+ * byte for byte. A displaced object's row read through another store keeps the complete census. */
+function creatorCellKeyedActiveSources(registration: V3PlaneRegistration,
+	activeSource: ClassifiedRebaseRow | readonly ClassifiedRebaseRow[] | undefined): readonly ClassifiedRebaseRow[] | undefined {
+	if (activeSource === undefined) return ObjectFreeze([]);
+	const sources: readonly ClassifiedRebaseRow[] = ArrayIsArray(activeSource) ? activeSource : [activeSource as ClassifiedRebaseRow];
+	const displaced = registration.displacedSource;
+	for (const source of sources) {
+		if (!ObjectIsFrozen(source) || !ObjectIsFrozen(source.row) || !ObjectIsFrozen(source.row.scope) ||
+			source.row.scope.objectId !== registration.issuanceScope.objectId) return undefined;
+		// readCreatorRecoveryDependencyCensus reads a displaced object's row through that source's store.
+		if (source.row.scope.objectId === displaced?.prepared.provenance.objectId &&
+			(displaced.issuanceStore ?? registration.issuanceStore) !== registration.issuanceStore) return undefined;
+	}
+	return ObjectFreeze([...sources]);
+}
+
 /** A complete census is classified once by its original owner. Under that
  * SAME hold's native exclusion, unchanged complete inputs need fresh currency,
  * not another outbox/plan walk and semantic report construction. This closure
@@ -11676,15 +11695,26 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 	runtime: ReturnType<typeof captureCreatorRecoveryRuntime>, replay: Readonly<{verify(): Promise<boolean>}>,
 	sealed: Uint8Array, live: () => boolean, captured: CreatorRecoveryCensusInputCapture,
 	preparedHeld: CreatorHeldIssuanceCensusRead | undefined,
-	journalCurrent?: (held: CreatorHeldIssuanceCensusRead) => Promise<boolean | undefined>
+	journalCurrent?: (held: CreatorHeldIssuanceCensusRead) => Promise<boolean | undefined>,
+	activeSources?: readonly ClassifiedRebaseRow[]
 ): ((held: CreatorHeldIssuanceCensusRead | undefined, probe?: {nativeCurrent?: CreatorRecoveryCensusInputCapture["nativeCurrent"]}) =>
 	Promise<boolean | undefined>) | undefined {
 	try {
+		// An active-source hold (a drain's preparation or owned issue: creatorCellKeyedActiveSources). Its
+		// census also carries the active sources and the rebase state. The rebase state is bound by identity
+		// (a frozen snapshot, the cursor value), exactly as the hold's live() binds it; each active source
+		// is keyed by its exact native issued row below. Any other hold requires the rebase state empty.
+		const keyed = activeSources !== undefined && activeSources.length !== 0;
+		const boundSnapshot = runtime.rebaseSnapshot, boundCursor = runtime.rebaseCursor;
+		const rebaseBound = (): boolean => keyed
+			? registration.rebaseSnapshot === boundSnapshot && registration.rebaseCursor === boundCursor &&
+				(boundSnapshot === undefined || ObjectIsFrozen(boundSnapshot))
+			: (registration.rebaseSnapshot?.length ?? 0) === 0 && registration.rebaseCursor === undefined;
 		if (captured.applicationPolicyRead || captured.overCapacity || captured.pages.length === 0 ||
 			!live() || (preparedHeld !== undefined && !preparedHeld.available()) || !runtime.sourceBound ||
 			runtime.nativeBranchSource !== undefined || runtime.migrationSource !== undefined ||
 			registration.pendingIngress.size !== 0 || registration.pendingIngressBytes !== 0 ||
-			(registration.rebaseSnapshot?.length ?? 0) !== 0 || registration.rebaseCursor !== undefined ||
+			!rebaseBound() ||
 			preparedMigrationTargetFloors.has(registration)) return undefined;
 		const store = registration.issuanceStore, original = creatorOriginalIssuanceStore(registration);
 		const maintenance = durableIssuancePruningMaintenanceForStore(store), read = maintenance?.readBoundedRecoveryCensus;
@@ -11785,8 +11815,27 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 		const nativeCurrent = preparedHeld === undefined ? undefined : captured.nativeCurrent;
 		const expectedNative = nativeCurrent !== undefined ? undefined :
 			encodeCanonical((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
-		const carriers = () => [registration.payload, ...(registration.displacedSource === undefined ? [] : [registration.displacedSource.prepared])]
-			.flatMap(value => [value.exactProjectionBytes, value.catalog.canonicalBlueprintPackageBytes, value.catalog.exactArtifactBytes]);
+		// Each active source keyed by its exact row bytes: the census's own native issued row (read in the
+		// same complete native census the cell compares byte for byte on every use) must equal the source's
+		// row: digest, preimage and signature. The source's own bytes join the carriers, so a changed one
+		// misses. A source the census does not carry keeps the complete census.
+		const activeRows = (): Uint8Array[] => (activeSources ?? []).flatMap(source =>
+			[source.row.digest, source.row.canonicalPreimageBytes, source.row.signature]);
+		if (keyed) {
+			const issued = (decodeCanonical(sealed) as {nativeIssuance?: {rows?: {issued?: readonly IssuanceRetirementRows["issued"][number][]}}})
+				.nativeIssuance?.rows?.issued;
+			if (!ArrayIsArray(issued)) return undefined;
+			for (const source of activeSources) {
+				const row = source.row;
+				if (row.scope.objectId !== registration.issuanceScope.objectId || !issued.some(candidate =>
+					candidate.author === row.scope.author && candidate.objectId === row.scope.objectId &&
+					candidate.authorSequence === row.authorSequence && sameBytes(candidate.digest, row.digest) &&
+					sameBytes(candidate.canonicalPreimageBytes, row.canonicalPreimageBytes) && sameBytes(candidate.signature, row.signature)))
+					return undefined;
+			}
+		}
+		const carriers = () => [...[registration.payload, ...(registration.displacedSource === undefined ? [] : [registration.displacedSource.prepared])]
+			.flatMap(value => [value.exactProjectionBytes, value.catalog.canonicalBlueprintPackageBytes, value.catalog.exactArtifactBytes]), ...activeRows()];
 		const originalCarriers = carriers();
 		const retainedBytes = retainedGraphBytes + expectedContext.byteLength * 2 + (expectedNative?.byteLength ?? 0) + originalCarriers.reduce((sum, bytes) => sum + bytes.byteLength, 0) +
 			(nativeCurrent === undefined ? captured.pages.reduce((sum, page) => sum + page.bytes.byteLength, 0) : 0);
@@ -11799,7 +11848,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 				: held === preparedHeld && held.available() && held.store === store && held.objectId === runtime.currentTrust.objectId) &&
 			registration.issuanceStore === store &&
 			registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 &&
-			(registration.rebaseSnapshot?.length ?? 0) === 0 && registration.rebaseCursor === undefined &&
+			rebaseBound() &&
 			creatorOriginalIssuanceStore(registration) === original &&
 			durableIssuancePruningMaintenanceForStore(store) === maintenance && maintenance.readBoundedRecoveryCensus === read &&
 			store.readOutboxPage === readPage &&
@@ -13673,14 +13722,19 @@ async function sealCreatorRecoveryDependencies(
 				nativeBranchSource,
 				registration.issuanceStore
 			);
-		const censusBytesEligible = sourceDependencies === undefined && activeSource === undefined &&
+		// An active source (a drain's batched preparation, an owned issue) is eligible when the cell can key
+		// it by its exact native issued row (creatorCellKeyedActiveSources); otherwise every check stays the
+		// complete census.
+		const activeSourceRows = creatorCellKeyedActiveSources(registration, activeSource);
+		const censusBytesEligible = sourceDependencies === undefined && activeSourceRows !== undefined &&
 			runtime.nativeBranchSource === undefined && runtime.migrationSource === undefined;
 		const sealInputs = censusBytesEligible ? emptyCensusInputs() : undefined;
 		const sealed = await census(sealInputs);
 		if (sealed === undefined) return unavailable();
 		if (sealInputs !== undefined) {
 			unchangedCensusInputs = sealInputs;
-			unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, sealInputs, undefined);
+			unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, sealInputs, undefined,
+				undefined, activeSourceRows);
 		}
 		let mayPrepareUnchanged = censusBytesEligible;
 		let unchangedHeldCensus: ReturnType<typeof prepareCreatorUnchangedHeldCensusRead>;
@@ -13760,13 +13814,14 @@ async function sealCreatorRecoveryDependencies(
 				if (complete && censusBytesEligible && capturedInputs !== undefined && capturedInputs.pages.length !== 0) {
 					const {nativeCurrent: _leaseProbe, ...view} = capturedInputs;
 					unchangedCensusInputs = view;
-					unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, unchangedCensusInputs, undefined);
+					unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, unchangedCensusInputs, undefined,
+						undefined, activeSourceRows);
 				}
 				const leaseView = leaseInputs ?? (complete ? capturedInputs : undefined);
 				if (leaseView !== undefined && held !== undefined && mayPrepareUnchanged && unchangedHeldCensus === undefined) {
 					mayPrepareUnchanged = false;
 					unchangedHeldCensus = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, leaseView, held,
-						readJournalCurrent);
+						readJournalCurrent, activeSourceRows);
 				}
 				// Enrollment itself never skips the reads. This exact check must
 				// first complete the original replay read/equality inside the same
@@ -13798,7 +13853,7 @@ async function sealCreatorRecoveryDependencies(
 				// verification, all byte-identical to the classified inputs). Its probe
 				// is captured on that read, so a lease's probe never crosses leases.
 				unchangedHeldCensus = undefined;
-				mayPrepareUnchanged = sourceDependencies === undefined && activeSource === undefined &&
+				mayPrepareUnchanged = sourceDependencies === undefined && activeSourceRows !== undefined &&
 					runtime.nativeBranchSource === undefined && runtime.migrationSource === undefined;
 				let revoked = false;
 				let releaseTask: Promise<void> | undefined;
@@ -19994,20 +20049,24 @@ async function readRebaseOutbox(
 			registration,
 			() => async () => {
 				const decisions: NativeReplacementPreparation[] = [];
-				await withActiveRebaseDependencies(registration, batch, async (read) => {
-					await read.checkWhile(async () => {
-						decisions.length = 0;
-						for (const source of batch)
-							decisions.push(
-								deriveOwnedReplacement(
-									registration,
-									source,
-									{ planEffect: { kind: "replacement", sourceSequence: source.row.authorSequence }, operations: [] },
-									true
-								)
-							);
-						await Promise.resolve();
-					});
+				// The turn's own checkWhile brackets this consumer: a complete census check before it and after
+				// it, under the turn's held native reservations (the issuance, journal and image stores admit no
+				// writer until the turn releases them), with each native reservation and the image currency
+				// checked on both sides. The derivation is synchronous and has no effect, and its result leaves
+				// the turn only after the closing check. A second, nested pair of census checks inside that
+				// bracket observes nothing the bracket does not (formal/prepare-turn-census-checks.qnt).
+				await withActiveRebaseDependencies(registration, batch, async () => {
+					decisions.length = 0;
+					for (const source of batch)
+						decisions.push(
+							deriveOwnedReplacement(
+								registration,
+								source,
+								{ planEffect: { kind: "replacement", sourceSequence: source.row.authorSequence }, operations: [] },
+								true
+							)
+						);
+					await Promise.resolve();
 				});
 				if (decisions.length !== batch.length) throw new TypeError("replacement preparation source check failed");
 				return ObjectFreeze(decisions);

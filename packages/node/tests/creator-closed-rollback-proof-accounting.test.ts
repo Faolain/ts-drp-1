@@ -6335,7 +6335,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			// No source/branch/migration dependency: enrollment may prepare the fast
 			// cell after its first full held check. The controlled preparer declines
 			// (undefined), so every check stays the original full held walk.
-			sourceDependencies: undefined, activeSource: undefined, runtime: {nativeBranchSource: undefined, migrationSource: undefined},
+			sourceDependencies: undefined, activeSource: undefined, activeSourceRows: Object.freeze([]), runtime: {nativeBranchSource: undefined, migrationSource: undefined},
 			replay: undefined, readJournalCurrent: undefined,
 			prepareCreatorUnchangedHeldCensusRead: (..._args: unknown[]) => {state.prepared++; return undefined;},
 			captureCensus: async (held?: Held) => {state.captures++; events.push(held === undefined ? "unheld-census" : "held-census");
@@ -6531,7 +6531,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			({facts});`, {
 			ObjectFreeze: Object.freeze, registration: cell.registration, currentTrust: cell.trust, capability, recoveryCloseHolds: registry, sealed,
 			live: () => true, sameBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0,
-			sourceDependencies: undefined, activeSource: undefined, runtime: cell.runtime, replay: {verify: async () => true}, readJournalCurrent: undefined,
+			sourceDependencies: undefined, activeSource: undefined, activeSourceRows: Object.freeze([]), runtime: cell.runtime, replay: {verify: async () => true}, readJournalCurrent: undefined,
 			prepareCreatorUnchangedHeldCensusRead: prepare,
 			// The complete held walk, as readCreatorRecoveryDependencyCensus does it: it fills the
 			// captured input view (pages read, the storage census probe) and returns the sealed bytes.
@@ -6609,7 +6609,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 			({facts});`, {
 			ObjectFreeze: Object.freeze, registration: cell.registration, currentTrust: cell.trust, capability, recoveryCloseHolds: registry, sealed,
 			live: () => true, sameBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0,
-			sourceDependencies: undefined, activeSource: undefined, runtime: cell.runtime, readJournalCurrent: undefined,
+			sourceDependencies: undefined, activeSource: undefined, activeSourceRows: Object.freeze([]), runtime: cell.runtime, readJournalCurrent: undefined,
 			replay: {verify: async () => {state.replays++; return state.replayCurrent;}},
 			prepareCreatorUnchangedHeldCensusRead: prepare,
 			// The complete walk, as readCreatorRecoveryDependencyCensus does it: it fills the captured input
@@ -6719,8 +6719,10 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		// Every external read of readCreatorRecoveryDependencyCensus. Each is either compared byte for byte by the
 		// hold's cell (native census, outbox pages, replay), bound by identity or exact bytes in its context
 		// (prepareCreatorUnchangedHeldCensusRead owners()/context()/carriers()), required absent (pending ingress,
-		// rebase state, migration floor, source dependencies, active source), or a projection of the native census
-		// through a bound facade (plans, issued rows, lineages, own fences). A new read must join one of these.
+		// migration floor, source dependencies; rebase state too, except in an active-source hold, which binds it
+		// by identity), or a projection of the native census through a bound facade (plans, issued rows, lineages,
+		// own fences; an active source's issued read is keyed to its exact native row, own-object sources only,
+		// creatorCellKeyedActiveSources). A new read must join one of these.
 		const s = seam(), text = s.census.getText(s.file);
 		const calls = [...new Set([...text.matchAll(/await ([A-Za-z_.]+)\(/gu)].map(match => match[1]))].sort();
 		expect(calls).toEqual(["authenticatedOutboxRow", "checkpoint", "maintenance.readBoundedRecoveryCensus", "ownSourceSettlementIsComplete",
