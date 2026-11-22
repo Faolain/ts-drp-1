@@ -22949,7 +22949,7 @@ function roomRetentionLedgerLimits(): Readonly<{ maxEpochs: number; maxBytes: nu
 	} catch { /* Default bounds. */ }
 	return Object.freeze(defaults);
 }
-function observeRoomRetentionLedger(ledger: RoomRetentionLedger, event: Readonly<{ action: "recorded" | "declined" | "dropped";
+function observeRoomRetentionLedger(ledger: RoomRetentionLedger, event: Readonly<{ action: "recorded" | "amended" | "declined" | "dropped";
 	epoch: number; role: RoomRetentionLedgerRole; source?: string; reason?: string }>): void {
 	observeRoomRetention({ kind: "room-retention-ledger", ...event, ledger: { id: ledger.id, generation: ledger.generation },
 		facts: ledger.size() });
@@ -23060,16 +23060,31 @@ interface RoomRetentionLedgerCommit {
 	commit(decisions: readonly RoomRetentionDecisionPlan[]): void;
 	drop(reason: string): void;
 }
+/** The boundary each ledger (one per generation: a fork is a new ledger) last recorded at. */
+const roomRetentionLedgerRecordedAt = new WeakMap<object, string>();
 function roomRetentionLedgerCommit(context: Readonly<{ ledger: RoomRetentionLedger; store: object; role: RoomRetentionLedgerRole;
 	epoch: number; source: "boundary" | "open-verification"; draft: RoomRetentionLedgerDraft }>): RoomRetentionLedgerCommit {
 	const { ledger, store, role, epoch } = context;
 	return Object.freeze({
 		commit: (decisions: readonly RoomRetentionDecisionPlan[]): void => {
-			const recorded = ledger.record(Object.freeze({ ...context.draft, retired: roomRetentionRetiredIdentities(decisions) }),
+			// A repeat applied pass at the same boundary (the member lull's further passes: an own
+			// source, or the window edge) keeps the identities the boundary's earlier passes retired:
+			// the next boundary's rollback check reads only the record's `retired`. At the same ledger
+			// generation it amends that boundary's record (one record per boundary and generation);
+			// after a genuine handoff (fork) it is the new generation's first record.
+			const prior = ledger.current();
+			const sameBoundary = prior !== undefined && prior.objectId === context.draft.objectId &&
+				prior.boundaryEpoch === context.draft.boundaryEpoch && prior.boundaryAnchorDigest === context.draft.boundaryAnchorDigest;
+			const boundaryKey = JSON.stringify([context.draft.objectId, context.draft.boundaryEpoch, context.draft.boundaryAnchorDigest]);
+			const amends = sameBoundary && roomRetentionLedgerRecordedAt.get(ledger) === boundaryKey;
+			const retired = roomRetentionRetiredIdentities(decisions);
+			const recorded = ledger.record(Object.freeze({ ...context.draft,
+				retired: sameBoundary ? Object.freeze([...new Set([...prior.retired, ...retired])]) : retired }),
 				roomRetentionLedgerLimits());
 			if (recorded.ok) {
 				roomRetentionLedgerHints.set(store, true);
-				observeRoomRetentionLedger(ledger, { action: "recorded", source: context.source, epoch, role });
+				roomRetentionLedgerRecordedAt.set(ledger, boundaryKey);
+				observeRoomRetentionLedger(ledger, { action: amends ? "amended" : "recorded", source: context.source, epoch, role });
 			} else {
 				// Over the byte cap the ledger was cleared whole: never trusted in part.
 				roomRetentionLedgerHints.delete(store);
