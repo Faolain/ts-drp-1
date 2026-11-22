@@ -10105,3 +10105,35 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 		});
 	});
 });
+
+describe("protected recovery role observation slices between its steps", () => {
+	// On Node the store answers synchronously, so after the bounded read the role image selection and
+	// both role authentications ran in one host task of a member lull (33 to 42 ms profiled). Each now
+	// starts after a background slice checkpoint; the final currency and floor checks are unchanged.
+	it("takes a background slice checkpoint before the role image selection and before each role authentication", () => {
+		const owner = ts.createSourceFile("observer.ts", declaration("observeCreatorProtectedRecoveryRoles"),
+			ts.ScriptTarget.Latest, true).statements[0] as ts.FunctionDeclaration;
+		const calls: ts.CallExpression[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+				["selectProtectedRoleImage", "authenticateRole"].includes(node.expression.text)) calls.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(owner.body!);
+		expect(calls.map((call) => (call.expression as ts.Identifier).text))
+			.toEqual(["selectProtectedRoleImage", "authenticateRole", "authenticateRole"]);
+		const isCheckpoint = (node: ts.Node | undefined): boolean => {
+			if (node === undefined || !ts.isBlock(node) || node.statements.length !== 2) return false;
+			const [turn, wait] = node.statements;
+			return ts.isVariableStatement(turn!) && /^const turn = backgroundCheckpoint\(\);$/.test(turn.getText()) &&
+				ts.isIfStatement(wait!) && /^if \(turn !== undefined\) await turn;$/.test(wait.getText());
+		};
+		for (const call of calls) {
+			let statement: ts.Node = call;
+			while (!ts.isBlock(statement.parent)) statement = statement.parent;
+			const block = statement.parent as ts.Block, index = block.statements.indexOf(statement as ts.Statement);
+			// The checkpoint is the statement right before the step, in the step's own block.
+			expect(isCheckpoint(block.statements[index - 1])).toBe(true);
+		}
+	});
+});
