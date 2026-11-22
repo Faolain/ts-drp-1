@@ -1,9 +1,9 @@
 import type { CreatorRecoveryPoolResult } from "./creator-recovery-pool.js";
 
 /**
- * Track Z: the recovery-pool lull a session schedules itself once per epoch (opt-in
- * `recoveryPoolScheduledLull`; the browser binding turns it on for new rooms on the room
- * database with retention). It requests the SAME explicit `maintainRecoveryPool()` right
+ * Track Z: the recovery-pool lull a session schedules itself once per epoch
+ * (`recoveryPoolScheduledLull`, on by default on every host since the owner's decision of
+ * 2026-11-22; an application may pass false). It requests the SAME explicit `maintainRecoveryPool()` right
  * after an adoption or install, so the lull joins the lifecycle FIFO behind the transition
  * that produced the epoch and runs before any later one, with no idle trigger.
  *

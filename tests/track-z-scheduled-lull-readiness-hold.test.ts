@@ -18,9 +18,10 @@ import type * as Binding from "../examples/v3-room/src/index.js";
 // one Writer). The creator's external floor is observed: while the creator adopts, every
 // readiness capture is held at its floor reservation for HOLD_MS, inside the preparation and
 // so inside its ingress hold. A lull that could run beside the preparation would start inside
-// an adoption, at least HOLD_MS before it returns. The binding is wrapped to turn the
-// scheduled lull on for the creator only (an explicit host never gets it by default), so every
-// `recovery-pool-lull` event observed is the creator's.
+// an adoption, at least HOLD_MS before it returns. The creator runs the scheduled lull by
+// default (owner decision 2026-11-22: on for every host); the binding is wrapped to opt the
+// Writer out (`recoveryPoolScheduledLull: false`), so every `recovery-pool-lull` event observed
+// is the creator's.
 
 vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 	const original = await importOriginal<typeof Binding>();
@@ -30,7 +31,7 @@ vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 			input: Parameters<typeof Binding.createV3RoomSession>[0]
 		): ReturnType<typeof Binding.createV3RoomSession> =>
 			original.createV3RoomSession(
-				input.creatorFinalitySigner === undefined ? input : { ...input, recoveryPoolScheduledLull: true }
+				input.creatorFinalitySigner === undefined ? { ...input, recoveryPoolScheduledLull: false } : input
 			),
 	};
 });

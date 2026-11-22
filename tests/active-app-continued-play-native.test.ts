@@ -471,10 +471,11 @@ it.skipIf(!enabled)(
 				directory,
 				network,
 				peerIds: network.peerIds,
-				// App mode opens its sessions as the shipped pages do: the browser binding turns the
-				// per-epoch scheduled lull on for every new room (examples/v3-room createV3RoomSession,
-				// the owner's choice of 2026-10-21). One lull per close is what keeps the pool turnover
-				// out of the close (Track 50); the SDK default on a Node host stays opt-in.
+				// App mode opens its sessions as the shipped pages do, with the per-epoch scheduled lull.
+				// One lull per close is what keeps the pool turnover out of the close (Track 50). Since
+				// the owner's decision of 2026-11-22 it is the SDK default on every host, so this explicit
+				// option is redundant; it stays to pin app mode's shape whatever the default (harness
+				// mode now runs with the default too).
 				...(rolloverMode === "app" ? { sessionOptions: { recoveryPoolScheduledLull: true } } : {}),
 				onAccepted: (receiver, digest, author) => {
 					// The creator's policy counts every vertex its room accepts (the shipped page's onAcceptedVertex).
