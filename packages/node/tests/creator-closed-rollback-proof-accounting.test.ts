@@ -3033,7 +3033,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 });
 
 describe("readiness-local journal geometry ownership", () => {
-	function fixture(sql: boolean) {
+	function fixture(sql: boolean, overrides: Record<string, unknown> = {}) {
 		const current = anchorMaterial(2), selected = current.scope, digest = "b".repeat(64);
 		const preimage = encodeCanonical({fixture: "already authenticated PRE"});
 		const header = sql ? {object_id: selected.objectId, epoch: selected.epoch, anchor_digest: selected.anchorDigest,
@@ -3079,8 +3079,9 @@ describe("readiness-local journal geometry ownership", () => {
 			},
 			creatorIssuanceMaintenanceObservationCarriers: (input: any) => [input.journal],
 			maintenanceWidthSum: (values: number[]) => values.reduce((sum, value) => sum + value, 0),
+			...overrides,
 		});
-		return {state, sourceFacts, selected, preparation, journal, run: () => prepare(sourceFacts, preparation, frame,
+		return {state, sourceFacts, selected, preparation, journal, frame, run: () => prepare(sourceFacts, preparation, frame,
 			{journal, snapshot: {}, ahe: {}, floorImage: {}, signingRows: []}, {reader}, async () => {
 				state.checks++; if (state.refuseFinal && state.checks === 3) throw Error("final original currency refused");
 			})};
@@ -3104,6 +3105,61 @@ describe("readiness-local journal geometry ownership", () => {
 		await expect(f.run()).rejects.toThrow("final original currency refused");
 		expect(f.state.projections).toBe(1); expect(f.state.programCommitted).toBe(false);
 		expect(f.sourceFacts.capacity).toEqual({});
+	});
+	// Track 50 residual: in a creator lull the sizing build ran as one host task (about 15 to 20 ms on
+	// the box, the longest lull task left). The readiness owner drives it in stages and takes a
+	// background slice turn between two stages; a frame revoked at that turn stops the build there.
+	it("drives the sizing build in stages with a background slice turn between them, and stops at a revoked frame", async () => {
+		const events: string[] = [];
+		const staged = (program: object) => function* (input: any) {
+			events.push("stage-1"); yield; events.push("stage-2"); yield; events.push("stage-3");
+			expect(input.capture.journalFrames).toHaveLength(2);
+			return {program, commit: () => {events.push("commit");}};
+		};
+		const program = {};
+		const sliced = fixture(true, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("turn"); return Promise.resolve();}});
+		const enroll = await sliced.run();
+		expect(enroll).toBeTypeOf("function");
+		expect(events).toEqual(["stage-1", "turn", "stage-2", "turn", "stage-3"]);
+		enroll!(); expect(events.at(-1)).toBe("commit");
+		// Outside a background slice (no turn due) the same stages run back to back.
+		events.length = 0;
+		const whole = fixture(false, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("no-turn"); return undefined;}});
+		expect(await whole.run()).toBeTypeOf("function");
+		expect(events).toEqual(["stage-1", "no-turn", "stage-2", "no-turn", "stage-3"]);
+		// A frame revoked during the turn: no later stage runs and nothing is published.
+		events.length = 0;
+		const revoked = fixture(true, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("turn"); revoked.frame.alive = false; return Promise.resolve();}});
+		expect(await revoked.run()).toBeUndefined();
+		expect(events).toEqual(["stage-1", "turn"]);
+		expect(revoked.state.checks).toBe(2); expect(revoked.sourceFacts.capacity).toEqual({});
+	});
+	it("yields the real sizing build only between its complete stages", () => {
+		const owner = ts.createSourceFile("builder.ts", declaration("buildCreatorOrdinaryFinishingResourceProgramForSizing"),
+			ts.ScriptTarget.Latest, true).statements[0] as ts.FunctionDeclaration;
+		expect(owner.asteriskToken).toBeDefined();
+		const outer = owner.body!.statements.find(ts.isTryStatement)!;
+		const yields: ts.YieldExpression[] = [];
+		const visit = (node: ts.Node): void => {if (ts.isYieldExpression(node)) yields.push(node); ts.forEachChild(node, visit);};
+		visit(owner.body!);
+		// Enough stage boundaries that no stage is a large share of the build.
+		expect(yields.length).toBeGreaterThanOrEqual(16);
+		for (const node of yields) {
+			// A bare statement in the build's own try block, or in the block that seals the compiled program.
+			expect(node.expression).toBeUndefined();
+			expect(ts.isExpressionStatement(node.parent)).toBe(true);
+			const block = node.parent.parent;
+			const sealing = ts.isBlock(block) && ts.isIfStatement(block.parent) && block.parent.parent === outer.tryBlock;
+			expect(block === outer.tryBlock || sealing).toBe(true);
+		}
+		// No yield inside a nested function, loop or callback (a stage is never split).
+		for (const node of yields) {
+			for (let at: ts.Node | undefined = node.parent; at !== undefined && at !== owner; at = at.parent)
+				expect(ts.isFunctionLike(at) || ts.isIterationStatement(at, false)).toBe(false);
+		}
 	});
 	it("uses prepared geometry in the real compiler while the unprepared path retains full public validation", () => {
 		const body = declaration("buildCreatorOrdinaryFinishingResourceProgramForSizing"), tree = ts.createSourceFile("builder.ts", body, ts.ScriptTarget.Latest, true);
