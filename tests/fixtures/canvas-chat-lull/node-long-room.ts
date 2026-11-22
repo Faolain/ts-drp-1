@@ -264,6 +264,12 @@ export interface RunHooks {
 	readonly probeLulls?: boolean;
 	/** Directory the room's native databases are created under (default: the OS temporary directory). */
 	readonly root?: string;
+	/**
+	 * Open both sessions with the SDK's default scheduled lull. Without it the driver's explicit
+	 * lulls are the only ones (the cadence every long-room test was written for), so each session
+	 * passes `recoveryPoolScheduledLull: false`.
+	 */
+	readonly scheduledLull?: boolean;
 }
 
 /** A task longer than this delays a 30 Hz movement tick by more than half its period. */
@@ -384,6 +390,7 @@ export async function runLongRoom(
 					track,
 					events: creatorEvents,
 					subscribe: subscribe("creator"),
+					...(hooks.scheduledLull === true ? {} : { scheduledLull: false as const }),
 				})
 			)
 		);
@@ -397,6 +404,7 @@ export async function runLongRoom(
 					track,
 					events: recipientEvents,
 					subscribe: subscribe("recipient"),
+					...(hooks.scheduledLull === true ? {} : { scheduledLull: false as const }),
 					relay: (request) => creator.dispatch(request),
 				})
 			)

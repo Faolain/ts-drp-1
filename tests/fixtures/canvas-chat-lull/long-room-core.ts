@@ -75,6 +75,11 @@ export interface RoleEnvironment {
 	subscribe?(listener: (event: Readonly<Record<string, unknown>>) => void): () => void;
 	/** Recipient: carries one material request to the creator's `dispatch`. */
 	relay?(request: string): Promise<string[]>;
+	/**
+	 * `false` opens the session without its scheduled lull (the driver calls every lull itself);
+	 * omitted, the session takes the SDK default (on, since the owner's decision of 2026-11-22).
+	 */
+	readonly scheduledLull?: false;
 }
 
 export interface LongRoomHost {
@@ -419,6 +424,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		migrationDatabaseNamespace: name,
 		initialLogicalTime: 3,
 		objectId,
+		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
 		publicKeyBytes: ed25519.getPublicKey(identity.seed),
 		roomHeadAuthority: floor,
 		signRegisteredVertexDigest: (digest: Uint8Array) => Promise.resolve(ed25519.sign(digest, identity.seed)),

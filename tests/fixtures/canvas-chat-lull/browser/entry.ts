@@ -68,6 +68,8 @@ window.canvasChatLullRole = Object.freeze({
 			track,
 			events,
 			subscribe,
+			// The driver calls every lull itself (see node-long-room.ts `RunHooks.scheduledLull`).
+			scheduledLull: false,
 			...(index === 1
 				? {
 						relay: (request: string): Promise<string[]> => {
