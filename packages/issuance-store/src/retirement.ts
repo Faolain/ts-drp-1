@@ -1,5 +1,6 @@
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
+import { canonicalEmptyRecordWidth, canonicalKeyWidth, isEmptyCanonicalRecord } from "./canonical-key-width.js";
 import {
 	applySettlementPlanEffect,
 	assertDurableIssueBatchEffects,
@@ -769,14 +770,15 @@ function unsignedRecordWidth(
 	const keys = Object.keys(known),
 		extra = Object.keys(unknown);
 	if (extra.some((key) => keys.includes(key))) throw invalid();
-	let width =
-		encodeCanonical(known, unsignedEncodingLimits).byteLength -
-		unsignedVaruintWidth(keys.length) +
-		unsignedVaruintWidth(keys.length + extra.length);
+	// The empty known record and every key are constants of the codec (canonical-key-width.ts).
+	const knownWidth = isEmptyCanonicalRecord(known)
+		? canonicalEmptyRecordWidth()
+		: encodeCanonical(known, unsignedEncodingLimits).byteLength;
+	let width = knownWidth - unsignedVaruintWidth(keys.length) + unsignedVaruintWidth(keys.length + extra.length);
 	for (const key of extra) {
 		const length = unknown[key];
 		if (length === undefined || !Number.isSafeInteger(length) || length < 0) throw invalid();
-		width += encodeCanonical(key).byteLength + length;
+		width += canonicalKeyWidth(key) + length;
 	}
 	if (!Number.isSafeInteger(width) || width > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 		throw issuanceRetirementRefusal("unsigned postimage exceeds byte bound");
@@ -2605,14 +2607,8 @@ export function issuanceRetirementImageBound(rows: IssuanceRetirementRows, objec
 	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
 	let width = 1 + unsignedVaruintWidth(keys.length) + charge;
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS)
-		width += issuanceRetirementKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
+		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
 	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
-	return width;
-}
-const issuanceRetirementKeyWidths = new Map<string, number>();
-function issuanceRetirementKeyWidth(key: string): number {
-	let width = issuanceRetirementKeyWidths.get(key);
-	if (width === undefined) issuanceRetirementKeyWidths.set(key, (width = encodeCanonical(key).byteLength));
 	return width;
 }
 
