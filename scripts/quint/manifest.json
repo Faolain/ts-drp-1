@@ -2435,6 +2435,63 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/ledger-held-target-law.qnt",
+			"modules": [
+				{
+					"main": "ledgerHeldTargetLaw",
+					"step": "step",
+					"tests": [
+						"amendRepeatTest",
+						"replaceRepeatTest",
+						"handoffRecordsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safetyAll"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixClosed",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"safety"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initPreCutFix",
+							"invariants": [
+								"safety"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initReplace",
+							"invariants": [
+								"recordLaw"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-turnover-token.qnt",
 			"modules": [
 				{
