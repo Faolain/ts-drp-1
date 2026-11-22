@@ -1,7 +1,11 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
-import { CREATOR_AUTHOR_SETTLEMENT_KIND } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import {
+	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND,
+	CREATOR_AUTHOR_SETTLEMENT_KIND,
+} from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { decodeCreatorReattachmentCheckpoint } from "@ts-drp/protocol-v3/creator-checkpoint";
+import { CREATOR_ISSUANCE_RETIREMENT_KIND } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import {
 	capturePromotionArray,
 	capturePromotionBytes,
@@ -259,5 +263,89 @@ describe("default recovery source opener decodes", () => {
 		// (3N), the carrier and cut records and two envelope reads: 7 + 1 + 21 + 2 + 2 = 33. Bound: the reconstruction's
 		// pass, ONE selection decode per candidate, the pin record and the two envelope reads = 2N + 3 (17).
 		expect(decodes).toBeLessThanOrEqual(2 * candidates.length + 3);
+	});
+
+	it("selects an ordinary historical source's evidence with one selection decode per candidate", () => {
+		// openCreatorOrdinaryHistoricalSnapshotSource selected the carrier, then the closed-cut evidence opener (its own
+		// reader) selected cut, QC and settlement, then the source selected the ACL and the projection again: three
+		// passes of N plus the opener's own. The protocol verifiers are controlled premises; the successor binding
+		// refuses, after every selection has run.
+		let settlements = 0,
+			bindings = 0;
+		const trust = {
+			objectId: "room",
+			currentEpoch: 4,
+			currentAnchorDigest: "h4",
+			genesisAnchorDigest: "h0",
+			profileId: "profile",
+		};
+		const opener = execute<(input: unknown) => unknown>(
+			`${[
+				"openCreatorTransitionClosedCutEvidenceOwned",
+				"openCreatorTransitionClosedCutEvidence",
+				"openCreatorOrdinaryHistoricalSnapshotSource",
+			]
+				.map(declaration)
+				.join("\n")}
+			openCreatorOrdinaryHistoricalSnapshotSource;`,
+			{
+				CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND,
+				CREATOR_AUTHOR_SETTLEMENT_KIND,
+				CREATOR_ISSUANCE_RETIREMENT_KIND,
+				canonicalCreatorDataRecord,
+				compareBytes,
+				createCreatorCanonicalSyntaxReader,
+				encodeCanonical,
+				exactCreatorTransitionOccurrence,
+				genuineRecoveryTrust: () => true,
+				inspectCreatorClosedCutSuccessorBinding: (): unknown => (bindings++, { ok: false }),
+				openCreatorSettlementSourceTrust: (): unknown => ({ ...trust }),
+				openCreatorTransitionSettlementOwned: (): unknown => (settlements++, { identity: { currentAclDigest: "acl" } }),
+				settlementProfileFor: (): string => "v1",
+				uniqueCreatorTransitionCandidate,
+			}
+		);
+		const pin = { kind: "drp-anchor-trust-state", objectId: "room", currentEpoch: 0, currentAnchorDigest: "h0" };
+		const anchor = encodeCanonical({ epoch: 4 }),
+			signature = new Uint8Array(64);
+		const records: unknown[] = [
+			{
+				...pin,
+				currentEpoch: 4,
+				currentAnchorDigest: "h4",
+				exactCanonicalCurrentAnchorPreimageBytes: anchor,
+				detachedCurrentAnchorSignature: signature,
+			},
+			{ kind: "drp-hard-epoch-cut", epoch: 3, objectId: "room", payload: new Uint8Array(512) },
+			{ kind: "drp-seal-qc", epoch: 3, phase: "commit", payload: new Uint8Array(512) },
+			{ kind: CREATOR_AUTHOR_SETTLEMENT_KIND, currentAclDigest: "acl", payload: new Uint8Array(512) },
+			{ kind: "drp-v3-latched-acl", epoch: 3, members: ["a", "b"] },
+			{ kind: "v3-live-generation-2", epoch: 4, payload: new Uint8Array(512) },
+			{ kind: "other", epoch: 3, payload: new Uint8Array(512) },
+		];
+		const candidates = records.map((value) => {
+			const bytes = encodeCanonical(value),
+				digest = digestBlob(bytes);
+			if (!digest.ok) throw Error("RECOVERY_SOURCE_DECODES_DIGEST");
+			return { bytes, ref: { digest: digest.value, byteLength: bytes.byteLength } };
+		});
+		let decodes = 0;
+		observeCanonicalCalls((kind) => {
+			if (kind === "decode") decodes++;
+		});
+		const result = opener({
+			creatorTrust: trust,
+			closure: { candidates, closure: candidates.map((value) => value.ref) },
+			exactCanonicalPinnedGenesisTrustStateRecordBytes: encodeCanonical(pin),
+		});
+		observeCanonicalCalls(undefined);
+		// The evidence opener ran to its settlement verifier and the source reached its successor binding.
+		expect(settlements).toBe(1);
+		expect(bindings).toBe(1);
+		expect(result).toBeUndefined();
+		// Before: the pin and carrier records (2), the source's carrier, ACL and projection selections (3N) and the
+		// evidence opener's own reader (N): 2 + 21 + 7 = 30. Bound: ONE selection decode per candidate plus the two
+		// records = N + 2 (9).
+		expect(decodes).toBeLessThanOrEqual(candidates.length + 2);
 	});
 });
