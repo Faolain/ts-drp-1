@@ -5399,7 +5399,10 @@ const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, reco
 	ownFenceScans: 0, ownFenceAuthentications: 0, dependencyTurnCensusReads: 0, maxDependencyTurnCensusReads: 0,
 	// A drain's batched preparation turns (withActiveRebaseDependencies with a source batch), and the
 	// complete census reads their own holds made (each one classifies every active source again).
-	preparationTurns: 0, preparationTurnCensusReads: 0};
+	preparationTurns: 0, preparationTurnCensusReads: 0,
+	// Native replacement custody checks (LocalReplacementCustody.check: the AHE head, every held
+	// reservation and the whole-floor image read again), wherever they are made.
+	replacementCustodyChecks: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
@@ -16420,6 +16423,7 @@ async function acquireLocalReplacementCustody(
 		const parsed = parseStorageObjectId(objectId);
 		if (!parsed.ok) throw new TypeError("replacement object is invalid");
 		const check = async (): Promise<void> => {
+			v3SettlementWorkCounts.replacementCustodyChecks += 1;
 			if (released || !currentRegistration(registration)) throw new TypeError("replacement custody owner is stale");
 			// Complete dependency authentication remains the original bounded reader's
 			// job below. Retain its native all-store exclusion, not another blob copy.
