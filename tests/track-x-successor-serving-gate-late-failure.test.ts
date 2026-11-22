@@ -51,6 +51,7 @@ const shutdown = async () => { closed = true; }, throwAfterJoinedCleanup = async
 const publishAccepted = async () => {}, drainRebaseOutbox = async () => {};
 const enqueueLifetimeTransition = (task) => Promise.resolve().then(task), assertSessionOpen = () => {};
 let redirectPromise, redirectedSession, scheduledLulls;
+const scheduleHeldLull = () => scheduledLulls?.schedule();
 const performCreatorSuccessorAdoption = async () => {
 ${source.slice(tailStart, wrapperStart)}
 ${source.slice(wrapperStart, wrapperEnd)}

@@ -208,6 +208,7 @@ import {
 	creatorCloseRetirementResumeRequired,
 	creatorRecoveryPoolPressure,
 	type CreatorEarlyTurnoverToken,
+	type CreatorRecoveryPoolOptions,
 	type CreatorRecoveryPoolResult,
 } from "./internal/creator-recovery-pool.js";
 import { encodeCreatorCloseMembership } from "./internal/creator-close-membership.js";
@@ -240,7 +241,7 @@ const runtimeReleaseOwners = new WeakMap<
 		releaseHeaderCustodyForSuccessorInstall(): Promise<void>;
 		prepareOrdinaryReadiness(): Promise<void>;
 		holdIngressForReadiness(): Promise<(successful: boolean) => void>;
-		maintainRecoveryPool(): Promise<CreatorRecoveryPoolResult>;
+		maintainRecoveryPool(options?: CreatorRecoveryPoolOptions): Promise<CreatorRecoveryPoolResult>;
 	}
 >();
 let creatorCloseRegistrationResolver: ((plane: V3PlaneHandle) => unknown) | undefined;
@@ -2489,7 +2490,7 @@ async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3Creato
 	input: BindCreatorLiveCloseInput, actor: CreatorActor, generationCount: number,
 	seal: () => Promise<CreatorSnapshotRecoveryCloseHold | undefined>, acknowledgeCompletedJournalDrain = false,
 	requireClosedWorkflowCompletion = false, currentTrust?: CurrentAnchorTrust,
-	beforePass?: () => Promise<void>): Promise<"complete"> {
+	beforePass?: () => Promise<boolean>): Promise<"complete"> {
 	if (input.promotionContext === undefined) throw new TypeError("creator retirement authority is unavailable");
 	const signingRead = await actor.captureRetirementOwners().acquireEvidence();
 	const signingEpochs = new Set<number>();
@@ -2521,8 +2522,10 @@ async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3Creato
 			// The prior pass joined its readers and effects. A fresh hold below
 			// supplies all authority for the next bounded maintenance pass.
 			await yieldToHost();
-			// The prior pass joined: a boundary of an opt-in lull (observation only).
-			await beforePass?.();
+			// The prior pass joined: a boundary of an opt-in lull. A close waiting behind the lull
+			// stops it here only where that close would be clean (Track 49); every pass already
+			// run is complete, joined and acknowledged, and the release below joins this job.
+			if (await beforePass?.() === true) return "complete";
 			const closeHold = await seal();
 			const checkpoint = await maintenance.reconcile(closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion);
 			if (checkpoint !== "fresh-summary-required") return checkpoint;
@@ -5176,7 +5179,7 @@ export async function bindCreatorLiveClose(
 					// Explicit opt-in early turnover (soft watermark). The close keeps its
 					// original inline maintenance as the hard-cap backstop; this only lets a
 					// caller pay for the SAME original reconciliation at a quiescent lull.
-					maintainRecoveryPool: async (): Promise<CreatorRecoveryPoolResult> => {
+					maintainRecoveryPool: async (options?: CreatorRecoveryPoolOptions): Promise<CreatorRecoveryPoolResult> => {
 						const available = (): boolean => !stopping && !maintenanceClosing && lifecycle === "active" &&
 							!dependenciesReleased && dependencyReleaseTask === undefined && acquisitionTask === undefined &&
 							promotedEpoch === undefined && maintenanceReleaseFailure === undefined && !actor.status().terminal;
@@ -5215,16 +5218,31 @@ export async function bindCreatorLiveClose(
 							return !creatorCloseRetirementResumeRequired({reconciliationPending: false, reconstructionPresent: false,
 								intent: control.value, currentEpoch, ...(token === undefined ? {} : {earlyTurnover: token})});
 						};
-						// Each boundary of this lull (a bounded pass, the ledger decision, the readiness
-						// capture) and whether a close admitted there would be clean. Observation only:
-						// the point reads run only with an observer installed.
-						const observeStep = async (step: "pass" | "ledger" | "capture"): Promise<void> => {
+						// Track 49: a close waiting behind this lull (yieldTo) stops it at its next boundary
+						// (a bounded pass, the ledger decision, the readiness capture), but only where that
+						// close would be clean. The rest is headroom the session owes after that rollover,
+						// never the close's own work. Never on a resume run.
+						const yieldTo = options?.yieldTo;
+						let preempted = false, worked = false;
+						const boundary = async (step: "pass" | "ledger" | "capture", resumeRun: boolean): Promise<boolean> => {
+							let observer: unknown;
+							try { observer = Reflect.get(globalThis, "__warmProofEvent"); } catch { observer = undefined; }
+							const waiting = !resumeRun && yieldTo?.() === true;
+							// The point reads run only for a waiting close or an observer.
+							const clean = waiting || typeof observer === "function" ? await closeClean() : false;
+							const stop = waiting && clean;
+							// A step that runs, or the boundary where the waiting close stopped the lull.
 							try {
-								const observer = Reflect.get(globalThis, "__warmProofEvent");
-								if (typeof observer !== "function") return;
-								const clean = await closeClean();
-								observer({kind: "recovery-pool-lull-step", epoch: currentEpoch, step, closeClean: clean});
+								if (typeof observer === "function")
+									observer(stop ? {kind: "recovery-pool-lull-preempted", epoch: currentEpoch, step} :
+										{kind: "recovery-pool-lull-step", epoch: currentEpoch, step, closeClean: clean, waiting});
 							} catch { /* Observation cannot alter maintenance. */ }
+							if (stop) {
+								preempted = true;
+								return true;
+							}
+							if (step !== "capture") worked = true;
+							return false;
 						};
 						if (!available() || maintenanceJobs.size !== 0 || promotionSource !== undefined || recoverySource !== undefined)
 							return busy;
@@ -5245,7 +5263,7 @@ export async function bindCreatorLiveClose(
 									// Slice 14b stage 2: an opted-in room host decides this boundary from its
 									// plane's verified-fact ledger when it can; otherwise the original below.
 									if (!requireClosedWorkflowCompletion && input.promotionContext !== undefined) {
-										await observeStep("ledger");
+										if (await boundary("ledger", false)) return "complete" as const;
 										const ledger = await reconcileCreatorRoomRetentionFromLedger({...input.promotionContext,
 											objectId: registration.objectId, store: registration.store,
 											snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
@@ -5263,7 +5281,8 @@ export async function bindCreatorLiveClose(
 										generations.value.generations.length, async () => {
 											if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 											return seal();
-										}, true, requireClosedWorkflowCompletion, registration.currentTrust, () => observeStep("pass"));
+										}, true, requireClosedWorkflowCompletion, registration.currentTrust,
+										() => boundary("pass", requireClosedWorkflowCompletion));
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 									return checkpoint;
 								}), {deferrable: true, after: () => runInBackgroundLane(async () => {
@@ -5275,7 +5294,18 @@ export async function bindCreatorLiveClose(
 									earlyTurnover = control === undefined ? undefined :
 										captureCreatorEarlyTurnoverToken(registration.currentTrust.currentEpoch, control.value);
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									await observeStep("capture");
+									// The readiness capture is an optional warm hint the waiting close does not use
+									// (its adoption prepares the successor's): a preempted lull leaves it. With no
+									// pass run, the prior hint is restored, as for a deferred boundary.
+									if (preempted || await boundary("capture", false)) {
+										if (!worked) {
+											ordinaryProofSource = priorOrdinarySource;
+											ordinaryTemplateReady = priorOrdinarySource !== undefined &&
+												creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, resourceBound);
+										}
+										detached = false;
+										return;
+									}
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 									// Same cold readiness capture the original boundary uses after maintenance.
 									await registration.prepareOrdinaryNativeMetadataForReadiness();
@@ -5294,7 +5324,7 @@ export async function bindCreatorLiveClose(
 									creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, input.readOrdinaryApplicationResourceBound);
 								return busy;
 							}
-							return Object.freeze({kind: "maintained"});
+							return Object.freeze(preempted ? {kind: "maintained" as const, preempted: true as const} : {kind: "maintained" as const});
 						} catch (cause) {
 							if (detached) { ordinaryProofSource = undefined; ordinaryTemplateReady = false; }
 							earlyTurnover = undefined;
@@ -5421,11 +5451,11 @@ export async function prepareCreatorOrdinaryReadiness(plane: object): Promise<vo
 /** Explicit opt-in early recovery-pool turnover at a caller-chosen quiescent lull.
  * The close's inline maintenance remains the hard-cap backstop; this grants no
  * authority and an unavailable or busy owner is reported, never forced. */
-export async function maintainCreatorRecoveryPool(plane: object): Promise<CreatorRecoveryPoolResult> {
+export async function maintainCreatorRecoveryPool(plane: object, options?: CreatorRecoveryPoolOptions): Promise<CreatorRecoveryPoolResult> {
 	const owner = runtimeReleaseOwners.get(plane as V3PlaneHandle);
 	if (owner === undefined || bindings.get(plane as V3PlaneHandle) === undefined)
 		return Object.freeze({kind: "deferred", reason: "unsupported"});
-	return owner.maintainRecoveryPool();
+	return owner.maintainRecoveryPool(options);
 }
 
 /** Joins only the original bound close's source custody before successor native

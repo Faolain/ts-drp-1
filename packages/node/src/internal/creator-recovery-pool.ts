@@ -1,11 +1,25 @@
 import { encodeAheRetirementControl, type AheRetirementControl } from "@ts-drp/storage";
 
-/** Outcome of an explicit, opt-in recovery-pool maintenance boundary. */
+/**
+ * Outcome of an explicit, opt-in recovery-pool maintenance boundary. `preempted`: a waiting
+ * close stopped the lull at a boundary where that close runs no turnover (Track 49); the
+ * session owes the rest of the lull right after that rollover.
+ */
 export type CreatorRecoveryPoolResult = Readonly<
-	| { kind: "maintained" }
+	| { kind: "maintained"; preempted?: true }
 	| { kind: "not-needed" }
 	| { kind: "deferred"; reason: "busy" | "unsupported" }
 >;
+
+/** Scheduling hints a session passes to its creator's lull. They grant nothing. */
+export type CreatorRecoveryPoolOptions = Readonly<{
+	/**
+	 * Read at each boundary of the lull (before a bounded pass, the ledger decision or the
+	 * readiness capture): a close is waiting behind this lull. The lull then stops, but only
+	 * where that close would be clean by its own triggers (capacity, scopes, resume rule).
+	 */
+	yieldTo?(): boolean;
+}>;
 
 /**
  * Soft watermark: the bounded pool is full (the next close would have to turn it

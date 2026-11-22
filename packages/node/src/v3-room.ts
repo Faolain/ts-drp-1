@@ -6730,20 +6730,33 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// request is held until the next lifecycle admission, so the export of the successor an
 	// adoption produced is admitted ahead of the lull and the offer is not published behind a
 	// pool turnover; every other admission flushes the held lull first.
-	const scheduledLulls =
-		input.recoveryPoolScheduledLull === true
-			? createScheduledRecoveryPoolLull({
-					epoch: () => (activeHandle === undefined ? undefined : session.authority()?.epoch),
-					request: () => session.maintainRecoveryPool(),
-					now: () => performance.now(),
-					defer: (callback) => {
-						const handle = setTimeout(callback, 0);
-						// Never keep a host process alive for optional maintenance.
-						(handle as { unref?: () => void }).unref?.();
-						return () => clearTimeout(handle);
-					},
-				})
-			: undefined;
+	const createHeldLull = (): ReturnType<typeof createScheduledRecoveryPoolLull> =>
+		createScheduledRecoveryPoolLull({
+			epoch: () => (activeHandle === undefined ? undefined : session.authority()?.epoch),
+			request: () => session.maintainRecoveryPool(),
+			now: () => performance.now(),
+			defer: (callback) => {
+				const handle = setTimeout(callback, 0);
+				// Never keep a host process alive for optional maintenance.
+				(handle as { unref?: () => void }).unref?.();
+				return () => clearTimeout(handle);
+			},
+		});
+	const scheduledLulls = input.recoveryPoolScheduledLull === true ? createHeldLull() : undefined;
+	// Track 49: a creator lull that a waiting close preempted owes the rest right after that
+	// rollover. It is requested after the next adoption and held exactly like the scheduled lull
+	// (the export goes ahead of it; every other admission requests it first). With the scheduled
+	// lull on, that epoch's scheduled lull is the owed one.
+	const heldLulls = scheduledLulls ?? createHeldLull();
+	let creatorLullOwed = false;
+	// Creator closes requested and not yet started (sealEpochNow): a creator lull ahead of them in
+	// the FIFO yields at its next safe boundary.
+	let sealsWaiting = 0;
+	const scheduleHeldLull = (): void => {
+		const owed = creatorLullOwed;
+		creatorLullOwed = false;
+		if (scheduledLulls !== undefined || owed) heldLulls.schedule();
+	};
 	// Holds new local issues while an explicit recovery-pool boundary or the creator's ordinary
 	// readiness owns the plane.
 	let poolMaintenanceBarrier: Promise<void> | undefined;
@@ -6757,7 +6770,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		transition: () => Promise<Result>,
 		aheadOfScheduledLull = false
 	): Promise<Result> => {
-		if (!aheadOfScheduledLull) scheduledLulls?.flush();
+		if (!aheadOfScheduledLull) heldLulls.flush();
 		const dispatch = (): Promise<Result> => {
 			localOwner?.assertCurrent();
 			const selected = lifetimeTransitionTail.then(() => { localOwner?.assertCurrent(); return transition(); });
@@ -6773,7 +6786,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		try {
 			return localOwner === undefined ? dispatch() : localOwner.lease.admit(dispatch);
 		} finally {
-			if (aheadOfScheduledLull) scheduledLulls?.flush();
+			if (aheadOfScheduledLull) heldLulls.flush();
 		}
 	};
 	const boundedMigrationCreatorInvite = (value: unknown): string => {
@@ -10492,7 +10505,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return redirectedSession.adoptCreatorSuccessor();
 			}
 			await asHostForeground(() => performCreatorSuccessorAdoption());
-			scheduledLulls?.schedule();
+			scheduleHeldLull();
 		}));
 		const shared = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
@@ -10946,7 +10959,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// install met the closing plane. Ask the creator for the successor's retained
 			// history once, now that the successor plane admits it.
 			requestMissingRetainedHistory();
-			scheduledLulls?.schedule();
+			scheduleHeldLull();
 		});
 		const shared: Promise<void> = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
@@ -11015,7 +11028,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			if (primary !== undefined)
 				throw primary instanceof TypeError ? primary : new TypeError("creator promotion failed", { cause: primary });
-			scheduledLulls?.schedule();
+			scheduleHeldLull();
 		});
 	};
 	const closeSession = (): Promise<void> => {
@@ -11025,7 +11038,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// Moves carried to an install that will not come now go out with the close's drain.
 		if (carryHolds) releaseHeldIssues();
 		autoPoolMaintenance?.stop();
-		scheduledLulls?.cancel();
+		heldLulls.cancel();
 		if (lullRetry !== undefined) clearTimeout(lullRetry);
 		interruptedCloseRetry?.stop();
 		closePresentation();
@@ -11096,9 +11109,29 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		};
 	}
 	// One creator close of the current epoch, in the lifetime FIFO. A creator restore currency check
-	// decides first (sealing signs with the finality key); a refused creator never seals.
-	const sealEpochNow = (): Promise<CreatorLiveCloseResult> =>
+	// decides first (sealing signs with the finality key); a refused creator never seals. From its
+	// request until its transition starts it is counted in `sealsWaiting`, so a creator lull ahead of
+	// it in the FIFO yields at its next safe boundary (Track 49).
+	const sealEpochNow = (): Promise<CreatorLiveCloseResult> => {
+		let waiting = true;
+		sealsWaiting += 1;
+		const started = (): void => {
+			if (!waiting) return;
+			waiting = false;
+			sealsWaiting -= 1;
+		};
+		let closing: Promise<CreatorLiveCloseResult>;
+		try {
+			closing = sealEpochInFifo(started);
+		} catch (error) {
+			started();
+			throw error;
+		}
+		return closing.finally(started);
+	};
+	const sealEpochInFifo = (started: () => void): Promise<CreatorLiveCloseResult> =>
 		afterCreatorRestoreDecision(() => enqueueLifetimeTransition(async () => {
+			started();
 			if (redirectPromise !== undefined) await redirectPromise;
 			if (redirectedSession !== undefined) return redirectedSession.sealEpoch();
 			assertSessionOpen();
@@ -11696,7 +11729,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							assertSessionOpen();
 							const plane = activeHandle;
 							if (plane === undefined) return Object.freeze({kind: "deferred", reason: "unsupported"});
-							return await maintainCreatorRecoveryPool(plane);
+							const result = await maintainCreatorRecoveryPool(plane, { yieldTo: () => sealsWaiting > 0 });
+							// A waiting close preempted it: the rest runs right after that rollover.
+							if (result.kind === "maintained" && result.preempted === true) creatorLullOwed = true;
+							return result;
 						} finally {
 							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
 							open();
