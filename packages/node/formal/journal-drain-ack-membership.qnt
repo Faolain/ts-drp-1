@@ -57,61 +57,96 @@ module journalDrainAckMembership {
   //   initAckDefers - candidate C: settle passes skip the acknowledgement while a completed prefix
   //                   holds a witness: violates noExtraHold.
   //   initEager    - mutant, a lull sheds the witness without a completed drain: violates noEarly.
+  //
+  // Leaked witnesses (fix/browser-readback-fence, item 2). A store whose acknowledgement was written
+  // before B kept the witness of a drained scope and owes nothing, so no later plan or owed list names
+  // it (initLegacy: gone, no rows, witness present, nothing owed). Releasing it needs another scope's
+  // drain: `other` is another closed scope whose entries a turnover drains (its consumer goes at the
+  // start of any epoch); `mine` says the completed drain's plan names this scope. With `release`, an
+  // acknowledgement also owes every leaked witness it finds in the journal image: the header keeps its
+  // witness, no rows and a next sequence above zero (here: gone, not rows, member), and the completed
+  // checkpoint refuses it. The next genuine mutation sheds it as any owed scope.
+  //   ackReleases - no acknowledgement leaves a leaked witness un-owed.
+  //   initLegacy        - B as landed, from the leaked state: violates ackReleases.
+  //   initLegacyRelease - B plus the release, from the leaked state: ackReleases, noEarly,
+  //                       ackKeepsImage, noExtraHold and drainIntact hold (released is not claimed: an
+  //                       acknowledgement needs another drain and a lull that runs before the install).
+  //   initOwedRelease   - B plus the release from the start: every property holds.
   pure val K = 2
 
-  type Mode = { ackSheds: bool, drainSheds: bool, owe: bool, ackDefers: bool, eager: bool }
-  pure val CURRENT: Mode = { ackSheds: false, drainSheds: false, owe: false, ackDefers: false, eager: false }
+  type Mode = { ackSheds: bool, drainSheds: bool, owe: bool, ackDefers: bool, eager: bool, release: bool }
+  pure val CURRENT: Mode = { ackSheds: false, drainSheds: false, owe: false, ackDefers: false, eager: false,
+                             release: false }
 
   type S = { gone: bool, rows: bool, drain: bool, owed: bool, member: bool, ackChanged: bool, held: bool,
-             broken: bool }
+             broken: bool, other: bool, mine: bool, leakAcked: bool }
 
   var mode: Mode
   var s: S
   var epochs: int
 
-  action start(m: Mode): bool = all {
-    mode' = m,
-    s' = { gone: false, rows: true, drain: false, owed: false, member: true, ackChanged: false, held: false,
-           broken: false },
-    epochs' = 0,
-  }
+  pure val FRESH: S = { gone: false, rows: true, drain: false, owed: false, member: true, ackChanged: false,
+                        held: false, broken: false, other: false, mine: false, leakAcked: false }
+  action startFrom(m: Mode, x: S): bool = all { mode' = m, s' = x, epochs' = 0 }
+  action start(m: Mode): bool = startFrom(m, FRESH)
   action initCurrent = start(CURRENT)
   action initAckSheds = start({ ...CURRENT, ackSheds: true })
   action initDrainSheds = start({ ...CURRENT, drainSheds: true })
   action initOwed = start({ ...CURRENT, owe: true })
   action initAckDefers = start({ ...CURRENT, ackDefers: true })
   action initEager = start({ ...CURRENT, eager: true })
+  pure val LEAKED: S = { ...FRESH, gone: true, rows: false }
+  action initLegacy = startFrom({ ...CURRENT, owe: true }, LEAKED)
+  action initLegacyRelease = startFrom({ ...CURRENT, owe: true, release: true }, LEAKED)
+  action initOwedRelease = start({ ...CURRENT, owe: true, release: true })
+
+  // This scope's witness, drained and named by nothing (no completed plan names it, nothing owes it).
+  pure def leaked(x: S): bool = x.gone and not(x.rows) and x.member and not(x.owed) and not(x.drain and x.mine)
 
   // A turnover drains a collectible scope to completion (candidate A sheds in that batch).
   pure def drainStep(m: Mode, x: S): S =
     // A completed drain the control still holds whose prefix header already changed: every pass
     // until the acknowledgement or the next mutation rebuilds its source from that header (sticky).
-    if (x.gone and x.rows) { ...x, rows: false, drain: true, broken: x.broken or (m.drainSheds and x.member),
+    if (x.gone and x.rows) { ...x, rows: false, drain: true, mine: true, other: false,
+                             broken: x.broken or (m.drainSheds and x.member),
                              member: if (m.drainSheds) false else x.member }
+    // Another scope's entries only: a completed drain whose plan does not name this scope.
+    else if (x.other and not(x.drain)) { ...x, other: false, drain: true, mine: false }
     else x
+
+  // The acknowledgement: the drain record goes; B owes the plan's scope; the release owes a leak.
+  pure def acknowledge(m: Mode, x: S): S = {
+    val owesMine = m.owe and x.mine and x.member
+    val owesLeak = m.release and leaked(x)
+    val after = { ...x, drain: false, mine: false, owed: x.owed or owesMine or owesLeak }
+    { ...after, leakAcked: x.leakAcked or leaked(after) }
+  }
 
   // The member lull's settle passes: drain, then acknowledge the completed drain.
   pure def lull(m: Mode, x: S): S = {
     val d = drainStep(m, x)
     val eager = if (m.eager) { ...d, member: false } else d
     if (not(eager.drain)) eager
-    else if (m.ackDefers and eager.member) { ...eager, held: true }
-    else if (m.ackSheds) { ...eager, drain: false, member: false, ackChanged: eager.ackChanged or eager.member }
-    else if (m.owe) { ...eager, drain: false, owed: eager.owed or eager.member }
-    else { ...eager, drain: false }
+    else if (m.ackDefers and eager.member and eager.mine) { ...eager, held: true }
+    else if (m.ackSheds and eager.mine) { ...eager, drain: false, mine: false, member: false,
+                                          ackChanged: eager.ackChanged or eager.member }
+    else acknowledge(m, eager)
   }
 
   // The install: its turnover drains (and leaves the completed drain), then its genuine mutation
   // advances the control, shedding a completed drain's prefix headers (and, B, the owed ones).
   pure def install(m: Mode, x: S): S = {
     val d = drainStep(m, x)
-    if (d.drain or d.owed) { ...d, drain: false, owed: false, member: false } else d
+    if (d.drain or d.owed)
+      { ...d, drain: false, mine: false, owed: false, member: d.member and not((d.drain and d.mine) or d.owed) }
+    else d
   }
 
   action epoch = {
     nondet goes = Set(true, false).oneOf()
     nondet lullFirst = Set(true, false).oneOf()
-    val x = { ...s, gone: s.gone or goes }
+    nondet otherGoes = Set(true, false).oneOf()
+    val x = { ...s, gone: s.gone or goes, other: s.other or otherGoes }
     val after = if (lullFirst) install(mode, lull(mode, x)) else lull(mode, install(mode, x))
     all {
       s' = after,
@@ -127,5 +162,17 @@ module journalDrainAckMembership {
   val ackKeepsImage = not(s.ackChanged)
   val noExtraHold = not(s.held)
   val drainIntact = not(s.broken)
-  val safety = and { released, noEarly, ackKeepsImage, noExtraHold, drainIntact }
+  val ackReleases = not(s.leakAcked)
+  val safety = and { released, noEarly, ackKeepsImage, noExtraHold, drainIntact, ackReleases }
+  val legacySafety = and { noEarly, ackKeepsImage, noExtraHold, drainIntact, ackReleases }
+
+  // The leak, an epoch in which another scope drains and the lull runs first, then the next epoch's install.
+  run legacyLeakKeptTest = initLegacy.then(all { s' = lull(mode, { ...s, other: true }), mode' = mode, epochs' = epochs })
+    .then(all { assert(s.member and not(s.owed) and not(ackReleases)), s' = s, mode' = mode, epochs' = epochs })
+  run legacyReleaseTest = initLegacyRelease.then(all { s' = lull(mode, { ...s, other: true }), mode' = mode, epochs' = epochs })
+    .then(all { assert(s.owed and ackReleases), s' = install(mode, s), mode' = mode, epochs' = epochs })
+    .then(all { assert(not(s.member) and not(s.owed) and legacySafety), s' = s, mode' = mode, epochs' = epochs })
+  // A witness still needed (consumer present) is never owed by the release.
+  run releaseKeepsNeededTest = initOwedRelease.then(all { s' = lull(mode, { ...s, other: true }), mode' = mode, epochs' = epochs })
+    .then(all { assert(s.member and not(s.owed) and safety), s' = s, mode' = mode, epochs' = epochs })
 }

@@ -2549,6 +2549,85 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/journal-drain-ack-membership.qnt",
+			"modules": [
+				{
+					"main": "journalDrainAckMembership",
+					"step": "step",
+					"tests": [
+						"legacyLeakKeptTest",
+						"legacyReleaseTest",
+						"releaseKeepsNeededTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "initOwed",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initOwedRelease",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initLegacyRelease",
+							"invariants": [
+								"legacySafety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLegacy",
+							"invariants": [
+								"ackReleases"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCurrent",
+							"invariants": [
+								"released"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAckSheds",
+							"invariants": [
+								"ackKeepsImage"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDrainSheds",
+							"invariants": [
+								"drainIntact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAckDefers",
+							"invariants": [
+								"noExtraHold"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initEager",
+							"invariants": [
+								"noEarly"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/ledger-held-target-law.qnt",
 			"modules": [
 				{
