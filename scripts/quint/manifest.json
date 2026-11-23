@@ -2472,6 +2472,81 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/journal-drain-ack-membership.qnt",
+			"modules": [
+				{
+					"main": "journalDrainAckMembership",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "initOwed",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "candidate B (landed, cb78ab115): every property holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initCurrent",
+							"invariants": [
+								"released"
+							],
+							"maxSteps": 12,
+							"claim": "the code before candidate B: the lull acknowledges first and the witness stays"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckSheds",
+							"invariants": [
+								"ackKeepsImage"
+							],
+							"maxSteps": 12,
+							"claim": "7999dc875 (reverted): the acknowledgement sheds and changes the journal image"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrainSheds",
+							"invariants": [
+								"drainIntact"
+							],
+							"maxSteps": 12,
+							"claim": "candidate A: the completing batch sheds a prefix header the drain source needs"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckDefers",
+							"invariants": [
+								"noExtraHold"
+							],
+							"maxSteps": 12,
+							"claim": "candidate C: the settle passes leave the completed drain unacknowledged"
+						},
+						{
+							"kind": "violate",
+							"init": "initEager",
+							"invariants": [
+								"noEarly"
+							],
+							"maxSteps": 12,
+							"claim": "mutant: a lull sheds the witness without a completed drain"
+						},
+						{
+							"kind": "verify",
+							"init": "initOwed",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{
