@@ -4193,6 +4193,171 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/sizing-build-slicing.qnt",
+			"modules": [
+				{
+					"main": "sizingBuildSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 40,
+							"claim": "the fix: the build sliced between its stages at the 4 ms slice"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 40,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initCoarse",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 40,
+							"claim": "a coarse stage breaks only taskBound"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoRevoke",
+							"invariants": [
+								"noPublishRevoked"
+							],
+							"maxSteps": 40,
+							"claim": "the owner's final check still refuses to publish a revoked frame"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 40,
+							"claim": "before the fix: the build in one host task"
+						},
+						{
+							"kind": "violate",
+							"init": "initCoarse",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: one stage costs more than BOUND - SLICE + 1"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a stage reads the live source state"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a stage reads the live source state"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noDup"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevoke",
+							"invariants": [
+								"noStageAfterRevoke"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: no frame check after a turn"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: a build that turned mid-way and finished",
+							"maxSteps": 40
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/skip-scope-carrier.qnt",
 			"modules": [
 				{
