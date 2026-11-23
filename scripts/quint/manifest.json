@@ -6778,10 +6778,10 @@
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 5,
+							"maxSteps": 7,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "CI depth 5 steps (9 s on a boat large box); the recorded proof is 8 steps (36 min, formal/README.md); reduced to fit the 1800 s nightly budget"
+							"claim": "CI depth 7 steps (374 s on a boat large box); the recorded proof is 8 steps (36 min, formal/README.md); reduced to fit the 1800 s nightly budget"
 						}
 					]
 				}
