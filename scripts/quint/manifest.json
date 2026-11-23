@@ -6712,6 +6712,81 @@
 			]
 		},
 		{
+			"file": "packages/room-worker/formal/room-worker-bridge.qnt",
+			"modules": [
+				{
+					"main": "roomWorkerBridge",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 30,
+							"claim": "the bridge: no unadmitted display, read-your-writes, display currency, lifecycle FIFO, page order"
+						},
+						{
+							"kind": "violate",
+							"init": "initReplyBeforeFlush",
+							"invariants": [
+								"readYourWrites"
+							],
+							"maxSteps": 30,
+							"claim": "the result is posted before the pending stream value"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSessionCheck",
+							"invariants": [
+								"displayCurrency"
+							],
+							"maxSteps": 30,
+							"claim": "the page handles a dead worker's messages"
+						},
+						{
+							"kind": "violate",
+							"init": "initOptimisticDisplay",
+							"invariants": [
+								"noUnadmittedDisplay"
+							],
+							"maxSteps": 30,
+							"claim": "the page renders a move when it posts it"
+						},
+						{
+							"kind": "violate",
+							"init": "initEmitAfterClosed",
+							"invariants": [
+								"lifecycleFifo"
+							],
+							"maxSteps": 30,
+							"claim": "the worker's emit is not gated on closed"
+						},
+						{
+							"kind": "violate",
+							"init": "initReorderCommands",
+							"invariants": [
+								"pageOrder"
+							],
+							"maxSteps": 30,
+							"claim": "the worker runs any queued command"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/seal/formal/seal-pacemaker-admission.qnt",
 			"modules": [
 				{
