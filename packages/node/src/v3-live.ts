@@ -3449,6 +3449,29 @@ const ingressCapacityRefusalListeners = new WeakMap<object, (reason: string) => 
 export function bindV3IngressCapacityRefusalListener(sink: object, listener: (reason: string) => void): void {
 	ingressCapacityRefusalListeners.set(sink, listener);
 }
+
+/** Room-local observers of received copies the plane dropped at a bound or a hold, keyed by the plane's admitted sink. */
+const ingressCopyRefusalObservers = new WeakMap<object, () => void>();
+
+/**
+ * Observes every received copy a plane of the room drops unread at a bound or a hold: the bounded input
+ * pool (capture or gossip queue), a closing gate that drops instead of queueing, a carry that cannot take
+ * a late row, and the retained-bootstrap gossip hold. Observation only: it grants nothing, and the copy is
+ * not retained; a room uses it to decide whether its recipient lull asks for retained history (R0).
+ * @param sink - The admitted-vertex sink the room activates its planes with.
+ * @param observer - Called once per dropped copy; its failures are ignored.
+ */
+export function bindV3IngressCopyRefusalObserver(sink: object, observer: () => void): void {
+	ingressCopyRefusalObservers.set(sink, observer);
+}
+
+function observeIngressCopyRefused(registration: V3PlaneRegistration): void {
+	try {
+		ingressCopyRefusalObservers.get(registration.onAdmittedVertex)?.();
+	} catch {
+		/* Observation cannot alter admission. */
+	}
+}
 interface V3EgressAdmissionOwner {
 	jobs: number;
 	bufferedBytes: number;
@@ -8761,6 +8784,7 @@ async function authenticateV3Ingress(registration: V3PlaneRegistration, captured
 			return;
 		}
 		if (registration.retainedBootstrapHold && captured.transport === "gossip") {
+			observeIngressCopyRefused(registration);
 			ingressFailureLog("admission-rejected");
 			return;
 		}
@@ -9120,6 +9144,9 @@ function enqueueCapturedV3Ingress(
 	// behind it through the same barrier as a terminal transition, captured
 	// and charged to the bounded input pool first, outside the FIFO.
 	const hold = registration.readinessIngressHold;
+	// A closing gate that drops (an install, a halt) instead of queueing behind a readiness boundary.
+	if (currentRegistration(registration) && hold === undefined &&
+		registration.blueprintClosing && registration.readinessMaintenanceEntered !== true) observeIngressCopyRefused(registration);
 	if (!currentRegistration(registration) ||
 		hold === undefined &&
 		registration.blueprintClosing && registration.readinessMaintenanceEntered !== true) return Promise.resolve();
@@ -9127,6 +9154,7 @@ function enqueueCapturedV3Ingress(
 	const barrier = hold === undefined ? terminal :
 		terminal === undefined ? hold : Promise.all([terminal, hold]).then(() => undefined);
 	const refuse = (): void => {
+		observeIngressCopyRefused(registration);
 		// The route attached the state if the room transport is bound to this plane's topic.
 		if (registration.deliveryRepair !== undefined) noteDeliveryRefusal(registration, sender);
 		ingressFailureLog("admission-rejected");
@@ -9273,6 +9301,7 @@ function sameCarryPlane(carry: CarryPlane, registration: V3PlaneRegistration): b
 // A row the carry cannot take is refused and named to repair on the topic's current plane (repair
 // attaches there as routeV3RetainedIngress attaches it).
 function refuseCarriedRow(predecessor: V3PlaneRegistration, sender: string): void {
+	observeIngressCopyRefused(predecessor);
 	ingressFailureLog("admission-rejected", "carried-ingress-refused");
 	const current = v3PlaneRegistrations.get(predecessor.networkNode)?.get(predecessor.topic);
 	if (current !== undefined && currentRegistration(current)) noteDeliveryRefusal(current, sender);
@@ -26684,6 +26713,7 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 			registration.admittedGossipQueueJobs >= MAX_ADMITTED_INPUT_JOBS ||
 			bytes > registration.payload.parameters.maxPendingBytes - registration.admittedGossipQueueBytes
 		) {
+			observeIngressCopyRefused(registration);
 			noteDeliveryRefusal(registration, message.sender);
 			ingressFailureLog("admission-rejected");
 			return true;
