@@ -13,6 +13,9 @@
 //   nightly  the pr tier with each simulation's samples multiplied by `nightly.sampleScale`,
 //            plus every check marked tier "nightly" (deeper `violate`s that need more samples,
 //            Apalache `verify` at the model's recorded depth), plus the `external` runners.
+//            A `verify` that names an `inductiveInvariant` also passes it as --inductive-invariant:
+//            Apalache then checks that it holds initially, that every step preserves it, and that it
+//            implies the `invariants`, i.e. at every depth rather than up to `maxSteps`.
 //
 // A run fails when: a .qnt is missing from the manifest (or the manifest names a missing file);
 // a file does not typecheck; a test fails or runs fewer tests than the module declares; a `hold`
@@ -152,7 +155,8 @@ function buildJobs() {
 				if (c.kind === "verify") {
 					// Apalache writes _apalache-out/ into its working directory: keep it out of the checkout.
 					const argv = [quint, "verify", join(repo, e.file), "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step",
-						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","), "--apalache-version", apalacheVersion,
+						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","),
+						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []), "--apalache-version", apalacheVersion,
 						"--server-endpoint", `localhost:${apalachePort}`];
 					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs });
 				} else {
@@ -218,7 +222,7 @@ function judge(j, r) {
 }
 
 // ---- commands -----------------------------------------------------------------------------------------
-const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
+const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
 
 async function run() {
 	const t0 = Date.now();
