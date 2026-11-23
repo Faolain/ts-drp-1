@@ -20541,6 +20541,14 @@ function outboxRowSequence(row: unknown): number | undefined {
  * appended after any earlier read is always read before an empty answer. Every served row still goes
  * through publishPending: authenticated and classified, the quarantine checked when the walk reaches it,
  * sent before its exact mark.
+ *
+ * Ordering assumption: every prune of this outbox runs between registration tasks, never in the middle of
+ * a walk. D109d reclamation is itself a registration task; creator successor cleanup runs before the
+ * successor handle exists. A prune removes only closed-epoch rows, and a task ends by marking a row of
+ * the plane's own epoch (or empty, or failed, which drops the cache), so no cached row is ever pruned. A
+ * prune run in the middle of a task could remove a row the walk already read, cached or not (the one-row
+ * read has the same window, only narrower): a new prune path must keep this ordering.
+ * Model: publication-page-walk.qnt, noPrunedServe (holds under step, violated by stepPruneMidTask).
  * @param registration - The live plane.
  * @returns The page source for one publishPending call.
  */

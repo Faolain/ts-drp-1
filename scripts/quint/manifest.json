@@ -682,6 +682,7 @@
 						"fixCachedTest",
 						"preFixReadPerRowTest",
 						"appendAfterReadTest",
+						"pruneBetweenTasksTest",
 						"failureRetriedTest"
 					],
 					"checks": [
@@ -695,13 +696,15 @@
 								"noSkip",
 								"drained",
 								"oneRowPerTask",
-								"readsBounded"
+								"readsBounded",
+								"noPrunedServe"
 							],
 							"witnesses": [
 								"neverTwoMarkedFromOneRead",
 								"neverDrained",
 								"neverAppendPublished",
-								"neverQuarantineMarked"
+								"neverQuarantineMarked",
+								"neverPrunedThenPublished"
 							]
 						},
 						{
@@ -714,7 +717,8 @@
 								"exactMark",
 								"noSkip",
 								"drained",
-								"oneRowPerTask"
+								"oneRowPerTask",
+								"noPrunedServe"
 							]
 						},
 						{
@@ -774,6 +778,22 @@
 							]
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
@@ -783,7 +803,8 @@
 								"noSkip",
 								"drained",
 								"oneRowPerTask",
-								"readsBounded"
+								"readsBounded",
+								"noPrunedServe"
 							],
 							"maxSteps": 12,
 							"expect": "hold",

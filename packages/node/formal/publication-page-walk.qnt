@@ -30,7 +30,19 @@ module publicationPageWalk {
   //  - oneRowPerTask: no task marks more than one row (the gate is held for at most one send).
   //  - readsBounded: outbox reads that found rows are at most one per P rows consumed (and one ahead),
   //    plus one per append, cache drop and cursor reset (stepPreFix, one read per row, violates it).
-  // Mutants: stepWholePage (the unmerged 1ac7419cd walk: a task keeps publishing the page),
+  //  - noPrunedServe: a task never takes a row the store no longer holds. The environment prunes a prefix
+  //    of closed-epoch rows: the prefix that D109d reclamation, creator successor cleanup and retirement
+  //    remove. The walk classifies a closed-epoch row as displaced or historical, never current, and a
+  //    row of the plane's own epoch (current) is never pruned while the plane is live; here every row
+  //    in a pruned prefix is "displaced". In the code every prune is ordered between publication tasks:
+  //    reclamation is a registration task, creator cleanup runs before the successor handle exists. A
+  //    task ends by marking a current row (or empty, or failed, which drops the cache), so at a task
+  //    boundary every cached row follows a current row and no prefix of closed-epoch rows reaches it
+  //    (step). A prune in the middle of a task
+  //    (stepPruneMidTask) can remove the row a task already read, with or without the cache: the cache
+  //    relies on that ordering, as the one-row read does.
+  //    A cursor reset (a reused predecessor) also drops the cache, as reclaimV3RuntimeKernel does.
+  // Mutants: stepPruneMidTask (a prune is not ordered with publication tasks), stepWholePage (the unmerged 1ac7419cd walk: a task keeps publishing the page),
   // stepStaleEmpty (an exhausted cache answers empty without reading), stepUnkeyedCache (the cache is
   // served without the cursor check and kept after a failure), stepMarkBeforeSend, stepQuarantineAtRead,
   // stepBlindMark.
@@ -71,22 +83,27 @@ module publicationPageWalk {
   var badSend: bool
   var badCas: bool
   var badSkip: bool
+  // Rows below prunedTo are pruned: no read returns them and the store no longer holds them.
+  var prunedTo: int
+  var badPruned: bool
 
   val markAfterSend = not(badMark)
   val quarantineFresh = not(badSend)
   val exactMark = not(badCas)
   val noSkip = not(badSkip)
+  val noPrunedServe = not(badPruned)
   val drained = lastEmpty implies ROWS.forall(i => (present.get(i) and kind.get(i) == "current") implies stored.get(i) != "pending")
   val oneRowPerTask = not(overOne)
   // The read in flight (its first row not yet consumed) is the one allowed ahead.
   val readsBounded = reads - emptyReads <= consumed / P + 1 + appends + drops + resets
-  val safety = markAfterSend and quarantineFresh and exactMark and noSkip and drained
+  val safety = markAfterSend and quarantineFresh and exactMark and noSkip and drained and noPrunedServe
 
   // Witnesses (expected violated: each path is reachable).
   val neverTwoMarkedFromOneRead = not(reads == 1 and ROWS.filter(i => marked.get(i)).size() >= 2)
   val neverDrained = not(lastEmpty and ROWS.exists(i => marked.get(i)))
   val neverAppendPublished = not(appends > 0 and ROWS.exists(i => marked.get(i)) and lastEmpty)
   val neverQuarantineMarked = not(ROWS.exists(i => marked.get(i) and not(sent.get(i))))
+  val neverPrunedThenPublished = not(prunedTo > 0 and ROWS.exists(i => i >= prunedTo and marked.get(i)))
 
   pure def minInt(a: int, b: int): int = if (a < b) a else b
   // The first index at or after `from` with no row (N when every row from there is present).
@@ -100,6 +117,7 @@ module publicationPageWalk {
     sent' = ROWS.mapBy(_ => false), marked' = ROWS.mapBy(_ => false),
     reads' = 0, emptyReads' = 0, consumed' = 0, appends' = 0, drops' = 0, resets' = 0, envEvents' = 0,
     lastEmpty' = false, overOne' = false, badMark' = false, badSend' = false, badCas' = false, badSkip' = false,
+    prunedTo' = 0, badPruned' = false,
   }
   action init = all {
     nondet n = 0.to(N).oneOf()
@@ -108,9 +126,9 @@ module publicationPageWalk {
   }
   action initAllCurrent = initWith(ROWS.mapBy(i => i < 3), ROWS.mapBy(_ => "current"))
 
-  action keepRows = all { present' = present, stored' = stored, kind' = kind, quarantined' = quarantined }
+  action keepRows = all { present' = present, stored' = stored, kind' = kind, quarantined' = quarantined, prunedTo' = prunedTo }
   action keepCache = all { seen' = seen, seenQuarantine' = seenQuarantine, cacheFrom' = cacheFrom, cacheTo' = cacheTo, exhausted' = exhausted }
-  action keepFlags = all { lastEmpty' = lastEmpty, overOne' = overOne, badMark' = badMark, badSend' = badSend, badCas' = badCas, badSkip' = badSkip }
+  action keepFlags = all { lastEmpty' = lastEmpty, overOne' = overOne, badMark' = badMark, badSend' = badSend, badCas' = badCas, badSkip' = badSkip, badPruned' = badPruned }
   action keepWalk = all { cursor' = cursor, cur' = cur, pc' = pc, skipSend' = skipSend, taskMarks' = taskMarks, sent' = sent, marked' = marked }
   action keepCounts = all {
     reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends, drops' = drops, resets' = resets,
@@ -123,7 +141,7 @@ module publicationPageWalk {
     nondet i = ROWS.oneOf()
     all {
       present.get(i), not(quarantined.get(i)),
-      quarantined' = quarantined.set(i, true), present' = present, stored' = stored, kind' = kind,
+      quarantined' = quarantined.set(i, true), present' = present, stored' = stored, kind' = kind, prunedTo' = prunedTo,
       keepCache, keepWalk, keepFlags,
       reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends, drops' = drops, resets' = resets,
       envEvents' = envEvents + 1,
@@ -134,7 +152,7 @@ module publicationPageWalk {
     nondet i = ROWS.oneOf()
     all {
       present.get(i), stored.get(i) == "pending",
-      stored' = stored.set(i, "changed"), present' = present, kind' = kind, quarantined' = quarantined,
+      stored' = stored.set(i, "changed"), present' = present, kind' = kind, quarantined' = quarantined, prunedTo' = prunedTo,
       keepCache, keepWalk, keepFlags,
       reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends, drops' = drops, resets' = resets,
       envEvents' = envEvents + 1,
@@ -146,8 +164,10 @@ module publicationPageWalk {
     val i = firstAbsent(present, 0)
     all {
       present' = present.set(i, true), stored' = stored.set(i, "pending"), kind' = kind.set(i, k), quarantined' = quarantined,
+      prunedTo' = prunedTo,
       keepCache, keepWalk,
       lastEmpty' = false, overOne' = overOne, badMark' = badMark, badSend' = badSend, badCas' = badCas, badSkip' = badSkip,
+      badPruned' = badPruned,
       reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends + 1, drops' = drops, resets' = resets,
       envEvents' = envEvents + 1,
     },
@@ -157,9 +177,26 @@ module publicationPageWalk {
   action envReset = all {
     pc == 0, envEvents < 2, cursor > 0,
     cursor' = 0, cur' = cur, pc' = pc, skipSend' = skipSend, taskMarks' = taskMarks, sent' = sent, marked' = marked,
-    keepRows, keepCache, keepFlags,
+    keepRows, keepFlags,
+    seen' = seen, seenQuarantine' = seenQuarantine, cacheFrom' = cacheFrom, cacheTo' = cacheFrom, exhausted' = exhausted,
     reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends, drops' = drops, resets' = resets + 1,
     envEvents' = envEvents + 1,
+  }
+
+  // The store prunes the closed-epoch prefix [0, t): every row in it is displaced (a current row, of the
+  // plane's own epoch, is never pruned). midTask false: only between publication tasks (the code's
+  // ordering); true: at any point of a task.
+  action envPrune(midTask: bool): bool = all {
+    pc == 0 or midTask, envEvents < 2,
+    nondet t = 1.to(N).oneOf()
+    all {
+      t > prunedTo,
+      ROWS.forall(i => i < t implies (present.get(i) and kind.get(i) == "displaced")),
+      prunedTo' = t, present' = present, stored' = stored, kind' = kind, quarantined' = quarantined,
+      keepCache, keepWalk, keepFlags,
+      reads' = reads, emptyReads' = emptyReads, consumed' = consumed, appends' = appends, drops' = drops, resets' = resets,
+      envEvents' = envEvents + 1,
+    },
   }
 
   action startTask = all {
@@ -173,7 +210,9 @@ module publicationPageWalk {
   action obtain(pageSize: int, aligned: bool, staleEmpty: bool): bool = all {
     pc == 1,
     val servable = cacheFrom < cacheTo and (cacheFrom == cursor or not(aligned))
-    val upTo = minInt(firstAbsent(present, cursor), cursor + pageSize)
+    // A read from the cursor returns no pruned row.
+    val start = if (prunedTo > cursor) prunedTo else cursor
+    val upTo = minInt(firstAbsent(present, start), start + pageSize)
     all {
       if (servable) all {
         // Served from the cache: the row taken is the cache's next row; a misaligned serve moves the cursor.
@@ -186,23 +225,23 @@ module publicationPageWalk {
         cur' = cur, cacheFrom' = cacheFrom, cacheTo' = cacheTo, exhausted' = exhausted,
         seen' = seen, seenQuarantine' = seenQuarantine, pc' = 0, badSkip' = badSkip,
         reads' = reads, emptyReads' = emptyReads, lastEmpty' = true,
-      } else if (upTo <= cursor) all {
+      } else if (upTo <= start) all {
         // One read from the cursor found nothing: the task ends empty.
         cur' = cur, cacheFrom' = cursor, cacheTo' = cursor, exhausted' = true,
         seen' = seen, seenQuarantine' = seenQuarantine, pc' = 0, badSkip' = badSkip,
         reads' = reads + 1, emptyReads' = emptyReads + 1, lastEmpty' = true,
       } else all {
-        // One read from the cursor fills the cache with rows [cursor, upTo) and serves the first.
-        cur' = cursor, cacheFrom' = cursor + 1, cacheTo' = upTo, exhausted' = upTo - cursor < pageSize,
-        seen' = ROWS.mapBy(i => if (i >= cursor and i < upTo) stored.get(i) else seen.get(i)),
-        seenQuarantine' = ROWS.mapBy(i => if (i >= cursor and i < upTo) quarantined.get(i) else seenQuarantine.get(i)),
-        pc' = 4, badSkip' = badSkip,
+        // One read from the cursor fills the cache with rows [start, upTo) and serves the first.
+        cur' = start, cacheFrom' = start + 1, cacheTo' = upTo, exhausted' = upTo - start < pageSize,
+        seen' = ROWS.mapBy(i => if (i >= start and i < upTo) stored.get(i) else seen.get(i)),
+        seenQuarantine' = ROWS.mapBy(i => if (i >= start and i < upTo) quarantined.get(i) else seenQuarantine.get(i)),
+        pc' = 4, badSkip' = (badSkip or ROWS.exists(j => j >= cursor and j < start and present.get(j) and kind.get(j) == "current" and stored.get(j) == "pending")),
         reads' = reads + 1, emptyReads' = emptyReads, lastEmpty' = lastEmpty,
       },
       cursor' = cursor, skipSend' = skipSend, taskMarks' = taskMarks, sent' = sent, marked' = marked,
       keepRows,
       consumed' = consumed, appends' = appends, drops' = drops, resets' = resets, envEvents' = envEvents,
-      overOne' = overOne, badMark' = badMark, badSend' = badSend, badCas' = badCas,
+      overOne' = overOne, badMark' = badMark, badSend' = badSend, badCas' = badCas, badPruned' = badPruned,
     },
   }
 
@@ -218,6 +257,8 @@ module publicationPageWalk {
       pc' = if (skip) 1 else if (q or markBeforeSend) 3 else 2,
       skipSend' = q,
       badSend' = (badSend or (not(skip) and not(q) and quarantined.get(r))),
+      // The store no longer holds a pruned row: reaching it (its issued-record check) fails the task.
+      badPruned' = (badPruned or r < prunedTo),
       cur' = cur, taskMarks' = taskMarks, sent' = sent, marked' = marked,
       keepRows, keepCache,
       reads' = reads, emptyReads' = emptyReads, appends' = appends, drops' = drops, resets' = resets, envEvents' = envEvents,
@@ -259,17 +300,17 @@ module publicationPageWalk {
       pc' = if (not(ok)) 0 else if (sendNext) 2 else if (wholePage) 1 else 0,
       cacheTo' = if (ok) cacheTo else cacheFrom,
       drops' = if (ok) drops else drops + 1,
-      present' = present, kind' = kind, quarantined' = quarantined,
+      present' = present, kind' = kind, quarantined' = quarantined, prunedTo' = prunedTo,
       seen' = seen, seenQuarantine' = seenQuarantine, cacheFrom' = cacheFrom, exhausted' = exhausted,
       cur' = cur, skipSend' = skipSend, sent' = sent,
       reads' = reads, emptyReads' = emptyReads, appends' = appends, resets' = resets, envEvents' = envEvents,
-      lastEmpty' = lastEmpty, badSend' = badSend, badSkip' = badSkip,
+      lastEmpty' = lastEmpty, badSend' = badSend, badSkip' = badSkip, badPruned' = badPruned,
     },
   }
 
   action stepWith(pageSize: int, aligned: bool, keepOnFailure: bool, staleEmpty: bool, wholePage: bool,
                   quarantineAtRead: bool, markBeforeSend: bool, blind: bool): bool = any {
-    envQuarantine, envChange, envAppend, envReset, startTask,
+    envQuarantine, envChange, envAppend, envReset, envPrune(false), startTask,
     obtain(pageSize, aligned, staleEmpty),
     take(quarantineAtRead, markBeforeSend),
     send(true, keepOnFailure, markBeforeSend),
@@ -287,6 +328,9 @@ module publicationPageWalk {
   action stepMarkBeforeSend = stepWith(P, true, false, false, false, false, true, false)
   action stepQuarantineAtRead = stepWith(P, true, false, false, false, true, false, false)
   action stepBlindMark = stepWith(P, true, false, false, false, false, false, true)
+  // A prune not ordered with publication tasks: with the cache, and with the one-row read.
+  action stepPruneMidTask = any { step, envPrune(true) }
+  action stepPreFixPruneMidTask = any { stepPreFix, envPrune(true) }
 
   // Deterministic runs over three present pending current rows (P = 2).
   action fixTask = any { startTask, obtain(P, true, false), take(false, false), send(true, false, false), mark(false, false, false) }
@@ -305,6 +349,17 @@ module publicationPageWalk {
       .then(appendAs("current"))
       .then(7.reps(_ => fixTask))
       .expect(lastEmpty and marked.get(0) and marked.get(1) and drained)
+  // Two displaced rows and a current row: the first task passes the displaced rows from one page and
+  // publishes row 2; the closed-epoch prefix [0, 2) is pruned between tasks; the next task appends nothing,
+  // reads from the cursor and ends empty. No pruned row is taken.
+  run pruneBetweenTasksTest =
+    initWith(ROWS.mapBy(i => i < 3), ROWS.mapBy(i => if (i < 2) "displaced" else "current"))
+      .then(startTask).then(obtain(P, true, false)).then(take(false, false)).then(obtain(P, true, false))
+      .then(take(false, false)).then(obtain(P, true, false)).then(take(false, false))
+      .then(send(true, false, false)).then(mark(false, false, false))
+      .then(envPrune(false))
+      .then(startTask).then(obtain(P, true, false))
+      .expect(marked.get(2) and lastEmpty and noPrunedServe and noSkip)
   // A failed send drops the cache; the next task reads again from the failed row and publishes it.
   run failureRetriedTest =
     initAllCurrent.then(startTask).then(obtain(P, true, false)).then(take(false, false)).then(send(false, false, false))
