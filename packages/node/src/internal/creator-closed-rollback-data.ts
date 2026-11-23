@@ -11815,7 +11815,7 @@ async function acknowledgeClosedJournalDrain(input: Readonly<{
 				closedRetirementEqual(read.drainSource.control, state.plan.baseControl) &&
 				closedRetirementEqual(read.drainSource.image, state.plan.sourceImage), "floor-stale");
 			image = read.image; rows = read.readExactCanonicalRows();
-			expected = acknowledgeJournalRetirementDrainControl(read.control);
+			expected = acknowledgeJournalRetirementDrainControl(read.control, rows);
 			// Compact known request/postimage and delivered outcome are distinct
 			// carriers. No UNKNOWN credit or old-source subtraction is introduced.
 			for (const bytes of [...closedJournalReconstructedControlCarriers(expected),

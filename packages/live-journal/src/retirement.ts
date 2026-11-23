@@ -1035,25 +1035,68 @@ function advanceCapturedJournalRetirementMutationControl(
 	});
 }
 /**
+ * Drained closed scopes whose witness no owed list records: an acknowledgement written before owed
+ * scopes existed (track 50 candidate B) dropped its drain record and shed nothing, so nothing names
+ * them. A scope is leaked when, in the journal image, its header keeps the closed membership witness
+ * and a next sequence above zero, it has no rows left, and the completed checkpoint refuses it
+ * (journalRetirementAllows). The next sequence only grows and no install or import writes a header
+ * above zero without rows, so such a header held entries that a drain removed.
+ * @param control - The control at the acknowledgement (no active preparation, a completed checkpoint).
+ * @param frames - The exact native rows of the journal image.
+ * @returns The leaked scopes, ascending.
+ */
+function leakedWitnessScopes(control: LiveJournalRetirementControl, frames: readonly Uint8Array[]): readonly LiveJournalScope[] {
+	if (control.completed === null || control.active !== null) return [];
+	const decoded = decodeNativeFrames(frames);
+	const withRows = new Set<string>();
+	for (const frame of decoded)
+		if (frame.table !== "scopes") withRows.add(encodeCanonical(frame.key.slice(0, 3)).join(","));
+	const leaked: LiveJournalScope[] = [];
+	for (const frame of decoded) {
+		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object") continue;
+		const row = frame.row as Readonly<Record<string, unknown>>, sql = Object.hasOwn(row, "object_id");
+		const next = row[sql ? "next_journal_sequence" : "nextJournalSequence"];
+		const [objectId, epoch, anchorDigest] = frame.key;
+		if (objectId !== control.objectId || typeof epoch !== "number" || typeof anchorDigest !== "string") continue;
+		const selected = { objectId, epoch, anchorDigest };
+		if (Object.hasOwn(row, sql ? "closed_membership_bytes" : "closedMembershipBytes") &&
+			typeof next === "number" && next > 0 && !withRows.has(encodeCanonical(frame.key).join(",")) &&
+			!journalRetirementAllows(control, selected))
+			leaked.push(selected);
+	}
+	return leaked.sort((a, b) => (scopeKey(a) < scopeKey(b) ? -1 : scopeKey(a) > scopeKey(b) ? 1 : 0));
+}
+/**
  * The acknowledgement of a completed drain: the drain record goes, its prefix scopes become owed
- * (their witnesses are shed by the next genuine mutation), and the journal image is unchanged.
+ * (their witnesses are shed by the next genuine mutation), and the journal image is unchanged. With
+ * the image's rows, leaked witnesses (leakedWitnessScopes) become owed too, in ascending order while
+ * the owed list is under its bound; the rest wait for a later acknowledgement.
  * @param control - Actual native preimage holding a completed drain.
+ * @param frames - The exact native rows of the journal image the acknowledgement keeps.
  * @returns The exact acknowledgement postimage.
  */
 export function acknowledgeJournalRetirementDrainControl(
-	control: LiveJournalRetirementControl
+	control: LiveJournalRetirementControl,
+	frames: readonly Uint8Array[] = []
 ): LiveJournalRetirementControl {
-	return acknowledgeCapturedJournalRetirementDrainControl(captureJournalRetirementControl(control));
+	return acknowledgeCapturedJournalRetirementDrainControl(captureJournalRetirementControl(control), frames);
 }
 function acknowledgeCapturedJournalRetirementDrainControl(
-	control: LiveJournalRetirementControl
+	control: LiveJournalRetirementControl,
+	frames: readonly Uint8Array[]
 ): LiveJournalRetirementControl {
 	const state = control.drain;
 	if (control.active !== null || control.completed === null || state == null ||
 		state.cursor !== journalRetirementDrainItemCount(state.plan))
 		throw new TypeError("retirement-transition");
 	if (control.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
-	const owed = acknowledgedOwedScopes(control.owedScopes, state.plan);
+	const owing = acknowledgedOwedScopes(control.owedScopes, state.plan);
+	const byKey = new Map(owing.map((s) => [scopeKey(s), s] as const));
+	for (const s of leakedWitnessScopes(control, frames)) {
+		if (byKey.size >= LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX) break;
+		byKey.set(scopeKey(s), s);
+	}
+	const owed = [...byKey.keys()].sort().map((key) => byKey.get(key)!);
 	const { owedScopes: _prior, ...rest } = control;
 	return captureJournalRetirementControl({
 		...rest,
@@ -3038,9 +3081,10 @@ function createCapturedJournalRetirementControlRead(
 					state.cursor !== journalRetirementDrainItemCount(state.plan) ||
 					image.imageDigest !== state.residualImageDigest)
 					throw new TypeError("retirement-transition");
-				// No data or header bytes change: the drained prefixes' witnesses become owed,
-				// and the next genuine mutation sheds them (journalRetirementMutationShedScopes).
-				return acknowledgeCapturedJournalRetirementDrainControl(own);
+				// No data or header bytes change: the drained prefixes' witnesses (and leaked
+				// ones) become owed, and the next genuine mutation sheds them
+				// (journalRetirementMutationShedScopes).
+				return acknowledgeCapturedJournalRetirementDrainControl(own, exactRows);
 			});
 		},
 		release: async () => {
