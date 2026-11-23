@@ -3222,6 +3222,189 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/retention-control-birth.qnt",
+			"modules": [
+				{
+					"main": "retentionControlBirth",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"allSafety"
+							],
+							"maxSteps": 14,
+							"claim": "FIXED: step B creates every absent control in its one transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initPrefix",
+							"invariants": [
+								"onePass"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the fix: stage 1 declines an absent control, the original path runs passes"
+						},
+						{
+							"kind": "violate",
+							"init": "initPrefix",
+							"invariants": [
+								"birthInStepB"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the fix: the original path creates the controls"
+						},
+						{
+							"kind": "violate",
+							"init": "initSeparate",
+							"invariants": [
+								"birthInStepB"
+							],
+							"maxSteps": 14,
+							"claim": "creation in its own transaction before step B"
+						},
+						{
+							"kind": "violate",
+							"init": "initPutBirth",
+							"invariants": [
+								"noOverwrite"
+							],
+							"maxSteps": 14,
+							"claim": "an unconditional creation overwrites a control created after planning"
+						},
+						{
+							"kind": "violate",
+							"init": "initDomainsOnly",
+							"invariants": [
+								"issuanceSizes"
+							],
+							"maxSteps": 14,
+							"claim": "09fc6929: the turnover rule recognizes only a fence with participant domains"
+						},
+						{
+							"kind": "violate",
+							"init": "initEveryFence",
+							"invariants": [
+								"closeWorkAsBefore"
+							],
+							"maxSteps": 14,
+							"claim": "turning over after every fence adds work to the rollover"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoWindow",
+							"invariants": [
+								"neverTrustEvicted"
+							],
+							"maxSteps": 14,
+							"claim": "the ledger record without its window filter trusts an evicted fact"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreImageHoles",
+							"invariants": [
+								"holesAsExisting"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the holes fix: holes from the journal before the decision retires its prefixes"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoJournal",
+							"invariants": [
+								"holesAsExisting"
+							],
+							"maxSteps": 14,
+							"claim": "the decision ignores the physical journal and releases a surviving scope's record"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noStepBBirth"
+							],
+							"claim": "reachability witness: step B creates a control",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noBackstopBirth"
+							],
+							"claim": "reachability witness: the backstop creates a control after a refusal",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noSecondLedgerBoundary"
+							],
+							"claim": "reachability witness: a second boundary decided by the ledger in one pass",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noBirthFenceClose"
+							],
+							"claim": "reachability witness: the close after step B's birth fence sizes",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noThirdLedgerBoundary"
+							],
+							"claim": "reachability witness: a third boundary decided by the ledger in one pass",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noMissingDecline"
+							],
+							"claim": "reachability witness: a ledger boundary declines an evicted fact as missing",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noStepBHoles"
+							],
+							"claim": "reachability witness: step B writes nonempty holes equal to the existing path's",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noSurvivingScopeHole"
+							],
+							"claim": "reachability witness: step B keeps a surviving journal scope's record as a hole",
+							"maxSteps": 14
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"allSafety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/role-observation-slicing.qnt",
 			"modules": [
 				{
