@@ -372,21 +372,38 @@ module hostFloorParticipant {
 module journalNativeFenceParticipant {
   // Mechanical native participant only. Neither these digests nor commitLocal
   // establish the protocol union decision or all-participant commit.
+  //
+  // Post-write readback (fix/browser-readback-fence). A mutation's writer
+  // transaction and its readback are two native transactions; the IndexedDB
+  // journal awaits between them. `mutate` is the writer: it leaves its scope
+  // `pending` a readback. `drain` removes a dead scope's rows and keeps its
+  // header (next sequence above zero): the drained shape. A fence commit and a
+  // drain can land between the writer and its readback. `readbackUnfenced` is
+  // the pre-fix readback: it never reads the fence, so on a drained scope it
+  // finds header and rows disagreeing and poisons the store, though nothing is
+  // corrupt. `readbackFenced` reads the fence in the readback's own transaction
+  // and refuses a scope `allows` refuses as retirement-fenced, the writer's own
+  // answer. No corruption is modelled here, so any poison is spurious:
+  // readbackSound = not(poisoned). Checks: init/step holds safety;
+  // init/stepUnfenced violates readbackSound.
   type Native = {revision:int,image:int,capturedRevision:int,capturedImage:int,
     incarnation:int,capturedIncarnation:int,sequence:int,active:bool,frontier:int,
     prepared:int,holes:Set[int],preparedHoles:Set[int],dead:Set[int],used:bool,
-    refused:bool,badWrite:bool,badResurrection:bool,observed:bool}
+    refused:bool,badWrite:bool,badResurrection:bool,observed:bool,
+    pending:Set[int],drained:Set[int],poisoned:bool,answer:str}
   var n:Native
   pure val METHODS = Set("installGenesis","installEpochAnchor","appendAccepted","importHistoricalAnchor")
   val sameImage = n.revision == n.capturedRevision and n.image == n.capturedImage and n.incarnation == n.capturedIncarnation
   def allows(scope:int):bool = (scope > n.frontier or n.holes.contains(scope)) and
     (not(n.active) or scope > n.prepared or n.preparedHoles.contains(scope))
+  val readbackSound = not(n.poisoned)
   val safety = not(n.badWrite or n.badResurrection) and n.dead.intersect(n.holes) == Set() and
-    n.frontier >= -1 and n.revision >= 0 and n.sequence >= 0
+    n.frontier >= -1 and n.revision >= 0 and n.sequence >= 0 and readbackSound
   action init = n' = {revision:0,image:0,capturedRevision:0,capturedImage:0,
     incarnation:1,capturedIncarnation:1,sequence:0,active:false,frontier:-1,
     prepared:-1,holes:Set(),preparedHoles:Set(),dead:Set(),used:false,
-    refused:false,badWrite:false,badResurrection:false,observed:false}
+    refused:false,badWrite:false,badResurrection:false,observed:false,
+    pending:Set(),drained:Set(),poisoned:false,answer:"none"}
   action refuse = n' = n.with("refused",true)
   action capture = n' = n.with("capturedRevision",n.revision).with("capturedImage",n.image)
     .with("capturedIncarnation",n.incarnation).with("used",false).with("refused",false)
@@ -414,11 +431,60 @@ module journalNativeFenceParticipant {
   action commitLocal = if(not(n.used) and sameImage and n.active) n' = committed(n) else refuse
   action readback = n' = n.with("observed",true)
   action mutate(method:str,scope:int):bool = if(METHODS.contains(method) and allows(scope))
-    n' = n.with("revision",n.revision+1).with("image",n.image+1) else refuse
+    n' = n.with("revision",n.revision+1).with("image",n.image+1).with("pending",n.pending.union(Set(scope)))
+    else refuse
+  // A drain empties only a scope a committed fence made dead; its header stays.
+  action drain(scope:int):bool = if(n.dead.contains(scope))
+    n' = n.with("drained",n.drained.union(Set(scope))).with("image",n.image+1) else refuse
+  pure def answered(x:Native,scope:int,answer:str):Native =
+    x.with("pending",x.pending.exclude(Set(scope))).with("answer",answer)
+  // Pre-fix: the readback reads header and rows only.
+  action readbackUnfenced(scope:int):bool = if(not(n.pending.contains(scope))) refuse
+    else if(n.drained.contains(scope)) n' = answered(n,scope,"store-poisoned").with("poisoned",true)
+    else n' = answered(n,scope,"ok")
+  // Fixed: the readback's own transaction reads the fence first.
+  action readbackFenced(scope:int):bool = if(not(n.pending.contains(scope))) refuse
+    else if(not(allows(scope))) n' = answered(n,scope,"retirement-fenced")
+    else if(n.drained.contains(scope)) n' = answered(n,scope,"store-poisoned").with("poisoned",true)
+    else n' = answered(n,scope,"ok")
   action missingFenceMutant = n' = n.with("image",n.image+1).with("badWrite",n.badWrite or not(allows(0)))
   action staleAbortMutant = n' = n.with("active",false).with("badWrite",n.badWrite or not(sameImage))
   action restoreHoleMutant = n' = n.with("holes",n.holes.union(Set(0))).with("badResurrection",n.dead.contains(0))
 
+  pure val SCOPES = Set(0,1)
+  // One whole retirement as the gap sees it: a fence through `frontier` (no
+  // holes) prepared and committed on a current image (commitLocal's effect,
+  // over a constant scope range), then the drain of every scope it killed.
+  action retire(frontier:int):bool = if(n.active or not(legalPreparation(frontier,Set()))) refuse
+    else {
+      val lost = Set(0,1,2).filter(sc => sc <= frontier)
+      n' = n.with("frontier",frontier).with("holes",Set()).with("dead",n.dead.union(lost))
+        .with("drained",n.drained.union(lost)).with("revision",n.revision+2)
+        .with("sequence",n.sequence+1).with("image",n.image+1)
+    }
+  action fenceStep = any {
+    nondet frontier = SCOPES.oneOf()
+    retire(frontier),
+    nondet method = METHODS.oneOf()
+    nondet scope = Set(0,1,2).oneOf()
+    mutate(method,scope),
+    nondet scope = SCOPES.oneOf()
+    drain(scope),
+  }
+  action step = any { fenceStep, nondet scope = Set(0,1,2).oneOf() readbackFenced(scope) }
+  action stepUnfenced = any { fenceStep, nondet scope = Set(0,1,2).oneOf() readbackUnfenced(scope) }
+
+  // The gap: append, then a fence commit and a drain of that scope, then the readback.
+  run journalNativeReadbackFencedTest = init.then(mutate("appendAccepted",0)).then(capture).then(prepare(0,Set()))
+    .then(capture).then(commitLocal).then(drain(0)).then(readbackFenced(0))
+    .then(all { assert(n.answer=="retirement-fenced" and not(n.poisoned) and n.pending==Set()), assert(safety), n'=n })
+  run journalNativeReadbackUnfencedKilledTest = init.then(mutate("appendAccepted",0)).then(capture).then(prepare(0,Set()))
+    .then(capture).then(commitLocal).then(drain(0)).then(readbackUnfenced(0))
+    .then(all { assert(n.answer=="store-poisoned" and not(readbackSound) and not(safety)), n'=n })
+  // Unfenced scopes read back as before, under either readback.
+  run journalNativeReadbackLiveTest = init.then(prepare(0,Set())).then(capture).then(commitLocal)
+    .then(mutate("appendAccepted",1)).then(readbackFenced(1)).then(mutate("appendAccepted",1)).then(readbackUnfenced(1))
+    .then(all { assert(n.answer=="ok" and n.pending==Set()), assert(safety), n'=n })
   run journalNativeRowCurrencyTest = init.then(capture).then(foreignOriginalWrite)
     .then(prepare(0,Set())).then(all { assert(n.used and n.refused and not(n.active)), assert(safety), n'=n })
   run journalNativeControlCurrencyTest = init.then(capture).then(foreignControlWrite)

@@ -4208,6 +4208,7 @@
 				},
 				{
 					"main": "journalNativeFenceParticipant",
+					"step": "step",
 					"tests": [
 						"journalNativeBusyConsumedTest",
 						"journalNativeCommittedReadbackTest",
@@ -4222,7 +4223,29 @@
 						"journalNativeProtectedHoleTest",
 						"journalNativeRowCurrencyTest",
 						"journalNativeStaleAbortKilledTest",
-						"journalNativeStaleAbortTest"
+						"journalNativeStaleAbortTest",
+						"journalNativeReadbackFencedTest",
+						"journalNativeReadbackUnfencedKilledTest",
+						"journalNativeReadbackLiveTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnfenced",
+							"invariants": [
+								"readbackSound"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
 					]
 				},
 				{
