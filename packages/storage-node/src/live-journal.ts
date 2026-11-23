@@ -878,9 +878,14 @@ function readEmptyClosure(database: DatabaseSync, input: LiveJournalSignedAnchor
 	return snapshot === undefined ? failed("store-poisoned") : { kind: "empty", ok: true, snapshot };
 }
 
-function readEmptyClosureReadonly(database: DatabaseSync, input: LiveJournalSignedAnchorReadInput): EmptyClosureRead {
+function readEmptyClosureReadonly(
+	database: DatabaseSync,
+	input: LiveJournalSignedAnchorReadInput,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): EmptyClosureRead {
 	database.exec("BEGIN");
 	try {
+		checkReadFence(database, input.scope, codec);
 		const result = readEmptyClosure(database, input);
 		database.exec("COMMIT");
 		return result;
@@ -966,13 +971,40 @@ function readSnapshot(database: DatabaseSync, scope: LiveJournalScope): DurableS
 	return selectedScope === null ? null : { rows, scope: selectedScope };
 }
 
+/**
+ * The read fence, inside the caller's open transaction: a scope the object's retirement control refuses
+ * throws `retirement-fenced`. Replay reads and every mutation's post-write readback read through it. Another
+ * connection's fence commit (and drain of the scope's detail) can land between a writer's COMMIT and its
+ * readback; the readback then answers as the writer's in-transaction check would, never with a drained
+ * scope's header/rows mismatch.
+ */
+function checkReadFence(
+	database: DatabaseSync,
+	scope: LiveJournalScope,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): void {
+	const carriers = readRetirementNativeCarriers(database, scope.objectId);
+	if (carriers === undefined) codec.clear();
+	else {
+		const fence = codec.readFence(carriers.record, carriers.planRecord, scope);
+		if (fence.objectId !== scope.objectId) throw new Error("store-poisoned");
+		if (!fence.allowed) throw new Error("retirement-fenced");
+	}
+}
+
+function readbackFenced(error: unknown): boolean {
+	return error instanceof Error && error.message === "retirement-fenced";
+}
+
 function readVersionedSnapshotReadonly(
 	database: DatabaseSync,
-	scope: LiveJournalScope
+	scope: LiveJournalScope,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
 ): VersionedSnapshot | typeof UNSTABLE_VERSION {
 	const before = dataVersion(database);
 	database.exec("BEGIN");
 	try {
+		checkReadFence(database, scope, codec);
 		const inside = dataVersion(database);
 		const snapshot = readSnapshot(database, scope);
 		database.exec("COMMIT");
@@ -991,11 +1023,13 @@ function readVersionedSnapshotReadonly(
 function readVersionedAddressedSnapshotReadonly(
 	database: DatabaseSync,
 	scope: LiveJournalScope,
-	journalSequence: number
+	journalSequence: number,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
 ): VersionedAddressedSnapshot | typeof UNSTABLE_VERSION {
 	const before = dataVersion(database);
 	database.exec("BEGIN");
 	try {
+		checkReadFence(database, scope, codec);
 		const inside = dataVersion(database);
 		const storedScope = readScope(database, scope);
 		const row = readRowBySequence(database, scope, journalSequence);
@@ -1066,13 +1100,7 @@ function readReplaySnapshotReadonly(
 	const before = dataVersion(database);
 	database.exec("BEGIN");
 	try {
-		const carriers = readRetirementNativeCarriers(database, scope.objectId);
-		if (carriers === undefined) codec.clear();
-		else {
-			const fence = codec.readFence(carriers.record, carriers.planRecord, scope);
-			if (fence.objectId !== scope.objectId) throw new Error("store-poisoned");
-			if (!fence.allowed) throw new Error("retirement-fenced");
-		}
+		checkReadFence(database, scope, codec);
 		const inside = dataVersion(database);
 		const reusable =
 			basis !== undefined &&
@@ -1416,9 +1444,10 @@ export function createNodeDurableLiveJournalStore(
 		}
 		let observation: VersionedSnapshot | typeof UNSTABLE_VERSION | undefined;
 		try {
-			observation = readVersionedSnapshotReadonly(database, selected.stored.scope);
-		} catch {
+			observation = readVersionedSnapshotReadonly(database, selected.stored.scope, retirementCodec);
+		} catch (error) {
 			invalidateWatermark(selected.stored.scope);
+			if (readbackFenced(error)) return failed("retirement-fenced");
 			observation = undefined;
 		}
 		const actual = observation === undefined || observation === UNSTABLE_VERSION ? undefined : observation.snapshot;
@@ -1622,9 +1651,10 @@ export function createNodeDurableLiveJournalStore(
 			invalidateWatermark(candidate.scope);
 			let actual: DurableSnapshot | null | undefined;
 			try {
-				const observed = readVersionedSnapshotReadonly(database, candidate.scope);
+				const observed = readVersionedSnapshotReadonly(database, candidate.scope, retirementCodec);
 				actual = observed === UNSTABLE_VERSION ? undefined : observed.snapshot;
-			} catch {
+			} catch (error) {
+				if (readbackFenced(error)) return failed("retirement-fenced");
 				actual = undefined;
 			}
 			if (rejected === "store-poisoned") poison();
@@ -1640,8 +1670,12 @@ export function createNodeDurableLiveJournalStore(
 		if (addressed && !idempotent) {
 			let observed: VersionedAddressedSnapshot | typeof UNSTABLE_VERSION | undefined;
 			try {
-				observed = readVersionedAddressedSnapshotReadonly(database, candidate.scope, row.journalSequence);
-			} catch {
+				observed = readVersionedAddressedSnapshotReadonly(database, candidate.scope, row.journalSequence, retirementCodec);
+			} catch (error) {
+				if (readbackFenced(error)) {
+					invalidateWatermark(candidate.scope);
+					return failed("retirement-fenced");
+				}
 				observed = undefined;
 			}
 			if (observed === undefined) {
@@ -1656,8 +1690,12 @@ export function createNodeDurableLiveJournalStore(
 			} else {
 				let fallback: VersionedSnapshot | typeof UNSTABLE_VERSION | undefined;
 				try {
-					fallback = readVersionedSnapshotReadonly(database, candidate.scope);
-				} catch {
+					fallback = readVersionedSnapshotReadonly(database, candidate.scope, retirementCodec);
+				} catch (error) {
+					if (readbackFenced(error)) {
+						invalidateWatermark(candidate.scope);
+						return failed("retirement-fenced");
+					}
 					fallback = undefined;
 				}
 				if (fallback === undefined || fallback === UNSTABLE_VERSION) kind = "outcome-unknown";
@@ -1682,8 +1720,12 @@ export function createNodeDurableLiveJournalStore(
 		} else {
 			let observed: VersionedSnapshot | typeof UNSTABLE_VERSION | undefined;
 			try {
-				observed = readVersionedSnapshotReadonly(database, candidate.scope);
-			} catch {
+				observed = readVersionedSnapshotReadonly(database, candidate.scope, retirementCodec);
+			} catch (error) {
+				if (readbackFenced(error)) {
+					invalidateWatermark(candidate.scope);
+					return failed("retirement-fenced");
+				}
 				observed = undefined;
 			}
 			if (observed === undefined || observed === UNSTABLE_VERSION) kind = "outcome-unknown";
@@ -1853,9 +1895,10 @@ export function createNodeDurableLiveJournalStore(
 			invalidateWatermark(selected);
 			let actual: DurableSnapshot | null | undefined;
 			try {
-				const observed = readVersionedSnapshotReadonly(database, selected);
+				const observed = readVersionedSnapshotReadonly(database, selected, retirementCodec);
 				actual = observed === UNSTABLE_VERSION ? undefined : observed.snapshot;
-			} catch {
+			} catch (error) {
+				if (readbackFenced(error)) return failed("retirement-fenced");
 				actual = undefined;
 			}
 			if (rejected === "store-poisoned") poison();
@@ -1877,6 +1920,7 @@ export function createNodeDurableLiveJournalStore(
 			const versionBefore = dataVersion(database);
 			beginJournalTransaction(database, "BEGIN");
 			active = true;
+			checkReadFence(database, selected, retirementCodec);
 			const inside = dataVersion(database);
 			const storedScope = readScope(database, selected);
 			const rows = appended.map(({ journalSequence }) => readRowBySequence(database, selected, journalSequence));
@@ -1888,13 +1932,17 @@ export function createNodeDurableLiveJournalStore(
 			observed = { scope: storedScope, rows };
 			readImage = { imageDigest: image.imageDigest, controlBytes: control === null ? null : encodeJournalRetirementControl(control) };
 			if (versionBefore === inside && inside === versionAfter) stableVersion = versionAfter;
-		} catch {
+		} catch (error) {
 			if (active)
 				try {
 					database.exec("ROLLBACK");
 				} catch {
 					/* retain unknown debt */
 				}
+			if (readbackFenced(error)) {
+				invalidateWatermark(selected);
+				return failed("retirement-fenced");
+			}
 			observed = undefined;
 		}
 		let decision: unknown;
@@ -2291,7 +2339,7 @@ export function createNodeDurableLiveJournalStore(
 		}
 		let actual: DurableSnapshot | null | undefined;
 		try {
-			const closure = readEmptyClosureReadonly(database, request);
+			const closure = readEmptyClosureReadonly(database, request, retirementCodec);
 			if (!closure.ok) {
 				if (closure.kind === "store-poisoned") {
 					poison();
@@ -2299,7 +2347,8 @@ export function createNodeDurableLiveJournalStore(
 				}
 				actual = undefined;
 			} else actual = closure.kind === "empty" ? closure.snapshot : undefined;
-		} catch {
+		} catch (error) {
+			if (readbackFenced(error)) return failed("retirement-fenced");
 			actual = undefined;
 		}
 		const kind = classify(actual, before, { kind: "install", scope: selected.stored });

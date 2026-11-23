@@ -869,18 +869,6 @@ function existingProbe(row: StoredRow | undefined): Readonly<Record<string, unkn
 			};
 }
 
-async function readSnapshot(database: IDBDatabase, scope: LiveJournalScope): Promise<DurableSnapshot | null> {
-	if (needsNativeReadReservationTurn(database))
-		return runNativeReservedRead(database, () => readSnapshot(database, scope));
-	const transaction = strictTransaction(database, ["acceptedEntries", "scopes"], "readonly");
-	const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope));
-	const rowsRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries")).getAll(rowRange(scope));
-	const [storedScope, rawRows] = await Promise.all([requestResult(scopeRequest), requestResult(rowsRequest)]);
-	await transactionComplete(transaction);
-	if (storedScope === undefined) return null;
-	return { rows: (rawRows as unknown[]).map(fromRawRow), scope: fromRawScope(storedScope) };
-}
-
 const WRONG_SCOPE_SNAPSHOT = Symbol("wrong-scope-snapshot");
 type ReplaySnapshotRead = Readonly<{
 	readonly durable: DurableSnapshot | null | typeof WRONG_SCOPE_SNAPSHOT;
@@ -1119,16 +1107,26 @@ function captureEmptyClosure(
 	return snapshot === undefined ? failed("store-poisoned") : { kind: "empty", ok: true, snapshot };
 }
 
+/**
+ * A mutation's post-write readback found its scope fenced. The writer committed in its own native
+ * transaction; a fence (and possibly a drain of the scope's detail) committed before this readback's
+ * transaction. The readback reads the fence in its own transaction and answers as the writer's
+ * in-transaction check would have: retirement-fenced, never a drained scope's header/rows mismatch.
+ */
+const READBACK_FENCED = Symbol("readback-fenced");
+
 async function readEmptyClosure(
 	database: IDBDatabase,
-	input: LiveJournalSignedAnchorReadInput
-): Promise<EmptyClosureRead> {
+	input: LiveJournalSignedAnchorReadInput,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): Promise<EmptyClosureRead | typeof READBACK_FENCED> {
 	if (needsNativeReadReservationTurn(database))
-		return runNativeReservedRead(database, () => readEmptyClosure(database, input));
-	const transaction = strictTransaction(database, ["acceptedEntries", "scopes"], "readonly");
+		return runNativeReservedRead(database, () => readEmptyClosure(database, input, codec));
+	const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
 	const terminal = signedTransactionTerminal(transaction);
-	let result: EmptyClosureRead | undefined;
+	let result: EmptyClosureRead | typeof READBACK_FENCED | undefined;
 	try {
+		await checkReplayRetirement(transaction, input.scope, codec);
 		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(input.scope));
 		// One complete-prefix lower-bound key probe includes nonnumeric sequence keys.
 		const entryRequest = transaction
@@ -1136,7 +1134,8 @@ async function readEmptyClosure(
 			.getKey(IDBKeyRange.lowerBound(scopeKey(input.scope)));
 		const [raw, key] = await Promise.all([requestResult(scopeRequest), requestResult(entryRequest)]);
 		result = captureEmptyClosure(input, raw, key);
-	} catch {
+	} catch (error) {
+		if (error instanceof Error && error.message === "retirement-fenced") result = READBACK_FENCED;
 		// Join the terminal below even when the request or capture failed.
 	}
 	if (!(await terminal) || result === undefined) throw new Error("indexeddb-read-failed");
@@ -1893,11 +1892,16 @@ function createJournalStoreOver(
 		return "internal-invariant";
 	};
 
-	const postWriteSnapshot = async (scope: LiveJournalScope): Promise<DurableSnapshot | null | undefined> => {
+	// One native readonly transaction reads the fence, the header and the rows (readReplaySnapshot): a
+	// fence that committed after the writer answers retirement-fenced (READBACK_FENCED).
+	const postWriteSnapshot = async (
+		scope: LiveJournalScope
+	): Promise<DurableSnapshot | null | undefined | typeof READBACK_FENCED> => {
 		try {
-			return await readSnapshot(database, scope);
-		} catch {
-			return undefined;
+			const { durable } = await readReplaySnapshot(database, scope, retirementCodec);
+			return durable === WRONG_SCOPE_SNAPSHOT ? null : durable;
+		} catch (error) {
+			return error instanceof Error && error.message === "retirement-fenced" ? READBACK_FENCED : undefined;
 		}
 	};
 
@@ -1925,6 +1929,7 @@ function createJournalStoreOver(
 		// Retained headers may now have drained detail, not a live replay prefix.
 		if (outcome.rejected === "retirement-fenced") return failed(outcome.rejected);
 		const actual = await postWriteSnapshot(selected.stored.scope);
+		if (actual === READBACK_FENCED) return failed("retirement-fenced");
 		if (outcome.rejected !== undefined) {
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
@@ -1976,6 +1981,7 @@ function createJournalStoreOver(
 		// validation to deliberately drained old detail would poison this facade.
 		if (outcome.rejected === "retirement-fenced") return failed(outcome.rejected);
 		const actual = await postWriteSnapshot(candidate.scope);
+		if (actual === READBACK_FENCED) return failed("retirement-fenced");
 		if (outcome.rejected !== undefined) {
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
@@ -2024,6 +2030,7 @@ function createJournalStoreOver(
 		if (needsNativeReadReservationTurn(database))
 			return runNativeReservedRead(database, () => readLocalBatch(scope, sequences));
 		const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
+		await checkReplayRetirement(transaction, scope, retirementCodec);
 		const entries = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"));
 		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope));
 		const rowResults = sequences.map((sequence) => requestResult(entries.get([...scopeKey(scope), sequence])));
@@ -2061,6 +2068,7 @@ function createJournalStoreOver(
 		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale") return failed(outcome.rejected);
 		if (outcome.rejected !== undefined) {
 			const actual = await postWriteSnapshot(scope);
+			if (actual === READBACK_FENCED) return failed("retirement-fenced");
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
 			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
@@ -2078,7 +2086,8 @@ function createJournalStoreOver(
 				scope,
 				rows.map(({ journalSequence }) => journalSequence)
 			);
-		} catch {
+		} catch (error) {
+			if (error instanceof Error && error.message === "retirement-fenced") return failed("retirement-fenced");
 			observed = undefined;
 		}
 		let decision: unknown;
@@ -2378,7 +2387,8 @@ function createJournalStoreOver(
 		if (!outcome.admitted) return failed("substrate-failure");
 		let actual: DurableSnapshot | null | undefined;
 		try {
-			const closure = await readEmptyClosure(database, { maxBytes: selected.maxBytes, scope: selected.stored.scope });
+			const closure = await readEmptyClosure(database, { maxBytes: selected.maxBytes, scope: selected.stored.scope }, retirementCodec);
+			if (closure === READBACK_FENCED) return failed("retirement-fenced");
 			if (!closure.ok) {
 				if (closure.kind === "store-poisoned") {
 					poison();
