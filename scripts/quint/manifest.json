@@ -3710,6 +3710,136 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/room-state-limit-policy.qnt",
+			"modules": [
+				{
+					"main": "roomStateLimitPolicy",
+					"step": "step",
+					"tests": [
+						"defaultRoomTest",
+						"fullRoomKeepsPlayingTest",
+						"aboveCeilingRefusedTest",
+						"aboveCeilingNoIssueTest",
+						"belowFloorRefusedTest",
+						"belowFloorNoCloseTest",
+						"unavailableDefersTest",
+						"memberLocalDefaultTest",
+						"uncheckedCeilingTest",
+						"admitUnavailableTest",
+						"snapshotBoundTest",
+						"memberSnapshotBoundTest",
+						"writerSourceTest",
+						"custodyRegistryOnlyTest",
+						"custodyRegistryOnlyDefaultTest",
+						"custodyBoundRegistryOnlyTest",
+						"untypedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the per-room limit: agreement, bound, no wedge, typed refusal, custody accepts"
+						},
+						{
+							"kind": "hold",
+							"init": "initAdmitUnavailable",
+							"invariants": [
+								"signedWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "the seal's fold is the backstop"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemberLocalDefault",
+							"invariants": [
+								"limitsAgree"
+							],
+							"maxSteps": 12,
+							"claim": "a Writer enforces the library default"
+						},
+						{
+							"kind": "violate",
+							"init": "initCreatorLocalDefault",
+							"invariants": [
+								"limitsAgree"
+							],
+							"maxSteps": 12,
+							"claim": "the creator's admission and seal use the default"
+						},
+						{
+							"kind": "violate",
+							"init": "initUncheckedCeiling",
+							"invariants": [
+								"joinedOnlyValid"
+							],
+							"maxSteps": 12,
+							"claim": "a member joins a room whose limit is outside [default, ceiling]"
+						},
+						{
+							"kind": "violate",
+							"init": "initAdmitUnavailable",
+							"invariants": [
+								"stateWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "the creator admits unchecked while its state check is unavailable"
+						},
+						{
+							"kind": "violate",
+							"init": "initUntyped",
+							"invariants": [
+								"writerKeepsPlaying"
+							],
+							"maxSteps": 12,
+							"claim": "an untyped refusal"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemberSnapshotBound",
+							"invariants": [
+								"memberStateWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "before f85588820: a snapshot import bounded by the snapshot bound"
+						},
+						{
+							"kind": "violate",
+							"init": "initCustodyRegistryOnly",
+							"invariants": [
+								"writerSourceAccepted"
+							],
+							"maxSteps": 12,
+							"claim": "the custody before its fix refuses a declared limit's record"
+						},
+						{
+							"kind": "violate",
+							"init": "initCustodyBoundRegistryOnly",
+							"invariants": [
+								"writerSourceAccepted"
+							],
+							"maxSteps": 12,
+							"claim": "the half fix: the registry-only width bound"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/scheduled-lull-export-order.qnt",
 			"modules": [
 				{
