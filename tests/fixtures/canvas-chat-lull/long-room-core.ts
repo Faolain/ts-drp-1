@@ -80,6 +80,12 @@ export interface RoleEnvironment {
 	 * omitted, the session takes the SDK default (on, since the owner's decision of 2026-11-22).
 	 */
 	readonly scheduledLull?: false;
+	/**
+	 * The transport also offers the single retained request (`requestMissingRetainedHistory`), as the
+	 * shipped RoomNetwork does; both request kinds are counted by `retainedRequests()`. Without it the
+	 * transport keeps only the scheduled `requestRetainedHistory` (counted too).
+	 */
+	readonly singleRetainedRequest?: boolean;
 }
 
 export interface LongRoomHost {
@@ -404,6 +410,8 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	track.heads.add(floor);
 	let ingress: ((message: Message) => void) | undefined;
 	let topic: string | undefined;
+	// Observation only: how often the room asked its transport for retained history, by kind.
+	const retainedRequests = { scheduled: 0, single: 0 };
 	const accepted = new Set<string>();
 	const acceptedOrder: string[] = [];
 	const acknowledged = new Map<string, () => void>();
@@ -443,7 +451,16 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				openEphemeral: () => {
 					throw new TypeError("CANVAS_CHAT_LULL_EPHEMERAL_UNUSED");
 				},
-				requestRetainedHistory: () => undefined,
+				requestRetainedHistory: () => {
+					retainedRequests.scheduled++;
+				},
+				...(env.singleRetainedRequest === true
+					? {
+							requestMissingRetainedHistory: () => {
+								retainedRequests.single++;
+							},
+						}
+					: {}),
 				setRetainedPublisher: () => undefined,
 				setIngressHandler: (selectedTopic: string, handler: (message: Message) => void) => {
 					topic = selectedTopic;
@@ -779,6 +796,24 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			};
 		},
 		accepted: async (from: number) => acceptedOrder.slice(from),
+		retainedRequests: () => ({ ...retainedRequests }),
+		// Pushes `copies` copies of each row into this room's gossip ingress in one synchronous burst and
+		// does not wait for admission: past the plane's bounded input queue the copies are refused.
+		inject: (rows: readonly WireRow[], copies: number) => {
+			for (let copy = 0; copy < copies; copy++)
+				for (const row of rows)
+					required(ingress)(
+						Message.create({
+							objectId: required(topic),
+							sender: peers[1 - index],
+							type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+							data: V3Envelope.encode({
+								canonicalPreimage: fromBase64(row.preimage),
+								signature: fromBase64(row.signature),
+							}).finish(),
+						})
+					);
+		},
 		census: () => host.census(name),
 		drainEvents: async () => {
 			const events = env.events ?? [];

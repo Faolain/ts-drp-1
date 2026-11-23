@@ -221,7 +221,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * @param kind - The host.
  * @returns Both endpoints, their filed proof events, reopen and close.
  */
-export async function openTrackZRoom(options: LongRoomOptions, kind: TrackZHost): Promise<TrackZRoom> {
+export async function openTrackZRoom(
+	options: LongRoomOptions,
+	kind: TrackZHost,
+	extra: Readonly<{ singleRetainedRequest?: boolean }> = {}
+): Promise<TrackZRoom> {
 	if (kind !== "node") {
 		await import("fake-indexeddb/auto");
 		Reflect.set(globalThis, "indexedDB", new IDBFactory());
@@ -288,6 +292,7 @@ export async function openTrackZRoom(options: LongRoomOptions, kind: TrackZHost)
 					track,
 					events: events.recipient,
 					subscribe: subscribe("recipient"),
+					...(extra.singleRetainedRequest === true ? { singleRetainedRequest: true } : {}),
 					relay: (request) => creator.dispatch(request),
 				})
 			)
