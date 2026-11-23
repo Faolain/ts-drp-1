@@ -31,16 +31,30 @@ const PACKAGE_SOURCES = readdirSync(join(ROOT, "packages")).flatMap((pkg) => {
 });
 const read = (path: string): string => readFileSync(path, "utf8");
 const rel = (path: string): string => relative(ROOT, path);
-/** Every match, with its file and the source before it (for the owning block). */
+/** Every match, with its file and the whole source before it (for the owning block). */
 function find(pattern: RegExp, files: readonly string[]): { file: string; text: string; before: string }[] {
 	return files.flatMap((file) => {
 		const source = read(file);
 		return [...source.matchAll(pattern)].map((match) => ({
 			file: rel(file),
 			text: match[0].replace(/\s+/gu, " "),
-			before: source.slice(Math.max(0, match.index - 2500), match.index),
+			before: source.slice(0, match.index),
 		}));
 	});
+}
+/**
+ * The owning block: `before` ends inside the body that `header` opens, with no line in between at the header's
+ * own indentation or shallower (the body has not closed and no sibling member has begun).
+ * @param before - The source before a match.
+ * @param header - The exact header line, without its indentation.
+ * @param indent - The header's indentation (tabs).
+ * @returns The body up to the match, or null when the match is not inside it.
+ */
+function inside(before: string, header: string, indent: number): string | null {
+	const start = before.lastIndexOf(`\n${"\t".repeat(indent)}${header}\n`);
+	if (start < 0) return null;
+	const body = before.slice(start + indent + header.length + 2);
+	return body.split("\n").every((line) => line === "" || line.startsWith("\t".repeat(indent + 1))) ? body : null;
 }
 
 const BROWSER_JOURNAL = join(ROOT, "packages/storage-browser/src/live-journal.ts");
@@ -54,14 +68,14 @@ describe("journal entries and headers leave only by retirement", () => {
 			["packages/storage-node/src/live-journal.ts", "DELETE FROM scopes"],
 		]);
 		// Both run inside the drain batch, one plan item at a time, with the connection-local delete gate set.
-		for (const hit of hits) expect(hit.before).toMatch(/for \(const selected of deletions\)[\s\S]*deletingScope = selected\.scope;/u);
+		for (const hit of hits) expect(hit.before.slice(-2500)).toMatch(/for \(const selected of deletions\)[\s\S]*deletingScope = selected\.scope;/u);
 	});
 
 	it("SQLite: the only file removal is the disposable session's whole-file removal", () => {
 		const nodeSources = PACKAGE_SOURCES.filter((file) => rel(file).startsWith("packages/storage-node/"));
 		const hits = find(/\b(?:unlinkSync|unlink|rmSync|rm|truncateSync|truncate)\(/gu, nodeSources);
 		expect(hits.map(({ file, text }) => [file, text])).toEqual([["packages/storage-node/src/internal/local-session-catalog.ts", "unlinkSync("]]);
-		expect(hits[0]!.before).toMatch(/#removePrimary\(filename: string\): void \{[^}]*$/u);
+		expect(inside(hits[0]!.before, "#removePrimary(filename: string): void {", 1)).not.toBeNull();
 	});
 
 	it("IndexedDB: the only journal store deletes are the drain's and the room retention section's", () => {
@@ -72,9 +86,12 @@ describe("journal entries and headers leave only by retirement", () => {
 		const journalStoreDeletes = hits.filter(({ text }) => !/^(?:retirementOperations|verifiedReplay|codec\?|codec|retirementCodec)\./u.test(text));
 		expect(journalStoreDeletes.map(({ text }) => text)).toEqual(["rowsStore.delete(", "scopesStore.delete(", "writeStore(row.store).delete("]);
 		// The native drain batch: exactly the plan items of its cursor window.
-		for (const hit of journalStoreDeletes.slice(0, 2)) expect(hit.before).toMatch(/write\.deletions\.map\(\(selected\) =>[\s\S]*$/u);
+		for (const hit of journalStoreDeletes.slice(0, 2)) expect(hit.before.slice(-2500)).toMatch(/write\.deletions\.map\(\(selected\) =>[\s\S]*$/u);
 		// The room retention section: the rows and empty headers its prepare step verified.
-		expect(journalStoreDeletes[2]!.before).toMatch(/const journalRetentionSection: RoomRetentionSection[\s\S]*for \(const row of deletes\) \{[\s\S]*$/u);
+		const section = inside(journalStoreDeletes[2]!.before,
+			"const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({", 0);
+		expect(section).not.toBeNull();
+		expect(inside(journalStoreDeletes[2]!.before, "for (const row of deletes) {", 6)).not.toBeNull();
 		// No IndexedDB store or database is dropped anywhere.
 		expect(find(/\b(?:deleteObjectStore|deleteDatabase)\(/gu, PACKAGE_SOURCES)).toEqual([]);
 	});
@@ -86,7 +103,7 @@ describe("the next journal sequence never goes down; installs and imports write 
 		const inserts = [...source.matchAll(/INSERT INTO scopes\(object_id,epoch,anchor_digest,next_journal_sequence,[^)]*\) VALUES\(\$\{[^}]+\},\$\{[^}]+\},\$\{[^}]+\},([^,]+),/gu)].map((m) => m[1]);
 		expect(inserts).toEqual(["0", "0"]);
 		expect(source.match(/INSERT INTO scopes\b/gu)).toHaveLength(2);
-		const updates = [...source.matchAll(/UPDATE scopes SET next_journal_sequence=([^ ]+) WHERE[^"]*"\s*\)\.run\(([^,]+)/gu)].map((m) => [m[1], m[2]]);
+		const updates = [...source.matchAll(/UPDATE scopes SET next_journal_sequence=([^ ]+) WHERE[^"]*"\s*\)\.run\(([^,()]+(?:\([^()]*\))?)/gu)].map((m) => [m[1], m[2]]);
 		expect(updates).toEqual([
 			["next_journal_sequence", "...scopeParameters(selected.stored.scope)"],
 			["?", "journalSequence + 1"],
@@ -99,7 +116,9 @@ describe("the next journal sequence never goes down; installs and imports write 
 
 	it("IndexedDB: header writes carry an installed zero or advance from the stored sequence", () => {
 		const source = read(BROWSER_JOURNAL);
-		const writes = [...source.matchAll(/nextJournalSequence: ([^,\n}]+)/gu)].map((m) => m[1]!.trim());
+		// Value positions only (the header type's `readonly nextJournalSequence: number;` member is not a write).
+		const writes = [...source.matchAll(/(?<!readonly )nextJournalSequence: ([^,\n}]+)/gu)].map((m) => m[1]!.trim());
+		expect(source.match(/readonly nextJournalSequence: number;/gu)).toHaveLength(1);
 		expect(writes).toEqual([
 			"input.nextJournalSequence", // rawScope: the captured install/import header (captured at zero)
 			"raw.nextJournalSequence as number", // fromRawScope: a read
