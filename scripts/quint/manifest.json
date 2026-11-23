@@ -3105,6 +3105,59 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/room-parameters-owner.qnt",
+			"modules": [
+				{
+					"main": "roomParametersOwner",
+					"step": "step",
+					"tests": [
+						"soundTest",
+						"exportBridgeTest",
+						"limitOnlyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"claim": "the internal owner: the invite agrees with the plane and v3-live's surface is unchanged"
+						},
+						{
+							"kind": "violate",
+							"init": "initExportBridge",
+							"invariants": [
+								"surfaceUnchanged"
+							],
+							"maxSteps": 8,
+							"claim": "the branch before the fix: a new public v3-live export"
+						},
+						{
+							"kind": "violate",
+							"init": "initLimitOnly",
+							"invariants": [
+								"inviteAgreesWithPlane"
+							],
+							"maxSteps": 8,
+							"claim": "judging only the limit acquires a host for a record the plane refuses"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/room-state-limit-admission.qnt",
 			"modules": [
 				{
