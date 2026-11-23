@@ -2986,6 +2986,137 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/pool-lull-slicing.qnt",
+			"modules": [
+				{
+					"main": "poolLullSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 70,
+							"claim": "the 4 ms slice with pauses: every property holds"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoGc",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice without pauses holds (what it was sized for)"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 70,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initSlice8",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice with pauses breaks only taskBound"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 70,
+							"claim": "before the fix (host turns only at pass boundaries)"
+						},
+						{
+							"kind": "violate",
+							"init": "initSlice8",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice: a pause in the last operation of a full slice outlasts the bound"
+						},
+						{
+							"kind": "violate",
+							"init": "initMidTxn",
+							"invariants": [
+								"atomic"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: yields inside the transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a sliced continuation drops the rest of the pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a sliced continuation drops the rest of the pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noDup"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a boundary continuation replays the previous pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoPreempt",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: the sliced lull no longer preempts"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: a lull sliced mid-pass that finishes (not reached at 2000 samples, seed 7; reached at 5000 with seeds 1, 2, 3, 7, 11)",
+							"samples": 5000,
+							"maxSteps": 70
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "20 steps: 44 s on a boat large box; 30 steps took 1339 s on the loaded Mac"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/pool-turnover-off-close.qnt",
 			"modules": [
 				{
