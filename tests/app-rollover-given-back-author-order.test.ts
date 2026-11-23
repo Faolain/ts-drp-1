@@ -34,6 +34,7 @@ const blockIdentity = (operation: Readonly<Record<string, unknown>>) =>
 function memberRoom() {
 	let epoch = 3;
 	const accepted: { operation: Readonly<Record<string, unknown>>; handBack: unknown }[] = [];
+	const declined: { sourceSequence: number; intent: number }[] = [];
 	let listed:
 		| { handBack: { sourceSequence: number; intent: number }; operation: Readonly<Record<string, unknown>> }
 		| undefined;
@@ -55,6 +56,18 @@ function memberRoom() {
 			)
 				listed = undefined;
 			return Promise.resolve();
+		},
+		// The room's decline of a given-back move (V3RoomSession.declineHandBack): drops an unconsumed record.
+		declineHandBack: (handBack: { sourceSequence: number; intent: number }) => {
+			const had =
+				listed !== undefined &&
+				handBack.sourceSequence === listed.handBack.sourceSequence &&
+				handBack.intent === listed.handBack.intent;
+			if (had) {
+				declined.push(handBack);
+				listed = undefined;
+			}
+			return Promise.resolve({ kind: had ? ("declined" as const) : ("absent" as const), handBack });
 		},
 		settlementStatus: () => ({
 			epoch,
@@ -84,6 +97,7 @@ function memberRoom() {
 		giveBack: (operation: Readonly<Record<string, unknown>>) =>
 			(listed = { handBack: { sourceSequence: 7, intent: 0 }, operation }),
 		listed: () => listed,
+		declined,
 		install: (next: number) => (epoch = next),
 	};
 }
@@ -216,8 +230,8 @@ it("a superseded kept or given-back move is accounted for (V3RoomKeptMoveSuperse
 		).toEqual(newest);
 }, 30_000);
 
-it("the newer move offered again after a superseded given-back move takes what the epoch's budget leaves", async () => {
-	const { room, accepted, giveBack, install } = memberRoom();
+it("a superseded given-back move signs nothing: its record is declined and the newer move is signed once", async () => {
+	const { room, accepted, giveBack, install, listed, declined } = memberRoom();
 	let epoch = 3;
 	const acceptedIn = new Map<Readonly<Record<string, unknown>>, number[]>();
 	const issue = room.issue;
@@ -230,7 +244,7 @@ it("the newer move offered again after a superseded given-back move takes what t
 		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
 	)({
 		role: "member",
-		// One kept re-offer per epoch: the given-back move spends it, so the newer move waits a later epoch.
+		// One kept re-offer per epoch: a superseded given-back move must not depend on it.
 		budget: { movesPerAuthor: 1, idleMs: 10_000 },
 		identity: blockIdentity,
 		hooks: { onError: (error: unknown) => reported.push(error) },
@@ -248,10 +262,14 @@ it("the newer move offered again after a superseded given-back move takes what t
 		install(next);
 		await sleep(1_500);
 	}
-	const reoffers = accepted.slice(2).map((move) => move.operation);
-	expect(reoffers, "the given-back move, then the newer move once, after it").toEqual([older, newer]);
-	expect(acceptedIn.get(older), "the given-back move: issued at 3, offered again in 4").toEqual([3, 4]);
-	expect(acceptedIn.get(newer), "the newer move offered again in the next epoch's budget").toEqual([3, 5]);
+	expect(
+		accepted.slice(2).map((move) => move.operation),
+		"nothing is signed again: no older row after the newer one"
+	).toEqual([]);
+	expect(acceptedIn.get(older), "the given-back move: issued once, at 3").toEqual([3]);
+	expect(acceptedIn.get(newer), "the newer move is signed once, at 3").toEqual([3]);
+	expect(listed(), "the superseded record no longer holds a backlog slot").toBeUndefined();
+	expect(declined, "the superseded record is declined").toEqual([{ sourceSequence: 7, intent: 0 }]);
 	expect(
 		reported.filter((error) => error instanceof rollover.V3RoomKeptMoveSuperseded),
 		"the superseded given-back move is reported once"
