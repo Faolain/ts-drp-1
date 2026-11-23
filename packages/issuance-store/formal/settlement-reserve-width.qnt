@@ -25,6 +25,9 @@ module settlementReserveWidth {
   //   encodesBounded - a charge encodes at most the two scope strings plus 2 per fallback row: never a number of
   //                    encodes that grows with the epoch's ordinary rows.
   pure val MAX_ROWS = 4
+  // Incremental encoding (Apalache budget): an admission charges every row of the epoch, and a row never changes
+  // once admitted, so the charge over n+1 rows is the charge over the first n plus the new row's terms. The state
+  // keeps those running sums instead of the rows (only the first two rows' signedness, for the mixed-rows witness).
   pure val DIGEST = 32
   pure val SIGNATURE = 64
   pure val AUTHOR = 66      // a 64-character author: tag + varuint(64) + 64
@@ -47,16 +50,29 @@ module settlementReserveWidth {
     else if (k == "publishState") 14 else 9
 
   // The codec: a record of the row's actual entries.
-  pure def record(entries: str -> int): int = entries.keys().fold(1 + vw(entries.keys().size()), (acc, k) => acc + kw(k) + entries.get(k))
-  pure def sourceEntries(r: Row): str -> int = {
-    val ordinary = Map("author" -> AUTHOR, "objectId" -> OBJECT_ID, "authorSequence" -> intW(r.seq),
-      "canonicalPreimageBytes" -> bytesW(r.preLen), "digest" -> bytesW(DIGEST))
-    val signed = if (r.signed) ordinary.put("signature", bytesW(SIGNATURE)) else ordinary
-    if (r.extra) signed.put("x-extra", EXTRA_VALUE) else signed
+  // A record's entries as a list of (key, value width) with a presence flag (a fixed-length list keeps the
+  // encoding cheap for Apalache); the record is its tag, its present-entry count's varuint and each present entry.
+  // Each entry carries its key's measured width (kw of the key string), its value's width and a presence flag.
+  pure def record(entries: List[(int, int, bool)]): int = {
+    val count = entries.foldl(0, (acc, e) => if (e._3) acc + 1 else acc)
+    entries.foldl(1 + vw(count), (acc, e) => if (e._3) acc + e._1 + e._2 else acc)
   }
+  pure val KW_AUTHOR = kw("author")
+  pure val KW_OBJECT_ID = kw("objectId")
+  pure val KW_SEQUENCE = kw("authorSequence")
+  pure val KW_PREIMAGE = kw("canonicalPreimageBytes")
+  pure val KW_DIGEST = kw("digest")
+  pure val KW_SIGNATURE = kw("signature")
+  pure val KW_PUBLISH = kw("publishState")
+  pure val KW_EXTRA = kw("x-extra")
+  pure def sourceEntries(r: Row): List[(int, int, bool)] = [
+    (KW_AUTHOR, AUTHOR, true), (KW_OBJECT_ID, OBJECT_ID, true), (KW_SEQUENCE, intW(r.seq), true),
+    (KW_PREIMAGE, bytesW(r.preLen), true), (KW_DIGEST, bytesW(DIGEST), true),
+    (KW_SIGNATURE, bytesW(SIGNATURE), r.signed), (KW_EXTRA, EXTRA_VALUE, r.extra),
+  ]
   pure def codecSource(r: Row): int = record(sourceEntries(r))
-  pure def codecOutbox(r: Row): int = record(Map("author" -> AUTHOR, "objectId" -> OBJECT_ID, "authorSequence" -> intW(r.seq),
-    "digest" -> bytesW(DIGEST), "publishState" -> PUBLISHED))
+  pure def codecOutbox(r: Row): int = record([(KW_AUTHOR, AUTHOR, true), (KW_OBJECT_ID, OBJECT_ID, true),
+    (KW_SEQUENCE, intW(r.seq), true), (KW_DIGEST, bytesW(DIGEST), true), (KW_PUBLISH, PUBLISHED, true)])
   pure def reserveTerms(r: Row): int = (if (r.signed) 0 else UNSIGNED_SIG) + PER_ROW
   pure def expectedRow(r: Row): int = codecSource(r) + codecOutbox(r) + reserveTerms(r)
 
@@ -74,10 +90,9 @@ module settlementReserveWidth {
     else fixSource(r, if (rule == "underCharge") BASE5 else BASE6) + fixOutbox(r) + reserveTerms(r)
   pure def encodesRow(rule: str, r: Row): int = if (rule == "preFix" or (rule != "noGuard" and r.extra)) 2 else 0
 
-  pure def sumRows(rs: int -> Row, count: int, f: Row => int): int = 0.to(count - 1).fold(0, (acc, i) => acc + f(rs.get(i)))
-
   var rule: str
-  var rows: int -> Row
+  var firstSigned: bool
+  var secondSigned: bool
   var n: int
   var charged: int
   var expected: int
@@ -85,7 +100,8 @@ module settlementReserveWidth {
   var fallbacks: int
 
   action initWith(r: str): bool = all {
-    rule' = r, rows' = Map(), n' = 0, charged' = 0, expected' = 0, encodes' = 0, fallbacks' = 0,
+    rule' = r, firstSigned' = false, secondSigned' = false, n' = 0, charged' = FIXED, expected' = FIXED,
+    encodes' = if (r == "preFix") 0 else SCOPE_ENCODES, fallbacks' = 0,
   }
   action init = initWith("fix")
   action initPreFix = initWith("preFix")
@@ -93,23 +109,21 @@ module settlementReserveWidth {
   action initNoGuard = initWith("noGuard")
 
   // The epoch gains one own row (the move), and the move's admission charges every row of the epoch.
-  action admitMove(row: Row): bool = {
-    val rs = rows.put(n, row)
-    val count = n + 1
-    all {
-      n < MAX_ROWS,
-      rule' = rule,
-      rows' = rs,
-      n' = count,
-      charged' = FIXED + sumRows(rs, count, r => chargedRow(rule, r)),
-      expected' = FIXED + sumRows(rs, count, r => expectedRow(r)),
-      encodes' = (if (rule == "preFix") 0 else SCOPE_ENCODES) + sumRows(rs, count, r => encodesRow(rule, r)),
-      fallbacks' = sumRows(rs, count, r => if (rule != "noGuard" and rule != "preFix" and r.extra) 1 else 0),
-    }
+  action admitMove(row: Row): bool = all {
+    n < MAX_ROWS,
+    rule' = rule,
+    firstSigned' = if (n == 0) row.signed else firstSigned,
+    secondSigned' = if (n == 1) row.signed else secondSigned,
+    n' = n + 1,
+    charged' = charged + chargedRow(rule, row),
+    expected' = expected + expectedRow(row),
+    encodes' = encodes + encodesRow(rule, row),
+    fallbacks' = fallbacks + (if (rule != "noGuard" and rule != "preFix" and row.extra) 1 else 0),
   }
 
   action step = {
     nondet signed = Set(true, false).oneOf()
+    // Each varuint class on both sides of each boundary (bytesW(len); intW(seq) = 1 + vw(2 * seq)), plus a small value.
     nondet preLen = Set(10, 127, 128, 16383, 16384).oneOf()
     nondet seq = Set(0, 63, 64, 8191, 8192).oneOf()
     nondet extra = Set(true, false).oneOf()
@@ -120,9 +134,20 @@ module settlementReserveWidth {
   val encodesBounded = encodes <= SCOPE_ENCODES + 2 * fallbacks
   val safety = reserveExact and encodesBounded
 
+  // Inductive form (Apalache --inductive-invariant): every admission adds the row's charge and its codec width to
+  // the two sums, and 2 encodes exactly when it adds a fallback; so these hold after any number of admissions.
+  def inductiveFor(r: str): bool = all {
+    rule == r,
+    n.in(0.to(MAX_ROWS)), firstSigned.in(Bool), secondSigned.in(Bool), fallbacks.in(0.to(n)),
+    charged.in(Int), expected == charged,
+    encodes.in(Int), encodes <= SCOPE_ENCODES + 2 * fallbacks,
+  }
+  val inductiveSafety = inductiveFor("fix")
+  val inductivePreFix = inductiveFor("preFix")
+
   // Witnesses (expected to be violated: the state is reachable).
   val reachedDeepEpoch = n < MAX_ROWS
-  val reachedMixedRows = not(n >= 2 and rows.get(0).signed != rows.get(1).signed)
+  val reachedMixedRows = not(n >= 2 and firstSigned != secondSigned)
 
   pure val ORDINARY = { signed: true, preLen: 128, seq: 64, extra: false }
   run fixDeepEpochConstantEncodesTest = init

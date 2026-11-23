@@ -384,11 +384,33 @@
 						{
 							"kind": "verify",
 							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 4,
+							"maxSteps": 1,
 							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"inductiveInvariant": "inductivePreFix",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"maxSteps": 2,
+							"expect": "violation",
 							"timeoutMs": 1800000
 						}
 					]
