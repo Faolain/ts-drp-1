@@ -3105,6 +3105,117 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/role-observation-slicing.qnt",
+			"modules": [
+				{
+					"main": "roleObservationSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 30,
+							"claim": "the fix: a slice turn before the selection and each authentication"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 30,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initPaired",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 30,
+							"claim": "no turn between the authentications breaks only taskBound"
+						},
+						{
+							"kind": "hold",
+							"init": "initLiveRead",
+							"invariants": [
+								"taskBound",
+								"noStalePublish"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "hold",
+							"init": "initNoFinal",
+							"invariants": [
+								"taskBound",
+								"sameResult"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 30,
+							"claim": "before the fix: the selection and both authentications in one host task"
+						},
+						{
+							"kind": "violate",
+							"init": "initPaired",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 30,
+							"claim": "mutant (the retained-cut loop before its fix): no turn between two steps"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameResult"
+							],
+							"maxSteps": 30,
+							"claim": "mutant: an authentication reads the live image"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoFinal",
+							"invariants": [
+								"noStalePublish"
+							],
+							"maxSteps": 30,
+							"claim": "mutant: no final currency and floor checks"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: an observation that turned and published",
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/room-parameters-owner.qnt",
 			"modules": [
 				{
