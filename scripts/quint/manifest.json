@@ -3337,6 +3337,72 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/scheduled-lull-once-per-epoch.qnt",
+			"modules": [
+				{
+					"main": "scheduledLullOncePerEpoch",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"claim": "recipient with the fix (join + monotone settle)"
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixFifo",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"claim": "the creator's FIFO serializes calls, so the pre-fix run holds there"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"oneRunning"
+							],
+							"maxSteps": 14,
+							"claim": "pre-fix run on a recipient: two lulls of one epoch run"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"oneSettling"
+							],
+							"maxSteps": 14,
+							"claim": "pre-fix run on a recipient: two observed lulls settle one epoch"
+						},
+						{
+							"kind": "violate",
+							"init": "initJoinOnly",
+							"invariants": [
+								"oneSettling"
+							],
+							"maxSteps": 14,
+							"claim": "the join without the monotone settle"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/settlement-chain-age.qnt",
 			"modules": [
 				{
