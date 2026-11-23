@@ -3110,7 +3110,7 @@
 							"maxSteps": 20,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "20 steps: 44 s on a boat large box; 30 steps took 1339 s on the loaded Mac"
+							"claim": "CI depth 20 steps (44 s on a boat large box); the recorded proof is 30 steps (1339 s on a loaded Mac, track 50 DESIGN.md); reduced to fit the 1800 s nightly budget"
 						}
 					]
 				}
@@ -6780,7 +6780,8 @@
 							],
 							"maxSteps": 5,
 							"expect": "hold",
-							"timeoutMs": 1800000
+							"timeoutMs": 1800000,
+							"claim": "CI depth 5 steps (9 s on a boat large box); the recorded proof is 8 steps (36 min, formal/README.md); reduced to fit the 1800 s nightly budget"
 						}
 					]
 				}
