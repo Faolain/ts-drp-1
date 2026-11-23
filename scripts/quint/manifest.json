@@ -2986,6 +2986,123 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/pool-turnover-off-close.qnt",
+			"modules": [
+				{
+					"main": "poolTurnoverOffClose",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 24,
+							"claim": "PERCLOSE (the fix): bounds, no in-close turnover on the golden path, no seal waits"
+						},
+						{
+							"kind": "hold",
+							"init": "initBroken",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initReserve",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initPerCloseOnly",
+							"invariants": [
+								"noInCloseTurnover",
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initNoToken",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX: one lull per two closes turns the pool over in the close"
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX: a lull pass starts while a clean seal waits"
+						},
+						{
+							"kind": "violate",
+							"init": "initReserve",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "950c80e8: max - 3 covers one close at B = 2"
+						},
+						{
+							"kind": "violate",
+							"init": "initPerCloseOnly",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 24,
+							"claim": "the per-close lull without preemption (the browser before the fix)"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoToken",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "a preemption that drops the token: the close resumes the retirement inline"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"goldenPreemptWitness"
+							],
+							"claim": "reachability witness: a lull preempted on the golden path (noInCloseTurnover is not vacuous)",
+							"maxSteps": 24
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 16,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/refused-replay-settlement.qnt",
 			"modules": [
 				{
