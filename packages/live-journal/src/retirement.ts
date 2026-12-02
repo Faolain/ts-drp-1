@@ -1280,6 +1280,48 @@ export function journalRetirementCanonicalRow(table: string, key: unknown, row: 
 	});
 }
 
+/**
+ * A scope header row without its closed membership witness: the edit a genuine mutation makes to every header
+ * journalRetirementMutationShedScopes names (the adapters' clearCompletedMembership).
+ * @param row - A decoded scope header row (SQLite or IndexedDB shape).
+ * @returns A copy of the row without the witness field.
+ */
+function shedClosedMembershipRow(row: unknown): Record<string, unknown> {
+	const shed = { ...(row as Record<string, unknown>) };
+	delete shed[Object.hasOwn(shed, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes"];
+	return shed;
+}
+/**
+ * Canonical row bytes a genuine journal mutation removes from the captured journal before it appends: every header
+ * journalRetirementMutationShedScopes(control) names sheds its closed membership witness (the same row edit
+ * journalFutureAppendPostimageWidths forecasts). They are closed scopes' bytes, not the mutation's own, so a sizing
+ * that measures an append as its postimage's growth over the capture adds them back.
+ * @param actualCanonicalRows - Complete physical frames from the original capture.
+ * @param control - The capture's native control, or absent birth (sheds nothing).
+ * @returns A non-negative byte count: 0 when nothing is owed and no completed drain is held.
+ */
+export function journalMutationShedWitnessBytes(
+	actualCanonicalRows: readonly Uint8Array[],
+	control: LiveJournalRetirementControl | null
+): number {
+	const scopes = journalRetirementMutationShedScopes(
+		control === null ? null : captureJournalRetirementControl(control)
+	);
+	if (scopes.length === 0) return 0;
+	let shed = 0;
+	for (const frame of decodeNativeFrames(
+		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
+	))
+		if (
+			frame.table === "scopes" &&
+			scopes.some((scope) => equalNative(frame.key, [scope.objectId, scope.epoch, scope.anchorDigest]))
+		)
+			shed +=
+				journalRetirementCanonicalRow(frame.table, frame.key, frame.row).byteLength -
+				journalRetirementCanonicalRow(frame.table, frame.key, shedClosedMembershipRow(frame.row)).byteLength;
+	return shed;
+}
+
 type NativeFrame = Readonly<{ bytes: Uint8Array; table: string; key: readonly unknown[]; row: unknown }>;
 
 /** Encoded widths, not future image identities, authentication or admission. */
@@ -1664,11 +1706,8 @@ export function journalFutureAppendPostimageWidths(
 		if (
 			f.table === "scopes" &&
 			completedScopes.some((scope) => equalNative(f.key, [scope.objectId, scope.epoch, scope.anchorDigest]))
-		) {
-			const row = { ...(f.row as Record<string, unknown>) };
-			delete row[Object.hasOwn(row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes"];
-			return { ...f, row };
-		}
+		)
+			return { ...f, row: shedClosedMembershipRow(f.row) };
 		return f;
 	});
 	updated.push({ table, key: [...currentKey, ordinal], row });
