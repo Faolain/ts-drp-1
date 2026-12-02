@@ -551,6 +551,8 @@
 							"kind": "violate",
 							"init": "init",
 							"step": "stepPreFix",
+							"samples": 20000,
+							"maxSteps": 30,
 							"invariants": [
 								"boundedClassification"
 							]
@@ -567,6 +569,8 @@
 							"kind": "violate",
 							"init": "init",
 							"step": "stepIdentityOnly",
+							"samples": 20000,
+							"maxSteps": 30,
 							"invariants": [
 								"safety"
 							]
