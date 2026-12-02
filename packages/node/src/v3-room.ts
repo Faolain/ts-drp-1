@@ -120,6 +120,8 @@ import {
 	V3_LOCAL_POLICY_REFUSAL_DETAIL,
 	withV3TerminalMigrationTargetFloor,
 	bindV3IngressCapacityRefusalListener,
+	releaseV3AdoptionIngressHold,
+	v3AdoptionIngressHeld,
 } from "@ts-drp/node/v3-live";
 import {
 	type AdmittedReceivedVertexView,
@@ -887,6 +889,12 @@ export interface V3RoomIssueReceipt {
  */
 export type V3RoomCreatorAdoption = Readonly<{ epoch: number; source: "retry" }>;
 
+/** Options of one `adoptCreatorSuccessor` call (decision row 117). */
+export type V3RoomAdoptionOptions = Readonly<{
+	/** Called once with the successor's offer when the adoption opens its serving at activation. */
+	onServing?: (offer: CreatorSuccessorOffer) => void;
+}>;
+
 export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> {
 	/** Ordinary close retains custody; explicit retirement permanently abandons this local incarnation only. */
 	readonly localSession?: Readonly<{ selector: V3RoomLocalSessionSelector; retire(): Promise<void> }>;
@@ -894,7 +902,15 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	readonly objectId: string;
 	readonly roomId: string;
 	readonly trustStatus: "Creator-trusted; not Byzantine-fault-tolerant.";
-	adoptCreatorSuccessor(): Promise<void>;
+	/**
+	 * Adopts the creator's sealed successor. Decision row 117: once the Adopted successor is active
+	 * and its projection committed, the room serves its material while the adoption's tail
+	 * (publication, settlement drain, readiness) runs behind an ingress hold, and hands the offer of
+	 * the serving its seal installed to `onServing` (a host announces it then). The promise settles
+	 * after the tail. With no such serving, `onServing` is not called and the host exports after the
+	 * adoption.
+	 */
+	adoptCreatorSuccessor(options?: V3RoomAdoptionOptions): Promise<void>;
 	authorizeSettlementSourceSelection(request: V3SettlementSourceSelectionRequest): Promise<Uint8Array>;
 	exportCreatorSuccessor(): Promise<CreatorSuccessorOffer>;
 	/**
@@ -5211,6 +5227,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// never fails an install by itself. A held response belongs to one serving generation: a room
 	// close or a serving replacement cancels it before the old port joins its handlers, and a newly
 	// admitted request releases the held requests of peers that are no longer connected.
+	// Decision row 117 amends row 61: the creator's own adoption opens serving once it has activated
+	// the Adopted successor and committed its projection, while the successor plane's ingress is held
+	// (holdV3IngressThroughAdoption) until the adoption tail (publication, settlement drain, readiness)
+	// completes. activatedServingEpoch is the latest successor epoch whose serving an adoption opened
+	// that way; a successor whose adoption took no hold is served only after the adoption settles.
+	let activatedServingEpoch = 0;
 	let startupServingReady = false;
 	let successorServingGeneration = 0;
 	const successorServingHolds = new Map<string, (recheck: boolean) => void>();
@@ -5230,7 +5252,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		!closed &&
 		terminalFailure === undefined &&
 		startupServingReady &&
-		creatorSuccessorAdoptionTask === undefined &&
+		(creatorSuccessorAdoptionTask === undefined || activatedServingEpoch > closedEpoch) &&
 		successorProjectionAuthority !== null &&
 		successorProjectionAuthority.epoch > closedEpoch;
 	const holdUntilSuccessorAdopted = async (
@@ -5295,7 +5317,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const adopted = (): boolean => creatorDepartedCloseAdopted(scope.epoch, {
 			serving: !closed && terminalFailure === undefined && startupServingReady,
 			projectionEpoch: successorProjectionAuthority?.epoch ?? null,
-			adopting: creatorSuccessorAdoptionTask !== undefined,
+			// An adoption that opened serving at activation (row 117) no longer abandons this close.
+			adopting: creatorSuccessorAdoptionTask !== undefined && !(activatedServingEpoch > scope.epoch),
 		});
 		let served = held !== undefined && adopted() ? held.carrier : undefined;
 		let outcome = served !== undefined ? "served" : held === undefined ? "not-held" : "not-adopted";
@@ -5423,6 +5446,35 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await serveSuccessor();
 		} catch (error) {
 			if (!(error instanceof CreatorSuccessorExportUnavailable)) throw error;
+		}
+	};
+	// Decision row 117: the creator's adoption opens serving at activation (its projection committed,
+	// the successor plane's ingress held). The successor is exported again from the Adopted generation
+	// (durable by then), as the export after the adoption did before row 117: that material carries the
+	// reattachment checkpoint a member's recovery install asks for, which the serving its seal installed
+	// cannot. Held material responses are then released and the offer is announced (onServing). If the
+	// export fails, the seal's serving stays, nothing is announced, and the host exports after the
+	// adoption as before.
+	const openActivatedServing = async (
+		successorEpoch: number,
+		onServing?: (offer: CreatorSuccessorOffer) => void
+	): Promise<void> => {
+		let offer: CreatorSuccessorOffer | undefined;
+		if (successorServing?.closedEpoch === successorEpoch - 1) {
+			try {
+				offer = await serveSuccessor();
+			} catch {
+				offer = undefined;
+			}
+			if (successorServing?.closedEpoch !== successorEpoch - 1) offer = undefined;
+		}
+		activatedServingEpoch = Math.max(activatedServingEpoch, successorEpoch);
+		releaseSuccessorServingHolds();
+		if (offer === undefined || onServing === undefined) return;
+		try {
+			onServing(offer);
+		} catch {
+			// The host's announcement is its own; the adoption continues.
 		}
 	};
 	let transport: V3RoomTransport | undefined;
@@ -10222,7 +10274,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	}
 
 	const performCreatorSuccessorAdoption = async (
-		received?: Awaited<ReturnType<typeof receiveCreatorSuccessorAdoption>>
+		received?: Awaited<ReturnType<typeof receiveCreatorSuccessorAdoption>>,
+		onServing?: (offer: CreatorSuccessorOffer) => void
 	): Promise<void> => {
 		if (terminalFailure !== undefined) throw terminalFailure;
 		await refreshRoomHeadState();
@@ -10328,7 +10381,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			startupReplay = [];
 			const activateStarted = performance.now();
+			// Decision row 117: the creator's own adoption holds the successor plane's ingress from its
+			// activation through the tail, so serving can open at the projection commit.
+			const holdIngress = received === undefined && input.receiveOnly !== true;
 			const activated = await activateCreatorSuccessorAdoption({
+				...(holdIngress ? { holdIngressThroughAdoption: true } : {}),
 				createOperationAdmissionPolicy: successorAdmissionFactory,
 				...(classifyTerminalVertex === undefined ? {} : { classifyTerminalVertex }),
 				capability: published.capability,
@@ -10441,6 +10498,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				// The native floor and exposed authority now name the same successor.
 				await yieldToHost();
 				assertSessionOpen();
+				// Decision row 117: the Adopted generation is durable (published, room head committed)
+				// and its projection is committed. While the ingress hold taken at activation is held,
+				// serving opens here and the offer is announced; the tail runs behind the hold.
+				if (holdIngress && v3AdoptionIngressHeld(replacement)) {
+					await timedStage("adopt.serve", () => openActivatedServing(authority.epoch, onServing));
+					assertSessionOpen();
+				}
 				if (!input.receiveOnly && settlementProfile === "v1") {
 					await timedStage("adopt.publishAccepted", () => publishAccepted());
 					await timedStage("adopt.drain", () => drainRebaseOutbox());
@@ -10448,6 +10512,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await yieldToHost();
 				assertSessionOpen();
 				await timedStage("adopt.readiness", () => prepareCurrentCreatorOrdinaryReadiness());
+				// The tail is complete: rows that waited enter the plane in arrival order. A failure
+				// above leaves the hold to the plane's shutdown (it releases it after revoking the plane).
+				releaseV3AdoptionIngressHold(replacement);
 			} catch (error) {
 				startupReplay = undefined;
 				terminalFailure = error;
@@ -10495,16 +10562,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			releaseForeground();
 		}
 	};
-	const adoptCreatorSuccessor = (): Promise<void> => {
+	const adoptCreatorSuccessor = (options?: V3RoomAdoptionOptions): Promise<void> => {
 		if (creatorSuccessorAdoptionTask !== undefined) return creatorSuccessorAdoptionTask;
+		const onServing = options?.onServing;
 		// Adoption signs the successor anchor: a creator restore currency check decides first.
 		const attempt = afterCreatorRestoreDecision(() => enqueueLifetimeTransition(async () => {
 			if (redirectPromise !== undefined) await redirectPromise;
 			assertSessionOpen();
 			if (redirectedSession !== undefined) {
-				return redirectedSession.adoptCreatorSuccessor();
+				return redirectedSession.adoptCreatorSuccessor(options);
 			}
-			await asHostForeground(() => performCreatorSuccessorAdoption());
+			await asHostForeground(() => performCreatorSuccessorAdoption(undefined, onServing));
 			scheduleHeldLull();
 		}));
 		const shared = attempt.finally(() => {
@@ -10513,7 +10581,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		});
 		creatorSuccessorAdoptionTask = shared;
 		// Held successor requests re-check once the adoption, its tail included, has settled as its
-		// callers see it (decision row 61).
+		// callers see it (decision row 61); an adoption that opened serving at activation (row 117)
+		// released them then.
 		void shared.then(releaseSuccessorServingHolds, releaseSuccessorServingHolds);
 		return shared;
 	};
@@ -11188,13 +11257,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				},
 			});
 		},
-		adoptCreatorSuccessor(): Promise<void> {
+		adoptCreatorSuccessor(options?: V3RoomAdoptionOptions): Promise<void> {
 			const joined = joinedRetryAdoption;
 			if (joined !== undefined) {
 				joinedRetryAdoption = undefined;
 				return joined;
 			}
-			return adoptCreatorSuccessor();
+			return adoptCreatorSuccessor(options);
 		},
 		installCreatorSuccessor,
 		exportCreatorSuccessor: () =>

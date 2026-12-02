@@ -6,12 +6,13 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
-// Track X, decision row 61 ("Gate serving"): the creator's successor material server answers
-// only after the creator has adopted that successor, its adoption tail (publication, settlement
-// drain, readiness) included. Today sealEpoch already serves the successor and
-// exportCreatorSuccessor returns its offer with no adoption precondition, so a Writer that is
-// handed the offer early installs before the creator adopts; if it then plays, the creator goes
-// terminal (tests/track-x-play-through-rollover-red.test.ts, the skipped last case).
+// Track X, decision row 61 ("Gate serving"), amended by decision row 117 (lag loop T3, option A):
+// the creator's successor material server answers only once the creator's adoption has activated
+// that successor and committed its projection; the adoption tail (publication, settlement drain,
+// readiness) then runs behind an ingress hold, not behind the serving gate. Before row 61,
+// sealEpoch already served the successor and exportCreatorSuccessor returned its offer with no
+// adoption precondition, so a Writer handed the offer early installed before the creator adopted;
+// if it then played, the creator went terminal (tests/track-x-play-through-rollover-red.test.ts).
 //
 // The Writer reaches the creator's own room server (the one sealEpoch and exportCreatorSuccessor
 // install), not the storage-level server the settlement fixtures use: each peer's network node
@@ -21,8 +22,8 @@ import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/re
 //
 // The Writer's install does not retry a refused material fetch (receiveCreatorSuccessorMaterial
 // tries each peer once, within SNAPSHOT_PULL_INACTIVITY_MS), so the gate holds the request
-// (bounded) instead of refusing it. RED today: the creator serves the material at once, before it
-// adopts.
+// (bounded) instead of refusing it. RED before row 61: the creator served the material at once,
+// before it adopted.
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
@@ -178,9 +179,15 @@ function linkSuccessorProtocol(creator: ReadinessHoldPeer, writer: ReadinessHold
 const blockIds = (peer: ReadinessHoldPeer): string[] =>
 	(peer.room.projection() as unknown as { blocks: readonly { id: string }[] }).blocks.map((block) => block.id);
 
-it("a Writer that fetches the successor before the creator adopts it is served only after the adoption, then installs", async () => {
+it("a Writer that fetches the successor before the creator adopts it is served only once the adoption activated it, then installs", async () => {
 	const fixture = await readinessHoldRoom();
-	const creator = await fixture.open(0);
+	let adopting = false;
+	let projectedAt = 0;
+	const creator = await fixture.open(0, {
+		onProjection: () => {
+			if (adopting && projectedAt === 0) projectedAt = performance.now();
+		},
+	});
 	const writer = await fixture.open(1);
 	const peers = [creator, writer] as const;
 	const delivered: [number | null, number | null] = [null, null];
@@ -214,11 +221,20 @@ it("a Writer that fetches the successor before the creator adopts it is served o
 	await sleep(500);
 	expect(link.responses, "no successor material is served before the creator adopts the successor").toEqual([]);
 
+	adopting = true;
 	await creator.room.adoptCreatorSuccessor();
-	const adopted = performance.now();
 	expect(await installed, "the Writer's install").toBe("ok");
 	expect(link.responses.length, "the material was served once the creator adopted").toBeGreaterThan(0);
-	expect(required(link.responses[0]), "served after the adoption completed").toBeGreaterThanOrEqual(adopted);
+	expect(projectedAt, "the adoption committed the successor's projection").toBeGreaterThan(0);
+	expect(
+		required(link.responses[0]),
+		"served after the adoption activated the successor (row 117)"
+	).toBeGreaterThanOrEqual(projectedAt);
+	// This request was held on the serving the seal installed. At activation the room exports the successor
+	// again from the Adopted generation and replaces that serving, which ends its held responses (row 61);
+	// the Writer's install retries (row 72) and is answered by the new serving, during the adoption's tail or,
+	// when the tail is short as here, after it. The shipped flow announces the offer only at activation, so
+	// no shipped member has a request held before it.
 	expect(creator.room.authority()?.epoch).toBe(1);
 	expect(writer.room.authority()?.epoch).toBe(1);
 
