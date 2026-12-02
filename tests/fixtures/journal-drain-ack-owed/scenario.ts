@@ -70,6 +70,54 @@ async function transition(store: DurableLiveJournalStore, step: string,
 }
 
 /**
+ * Records one scope's closed membership witness, chained on the store's current native image.
+ * @param store - The store.
+ * @param scope - The closed scope.
+ * @param padding - Extra bytes in the witness (default none).
+ */
+export async function recordMembership(store: DurableLiveJournalStore, scope: LiveJournalScope, padding = 0): Promise<void> {
+	const journal = ports(store);
+	const before = must(await journal.readRetirementImage(SELECTOR), "read");
+	must(await journal.recordClosedMembership({ scope, exactCanonicalMembershipBytes: membershipBytes(scope.epoch, padding),
+		expectedNativeImage: { imageDigest: before.image.imageDigest,
+			controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control) } }), "membership");
+}
+
+/**
+ * Commits a fence through `throughEpoch` that protects `protectedScopes`, then drains every entry of each
+ * `drained` scope (its whole contiguous prefix; one scope per epoch) under that completed checkpoint. Every
+ * header is kept.
+ * @param store - The store.
+ * @param fence - The fence and the scopes whose entries the drain removes.
+ */
+export async function fenceAndDrain(store: DurableLiveJournalStore, fence: Readonly<{
+	throughEpoch: number; protectedScopes: readonly LiveJournalScope[]; drained: readonly LiveJournalScope[] }>): Promise<void> {
+	const journal = ports(store);
+	await transition(store, "prepare", read => read.prepareFence({ throughEpoch: fence.throughEpoch, protectedScopes: fence.protectedScopes,
+		decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));
+	await transition(store, "commit", read => read.commitPrepared());
+	const source = must(await journal.readRetirementImage(SELECTOR), "read");
+	if (source.control === null) throw new Error("completed checkpoint missing");
+	const prefixes = fence.drained.map((scope) => {
+		const rows = source.canonicalRows.flatMap((bytes) => {
+			const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
+			if ((table !== "accepted_entries" && table !== "acceptedEntries") || key[1] !== scope.epoch) return [];
+			const sql = table === "accepted_entries";
+			return [{ journalSequence: row[sql ? "journal_sequence" : "journalSequence"] as number,
+				vertexDigest: row[sql ? "vertex_digest" : "vertexDigest"] as string,
+				author: row[sql ? "local_author" : "localAuthor"] as string,
+				authorSequence: row[sql ? "local_author_sequence" : "localAuthorSequence"] as number,
+				nativeFrameDigest: journalRetirementFrameDigest(bytes) }];
+		});
+		if (rows.some((row, index) => row.journalSequence !== index))
+			throw new Error(`epoch ${scope.epoch} rows are not one contiguous prefix`);
+		return { scope, highWatermark: rows.length, rows };
+	});
+	await transition(store, "begin", read => read.beginDrain({ baseControl: source.control!, sourceImage: source.image, prefixes }));
+	await transition(store, "batch", read => read.drainBatch());
+}
+
+/**
  * Builds the completed-drain state: OLD's two entries drained under a checkpoint through epoch 1 that protects
  * PROTECTED; OLD and PROTECTED keep their closed membership witness; CURRENT is open.
  * @param store - A fresh store.
@@ -85,39 +133,18 @@ export async function completedDrain(store: DurableLiveJournalStore, witnessPadd
 	};
 	await append(OLD.scope, 0, "1"); await append(OLD.scope, 1, "2");
 	await append(PROTECTED.scope, 2, "3"); await append(CURRENT.scope, 3, "4");
-	for (const material of [OLD, PROTECTED]) {
-		const before = must(await journal.readRetirementImage(SELECTOR), "read");
-		must(
-			await journal.recordClosedMembership({
-				scope: material.scope,
-				exactCanonicalMembershipBytes: membershipBytes(material.scope.epoch, witnessPadding),
-				expectedNativeImage: {
-					imageDigest: before.image.imageDigest,
-					controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control),
-				},
-			}),
-			"membership"
-		);
-	}
-	await transition(store, "prepare", read => read.prepareFence({ throughEpoch: 1, protectedScopes: [PROTECTED.scope],
-		decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));
-	await transition(store, "commit", read => read.commitPrepared());
-	const source = must(await journal.readRetirementImage(SELECTOR), "read");
-	if (source.control === null) throw new Error("completed checkpoint missing");
-	const rows = source.canonicalRows.flatMap((bytes) => {
-		const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
-		if ((table !== "accepted_entries" && table !== "acceptedEntries") || key[1] !== OLD.scope.epoch) return [];
-		const sql = table === "accepted_entries";
-		return [{ journalSequence: row[sql ? "journal_sequence" : "journalSequence"] as number,
-			vertexDigest: row[sql ? "vertex_digest" : "vertexDigest"] as string,
-			author: row[sql ? "local_author" : "localAuthor"] as string,
-			authorSequence: row[sql ? "local_author_sequence" : "localAuthorSequence"] as number,
-			nativeFrameDigest: journalRetirementFrameDigest(bytes) }];
-	});
-	if (rows.length !== 2) throw new Error(`expected OLD's two rows, saw ${rows.length}`);
-	await transition(store, "begin", read => read.beginDrain({ baseControl: source.control!, sourceImage: source.image,
-		prefixes: [{ scope: OLD.scope, highWatermark: 2, rows }] }));
-	await transition(store, "batch", read => read.drainBatch());
+	for (const material of [OLD, PROTECTED]) await recordMembership(store, material.scope, witnessPadding);
+	const drained = await countRows(store, OLD.scope);
+	if (drained !== 2) throw new Error(`expected OLD's two rows, saw ${drained}`);
+	await fenceAndDrain(store, { throughEpoch: 1, protectedScopes: [PROTECTED.scope], drained: [OLD.scope] });
+}
+
+async function countRows(store: DurableLiveJournalStore, scope: LiveJournalScope): Promise<number> {
+	const source = must(await ports(store).readRetirementImage(SELECTOR), "read");
+	return source.canonicalRows.filter((bytes) => {
+		const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
+		return (table === "accepted_entries" || table === "acceptedEntries") && key[1] === scope.epoch;
+	}).length;
 }
 
 /** Acknowledges the completed drain through the adapter's own one-use view. */

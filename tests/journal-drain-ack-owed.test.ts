@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { encodeCanonical, hashDomain } from "../packages/canonical/dist/src/index.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "../packages/canonical/dist/src/index.js";
 import {
+	acknowledgeJournalRetirementDrainControl,
 	captureJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
+	journalRetirementCanonicalRow,
 	journalRetirementOwedSizingControl,
 	journalRetirementOwedSizingMargin,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
@@ -25,6 +27,7 @@ import {
 	control,
 	CURRENT,
 	decodeJournalRetirementNativeCarriers,
+	fenceAndDrain,
 	image,
 	membership,
 	mutate,
@@ -33,6 +36,9 @@ import {
 	preBAcknowledgedRecord,
 	PROTECTED,
 } from "./fixtures/journal-drain-ack-owed/scenario.js";
+import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
+
+const NEXT = anchorMaterial(3);
 
 // Track 50 candidate B (docs/realtime-latency/tracks/50-turnover-off-close/DESIGN.md, rejoin retention):
 // acknowledging a completed journal drain keeps the journal image (the acknowledgement is the completed
@@ -180,7 +186,73 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		expect((await mutate(store)).ok).toBe(true);
 		expect((await mutate(store, 5)).ok).toBe(true);
 		expect((await control(store))!.revision).toBe(legacyCompleted.revision + 3);
-		// What a pre-B acknowledgement already kept is not recorded anywhere, so B cannot shed it (DESIGN.md).
+		// What a pre-B acknowledgement already kept is not recorded anywhere; the next drain acknowledgement owes
+		// it from the journal image (the next test).
+	});
+
+	it("a witness a pre-B acknowledgement kept is owed by the next drain acknowledgement and shed by the next mutation", async () => {
+		// The leak: OLD drained, its witness kept, and a pre-B acknowledgement record that owes nothing.
+		const legacy = makeAdapter();
+		let store = await legacy.open(false);
+		await completedDrain(store);
+		const completed = (await control(store))!;
+		await store.close();
+		await legacy.writeRawControl(OLD.scope.objectId, preBAcknowledgedRecord(completed));
+		store = await legacy.open(true);
+		expect((await control(store))!.owedScopes).toBeUndefined();
+		expect(await membership(store, OLD.scope)).not.toBeNull();
+		// A later turnover: NEXT opens, a fence through epoch 2 (PROTECTED kept) drains CURRENT, and is acknowledged.
+		expect((await store.installEpochAnchor(NEXT.install)).ok).toBe(true);
+		await fenceAndDrain(store, { throughEpoch: 2, protectedScopes: [PROTECTED.scope], drained: [CURRENT.scope] });
+		const acknowledged = await acknowledge(store);
+		// OLD is drained (no rows, next sequence 2), witnessed and refused by the completed checkpoint: owed with
+		// CURRENT. PROTECTED is protected (and keeps its entry): not owed.
+		expect(acknowledged.owedScopes).toEqual([OLD.scope, CURRENT.scope]);
+		expect(await membership(store, OLD.scope)).not.toBeNull();
+		expect((await store.appendAccepted({ scope: NEXT.scope, sourceKind: "local-issued", author: "creator", authorSequence: 9,
+			vertexDigest: "9".repeat(64) })).ok).toBe(true);
+		expect(await membership(store, OLD.scope)).toBeNull();
+		expect(await membership(store, PROTECTED.scope)).not.toBeNull();
+		expect((await control(store))!.owedScopes).toBeUndefined();
+	});
+
+	it("the acknowledgement owes only drained, fenced, witnessed headers, ascending, up to the bound", async () => {
+		const store = await makeAdapter().open(false);
+		await completedDrain(store);
+		const completed = (await control(store))!;
+		const rows = (await image(store)).rows;
+		const decoded = rows.map((bytes) => decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>]);
+		const old = decoded.find(([table, key]) => table === "scopes" && key[1] === OLD.scope.epoch)!;
+		const sql = Object.hasOwn(old[2], "object_id");
+		const [anchorField, nextField, witnessField] = sql
+			? ["anchor_digest", "next_journal_sequence", "closed_membership_bytes"]
+			: ["anchorDigest", "nextJournalSequence", "closedMembershipBytes"];
+		// A header like OLD's (drained: next sequence 2, no rows, witnessed) at another anchor of a fenced epoch.
+		const header = (epoch: number, anchor: string, change: Record<string, unknown> = {}, drop?: string): Uint8Array => {
+			const row: Record<string, unknown> = { ...old[2], epoch, [anchorField]: anchor, ...change };
+			if (drop !== undefined) delete row[drop];
+			return journalRetirementCanonicalRow("scopes", [OLD.scope.objectId, epoch, anchor], row);
+		};
+		const anchor = (n: number): string => n.toString(16).padStart(64, "0");
+		const scope = (epoch: number, n: number): LiveJournalScope => ({ objectId: OLD.scope.objectId, epoch, anchorDigest: anchor(n) });
+		const entryOf = (epoch: number, n: number): Uint8Array => {
+			const entry = decoded.find(([table]) => table !== "scopes")!;
+			return journalRetirementCanonicalRow(entry[0], [OLD.scope.objectId, epoch, anchor(n), 0], entry[2]);
+		};
+		const owedWith = (extra: readonly Uint8Array[]): readonly LiveJournalScope[] | undefined =>
+			acknowledgeJournalRetirementDrainControl(completed, [...rows, ...extra]).owedScopes;
+		// Without the image (the pre-change call), only the plan's prefix is owed.
+		expect(acknowledgeJournalRetirementDrainControl(completed).owedScopes).toEqual([OLD.scope]);
+		expect(owedWith([])).toEqual([OLD.scope]);
+		// Not leaked: no witness; next sequence 0 (never held an entry); an entry left; epoch above the checkpoint.
+		expect(owedWith([header(0, anchor(1), {}, witnessField), header(0, anchor(2), { [nextField]: 0 }),
+			header(0, anchor(3)), entryOf(0, 3), header(2, anchor(4))])).toEqual([OLD.scope]);
+		// Leaked: owed in ascending order with the plan's prefix, up to the bound; the rest wait.
+		const leaked = Array.from({ length: LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX + 1 }, (_, i) => header(1, anchor(16 + i)));
+		const owed = owedWith(leaked.reverse());
+		expect(owed).toHaveLength(LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX);
+		expect(owed).toEqual([OLD.scope, ...Array.from({ length: LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX - 1 }, (_, i) => scope(1, 16 + i))]);
+		await store.close();
 	});
 
 	it("a drain whose acknowledgement would owe more than the bound does not begin until a genuine mutation sheds what is owed", async () => {

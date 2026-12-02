@@ -2764,6 +2764,11 @@
 				{
 					"main": "journalDrainAckMembership",
 					"step": "step",
+					"tests": [
+						"legacyLeakKeptTest",
+						"legacyReleaseTest",
+						"releaseKeepsNeededTest"
+					],
 					"checks": [
 						{
 							"kind": "hold",
@@ -2771,8 +2776,28 @@
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 12,
 							"claim": "candidate B (landed, cb78ab115): every property holds"
+						},
+						{
+							"kind": "hold",
+							"init": "initOwedRelease",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initLegacyRelease",
+							"invariants": [
+								"legacySafety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLegacy",
+							"invariants": [
+								"ackReleases"
+							]
 						},
 						{
 							"kind": "violate",
@@ -2780,7 +2805,6 @@
 							"invariants": [
 								"released"
 							],
-							"maxSteps": 12,
 							"claim": "the code before candidate B: the lull acknowledges first and the witness stays"
 						},
 						{
@@ -2789,7 +2813,6 @@
 							"invariants": [
 								"ackKeepsImage"
 							],
-							"maxSteps": 12,
 							"claim": "7999dc875 (reverted): the acknowledgement sheds and changes the journal image"
 						},
 						{
@@ -2798,7 +2821,6 @@
 							"invariants": [
 								"drainIntact"
 							],
-							"maxSteps": 12,
 							"claim": "candidate A: the completing batch sheds a prefix header the drain source needs"
 						},
 						{
@@ -2807,7 +2829,6 @@
 							"invariants": [
 								"noExtraHold"
 							],
-							"maxSteps": 12,
 							"claim": "candidate C: the settle passes leave the completed drain unacknowledged"
 						},
 						{
@@ -2816,7 +2837,6 @@
 							"invariants": [
 								"noEarly"
 							],
-							"maxSteps": 12,
 							"claim": "mutant: a lull sheds the witness without a completed drain"
 						},
 						{
@@ -5567,6 +5587,7 @@
 				},
 				{
 					"main": "journalNativeFenceParticipant",
+					"step": "step",
 					"tests": [
 						"journalNativeBusyConsumedTest",
 						"journalNativeCommittedReadbackTest",
@@ -5581,7 +5602,29 @@
 						"journalNativeProtectedHoleTest",
 						"journalNativeRowCurrencyTest",
 						"journalNativeStaleAbortKilledTest",
-						"journalNativeStaleAbortTest"
+						"journalNativeStaleAbortTest",
+						"journalNativeReadbackFencedTest",
+						"journalNativeReadbackUnfencedKilledTest",
+						"journalNativeReadbackLiveTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnfenced",
+							"invariants": [
+								"readbackSound"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
 					]
 				},
 				{
