@@ -72,6 +72,8 @@ Track Z made that path, with a lull every epoch, the default for new browser roo
 over real networking, seal falls from about 3 s to 266–296 ms and install from about 1.7 s to 266–308 ms; adoption
 is unchanged (0.7–1.0 s). Every figure in this section assumes that play pauses during rollovers (row 60).
 
+The browser FPS gate (`tests/browser-app-fps.pw.ts`) now enforces render latency: at 1x Chromium, Grid's block placement to remote render p95 must be at most 5 s in each direction (M->C and C->M), and an unmeasured direction fails; owner-approved 2026-12-02, and the bound (`RENDER_LATENCY_P95_BOUND_MS`) may only be tightened.
+
 ## Decision log
 
 Decisions 1–21 were taken on 2026-10-19 and the rest from 2026-10-20 to 2026-10-22, all on branch
