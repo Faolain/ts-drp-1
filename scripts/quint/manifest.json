@@ -2918,7 +2918,9 @@
 					"step": "step",
 					"tests": [
 						"fixDeathResumedByLullTest",
+						"fixImmatureReopenNoLullTest",
 						"fixReopenCloseCleanTest",
+						"openAlwaysSecondLullTest",
 						"preFixResumesInlineTest",
 						"staleViewResumesInlineTest"
 					],
@@ -2967,6 +2969,13 @@
 							"init": "initShortcut",
 							"invariants": [
 								"tokenSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOpenAlways",
+							"invariants": [
+								"oneLullPerEpoch"
 							]
 						},
 						{

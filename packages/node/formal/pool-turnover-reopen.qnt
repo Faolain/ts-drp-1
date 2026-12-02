@@ -5,8 +5,9 @@ module poolTurnoverReopen {
   // process and so never loses the early-turnover token or meets a reopen's receipt.
   //
   // Abstraction (one creator, golden path, one lull per close):
-  //   pressure - the pool needs a turnover (capacity or scopes). On the golden path every close
-  //              leaves it (a turnover buys exactly one clean close, B = 2).
+  //   pressure - the pool needs a turnover (capacity or scopes). On the golden path every close of
+  //              a mature pool leaves it (a turnover buys exactly one clean close, B = 2); a close
+  //              below the lull's floor (an immature pool) leaves none.
   //   done     - DURABLE: a retirement completed at this epoch's boundary (the retirement control's
   //              completed.throughEpoch + 1 == currentEpoch).
   //   active   - DURABLE: an unfinished retirement intent (a death inside a turnover).
@@ -19,12 +20,18 @@ module poolTurnoverReopen {
   //              (captureCreatorEarlyTurnoverToken). A reopen loses it (G10).
   //   held     - a lull is requested ahead of the next lifecycle admission (Track Z's held lull:
   //              every later admission, a seal included, requests it first).
+  //   lulls    - lulls run in this epoch, across reopens (Track Z, row 70: one per epoch).
+  //   owedReopen - a reopen in this epoch found a retirement its next close would resume.
   //   The close's resume rule (creatorCloseRetirementResumeRequired): its view of a receipt, an
   //   active intent, or done without the token. The close turns the pool over INLINE on pressure or
   //   on its resume rule. The lull reads the same view (creator-close.ts).
   //
   // Mode (pre-fix = PREFIX, all false):
-  //   openLull    - opening the creator session requests a held lull, as adoption and install do.
+  //   openLull    - a reopened creator session whose activation found a retirement its next close
+  //                 would resume (receipt, completion at this boundary, or active intent) requests a
+  //                 held lull, as adoption and install do.
+  //   openAlways  - (a wrong fix, the first cut of this one) every open requests the held lull, owed
+  //                 or not.
   //   resumeWork  - the lull counts the close's resume rule as work: it runs the original
   //                 reconciliation boundary (which resumes an active intent, discharges a receipt,
   //                 or consumes `done`) and only then hands the close its token.
@@ -36,6 +43,8 @@ module poolTurnoverReopen {
   //   noInCloseTurnover - on the golden path no close turns the pool over inline.
   //   tokenSound        - a token is never held over an unfinished intent or an undischarged
   //                       receipt (the close's resume rule stays the backstop, G9/G14).
+  //   oneLullPerEpoch   - at most one lull per epoch, unless a reopen in it owed the close a resume
+  //                       (that lull takes the close's own resume off the close).
   //
   // Inits (expected):
   //   init          - the fix (openLull, resumeWork, liveReceipt): safety holds.
@@ -45,11 +54,13 @@ module poolTurnoverReopen {
   //   initStaleView - the lull resumes, but the close keeps its copy of the receipt: violates
   //                   noInCloseTurnover (measured on the box before the live view).
   //   initShortcut  - a token from the control alone: violates tokenSound.
+  //   initOpenAlways - every open requests a lull: violates oneLullPerEpoch (an immature epoch's
+  //                   lull, a reopen, a second lull; track-z-room-database-default on the box).
   //   reopenWitness is violated under init (a reopen on the golden path is reachable, so
   //   noInCloseTurnover is not vacuous there).
-  type Mode = { openLull: bool, resumeWork: bool, liveReceipt: bool, shortcut: bool }
-  pure val FIX: Mode = { openLull: true, resumeWork: true, liveReceipt: true, shortcut: false }
-  pure val PREFIX: Mode = { openLull: false, resumeWork: false, liveReceipt: false, shortcut: false }
+  type Mode = { openLull: bool, resumeWork: bool, liveReceipt: bool, shortcut: bool, openAlways: bool }
+  pure val FIX: Mode = { openLull: true, resumeWork: true, liveReceipt: true, shortcut: false, openAlways: false }
+  pure val PREFIX: Mode = { openLull: false, resumeWork: false, liveReceipt: false, shortcut: false, openAlways: false }
 
   var pressure: bool
   var done: bool
@@ -60,6 +71,8 @@ module poolTurnoverReopen {
   var held: bool
   var inlineTurnover: bool
   var reopened: bool
+  var lulls: int
+  var owedReopen: bool
   var m: Mode
 
   // Warm start: right after the epoch's lull turned the pool over at its boundary.
@@ -73,13 +86,16 @@ module poolTurnoverReopen {
     held' = false,
     inlineTurnover' = false,
     reopened' = false,
+    lulls' = 1,
+    owedReopen' = false,
     m' = mo,
   }
   action init = initWith(FIX)
   action initPreFix = initWith(PREFIX)
-  action initOpenOnly = initWith({ openLull: true, resumeWork: false, liveReceipt: true, shortcut: false })
-  action initStaleView = initWith({ openLull: true, resumeWork: true, liveReceipt: false, shortcut: false })
-  action initShortcut = initWith({ openLull: true, resumeWork: false, liveReceipt: true, shortcut: true })
+  action initOpenOnly = initWith({ openLull: true, resumeWork: false, liveReceipt: true, shortcut: false, openAlways: false })
+  action initStaleView = initWith({ openLull: true, resumeWork: true, liveReceipt: false, shortcut: false, openAlways: false })
+  action initShortcut = initWith({ openLull: true, resumeWork: false, liveReceipt: true, shortcut: true, openAlways: false })
+  action initOpenAlways = initWith({ openLull: true, resumeWork: true, liveReceipt: true, shortcut: false, openAlways: true })
 
   // The close's (and its lull's) view of the receipt.
   val view = if (m.liveReceipt) receipt else seen
@@ -102,48 +118,60 @@ module poolTurnoverReopen {
       // A copy is never cleared by the boundary that discharged the receipt.
       seen' = seen,
       token' = if (works) true else token,
-      inlineTurnover' = inlineTurnover, reopened' = reopened, m' = m,
+      lulls' = lulls + 1,
+      inlineTurnover' = inlineTurnover, reopened' = reopened, owedReopen' = owedReopen, m' = m,
     }
   }
 
   // The process dies or closes and the session reopens from its persisted stores. A death inside
   // a turnover leaves an unfinished intent; a completed boundary leaves its receipt. The token and
   // any held lull are process local.
-  action reopenWith(dies: bool): bool = all {
-    active' = active or dies,
-    receipt' = receipt or done or dies,
-    seen' = receipt or done or dies,
-    // A shortcut open takes a token from the durable completed control alone.
-    token' = m.shortcut and done,
-    held' = m.openLull,
-    reopened' = true,
-    pressure' = pressure, done' = done, inlineTurnover' = inlineTurnover, m' = m,
+  action reopenWith(dies: bool): bool = {
+    // The activation halts on what the next close would resume.
+    val owed = active or dies or receipt or done
+    all {
+      active' = active or dies,
+      receipt' = receipt or done or dies,
+      seen' = receipt or done or dies,
+      // A shortcut open takes a token from the durable completed control alone.
+      token' = m.shortcut and done,
+      held' = m.openLull and (m.openAlways or owed),
+      reopened' = true,
+      owedReopen' = owedReopen or owed,
+      pressure' = pressure, done' = done, inlineTurnover' = inlineTurnover, lulls' = lulls, m' = m,
+    }
   }
   action reopen = { nondet dies = Bool.oneOf() reopenWith(dies) }
 
   // The close, admitted once no held lull is ahead of it. A new epoch: the boundary's completion,
   // its receipt and the token are no longer this epoch's. The adoption requests the next held lull.
-  action close = all {
+  // A mature pool leaves pressure; an immature one (below the lull's floor) none.
+  action closeWith(mature: bool): bool = all {
     not(held),
     val turnsOver = pressure or resumeRule(view, active, done, token)
     all {
       inlineTurnover' = inlineTurnover or turnsOver,
-      pressure' = true,
+      pressure' = mature,
       done' = false,
       active' = false,
       receipt' = false,
       seen' = false,
       token' = false,
       held' = true,
+      lulls' = 0,
+      owedReopen' = false,
       reopened' = reopened, m' = m,
     }
   }
+  action close = closeWith(true)
+  action closeAny = { nondet mature = Bool.oneOf() closeWith(mature) }
 
-  action step = any { runLull, reopen, close }
+  action step = any { runLull, reopen, closeAny }
 
   val noInCloseTurnover = not(inlineTurnover)
   val tokenSound = not(token and (active or receipt))
-  val safety = noInCloseTurnover and tokenSound
+  val oneLullPerEpoch = lulls <= 1 or owedReopen
+  val safety = noInCloseTurnover and tokenSound and oneLullPerEpoch
   // Witness (expected violated under init).
   val reopenWitness = not(reopened)
 
@@ -154,6 +182,12 @@ module poolTurnoverReopen {
     initStaleView.then(reopenWith(false)).then(runLull).then(close).then(all { assert(inlineTurnover), step })
   run fixReopenCloseCleanTest =
     init.then(reopenWith(false)).then(runLull).then(close).then(all { assert(not(inlineTurnover)), step })
+  run openAlwaysSecondLullTest =
+    initOpenAlways.then(closeWith(false)).then(runLull).then(reopenWith(false)).then(runLull)
+      .then(all { assert(not(oneLullPerEpoch)), step })
+  run fixImmatureReopenNoLullTest =
+    init.then(closeWith(false)).then(runLull).then(reopenWith(false))
+      .then(all { assert(not(held) and oneLullPerEpoch), step })
   run fixDeathResumedByLullTest =
     init.then(reopenWith(true)).then(runLull).then(all { assert(not(active) and token and not(receipt)), step })
 }
