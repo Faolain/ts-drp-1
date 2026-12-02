@@ -511,6 +511,10 @@
 						"preFixClassifiesSixTimesTest",
 						"revocationBeforeSealRefusedTest",
 						"revocationAfterSealRefusedTest",
+						"pendingFixClassifiesOnceTest",
+						"pendingPreFixClassifiesFourTimesTest",
+						"pendingEvidenceChangeRefusedTest",
+						"pendingEvidenceChangeAcceptedByIdentityOnlyTest",
 						"pageWriteBeforeDeriveRefusedTest"
 					],
 					"checks": [
@@ -525,7 +529,9 @@
 							"witnesses": [
 								"neverAccepted",
 								"neverRefusedAfterSeal",
-								"neverReused"
+								"neverReused",
+								"neverReusedWithPending",
+								"neverAcceptedWithPending"
 							]
 						},
 						{
@@ -547,6 +553,30 @@
 							"step": "stepPreFix",
 							"invariants": [
 								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPending",
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIdentityOnly",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePending",
+							"invariants": [
+								"safety"
 							]
 						},
 						{
