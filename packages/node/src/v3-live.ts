@@ -696,6 +696,13 @@ export interface V3PlaneHandle {
 		input: Readonly<{ readonly authorSequence: number; readonly digest: string }>
 	): Promise<V3EgressResult>;
 	publishPending(): Promise<V3EgressResult>;
+	/**
+	 * publishPending, served from the outbox page cached on the plane: still one row per registration
+	 * task (each task holds the plane's serial gate for at most one send), but the rows of one outbox
+	 * read serve the following tasks while the cursor stays aligned with the cache. Callers loop until
+	 * "empty", as with publishPending.
+	 */
+	publishPendingCached?(): Promise<V3EgressResult>;
 	republishRetained(): Promise<V3EgressResult>;
 	beginTerminalTransition(): Promise<V3TerminalTransitionResult>;
 	deactivate(): void;
@@ -3398,6 +3405,11 @@ interface V3PlaneRegistration {
 	creatorSupersededClosure?: Set<string>;
 	pendingIngressBytes: number;
 	publicationCursor: number | undefined;
+	/**
+	 * The rest of the last outbox page publishPendingCached read (PublicationPageCache): served one row
+	 * per task while its next row follows the publication cursor, dropped on any failure or misalignment.
+	 */
+	publicationPage?: PublicationPageCache;
 	/** The native egress pool bounds distinct selectors. Targeted retained replies
 	 * share an entered replay; completion/broadcast callers share only a queued cut. */
 	replayableEgress?: Map<string, V3ReplayableEgressDemand>;
@@ -5396,7 +5408,21 @@ function releaseOrdinaryIssuanceRuntimeHold(value: unknown): Promise<void> {
  * process-wide scalars; never authority, never reset by the runtime.
  */
 const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, recoveryCensusReuses: 0, retainedContractPreparations: 0, sourceExpirySignatures: 0,
-	ownFenceScans: 0, ownFenceAuthentications: 0, dependencyTurnCensusReads: 0, maxDependencyTurnCensusReads: 0};
+	ownFenceScans: 0, ownFenceAuthentications: 0, dependencyTurnCensusReads: 0, maxDependencyTurnCensusReads: 0,
+	// A drain's batched preparation turns (withActiveRebaseDependencies with a source batch), and the
+	// complete census reads their own holds made (each one classifies every active source again).
+	preparationTurns: 0, preparationTurnCensusReads: 0,
+	// Native replacement custody checks (LocalReplacementCustody.check: the AHE head, every held
+	// reservation and the whole-floor image read again), wherever they are made.
+	replacementCustodyChecks: 0,
+	// Outbox page reads the pending-publication walk made (publishPending's selection), and the rows
+	// they returned. On a browser store each read is a native page of up to 64 rows behind the
+	// filtered issuance store, each row validated against its issued closure.
+	publicationOutboxReads: 0, publicationOutboxRows: 0,
+	// Rows the pending-publication walk marked published, and the registration tasks that marked more than
+	// one: each task holds the plane's one serial gate, so a task publishing several rows delays every
+	// queued issue, ingress and settlement task behind it.
+	publicationMarks: 0, publicationTasksOverOneRow: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
@@ -6112,6 +6138,7 @@ async function reclaimV3RuntimeKernel(input: D109dRuntimeReclamationInput): Prom
 					predecessor.blueprintHandle = undefined;
 					predecessor.quarantinedDigests = emptyQuarantine;
 					predecessor.publicationCursor = undefined;
+					predecessor.publicationPage = undefined;
 					predecessor.rebaseCursor = undefined;
 					predecessor.rebaseSnapshot = undefined;
 				}
@@ -11655,6 +11682,25 @@ function censusReuseDebug(): boolean {
 	return env?.TS_DRP_DEBUG_CENSUS_REUSE === "1";
 }
 
+/** The active sources a held census cell may key by their exact native issued rows, or undefined.
+ * Eligible: no active source, or every one an own-object row (frozen) that the census reads through
+ * the registration's own issuance store, the store whose complete native census the cell compares
+ * byte for byte. A displaced object's row read through another store keeps the complete census. */
+function creatorCellKeyedActiveSources(registration: V3PlaneRegistration,
+	activeSource: ClassifiedRebaseRow | readonly ClassifiedRebaseRow[] | undefined): readonly ClassifiedRebaseRow[] | undefined {
+	if (activeSource === undefined) return ObjectFreeze([]);
+	const sources: readonly ClassifiedRebaseRow[] = ArrayIsArray(activeSource) ? activeSource : [activeSource as ClassifiedRebaseRow];
+	const displaced = registration.displacedSource;
+	for (const source of sources) {
+		if (!ObjectIsFrozen(source) || !ObjectIsFrozen(source.row) || !ObjectIsFrozen(source.row.scope) ||
+			source.row.scope.objectId !== registration.issuanceScope.objectId) return undefined;
+		// readCreatorRecoveryDependencyCensus reads a displaced object's row through that source's store.
+		if (source.row.scope.objectId === displaced?.prepared.provenance.objectId &&
+			(displaced.issuanceStore ?? registration.issuanceStore) !== registration.issuanceStore) return undefined;
+	}
+	return ObjectFreeze([...sources]);
+}
+
 /** A complete census is classified once by its original owner. Under that
  * SAME hold's native exclusion, unchanged complete inputs need fresh currency,
  * not another outbox/plan walk and semantic report construction. This closure
@@ -11673,15 +11719,26 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 	runtime: ReturnType<typeof captureCreatorRecoveryRuntime>, replay: Readonly<{verify(): Promise<boolean>}>,
 	sealed: Uint8Array, live: () => boolean, captured: CreatorRecoveryCensusInputCapture,
 	preparedHeld: CreatorHeldIssuanceCensusRead | undefined,
-	journalCurrent?: (held: CreatorHeldIssuanceCensusRead) => Promise<boolean | undefined>
+	journalCurrent?: (held: CreatorHeldIssuanceCensusRead) => Promise<boolean | undefined>,
+	activeSources?: readonly ClassifiedRebaseRow[]
 ): ((held: CreatorHeldIssuanceCensusRead | undefined, probe?: {nativeCurrent?: CreatorRecoveryCensusInputCapture["nativeCurrent"]}) =>
 	Promise<boolean | undefined>) | undefined {
 	try {
+		// An active-source hold (a drain's preparation or owned issue: creatorCellKeyedActiveSources). Its
+		// census also carries the active sources and the rebase state. The rebase state is bound by identity
+		// (a frozen snapshot, the cursor value), exactly as the hold's live() binds it; each active source
+		// is keyed by its exact native issued row below. Any other hold requires the rebase state empty.
+		const keyed = activeSources !== undefined && activeSources.length !== 0;
+		const boundSnapshot = runtime.rebaseSnapshot, boundCursor = runtime.rebaseCursor;
+		const rebaseBound = (): boolean => keyed
+			? registration.rebaseSnapshot === boundSnapshot && registration.rebaseCursor === boundCursor &&
+				(boundSnapshot === undefined || ObjectIsFrozen(boundSnapshot))
+			: (registration.rebaseSnapshot?.length ?? 0) === 0 && registration.rebaseCursor === undefined;
 		if (captured.applicationPolicyRead || captured.overCapacity || captured.pages.length === 0 ||
 			!live() || (preparedHeld !== undefined && !preparedHeld.available()) || !runtime.sourceBound ||
 			runtime.nativeBranchSource !== undefined || runtime.migrationSource !== undefined ||
 			registration.pendingIngress.size !== 0 || registration.pendingIngressBytes !== 0 ||
-			(registration.rebaseSnapshot?.length ?? 0) !== 0 || registration.rebaseCursor !== undefined ||
+			!rebaseBound() ||
 			preparedMigrationTargetFloors.has(registration)) return undefined;
 		const store = registration.issuanceStore, original = creatorOriginalIssuanceStore(registration);
 		const maintenance = durableIssuancePruningMaintenanceForStore(store), read = maintenance?.readBoundedRecoveryCensus;
@@ -11782,8 +11839,27 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 		const nativeCurrent = preparedHeld === undefined ? undefined : captured.nativeCurrent;
 		const expectedNative = nativeCurrent !== undefined ? undefined :
 			encodeCanonical((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
-		const carriers = () => [registration.payload, ...(registration.displacedSource === undefined ? [] : [registration.displacedSource.prepared])]
-			.flatMap(value => [value.exactProjectionBytes, value.catalog.canonicalBlueprintPackageBytes, value.catalog.exactArtifactBytes]);
+		// Each active source keyed by its exact row bytes: the census's own native issued row (read in the
+		// same complete native census the cell compares byte for byte on every use) must equal the source's
+		// row: digest, preimage and signature. The source's own bytes join the carriers, so a changed one
+		// misses. A source the census does not carry keeps the complete census.
+		const activeRows = (): Uint8Array[] => (activeSources ?? []).flatMap(source =>
+			[source.row.digest, source.row.canonicalPreimageBytes, source.row.signature]);
+		if (keyed) {
+			const issued = (decodeCanonical(sealed) as {nativeIssuance?: {rows?: {issued?: readonly IssuanceRetirementRows["issued"][number][]}}})
+				.nativeIssuance?.rows?.issued;
+			if (!ArrayIsArray(issued)) return undefined;
+			for (const source of activeSources) {
+				const row = source.row;
+				if (row.scope.objectId !== registration.issuanceScope.objectId || !issued.some(candidate =>
+					candidate.author === row.scope.author && candidate.objectId === row.scope.objectId &&
+					candidate.authorSequence === row.authorSequence && sameBytes(candidate.digest, row.digest) &&
+					sameBytes(candidate.canonicalPreimageBytes, row.canonicalPreimageBytes) && sameBytes(candidate.signature, row.signature)))
+					return undefined;
+			}
+		}
+		const carriers = () => [...[registration.payload, ...(registration.displacedSource === undefined ? [] : [registration.displacedSource.prepared])]
+			.flatMap(value => [value.exactProjectionBytes, value.catalog.canonicalBlueprintPackageBytes, value.catalog.exactArtifactBytes]), ...activeRows()];
 		const originalCarriers = carriers();
 		const retainedBytes = retainedGraphBytes + expectedContext.byteLength * 2 + (expectedNative?.byteLength ?? 0) + originalCarriers.reduce((sum, bytes) => sum + bytes.byteLength, 0) +
 			(nativeCurrent === undefined ? captured.pages.reduce((sum, page) => sum + page.bytes.byteLength, 0) : 0);
@@ -11796,7 +11872,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 				: held === preparedHeld && held.available() && held.store === store && held.objectId === runtime.currentTrust.objectId) &&
 			registration.issuanceStore === store &&
 			registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 &&
-			(registration.rebaseSnapshot?.length ?? 0) === 0 && registration.rebaseCursor === undefined &&
+			rebaseBound() &&
 			creatorOriginalIssuanceStore(registration) === original &&
 			durableIssuancePruningMaintenanceForStore(store) === maintenance && maintenance.readBoundedRecoveryCensus === read &&
 			store.readOutboxPage === readPage &&
@@ -13670,14 +13746,19 @@ async function sealCreatorRecoveryDependencies(
 				nativeBranchSource,
 				registration.issuanceStore
 			);
-		const censusBytesEligible = sourceDependencies === undefined && activeSource === undefined &&
+		// An active source (a drain's batched preparation, an owned issue) is eligible when the cell can key
+		// it by its exact native issued row (creatorCellKeyedActiveSources); otherwise every check stays the
+		// complete census.
+		const activeSourceRows = creatorCellKeyedActiveSources(registration, activeSource);
+		const censusBytesEligible = sourceDependencies === undefined && activeSourceRows !== undefined &&
 			runtime.nativeBranchSource === undefined && runtime.migrationSource === undefined;
 		const sealInputs = censusBytesEligible ? emptyCensusInputs() : undefined;
 		const sealed = await census(sealInputs);
 		if (sealed === undefined) return unavailable();
 		if (sealInputs !== undefined) {
 			unchangedCensusInputs = sealInputs;
-			unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, sealInputs, undefined);
+			unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, sealInputs, undefined,
+				undefined, activeSourceRows);
 		}
 		let mayPrepareUnchanged = censusBytesEligible;
 		let unchangedHeldCensus: ReturnType<typeof prepareCreatorUnchangedHeldCensusRead>;
@@ -13757,13 +13838,14 @@ async function sealCreatorRecoveryDependencies(
 				if (complete && censusBytesEligible && capturedInputs !== undefined && capturedInputs.pages.length !== 0) {
 					const {nativeCurrent: _leaseProbe, ...view} = capturedInputs;
 					unchangedCensusInputs = view;
-					unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, unchangedCensusInputs, undefined);
+					unchangedCensusBytes = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, unchangedCensusInputs, undefined,
+						undefined, activeSourceRows);
 				}
 				const leaseView = leaseInputs ?? (complete ? capturedInputs : undefined);
 				if (leaseView !== undefined && held !== undefined && mayPrepareUnchanged && unchangedHeldCensus === undefined) {
 					mayPrepareUnchanged = false;
 					unchangedHeldCensus = prepareCreatorUnchangedHeldCensusRead(registration, runtime, replay, sealed, live, leaseView, held,
-						readJournalCurrent);
+						readJournalCurrent, activeSourceRows);
 				}
 				// Enrollment itself never skips the reads. This exact check must
 				// first complete the original replay read/equality inside the same
@@ -13795,7 +13877,7 @@ async function sealCreatorRecoveryDependencies(
 				// verification, all byte-identical to the classified inputs). Its probe
 				// is captured on that read, so a lease's probe never crosses leases.
 				unchangedHeldCensus = undefined;
-				mayPrepareUnchanged = sourceDependencies === undefined && activeSource === undefined &&
+				mayPrepareUnchanged = sourceDependencies === undefined && activeSourceRows !== undefined &&
 					runtime.nativeBranchSource === undefined && runtime.migrationSource === undefined;
 				let revoked = false;
 				let releaseTask: Promise<void> | undefined;
@@ -14020,6 +14102,10 @@ async function withActiveRebaseDependencies(
 	const turnCensusReads = turnHold === undefined ? undefined : recoveryCloseHoldCensusReads.get(turnHold)?.();
 	if (turnCensusReads !== undefined) {
 		v3SettlementWorkCounts.dependencyTurnCensusReads += turnCensusReads;
+		if (ArrayIsArray(selected)) {
+			v3SettlementWorkCounts.preparationTurns += 1;
+			v3SettlementWorkCounts.preparationTurnCensusReads += turnCensusReads;
+		}
 		v3SettlementWorkCounts.maxDependencyTurnCensusReads = Math.max(
 			v3SettlementWorkCounts.maxDependencyTurnCensusReads,
 			turnCensusReads
@@ -16358,6 +16444,7 @@ async function acquireLocalReplacementCustody(
 		const parsed = parseStorageObjectId(objectId);
 		if (!parsed.ok) throw new TypeError("replacement object is invalid");
 		const check = async (): Promise<void> => {
+			v3SettlementWorkCounts.replacementCustodyChecks += 1;
 			if (released || !currentRegistration(registration)) throw new TypeError("replacement custody owner is stale");
 			// Complete dependency authentication remains the original bounded reader's
 			// job below. Retain its native all-store exclusion, not another blob copy.
@@ -17717,19 +17804,15 @@ async function issueReplacementBatch(
 		const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(registration));
 		if (maintenance?.readBoundedRecoveryCensus === undefined)
 			throw new TypeError("replacement source is outside its native issuance custody");
-		// One census for the chunk; every row is checked against it as against its own read.
-		const census = await maintenance.readBoundedRecoveryCensus({
-			objectId: scope.objectId,
-			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
-		});
+		// One census for the chunk and one custody check after it; every row is checked against it as
+		// against its own read.
+		const quoted = await chunkReplacementSignContexts(registration, rows.map((row) => row.input), custody, maintenance);
 		let context: Readonly<{ expectedIssuanceImageDigest?: string; expectedIssuanceControlBytes?: Uint8Array | null }> | undefined;
-		for (const row of rows) {
-			const quoted = await ownedReplacementSignContext(registration, row.input, census);
+		for (const own of quoted)
 			context ??= ObjectFreeze({
-				expectedIssuanceImageDigest: quoted.expectedIssuanceImageDigest,
-				expectedIssuanceControlBytes: quoted.expectedIssuanceControlBytes,
+				expectedIssuanceImageDigest: own.expectedIssuanceImageDigest,
+				expectedIssuanceControlBytes: own.expectedIssuanceControlBytes,
 			});
-		}
 		const issuer = createAdmissionBoundTransactionalVertexIssuer({
 			author: scope.author,
 			preparedBlueprintAdmission: registration.payload.admission,
@@ -19274,12 +19357,51 @@ function deriveOwnedReplacement(
 	return derived;
 }
 
+/** The recovery censuses a drain chunk read and then checked its replacement custody after (module-private). */
+const custodyCheckedChunkCensuses = new WeakSet<object>();
+
+/**
+ * A batched drain chunk's sign contexts: ONE recovery census read, ONE custody check after it, then every
+ * row's context derived from that census (ownedReplacementSignContext with the shared census). With the
+ * shared census a row's derivation reads nothing and awaits nothing, so the one check after the read covers
+ * every row as each row's own pair of checks did (two checks per row before). Each row is still checked
+ * inside the batched transaction before its signature and twice at its delivery: those checks are not made
+ * inside any snapshot this check read, so they stay per row.
+ * @param registration - The live plane issuing the chunk.
+ * @param inputs - The chunk's captured replacement inputs, all held under `custody`.
+ * @param custody - The one native replacement custody held for the chunk.
+ * @param maintenance - The plane's original issuance store maintenance (its bounded recovery census).
+ * @returns Each row's sign context, in order.
+ */
+async function chunkReplacementSignContexts(
+	registration: V3PlaneRegistration,
+	inputs: readonly CapturedLocalIssueInput[],
+	custody: LocalReplacementCustody,
+	maintenance: NonNullable<ReturnType<typeof durableIssuancePruningMaintenanceForStore>>
+): Promise<readonly DurableIssueSignContext[]> {
+	if (maintenance.readBoundedRecoveryCensus === undefined)
+		throw new TypeError("replacement source is outside its native issuance custody");
+	for (const input of inputs)
+		if (input.settlementCustody !== custody) throw new TypeError("a replacement chunk shares one custody");
+	const census = await maintenance.readBoundedRecoveryCensus({
+		objectId: registration.issuanceScope.objectId,
+		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
+	});
+	if (!currentRegistration(registration)) throw new TypeError("replacement source owner was revoked");
+	await custody.check();
+	custodyCheckedChunkCensuses.add(census);
+	const contexts: DurableIssueSignContext[] = [];
+	for (const input of inputs) contexts.push(await ownedReplacementSignContext(registration, input, census));
+	return ObjectFreeze(contexts);
+}
+
 /** Captures mechanical source/plan currency for the existing native reservation. */
 async function ownedReplacementSignContext(
 	registration: V3PlaneRegistration,
 	input: CapturedLocalIssueInput,
-	// One census a batched chunk read once for all its rows (own-object sources only); every row is
-	// still checked against it exactly as against its own read.
+	// One census a batched chunk read once for all its rows and checked its custody after
+	// (chunkReplacementSignContexts; own-object sources only); every row is still checked against it
+	// exactly as against its own read.
 	sharedCensus?: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus
 ): Promise<DurableIssueSignContext> {
 	const selected = input.settlementSource;
@@ -19301,6 +19423,8 @@ async function ownedReplacementSignContext(
 	)
 		throw new TypeError("replacement source is outside its native issuance custody");
 	if (sharedCensus !== undefined && externalSource) throw new TypeError("a shared replacement census is own-object only");
+	if (sharedCensus !== undefined && !custodyCheckedChunkCensuses.has(sharedCensus))
+		throw new TypeError("a shared replacement census was not custody-checked after its read");
 	const census =
 		sharedCensus ??
 		(await maintenance.readBoundedRecoveryCensus({
@@ -19308,17 +19432,21 @@ async function ownedReplacementSignContext(
 			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
 		}));
 	if (!currentRegistration(registration)) throw new TypeError("replacement source owner was revoked");
-	await input.settlementCustody?.check();
 	let sourceCensus = census;
-	if (externalSource) {
-		if (sourceMaintenance?.readBoundedRecoveryCensus === undefined)
-			throw new TypeError("replacement source is outside its native issuance custody");
-		sourceCensus = await sourceMaintenance.readBoundedRecoveryCensus({
-			objectId: selected.row.scope.objectId,
-			limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
-		});
+	// A row's own read is followed by its own custody checks. A chunk's shared census already was
+	// (chunkReplacementSignContexts), and the rest of this derivation reads nothing.
+	if (sharedCensus === undefined) {
+		await input.settlementCustody?.check();
+		if (externalSource) {
+			if (sourceMaintenance?.readBoundedRecoveryCensus === undefined)
+				throw new TypeError("replacement source is outside its native issuance custody");
+			sourceCensus = await sourceMaintenance.readBoundedRecoveryCensus({
+				objectId: selected.row.scope.objectId,
+				limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes },
+			});
+		}
+		await input.settlementCustody?.check();
 	}
-	await input.settlementCustody?.check();
 	const row = sourceCensus.rows.issued.find(
 		(candidate) =>
 			candidate.author === selected.row.scope.author &&
@@ -19987,20 +20115,24 @@ async function readRebaseOutbox(
 			registration,
 			() => async () => {
 				const decisions: NativeReplacementPreparation[] = [];
-				await withActiveRebaseDependencies(registration, batch, async (read) => {
-					await read.checkWhile(async () => {
-						decisions.length = 0;
-						for (const source of batch)
-							decisions.push(
-								deriveOwnedReplacement(
-									registration,
-									source,
-									{ planEffect: { kind: "replacement", sourceSequence: source.row.authorSequence }, operations: [] },
-									true
-								)
-							);
-						await Promise.resolve();
-					});
+				// The turn's own checkWhile brackets this consumer: a complete census check before it and after
+				// it, under the turn's held native reservations (the issuance, journal and image stores admit no
+				// writer until the turn releases them), with each native reservation and the image currency
+				// checked on both sides. The derivation is synchronous and has no effect, and its result leaves
+				// the turn only after the closing check. A second, nested pair of census checks inside that
+				// bracket observes nothing the bracket does not (formal/prepare-turn-census-checks.qnt).
+				await withActiveRebaseDependencies(registration, batch, async () => {
+					decisions.length = 0;
+					for (const source of batch)
+						decisions.push(
+							deriveOwnedReplacement(
+								registration,
+								source,
+								{ planEffect: { kind: "replacement", sourceSequence: source.row.authorSequence }, operations: [] },
+								true
+							)
+						);
+					await Promise.resolve();
 				});
 				if (decisions.length !== batch.length) throw new TypeError("replacement preparation source check failed");
 				return ObjectFreeze(decisions);
@@ -20111,9 +20243,16 @@ async function readRebaseOutbox(
 	return ObjectFreeze({ kind: "displaced" as const, ok: true as const, source: resultSource });
 }
 
+// The source of the one-record pages publishPendingCached walks (cachedPublicationPageSource): it answers
+// a one-record page after `afterKey` from the outbox page cached on the plane, or reads a page.
+interface PublicationPageSource {
+	read(afterKey: readonly [string, string, number] | undefined): Promise<unknown>;
+}
+
 async function publishPending(
 	registration: V3PlaneRegistration,
-	completionRow?: SnapshottedOutboxRow
+	completionRow?: SnapshottedOutboxRow,
+	pageSource?: PublicationPageSource
 ): Promise<V3EgressResult> {
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (registration.retainedBootstrapHold) {
@@ -20137,9 +20276,14 @@ async function publishPending(
 	while (selectedRow === undefined) {
 		let rawPage: unknown;
 		try {
-			rawPage = await registration.issuanceStore.readOutboxPage(
-				afterKey === undefined ? { scope, limit: 1 } : { afterKey, limit: 1, scope }
-			);
+			if (pageSource !== undefined) rawPage = await pageSource.read(afterKey);
+			else {
+				v3SettlementWorkCounts.publicationOutboxReads += 1;
+				rawPage = await registration.issuanceStore.readOutboxPage(
+					afterKey === undefined ? { scope, limit: 1 } : { afterKey, limit: 1, scope }
+				);
+				if (ArrayIsArray(rawPage)) v3SettlementWorkCounts.publicationOutboxRows += rawPage.length;
+			}
 		} catch {
 			return egressFailure("store-failed", "v3 publication store read failed");
 		}
@@ -20223,6 +20367,7 @@ async function publishPending(
 			digest: new Uint8ArrayConstructor(row.digest),
 			scope: ObjectFreeze({ ...row.scope }),
 		});
+		v3SettlementWorkCounts.publicationMarks += 1;
 	} catch {
 		return egressFailure("publication-state-unknown", "v3 publication state is unknown");
 	}
@@ -20344,7 +20489,150 @@ function enqueuePendingPublication(registration: V3PlaneRegistration): Promise<V
 			admission
 		);
 	}
-	return enqueueRegistrationTask(registration, () => () => publishPending(registration), admission);
+	return enqueueRegistrationTask(
+		registration,
+		() => async () => {
+			const marksBefore = v3SettlementWorkCounts.publicationMarks;
+			try {
+				return await publishPending(registration);
+			} finally {
+				if (v3SettlementWorkCounts.publicationMarks - marksBefore > 1) v3SettlementWorkCounts.publicationTasksOverOneRow += 1;
+			}
+		},
+		admission
+	);
+}
+
+/** Rows one outbox read of publishPendingCached caches (one drain chunk). */
+export const V3_PUBLICATION_PAGE_ROWS = 8;
+
+/** The rest of one outbox page, for the plane's scope, after the row at `after`. */
+interface PublicationPageCache {
+	readonly objectId: string;
+	readonly author: string;
+	after: number;
+	readonly rows: { readonly row: unknown; readonly sequence: number }[];
+}
+
+// The author sequence of a detached outbox page row, read through own data descriptors only (no getter
+// runs); undefined when the row is not a well-formed snapshot. publishPending still authenticates and
+// classifies every row it is served.
+function outboxRowSequence(row: unknown): number | undefined {
+	try {
+		if (row === null || typeof row !== "object") return undefined;
+		const commit = ObjectGetOwnPropertyDescriptor(row, "commit");
+		if (commit === undefined || !("value" in commit) || commit.value === null || typeof commit.value !== "object")
+			return undefined;
+		const sequence = ObjectGetOwnPropertyDescriptor(commit.value, "authorSequence");
+		return sequence !== undefined && "value" in sequence && NumberIsSafeInteger(sequence.value) && sequence.value >= 0
+			? (sequence.value as number)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The page source of publishPendingCached. A one-record page after `afterKey` is served from the page
+ * cached on the plane only while the cache is for the plane's scope and its next row follows `afterKey`
+ * (the publication cursor). Otherwise the cache is dropped and one outbox read of up to
+ * V3_PUBLICATION_PAGE_ROWS rows from `afterKey` answers the first row and caches the rest (up to the
+ * first row that is malformed or out of order). A read that finds nothing answers empty, so a row
+ * appended after any earlier read is always read before an empty answer. Every served row still goes
+ * through publishPending: authenticated and classified, the quarantine checked when the walk reaches it,
+ * sent before its exact mark.
+ *
+ * Ordering assumption: every prune of this outbox runs between registration tasks, never in the middle of
+ * a walk. D109d reclamation is itself a registration task; creator successor cleanup runs before the
+ * successor handle exists. A prune removes only closed-epoch rows, and a task ends by marking a row of
+ * the plane's own epoch (or empty, or failed, which drops the cache), so no cached row is ever pruned. A
+ * prune run in the middle of a task could remove a row the walk already read, cached or not (the one-row
+ * read has the same window, only narrower): a new prune path must keep this ordering.
+ * Model: publication-page-walk.qnt, noPrunedServe (holds under step, violated by stepPruneMidTask).
+ * @param registration - The live plane.
+ * @returns The page source for one publishPending call.
+ */
+function cachedPublicationPageSource(registration: V3PlaneRegistration): PublicationPageSource {
+	return ObjectFreeze({
+		read: async (afterKey: readonly [string, string, number] | undefined): Promise<unknown> => {
+			const scope = copiedScope(registration.issuanceScope);
+			if (scope === undefined) return ObjectFreeze([null]);
+			const position = afterKey === undefined ? -1 : afterKey[2];
+			const cache = registration.publicationPage;
+			if (
+				cache !== undefined &&
+				cache.objectId === scope.objectId &&
+				cache.author === scope.author &&
+				cache.after === position &&
+				cache.rows.length > 0
+			) {
+				const next = cache.rows.shift()!;
+				cache.after = next.sequence;
+				if (cache.rows.length === 0) registration.publicationPage = undefined;
+				return ObjectFreeze([next.row]);
+			}
+			registration.publicationPage = undefined;
+			v3SettlementWorkCounts.publicationOutboxReads += 1;
+			const raw = await registration.issuanceStore.readOutboxPage(
+				afterKey === undefined
+					? { scope, limit: V3_PUBLICATION_PAGE_ROWS }
+					: { afterKey, limit: V3_PUBLICATION_PAGE_ROWS, scope }
+			);
+			const page = captureOutboxPage(raw, V3_PUBLICATION_PAGE_ROWS);
+			// A malformed page reaches publishPending's own refusal unchanged.
+			if (page === undefined) return raw;
+			v3SettlementWorkCounts.publicationOutboxRows += page.length;
+			if (page.length === 0) return ObjectFreeze([]);
+			const first = page.read(0);
+			let after = outboxRowSequence(first);
+			if (after !== undefined && after > position) {
+				const firstSequence = after;
+				const rows: { readonly row: unknown; readonly sequence: number }[] = [];
+				for (let index = 1; index < page.length; index += 1) {
+					const row = page.read(index);
+					const sequence = outboxRowSequence(row);
+					if (row === undefined || sequence === undefined || sequence <= after) break;
+					rows.push(ObjectFreeze({ row, sequence }));
+					after = sequence;
+				}
+				if (rows.length > 0) {
+					registration.publicationPage = { objectId: scope.objectId, author: scope.author, after: firstSequence, rows };
+				}
+			}
+			return ObjectFreeze([first ?? null]);
+		},
+	});
+}
+
+/**
+ * One publishPending task served from the plane's cached outbox page (publishPendingCached): one row per
+ * task, as publishPending. Any failure drops the cache, so the next task reads again from the cursor.
+ * @param registration - The live plane.
+ * @returns The task's publication result.
+ */
+function enqueuePendingPublicationCached(registration: V3PlaneRegistration): Promise<V3EgressResult> {
+	if (registration.terminalState === "terminal") return enqueuePendingPublication(registration);
+	return enqueueRegistrationTask(
+		registration,
+		() => async () => {
+			const marksBefore = v3SettlementWorkCounts.publicationMarks;
+			try {
+				const result = await publishPending(registration, undefined, cachedPublicationPageSource(registration));
+				if (!result.ok) registration.publicationPage = undefined;
+				return result;
+			} catch (error) {
+				registration.publicationPage = undefined;
+				throw error;
+			} finally {
+				if (v3SettlementWorkCounts.publicationMarks - marksBefore > 1) v3SettlementWorkCounts.publicationTasksOverOneRow += 1;
+			}
+		},
+		{
+			pool: "pending-publication" as const,
+			refuse: (): V3EgressResult =>
+				egressFailure("admission-rejected", "v3 pending publication task capacity exhausted; retry after admitted work joins"),
+		}
+	);
 }
 
 interface RetainedReplayPrefix {
@@ -25387,6 +25675,10 @@ function makeV3PlaneHandle(registration: V3PlaneRegistration): V3PlaneHandle {
 			registration.receiveOnly || registration.mode === "snapshot-closed"
 				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
 				: enqueuePendingPublication(registration),
+		publishPendingCached: (): Promise<V3EgressResult> =>
+			registration.receiveOnly || registration.mode === "snapshot-closed"
+				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
+				: enqueuePendingPublicationCached(registration),
 		republishRetained: (): Promise<V3EgressResult> =>
 			registration.mode === "snapshot-closed"
 				? Promise.resolve(egressFailure("not-active", "v3 plane is not active"))
