@@ -93,7 +93,7 @@ module givenBackInflightSetAside {
   var dropped: Set[int]    // ghost: moves refused and told to the page
   var mode: str
 
-  def idOf(k: int): int = ids[k - 1]
+  def idOf(k: int): int = if (k >= 1 and k <= ids.length()) ids[k - 1] else 0
   def sameId(a: int, b: int): bool = idOf(a) != 0 and idOf(a) == idOf(b)
   def latestOf(i: int): int =
     if (i == 0) NONE else signed.foldl(NONE, (m, o) => if (o.kind != "given" and idOf(o.k) == i and o.k > m) o.k else m)
@@ -106,7 +106,7 @@ module givenBackInflightSetAside {
   def signedLastOf(i: int): int = { val s = signedOf(i) if (s.length() == 0) NONE else s[s.length() - 1].k }
   def queuedKind(kind: str): Set[int] = queue.indices().filter(j => queue[j].kind == kind).map(j => queue[j].k)
   def signedNew: Set[int] = signed.indices().filter(j => signed[j].kind != "given").map(j => signed[j].k)
-  def newestOf(i: int): int = 1.to(asked).filter(k => idOf(k) == i and not(dropped.contains(k))).fold(NONE, (m, k) => if (k > m) k else m)
+  def newestOf(i: int): int = 1.to(NM).filter(k => k <= asked and idOf(k) == i and not(dropped.contains(k))).fold(NONE, (m, k) => if (k > m) k else m)
   def quiescent: bool = queue.length() == 0 and kept.size() == 0 and asideKept.size() == 0 and asideGiven.size() == 0 and listed.size() == 0
 
   action initWith(m: str): bool = all {
@@ -237,10 +237,10 @@ module givenBackInflightSetAside {
       (not(quiescent) or signedLastOf(i) == n))
   })
   val accounted = given == listed.union(asideGiven).union(queuedKind("given")).union(reissued).union(declined)
-  val noLoss = 1.to(asked).forall(k =>
+  val noLoss = 1.to(NM).forall(k => k > asked or
     signedNew.contains(k) or queuedKind("new").contains(k) or queuedKind("kept").contains(k) or kept.contains(k) or
     asideKept.contains(k) or superseded.contains(k) or dropped.contains(k))
-  val typedExit = superseded.union(declined).forall(k => idOf(k) != 0 and 1.to(asked).exists(n => sameId(n, k) and n > k))
+  val typedExit = superseded.union(declined).forall(k => idOf(k) != 0 and 1.to(NM).exists(n => n <= asked and sameId(n, k) and n > k))
   val safety = noGivenBackAfterNewer and noKeptAfterNewer and noOwnRevert and newestLands and accounted and noLoss and typedExit
 
   // Witnesses (violated = reachable).
