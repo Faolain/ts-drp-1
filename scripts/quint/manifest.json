@@ -587,6 +587,8 @@
 							"kind": "violate",
 							"init": "init",
 							"step": "stepIgnorePagesWriter",
+							"samples": 20000,
+							"maxSteps": 30,
 							"invariants": [
 								"safety"
 							]
