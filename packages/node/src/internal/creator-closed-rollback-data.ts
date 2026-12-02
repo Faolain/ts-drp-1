@@ -1,4 +1,5 @@
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE, creatorSourceCustodyGeometryForSizing } from "./creator-source-custody.js";
+import type { CreatorAcquisitionAuthentication, CreatorCloseAuthenticationReplay } from "./creator-close-authentication-replay.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalRecordResourceForSizing,
@@ -1155,9 +1156,16 @@ function anchorOf(trustRecord: Readonly<Record<string, unknown>>, syntax?: Retur
  * reader's entry/byte bounds and overflow behavior apply across assembly awaits.
  * Clear after all acquisition work and failed cleanup joins, before delivery:
  * deferred currency closures then use the original uncached parsing path. */
-function createCreatorClosedAcquisitionSyntax() {
-	const recoveryEvidence = createCreatorSnapshotRecoveryEvidenceJob();
+function createCreatorClosedAcquisitionSyntax(authentication?: CreatorAcquisitionAuthentication) {
+	// The pure signature/closure openers of this acquisition. Within a close, a later acquisition takes an
+	// earlier one's result only for an identical input (creator-close-authentication-replay.ts); without
+	// the close's replay every call is the original opener. No native read, currency or floor goes here.
+	const authenticate = <A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A): R =>
+		authentication === undefined ? open(...args) : authentication.open(name, open, ...args);
+	// The job's charged readback runs on every acquisition; only its inner pure openers take this route.
+	const recoveryEvidence = createCreatorSnapshotRecoveryEvidenceJob(authentication === undefined ? undefined : authenticate);
 	let syntax: ReturnType<typeof createCreatorCanonicalSyntaxReader> | undefined = recoveryEvidence.syntax;
+	let succeeded = false;
 	return Object.freeze({
 		record: (bytes: Uint8Array) => record(bytes, syntax),
 		canonicalSelection: (bytes: Uint8Array) => syntax === undefined ? canonicalCreatorDataRecord(bytes) : syntax.canonicalSelection(bytes),
@@ -1171,9 +1179,22 @@ function createCreatorClosedAcquisitionSyntax() {
 		// survives release: later consumers take the original fresh boundary.
 		snapshot: (...args: Parameters<typeof validateCreatorSnapshotData>) => syntax === undefined
 			? validateCreatorSnapshotData(...args) : syntax.snapshot(...args),
-		recoverySourceTrust: recoveryEvidence.sourceTrust,
-		recoveryReadback: recoveryEvidence.readback,
-		release: (): void => { syntax = undefined; recoveryEvidence.release(); },
+		recoverySourceTrust: (input: unknown) => authenticate("recovery-source-trust-job", recoveryEvidence.sourceTrust, input),
+		recoveryReadback: (input: unknown) => authenticate("recovery-readback-job", recoveryEvidence.readback, input),
+		pinTrust: (input: Parameters<typeof openCurrentAnchorTrust>[0]) => authenticate("pin-trust", openCurrentAnchorTrust, input),
+		checkpointTrust: (input: unknown) => authenticate("checkpoint-trust", openCreatorCheckpointTrust, input),
+		forwardPromotionCheckpointTrust: (input: unknown) =>
+			authenticate("forward-promotion-checkpoint-trust", openCreatorForwardPromotionCheckpointTrust, input),
+		successorTrust: (input: unknown) => authenticate("successor-trust", openCreatorSuccessorTrust, input),
+		settlementSourceTrust: (...args: Parameters<typeof openCreatorSettlementSourceTrust>) =>
+			authenticate("settlement-source-trust", openCreatorSettlementSourceTrust, ...args),
+		sourceTrust: (input: unknown) => authenticate("recovery-source-trust", openCreatorSnapshotRecoverySourceTrust, input),
+		checkpointPoint: (input: unknown) => authenticate("checkpoint-point", openCreatorCheckpointPoint, input),
+		checkpointAttachment: (input: unknown) => authenticate("checkpoint-attachment", openCreatorCheckpointAttachment, input),
+		roleReadback: (input: unknown) => authenticate("role-readback", openCreatorSnapshotRecoveryRoleReadback, input),
+		/** Marks this acquisition successful: its authentication results become what the close's next acquisition may replay. */
+		succeeded: (): void => { succeeded = true; },
+		release: (): void => { syntax = undefined; recoveryEvidence.release(); authentication?.end(succeeded); },
 	});
 }
 type CreatorClosedAcquisitionSyntax = ReturnType<typeof createCreatorClosedAcquisitionSyntax>;
@@ -2257,7 +2278,7 @@ async function acquireRecoveryRoleCertificate(
 			const selected = selectedRoleRows(reader, currentTrust.currentEpoch,
 				{owner: "ahe", role: "current", objectId: input.objectId}, parsing);
 			const pinRecord = readRecord(input.exactCanonicalPinnedGenesisTrustStateRecordBytes);
-			const pin = openCurrentAnchorTrust({expectedObjectId: input.objectId,
+			const pin = (parsing?.pinTrust ?? openCurrentAnchorTrust)({expectedObjectId: input.objectId,
 				pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 				exactCanonicalTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 			requireLaw(pin.ok, "chain-invalid");
@@ -2284,7 +2305,7 @@ async function acquireRecoveryRoleCertificate(
 					const predecessorClosure = previousGeneration === undefined ? undefined : view(reader, reader.generations.indexOf(previousGeneration));
 					const historical = historicalOnly ? openCreatorOrdinaryHistoricalSnapshotSource({creatorTrust: currentTrust, closure,
 						exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes}) : undefined;
-					const opened = historicalOnly ? undefined : openCreatorSnapshotRecoverySourceTrust({currentTrust, closure,
+					const opened = historicalOnly ? undefined : (parsing?.sourceTrust ?? openCreatorSnapshotRecoverySourceTrust)({currentTrust, closure,
 						...(point ? {anchorChain: []} : {predecessorClosure}),
 						exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 					if (opened?.ok === false) throw new Refusal(failure("chain-invalid", "snapshot", `RECOVERY_NATIVE_SOURCE:${epoch}:${opened.reason}`));
@@ -3859,7 +3880,7 @@ async function authenticate(
 			requireLaw(compareBytes(readUnique(proposed, "drp-anchor-trust-state", n).bytes, currentCarrier.bytes) === 0);
 			if (n === 1) {
 				requireLaw(compareBytes(predecessorCarrier.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0);
-				const opened = openCreatorSuccessorTrust({
+				const opened = (parsing?.successorTrust ?? openCreatorSuccessorTrust)({
 					currentTrust: pin,
 					exactCanonicalCommitQcBytes: qc.bytes,
 					exactCanonicalCutValueBytes: cut.bytes,
@@ -3870,8 +3891,8 @@ async function authenticate(
 			} else {
 				const opened = (
 					readRecord(cut.bytes).forwardPromotion === undefined
-						? openCreatorCheckpointTrust
-						: openCreatorForwardPromotionCheckpointTrust
+						? parsing?.checkpointTrust ?? openCreatorCheckpointTrust
+						: parsing?.forwardPromotionCheckpointTrust ?? openCreatorForwardPromotionCheckpointTrust
 				)({
 					detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 					exactCanonicalCommitQcBytes: qc.bytes,
@@ -4210,14 +4231,21 @@ export async function authenticateCreatorClosedRollbackData(
 export async function acquireCreatorForwardPromotionSource(
 	value: CreatorClosedRollbackDataInput,
 	closedEpoch: number,
-	options?: Readonly<{ sealed: true }>
+	options?: Readonly<{ sealed?: true; authentication?: CreatorClosedSourceAuthentication }>
 ): Promise<CreatorClosedRollbackDataResult> {
 	if (!Number.isSafeInteger(closedEpoch) || closedEpoch < 0) return failure("malformed-input");
-	if (options?.sealed !== true) return acquireClosedData(value, closedEpoch);
+	if (options?.sealed !== true && options?.authentication === undefined) return acquireClosedData(value, closedEpoch);
 	// prettier-ignore
 	return acquireClosedData(value, closedEpoch, undefined, undefined, undefined, undefined, undefined, undefined,
-		undefined, undefined, undefined, undefined, undefined, true);
+		undefined, undefined, undefined, undefined, undefined, options.sealed === true, options.authentication);
 }
+
+/**
+ * A close's authentication replay as one source acquisition receives it: the close's owner and this
+ * acquisition's purpose. Pure opener results only (creator-close-authentication-replay.ts), never
+ * custody, currency or authority; every native read and check of the acquisition still runs.
+ */
+export type CreatorClosedSourceAuthentication = Readonly<{ replay: CreatorCloseAuthenticationReplay; lane: string }>;
 
 /**
  * Holds the authenticated current recovery closure and both retained closed scopes.
@@ -7730,7 +7758,8 @@ async function acquireClosedData(
 		 * qualify. It receives the original book, never a live proof/frame. */
 		qualify(accounting: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation>;
 	}>,
-	sealedHostTurns = false
+	sealedHostTurns = false,
+	authentication?: CreatorClosedSourceAuthentication
 ): Promise<CreatorClosedRollbackDataResult> {
 	// The maintenance job captured these input bindings before its first pass.
 	// A new observation object still owns every actual read and native lifetime;
@@ -7762,7 +7791,8 @@ async function acquireClosedData(
 	let signingDependencies: CreatorSigningDependencyRead | undefined;
 	let nominationControl: AheRetirementControl | undefined;
 	let headerHold: NativeReadReservation | undefined;
-	const parsing = ownedMaintenance?.parsing ?? createCreatorClosedAcquisitionSyntax();
+	const parsing = ownedMaintenance?.parsing ?? createCreatorClosedAcquisitionSyntax(
+		authentication === undefined || closedEpoch === undefined ? undefined : authentication.replay.begin(`${authentication.lane}:${closedEpoch}`));
 	const readRecord = parsing.record;
 	const readAnchor = parsing.anchorOf;
 	const readUnique = parsing.unique;
@@ -7846,7 +7876,7 @@ async function acquireClosedData(
 			);
 		}
 		checkAbort(input.signal);
-		const pin = openCurrentAnchorTrust({
+		const pin = (parsing.pinTrust ?? openCurrentAnchorTrust)({
 			exactCanonicalTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
 			expectedObjectId: input.objectId,
 			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
@@ -8603,7 +8633,7 @@ async function acquireClosedData(
 				}
 				try { await headerHold?.release(); } catch { result ??= failure("release-failed"); }
 			}
-		} finally { if (ownedMaintenance === undefined) parsing.release(); }
+		} finally { if (result === undefined && facts !== undefined) parsing.succeeded(); if (ownedMaintenance === undefined) parsing.release(); }
 	}
 	if (result !== undefined) return result;
 	if (facts === undefined) return failure("internal-invariant");
@@ -26169,20 +26199,20 @@ async function authenticateRole(
 		const cut = readUnique(live, "drp-hard-epoch-cut", n - 1), qc = readUnique(live, "drp-seal-qc", n - 1),
 			settlement = readUnique(live, "drp-creator-author-settlement-state"), closedAcl = readUnique(live, "drp-v3-latched-acl", n - 1);
 		requireLaw(remote !== undefined);
-		const source = openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+		const source = (parsing?.checkpointTrust ?? openCreatorCheckpointTrust)({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 			exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
 			exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
 			exactCanonicalPredecessorTrustStateRecordBytes: remote.exactCanonicalPredecessorTrustStateRecordBytes,
 			expectedCurrentHead: roomHead, expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest});
 		law(source.ok, "RETAINED_POINT_SIGNED_AUTHORITY"); requireLaw(source.ok);
-		const original = openCreatorSnapshotRecoverySourceTrust({currentTrust: source.currentTrust, closure: live, anchorChain: [],
+		const original = (parsing?.sourceTrust ?? openCreatorSnapshotRecoverySourceTrust)({currentTrust: source.currentTrust, closure: live, anchorChain: [],
 			exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 		law(original.ok, "RETAINED_POINT_NATIVE_CLOSURE"); requireLaw(original.ok);
 		const cutRecord = readRecord(cut.bytes), scope = {objectId: input.objectId, epoch: n - 1,
 			anchor: String(cutRecord.previousAnchor), manifestDigest: String(cutRecord.snapshotManifestDigest)};
 		const snapshot = await captureCreatorClosedSnapshotEvidence(input, scope, accounting);
-		const opened = openCreatorCheckpointPoint({expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		const opened = (parsing?.checkpointPoint ?? openCreatorCheckpointPoint)({expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 			detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalReattachmentCheckpointBytes: checkpointBytes, exactCanonicalCutValueBytes: cut.bytes,
@@ -26240,7 +26270,7 @@ async function authenticateRole(
 				compareBytes(certificate.exactCanonicalSettlementBytes, readUnique(live, "drp-creator-author-settlement-state").bytes) === 0,
 				"EXACT_RECEIVED_CHECKPOINT_ROLE_BIRTH");
 			requireLaw(point !== undefined && certificate.exactCanonicalSettlementBytes !== null);
-			const opened = openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+			const opened = (parsing?.checkpointTrust ?? openCreatorCheckpointTrust)({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
 				exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
@@ -26250,7 +26280,7 @@ async function authenticateRole(
 			const sourceRecord = readRecord(baseCarrier.bytes), sourceAnchor = sourceRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				sourceSignature = sourceRecord.detachedCurrentAnchorSignature;
 			requireLaw(sourceAnchor instanceof Uint8Array && sourceSignature instanceof Uint8Array);
-			const localTrust = openCreatorSettlementSourceTrust(opened.currentTrust, sourceAnchor, sourceSignature,
+			const localTrust = (parsing?.settlementSourceTrust ?? openCreatorSettlementSourceTrust)(opened.currentTrust, sourceAnchor, sourceSignature,
 				input.objectId, input.pinnedGenesisAnchorDigest);
 			law(localTrust !== undefined && localTrust.currentEpoch === baseEpoch && compareBytes(baseCarrier.bytes,
 				encodeCanonical({...readRecord(carrier.bytes), currentEpoch: localTrust.currentEpoch,
@@ -26261,7 +26291,7 @@ async function authenticateRole(
 			law(creatorSnapshotProjectionAuthorityMatches(readRecord(previousProjection.bytes), readRecord(sourceAnchor),
 				localTrust.currentAnchorDigest), "PREVIOUS_PROJECTION_AUTHORITY");
 			const snapshot = await captureCreatorClosedSnapshotEvidence(input, scope, accounting);
-			const attachment = openCreatorCheckpointAttachment({localBaseHead: generation.baseExpectedHead, localTrust,
+			const attachment = (parsing?.checkpointAttachment ?? openCreatorCheckpointAttachment)({localBaseHead: generation.baseExpectedHead, localTrust,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalReattachmentCheckpointBytes: certificate.exactCanonicalReattachmentCheckpointBytes,
@@ -26344,7 +26374,7 @@ async function authenticateRole(
 		}
 		if (n === 1) {
 			requireLaw(compareBytes(predecessorCarrier.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0);
-			const opened = openCreatorSuccessorTrust({
+			const opened = (parsing?.successorTrust ?? openCreatorSuccessorTrust)({
 				currentTrust: pin,
 				exactCanonicalCommitQcBytes: qc.bytes,
 				exactCanonicalCutValueBytes: cut.bytes,
@@ -26356,8 +26386,8 @@ async function authenticateRole(
 		} else {
 			const opened = (
 				readRecord(cut.bytes).forwardPromotion === undefined
-					? openCreatorCheckpointTrust
-					: openCreatorForwardPromotionCheckpointTrust
+					? parsing?.checkpointTrust ?? openCreatorCheckpointTrust
+					: parsing?.forwardPromotionCheckpointTrust ?? openCreatorForwardPromotionCheckpointTrust
 			)({
 				detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalCommitQcBytes: qc.bytes,
