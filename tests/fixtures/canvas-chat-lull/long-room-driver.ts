@@ -122,6 +122,14 @@ export interface LullIngress {
 	/** The last delivered row's acceptance, and the local move's, settled after the lull. */
 	readonly remoteSettledAfterLull: boolean | null;
 	readonly localSettledAfterLull: boolean;
+	/**
+	 * Decision row 118: the lull's maintenance step boundaries (a pass or the ledger decision) that
+	 * started after the delivery and before the last delivered row was admitted (0: admitted before
+	 * the next step's boundary).
+	 */
+	readonly remoteStepsBeforeAdmission: number | null;
+	/** The lull's maintenance step boundaries that started after the delivery, until it settled. */
+	readonly lullStepsAfterDelivery: number;
 	/** Creator acceptance order of this step: "r<i>" = i-th delivered row, "l" = local move. */
 	readonly order: readonly string[];
 	/** The Writer recipient's issue time of each delivered row (before the lull started). */
@@ -196,8 +204,10 @@ export interface LullWithIngressResult {
 	readonly pendingAtDelivery: boolean;
 	readonly deliveredAfterMs: number;
 	readonly localIssuedDuringLull: boolean;
-	readonly remote: Readonly<{ ms: number; settledAfterLull: boolean }> | null;
+	readonly remote: Readonly<{ ms: number; settledAfterLull: boolean; stepsBeforeAdmission: number }> | null;
 	readonly local: Readonly<{ ms: number; settledAfterLull: boolean }>;
+	/** The lull's maintenance step boundaries (a pass or the ledger decision) that started after the delivery. */
+	readonly lullStepsAfterDelivery: number;
 	/** Hex digests this role accepted during the step, in acceptance order. */
 	readonly accepted: readonly string[];
 }
@@ -418,6 +428,8 @@ export async function driveLongRoom(
 					fifo: reportedRows.every((value, index) => index === 0 || value > (reportedRows[index - 1] ?? -1)),
 					remoteSettledAfterLull: step.remote?.settledAfterLull ?? null,
 					localSettledAfterLull: step.local.settledAfterLull,
+					remoteStepsBeforeAdmission: step.remote?.stepsBeforeAdmission ?? null,
+					lullStepsAfterDelivery: step.lullStepsAfterDelivery,
 					order: step.accepted.flatMap((digest) => {
 						const index = rows.findIndex((row) => row.digest === digest);
 						if (index >= 0) return [`r${index}`];

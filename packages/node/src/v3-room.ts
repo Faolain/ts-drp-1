@@ -820,8 +820,8 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	/**
 	 * Opt-in automatic `maintainRecoveryPool()` at observed idle lulls (creator
 	 * only). Activity resets the idle clock and busy results back off; the next
-	 * seal keeps its inline maintenance as the hard-cap backstop. Moves that
-	 * arrive while it runs wait and are admitted right after it; none are dropped.
+	 * seal keeps its inline maintenance as the hard-cap backstop. Moves that arrive while it
+	 * runs wait for its step in flight and are admitted before its next step; none are dropped.
 	 */
 	readonly recoveryPoolAutoMaintenance?: RecoveryPoolAutoMaintenanceOptions;
 	/**
@@ -831,8 +831,8 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	 * transition. No idle trigger. A later lull call in an epoch whose lull settled gets that
 	 * result without a second lull, and the idle scheduler skips that epoch. One lull per close
 	 * keeps the pool turnover out of the next close (Track 50). The next seal keeps its inline
-	 * maintenance as the hard-cap backstop. Moves that arrive while it runs wait and are admitted
-	 * right after it; none are dropped.
+	 * maintenance as the hard-cap backstop. Moves that arrive while it runs wait for its step in
+	 * flight and are admitted before its next step (decision row 118); none are dropped.
 	 */
 	readonly recoveryPoolScheduledLull?: boolean;
 	/** Sync before sending: how long a not-yet-current move is held (default V3_ROOM_NOT_YET_CURRENT_HOLD_MS). */

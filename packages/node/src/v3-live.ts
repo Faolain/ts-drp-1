@@ -13216,8 +13216,8 @@ async function prepareCreatorOrdinaryNativeMetadataForReadiness(registration: V3
  * census; presign/received observations retain their original restrictions. */
 async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegistration, closePlane: V3PlaneHandle,
 	snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
-	consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete">,
-	options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred"> {
+	consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete" | "continue">,
+	options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued"> {
 	// An opt-in pool boundary yields to ordinary work instead of halting it: an
 	// unavailable boundary before entry has minted no hold, frozen no admission
 	// and run no native work, so it is a scheduling miss, not recovery work.
@@ -13280,7 +13280,7 @@ async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegis
 		if (deferrable) return "deferred";
 		throw new TypeError("creator readiness maintenance boundary is unavailable");
 	}
-	let deferred = false;
+	let deferred = false, stepOutcome: "complete" | "continue" | undefined;
 	await enqueueRegistrationTask(registration, () => async () => {
 		if (deferrable && !available()) { finished = true; deferred = true; return; }
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
@@ -13329,7 +13329,12 @@ async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegis
 			try {
 				// Internal execution handoff from the existing close/reconciliation
 				// owner, not a persisted status flag or caller-supplied wire receipt.
-				if (await consume(seal, recoveryResume !== undefined) !== "complete" || recoveryResume !== undefined && lifetimes.length === 0)
+				// A deferrable lull may end this boundary after one joined step ("continue"): each bounded
+				// step is its own boundary, so arrivals queued during it are admitted before the next step's
+				// boundary enters (decision row 118). A recovery resume is never split.
+				stepOutcome = await consume(seal, recoveryResume !== undefined);
+				if (stepOutcome === "continue" ? !deferrable || recoveryResume !== undefined : stepOutcome !== "complete" ||
+					recoveryResume !== undefined && lifetimes.length === 0)
 					throw new TypeError("creator readiness maintenance did not complete reconstruction");
 			} finally { accepting = false; }
 			if (!available()) throw new TypeError("creator readiness maintenance boundary changed");
@@ -13361,10 +13366,11 @@ async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegis
 		finished = true; registration.blueprintClosing = false; entered = false; registration.readinessMaintenanceEntered = false;
 		// Still inside this queue slot: arrivals queued during the boundary keep
 		// waiting, so the caller's post-boundary capture sees a stable census
-		// rather than racing a refused-and-retained arrival. Grants nothing.
-		if (after !== undefined) await after();
+		// rather than racing a refused-and-retained arrival. Grants nothing. A
+		// step that continues runs no capture: the lull's last step does.
+		if (after !== undefined && stepOutcome === "complete") await after();
 	});
-	return deferred ? "deferred" : "ran";
+	return deferred ? "deferred" : stepOutcome === "continue" ? "continued" : "ran";
 }
 
 function sealCreatorOrdinaryIssuanceRuntime(registration: V3PlaneRegistration, closePlane: V3PlaneHandle,
@@ -25233,6 +25239,7 @@ function creatorCloseRegistration(
 		// retained, authenticated and charged. Drain it through the original
 		// queue and full admission path once that job joins; never a grant.
 		resumePendingIngress: (): void => resumePendingIngress(registration),
+		ingressSettled: (): boolean => !ingressJobsInFlight.has(registration) && !registration.drainingPendingIngress,
 		holdIngressForReadiness: (): Promise<(successful: boolean) => void> => holdV3IngressForReadiness(registration),
 		runOrdinaryReadinessMaintenance: (
 			snapshots: Parameters<V3CreatorCloseRegistration["runOrdinaryReadinessMaintenance"]>[0],
