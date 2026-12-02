@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -76,10 +77,55 @@ it.skipIf(process.env[CLEAN_SNAPSHOT_CHILD] === "1")(
 type PackageGateChildResult = Pick<SpawnSyncReturns<string>, "error" | "signal" | "status" | "stderr" | "stdout">;
 type PackageGateChildVerdict = { readonly passed: true } | { readonly passed: false; readonly reason: string };
 
-/** Decides whether the package gate child run counts as a pass. */
-function classifyPackageGateChild(result: PackageGateChildResult, _timeoutMs: number): PackageGateChildVerdict {
-	if (result.status === 0) return { passed: true };
-	return { passed: false, reason: `package gate child exited with status ${String(result.status)}` };
+/**
+ * Decides whether the package gate child run counts as a pass. Only a child that
+ * finished on its own, exited 0 and printed a clean Vitest summary passes: a
+ * spawnSync timeout comes back as `{ status: 0, error: ETIMEDOUT }` once pnpm
+ * has turned the SIGTERM into a clean exit, so the exit status alone is not
+ * evidence that the gate ran to completion.
+ * @param result - the spawnSync result of the package gate child
+ * @param timeoutMs - the timeout the child was spawned with, for the refusal message
+ * @returns `{ passed: true }`, or `{ passed: false, reason }` naming why the run is not a pass
+ */
+function classifyPackageGateChild(result: PackageGateChildResult, timeoutMs: number): PackageGateChildVerdict {
+	const exit = `exit status ${String(result.status)}, signal ${String(result.signal)}`;
+	const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
+	if (errorCode === "ETIMEDOUT") {
+		return {
+			passed: false,
+			reason: `package gate child timed out after ${timeoutMs} ms (${exit}); a gate that did not finish is not a pass`,
+		};
+	}
+	if (result.error !== undefined) {
+		return {
+			passed: false,
+			reason: `package gate child failed to run: ${errorCode ?? "error"} ${result.error.message} (${exit})`,
+		};
+	}
+	if (result.signal !== null) {
+		return { passed: false, reason: `package gate child was killed by signal ${result.signal} (${exit})` };
+	}
+	if (result.status !== 0) {
+		return { passed: false, reason: `package gate child exited with status ${String(result.status)}` };
+	}
+	const lines = stripVTControlCharacters(result.stdout ?? "").split("\n");
+	const summaryLine = (label: string): string | undefined =>
+		lines.findLast((line) => line.trimStart().startsWith(`${label} `));
+	const testFiles = summaryLine("Test Files");
+	const tests = summaryLine("Tests");
+	if (testFiles === undefined || tests === undefined || !/\d+ passed/.test(testFiles)) {
+		return {
+			passed: false,
+			reason: "package gate child exited 0 but printed no Vitest summary with passing test files",
+		};
+	}
+	const errors = summaryLine("Errors");
+	for (const line of [testFiles, tests, errors]) {
+		if (line !== undefined && (/\d+ failed/.test(line) || /\d+ errors?/.test(line))) {
+			return { passed: false, reason: `package gate child exited 0 but its Vitest summary reports: ${line.trim()}` };
+		}
+	}
+	return { passed: true };
 }
 
 describe("package gate child classification", () => {
