@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 // Track 50 T1 F3: a closed journal scope whose rows were already collected (only its signed header
@@ -28,40 +29,104 @@ function declaration(name: string): string {
 	if (found.length !== 1) throw Error(`PRIVATE_STATEMENT_NOT_UNIQUE:${name}:${found.length}`);
 	return found[0]!.getText(parsed);
 }
-const classifierCode = ["closedNativeJournalScopes", "closedJournalFrameAt", "closedJournalScopeHasNonLocalRows",
-	"closedJournalMembershipPrefix", "prepareClosedJournalMembershipPrefix", "closedJournalProtectedReplayScopes",
-	"classifyClosedJournalDetails", "prepareClosedJournalDetails", "canPrepareClosedJournalDetails",
-	...(source.includes("function closedJournalScopeHasRows(") ? ["closedJournalScopeHasRows"] : [])]
-	.map(declaration).join("\n");
+const classifierCode = [
+	"closedNativeJournalScopes",
+	"closedJournalFrameAt",
+	"closedJournalScopeHasNonLocalRows",
+	"closedJournalMembershipPrefix",
+	"prepareClosedJournalMembershipPrefix",
+	"closedJournalProtectedReplayScopes",
+	"classifyClosedJournalDetails",
+	"prepareClosedJournalDetails",
+	"canPrepareClosedJournalDetails",
+	...(source.includes("function closedJournalScopeHasRows(") ? ["closedJournalScopeHasRows"] : []),
+]
+	.map(declaration)
+	.join("\n");
 function execute<T>(code: string, context: Record<string, unknown>): T {
-	const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
-	const imports = { backgroundCheckpoint, decodeCanonical, encodeCanonical, compareBytes, record: decodeCanonical,
-		closedRetirementBytes: encodeCanonical, closedRetirementEqual: equal, closedJournalNativeObservationEqual: equal,
+	const js = ts.transpileModule(code, {
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+	}).outputText;
+	const imports = {
+		backgroundCheckpoint,
+		decodeCanonical,
+		encodeCanonical,
+		compareBytes,
+		record: decodeCanonical,
+		closedRetirementBytes: encodeCanonical,
+		closedRetirementEqual: equal,
+		closedJournalNativeObservationEqual: equal,
 		journalRetirementFrameDigest,
-		closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, pair => Number.parseInt(pair, 16)),
+		closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
 		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name]!.bind(owner),
-		requireLaw: (ok: unknown, reason = "chain-invalid") => { if (!ok) throw Error(reason); },
-		...context };
-	return Function(...Object.keys(imports), `"use strict";return eval(${JSON.stringify(js)});`)(...Object.values(imports)) as T;
+		requireLaw: (ok: unknown, reason = "chain-invalid") => {
+			if (!ok) throw Error(reason);
+		},
+		...context,
+	};
+	return Function(
+		...Object.keys(imports),
+		`"use strict";return eval(${JSON.stringify(js)});`
+	)(...Object.values(imports)) as T;
 }
 
 const scope = { objectId: "room", epoch: 0, anchorDigest: "old" };
 const currentScope = { objectId: "room", epoch: 6, anchorDigest: "current" };
-const author = "writer", authorSequence = 1, digest = new Uint8Array(32).fill(3);
-const header = encodeCanonical(["scopes", [scope.objectId, scope.epoch, scope.anchorDigest], { next_journal_sequence: 1 }]);
-const localEntry = encodeCanonical(["accepted_entries", [scope.objectId, scope.epoch, scope.anchorDigest, 0],
-	{ vertex_digest: "03".repeat(32), source_kind: "local-issued", local_author: author, local_author_sequence: authorSequence }]);
-const remoteEntry = encodeCanonical(["accepted_entries", [scope.objectId, scope.epoch, scope.anchorDigest, 0],
-	{ vertex_digest: "04".repeat(32), source_kind: "remote" }]);
-const issued = { objectId: scope.objectId, author, authorSequence, digest,
-	canonicalPreimageBytes: encodeCanonical({ objectId: scope.objectId, epoch: scope.epoch, anchor: scope.anchorDigest, author, authorSequence }) };
+const author = "writer",
+	authorSequence = 1,
+	digest = new Uint8Array(32).fill(3);
+const header = encodeCanonical([
+	"scopes",
+	[scope.objectId, scope.epoch, scope.anchorDigest],
+	{ next_journal_sequence: 1 },
+]);
+const localEntry = encodeCanonical([
+	"accepted_entries",
+	[scope.objectId, scope.epoch, scope.anchorDigest, 0],
+	{
+		vertex_digest: "03".repeat(32),
+		source_kind: "local-issued",
+		local_author: author,
+		local_author_sequence: authorSequence,
+	},
+]);
+const remoteEntry = encodeCanonical([
+	"accepted_entries",
+	[scope.objectId, scope.epoch, scope.anchorDigest, 0],
+	{ vertex_digest: "04".repeat(32), source_kind: "remote" },
+]);
+const issued = {
+	objectId: scope.objectId,
+	author,
+	authorSequence,
+	digest,
+	canonicalPreimageBytes: encodeCanonical({
+		objectId: scope.objectId,
+		epoch: scope.epoch,
+		anchor: scope.anchorDigest,
+		author,
+		authorSequence,
+	}),
+};
 // The member's census: its own issuance of that row, published and covered historical.
-const censusBytes = encodeCanonical({ currentJournal: { scope: currentScope },
+const censusBytes = encodeCanonical({
+	currentJournal: { scope: currentScope },
 	nativeIssuance: { rows: { issued: [issued], outbox: [{ ...issued, publishState: "published" }] } },
-	rows: [{ scope: { objectId: scope.objectId, author }, authorSequence, digest,
-		classification: "covered-historical", dependencyKind: "signed-settled-issuance" }] });
+	rows: [
+		{
+			scope: { objectId: scope.objectId, author },
+			authorSequence,
+			digest,
+			classification: "covered-historical",
+			dependencyKind: "signed-settled-issuance",
+		},
+	],
+});
 
-/** One boundary's classifier inputs over a captured image, with a counting native journal. */
+/**
+ * One boundary's classifier inputs over a captured image, with a counting native journal.
+ * @param canonicalRows
+ */
 function boundary(canonicalRows: readonly Uint8Array[]) {
 	const image = { canonicalRows, image: { rowCount: canonicalRows.length - 1, imageDigest: "native-image" } };
 	const counts = { readiness: 0, pages: 0 };
@@ -69,16 +134,46 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 	const rows = canonicalRows.length - 1;
 	const snapshot = { scope, highWatermark: rows };
 	const journal = {
-		readiness: async () => { counts.readiness++;
-			return rows === 0 ? { ok: false, reason: "not-ready" } : { ok: true, ready: true, scope, snapshot, rowCount: rows }; },
-		readPage: async () => { counts.pages++; return { ok: true, scope, snapshot,
-			rows: [{ scope, journalSequence: 0, vertexDigest: "03".repeat(32), sourceKind: "local-issued", author, authorSequence }],
-			nextSequence: null }; },
+		readiness: async () => {
+			counts.readiness++;
+			return rows === 0
+				? { ok: false, reason: "not-ready" }
+				: { ok: true, ready: true, scope, snapshot, rowCount: rows };
+		},
+		readPage: async () => {
+			counts.pages++;
+			return {
+				ok: true,
+				scope,
+				snapshot,
+				rows: [
+					{
+						scope,
+						journalSequence: 0,
+						vertexDigest: "03".repeat(32),
+						sourceKind: "local-issued",
+						author,
+						authorSequence,
+					},
+				],
+				nextSequence: null,
+			};
+		},
 		readRetirementImage: async () => ({ ok: true, value: image }),
 	};
-	const data = { objectId: scope.objectId, image, summary: { cuts: [] }, floor: { stable: { epoch: 6, anchor: "current" }, pending: null },
-		censusBytes, sourceTrust: undefined, unclassifiedReplay: false, protectedRoleScopes: [], authenticatedScopes: [scope],
-		journalMembershipAuthorities: [], accounting: { charge: () => true } };
+	const data = {
+		objectId: scope.objectId,
+		image,
+		summary: { cuts: [] },
+		floor: { stable: { epoch: 6, anchor: "current" }, pending: null },
+		censusBytes,
+		sourceTrust: undefined,
+		unclassifiedReplay: false,
+		protectedRoleScopes: [],
+		authenticatedScopes: [scope],
+		journalMembershipAuthorities: [],
+		accounting: { charge: () => true },
+	};
 	const held = { ...data, journal, physical: image, check: async () => {} };
 	return {
 		counts,
@@ -88,7 +183,8 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 	};
 }
 const retained = (result: any) => result.retainedScopes.map((value: any) => [value.scope.epoch, value.reason]);
-const collected = (result: any) => result.collectiblePrefixes.map((value: any) => [value.scope.epoch, value.rows.length]);
+const collected = (result: any) =>
+	result.collectiblePrefixes.map((value: any) => [value.scope.epoch, value.rows.length]);
 
 describe("a drained closed journal scope", () => {
 	it("is retained as empty from the captured image, detached or held, without a native read", async () => {

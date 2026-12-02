@@ -121,7 +121,10 @@ it("a steady received turnover pass classifies its closed journal detached", asy
 	// Precondition: the member's steady passes took the ledger path (what the gate's passes take)
 	// and each classified its journal once.
 	expect(steady.length, JSON.stringify(rows)).toBeGreaterThanOrEqual(EPOCHS - STEADY_FROM);
-	expect(steady.every((row) => row.detached + row.declined === 1), JSON.stringify(steady)).toBe(true);
+	expect(
+		steady.every((row) => row.detached + row.declined === 1),
+		JSON.stringify(steady)
+	).toBe(true);
 	// RED: no steady pass falls back to the held, native-page classification.
 	expect(
 		steady.map((row) => ({ seq: row.seq, epoch: row.epoch, declined: row.declined })),

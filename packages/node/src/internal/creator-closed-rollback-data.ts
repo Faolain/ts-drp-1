@@ -10089,26 +10089,37 @@ export function closedJournalHeaderAuthenticates(input: Readonly<{
  * @param input - The image, the role authorities and the held lifetime's reader.
  * @returns The authorities the reader verified, one per scope at most.
  */
-function closedJournalReceivedAuthorities(input: Readonly<{
-	objectId: string;
-	image: LiveJournalRetirementImageObservation;
-	authorities: readonly ClosedJournalMembershipAuthority[];
-	read(value: Omit<ReceivedClosedJournalAuthorityRead, "exactCanonicalPinnedGenesisTrustStateRecordBytes">):
-		ReceivedClosedJournalAuthority | undefined;
-}>): readonly ReceivedClosedJournalAuthority[] {
-	const frames = input.image.canonicalRows.map(bytes => decodeCanonical(bytes));
+function closedJournalReceivedAuthorities(
+	input: Readonly<{
+		objectId: string;
+		image: LiveJournalRetirementImageObservation;
+		authorities: readonly ClosedJournalMembershipAuthority[];
+		read(
+			value: Omit<ReceivedClosedJournalAuthorityRead, "exactCanonicalPinnedGenesisTrustStateRecordBytes">
+		): ReceivedClosedJournalAuthority | undefined;
+	}>
+): readonly ReceivedClosedJournalAuthority[] {
+	const frames = input.image.canonicalRows.map((bytes) => decodeCanonical(bytes));
 	const found: ReceivedClosedJournalAuthority[] = [];
 	for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
-		if (input.authorities.some(value => closedRetirementEqual(value.scope, scope))) continue;
-		const headers = frames.filter(frame => Array.isArray(frame) && frame[0] === "scopes" &&
-			closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])) as unknown[][];
-		const header = headers.length === 1 ? headers[0]![2] as Record<string, unknown> : undefined;
+		if (input.authorities.some((value) => closedRetirementEqual(value.scope, scope))) continue;
+		const headers = frames.filter(
+			(frame) =>
+				Array.isArray(frame) &&
+				frame[0] === "scopes" &&
+				closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])
+		) as unknown[][];
+		const header = headers.length === 1 ? (headers[0]?.[2] as Record<string, unknown> | undefined) : undefined;
 		const carrier = header?.closed_membership_bytes ?? header?.closedMembershipBytes;
 		const preimage = header?.exact_anchor_preimage ?? header?.exactCanonicalAnchorPreimageBytes;
 		const signature = header?.detached_anchor_signature ?? header?.detachedAnchorSignature;
-		if (!(carrier instanceof Uint8Array) || !(preimage instanceof Uint8Array) || !(signature instanceof Uint8Array)) continue;
-		const authority = input.read({ scope, exactCanonicalMembershipBytes: carrier,
-			header: { exactCanonicalAnchorPreimageBytes: preimage, detachedAnchorSignature: signature } });
+		if (!(carrier instanceof Uint8Array) || !(preimage instanceof Uint8Array) || !(signature instanceof Uint8Array))
+			continue;
+		const authority = input.read({
+			scope,
+			exactCanonicalMembershipBytes: carrier,
+			header: { exactCanonicalAnchorPreimageBytes: preimage, detachedAnchorSignature: signature },
+		});
 		if (authority !== undefined && closedRetirementEqual(authority.scope, scope)) found.push(authority);
 	}
 	return found;
@@ -10726,11 +10737,17 @@ async function prepareClosedJournalDetails(
 		// image alone; a native readiness read could only refuse or find it empty. "empty" only
 		// retains (every deletion is its owner's own recheck, G9; absent means retain, G14) and is
 		// never remembered: a later image that holds entries for the scope classifies them (G10).
-		if (!input.image.canonicalRows.some((bytes): boolean => {
-			const frame = decodeCanonical(bytes);
-			return Array.isArray(frame) && (frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
-				Array.isArray(frame[1]) && closedRetirementEqual(frame[1].slice(0, 3), [scope.objectId, scope.epoch, scope.anchorDigest]);
-		})) {
+		if (
+			!input.image.canonicalRows.some((bytes): boolean => {
+				const frame = decodeCanonical(bytes);
+				return (
+					Array.isArray(frame) &&
+					(frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
+					Array.isArray(frame[1]) &&
+					closedRetirementEqual(frame[1].slice(0, 3), [scope.objectId, scope.epoch, scope.anchorDigest])
+				);
+			})
+		) {
 			retain("empty");
 			continue;
 		}
@@ -10893,8 +10910,14 @@ function canPrepareClosedJournalDetails(input: Parameters<typeof prepareClosedJo
 				// scope with a non-local row; neither needs a native page.
 				if (input.resumePlan?.prefixes.some(prefix => closedRetirementEqual(prefix.scope, scope)) ||
 					closedJournalScopeHasNonLocalRows(input.image.canonicalRows, scope) ||
-					!captured.some(frame => Array.isArray(frame) &&
-						(frame[0] === "accepted_entries" || frame[0] === "acceptedEntries") && matches(frame[1]))) continue;
+					!captured.some(
+						(frame) =>
+							Array.isArray(frame) &&
+							(frame[0] === "accepted_entries" || frame[0] === "acceptedEntries") &&
+							matches(frame[1])
+					)
+				)
+					continue;
 				return false;
 			}
 			if (!(carrier instanceof Uint8Array)) return false;
@@ -23937,10 +23960,21 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 		// authorities and authenticated scopes the held loop would. A signed fact used within this
 		// pass (G10); the installer recomputes it from bytes it binds before any deletion (G9,
 		// closedJournalHeaderAuthenticates).
-		const receivedAuthorities = lifetime.readClosedJournalAuthority === undefined ? [] :
-			closedJournalReceivedAuthorities({ objectId: input.objectId, image: journal.value, authorities: roleAuthorities,
-				read: (value) => lifetime.readClosedJournalAuthority!({ ...value,
-					exactCanonicalPinnedGenesisTrustStateRecordBytes: frame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes }) });
+		const readClosedJournalAuthority = lifetime.readClosedJournalAuthority;
+		const receivedAuthorities =
+			readClosedJournalAuthority === undefined
+				? []
+				: closedJournalReceivedAuthorities({
+						objectId: input.objectId,
+						image: journal.value,
+						authorities: roleAuthorities,
+						read: (value) =>
+							readClosedJournalAuthority.call(lifetime, {
+								...value,
+								exactCanonicalPinnedGenesisTrustStateRecordBytes:
+									frame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+							}),
+					});
 		// The held loop's availability check after its reads: this frame is still the source's current one.
 		checkAbort(input.signal);
 		requireLaw(frame.alive && frames.get(source) === frame, "snapshot-unavailable");
@@ -23963,15 +23997,26 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 			: undefined;
 		let capturedHeaderScopes: readonly LiveJournalScope[] | undefined;
 		let journalDetails: ClosedJournalDetailClassification;
-		const detachedClassification = lifetime.canDetachNativePreparation === true &&
-			canPrepareClosedJournalDetails(pureClassificationInput);
+		const detachedClassification =
+			lifetime.canDetachNativePreparation === true && canPrepareClosedJournalDetails(pureClassificationInput);
 		// Observation only (the same events stage 1 reports): which form this boundary's classifier took.
-		try { const observer = Reflect.get(globalThis, "__warmProofEvent");
-			if (typeof observer === "function") observer(detachedClassification
-				? {kind: "closed-classification-preparation-detached", epoch: roles.floor.stable.epoch, path: "ledger"}
-				: {kind: "closed-classification-preparation-declined", epoch: roles.floor.stable.epoch, path: "ledger",
-					reason: lifetime.canDetachNativePreparation !== true ? "retained-source-custody" : "native-page-fallback"});
-		} catch { /* Observations cannot grant retirement eligibility or currency. */ }
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer(
+					detachedClassification
+						? { kind: "closed-classification-preparation-detached", epoch: roles.floor.stable.epoch, path: "ledger" }
+						: {
+								kind: "closed-classification-preparation-declined",
+								epoch: roles.floor.stable.epoch,
+								path: "ledger",
+								reason:
+									lifetime.canDetachNativePreparation !== true ? "retained-source-custody" : "native-page-fallback",
+							}
+				);
+		} catch {
+			/* Observations cannot grant retirement eligibility or currency. */
+		}
 		if (detachedClassification) {
 			capturedHeaderScopes = headerScopes();
 			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput,
