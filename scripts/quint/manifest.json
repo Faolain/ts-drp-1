@@ -4243,6 +4243,71 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/settlement-plan-room-keyed.qnt",
+			"modules": [
+				{
+					"main": "settlementPlanRoomKeyed",
+					"step": "step",
+					"tests": [
+						"fixCustodyBesideInheritedTest",
+						"fixMergeBesideInheritedTest",
+						"preFixCustodyConflictTest",
+						"preFixMergeSourceDiffersTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"witnesses": [
+								"noSharedOrdinal"
+							],
+							"claim": "the fix (decision row 119): the plan keys an entry by its row's room and sequence, so a redirected Writer's own fence custody and own-row merge sit beside the source room's entry at the same ordinal"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"custodyAccepted"
+							],
+							"maxSteps": 10,
+							"claim": "PREFIX (.. 5c0e1d465): the plan keys entries by sequence alone, so the receive's custody of an own fence finds the inherited source-room entry at its ordinal and refuses (migrated Grid 'creator source custody plan conflicts')"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"mergeAccepted"
+							],
+							"maxSteps": 10,
+							"claim": "PREFIX: the room merge of an own displaced row finds the source-room entry at its ordinal and refuses ('settlement plan source differs')"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"custodyAccepted"
+							],
+							"maxSteps": 8,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/settlement-redirect-row-object.qnt",
 			"modules": [
 				{
