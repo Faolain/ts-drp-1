@@ -3625,6 +3625,66 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/turnover-pass-exact-bytes.qnt",
+			"modules": [
+				{
+					"main": "turnoverPassExactBytes",
+					"step": "step",
+					"tests": [
+						"byIdStaleTest",
+						"crossPassTest",
+						"fixOnceTest",
+						"fixRewriteInPassTest",
+						"preFixRepeatsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"secondRead",
+								"rewriteInPass"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"onceParsed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initById",
+							"invariants": [
+								"exactUse"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCrossPass",
+							"invariants": [
+								"passScoped"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/protocol-v2/formal/ahe-v2-signed-envelope-variables.qnt",
 			"typecheckOnly": "no step and no run declarations"
 		},
