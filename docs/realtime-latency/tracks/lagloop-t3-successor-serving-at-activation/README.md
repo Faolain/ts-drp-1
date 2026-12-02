@@ -40,6 +40,10 @@ was served only after the whole adoption ended. Expected: 2.4 to 3.3 s less offe
 | 9ac375581 | RED: `tests/t3-serve-at-activation-red.test.ts`; the row-60 option-C case un-skipped as a guard |
 | 60b824f65 | Fix; `track-x-successor-serving-gate-red` moved to the row-117 rule |
 | 53f7aa724 | Prettier and lint on the added lines |
+| 054afba4c | Docs: row 117, this README, the Tracks row |
+| d5905bb05 | Test only: the late-failure gate test's base breakage repaired (broken since f7e1f3a2d, before ec7d04fb) |
+| e49fccaa2 | Test: the late-failure gate test follows row 117 (row 61's cases kept for an adoption without the hold) |
+| 87d4eaf80 | Model: held material requests are ended and retried, never answered by the replaced serving, never lost |
 
 ## Results
 
@@ -60,11 +64,21 @@ was checked before and after every test; no run was tainted. Logs are in
   late-failure test, the readiness-hold maintenance case, phase 6a adoption (2), handle identity (1), local author
   (1), product (4), and the 0c1f5b0v callback contract (2).
 - **tm2-native-pub** is unchanged by this branch.
-- **t50 late-failure** was already broken at the base (`successorReadPause` is not defined). At this branch it
-  fails earlier, on its source anchor (`adoptCreatorSuccessor = (): Promise<void>` became
-  `(options?: V3RoomAdoptionOptions)`). Its first case asserts row 72's "serving closed on a late stop failure",
-  which row 117 amends, so it needs the row-72 decision before it is rewritten.
-- **Quint:** coverage lists all 130 .qnt files. The model's checks pass, including Apalache.
+- **t50 late-failure** had been broken since f7e1f3a2d (2026-10-23), so it was already broken at ec7d04fb: the
+  adoption moved inside a try/finally for its retained-read pauses, and the copied source then named
+  `successorReadPause` out of scope. d5905bb05 repairs that alone, with assertions unchanged; the test then
+  passes against v3-room.ts of ec7d04fbc, c4, c5b and c5c. e49fccaa2 moves it to row 117:
+  - for the creator's own adoption, a final stop failure is still terminal;
+  - nothing is served after it;
+  - the room stays at the Adopted successor;
+  - a request held before activation is ended and retried, never answered from the replaced serving;
+  - row 61's original cases stay for an adoption that takes no hold.
+- **Source-copy sweep:** each of the 76 tests that copy v3-room.ts source ran on a box at the tip (87d4eaf80) and
+  at base c5c. No other test is broken by the `adoptCreatorSuccessor(options?)` signature. Only two differ: readiness-ingress-hold
+  (16 passed at the tip against 15 at base, from the new case) and late-failure (4 passed at the tip, 2 failed at base).
+- **Quint:** coverage lists all 130 .qnt files. The model's checks pass, including Apalache. The precedence lint
+  from tooling/quint-precedence-lint finds nothing in this model; its one finding is in
+  given-back-own-row-origin.qnt, which this branch does not touch.
 - **Lint:** the lines this branch adds have 0 problems. A repo-wide `pnpm lint` cannot exit 0 at the base either
   (65,056 problems at 8dacd95b2).
 
@@ -107,17 +121,19 @@ many epochs.
   responses, and the Writer's retry answers about 50 ms after completion. That bound was my own addition and was
   removed; the row-117 rule (no response before the projection commit) stays.
 
-## Open items
+## Decisions (orchestrator, 2026-12-02)
 
-- **Row 72's clause** "a late failure of the predecessor's stop is terminal before serving opens" no longer holds
-  as written. Under row 117 the stop runs after serving opened. Its failure is still terminal, and the room
-  reopens forward at the successor a member may already have installed. Row 117 records this; the
-  late-failure test needs rewriting once it is accepted.
-- **`track-x-successor-serving-gate-red`'s original row-61 assertion was replaced by the row-117 rule**
-  (judgement call, for review).
-- **Requests held before activation are ended and retried**, not answered, because the re-export replaces the
-  serving.
-- **app-observation-carrier-cap-native fails at c5c without this change.** It passed once at c5b. Base c5c fails
+- **Row 72's late-stop clause.** Accepted as a direct consequence of option A, and recorded in row 117. The
+  late-failure test follows it (e49fccaa2).
+- **The serving-gate rule.** Accepted: no response before the adoption activates the successor and commits its
+  projection.
+- **Held requests are ended and retried.** Accepted. The late-failure test shows a held request is ended, never
+  answered from the replaced serving. `track-x-successor-serving-gate-red` shows the Writer's install still
+  completes. The model shows none is lost or answered from the replaced serving (87d4eaf80).
+- **T3 rides batch c7**, after the c5 and c6 gates.
+
+## Open items
+- **app-observation-carrier-cap-native fails at c5c without this change** (the orchestrator is handling it). It passed once at c5b. Base c5c fails
   in 2 of 2 runs (the first at round 1), this branch at round 2, and the candidate below at round 2. One candidate fix, releasing the hold after the
   predecessor's stop, did not help and is not on the branch (kept in worktree `ts-drp-wt/t3-cand-stophold`).
-- **The 4x budget needs more than T3.** The remaining epochs over 4 s are seal-bound.
+- **The 4x budget is open.** The remainder is in the seal itself, not T3.
