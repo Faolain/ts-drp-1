@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { describe, expect, it } from "vitest";
 import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
@@ -36,6 +37,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 	const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 	const imports = { backgroundCheckpoint, decodeCanonical, encodeCanonical, compareBytes, record: decodeCanonical,
 		closedRetirementBytes: encodeCanonical, closedRetirementEqual: equal, closedJournalNativeObservationEqual: equal,
+		journalRetirementFrameDigest,
 		closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, pair => Number.parseInt(pair, 16)),
 		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name]!.bind(owner),
 		requireLaw: (ok: unknown, reason = "chain-invalid") => { if (!ok) throw Error(reason); },
@@ -101,12 +103,9 @@ describe("a drained closed journal scope", () => {
 		expect(drained.counts).toEqual({ readiness: 0, pages: 0 });
 	});
 
-	it("is classified from its entries whenever the captured image holds them (empty is never remembered)", async () => {
-		// Pass 1: drained.
-		const first = boundary([header]);
-		expect(retained(await first.held())).toEqual([[0, "empty"]]);
-		// Pass 2: the image holds the scope's local row again (a stale or later capture): the ordinary
-		// path, which needs the held native pages for a scope with neither carrier nor authority.
+	it("is classified from its entries whenever the captured image holds them", async () => {
+		// The image holds the scope's local row: the ordinary path, which needs the held native pages
+		// for a scope with neither carrier nor authority.
 		const local = boundary([header, localEntry]);
 		expect(local.canPrepare()).toBe(false);
 		const held = await local.held();
@@ -119,5 +118,18 @@ describe("a drained closed journal scope", () => {
 		expect(retained(await remote.detached())).toEqual([[0, "unclassified-prefix"]]);
 		expect(retained(await remote.held())).toEqual([[0, "unclassified-prefix"]]);
 		expect(remote.counts).toEqual({ readiness: 0, pages: 0 });
+	});
+
+	it("is never remembered as empty: a later image holding its entries is classified from them", async () => {
+		// Pass 1: drained, retained as empty from its image.
+		const first = boundary([header]);
+		expect(retained(await first.held())).toEqual([[0, "empty"]]);
+		expect(first.counts).toEqual({ readiness: 0, pages: 0 });
+		// Pass 2: the image holds the scope's local row again (a stale or later capture).
+		const second = boundary([header, localEntry]);
+		expect(second.canPrepare()).toBe(false);
+		const held = await second.held();
+		expect(collected(held)).toEqual([[0, 1]]);
+		expect(retained(held)).toEqual([]);
 	});
 });
