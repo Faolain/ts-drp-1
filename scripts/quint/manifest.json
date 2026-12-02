@@ -4791,6 +4791,8 @@
 						"noHoldPerturbsFenceTest",
 						"pendingHoldRefusesCreatorMoveTest",
 						"failedTailResumesForwardTest",
+						"releaseAtReadinessAdmitsBeforeStopTest",
+						"failedPredecessorStopReturnsPooledRowsTest",
 						"stopReturnsPooledRowsTest"
 					],
 					"checks": [
@@ -4836,6 +4838,14 @@
 							"step": "stepNoHold",
 							"invariants": [
 								"fenceCensusUnperturbed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReleaseAtReadiness",
+							"invariants": [
+								"noAdmissionInTail"
 							]
 						},
 						{
