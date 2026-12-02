@@ -18,6 +18,8 @@ module successorServingTailHold {
   //   "today"        serving opens after the tail; a hold covers readiness only (holdV3IngressForReadiness).
   //   "fix"          option A.
   //   "noHold"       serve at activation without the hold (the naive change).
+  //   "answerReplaced"  option A, but activation lets the material requests the seal's serving held be
+  //                  answered by that replaced serving instead of ending them.
   //   "pendingHold"  serve at activation, but hold arrivals as the plane's pending ingress while
   //                  drainingPendingIngress is set. prospectiveCreatorRuntimeCensusOverhead refuses a creator
   //                  local append while drainingPendingIngress is set, so the creator's own moves fail.
@@ -35,6 +37,11 @@ module successorServingTailHold {
   //                            never carried past readiness.
   //   noRollback               once activated, the creator never returns to the predecessor (G15, G17).
   //   servingOpenWhileTailRuns (latency) while the tail runs, the successor is served. Fails on "today".
+  //   noAnswerFromReplaced     a material request the seal's serving held before activation is never answered
+  //                            by that serving once activation replaced it (row 117: the activated serving's
+  //                            export ends the replaced serving's held responses). Fails on "answerReplaced".
+  //   noRequestLost            every material request is held, waiting for the Writer's retry (row 72), served,
+  //                            or returned to the Writer when the room stops (G23).
   //
   // A failed tail resumes forward (G15, G17). Today a tail failure is the room's terminal failure
   // (performCreatorSuccessorAdoption: terminalFailure, shutdown): the hold is released with the plane and
@@ -47,6 +54,7 @@ module successorServingTailHold {
   pure val MAXROWS = 3
   pure val CAP = 2
   pure val MAXFAIL = 1
+  pure val MAXREQ = 2
 
   // Creator phases: "sealed", "staged" (publishStaged: Adopted), "active" (successor plane activated),
   // "tail" (publishAccepted and the drain's fence), "readiness", "done", "failed" (terminal tail failure,
@@ -68,6 +76,14 @@ module successorServingTailHold {
   var returned: int
   var failures: int
   var resumed: bool
+  // Material requests (row 61, row 72, row 117): held by the seal's serving before the successor is served,
+  // ended and waiting for the Writer's install to retry, served, or returned when the room stops.
+  var requests: int
+  var heldRequests: int
+  var retryingRequests: int
+  var servedRequests: int
+  var returnedRequests: int
+  var answeredFromReplaced: bool
 
   pure def tailRunning(p: str): bool = p == "active" or p == "tail" or p == "readiness"
   pure def increasing(l: List[int]): bool = l.indices().forall(i => i == 0 or l[i - 1] < l[i])
@@ -82,8 +98,10 @@ module successorServingTailHold {
   // What a reopened room serves and runs is the successor the member may already have installed.
   val servedIsAdopted = served implies activatedOnce
   val servingOpenWhileTailRuns = (phase == "tail" or phase == "readiness") implies served
+  val noAnswerFromReplaced = not(answeredFromReplaced)
+  val noRequestLost = requests == heldRequests + retryingRequests + servedRequests + returnedRequests
   val safety = fenceCensusUnperturbed and creatorOwnMovesAccepted and noLoss and order and poolBounded and holdScope and
-    noRollback and servedIsAdopted
+    noRollback and servedIsAdopted and noAnswerFromReplaced and noRequestLost
 
   // Witnesses (expected violated: each path is reachable).
   val neverAdmittedAfterRelease = not(phase == "done" and length(admitted) >= 1)
@@ -93,12 +111,21 @@ module successorServingTailHold {
   val neverResumed = not(resumed)
   val neverLocalDuringTail = not(localDuringTail)
   val neverReturned = returned == 0
+  val neverRequestServed = servedRequests == 0
+  val neverRequestRetried = retryingRequests == 0
 
   action init = all {
     phase' = "sealed", served' = false, hold' = false, drainFlag' = false, activatedOnce' = false,
     fenceDone' = false, fencePerturbed' = false, localRefused' = false, localDuringTail' = false,
     writerInstalled' = false, sent' = 0, pool' = List(), pendingOnPlane' = List(), admitted' = List(), returned' = 0,
     failures' = 0, resumed' = false,
+    requests' = 0, heldRequests' = 0, retryingRequests' = 0, servedRequests' = 0, returnedRequests' = 0,
+    answeredFromReplaced' = false,
+  }
+
+  action keepRequests = all {
+    requests' = requests, heldRequests' = heldRequests, retryingRequests' = retryingRequests,
+    servedRequests' = servedRequests, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
   }
 
   action keepRows = all { sent' = sent, pool' = pool, pendingOnPlane' = pendingOnPlane, admitted' = admitted, returned' = returned }
@@ -111,6 +138,7 @@ module successorServingTailHold {
   action publishStaged = all {
     phase == "sealed", phase' = "staged",
     served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows, keepFlags,
+    keepRequests,
   }
 
   // Activation (with the projection). Option A takes the hold and opens serving in the same step: no
@@ -118,15 +146,24 @@ module successorServingTailHold {
   action activate(mode: str): bool = all {
     phase == "staged", phase' = "active", activatedOnce' = true,
     served' = (mode != "today"),
-    hold' = (mode == "fix" or mode == "pendingHold"),
+    hold' = (mode == "fix" or mode == "answerReplaced" or mode == "pendingHold"),
     drainFlag' = (mode == "pendingHold"),
     keepRows, keepFlags,
+    // Serving at activation exports the successor again: the replaced (seal's) serving's held responses end,
+    // and the Writer's install retries them (row 72). "answerReplaced" answers them from the replaced serving.
+    // Today the seal's serving keeps holding them until the adoption settles.
+    requests' = requests, returnedRequests' = returnedRequests,
+    heldRequests' = if (mode == "today") heldRequests else 0,
+    retryingRequests' = if (mode == "today" or mode == "answerReplaced") retryingRequests else retryingRequests + heldRequests,
+    servedRequests' = if (mode == "answerReplaced") servedRequests + heldRequests else servedRequests,
+    answeredFromReplaced' = (answeredFromReplaced or (mode == "answerReplaced" and heldRequests > 0)),
   }
 
   // publishAccepted and the settlement drain start on the activated plane.
   action tailStart = all {
     phase == "active", phase' = "tail",
     served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows, keepFlags,
+    keepRequests,
   }
 
   // The drain's fence quotes its complete census of the plane.
@@ -137,12 +174,17 @@ module successorServingTailHold {
     writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
     // Today: readiness takes its own hold (holdV3IngressForReadiness) as it starts.
     hold' = (hold or not(served)),
+    keepRequests,
   }
 
   // Readiness completes; the hold is released and serving opens if it was not open.
   action readinessDone = all {
     phase == "readiness", phase' = "done", served' = true, hold' = false, drainFlag' = false,
     activatedOnce' = activatedOnce, keepRows, keepFlags,
+    // The adoption settles: the requests still held are released and answered by the serving that holds them,
+    // now adopted (today; under option A none is held by then).
+    requests' = requests, retryingRequests' = retryingRequests, returnedRequests' = returnedRequests,
+    heldRequests' = 0, servedRequests' = servedRequests + heldRequests, answeredFromReplaced' = answeredFromReplaced,
   }
 
   // A tail step fails: the room's terminal failure. The plane and its hold go; waiting rows go back to the
@@ -155,6 +197,10 @@ module successorServingTailHold {
     returned' = returned + length(pool) + length(pendingOnPlane),
     fenceDone' = false, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
     writerInstalled' = writerInstalled,
+    // Serving closes with the terminal failure: a held request ends and the Writer's install retries it
+    // against the reopened room (row 72).
+    requests' = requests, heldRequests' = 0, retryingRequests' = retryingRequests + heldRequests,
+    servedRequests' = servedRequests, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
   }
   // The room reopens at the Adopted successor (never the predecessor) and runs its startup tail under the
   // same hold.
@@ -163,7 +209,7 @@ module successorServingTailHold {
     served' = served, hold' = (mode == "fix" or mode == "pendingHold"), drainFlag' = (mode == "pendingHold"),
     activatedOnce' = activatedOnce, keepRows,
     fenceDone' = false, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled, failures' = failures,
+    writerInstalled' = writerInstalled, failures' = failures, keepRequests,
   }
 
   // The room stops at any point after activation: the hold is released and pooled rows go back to the
@@ -173,6 +219,10 @@ module successorServingTailHold {
     served' = served, hold' = false, drainFlag' = false, activatedOnce' = activatedOnce,
     sent' = sent, admitted' = admitted, pool' = List(), pendingOnPlane' = List(),
     returned' = returned + length(pool) + length(pendingOnPlane), keepFlags,
+    // The room stops: held and retrying requests go back to the Writer (its install ends; it follows the
+    // newest offer, row 72).
+    requests' = requests, heldRequests' = 0, retryingRequests' = 0, servedRequests' = servedRequests,
+    returnedRequests' = returnedRequests + heldRequests + retryingRequests, answeredFromReplaced' = answeredFromReplaced,
   }
 
   // The member installs the successor once it is served.
@@ -180,7 +230,7 @@ module successorServingTailHold {
     served, not(writerInstalled), phase != "closed", phase != "failed", writerInstalled' = true,
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
     fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    failures' = failures, resumed' = resumed,
+    failures' = failures, resumed' = resumed, keepRequests,
   }
 
   // A member row reaches the creator's successor plane. Under the hold it waits in the input pool (a full
@@ -205,7 +255,7 @@ module successorServingTailHold {
       sent' = row, returned' = returned,
       phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce,
       fenceDone' = fenceDone, localRefused' = localRefused, localDuringTail' = localDuringTail,
-      writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
+      writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepRequests,
     }
 
   // After the release, waiting rows are admitted one per step, in order, through full admission.
@@ -220,7 +270,7 @@ module successorServingTailHold {
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce,
     fenceDone' = fenceDone, fencePerturbed' = (fencePerturbed or (tailRunning(phase) and not(fenceDone))),
     localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepRequests,
   }
 
   // The creator's own move while the tail runs: a local append on the activated plane.
@@ -229,22 +279,43 @@ module successorServingTailHold {
     localRefused' = (localRefused or drainFlag), localDuringTail' = true,
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
     fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, writerInstalled' = writerInstalled,
-    failures' = failures, resumed' = resumed,
+    failures' = failures, resumed' = resumed, keepRequests,
+  }
+
+  // A Writer that has the offer asks the creator for the successor material before the successor is served:
+  // the seal's serving holds the request (row 61).
+  action writerRequest = all {
+    not(served), requests < MAXREQ, phase != "closed", phase != "failed",
+    requests' = requests + 1, heldRequests' = heldRequests + 1, retryingRequests' = retryingRequests,
+    servedRequests' = servedRequests, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
+    phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
+    keepFlags,
+  }
+
+  // The Writer's install retries an ended request (row 72); the current serving answers it.
+  action writerRetry = all {
+    served, retryingRequests > 0, phase != "closed", phase != "failed",
+    requests' = requests, heldRequests' = heldRequests, retryingRequests' = retryingRequests - 1,
+    servedRequests' = servedRequests + 1, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
+    phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
+    keepFlags,
   }
 
   action finished = all {
     phase == "closed" or (phase == "done" and length(pool) == 0 and length(pendingOnPlane) == 0 and sent == MAXROWS),
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows, keepFlags,
+    keepRequests,
   }
 
   action stepWith(mode: str): bool = any {
     publishStaged, activate(mode), tailStart, fence, readinessDone, tailFail, reopenForward(mode), stop,
-    writerInstall, writerSend(mode), drainWaiting, creatorLocalMove, finished,
+    writerInstall, writerSend(mode), drainWaiting, creatorLocalMove, writerRequest, writerRetry, finished,
   }
   action step = stepWith("fix")
   action stepToday = stepWith("today")
   action stepNoHold = stepWith("noHold")
   action stepPendingHold = stepWith("pendingHold")
+  action stepAnswerReplaced = stepWith("answerReplaced")
 
   // Deterministic runs.
   run fixServesDuringTailTest =
@@ -267,6 +338,19 @@ module successorServingTailHold {
       .then(tailFail).then(reopenForward("fix")).then(tailStart).then(writerSend("fix")).then(fence).then(readinessDone)
       .then(drainWaiting)
       .expect(safety and phase == "done" and resumed and returned == 1 and admitted == [2])
+  run heldRequestEndedAndRetriedTest =
+    init.then(writerRequest).then(publishStaged).then(activate("fix")).then(tailStart).then(writerRetry)
+      .expect(safety and servedRequests == 1 and heldRequests == 0 and retryingRequests == 0 and phase == "tail")
+  run answerReplacedViolatesTest =
+    init.then(writerRequest).then(publishStaged).then(activate("answerReplaced"))
+      .expect(not(noAnswerFromReplaced))
+  run todayHeldRequestServedAtSettleTest =
+    init.then(writerRequest).then(publishStaged).then(activate("today")).then(tailStart).then(fence).then(readinessDone)
+      .expect(safety and servedRequests == 1)
+  run failedTailRetriesHeldRequestTest =
+    init.then(writerRequest).then(publishStaged).then(activate("fix")).then(tailStart).then(tailFail)
+      .then(reopenForward("fix")).then(writerRetry)
+      .expect(safety and servedRequests == 1 and resumed)
   run stopReturnsPooledRowsTest =
     init.then(publishStaged).then(activate("fix")).then(writerInstall).then(tailStart).then(writerSend("fix"))
       .then(stop).expect(safety and returned == 1 and not(hold))

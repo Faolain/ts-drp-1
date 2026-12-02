@@ -4791,6 +4791,10 @@
 						"noHoldPerturbsFenceTest",
 						"pendingHoldRefusesCreatorMoveTest",
 						"failedTailResumesForwardTest",
+						"heldRequestEndedAndRetriedTest",
+						"answerReplacedViolatesTest",
+						"todayHeldRequestServedAtSettleTest",
+						"failedTailRetriesHeldRequestTest",
 						"stopReturnsPooledRowsTest"
 					],
 					"checks": [
@@ -4808,7 +4812,9 @@
 								"neverPooled",
 								"neverResumed",
 								"neverLocalDuringTail",
-								"neverReturned"
+								"neverReturned",
+								"neverRequestServed",
+								"neverRequestRetried"
 							]
 						},
 						{
@@ -4836,6 +4842,14 @@
 							"step": "stepNoHold",
 							"invariants": [
 								"fenceCensusUnperturbed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAnswerReplaced",
+							"invariants": [
+								"noAnswerFromReplaced"
 							]
 						},
 						{
