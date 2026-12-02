@@ -4515,7 +4515,7 @@ function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJour
 		}
 		// The accepted append is a genuine mutation: it also shed the witness of every scope its
 		// control owed (creatorOrdinaryJournalShedScopes). Those headers compare in their shed form.
-		const old = journalRetirementShedRows(seed.canonicalRows, shed);
+		const old = shed.length === 0 ? seed.canonicalRows : journalRetirementShedRows(seed.canonicalRows, shed);
 		if (rows.length !== old.length + 1 || seed.currentRows.length !== seed.projection.snapshot.currentHeader.ordinal)
 			return undefined;
 		// Preserve EVERY old accepted/closed frame byte-for-byte. Only the known
@@ -6448,7 +6448,8 @@ function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetireme
 		};
 		// Old closed headers whose witness a genuine mutation shed since (creatorOrdinaryJournalShedScopes)
 		// compare in their shed form; every other old frame stays byte-exact.
-		const before = frames(journalRetirementShedRows(prior.canonicalRows, shed)), after = frames(present.canonicalRows);
+		const before = frames(shed.length === 0 ? prior.canonicalRows : journalRetirementShedRows(prior.canonicalRows, shed)),
+			after = frames(present.canonicalRows);
 		if (before === undefined || after === undefined) return undefined;
 		// These keys are already canonical, privately decoded arrays. Comparing
 		// their primitive context fields needs no second canonical round trip.
@@ -6777,9 +6778,10 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null;
 		// The source holds its journal as the charged carrier (a drain plan by its rows' digest,
 		// detachClosedCaptureJournal); the present control compares through the same projection.
-		const presentJournalControl = closedJournalObservationControl(journal.value.control) as typeof journal.value.control;
-		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, presentJournalControl);
-		if (!sameOrdinaryControl(presentJournalControl, creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
+		// The projection only replaces a drain's plan; the owed list it leaves is the control's own.
+		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, journal.value.control);
+		if (!sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
+			creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
 			draining && !(closedRetirementEqual(journal.value.image, seed.journal.image) &&
 				closedJournalRowsEqual(journal.value.canonicalRows, seed.journal.canonicalRows)))
 			throw unavailable;
