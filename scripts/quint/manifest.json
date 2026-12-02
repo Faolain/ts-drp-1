@@ -7685,6 +7685,55 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/revision-proven-read-memo.qnt",
+			"modules": [
+				{
+					"main": "revisionProvenReadMemo",
+					"step": "step",
+					"tests": [
+						"fixAnswersFromMemoTest",
+						"fixRereadsAfterCommitTest",
+						"txnPaysPerReadTest",
+						"noRevisionAnswersStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }

@@ -141,6 +141,31 @@ export class RevisionReadMemo {
 	 * @param load - The original read.
 	 * @returns The read result (a private copy on a hit).
 	 */
+	/**
+	 * Answers a remembered read with no transaction when that is proven current. Outside any
+	 * transaction, one statement reads the connection's revision; when it equals the revision at which
+	 * a read transaction remembered `key` (between begin and end, rechecked by end), no row and no schema
+	 * changed since on this connection's file (the SQLite data_version bracket), so the remembered
+	 * result is what that transaction would read now. Otherwise, inside a transaction, or for a key not
+	 * remembered, it answers nothing and the caller runs its original read transaction.
+	 * @param database - The owning connection, outside any transaction.
+	 * @param key - Exact identity of the pure read.
+	 * @returns A private copy of the remembered result, or undefined.
+	 */
+	public probe<T>(database: DatabaseSync, key: string): { value: T } | undefined {
+		if (this.#current || this.#revision === undefined || !this.#entries.has(key)) return undefined;
+		if ((database as { isTransaction?: boolean }).isTransaction !== false) return undefined;
+		let revision: string;
+		try {
+			revision = connectionRevision(database);
+		} catch {
+			return undefined;
+		}
+		if (revision !== this.#revision) return undefined;
+		const kept = copied(this.#entries.get(key));
+		return kept === undefined ? undefined : { value: kept.value as T };
+	}
+
 	public load<T>(key: string, load: () => T): T {
 		if (!this.#current) return load();
 		if (this.#entries.has(key)) return copied(this.#entries.get(key))?.value as T;
