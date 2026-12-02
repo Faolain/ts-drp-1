@@ -679,3 +679,11 @@ Notes:
   an operator retires the stale copy; healing it from members is a separate future decision. A creator that
   reopens mid-transition (pending room-head recovery) waits for the decision before recovering, and a refusal
   there fails the open instead of leaving a readable session.
+- **The Node live-journal RED's build budget (open, its own work):** "routes all four shared pure decisions through
+  the real Node adapter build" (`packages/storage-node/tests/phase-3a1b-p4-node-live-journal-red.test.ts`, D.93.34
+  p4-b) bundles `live-journal.ts` four times in process with esbuild (333 inputs, 4.78 MB) under vitest's default
+  10 s. On the EPYC boxes it takes 3.8-9.2 s: 4.8-6.6 s in a fresh packages run, 8.8 s late in a long verify
+  session. It timed out in long, loaded sessions at many unrelated heads; the bundle it builds is byte-identical
+  across them. In a 2026-12-02 ABBA (steal 0) it timed out 0/2 at 9646820f3 and 0/2 at ec7d04fbc
+  (`.logs/realtime-resume-2026-11-10/p4abba-1202`). It is not a flake to retry, and the 10 s stays: cutting the
+  test's own build time (for example one build shared by the four decisions) is separate budget work, not started.
