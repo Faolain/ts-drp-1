@@ -292,6 +292,37 @@ export function journalRetirementMutationShedScopes(
 	if (control === null) return [];
 	return [...(control.drain?.plan.prefixes.map((prefix) => prefix.scope) ?? []), ...(control.owedScopes ?? [])];
 }
+/**
+ * The journal rows a genuine mutation's shed leaves: every scope header `scopes` names loses its closed
+ * membership witness, the row edit the adapters' clearCompletedMembership makes for the scopes
+ * journalRetirementMutationShedScopes names. Every other frame, and a named header that has no witness,
+ * keeps its exact bytes, so the shed is idempotent. A consumer that holds a journal image across the
+ * mutation (the creator's ordinary source) compares the present image with these rows.
+ * @param actualCanonicalRows - Exact native frames of one journal image.
+ * @param scopes - The scopes whose witness the mutation sheds.
+ * @returns The frames after the shed, in the same order.
+ */
+export function journalRetirementShedRows(
+	actualCanonicalRows: readonly Uint8Array[],
+	scopes: readonly LiveJournalScope[]
+): readonly Uint8Array[] {
+	if (scopes.length === 0) return actualCanonicalRows;
+	const shed = new Set(scopes.map((selected) => JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest])));
+	return decodeNativeFrames(
+		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
+	).map((frame) => {
+		const [objectId, epoch, anchorDigest] = frame.key;
+		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object" ||
+			typeof objectId !== "string" || typeof epoch !== "number" || typeof anchorDigest !== "string" ||
+			!shed.has(JSON.stringify([objectId, epoch, anchorDigest])))
+			return frame.bytes;
+		const row = { ...(frame.row as Record<string, unknown>) };
+		const witness = Object.hasOwn(row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes";
+		if (!Object.hasOwn(row, witness)) return frame.bytes;
+		delete row[witness];
+		return journalRetirementCanonicalRow(frame.table, frame.key, row);
+	});
+}
 export function captureJournalRetirementControl(value: unknown): LiveJournalRetirementControl {
 	return captureJournalRetirementControlWithPlan(value);
 }

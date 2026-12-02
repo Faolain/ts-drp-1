@@ -69,6 +69,7 @@ import {
 	journalRetirementFrameDigest,
 	journalRetirementDrainItemCount,
 	journalRetirementAllows,
+	journalRetirementShedRows,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
 	LIVE_JOURNAL_FAILURE_KINDS,
@@ -4468,7 +4469,8 @@ interface CreatorOrdinaryPreparedJournalGeometry {
 }
 
 function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJournalGeometry,
-	present: LiveJournalRetirementImageObservation, current: LiveJournalScope): CreatorOrdinaryPreparedJournalGeometry | undefined {
+	present: LiveJournalRetirementImageObservation, current: LiveJournalScope,
+	shed: readonly LiveJournalScope[] = []): CreatorOrdinaryPreparedJournalGeometry | undefined {
 	try {
 		const pending = seed.pending;
 		if (present.image.imageDigest !== (pending?.imageDigest ?? seed.imageDigest)) return undefined;
@@ -4477,8 +4479,14 @@ function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJour
 			if (control === null || pending.controlBytes === null ? control !== pending.controlBytes : compareBytes(control, pending.controlBytes) !== 0)
 				return undefined;
 		}
-		const rows = present.canonicalRows, old = seed.canonicalRows;
-		if (pending === undefined) return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]!) === 0) ? seed : undefined;
+		const rows = present.canonicalRows;
+		if (pending === undefined) {
+			const old = seed.canonicalRows;
+			return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]!) === 0) ? seed : undefined;
+		}
+		// The accepted append is a genuine mutation: it also shed the witness of every scope its
+		// control owed (creatorOrdinaryJournalShedScopes). Those headers compare in their shed form.
+		const old = journalRetirementShedRows(seed.canonicalRows, shed);
 		if (rows.length !== old.length + 1 || seed.currentRows.length !== seed.projection.snapshot.currentHeader.ordinal)
 			return undefined;
 		// Preserve EVERY old accepted/closed frame byte-for-byte. Only the known
@@ -6366,10 +6374,32 @@ async function checkCreatorOrdinaryJournalCurrentImage(read: LiveJournalRetireme
 	return undefined; // No replacement authority or cross-book enrollment.
 }
 
+/** The scopes whose closed membership witness a genuine journal mutation shed since the source's
+ * capture. A mutation sheds every owed scope's witness and owes none (advanceJournalRetirementMutationControl,
+ * journalRetirementMutationShedScopes), so a source captured while its control owed scopes (the creator's
+ * reopen acknowledgement owing leaked witnesses) meets, after its own next move, a control without an owed
+ * list and those headers without their witness. That is the source's own journal one mutation later, not a
+ * foreign change: its correspondence compares the control without the owed list and those headers in their
+ * shed form (journalRetirementShedRows), and everything else exactly as before.
+ * @param prior - The source's captured control.
+ * @param present - The fresh control, through the same observation projection.
+ * @returns The shed scopes, or none while the present control still owes or the source owed nothing. */
+function creatorOrdinaryJournalShedScopes(prior: LiveJournalRetirementControl | null | undefined,
+	present: LiveJournalRetirementControl | null | undefined): readonly LiveJournalScope[] {
+	return prior?.owedScopes !== undefined && present != null && present.owedScopes === undefined ? prior.owedScopes : [];
+}
+/** The source's captured control after the shed creatorOrdinaryJournalShedScopes names: its owed list gone. */
+function creatorOrdinaryJournalControlAfterShed(prior: LiveJournalRetirementControl | null,
+	shed: readonly LiveJournalScope[]): LiveJournalRetirementControl | null {
+	if (prior === null || shed.length === 0) return prior;
+	const { owedScopes: _shed, ...rest } = prior;
+	return Object.freeze(rest) as LiveJournalRetirementControl;
+}
+
 /** Fresh original native custody plus exact immutable-source correspondence.
  * No released observation, old reader, old paid book or copied full census is minted. */
 function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetirementImageObservation,
-	present: LiveJournalRetirementImageObservation, current: LiveJournalScope):
+	present: LiveJournalRetirementImageObservation, current: LiveJournalScope, shed: readonly LiveJournalScope[] = []):
 	Readonly<{currentRows: readonly LiveJournalAcceptedRow[]; nativeFrames: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}> | undefined {
 	try {
 		const frames = (rows: readonly Uint8Array[]) => {
@@ -6387,7 +6417,9 @@ function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetireme
 			}
 			return result;
 		};
-		const before = frames(prior.canonicalRows), after = frames(present.canonicalRows);
+		// Old closed headers whose witness a genuine mutation shed since (creatorOrdinaryJournalShedScopes)
+		// compare in their shed form; every other old frame stays byte-exact.
+		const before = frames(journalRetirementShedRows(prior.canonicalRows, shed)), after = frames(present.canonicalRows);
 		if (before === undefined || after === undefined) return undefined;
 		// These keys are already canonical, privately decoded arrays. Comparing
 		// their primitive context fields needs no second canonical round trip.
@@ -6716,8 +6748,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null;
 		// The source holds its journal as the charged carrier (a drain plan by its rows' digest,
 		// detachClosedCaptureJournal); the present control compares through the same projection.
-		if (!sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
-			seed.journal.control) ||
+		const presentJournalControl = closedJournalObservationControl(journal.value.control) as typeof journal.value.control;
+		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, presentJournalControl);
+		if (!sameOrdinaryControl(presentJournalControl, creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
 			draining && !(closedRetirementEqual(journal.value.image, seed.journal.image) &&
 				closedJournalRowsEqual(journal.value.canonicalRows, seed.journal.canonicalRows)))
 			throw unavailable;
@@ -6725,12 +6758,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const readinessAtCapture = seed.capacity.readiness;
 		const preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
 			readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
-			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope) : undefined;
+			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, shed) : undefined;
 		// Exact producer enrollment + genuine append CAS/postimage + complete old
 		// byte correspondence replaces only syntax reconstruction. Every row is
 		// still authenticated against fresh native issuance and graph below.
 		const journalCorrespondence = preparedJournal === undefined
-			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope)
+			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, shed)
 			: Object.freeze({currentRows: preparedJournal.currentRows,
 				get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
 		if (journalCorrespondence === undefined) throw unavailable;
