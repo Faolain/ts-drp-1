@@ -130,14 +130,14 @@ module poolTurnoverReopen {
     // The activation halts on what the next close would resume.
     val owed = active or dies or receipt or done
     all {
-      active' = active or dies,
-      receipt' = receipt or done or dies,
-      seen' = receipt or done or dies,
+      active' = (active or dies),
+      receipt' = (receipt or done or dies),
+      seen' = (receipt or done or dies),
       // A shortcut open takes a token from the durable completed control alone.
-      token' = m.shortcut and done,
-      held' = m.openLull and (m.openAlways or owed),
+      token' = (m.shortcut and done),
+      held' = (m.openLull and (m.openAlways or owed)),
       reopened' = true,
-      owedReopen' = owedReopen or owed,
+      owedReopen' = (owedReopen or owed),
       pressure' = pressure, done' = done, inlineTurnover' = inlineTurnover, lulls' = lulls, m' = m,
     }
   }
@@ -150,7 +150,7 @@ module poolTurnoverReopen {
     not(held),
     val turnsOver = pressure or resumeRule(view, active, done, token)
     all {
-      inlineTurnover' = inlineTurnover or turnsOver,
+      inlineTurnover' = (inlineTurnover or turnsOver),
       pressure' = mature,
       done' = false,
       active' = false,
