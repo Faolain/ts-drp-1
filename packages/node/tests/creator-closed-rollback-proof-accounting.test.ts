@@ -7037,7 +7037,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		// A retained private syntax owner may already exist; its first semantic
 		// use still follows the original fresh nominal-trust admission check.
 		expect(originalGenuineCheck).toBeLessThan(f.source.indexOf("const carrier = select("));
-		for (const originalCheck of ["openCreatorCheckpointTrust({", "inspectCreatorClosedCutSuccessorBinding({", "inspectCreatorTransitionAdvanceOwned({", "openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({", "consumeCreatorRecoveryRoleRetiredReadback("]) expect(f.source).toContain(originalCheck);
+		for (const originalCheck of ['"readback-checkpoint-trust", openCreatorCheckpointTrust, {', "inspectCreatorClosedCutSuccessorBinding({", "inspectCreatorTransitionAdvanceOwned({", "openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({", "consumeCreatorRecoveryRoleRetiredReadback("]) expect(f.source).toContain(originalCheck);
 		// Only metadata and original admission predicates are executed here. Real
 		// complete role readback, snapshots, signatures and native currency remain
 		// covered by the existing genuine healthy/mature native fixtures.

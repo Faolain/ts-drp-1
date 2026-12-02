@@ -176,6 +176,10 @@ import {
 } from "./internal/creator-closed-rollback-data.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
 import {
+	type CreatorCloseAuthenticationReplay,
+	createCreatorCloseAuthenticationReplay,
+} from "./internal/creator-close-authentication-replay.js";
+import {
 	creatorSnapshotCatalogIdentity,
 	encodeCreatorSuccessorProjection,
 	verifiedCreatorSnapshotCatalog,
@@ -183,6 +187,7 @@ import {
 import { captureCreatorRoomHeadState } from "./internal/creator-room-head.js";
 import {
 	inspectCreatorTransitionAdvance,
+	isCreatorAuthenticationCapability,
 	openCreatorForwardPromotion,
 	openCreatorSnapshotRecoveryRoleTransfer,
 	resolveCreatorForwardPromotion,
@@ -3707,6 +3712,8 @@ export async function bindCreatorLiveClose(
 		let checkArchiveSourceCurrency: (() => Promise<void>) | undefined;
 		let promotionSource: CreatorForwardPromotionSourceMaterial | undefined;
 		let promotionSourceIdentity: Uint8Array | undefined;
+		// The running close's authentication replay: created by close(), disposed when that close settles.
+		let closeAuthentication: CreatorCloseAuthenticationReplay | undefined;
 		let recoverySource: CreatorForwardPromotionSourceMaterial | undefined;
 		let retiredSourceGenerations: readonly GenerationRecord[] = Object.freeze([]);
 		let promotedEpoch: number | undefined;
@@ -3962,6 +3969,10 @@ export async function bindCreatorLiveClose(
 			sealed = false
 		): Promise<CreatorForwardPromotionSourceMaterial> => {
 			if (input.promotionContext === undefined) throw new TypeError(`creator ${purpose} authority is unavailable`);
+			// Within one close, a later acquisition of the same source replays only the earlier one's pure
+			// signature/closure openers on identical inputs; every native read and check runs again.
+			const authentication = closeAuthentication === undefined ? undefined
+				: Object.freeze({ replay: closeAuthentication, lane: purpose });
 			const acquired = await acquireCreatorForwardPromotionSource(
 				{
 					...input.promotionContext,
@@ -3971,7 +3982,9 @@ export async function bindCreatorLiveClose(
 					liveJournalStore: registration.liveJournalStore,
 				},
 				closedEpoch,
-				sealed ? { sealed } : undefined
+				sealed || authentication !== undefined
+					? { ...(sealed ? { sealed } : {}), ...(authentication === undefined ? {} : { authentication }) }
+					: undefined
 			);
 			if (!acquired.ok) throw new TypeError(`creator ${purpose} source failed: ${JSON.stringify(acquired)}`);
 			const source = resolveCreatorForwardPromotionSource(
@@ -4050,6 +4063,8 @@ export async function bindCreatorLiveClose(
 			maintenanceClosing = true;
 			ordinaryProofSource = undefined; ordinaryTemplateReady = false;
 			let releaseForeground: (() => void) | undefined;
+			const authentication = createCreatorCloseAuthenticationReplay(isCreatorAuthenticationCapability);
+			closeAuthentication = authentication;
 			closeTask = (async (): Promise<CreatorLiveCloseResult> => {
 				await Promise.all([...maintenanceJobs]);
 				if (maintenanceReleaseFailure !== undefined) throw maintenanceReleaseFailure;
@@ -4906,6 +4921,8 @@ export async function bindCreatorLiveClose(
 				return result;
 			})().finally(() => {
 				releaseForeground?.();
+				authentication.dispose();
+				if (closeAuthentication === authentication) closeAuthentication = undefined;
 			}).catch((error) => {
 				closeTask = undefined;
 				if (stagedSnapshot === undefined && registration.abortSnapshotStage()) lifecycle = "active";
