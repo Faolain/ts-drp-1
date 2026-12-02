@@ -35,6 +35,10 @@
 			"types": "./dist/src/exact.d.ts",
 			"import": "./dist/src/exact.js"
 		},
+		"./decode-scope": {
+			"types": "./dist/src/decode-scope.d.ts",
+			"import": "./dist/src/decode-scope.js"
+		},
 		"./instrumentation": {
 			"types": "./dist/src/instrumentation.d.ts",
 			"import": "./dist/src/instrumentation.js"

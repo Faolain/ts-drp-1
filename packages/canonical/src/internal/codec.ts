@@ -787,7 +787,8 @@ let callObserver: CanonicalCallObserver | undefined;
 /**
  * Installs (or, with undefined, removes) the observer of public encode/decode calls. Measurement
  * only: never authority, never consulted for any result.
- * @param observer - Called once per successful encode and once per decode entry.
+ * @param observer - Called once per successful encode and once per parse the decoder starts (a decode
+ *   scope's hit parses nothing and is not observed).
  */
 export function observeCanonicalCalls(observer: CanonicalCallObserver | undefined): void {
 	callObserver = observer;
@@ -1299,6 +1300,10 @@ function decodeInternal(reader: Reader, depth: number): unknown {
  * @returns The decoded canonical value.
  */
 export function decodeCanonical(input: Uint8Array, limits: Partial<CanonicalLimits> = {}): unknown {
+	if (decodeScopes > 0) {
+		const parsed = scopedDecode(input, limits);
+		if (parsed !== undefined) return parsed.value;
+	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
 	const bytes = new Uint8Array(input);
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
@@ -1311,6 +1316,117 @@ export function decodeCanonical(input: Uint8Array, limits: Partial<CanonicalLimi
 		throw new CanonicalDecodingError("trailing bytes after canonical value");
 	}
 	return value;
+}
+
+// Exact-byte decode scope. A successful decode is a pure function of the exact bytes: the limits only
+// decide whether it fails. One owner's job may parse the same bytes many times: a member's received
+// turnover pass reads the same retained generations, cuts, certificates and journal rows in every step
+// (authentication, journal classification, retention step A, step B) and each step parses them again.
+// While at least one scope is open, a decode of bytes the open scopes already parsed returns a private
+// copy of that parse instead of parsing again, when the parse's own footprint (bytes, items, depth) is
+// within the caller's limits; otherwise the caller's ordinary decode runs and fails as before. It is
+// parsing only, never authority or native currency: every caller still reads its bytes, compares them
+// and runs every check and charge it ran before. A hit requires full byte-for-byte equality with a
+// PRIVATE copy taken at the parse; the parsed value never escapes (every caller receives its own copy).
+// The entries are dropped when the last open scope closes, so a parse never survives the jobs that
+// opened the scopes. Retention is bounded; a full scope parses normally. A failed parse is never
+// retained: it fails again, the same way.
+const DECODE_SCOPE_MAX_ENTRY_BYTES = 1024 * 1024;
+const DECODE_SCOPE_MAX_BYTES = 8 * 1024 * 1024;
+const DECODE_SCOPE_MAX_ENTRIES = 4096;
+interface DecodeScopeEntry {
+	readonly bytes: Uint8Array;
+	readonly value: unknown;
+	readonly exact: boolean;
+	/** The parse's footprint: a caller whose limits admit it would have parsed the same value. */
+	readonly items: number;
+	readonly maxDepth: number;
+}
+const decodeScopeEntries = new Map<string, DecodeScopeEntry>();
+let decodeScopeBytes = 0;
+let decodeScopes = 0;
+
+/** A private copy of a value the decoder produced (its domain only: null-prototype objects, arrays,
+ * maps, sets, bytes and typed arrays; strings and numbers are immutable and shared). */
+function copyDecoded(value: unknown): unknown {
+	if (value === null || typeof value !== "object") return value;
+	if (value instanceof Uint8Array) return value.slice();
+	if (Array.isArray(value)) {
+		const output = new Array<unknown>(value.length);
+		for (let index = 0; index < value.length; index++) output[index] = copyDecoded(value[index]);
+		return output;
+	}
+	if (value instanceof Map) {
+		const output = new Map<unknown, unknown>();
+		for (const [key, item] of value) output.set(copyDecoded(key), copyDecoded(item));
+		return output;
+	}
+	if (value instanceof Set) {
+		const output = new Set<unknown>();
+		for (const item of value) output.add(copyDecoded(item));
+		return output;
+	}
+	if (value instanceof Float32Array || value instanceof Float64Array || value instanceof Int32Array ||
+		value instanceof Uint32Array) return value.slice();
+	const output = Object.create(null) as Record<string, unknown>;
+	for (const key of Object.keys(value)) output[key] = copyDecoded((value as Record<string, unknown>)[key]);
+	return output;
+}
+
+/** The scoped parse of `input` under `limits` (a hit, or a fresh parse it retains), or undefined when the
+ * ordinary decode must decide (outside the scope's bounds, or a parse footprint the limits refuse).
+ * A fresh parse uses the caller's limits and throws exactly as the ordinary decode. */
+function scopedDecode(input: Uint8Array, limits: Partial<CanonicalLimits>): CanonicalExactDecoding | undefined {
+	if (!(input instanceof Uint8Array)) return undefined;
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
+	// The ordinary decode's own intrinsic copy (hardened carriers' overridden views are not read).
+	const bytes = new Uint8Array(input);
+	if (bytes.byteLength > DECODE_SCOPE_MAX_ENTRY_BYTES || bytes.byteLength > configured.maxBytes) return undefined;
+	const key = hashMemoKey("decode", [bytes], 1);
+	if (key === undefined) return undefined;
+	const known = decodeScopeEntries.get(key);
+	if (known !== undefined && sameMemoBytes(known.bytes, bytes)) {
+		if (known.items > configured.maxItems || known.maxDepth > configured.maxDepth) return undefined;
+		return Object.freeze({ value: copyDecoded(known.value), exact: known.exact });
+	}
+	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
+	const stats = { maxDepth: 0 };
+	const reader = new Reader(bytes, configured, stats);
+	const value = decodeInternal(reader, 0);
+	if (reader.offset !== bytes.byteLength) {
+		throw new CanonicalDecodingError("trailing bytes after canonical value");
+	}
+	const exact = reader.exact && bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
+		reader.items <= DEFAULT_LIMITS.maxItems && stats.maxDepth <= DEFAULT_LIMITS.maxDepth;
+	if (known !== undefined) {
+		decodeScopeEntries.delete(key);
+		decodeScopeBytes -= known.bytes.byteLength;
+	}
+	if (decodeScopeEntries.size < DECODE_SCOPE_MAX_ENTRIES && decodeScopeBytes + bytes.byteLength <= DECODE_SCOPE_MAX_BYTES) {
+		decodeScopeEntries.set(key, Object.freeze({ bytes, value: copyDecoded(value), exact, items: reader.items,
+			maxDepth: stats.maxDepth }));
+		decodeScopeBytes += bytes.byteLength;
+	}
+	return Object.freeze({ value, exact });
+}
+
+/**
+ * Opens an exact-byte decode scope for one bounded job (see the comment above). Returns its close,
+ * which is idempotent; the job closes it when it ends, failed or not.
+ * @returns Closes this scope; the entries are dropped when no scope remains open.
+ */
+export function openCanonicalDecodeScope(): () => void {
+	decodeScopes++;
+	let open = true;
+	return () => {
+		if (!open) return;
+		open = false;
+		decodeScopes--;
+		if (decodeScopes === 0) {
+			decodeScopeEntries.clear();
+			decodeScopeBytes = 0;
+		}
+	};
 }
 
 /** Result of {@link decodeCanonicalExactness}. */
@@ -1330,6 +1446,10 @@ export interface CanonicalExactDecoding {
  * @returns The decoded value and its exactness.
  */
 export function decodeCanonicalExactness(input: Uint8Array, limits: Partial<CanonicalLimits> = {}): CanonicalExactDecoding {
+	if (decodeScopes > 0) {
+		const parsed = scopedDecode(input, limits);
+		if (parsed !== undefined) return parsed;
+	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
 	const bytes = new Uint8Array(input);
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
@@ -1612,7 +1732,7 @@ let hashMemoBytes = 0;
 /** Locates a candidate only; equality is always decided by `sameMemoBytes`.
  * The fingerprint covers every byte (two 32-bit lanes, word-at-a-time when
  * aligned): same-layout records differing anywhere must not share a slot. */
-function hashMemoKey(domain: string, parts: readonly Uint8Array[]): string | undefined {
+function hashMemoKey(domain: string, parts: readonly Uint8Array[], minBytes = HASH_MEMO_MIN_BYTES): string | undefined {
 	let total = 0;
 	let key = domain;
 	let a = 0x811c9dc5;
@@ -1637,7 +1757,7 @@ function hashMemoKey(domain: string, parts: readonly Uint8Array[]): string | und
 			b = Math.imul(b ^ part[index]!, 0x85ebca6b) ^ (b >>> 13);
 		}
 	}
-	return total < HASH_MEMO_MIN_BYTES || total > HASH_MEMO_MAX_ENTRY_BYTES
+	return total < minBytes || total > HASH_MEMO_MAX_ENTRY_BYTES
 		? undefined : `${key}\u0000${a >>> 0}.${b >>> 0}`;
 }
 
