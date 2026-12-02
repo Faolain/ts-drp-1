@@ -7523,6 +7523,57 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/native-read-reservation-reuse.qnt",
+			"modules": [
+				{
+					"main": "nativeReadReservationReuse",
+					"step": "step",
+					"tests": [
+						"fixReusesTest",
+						"fixReopensAfterReplaceTest",
+						"fixRefusesLostTest",
+						"fixClosesIdleTest",
+						"freshOpensPerAcquisitionTest",
+						"noIdentityReservesOldFileTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFresh",
+							"invariants": [
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoIdentity",
+							"invariants": [
+								"exclusionOnNamedFile"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }
