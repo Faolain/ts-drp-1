@@ -27,8 +27,10 @@ function load(names: string[], bindings: Record<string, unknown>) {
 function ingressFixture() {
 	const calls: string[] = [], registration: any = {blueprintClosing: false};
 	class InputCaptureCapacityError extends Error {}
-	const enqueue = load(["enqueueCapturedV3Ingress", "settleIngressJob", "enqueueV3Ingress"], {
+	const enqueue = load(["observeIngressCopyRefused", "enqueueCapturedV3Ingress", "settleIngressJob", "enqueueV3Ingress"], {
 		currentRegistration: () => true, InputCaptureCapacityError,
+		// R0's copy-refusal observation runs as shipped; no room observer is bound in this fixture.
+		ingressCopyRefusalObservers: new WeakMap(),
 		// Same-epoch carry bookkeeping (no carry is open in this fixture).
 		ingressJobsInFlight: new WeakMap(), pendingIngressCarries: new WeakMap(), deletePendingIngressCarry: () => undefined,
 		ingressFailureLog: (reason: string) => {calls.push(`log:${reason}`);},
