@@ -861,3 +861,38 @@ turned the pool over inline with `resume: true` on every run.
 - **Open item.** A quiet reopen between an adoption and the lull it requested loses that lull, and
   the next close turns the pool over inline on pressure. This is present at c5 and recorded in the
   model as `initReopenWhileHeld`. It is a follow-up.
+
+## The creator lull admits arrivals per step (decision row 118, 2026-12-02)
+
+Continued play in app mode settled ~3x slower after a rollover at cand/int7-c5 than at c4 on the
+same box (40 epochs: p50 3.6 s at c4, 10.5 s at c5b). c4 ran no scheduled lull in continued play;
+d0d9c28a9 turned this track's per-close lull on there (default on every host since row 101).
+
+- **Why.** The creator's lull ran as one deferrable readiness boundary: the ledger decision, every
+  bounded pass and the capture. The Writer's replayed moves reach the creator at the Writer's
+  install, which falls inside that lull, and G23 queues them FIFO behind the whole boundary: 3 to
+  7 s per transition, and again on the rollover those moves trigger. Turning the lull off at the c5b
+  tip brought settle back to c4's level and brought the in-close turnover back (this track's check
+  failed), so the lull's single boundary was the hold.
+- **Fix.** Each bounded step of an ordinary creator lull runs in a boundary of its own, as the
+  recipient lull's steps already do. A move that arrives during a step waits for that step only; the
+  lull releases its maintenance job between steps, the retained moves are admitted with their full
+  checks, and the next step's deferrable boundary enters only with no pending ingress. The
+  transport's queue hands the plane one arrival at a time (the next once the prior one's job
+  settles), so the lull requests the next step only once no ingress job is queued or running, or
+  after 2 s; a first cut without this admitted one arrival per gap between steps. Each pass
+  seals its own census; between steps the passes keep only immutable syntax and signed evidence
+  (G10, G11). The capture runs in the last step's slot. A resume run stays one boundary.
+- **This track's rules are kept.** A waiting seal still stops the lull at a step boundary only where
+  its close is clean, and the session's lull barrier keeps the close out between two steps, so the
+  close never turns the pool over inline. A step that cannot enter within 2 s (or that another close
+  owner pre-empts) ends the lull with the rest owed, as a pre-empted lull does.
+- **G23 is unchanged.** Arrivals still queue FIFO, nothing is dropped, provenance is rechecked at
+  admission; the queue is per step instead of per lull. `readinessIngressHold` is untouched.
+- **Cost.** A lull with arrivals takes longer end to end (the admitted moves run between its steps);
+  creator local issues still wait for the whole lull behind `poolMaintenanceBarrier` (unchanged,
+  a possible follow-up).
+- **Model.** `packages/node/formal/creator-lull-per-pass.qnt`: the whole-lull boundary violates
+  `boundedArrivalWait`; the per-step lull keeps it with `censusFixedInPass`, `ingressG23` and
+  `noInlineTurnover`.
+- **Evidence.** Box bx_rf23teek: the RED fails at 464ff0bea and passes at 390b60cd4 and 7fb0ec820 (rows admitted with 0 later steps; lulls 3.1-4.5 s, admission 1.4-2.1 s after delivery); creator-lull-preempt, scheduled-lull-default, track-z readiness-hold, journal-drain-ack-owed, creator-lull-reopen-resume, track-z-room-database-default, native-directory-census-held-lock and the node recovery-pool suites pass (.logs/realtime-resume-2026-11-10/settle-b/tests). Continued play (Grid, app mode, same box bx_rf23teek, steal 0.6-4.2%): settle p50 at the fix 4.5, 3.7 and 5.6 s against c4 7e16ee276 3.5 and 5.8 s and c5b 36fd306a4 9.8 s (6 transitions over 10 s); a 100-epoch run at the fix passes (settle p50 4.6 s, max 8.4 s); every run at the fix passes, including Track 50's no-inline-turnover assertion (.logs/realtime-resume-2026-11-10/settle-b/runs/rf-*).
