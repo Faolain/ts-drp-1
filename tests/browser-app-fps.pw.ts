@@ -14,10 +14,10 @@ import {
 	type ThrottleMode,
 	type WorkerTimelines,
 } from "./fixtures/realtime-probe/cpu-throttle.js";
+import { evaluateGate } from "./fixtures/realtime-probe/fps-gate.js";
 import { FixedHistogram, installRealtimeProbe } from "./fixtures/realtime-probe/page-probe.js";
 import {
 	MovementDirection,
-	type PageReport,
 	parseGridPosition,
 	type Role,
 	RolloverMeter,
@@ -26,7 +26,7 @@ import {
 	installHarnessBridgeGuard,
 	installServedRolloverObservation,
 } from "./fixtures/realtime-probe/served-rollover-observation.js";
-import { FPS_THRESHOLDS_STATUS, type FpsThresholds, fpsThresholds } from "./fixtures/realtime-probe/thresholds.js";
+import { FPS_THRESHOLDS_STATUS, fpsThresholds } from "./fixtures/realtime-probe/thresholds.js";
 
 // Browser app FPS gate. In real browsers (Chromium, Firefox, WebKit; playwright.browser-app-fps.config.ts),
 // the SHIPPED Grid, Canvas and Chat pages, served by their own dev servers with real browser networking,
@@ -1019,67 +1019,6 @@ function chatDriver(): AppDriver {
 }
 
 const DRIVERS: Readonly<Record<string, () => AppDriver>> = { grid: gridDriver, canvas: canvasDriver, chat: chatDriver };
-
-// ---------------------------------------------------------------------------------------------
-// Gate
-
-interface Verdict {
-	readonly passed: boolean;
-	readonly failures: readonly string[];
-	readonly checks: readonly Readonly<{ rule: string; value: number | null; limit: number; passed: boolean }>[];
-}
-
-function evaluateGate(
-	pages: Readonly<Record<Role, PageReport>>,
-	thresholds: FpsThresholds,
-	memberOverBound: number,
-	instrument: readonly string[]
-): Verdict {
-	const checks: { rule: string; value: number | null; limit: number; passed: boolean }[] = [];
-	const check = (rule: string, value: number | null, limit: number): void => {
-		checks.push({ rule, value, limit, passed: value !== null && value <= limit });
-	};
-	for (const role of ["creator", "member"] as const) {
-		const page = pages[role];
-		const inside = page.frames.inRolloverWindow;
-		const outside = page.frames.outsideRolloverWindow;
-		const per1000 = (count: number, total: number): number | null => (total === 0 ? null : (count * 1000) / total);
-		check(`${role} frame p99 in rollover windows (ms)`, inside.p99, thresholds.frameP99InWindowMs);
-		check(
-			`${role} frames >100 ms per 1000 in rollover windows`,
-			per1000(inside.over100, inside.count),
-			thresholds.framesOver100InWindowPer1000
-		);
-		check(
-			`${role} frames >50 ms per 1000 in rollover windows`,
-			per1000(inside.over50, inside.count),
-			thresholds.framesOver50InWindowPer1000
-		);
-		check(`${role} frame p99 outside rollover windows (ms)`, outside.p99, thresholds.frameP99OutsideMs);
-		check(
-			`${role} frames >100 ms per 1000 outside rollover windows`,
-			per1000(outside.over100, outside.count),
-			thresholds.framesOver100OutsidePer1000
-		);
-		if (page.longTasks.supported)
-			check(
-				`${role} longest long task in rollover windows (ms)`,
-				page.longTasks.inRolloverWindow.longestMs,
-				thresholds.longestLongTaskInWindowMs
-			);
-		check(
-			`${role} longest heartbeat stall in rollover windows (ms)`,
-			page.heartbeatStalls.inRolloverWindow.longestMs,
-			thresholds.longestStallInWindowMs
-		);
-	}
-	check(`member issues above ${APP_MEMBER_ROLLOVER_ISSUE_BOUND_MS} ms in a rollover window`, memberOverBound, 0);
-	const failures = [
-		...checks.filter((value) => !value.passed).map((value) => `${value.rule}: ${value.value} > ${value.limit}`),
-		...instrument,
-	];
-	return { passed: failures.length === 0, failures, checks };
-}
 
 const sourceHead = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 
