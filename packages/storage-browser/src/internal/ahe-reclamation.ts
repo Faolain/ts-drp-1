@@ -47,6 +47,7 @@ import {
 	advanceBrowserRetirementControl,
 	browserRetirementControlBirth,
 	readBrowserRetirementControl,
+	writeBrowserRetirementControl,
 } from "./retirement-control.js";
 import {
 	chargeRetentionRow,
@@ -893,6 +894,9 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				retentionStale("ahe:monotone");
 			const post = retentionCensus(state);
 			const current = control;
+			// The control compose produced, bound to the exact target row it returned: write hands it
+			// to the control's one writer (retirement-control.ts), which writes those same row bytes.
+			let composed: { readonly value: object; readonly control: AheRetirementControl } | undefined;
 			const section: RoomRetentionSectionDraft = Object.freeze({
 				owner: "ahe" as const,
 				base,
@@ -926,6 +930,7 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 						return retentionStale("ahe:transition");
 					}
 					const value = { key: controlKey, record: encodeAheRetirementControl(next) };
+					composed = Object.freeze({ value, control: next });
 					return Object.freeze({
 						value,
 						digest: retentionValueDigest(PHASE_5C_STORAGE_META_STORE, controlKey, value),
@@ -934,6 +939,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				},
 				write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook) =>
 					session.run(async (writer) => {
+						if (composed === undefined || composed.value !== target.value) return aheRetentionCorrupt("target");
+						const targetControl = composed.control;
 						const writeStore = (logical: string): IDBObjectStore =>
 							writer.objectStore(roomStoreName(writer.db, "ahe", logical));
 						for (const row of rewrites) {
@@ -945,9 +952,10 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 							await requestValue(writeStore(row.store).delete(row.key as IDBValidKey));
 						}
 						writeBook.write({ kind: "control", owner: "ahe" });
-						// A birth never overwrites: a row created since the re-plan fails the transaction.
-						const controls = writeStore(PHASE_5C_STORAGE_META_STORE);
-						await requestValue(birth ? controls.add(target.value) : controls.put(target.value));
+						// The control row is written by its owner, as the original acquisition writes it: a
+						// birth is `add`, never `put`, so a row created since the re-plan fails the
+						// transaction instead of being overwritten.
+						await writeBrowserRetirementControl(writer, targetControl, birth);
 					}),
 			});
 			return section;
