@@ -2922,6 +2922,7 @@
 						"fixReopenCloseCleanTest",
 						"openAlwaysSecondLullTest",
 						"preFixResumesInlineTest",
+						"reopenWhileHeldInlineTest",
 						"staleViewResumesInlineTest"
 					],
 					"checks": [
@@ -2977,6 +2978,14 @@
 							"invariants": [
 								"oneLullPerEpoch"
 							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReopenWhileHeld",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"claim": "residual gap, present at c5 and left open: a quiet reopen between an adoption and its held lull loses that lull, and the next close turns the pool over inline on pressure"
 						},
 						{
 							"kind": "verify",
