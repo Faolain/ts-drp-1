@@ -916,6 +916,74 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-source-shed.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinarySourceShed",
+					"step": "step",
+					"tests": [
+						"fixKeepsSourceTest",
+						"noReleaseKeepsWitnessTest",
+						"preFixGoesColdTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"secondMove"
+							],
+							"claim": "the fix: the source's correspondence follows the shed of a genuine mutation"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoRelease",
+							"invariants": [
+								"keepSafety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"sourceKept"
+							],
+							"claim": "fd7b67a7e / c6 d27e3091f: the second move after the reopen goes cold"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRelease",
+							"invariants": [
+								"released"
+							],
+							"claim": "before 41caf7f1e: the leaked witness stays"
+						},
+						{
+							"kind": "violate",
+							"init": "initLax",
+							"invariants": [
+								"noForeign"
+							],
+							"claim": "mutant: a correspondence that skips the frames accepts a foreign append"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-pending-ingress-census.qnt",
 			"modules": [
 				{
