@@ -40,7 +40,11 @@ const summaryOf = (epochs: readonly EpochRecord[]): string =>
 			order: record.lullIngress?.order,
 			...(record.sealRace === undefined
 				? {}
-				: { race: record.sealRace.lull, clean: record.sealRace.cleanStepKinds, inline: record.sealRace.sealInlineTurnovers }),
+				: {
+						race: record.sealRace.lull,
+						clean: record.sealRace.cleanStepKinds,
+						inline: record.sealRace.sealInlineTurnovers,
+					}),
 		}))
 	);
 

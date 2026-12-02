@@ -694,9 +694,8 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			const events = env.events ?? [];
 			const deliveredIndex = events.length;
 			const steps = (from: number, to: number): number =>
-				events
-					.slice(from, to)
-					.filter((event) => event.kind === "recovery-pool-lull-step" && event.step !== "capture").length;
+				events.slice(from, to).filter((event) => event.kind === "recovery-pool-lull-step" && event.step !== "capture")
+					.length;
 			let settledIndex: number | undefined;
 			void lull.then(
 				() => (settledIndex = events.length),

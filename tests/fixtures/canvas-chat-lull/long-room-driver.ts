@@ -122,9 +122,11 @@ export interface LullIngress {
 	/** The last delivered row's acceptance, and the local move's, settled after the lull. */
 	readonly remoteSettledAfterLull: boolean | null;
 	readonly localSettledAfterLull: boolean;
-	/** Decision row 118: the lull's maintenance step boundaries (a pass or the ledger decision) that
+	/**
+	 * Decision row 118: the lull's maintenance step boundaries (a pass or the ledger decision) that
 	 * started after the delivery and before the last delivered row was admitted (0: admitted before
-	 * the next step's boundary). */
+	 * the next step's boundary).
+	 */
 	readonly remoteStepsBeforeAdmission: number | null;
 	/** The lull's maintenance step boundaries that started after the delivery, until it settled. */
 	readonly lullStepsAfterDelivery: number;
