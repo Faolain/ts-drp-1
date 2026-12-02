@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, LIVE_JOURNAL_RETIREMENT_LIMITS, encodeJournalRetirementNativeCarriers,
-	type LiveJournalRetirementControl } from "@ts-drp/live-journal";
+	journalMutationShedWitnessBytes, type LiveJournalRetirementControl } from "@ts-drp/live-journal";
 import { capturePromotionArray, capturePromotionBytes, capturePromotionRecord } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import ts from "typescript";
@@ -239,13 +239,13 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 		"maintenanceCanonicalWidth", "maintenanceCanonicalCapacityWidth", "maintenanceWidthSum", "maintenanceVarUintWidth", "closedRetirementBytes"], {
 		decodeCanonical, encodeCanonical, CLOSED_RETIREMENT_BYTES: CAP, AHE_BOUNDED_READ_LIMITS, ISSUANCE_RETIREMENT_LIMITS,
 		LIVE_JOURNAL_RETIREMENT_LIMITS, CREATOR_MAINTENANCE_PROOF_MAX_BYTES: LOCAL_WORKLOAD_CAPACITY.maintenanceProofBytes,
-		maintenanceWidthAtom: Symbol("maintenance-width"), JOURNAL_POSTIMAGE_NOT_GROWN });
+		maintenanceWidthAtom: Symbol("maintenance-width"), JOURNAL_POSTIMAGE_NOT_GROWN, journalMutationShedWitnessBytes });
 	// An append always adds a row of positive width (a postimage that did not grow refuses typed); a local row is planned by
 	// reference, so its frame width does not change the plan width and the default is just a real row's width.
 	const width = (rows: readonly Uint8Array[], scope: (typeof scopes)[number], appendReceived = false, appendFrame = rows.at(-1)!.byteLength) =>
 		sizing.closedJournalCurrentEpochPlanWidthForSizing({ canonicalRows: rows, currentScope: scope,
 			afterLocalCanonicalRowBytes: [...rows.map(bytes => bytes.byteLength), appendFrame], appendCount: 1, appendReceived,
-			author: "creator" }) as number;
+			author: "creator", control: null }) as number;
 
 	it("measures the plan codec's per-row cost: at least the actual plan, and the collectible-to-plan ratio is derived", () => {
 		const epoch0 = [canonicalRows[0]!, ...frames[0]!];

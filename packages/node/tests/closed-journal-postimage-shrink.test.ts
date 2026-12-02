@@ -25,6 +25,7 @@ it("a journal postimage that did not grow over its capture refuses typed, before
 				appendCount: 1,
 				appendReceived,
 				author: "w1",
+				control: null,
 			})
 		).toThrow("MAINTENANCE_JOURNAL_POSTIMAGE_NOT_GROWN");
 });

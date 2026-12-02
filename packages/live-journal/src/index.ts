@@ -89,6 +89,7 @@ export {
 	advanceJournalRetirementMutationControl,
 	acknowledgeJournalRetirementDrainControl,
 	journalRetirementMutationShedScopes,
+	journalMutationShedWitnessBytes,
 	journalRetirementOwedSizingControl,
 	journalRetirementOwedSizingMargin,
 	journalRetirementImage,
