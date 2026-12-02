@@ -5203,11 +5203,14 @@ export async function bindCreatorLiveClose(
 							limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
 						if (!capacity.ok) throw new TypeError("creator pool generation capacity is unavailable", {cause: capacity});
 						const owner = await input.snapshotStore.recoveryStatus();
-						if (owner.migration !== "ready") return Object.freeze({kind: "not-needed"});
+						if (owner.migration !== "ready") return Object.freeze({ kind: "not-needed" });
 						const currentEpoch = registration.currentTrust.currentEpoch;
-						const pressure = creatorRecoveryPoolPressure({recoveryScopes: owner.recoveryScopes,
-							maxRecoveryScopes: owner.limits.maxRecoveryScopes, generations: capacity.value.generations.length,
-							maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
+						const pressure = creatorRecoveryPoolPressure({
+							recoveryScopes: owner.recoveryScopes,
+							maxRecoveryScopes: owner.limits.maxRecoveryScopes,
+							generations: capacity.value.generations.length,
+							maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
+						});
 						// Without pressure the close still turns the pool over inline when its durable resume
 						// rule holds: a reconstruction receipt, an active intent, or a retirement completed at
 						// this epoch's boundary with no early-turnover token of this process (after a reopen
@@ -5219,12 +5222,19 @@ export async function bindCreatorLiveClose(
 							if (registration.retirementReconstruction !== undefined) resumeOwed = true;
 							else {
 								const control = await native.readRetirementControl?.(registration.objectId);
-								resumeOwed = control !== undefined && control.ok && creatorCloseRetirementResumeRequired({
-									reconciliationPending: false, reconstructionPresent: false, intent: control.value, currentEpoch,
-									...(earlyTurnover === undefined ? {} : {earlyTurnover})});
+								resumeOwed =
+									control !== undefined &&
+									control.ok &&
+									creatorCloseRetirementResumeRequired({
+										reconciliationPending: false,
+										reconstructionPresent: false,
+										intent: control.value,
+										currentEpoch,
+										...(earlyTurnover === undefined ? {} : { earlyTurnover }),
+									});
 							}
 						}
-						if (!pressure && !resumeOwed) return Object.freeze({kind: "not-needed"});
+						if (!pressure && !resumeOwed) return Object.freeze({ kind: "not-needed" });
 						// Point reads of exactly the close's own triggers (the capacity page, the scope
 						// pool and the resume rule, with the early-turnover token this lull would hand
 						// it): a close admitted now would turn nothing over. Never authority.

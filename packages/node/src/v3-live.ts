@@ -3274,10 +3274,12 @@ interface V3PlaneRegistration {
 	 * ordinary local or received work may enter this epoch. The registration
 	 * retires at adoption; it is never cleared. */
 	creatorInterruptedClose?: true;
-	/** A creator reopen's activation found a retirement the next close would resume (an active
+	/**
+	 * A creator reopen's activation found a retirement the next close would resume (an active
 	 * intent, a completion at this epoch's boundary, or its turnover receipt) and halted on it.
 	 * Never cleared: it only tells the reopened session to request its epoch's lull before that
-	 * close (its own resume rule stays the authority). */
+	 * close (its own resume rule stays the authority).
+	 */
 	creatorReopenResumeOwed?: true;
 	/** One nominal context sentinel and its exact ACL byte DATA, never admission authority. */
 	ordinaryIssuanceSourceIdentity?: Readonly<{ token: object; bindings: readonly unknown[]; aclBytes: Uint8Array;
@@ -25069,8 +25071,7 @@ function creatorCloseRegistration(
 		},
 		interruptedClosePending: (): boolean =>
 			currentRegistration(registration) && creatorInterruptedClosePending(registration),
-		reopenResumeOwed: (): boolean =>
-			currentRegistration(registration) && registration.creatorReopenResumeOwed === true,
+		reopenResumeOwed: (): boolean => currentRegistration(registration) && registration.creatorReopenResumeOwed === true,
 		captureCloseGraph: () => captureCreatorCloseGraph(registration),
 		prepareClosedEpochArchive: (hold: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[0],
 			limits: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[1],
