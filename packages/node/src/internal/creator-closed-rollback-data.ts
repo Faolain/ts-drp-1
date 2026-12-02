@@ -23898,7 +23898,16 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 			: undefined;
 		let capturedHeaderScopes: readonly LiveJournalScope[] | undefined;
 		let journalDetails: ClosedJournalDetailClassification;
-		if (lifetime.canDetachNativePreparation === true && canPrepareClosedJournalDetails(pureClassificationInput)) {
+		const detachedClassification = lifetime.canDetachNativePreparation === true &&
+			canPrepareClosedJournalDetails(pureClassificationInput);
+		// Observation only (the same events stage 1 reports): which form this boundary's classifier took.
+		try { const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function") observer(detachedClassification
+				? {kind: "closed-classification-preparation-detached", epoch: roles.floor.stable.epoch, path: "ledger"}
+				: {kind: "closed-classification-preparation-declined", epoch: roles.floor.stable.epoch, path: "ledger",
+					reason: lifetime.canDetachNativePreparation !== true ? "retained-source-custody" : "native-page-fallback"});
+		} catch { /* Observations cannot grant retirement eligibility or currency. */ }
+		if (detachedClassification) {
 			capturedHeaderScopes = headerScopes();
 			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput,
 				verifyVertex: lifetime.captureVertexVerificationFacts?.() ?? verifyReceivedVertex });
