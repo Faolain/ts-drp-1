@@ -271,6 +271,153 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/record-width-memo.qnt",
+			"modules": [
+				{
+					"main": "recordWidthMemo",
+					"step": "step",
+					"tests": [
+						"memoWarmCallEncodesNothingTest",
+						"memoDataRecordStillEncodedTest",
+						"memoConstantAlternativeOnceTest",
+						"preFixEncodesConstantAlternativeTest",
+						"preFixEncodesEveryKeyTest",
+						"brokenServesAcrossKnownChangeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedWarmEmptyCall",
+								"reachedDataCall"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"widthExact"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/issuance-store/formal/settlement-reserve-width.qnt",
+			"modules": [
+				{
+					"main": "settlementReserveWidth",
+					"step": "step",
+					"tests": [
+						"fixDeepEpochConstantEncodesTest",
+						"fixVaruintClassesExactTest",
+						"fixExtraFieldFallsBackTest",
+						"preFixEncodesTwicePerRowTest",
+						"underChargeSignedRowTest",
+						"noGuardExtraFieldTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedDeepEpoch",
+								"reachedMixedRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderCharge",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initNoGuard",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"inductiveInvariant": "inductivePreFix",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"maxSteps": 2,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/admitted-move-state-limit-race.qnt",
 			"modules": [
 				{

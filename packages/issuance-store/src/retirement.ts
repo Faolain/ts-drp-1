@@ -1,5 +1,6 @@
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
+import { canonicalEmptyRecordWidth, canonicalKeyWidth, isEmptyCanonicalRecord } from "./canonical-key-width.js";
 import {
 	applySettlementPlanEffect,
 	assertDurableIssueBatchEffects,
@@ -18,7 +19,9 @@ import {
 	normalizeSettlementSourceAuthorities,
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "./contract.js";
+import { potentialEntryCharge } from "./potential-entry-width.js";
 import { durablePreimageHeader } from "./preimage-header.js";
+import { settlementReserveRowWidths } from "./settlement-reserve-width.js";
 import {
 	type DurableIssueCommit,
 	type DurableIssueScope,
@@ -330,6 +333,24 @@ const WIDEST_HAND_BACK_REASON = (Object.keys(SETTLEMENT_HAND_BACK_REASONS) as Se
 /** The widest `handedBack` a refused replay's hand-back can write on an entry (its fromIntent at most a safe integer). */
 const WIDEST_HANDED_BACK = Object.freeze({fromIntent: Number.MAX_SAFE_INTEGER, reason: WIDEST_HAND_BACK_REASON});
 
+/**
+ * The four fixed entry alternatives a potential custody row may end as (the widest is charged): manual
+ * review, frontier expiry, refused-replay hand-back, replaced-source transform. Their charge is a codec
+ * constant (potential-entry-width.ts). Pinned by tests/potential-entry-widths.test.ts, which fails if a
+ * field is added here without it.
+ */
+const ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES = Object.freeze([
+	Object.freeze({ disposition: "manual-review", replacementSequence: null }),
+	Object.freeze({ disposition: "expire", replacementSequence: null, sourceResolutionKind: "frontier" }),
+	Object.freeze({ disposition: "expire", replacementSequence: null, handedBack: WIDEST_HANDED_BACK }),
+	Object.freeze({
+		disposition: "transform",
+		replacementSequence: Number.MAX_SAFE_INTEGER,
+		sourceResolutionKind: "replacement",
+		sourceResolutionScope: "replaced-source",
+	}),
+]);
+
 /** An entry a refused replay may still hand back: an unreplaced, unresolved rebase/transform decision
  * (the contract's one-way hand-back arrival, assertSettlementPlanProgressTransition). */
 function refusedReplayHandBackPossible(entry: SettlementPlan["entries"][number]): boolean {
@@ -422,17 +443,12 @@ export function issuanceSourceCustodyPlanResourceForSizing(scope: DurableIssueSc
 	// A potential row ends in manual review, resolved from the settlement frontier (expire plus the
 	// frontier kind), handed back by a refused replay (expire plus the widest handedBack), or replaced
 	// with its source resolved as a replaced source; the widest is charged.
-	const entryAlternatives = [{disposition: "manual-review", replacementSequence: null},
-		{disposition: "expire", replacementSequence: null, sourceResolutionKind: "frontier"},
-		{disposition: "expire", replacementSequence: null, handedBack: WIDEST_HANDED_BACK},
-		{disposition: "transform", replacementSequence: Number.MAX_SAFE_INTEGER, sourceResolutionKind: "replacement",
-			sourceResolutionScope: "replaced-source"}];
-	const entryWidth = Math.max(...entryAlternatives.map(entryFields => unsignedRecordWidth(entryFields,
-		{sourceSequence: integer, sourceDigest: digest, sourceContextDigest: digest, sourceResolutionDigest: digest})));
-	const entryAlternativeShapes = entryAlternatives.map(entryFields => unsignedRecordShape(entryFields,
-		{sourceSequence: leaf, sourceDigest: leaf, sourceContextDigest: leaf, sourceResolutionDigest: leaf}));
-	const entryShape = Object.freeze({items: Math.max(...entryAlternativeShapes.map(shape => shape.items)),
-		maxDepth: Math.max(...entryAlternativeShapes.map(shape => shape.maxDepth))});
+	// The alternatives and their widths are codec constants (potential-entry-width.ts).
+	const { width: entryWidth, shape: entryShape } = potentialEntryCharge(
+		ISSUANCE_POTENTIAL_ENTRY_ALTERNATIVES,
+		unsignedRecordWidth,
+		unsignedRecordShape
+	);
 	// Potential rows need not be current APPs. Counting all of them is a positive
 	// bound only; actual retention must still authenticate and classify each row.
 	for (let index = 0; index < maxSourceCount; index++) { entryWidths.push(entryWidth); entryShapes.push(entryShape); }
@@ -769,14 +785,15 @@ function unsignedRecordWidth(
 	const keys = Object.keys(known),
 		extra = Object.keys(unknown);
 	if (extra.some((key) => keys.includes(key))) throw invalid();
-	let width =
-		encodeCanonical(known, unsignedEncodingLimits).byteLength -
-		unsignedVaruintWidth(keys.length) +
-		unsignedVaruintWidth(keys.length + extra.length);
+	// The empty known record and every key are constants of the codec (canonical-key-width.ts).
+	const knownWidth = isEmptyCanonicalRecord(known)
+		? canonicalEmptyRecordWidth()
+		: encodeCanonical(known, unsignedEncodingLimits).byteLength;
+	let width = knownWidth - unsignedVaruintWidth(keys.length) + unsignedVaruintWidth(keys.length + extra.length);
 	for (const key of extra) {
 		const length = unknown[key];
 		if (length === undefined || !Number.isSafeInteger(length) || length < 0) throw invalid();
-		width += encodeCanonical(key).byteLength + length;
+		width += canonicalKeyWidth(key) + length;
 	}
 	if (!Number.isSafeInteger(width) || width > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 		throw issuanceRetirementRefusal("unsigned postimage exceeds byte bound");
@@ -1013,12 +1030,39 @@ export function issuanceSettlementReserveSource(
 	const outbox = { ...scope, authorSequence: source.authorSequence, digest: source.digest, publishState: "published" };
 	return Object.freeze({
 		rowCount: 2,
-		logicalBytes: encodeCanonical(source, unsignedEncodingLimits).byteLength +
-			(source.signature === undefined ? SETTLEMENT_RESERVE_SIGNATURE_BYTES : 0) +
-			encodeCanonical(outbox, unsignedEncodingLimits).byteLength + SETTLEMENT_RESERVE_PLAN_ENTRY_BYTES +
-			SETTLEMENT_RESERVE_SCALAR_BYTES + maxDependencies * SETTLEMENT_RESERVE_DEPENDENCY_BYTES + 1 +
-			unsignedVaruintWidth(maxDependencies),
+		logicalBytes: settlementReserveSourceBytes(
+			encodeCanonical(source, unsignedEncodingLimits).byteLength,
+			source.signature === undefined,
+			encodeCanonical(outbox, unsignedEncodingLimits).byteLength,
+			maxDependencies
+		),
 	});
+}
+
+/**
+ * One own row's reserved bytes from its row and outbox row widths (issuanceSettlementReserveSource's sum).
+ * @param sourceWidth - The row's canonical width.
+ * @param unsigned - Whether the row still lacks its signature.
+ * @param outboxWidth - Its published outbox row's canonical width.
+ * @param maxDependencies - The room's dependency bound.
+ * @returns The reserved bytes.
+ */
+function settlementReserveSourceBytes(
+	sourceWidth: number,
+	unsigned: boolean,
+	outboxWidth: number,
+	maxDependencies: number
+): number {
+	return (
+		sourceWidth +
+		(unsigned ? SETTLEMENT_RESERVE_SIGNATURE_BYTES : 0) +
+		outboxWidth +
+		SETTLEMENT_RESERVE_PLAN_ENTRY_BYTES +
+		SETTLEMENT_RESERVE_SCALAR_BYTES +
+		maxDependencies * SETTLEMENT_RESERVE_DEPENDENCY_BYTES +
+		1 +
+		unsignedVaruintWidth(maxDependencies)
+	);
 }
 
 /**
@@ -1082,10 +1126,19 @@ export function issuanceSettlementReplacementReserveCharge(
 	const fixed = issuanceSettlementReserveFixed(hasPlan, maxDependencies);
 	let rowCount = fixed.rowCount;
 	let logicalBytes = fixed.logicalBytes;
+	// unsignedRowsWidth just encoded every row under the same limits: an ordinary row's widths follow from the
+	// codec's width rules (settlement-reserve-width.ts); any other row is encoded as before.
+	const measure = sources.length === 0 ? undefined : settlementReserveRowWidths(scope);
 	for (const source of sources) {
-		const charge = issuanceSettlementReserveSource(scope, source, maxDependencies);
-		rowCount += charge.rowCount;
-		logicalBytes += charge.logicalBytes;
+		const widths = measure?.(source);
+		if (widths === undefined) {
+			const charge = issuanceSettlementReserveSource(scope, source, maxDependencies);
+			rowCount += charge.rowCount;
+			logicalBytes += charge.logicalBytes;
+		} else {
+			rowCount += 2;
+			logicalBytes += settlementReserveSourceBytes(widths.source, !widths.signed, widths.outbox, maxDependencies);
+		}
 	}
 	const refused = issuanceSettlementReserveRefusal(final, { rowCount, logicalBytes });
 	if (refused !== undefined)
@@ -2605,14 +2658,8 @@ export function issuanceRetirementImageBound(rows: IssuanceRetirementRows, objec
 	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
 	let width = 1 + unsignedVaruintWidth(keys.length) + charge;
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS)
-		width += issuanceRetirementKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
+		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
 	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
-	return width;
-}
-const issuanceRetirementKeyWidths = new Map<string, number>();
-function issuanceRetirementKeyWidth(key: string): number {
-	let width = issuanceRetirementKeyWidths.get(key);
-	if (width === undefined) issuanceRetirementKeyWidths.set(key, (width = encodeCanonical(key).byteLength));
 	return width;
 }
 
