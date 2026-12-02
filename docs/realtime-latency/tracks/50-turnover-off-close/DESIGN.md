@@ -841,3 +841,22 @@ this track's slicing. Baseline-before steps: p99 25.2 ms, max 68.7 ms.
   branch `diag/tooc-c3-slice` 2af3b6445): both runs pass, with 0/0 missing. Member issue p50/p95 is
   96 ms / 1.7 s and 93 ms / 1.8 s, creator frame p99 19 ms, steal 0.4%
   (`gate-tooc-slice-cr1`). The base, 15f12c23 on c3, failed both of its runs earlier (above).
+
+## Received turnover pass cost: open items (2026-12-02)
+
+The exact-byte decode scope (F1, `perf/turnover-pass-exact-bytes`), the exact received-certificate
+open (F1b (a), `perf/turnover-pass-exact-encodes`) and the drained-scope plus received-authority
+detached classification (F3, this branch) landed as candidates. What stays open:
+
+- **F1b (b)/(c) dropped.** Checking carried issuance-row or retirement-image bytes with the exact
+  decoder costs 0.65 to 0.82 times the encode it would replace, out of about 10 ms per pass.
+- **x6 dropped.** A member's closed scope whose journal rows lie outside the creator's Cut needs
+  the held settled-source (R5) and installed-floor (R5b) reads; detaching the rest of that held
+  classification saves about 56 ms per held pass (lap 288 ms median, R5 206 ms, detached 38 ms).
+- **R5 settled-source facts can regress.** `settledLocalSourceFacts` depends on prunable issued
+  rows, the current registration, own-epoch fences and the settlement plan, so any detached use of
+  them needs an installer recheck (G9), not a monotonicity argument.
+- **Stage-1 received-authority read parked.** Stage-1 reconciliation still declines at x3 for
+  envelope-authenticated scopes (epochs 25 to 30 in the 4x Grid leg); the expected gain is small.
+- **R5 read cost.** The settled-source reads take about 200 ms per held member pass, the first pass
+  of each epoch; a possible future track.
