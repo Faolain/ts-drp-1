@@ -276,12 +276,24 @@ export interface DurableIssueCommit {
 	readonly outboxEntry: DurableIssuanceOutboxEntry;
 	readonly planEffect?:
 		| Readonly<{ readonly kind: "fence" }>
-		| Readonly<{ readonly kind: "replacement"; readonly sourceSequence: number }>
+		| Readonly<{
+				readonly kind: "replacement";
+				readonly sourceSequence: number;
+				/**
+				 * The replaced row's room when it is a row of the migration's source room: exactly the entry's
+				 * sourceObjectId (decision row 119: a plan keys entries by room and sequence). Absent for a row of
+				 * the plan's own object, as in every effect written before the field. Older readers refuse it
+				 * (closed record).
+				 */
+				readonly sourceObjectId?: string;
+		  }>
 		| Readonly<{
 				readonly fromIntent: number;
 				readonly intentDigest: Uint8Array;
 				readonly kind: "replacement";
 				readonly sourceSequence: number;
+				/** As on the single replacement effect (decision row 119). */
+				readonly sourceObjectId?: string;
 				readonly throughIntent: number;
 		  }>
 		| Readonly<{
