@@ -1755,9 +1755,13 @@
 						"fixKeptNewerDeclinesTest",
 						"fixKeptSetAsideTest",
 						"fixNewerDroppedOffersTest",
+						"fixOlderKeptByNewerKeptTest",
+						"fixOtherBlockInFlightTest",
 						"fixSetsAsideThenDeclinesTest",
 						"preFixKeptAfterNewerTest",
-						"preFixSignsAfterNewerTest"
+						"preFixOlderKeptSignedThenOverwrittenTest",
+						"preFixSignsAfterNewerTest",
+						"undeclaredNeverSupersededTest"
 					],
 					"checks": [
 						{
@@ -1770,7 +1774,8 @@
 								"neverSetAside",
 								"neverDeclined",
 								"neverReissued",
-								"neverKeptLanded"
+								"neverKeptLanded",
+								"neverKeptByKept"
 							]
 						},
 						{
@@ -1778,9 +1783,10 @@
 							"init": "initPreFix",
 							"invariants": [
 								"accounted",
-								"noneLost"
+								"noLoss",
+								"typedExit"
 							],
-							"claim": "before the fix nothing is lost: the defect is the order (an older move signed after a newer one in flight)"
+							"claim": "before the fix nothing is lost and nothing undeclared is judged: the defect is the order (an older move signed after a newer one in flight)"
 						},
 						{
 							"kind": "violate",
@@ -1794,6 +1800,13 @@
 							"init": "initPreFix",
 							"invariants": [
 								"noKeptAfterNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"newestLands"
 							]
 						},
 						{
