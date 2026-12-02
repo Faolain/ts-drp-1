@@ -3303,9 +3303,11 @@ interface V3PlaneRegistration {
 	 * (holdV3IngressForReadiness): every arrival waits behind the whole
 	 * preparation, outside this FIFO and outside pending ingress. */
 	readinessIngressHold?: Promise<void>;
-	/** Decision row 117: the creator adoption's hold, taken at activation (holdV3IngressThroughAdoption)
+	/**
+	 * Decision row 117: the creator adoption's hold, taken at activation (holdV3IngressThroughAdoption)
 	 * and held through the adoption tail; while it is the readinessIngressHold, readiness nests in it.
-	 * Deactivation releases it after revoking the plane. */
+	 * Deactivation releases it after revoking the plane.
+	 */
 	adoptionIngressHold?: Readonly<{ readonly hold: Promise<void>; release(): void }>;
 	blueprintFolded: boolean;
 	receivedTransition?: boolean;
@@ -9517,7 +9519,8 @@ async function holdV3IngressForReadiness(registration: V3PlaneRegistration): Pro
 	return release;
 }
 
-/** Decision row 117 (lag loop T3, option A): the creator's adoption holds its successor plane's
+/**
+ * Decision row 117 (lag loop T3, option A): the creator's adoption holds its successor plane's
  * ingress from activation through the adoption tail (publication, the settlement drain and its
  * fence, readiness), so the successor can be served at activation while no received row reaches
  * the plane before the fence quotes its census. It is the row-51 mechanism: an arrival is captured
@@ -9526,7 +9529,10 @@ async function holdV3IngressForReadiness(registration: V3PlaneRegistration): Pro
  * Taken synchronously in the same turn as the registration's activation (no arrival can reach the
  * plane in between). Readiness nests in it. The release is idempotent: the adoption releases it
  * after readiness, and deactivation releases it after revoking the plane (a failed tail or a
- * close), so a waiting row then meets a revoked plane and is refused to delivery repair. */
+ * close), so a waiting row then meets a revoked plane and is refused to delivery repair.
+ * @param registration - The successor plane's registration, activated in this turn.
+ * @returns Whether the hold was taken (false when the registration is not current or a hold exists).
+ */
 function holdV3IngressThroughAdoption(registration: V3PlaneRegistration): boolean {
 	if (!currentRegistration(registration) || registration.readinessIngressHold !== undefined) return false;
 	let resolveHold!: () => void;

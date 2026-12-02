@@ -2,7 +2,6 @@ import { decodeCanonical } from "@ts-drp/canonical";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
-import { createV3RoomRolloverPolicy, type V3RoomSuccessorOffer } from "../examples/v3-room/src/rollover.js";
 import { closeFixtures, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
 	type HookPeer,
@@ -11,6 +10,7 @@ import {
 	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 import { linkSuccessorProtocol, type SuccessorLink } from "./fixtures/track-x/successor-link.js";
+import { createV3RoomRolloverPolicy, type V3RoomSuccessorOffer } from "../examples/v3-room/src/rollover.js";
 
 // Lag loop T3, option A (decision row 117, amending row 61). The creator serves its new successor,
 // and announces its offer, once its adoption has activated the Adopted successor and committed its
@@ -83,7 +83,7 @@ interface Tail {
 	/** The stack of the delayed reservation (which tail step it was). */
 	stack: string;
 	/** Runs while the tail waits; a throw fails the tail (the room's terminal failure). */
-	during?: (peer: HookPeer) => Promise<void>;
+	during?(peer: HookPeer): Promise<void>;
 	/** Throws this after `during`, failing the tail. */
 	fail?: Error;
 }
@@ -186,7 +186,12 @@ async function expectLive(room: Room, label: string): Promise<void> {
  * reach the creator's successor plane at once (gossip), before the tail's fence.
  * @param room - The room.
  * @param state - What happened in the tail.
+ * @param state.installedInTail - Set when the Writer installed while the tail waited.
+ * @param state.writerRows - The Writer's rows that reached the creator.
+ * @param state.injectedAt - When those rows reached the creator.
+ * @param state.creatorMove - The creator's in-tail move, when one is issued.
  * @param creatorMove - Also issue a creator move in the tail (it must be accepted, not refused).
+ * @returns The tail's `during` hook.
  */
 function playDuringTail(
 	room: Room,
@@ -358,20 +363,23 @@ it("the creator's rollover policy publishes the offer while the adoption tail ru
 	const marks: { kind: string; at: number }[] = [];
 	let published: V3RoomSuccessorOffer | undefined;
 	const bound = {
-		authority: () => creator.room.authority(),
-		issue: (operation: Readonly<Record<string, unknown>>) => creator.room.issue(operation),
-		sealEpoch: async () => {
+		authority: (): ReturnType<typeof creator.room.authority> => creator.room.authority(),
+		issue: (operation: Readonly<Record<string, unknown>>): ReturnType<typeof creator.room.issue> =>
+			creator.room.issue(operation),
+		sealEpoch: async (): ReturnType<typeof creator.room.sealEpoch> => {
 			marks.push({ kind: "seal", at: performance.now() });
 			return creator.room.sealEpoch();
 		},
-		adoptCreatorSuccessor: (...args: Parameters<typeof creator.room.adoptCreatorSuccessor>) => {
+		adoptCreatorSuccessor: (
+			...args: Parameters<typeof creator.room.adoptCreatorSuccessor>
+		): ReturnType<typeof creator.room.adoptCreatorSuccessor> => {
 			room.tail.arm();
 			marks.push({ kind: "adopt", at: performance.now() });
 			return creator.room
 				.adoptCreatorSuccessor(...args)
 				.finally(() => marks.push({ kind: "adopted", at: performance.now() }));
 		},
-		exportCreatorSuccessor: () => {
+		exportCreatorSuccessor: (): ReturnType<typeof creator.room.exportCreatorSuccessor> => {
 			marks.push({ kind: "export", at: performance.now() });
 			return creator.room.exportCreatorSuccessor();
 		},

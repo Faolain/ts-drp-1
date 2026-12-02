@@ -892,7 +892,7 @@ export type V3RoomCreatorAdoption = Readonly<{ epoch: number; source: "retry" }>
 /** Options of one `adoptCreatorSuccessor` call (decision row 117). */
 export type V3RoomAdoptionOptions = Readonly<{
 	/** Called once with the successor's offer when the adoption opens its serving at activation. */
-	onServing?: (offer: CreatorSuccessorOffer) => void;
+	onServing?(offer: CreatorSuccessorOffer): void;
 }>;
 
 export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> {
@@ -5314,12 +5314,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): Promise<CreatorSuccessorDepartedCarrier | undefined> => {
 		const held = departedCarriers.get(`${scope.epoch}:${scope.anchorDigest}`);
 		// Only a close whose successor this creator adopted: never a carrier it may still abandon.
-		const adopted = (): boolean => creatorDepartedCloseAdopted(scope.epoch, {
-			serving: !closed && terminalFailure === undefined && startupServingReady,
-			projectionEpoch: successorProjectionAuthority?.epoch ?? null,
-			// An adoption that opened serving at activation (row 117) no longer abandons this close.
-			adopting: creatorSuccessorAdoptionTask !== undefined && !(activatedServingEpoch > scope.epoch),
-		});
+		const adopted = (): boolean =>
+			creatorDepartedCloseAdopted(scope.epoch, {
+				serving: !closed && terminalFailure === undefined && startupServingReady,
+				projectionEpoch: successorProjectionAuthority?.epoch ?? null,
+				// An adoption that opened serving at activation (row 117) no longer abandons this close.
+				adopting: creatorSuccessorAdoptionTask !== undefined && !(activatedServingEpoch > scope.epoch),
+			});
 		let served = held !== undefined && adopted() ? held.carrier : undefined;
 		let outcome = served !== undefined ? "served" : held === undefined ? "not-held" : "not-adopted";
 		// The rebuilt carrier passes the same adoption check (its native generation may already be
@@ -10566,15 +10567,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (creatorSuccessorAdoptionTask !== undefined) return creatorSuccessorAdoptionTask;
 		const onServing = options?.onServing;
 		// Adoption signs the successor anchor: a creator restore currency check decides first.
-		const attempt = afterCreatorRestoreDecision(() => enqueueLifetimeTransition(async () => {
-			if (redirectPromise !== undefined) await redirectPromise;
-			assertSessionOpen();
-			if (redirectedSession !== undefined) {
-				return redirectedSession.adoptCreatorSuccessor(options);
-			}
-			await asHostForeground(() => performCreatorSuccessorAdoption(undefined, onServing));
-			scheduleHeldLull();
-		}));
+		const attempt = afterCreatorRestoreDecision(() =>
+			enqueueLifetimeTransition(async () => {
+				if (redirectPromise !== undefined) await redirectPromise;
+				assertSessionOpen();
+				if (redirectedSession !== undefined) {
+					return redirectedSession.adoptCreatorSuccessor(options);
+				}
+				await asHostForeground(() => performCreatorSuccessorAdoption(undefined, onServing));
+				scheduleHeldLull();
+			})
+		);
 		const shared = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
 			releaseHeldIssues();

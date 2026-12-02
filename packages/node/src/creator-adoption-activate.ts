@@ -576,8 +576,12 @@ export async function activateCreatorSuccessorAdoption(input: unknown): Promise<
 	// taken at activation and held through its tail. A per-activation option, not a binding.
 	let holdIngressThroughAdoption = false;
 	let runtimeInput = input;
-	if (input !== null && typeof input === "object" && Object.getPrototypeOf(input) === Object.prototype &&
-		Object.hasOwn(input, "holdIngressThroughAdoption")) {
+	if (
+		input !== null &&
+		typeof input === "object" &&
+		Object.getPrototypeOf(input) === Object.prototype &&
+		Object.hasOwn(input, "holdIngressThroughAdoption")
+	) {
 		const descriptor = Object.getOwnPropertyDescriptor(input, "holdIngressThroughAdoption");
 		if (descriptor?.enumerable !== true || !("value" in descriptor) || descriptor.value !== true)
 			return failure("malformed-input", "creator successor activation input is invalid");
@@ -600,8 +604,11 @@ export async function activateCreatorSuccessorAdoption(input: unknown): Promise<
 	if (!sameCreatorRoomHead(expectedRoomHead, prepared.activation.successor.trust)) {
 		return failure("D110C_FLOOR_MISMATCH", "creator successor differs from the authenticated room-head floor");
 	}
-	return activateMaterial(prepared.activation, bindings,
-		holdIngressThroughAdoption ? { holdIngressThroughAdoption: true } : undefined);
+	return activateMaterial(
+		prepared.activation,
+		bindings,
+		holdIngressThroughAdoption ? { holdIngressThroughAdoption: true } : undefined
+	);
 }
 
 /**
