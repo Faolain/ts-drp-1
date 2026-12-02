@@ -11739,10 +11739,27 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 			? registration.rebaseSnapshot === boundSnapshot && registration.rebaseCursor === boundCursor &&
 				(boundSnapshot === undefined || ObjectIsFrozen(boundSnapshot))
 			: (registration.rebaseSnapshot?.length ?? 0) === 0 && registration.rebaseCursor === undefined;
+		// Pending ingress (an active hold's census carries each entry as a root, authenticated again from its
+		// evidence bytes). The hold's live() binds the captured set by identity, count and byte total
+		// (pendingCurrent); a close hold's live() requires it empty. The cell keys the same captured set and,
+		// from byte copies taken here, each entry's evidence bytes, which live() does not see.
+		// Model: packages/node/formal/prepare-turn-census-checks.qnt (pending key "keyed").
+		const boundPending: readonly (readonly [string, PendingV3Ingress])[] = runtime.pendingIngress,
+			boundPendingBytes = runtime.pendingIngressBytes;
+		const pendingCopies = boundPending.map(([digest, entry]) => ObjectFreeze({digest, entry,
+			charge: entry.pendingByteCharge, evidenceDigest: entry.evidence.authenticated.digest,
+			preimage: new Uint8ArrayConstructor(entry.evidence.exactCanonicalPreimageBytes),
+			signature: new Uint8ArrayConstructor(entry.evidence.signature)}));
+		const pendingBound = (): boolean => registration.pendingIngress.size === pendingCopies.length &&
+			registration.pendingIngressBytes === boundPendingBytes &&
+			pendingCopies.every(copy => registration.pendingIngress.get(copy.digest) === copy.entry &&
+				copy.entry.pendingByteCharge === copy.charge && copy.entry.evidence.authenticated.digest === copy.evidenceDigest &&
+				sameBytes(copy.entry.evidence.exactCanonicalPreimageBytes, copy.preimage) &&
+				sameBytes(copy.entry.evidence.signature, copy.signature));
 		if (captured.applicationPolicyRead || captured.overCapacity || captured.pages.length === 0 ||
 			!live() || (preparedHeld !== undefined && !preparedHeld.available()) || !runtime.sourceBound ||
 			runtime.nativeBranchSource !== undefined || runtime.migrationSource !== undefined ||
-			registration.pendingIngress.size !== 0 || registration.pendingIngressBytes !== 0 ||
+			!pendingBound() ||
 			!rebaseBound() ||
 			preparedMigrationTargetFloors.has(registration)) return undefined;
 		const store = registration.issuanceStore, original = creatorOriginalIssuanceStore(registration);
@@ -11867,7 +11884,8 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 			.flatMap(value => [value.exactProjectionBytes, value.catalog.canonicalBlueprintPackageBytes, value.catalog.exactArtifactBytes]), ...activeRows()];
 		const originalCarriers = carriers();
 		const retainedBytes = retainedGraphBytes + expectedContext.byteLength * 2 + (expectedNative?.byteLength ?? 0) + originalCarriers.reduce((sum, bytes) => sum + bytes.byteLength, 0) +
-			(nativeCurrent === undefined ? captured.pages.reduce((sum, page) => sum + page.bytes.byteLength, 0) : 0);
+			(nativeCurrent === undefined ? captured.pages.reduce((sum, page) => sum + page.bytes.byteLength, 0) : 0) +
+			pendingCopies.reduce((sum, copy) => sum + copy.preimage.byteLength + copy.signature.byteLength, 0);
 		if (retainedBytes > AHE_BOUNDED_READ_LIMITS.maxUnionBytes) return undefined;
 		const capturedCarriers = originalCarriers.map(bytes => new Uint8ArrayConstructor(bytes));
 		const pages = (nativeCurrent === undefined ? captured.pages : []).map(page => ObjectFreeze({afterKey: page.afterKey == null ? page.afterKey : [...page.afterKey] as typeof page.afterKey,
@@ -11876,7 +11894,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 			(preparedHeld === undefined ? held === undefined || held.available() && held.store === store && held.objectId === runtime.currentTrust.objectId
 				: held === preparedHeld && held.available() && held.store === store && held.objectId === runtime.currentTrust.objectId) &&
 			registration.issuanceStore === store &&
-			registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 &&
+			pendingBound() &&
 			rebaseBound() &&
 			creatorOriginalIssuanceStore(registration) === original &&
 			durableIssuancePruningMaintenanceForStore(store) === maintenance && maintenance.readBoundedRecoveryCensus === read &&
@@ -14035,8 +14053,9 @@ async function withActiveRebaseDependencies(
 		// released below, so it is held for every check of this turn and no writer can change the
 		// issuance store between them. The first check after enrollment stays the complete held walk
 		// (it alone initializes reuse), every later check still verifies the native current probe,
-		// replay, context and graph bindings, and any input the reuse does not bind (an active source,
-		// source or migration dependencies, pending ingress, a rebase snapshot) keeps the complete read.
+		// replay, context and graph bindings, and any input the reuse does not bind (an active source it
+		// cannot key, source or migration dependencies) keeps the complete read. Pending ingress and the
+		// rebase state are keyed by the cell (prepareCreatorUnchangedHeldCensusRead).
 		// Enrollment is optional reuse: a hold that refuses it keeps the original reservation.
 		if (issuanceReservationIndex !== undefined) {
 			const original = reservations[issuanceReservationIndex]!;

@@ -6574,7 +6574,8 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 				return () => {try {return Buffer.compare(encodeCanonical(value), bytes) === 0;} catch {return false;}};
 			}, sameBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0};
 		return {sealed: encodeCanonical({nativeIssuance: native}), registration, trust, runtime: {currentTrust: trust, sourceBound: true,
-			nativeBranchSource: undefined, migrationSource: undefined}, pages, state, floors, counted, bindings, native, reads};
+			nativeBranchSource: undefined, migrationSource: undefined, pendingIngress: [] as unknown[], pendingIngressBytes: 0}, pages, state, floors,
+			counted, bindings, native, reads};
 	}
 	// A close hold runs several issuance leases, and checks between them with no lease. Each lease used
 	// to start with a complete census (the full outbox walk, every row's signature and classification),

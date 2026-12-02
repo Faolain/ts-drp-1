@@ -514,7 +514,9 @@ describe("same-held census immutable input reuse", () => {
 			authorization: {kind: "latched-acl", value: {writers: ["writer"]}}, issuanceScope: {objectId: "room", author: "writer"},
 			historicalIssuance: {capability: {}, originalIssuanceStore: store, count: 1, countedSequences: counted,
 				maxEpochVertices: 64, scopeAuthorMatches: true}};
-		const runtime = {currentTrust: trust, sourceBound: true}, held = Object.freeze({store, objectId: "room", available: () => state.alive});
+		// captureCreatorRecoveryRuntime's shape: the pending ingress it captured (none here).
+		const runtime = {currentTrust: trust, sourceBound: true, pendingIngress: [], pendingIngressBytes: 0},
+			held = Object.freeze({store, objectId: "room", available: () => state.alive});
 		const captured = {pages: [{afterKey: null, bytes: encodeCanonical(state.pages)}], applicationPolicyRead: false, retainedBytes: 1, overCapacity: false};
 		const prepare = executeLiveOwner<any>(["captureCreatorOrdinaryPreparedVertex", "creatorOrdinaryPreparedVertexCurrent",
 			"creatorOrdinaryPreparedVerticesCurrent", "prepareCreatorUnchangedHeldCensusRead"], "prepareCreatorUnchangedHeldCensusRead", {
