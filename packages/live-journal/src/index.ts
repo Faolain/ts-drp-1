@@ -99,6 +99,7 @@ export {
 	journalRetirementImageCountsFit,
 	journalRetirementRowCharge,
 	journalRetirementCanonicalRow,
+	journalRetirementShedRows,
 	journalFutureAppendPostimageWidths,
 	journalOrdinaryFinishingCapacityWidths,
 	journalOrdinarySchemaFinishingCapacityWidths,
