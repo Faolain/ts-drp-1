@@ -1745,6 +1745,97 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/given-back-inflight-setaside.qnt",
+			"modules": [
+				{
+					"main": "givenBackInflightSetAside",
+					"step": "step",
+					"tests": [
+						"f519SignsThenReoffersTest",
+						"fixKeptNewerDeclinesTest",
+						"fixKeptSetAsideTest",
+						"fixNewerDroppedOffersTest",
+						"fixSetsAsideThenDeclinesTest",
+						"preFixKeptAfterNewerTest",
+						"preFixSignsAfterNewerTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverSetAside",
+								"neverDeclined",
+								"neverReissued",
+								"neverKeptLanded"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"accounted",
+								"noneLost"
+							],
+							"claim": "before the fix nothing is lost: the defect is the order (an older move signed after a newer one in flight)"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noKeptAfterNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initF519",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"claim": "f51911d48 (re-sign, then re-offer the newest) still signs the given-back move after the newer move in flight"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "initF519",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/given-back-own-row-origin.qnt",
 			"modules": [
 				{
