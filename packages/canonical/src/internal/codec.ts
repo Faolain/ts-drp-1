@@ -772,8 +772,12 @@ function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, dep
 	}
 }
 
-/** Observer of public encoder/decoder calls (measurement only). */
-export type CanonicalCallObserver = (kind: "encode" | "decode", byteLength: number) => void;
+/**
+ * Observer (measurement only) of one public encode/decode call. `bytes` is the call's exact canonical bytes (the decode
+ * input, or the encoder's output) as a view that is valid only during the call: an observer that keeps
+ * anything copies it, and never writes to it.
+ */
+export type CanonicalCallObserver = (kind: "encode" | "decode", byteLength: number, bytes: Uint8Array) => void;
 
 /* Measurement seam: unset unless a count-based cost test installs it. The hot path only compares
  * this module binding with undefined; no counter, no property lookup, and the encoder's output never
@@ -804,7 +808,7 @@ export function encodeCanonical(value: unknown, limits: Partial<CanonicalLimits>
 		if (writer.offset > configured.maxBytes) {
 			throw new CanonicalEncodingError("canonical value exceeds byte limit");
 		}
-		if (callObserver !== undefined) callObserver("encode", writer.offset);
+		if (callObserver !== undefined) callObserver("encode", writer.offset, writer.buffer.subarray(0, writer.offset));
 		return writer.buffer.slice(0, writer.offset);
 	} finally {
 		if (writer.buffer.byteLength <= POOLED_WRITER_MAX_BYTES && WRITER_POOL.length < 8) WRITER_POOL.push(writer);
@@ -1295,7 +1299,7 @@ function decodeInternal(reader: Reader, depth: number): unknown {
  * @returns The decoded canonical value.
  */
 export function decodeCanonical(input: Uint8Array, limits: Partial<CanonicalLimits> = {}): unknown {
-	if (callObserver !== undefined) callObserver("decode", input.byteLength);
+	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
 	const bytes = new Uint8Array(input);
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
 	if (bytes.byteLength > configured.maxBytes) {
@@ -1326,7 +1330,7 @@ export interface CanonicalExactDecoding {
  * @returns The decoded value and its exactness.
  */
 export function decodeCanonicalExactness(input: Uint8Array, limits: Partial<CanonicalLimits> = {}): CanonicalExactDecoding {
-	if (callObserver !== undefined) callObserver("decode", input.byteLength);
+	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
 	const bytes = new Uint8Array(input);
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
 	if (bytes.byteLength > configured.maxBytes) {
