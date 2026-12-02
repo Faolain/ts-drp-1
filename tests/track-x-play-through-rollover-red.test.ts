@@ -20,12 +20,11 @@ import {
 // the install drain replaces it in the new epoch. A recipient must never go deaf (G28), and a
 // move must not be lost: the Writer stays live and its move reaches the creator, as a replacement.
 //
-// The last case is an order no shipped harness uses: the Writer installs the successor and plays
-// before the creator adopts it. Its first rows reach the creator's sealed plane and are dropped;
-// its next move reaches the creator's new plane during the adoption, before the creator's
-// settlement fence, with a dependency the creator does not hold yet. The creator must stay live
-// and admit the Writer's rows once it holds them. It is skipped as a documented known limit
-// (decision row 60, option C); see the comment on the case.
+// The last case: the Writer installs the successor and plays before the creator's adoption
+// settles. Its first rows reach the creator's sealed plane and are dropped; its next move reaches
+// the creator's new plane during the adoption, before the creator's settlement fence, with a
+// dependency the creator does not hold yet. The creator must stay live and admit the Writer's rows
+// once it holds them (a guard of the order decision row 117 ships; see the comment on the case).
 
 const SETTLE_MS = 300;
 const RETRY_MS = 50;
@@ -296,21 +295,18 @@ it(
 	Math.max(600_000, STREAM_EPOCHS * 120_000)
 );
 
-// KNOWN LIMIT (decision row 60, option C; the owner chose to leave the code alone). Order: the
-// creator seals and its successor is exported before the creator adopts it; a Writer installs it
-// and plays, and the Writer's new-epoch row reaches the creator's new plane after activation and
-// before the adoption drain issues the creator's settlement fence. Its dependency (the Writer's
-// fence) was dropped by the sealed plane, so it waits as pending ingress, and the drain's issue
-// sizing (v3-live prospectiveCreatorRuntimeCensusOverhead, used before readiness is prepared)
-// requires no pending ingress: the creator's fence is refused and the creator goes terminal.
-// No shipped flow reaches it: the shipped pages and harnesses hand the offer to Writers only after
-// adoptCreatorSuccessor resolves, and a Writer has no other way to obtain the offer. The public
-// session API does not prevent it, though: sealEpoch already serves the successor material and
-// exportCreatorSuccessor returns the offer with no adoption precondition (RESULT section 13).
-// The fix, if wanted: option A, the readiness ingress hold taken atomically when the creator's
-// successor registration activates and held through the adoption tail (publication, settlement
-// drain, readiness), released on every path.
-it.skip("fixture-only order: a Writer that installs and plays before the creator adopts leaves the creator live", async () => {
+// Formerly a KNOWN LIMIT (decision row 60, option C). Order: the creator seals and its successor
+// is exported before the creator adopts it; a Writer installs it and plays, and the Writer's
+// new-epoch row reaches the creator's new plane after activation and before the adoption drain
+// issues the creator's settlement fence. When row 60 was recorded that row waited as pending
+// ingress, the drain's issue sizing (v3-live prospectiveCreatorRuntimeCensusOverhead) refused the
+// creator's fence, and the creator went terminal. It no longer reproduces at 36fd306a4 (this case
+// passes there). Decision row 117 (lag loop T3, option A) makes the order a shipped one: the
+// creator serves and announces its successor at activation, and its adoption holds the successor
+// plane's ingress from activation through the tail (publication, settlement drain, readiness), so
+// the row waits in the bounded input pool, outside pending ingress, and is admitted after the
+// tail. The case is kept as a guard of that order.
+it("fixture-only order: a Writer that installs and plays before the creator adopts leaves the creator live", async () => {
 	const state: { armed: boolean; rows: Rows; delivered: boolean } = { armed: false, rows: [], delivered: false };
 	// Once armed, the creator's first projection (its adoption's successor projection, before its
 	// settlement drain) delivers the Writer's rows as gossip.
