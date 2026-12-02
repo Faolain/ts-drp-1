@@ -3625,6 +3625,67 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/turnover-drained-scope-detached.qnt",
+			"modules": [
+				{
+					"main": "turnoverDrainedScopeDetached",
+					"step": "step",
+					"tests": [
+						"emptyDeletesTest",
+						"fixMissingEntriesTest",
+						"fixReappearTest",
+						"fixSteadyTest",
+						"memoryTest",
+						"preFixHeldTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"drainedDetached",
+								"reappeared"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"steadyDetached"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMemory",
+							"invariants": [
+								"fromRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initEmptyDeletes",
+							"invariants": [
+								"emptyRetains"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/protocol-v2/formal/ahe-v2-signed-envelope-variables.qnt",
 			"typecheckOnly": "no step and no run declarations"
 		},
