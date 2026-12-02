@@ -6100,7 +6100,7 @@
 							"kind": "violate",
 							"init": "initRawAdd",
 							"invariants": [
-								"ownerOnly"
+								"governedCalls"
 							]
 						},
 						{
@@ -6130,7 +6130,7 @@
 							"kind": "verify",
 							"init": "initRawAdd",
 							"invariants": [
-								"ownerOnly"
+								"governedCalls"
 							],
 							"maxSteps": 10,
 							"expect": "violation"

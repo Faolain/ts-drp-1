@@ -32,12 +32,14 @@
 //   splitPut  split, with `put`.
 //
 // Invariants:
-//   ownerOnly    every write to the control row is issued by its owner (retirement-control).
+//   governedCalls every raw call on the control row is one its module's ownership allowlist grants
+//                (tests/fixtures/idb-ownership-checker.ts): retirement-control may `add` and `put`,
+//                ahe-reclamation only `put`. So a birth (`add`) is issued only by the owner.
 //   oneBirth     the control is born at most once (a born control's incarnation never changes).
 //   noOverwrite  no birth replaces a control that exists (one born concurrently by the other path).
 //   safety = all three.
 // Expected: FIXED, putBirth and split hold safety (putBirth: inside one transaction a get-then-put is the
-// same as `add`; split: `add` is what refuses a stale absence); rawAdd violates ownerOnly only; splitPut
+// same as `add`; split: `add` is what refuses a stale absence); rawAdd violates governedCalls only; splitPut
 // violates noOverwrite and oneBirth.
 // Witnesses (violated = reachable in FIXED): neverStepBBirth, neverOriginalBirth, neverStepBRefused.
 //
@@ -46,7 +48,7 @@
 //   quint typecheck $F
 //   quint test $F $M --match 'Test$'
 //   quint run $F $M --init init --step step --invariant safety --max-samples 20000 --max-steps 12      # [ok]
-//   quint run $F $M --init initRawAdd --step step --invariant ownerOnly ...                            # violation
+//   quint run $F $M --init initRawAdd --step step --invariant governedCalls ...                        # violation
 //   quint run $F $M --init initSplitPut --step step --invariant noOverwrite ...                        # violation
 module aheControlBirthOwner {
   type Mutants = { rawAdd: bool, putBirth: bool, split: bool }
@@ -61,7 +63,7 @@ module aheControlBirthOwner {
   var bPhase: str            // "idle" | "planned" | "txn" | "done"
   var bPlanSeen: int         // step B's plan read (outside its transaction)
   var bTxnSeen: int          // step B's in-transaction re-read
-  var writers: Set[str]      // ghost: modules that issued a raw add/put on the control row
+  var calls: Set[(str, str)] // ghost: (module, raw call) issued on the control row
   var births: int            // ghost: births that took effect
   var overwrites: int        // ghost: births that replaced an existing control
   var bornBy: str            // ghost: "none" | "orig" | "stepB"
@@ -70,7 +72,7 @@ module aheControlBirthOwner {
 
   action initWith(mu: Mutants): bool = all {
     row' = 0, nextInc' = 1, lock' = "none", origSeen' = -1, bPhase' = "idle", bPlanSeen' = -1, bTxnSeen' = -1,
-    writers' = Set(), births' = 0, overwrites' = 0, bornBy' = "none", refused' = false, m' = mu,
+    calls' = Set(), births' = 0, overwrites' = 0, bornBy' = "none", refused' = false, m' = mu,
   }
   action init = initWith(FIXED)
   action initRawAdd = initWith({ ...FIXED, rawAdd: true })
@@ -81,7 +83,7 @@ module aheControlBirthOwner {
   // A birth write by `who` with `add` (fails when the row exists) or `put` (replaces it). Returns
   // whether the write took effect through the primed variables.
   action birthWrite(who: str, replace: bool, by: str): bool = all {
-    writers' = writers.union(Set(who)),
+    calls' = calls.union(Set((who, if (replace) "put" else "add"))),
     if (row != 0 and not(replace))
       // ConstraintError: the transaction aborts, nothing of it is written.
       all { row' = row, nextInc' = nextInc, births' = births, overwrites' = overwrites, bornBy' = bornBy,
@@ -97,13 +99,13 @@ module aheControlBirthOwner {
     lock == "none", origSeen == -1,
     lock' = "orig", origSeen' = row,
     row' = row, nextInc' = nextInc, bPhase' = bPhase, bPlanSeen' = bPlanSeen, bTxnSeen' = bTxnSeen,
-    writers' = writers, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
+    calls' = calls, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
   }
   action origWrite: bool = all {
     lock == "orig",
     lock' = "none", origSeen' = -1,
     if (origSeen == 0) birthWrite(OWNER, false, "orig")
-    else all { writers' = writers.union(Set(OWNER)), row' = row, nextInc' = nextInc, births' = births,
+    else all { calls' = calls.union(Set((OWNER, "put"))), row' = row, nextInc' = nextInc, births' = births,
       overwrites' = overwrites, bornBy' = bornBy, refused' = refused },
     bPhase' = bPhase, bPlanSeen' = bPlanSeen, bTxnSeen' = bTxnSeen, m' = m,
   }
@@ -113,14 +115,14 @@ module aheControlBirthOwner {
     bPhase == "idle",
     bPhase' = "planned", bPlanSeen' = row,
     row' = row, nextInc' = nextInc, lock' = lock, origSeen' = origSeen, bTxnSeen' = bTxnSeen,
-    writers' = writers, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
+    calls' = calls, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
   }
   // Step B's one strict transaction: re-read, then (unless refused) its control write.
   action bBegin: bool = all {
     bPhase == "planned", lock == "none",
     lock' = "stepB", bPhase' = "txn", bTxnSeen' = row,
     row' = row, nextInc' = nextInc, origSeen' = origSeen, bPlanSeen' = bPlanSeen,
-    writers' = writers, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
+    calls' = calls, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
   }
   action bWrite: bool = all {
     bPhase == "txn", lock == "stepB",
@@ -129,10 +131,10 @@ module aheControlBirthOwner {
     // The decision's control base: the in-transaction read (FIXED) or only the plan's (split).
     val stale = not(m.split) and bTxnSeen != bPlanSeen
     if (stale)
-      all { refused' = true, row' = row, nextInc' = nextInc, writers' = writers, births' = births,
+      all { refused' = true, row' = row, nextInc' = nextInc, calls' = calls, births' = births,
         overwrites' = overwrites, bornBy' = bornBy }
     else if (bPlanSeen == 0) birthWrite(who, m.putBirth, "stepB")
-    else all { writers' = writers.union(Set(who)), row' = row, nextInc' = nextInc, births' = births,
+    else all { calls' = calls.union(Set((who, "put"))), row' = row, nextInc' = nextInc, births' = births,
       overwrites' = overwrites, bornBy' = bornBy, refused' = refused },
     origSeen' = origSeen, bPlanSeen' = bPlanSeen, bTxnSeen' = bTxnSeen, m' = m,
   }
@@ -142,15 +144,16 @@ module aheControlBirthOwner {
     bPhase == "done",
     bPhase' = "idle", bPlanSeen' = -1, bTxnSeen' = -1,
     row' = row, nextInc' = nextInc, lock' = lock, origSeen' = origSeen,
-    writers' = writers, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
+    calls' = calls, births' = births, overwrites' = overwrites, bornBy' = bornBy, refused' = refused, m' = m,
   }
 
   action step = any { origBegin, origWrite, bPlan, bBegin, bWrite, bNext }
 
-  val ownerOnly: bool = writers.subseteq(Set(OWNER))
+  pure val GRANTED = Set((OWNER, "add"), (OWNER, "put"), (RECLAIMER, "put"))
+  val governedCalls: bool = calls.subseteq(GRANTED)
   val oneBirth: bool = births <= 1
   val noOverwrite: bool = overwrites == 0
-  val safety: bool = ownerOnly and oneBirth and noOverwrite
+  val safety: bool = governedCalls and oneBirth and noOverwrite
 
   // Witnesses (expected to be violated in FIXED: the states are reachable).
   val neverStepBBirth: bool = bornBy != "stepB"
@@ -167,7 +170,7 @@ module aheControlBirthOwner {
       .expect(bornBy == "stepB" and births == 1 and safety)
   run rawAddBreaksOwnershipOnlyTest =
     initWith({ ...FIXED, rawAdd: true }).then(bPlan).then(bBegin).then(bWrite)
-      .expect(bornBy == "stepB" and births == 1 and oneBirth and noOverwrite and not(ownerOnly))
+      .expect(bornBy == "stepB" and births == 1 and oneBirth and noOverwrite and not(governedCalls))
   run splitAddRefusesTest =
     initWith({ ...FIXED, split: true }).then(bPlan).then(origBegin).then(origWrite).then(bBegin).then(bWrite)
       .expect(refused and births == 1 and overwrites == 0 and safety)
