@@ -1324,13 +1324,21 @@ async function beginReceivedRecoveryTurnoverPasses(input: ReceivedTurnoverPassIn
 		edge: undefined, settled: input.settle !== true, drained: false, done: false, retired: []};
 }
 
-/** One original turnover pass (one sealed census, one reconciliation). Sets `state.done` at the end.
+/**
+ * One original turnover pass (one sealed census, one reconciliation). Sets `state.done` at the end.
  * The pass is one job for parsing: its steps read the same retained facts again and again (each step
  * reads them itself, as before), and an exact-byte decode scope parses each byte string once for the
  * pass. Parsing only: every read, comparison, authentication and charge still runs; the scope closes
- * with the pass, so no parse outlives it. */
-async function runReceivedRecoveryTurnoverPass(input: ReceivedTurnoverPassInput, state: ReceivedTurnoverPassState,
-	seal: () => Promise<ReceivedRecoverySeal | undefined>): Promise<void> {
+ * with the pass, so no parse outlives it.
+ * @param input - The pass's owners and context.
+ * @param state - The passes' progress.
+ * @param seal - Seals this pass's census.
+ */
+async function runReceivedRecoveryTurnoverPass(
+	input: ReceivedTurnoverPassInput,
+	state: ReceivedTurnoverPassState,
+	seal: () => Promise<ReceivedRecoverySeal | undefined>
+): Promise<void> {
 	const closeDecodeScope = openCanonicalDecodeScope();
 	try {
 		await runReceivedRecoveryTurnoverPassScoped(input, state, seal);
@@ -1339,8 +1347,11 @@ async function runReceivedRecoveryTurnoverPass(input: ReceivedTurnoverPassInput,
 	}
 }
 
-async function runReceivedRecoveryTurnoverPassScoped(input: ReceivedTurnoverPassInput, state: ReceivedTurnoverPassState,
-	seal: () => Promise<ReceivedRecoverySeal | undefined>): Promise<void> {
+async function runReceivedRecoveryTurnoverPassScoped(
+	input: ReceivedTurnoverPassInput,
+	state: ReceivedTurnoverPassState,
+	seal: () => Promise<ReceivedRecoverySeal | undefined>
+): Promise<void> {
 	const { source, context } = input;
 	const pass = state.pass;
 	state.pass = pass + 1;

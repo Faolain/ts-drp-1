@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { closeLongRooms, runLongRoom } from "./fixtures/track-m-apps/app-long-room.js";
+import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
 
 const EPOCHS = 6;
 const MOVES = 3;
@@ -59,15 +60,15 @@ const probe = vi.hoisted(() => ({
 
 // Each reconciliation runs in its own async context (one AsyncLocalStorage per test process).
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original = await importOriginal<typeof RollbackData>();
 	const { AsyncLocalStorage } = await import("node:async_hooks");
 	const storage = new AsyncLocalStorage<unknown>();
-	probe.current = () => storage.getStore();
+	probe.current = (): unknown => storage.getStore();
 	return {
 		...original,
 		reconcileCreatorReceivedSnapshotRecoveryRoles: (
 			...args: Parameters<typeof original.reconcileCreatorReceivedSnapshotRecoveryRoles>
-		) => {
+		): ReturnType<typeof original.reconcileCreatorReceivedSnapshotRecoveryRoles> => {
 			const tally = (): Tally => ({ calls: 0, bytes: 0, repeatCalls: 0, repeatBytes: 0 });
 			const pass = {
 				seq: probe.passes.length,
@@ -89,7 +90,10 @@ afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
 });
 
-/** The first product frames below the codec, for the verbose call-site breakdown. */
+/**
+ * The first product frames below the codec, for the verbose call-site breakdown.
+ * @returns The frames, innermost first.
+ */
 function site(): string {
 	const limit = Error.stackTraceLimit;
 	Error.stackTraceLimit = 14;
@@ -101,12 +105,17 @@ function site(): string {
 		.map((line) => line.trim())
 		.filter((line) => !line.includes("received-turnover-pass-exact-bytes") && !line.includes("/canonical/"))
 		.slice(0, 5)
-		.map((line) => line.replace(/^at /u, "").replace(/\(.*\/packages\//u, "(").replace(/\(file:\/\/.*\/packages\//u, "("))
+		.map((line) =>
+			line
+				.replace(/^at /u, "")
+				.replace(/\(.*\/packages\//u, "(")
+				.replace(/\(file:\/\/.*\/packages\//u, "(")
+		)
 		.join(" < ");
 }
 
 it("a steady received turnover pass decodes each exact byte string once", async () => {
-	observeCanonicalCalls((kind, byteLength, bytes) => {
+	observeCanonicalCalls((kind, byteLength, bytes): void => {
 		const pass = probe.current?.() as Pass | undefined;
 		if (pass === undefined) return;
 		const key = createHash("sha256").update(bytes).digest("base64");
@@ -130,9 +139,9 @@ it("a steady received turnover pass decodes each exact byte string once", async 
 	let inner: unknown;
 	Object.defineProperty(globalThis, "__warmProofEvent", {
 		configurable: true,
-		get: () =>
+		get: (): unknown =>
 			typeof inner === "function"
-				? (event: unknown) => {
+				? (event: unknown): unknown => {
 						const pass = probe.current?.() as Pass | undefined;
 						const e = event as Record<string, unknown> | null;
 						if (pass !== undefined && e !== null && typeof e === "object" && e.kind === "room-retention-pass") {
@@ -142,7 +151,7 @@ it("a steady received turnover pass decodes each exact byte string once", async 
 						return (inner as (event: unknown) => unknown)(event);
 					}
 				: inner,
-		set: (value: unknown) => {
+		set: (value: unknown): void => {
 			inner = value;
 		},
 	});
@@ -160,7 +169,7 @@ it("a steady received turnover pass decodes each exact byte string once", async 
 		if (descriptor === undefined) Reflect.deleteProperty(globalThis, "__warmProofEvent");
 		else Object.defineProperty(globalThis, "__warmProofEvent", descriptor);
 	}
-	const kb = (bytes: number) => Math.round(bytes / 1024);
+	const kb = (bytes: number): number => Math.round(bytes / 1024);
 	const rows = (probe.passes as Pass[]).map((pass) => ({
 		seq: pass.seq,
 		epoch: pass.epoch,

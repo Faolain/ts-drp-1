@@ -29,7 +29,7 @@ function counted(): { readonly parses: number[] } {
 	return { parses };
 }
 
-const sample = () =>
+const sample = (): Uint8Array =>
 	encodeCanonical({
 		kind: "generation",
 		epoch: 7,

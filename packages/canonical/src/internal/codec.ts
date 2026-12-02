@@ -1346,8 +1346,12 @@ const decodeScopeEntries = new Map<string, DecodeScopeEntry>();
 let decodeScopeBytes = 0;
 let decodeScopes = 0;
 
-/** A private copy of a value the decoder produced (its domain only: null-prototype objects, arrays,
- * maps, sets, bytes and typed arrays; strings and numbers are immutable and shared). */
+/**
+ * A private copy of a value the decoder produced (its domain only: null-prototype objects, arrays,
+ * maps, sets, bytes and typed arrays; strings and numbers are immutable and shared).
+ * @param value - A decoder output.
+ * @returns Its private copy.
+ */
 function copyDecoded(value: unknown): unknown {
 	if (value === null || typeof value !== "object") return value;
 	if (value instanceof Uint8Array) return value.slice();
@@ -1366,16 +1370,26 @@ function copyDecoded(value: unknown): unknown {
 		for (const item of value) output.add(copyDecoded(item));
 		return output;
 	}
-	if (value instanceof Float32Array || value instanceof Float64Array || value instanceof Int32Array ||
-		value instanceof Uint32Array) return value.slice();
+	if (
+		value instanceof Float32Array ||
+		value instanceof Float64Array ||
+		value instanceof Int32Array ||
+		value instanceof Uint32Array
+	)
+		return value.slice();
 	const output = Object.create(null) as Record<string, unknown>;
 	for (const key of Object.keys(value)) output[key] = copyDecoded((value as Record<string, unknown>)[key]);
 	return output;
 }
 
-/** The scoped parse of `input` under `limits` (a hit, or a fresh parse it retains), or undefined when the
+/**
+ * The scoped parse of `input` under `limits` (a hit, or a fresh parse it retains), or undefined when the
  * ordinary decode must decide (outside the scope's bounds, or a parse footprint the limits refuse).
- * A fresh parse uses the caller's limits and throws exactly as the ordinary decode. */
+ * A fresh parse uses the caller's limits and throws exactly as the ordinary decode.
+ * @param input - Canonical bytes.
+ * @param limits - The caller's resource-limit overrides.
+ * @returns The decoded value and its exactness, or undefined.
+ */
 function scopedDecode(input: Uint8Array, limits: Partial<CanonicalLimits>): CanonicalExactDecoding | undefined {
 	if (!(input instanceof Uint8Array)) return undefined;
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
@@ -1396,15 +1410,23 @@ function scopedDecode(input: Uint8Array, limits: Partial<CanonicalLimits>): Cano
 	if (reader.offset !== bytes.byteLength) {
 		throw new CanonicalDecodingError("trailing bytes after canonical value");
 	}
-	const exact = reader.exact && bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
-		reader.items <= DEFAULT_LIMITS.maxItems && stats.maxDepth <= DEFAULT_LIMITS.maxDepth;
+	const exact =
+		reader.exact &&
+		bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
+		reader.items <= DEFAULT_LIMITS.maxItems &&
+		stats.maxDepth <= DEFAULT_LIMITS.maxDepth;
 	if (known !== undefined) {
 		decodeScopeEntries.delete(key);
 		decodeScopeBytes -= known.bytes.byteLength;
 	}
-	if (decodeScopeEntries.size < DECODE_SCOPE_MAX_ENTRIES && decodeScopeBytes + bytes.byteLength <= DECODE_SCOPE_MAX_BYTES) {
-		decodeScopeEntries.set(key, Object.freeze({ bytes, value: copyDecoded(value), exact, items: reader.items,
-			maxDepth: stats.maxDepth }));
+	if (
+		decodeScopeEntries.size < DECODE_SCOPE_MAX_ENTRIES &&
+		decodeScopeBytes + bytes.byteLength <= DECODE_SCOPE_MAX_BYTES
+	) {
+		decodeScopeEntries.set(
+			key,
+			Object.freeze({ bytes, value: copyDecoded(value), exact, items: reader.items, maxDepth: stats.maxDepth })
+		);
 		decodeScopeBytes += bytes.byteLength;
 	}
 	return Object.freeze({ value, exact });
@@ -1757,8 +1779,7 @@ function hashMemoKey(domain: string, parts: readonly Uint8Array[], minBytes = HA
 			b = Math.imul(b ^ part[index]!, 0x85ebca6b) ^ (b >>> 13);
 		}
 	}
-	return total < minBytes || total > HASH_MEMO_MAX_ENTRY_BYTES
-		? undefined : `${key}\u0000${a >>> 0}.${b >>> 0}`;
+	return total < minBytes || total > HASH_MEMO_MAX_ENTRY_BYTES ? undefined : `${key}\u0000${a >>> 0}.${b >>> 0}`;
 }
 
 function sameMemoBytes(left: Uint8Array, right: Uint8Array): boolean {
