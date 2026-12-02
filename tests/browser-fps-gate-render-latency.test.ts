@@ -18,9 +18,21 @@ const healthyPage = {
 const pages = { creator: healthyPage, member: healthyPage };
 const chromium = fpsThresholds("chromium", "grid");
 
-const histogram = (count: number, p95: number | null) => ({ count, p50: p95, p95, p99: p95, max: p95 });
-/** Grid's app report as the summary records it (summary.app). */
-const gridReport = (memberToCreator: ReturnType<typeof histogram>, creatorToMember: ReturnType<typeof histogram>) => ({
+interface Histogram {
+	readonly count: number;
+	readonly p50: number | null;
+	readonly p95: number | null;
+	readonly p99: number | null;
+	readonly max: number | null;
+}
+const histogram = (count: number, p95: number | null): Histogram => ({ count, p50: p95, p95, p99: p95, max: p95 });
+/**
+ * Grid's app report as the summary records it (summary.app).
+ * @param memberToCreator - Member blocks rendered at the creator.
+ * @param creatorToMember - Creator blocks rendered at the member.
+ * @returns The report's render latency section.
+ */
+const gridReport = (memberToCreator: Histogram, creatorToMember: Histogram): Readonly<Record<string, unknown>> => ({
 	blockPlacementToRemoteRenderMs: { memberBlocksAtCreator: memberToCreator, creatorBlocksAtMember: creatorToMember },
 });
 

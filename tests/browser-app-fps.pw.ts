@@ -14,7 +14,7 @@ import {
 	type ThrottleMode,
 	type WorkerTimelines,
 } from "./fixtures/realtime-probe/cpu-throttle.js";
-import { evaluateGate } from "./fixtures/realtime-probe/fps-gate.js";
+import { evaluateGate, remoteRenderP95, renderLatencyGated } from "./fixtures/realtime-probe/fps-gate.js";
 import { FixedHistogram, installRealtimeProbe } from "./fixtures/realtime-probe/page-probe.js";
 import {
 	MovementDirection,
@@ -26,7 +26,11 @@ import {
 	installHarnessBridgeGuard,
 	installServedRolloverObservation,
 } from "./fixtures/realtime-probe/served-rollover-observation.js";
-import { FPS_THRESHOLDS_STATUS, fpsThresholds } from "./fixtures/realtime-probe/thresholds.js";
+import {
+	FPS_THRESHOLDS_STATUS,
+	fpsThresholds,
+	RENDER_LATENCY_P95_BOUND_MS,
+} from "./fixtures/realtime-probe/thresholds.js";
 
 // Browser app FPS gate. In real browsers (Chromium, Firefox, WebKit; playwright.browser-app-fps.config.ts),
 // the SHIPPED Grid, Canvas and Chat pages, served by their own dev servers with real browser networking,
@@ -1127,6 +1131,8 @@ for (const app of APPS)
 			injectBlock: INJECT === "" ? null : { ms: INJECT_MS, everyFrames: INJECT_EVERY },
 			cadenceMs: { drain: DRAIN_MS, move: MOVE_MS, place: PLACE_MS, paint: PAINT_MS, chat: CHAT_MS },
 			memberRolloverIssueBoundMs: APP_MEMBER_ROLLOVER_ISSUE_BOUND_MS,
+			// Grid at 1x Chromium: block placement to remote render p95, each direction, at most this (or the gate fails).
+			renderLatencyP95BoundMs: renderLatencyGated(browserName, CPU_THROTTLE, app) ? RENDER_LATENCY_P95_BOUND_MS : null,
 			rolloverWindowTailMs: ROLLOVER_TAIL_MS,
 			thresholdsStatus: FPS_THRESHOLDS_STATUS,
 			cpuThrottle:
@@ -1378,7 +1384,9 @@ for (const app of APPS)
 				if (!throttleSelfCheck.passed) instrument.push(`throttle self-check: ${throttleSelfCheck.failures.join("; ")}`);
 			}
 			const thresholds = fpsThresholds(browserName, app);
-			const verdict = evaluateGate(pages, thresholds, memberOverBound, instrument);
+			const appReport = { ...driver.report(meter), name: app };
+			const render = renderLatencyGated(browserName, CPU_THROTTLE, app) ? remoteRenderP95(appReport) : null;
+			const verdict = evaluateGate(pages, thresholds, memberOverBound, instrument, render);
 			summary = {
 				...configuration,
 				playMs,
@@ -1393,7 +1401,7 @@ for (const app of APPS)
 				stageBrackets: meter.stages,
 				pages,
 				rolloverIssueLatency,
-				app: { ...driver.report(meter), name: app },
+				app: appReport,
 				successorDelivery: delivery,
 				settlementBatch,
 				harnessBridgeViolations: violations,
