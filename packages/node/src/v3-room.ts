@@ -7245,6 +7245,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		authorSequence: number;
 		epoch: number;
 		frontierDisplaced: boolean;
+		/** The room of an external source row (a migration's source room); absent for an own row. */
+		sourceObjectId?: string;
 		intents: readonly Readonly<{
 			logicalTime: number;
 			operation: Readonly<Record<string, unknown>>;
@@ -7705,7 +7707,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @returns Completer for original fence fields, after the original source validation/read ordering.
 	 */
 	const mergedSettlementPlan = (
-		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "vertexDigest">[],
+		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
 		current: RoomSettlementPlan | null,
 		inheritances: ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>> = new Map(),
 		prunedSources: ReadonlySet<number> = new Set(),
@@ -7738,10 +7740,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				inheritance === undefined ? (expired ? "expire" : settlementDisposition(source)) : "inherited";
 			if (disposition === undefined) continue;
 			const sourceDigest = bytes(source.vertexDigest);
-			const sourceObjectId =
-				inheritance === undefined && sourceMaterial !== undefined
-					? migrationInviteAuthority(sourceMaterial).objectId
-					: undefined;
+			// The entry names the room of its own row, as the scan reports it: the migration's source room for
+			// a row of the displaced source's store, none for a row of this room. Never the session's: a
+			// redirected session keeps its source invite for life, but only its first target plane scans the
+			// source room; later planes scan its own rows (a custody fence that missed its Cut, an own move).
+			if (
+				source.sourceObjectId !== undefined &&
+				(sourceMaterial === undefined || migrationInviteAuthority(sourceMaterial).objectId !== source.sourceObjectId)
+			)
+				throw new TypeError("v3 room displaced source room is not this room's migration source");
+			const sourceObjectId = inheritance === undefined ? source.sourceObjectId : undefined;
 			if (sourceDigest.byteLength !== 32) throw new TypeError("v3 room displaced source digest is invalid");
 			if (
 				prior !== undefined &&

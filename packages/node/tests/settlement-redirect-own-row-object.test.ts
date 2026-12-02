@@ -212,4 +212,20 @@ describe("settlement plan on a redirected session: an own row's entry names no s
 		]);
 		expect(shape(merged)).toEqual([`3:rebase obj=${SOURCE_ROOM}`]);
 	});
+
+	it("refuses a scanned external row that names a room other than this session's migration source", async () => {
+		const plan: Plan = Object.freeze({ entries: Object.freeze([]), fenceSequence: null, revision: 0, scope });
+		await expect(
+			merge(plan, 1, [
+				{
+					sequence: 3,
+					epoch: 0,
+					digest: digest(0x03),
+					frontierDisplaced: false,
+					moves: 1,
+					sourceObjectId: "peer:other-room",
+				},
+			])
+		).rejects.toThrow("v3 room displaced source room is not this room's migration source");
+	});
 });

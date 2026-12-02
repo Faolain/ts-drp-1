@@ -912,6 +912,10 @@ type V3RebaseSource = Readonly<{
 	/** The creator's signed settlement frontier classifies this row displaced: its epoch closed without
 	 * it, so it can never be admitted (the settlement window may expire it). */
 	readonly frontierDisplaced: boolean;
+	/** The room of an external source row: the displaced source's own (a migration's source room), as the
+	 * row's scope names it. Absent for a row of this plane's own object. A settlement entry names exactly
+	 * this room (sourceObjectId), as the replacement owner requires. */
+	readonly sourceObjectId?: string;
 	issueReplacement(
 		input: V3LocalIssueInput & Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]> }>
 	): Promise<V3LocalIssueResult>;
@@ -19636,6 +19640,10 @@ async function readRebaseOutbox(
 				selected.authenticated.admitted.epoch, selected.row.authorSequence, settlementFrontier.terminalThrough),
 		intents: ObjectFreeze(intents),
 		vertexDigest: selected.authenticated.digest,
+		// The same test as the replacement owner's (externalSource in prepareReplacement and issueReplacement).
+		...(selected.row.scope.objectId === registration.issuanceScope.objectId
+			? {}
+			: { sourceObjectId: selected.row.scope.objectId }),
 	};
 	const heldSource = selected;
 	if (selected.authenticated.admitted.settlementSource !== undefined) {
