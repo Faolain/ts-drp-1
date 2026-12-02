@@ -688,12 +688,27 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			unsubscribe();
 			const pendingAtDelivery = settledAt === undefined;
 			const deliveredAt = performance.now();
+			// Decision row 118: the lull's maintenance step boundaries ("recovery-pool-lull-step" of a
+			// pass or the ledger decision; not the readiness capture, which runs in the last step's
+			// slot) that started between the delivery and the last delivered row's admission.
+			const events = env.events ?? [];
+			const deliveredIndex = events.length;
+			const steps = (from: number, to: number): number =>
+				events
+					.slice(from, to)
+					.filter((event) => event.kind === "recovery-pool-lull-step" && event.step !== "capture").length;
+			let settledIndex: number | undefined;
+			void lull.then(
+				() => (settledIndex = events.length),
+				() => (settledIndex = events.length)
+			);
 			const remote =
 				rows.length === 0
 					? undefined
 					: deliver(rows).then((ms) => ({
 							ms,
 							settledAfterLull: settledAt === undefined ? false : performance.now() >= settledAt,
+							stepsBeforeAdmission: steps(deliveredIndex, events.length),
 						}));
 			const localIssuedDuringLull = settledAt === undefined;
 			const localStarted = performance.now();
@@ -702,7 +717,9 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				.then(() => ({ ms: performance.now() - localStarted, settledAt: performance.now() }));
 			const [result, remoteResult, localResult] = await Promise.all([lull, remote, local]);
 			const lullEnd = settledAt ?? performance.now();
+			const lullStepsAfterDelivery = steps(deliveredIndex, settledIndex ?? events.length);
 			return {
+				lullStepsAfterDelivery,
 				ms: lullEnd - started,
 				kind: kindOf(result),
 				selected,
