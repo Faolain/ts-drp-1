@@ -675,6 +675,86 @@ it("a drain publishes its accepted rows from one outbox page per walk: N and 2N 
 	).toEqual([0, 0]);
 }, 1_500_000);
 
+// perf/prepare-pending-keyed-cell (lag loop T2). A member installing behind the creator holds a foreign row as
+// pending ingress while its drain runs: the creator's next-epoch rows reach it before its install (refused on the
+// old plane), and the first one after the install waits for its missing parent. The drain's preparation turn
+// refused its hold's unchanged-census cell whenever pending ingress was non-empty, so every check of the turn was a
+// complete census (diag/c5d-prepdep 5b4191cb, 4x gate loop: all three checks of each such turn took the complete
+// held census, 172 ms each, 0.77 s per affected install). Here the creator's first two rows of the new epoch are
+// made while the Writer is still behind; only the second reaches the Writer, as soon as it has installed, so it
+// waits for its missing parent through the drain (this scripted wire repairs nothing). Two chunks of displaced rows
+// make sure at least one preparation turn seals with it.
+async function pendingDrainCost(count: number) {
+	const restore = await installEnvironment("node", () => undefined);
+	const directory = mkdtempSync(join(tmpdir(), "app-rollover-pending-drain-cost-"));
+	directories.push(directory);
+	try {
+		const { creator, writer } = await openPair(directory);
+		const wire = successorWire(() => [creator, writer] as const);
+		const rows = rowWire(creator, writer);
+		const ordinal = { next: 0 };
+		let epoch = 0;
+		try {
+			while (epoch < 2) {
+				epoch = await rollCreator(creator, rows.toWriter, ordinal);
+				await wire.caughtUp(epoch);
+				await rows.toWriter();
+			}
+			for (let k = 0; k < count; k++) await writer.issue(epoch, k);
+			const before = readV3SettlementWorkCounts();
+			// The Writer stays behind while the creator rolls and makes two rows of its new epoch.
+			await wire.pause();
+			const next = await rollCreator(creator, rows.toWriter, ordinal);
+			await creatorMove(creator, ordinal);
+			await creatorMove(creator, ordinal);
+			const ahead = (await creator.published(null)).filter((row) => rowValue(row).epoch === next);
+			expect(ahead.length, "the creator's rows of its new epoch").toBeGreaterThanOrEqual(2);
+			const orphan = ahead.at(-1)!;
+			epoch = next;
+			wire.resume();
+			// The second row reaches the Writer as soon as it has installed; its parent never does.
+			const deadline = performance.now() + 600_000;
+			while (((await writer.authorityEpoch()) ?? 0) < epoch) {
+				if (performance.now() > deadline) throw new Error("the Writer did not install the creator's epoch");
+				await sleep(1);
+			}
+			await writer.inject([orphan]);
+			await wire.caughtUp(epoch, 1_200_000);
+			const plan = await waitFor(
+				"every displaced row is replaced",
+				async () => (await writer.settlementAudit()).dispositions,
+				(dispositions) => (dispositions.rebase ?? 0) >= count,
+				600_000
+			);
+			const after = readV3SettlementWorkCounts();
+			const work = {
+				preparationTurns: after.preparationTurns - before.preparationTurns,
+				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
+				pendingPreparationTurns: after.pendingPreparationTurns - before.pendingPreparationTurns,
+				pendingPreparationTurnCensusReads: after.pendingPreparationTurnCensusReads - before.pendingPreparationTurnCensusReads,
+			};
+			const result = { count, plan, work };
+			process.stdout.write(`PENDING_DRAIN_COST ${JSON.stringify(result)}\n`);
+			return result;
+		} finally {
+			await wire.stop();
+		}
+	} finally {
+		restore();
+	}
+}
+
+it("a drain's preparation turn holding pending ingress classifies its census once", async () => {
+	const measured = await pendingDrainCost(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
+	expect(measured.plan.rebase, "replaced rows").toBe(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
+	expect(measured.work.pendingPreparationTurns, "preparation turns sealed with pending ingress").toBeGreaterThanOrEqual(1);
+	// Complete census reads per such turn: the seal only (the seal and every check before).
+	expect(measured.work.pendingPreparationTurnCensusReads, "complete census reads by turns holding pending ingress").toBe(
+		measured.work.pendingPreparationTurns
+	);
+	expect(measured.work.preparationTurnCensusReads, "complete census reads per preparation turn").toBe(measured.work.preparationTurns);
+}, 1_500_000);
+
 // Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the
 // drain's reused preparation checks must equal the complete census byte for byte, and the drain still
 // replaces every row.

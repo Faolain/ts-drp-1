@@ -6767,7 +6767,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	// eligible for its unchanged-census cell, so each check classified the whole census again, every active
 	// source included. The seal, the eligibility and the cell are the actual production text; only the
 	// complete census read, the native reservation and the storage probe are controlled.
-	function activeTurn(rows: number, foreignSource = false) {
+	function activeTurn(rows: number, foreignSource = false, pendingEntries = 0) {
 		const s = turnSeam ??= seam(), cell = cellInputs(), capability = {}, registry = new WeakMap();
 		const sealFn = s.fn("sealCreatorRecoveryDependencies");
 		const found = (predicate: (node: ts.Node) => boolean): ts.Node[] => {
@@ -6795,7 +6795,16 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		cell.pages.push({rows: sources.map(({row}) => ({authorSequence: row.authorSequence, digest: Uint8Array.from(row.digest)}))});
 		// The drain's rebase snapshot: frozen, bound by identity like the hold's live() binds it.
 		cell.registration.rebaseSnapshot = Object.freeze([...sources]); cell.registration.rebaseCursor = undefined;
-		const runtime = {...cell.runtime, rebaseSnapshot: cell.registration.rebaseSnapshot, rebaseCursor: undefined};
+		// Foreign rows the plane holds as pending ingress (retainPendingIngress: frozen entries, keyed by digest),
+		// captured by the turn's runtime exactly as captureCreatorRecoveryRuntime captures them (sorted by digest).
+		const pending = Array.from({length: pendingEntries}, (_, index) => [`p${index}`, Object.freeze({
+			evidence: {authenticated: {digest: `p${index}`, author: "creator"}, exactCanonicalPreimageBytes: bytes(index + 301, 40),
+				signature: bytes(index + 401, 64), transportSender: "creator"},
+			pendingByteCharge: 110 + index})] as const);
+		for (const [digest, entry] of pending) cell.registration.pendingIngress.set(digest, entry);
+		cell.registration.pendingIngressBytes = pending.reduce((sum, [, entry]) => sum + entry.pendingByteCharge, 0);
+		const runtime = {...cell.runtime, rebaseSnapshot: cell.registration.rebaseSnapshot, rebaseCursor: undefined,
+			pendingIngress: [...pending], pendingIngressBytes: cell.registration.pendingIngressBytes};
 		const classifiedAuthorization = cell.registration.authorization;
 		const state = {captures: 0, probes: 0, probeCurrent: true};
 		const probe = Object.freeze({checkCurrent: async () => {state.probes++; return state.probeCurrent;}});
@@ -6840,10 +6849,14 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 					captured.pages.push({afterKey: null, bytes: encodeCanonical(cell.pages)}); captured.retainedBytes = 1;
 					if (held !== undefined) captured.nativeCurrent = probe;
 				}
-				return encodeCanonical({nativeIssuance: cell.native, classifiedPages: encodeCanonical(cell.pages)});
+				// Each pending entry is authenticated again and carried as a root, from its exact evidence bytes.
+				const pendingRoots = [...cell.registration.pendingIngress].map(([digest, entry]) => ({digest,
+					preimage: entry.evidence.exactCanonicalPreimageBytes, signature: entry.evidence.signature, charge: entry.pendingByteCharge}));
+				return encodeCanonical({nativeIssuance: cell.native, classifiedPages: encodeCanonical(cell.pages),
+					...(pendingRoots.length === 0 ? {} : {pendingRoots})});
 			},
 		});
-		return {open, state, cell, sources};
+		return {open, state, cell, sources, pending};
 	}
 	// The five checks after the seal: the borrow, the turn's checkWhile pair, the preparation's nested pair.
 	const turnChecks = async (facts: {check(): Promise<void>}) => {for (let k = 0; k < 5; k++) await facts.check();};
@@ -6908,6 +6921,43 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		const foreign = activeTurn(4, true), {facts} = await foreign.open();
 		await turnChecks(facts);
 		expect(foreign.state.captures, "a foreign-object source: every check is the complete census").toBe(6);
+	});
+	// perf/prepare-pending-keyed-cell (lag loop T2). A member that installs behind the creator holds foreign rows as
+	// pending ingress during its drain: the creator's next-epoch rows arrive before the install (refused on the old
+	// plane), and the first one after it waits for its missing parent. The hold refused its cell whenever pending
+	// ingress was non-empty, so each check of such a turn was a complete census (diag/c5d-prepdep 5b4191cb, 4x gate
+	// loop: every turn whose seal saw pending ingress took completeHeld for all three checks, 172 ms each, 0.77 s per
+	// affected install). The turn's live() binds the pending set by identity, count and bytes (pendingCurrent); the
+	// cell keys each entry's evidence bytes too, so unchanged pending ingress needs no new classification.
+	it("a drain's preparation turn holding pending ingress classifies its census once, for 1 and 2 pending entries", async () => {
+		for (const entries of [1, 2]) {
+			const turn = activeTurn(4, false, entries), {facts} = await turn.open();
+			await turnChecks(facts);
+			expect(turn.state.captures, `${entries} pending: complete census classifications per turn (the seal only)`).toBe(1);
+		}
+	});
+	it("a pending entry changed, replaced, added or removed between the seal and a later check forces the complete census", async () => {
+		type Turn = ReturnType<typeof activeTurn>;
+		const first = (turn: Turn) => turn.pending[0]!;
+		const changes: Record<string, (turn: Turn) => void> = {
+			"pending preimage byte": turn => {first(turn)[1].evidence.exactCanonicalPreimageBytes[2] ^= 1;},
+			"pending signature byte": turn => {first(turn)[1].evidence.signature[7] ^= 1;},
+			"pending entry replaced by an equal copy": turn => {
+				const [digest, entry] = first(turn); turn.cell.registration.pendingIngress.set(digest, Object.freeze({...entry}));},
+			"pending entry added": turn => {
+				turn.cell.registration.pendingIngress.set("p9", first(turn)[1]); turn.cell.registration.pendingIngressBytes += first(turn)[1].pendingByteCharge;},
+			"pending entry removed": turn => {
+				turn.cell.registration.pendingIngress.delete(first(turn)[0]); turn.cell.registration.pendingIngressBytes -= first(turn)[1].pendingByteCharge;},
+			"pending byte total": turn => {turn.cell.registration.pendingIngressBytes += 1;},
+		};
+		for (const [change, apply] of Object.entries(changes)) {
+			const turn = activeTurn(4, false, 1), {facts} = await turn.open();
+			await facts.check(); await facts.check();
+			const captures = turn.state.captures;
+			apply(turn);
+			await facts.check().catch(() => undefined);
+			expect(turn.state.captures - captures, `${change}: the next check is the complete census`).toBe(1);
+		}
 	});
 });
 

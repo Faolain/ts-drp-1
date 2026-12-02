@@ -5412,6 +5412,9 @@ const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, reco
 	// A drain's batched preparation turns (withActiveRebaseDependencies with a source batch), and the
 	// complete census reads their own holds made (each one classifies every active source again).
 	preparationTurns: 0, preparationTurnCensusReads: 0,
+	// The preparation turns whose seal captured pending ingress (foreign rows waiting for a missing parent),
+	// and the complete census reads their holds made.
+	pendingPreparationTurns: 0, pendingPreparationTurnCensusReads: 0,
 	// Native replacement custody checks (LocalReplacementCustody.check: the AHE head, every held
 	// reservation and the whole-floor image read again), wherever they are made.
 	replacementCustodyChecks: 0,
@@ -5425,6 +5428,8 @@ const v3SettlementWorkCounts = {dependencyTurns: 0, recoveryCensusReads: 0, reco
 	publicationMarks: 0, publicationTasksOverOneRow: 0};
 // The complete census reads each recovery close hold made (its seal and every full check), by hold.
 const recoveryCloseHoldCensusReads = new WeakMap<CreatorSnapshotRecoveryCloseHold, () => number>();
+// The pending ingress entries each recovery close hold's runtime captured at its seal, by hold (observation only).
+const recoveryCloseHoldPendingAtSeal = new WeakMap<CreatorSnapshotRecoveryCloseHold, number>();
 export function readV3SettlementWorkCounts(): Readonly<typeof v3SettlementWorkCounts> {
 	return ObjectFreeze({...v3SettlementWorkCounts});
 }
@@ -13764,6 +13769,7 @@ async function sealCreatorRecoveryDependencies(
 		let unchangedHeldCensus: ReturnType<typeof prepareCreatorUnchangedHeldCensusRead>;
 		const capability = ObjectFreeze({});
 		recoveryCloseHoldCensusReads.set(capability, () => completeCensusReads);
+		recoveryCloseHoldPendingAtSeal.set(capability, pendingIngress.length);
 		recoveryCloseHolds.set(capability, {
 			kind: "full-census",
 			...(ownedReceivedAppend === undefined ? {} : {receivedAppend: ownedReceivedAppend}),
@@ -14100,11 +14106,16 @@ async function withActiveRebaseDependencies(
 		primary = error;
 	}
 	const turnCensusReads = turnHold === undefined ? undefined : recoveryCloseHoldCensusReads.get(turnHold)?.();
+	const turnPendingAtSeal = turnHold === undefined ? 0 : (recoveryCloseHoldPendingAtSeal.get(turnHold) ?? 0);
 	if (turnCensusReads !== undefined) {
 		v3SettlementWorkCounts.dependencyTurnCensusReads += turnCensusReads;
 		if (ArrayIsArray(selected)) {
 			v3SettlementWorkCounts.preparationTurns += 1;
 			v3SettlementWorkCounts.preparationTurnCensusReads += turnCensusReads;
+			if (turnPendingAtSeal !== 0) {
+				v3SettlementWorkCounts.pendingPreparationTurns += 1;
+				v3SettlementWorkCounts.pendingPreparationTurnCensusReads += turnCensusReads;
+			}
 		}
 		v3SettlementWorkCounts.maxDependencyTurnCensusReads = Math.max(
 			v3SettlementWorkCounts.maxDependencyTurnCensusReads,
