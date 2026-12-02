@@ -35,7 +35,11 @@ const SELECTOR = { objectId: CURRENT.scope.objectId };
 // A padded witness stands in for a real closed membership (its packed vertex digests and local witnesses run to KBs);
 // the default (no padding) keeps the fixture's original bytes.
 const membershipBytes = (epoch: number, padding = 0): Uint8Array =>
-	encodeCanonical({ kind: "owed-scope-membership-fixture", epoch, ...(padding === 0 ? {} : { padding: new Uint8Array(padding) }) });
+	encodeCanonical({
+		kind: "owed-scope-membership-fixture",
+		epoch,
+		...(padding === 0 ? {} : { padding: new Uint8Array(padding) }),
+	});
 
 function must<T>(result: Result<T>, step: string): T {
 	if (!result.ok) throw new Error(`owed scenario ${step} refused: ${String(result.kind)}`);
@@ -83,9 +87,17 @@ export async function completedDrain(store: DurableLiveJournalStore, witnessPadd
 	await append(PROTECTED.scope, 2, "3"); await append(CURRENT.scope, 3, "4");
 	for (const material of [OLD, PROTECTED]) {
 		const before = must(await journal.readRetirementImage(SELECTOR), "read");
-		must(await journal.recordClosedMembership({ scope: material.scope, exactCanonicalMembershipBytes: membershipBytes(material.scope.epoch, witnessPadding),
-			expectedNativeImage: { imageDigest: before.image.imageDigest,
-				controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control) } }), "membership");
+		must(
+			await journal.recordClosedMembership({
+				scope: material.scope,
+				exactCanonicalMembershipBytes: membershipBytes(material.scope.epoch, witnessPadding),
+				expectedNativeImage: {
+					imageDigest: before.image.imageDigest,
+					controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control),
+				},
+			}),
+			"membership"
+		);
 	}
 	await transition(store, "prepare", read => read.prepareFence({ throughEpoch: 1, protectedScopes: [PROTECTED.scope],
 		decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));

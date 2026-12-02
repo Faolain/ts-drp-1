@@ -13404,18 +13404,25 @@ export const JOURNAL_POSTIMAGE_NOT_GROWN = "MAINTENANCE_JOURNAL_POSTIMAGE_NOT_GR
  * local author.
  * @returns The plan's canonical width (a width error past the codec's own bounds refuses, as every width does).
  */
-export function closedJournalCurrentEpochPlanWidthForSizing(input: Readonly<{
-	canonicalRows: readonly Uint8Array[]; currentScope: LiveJournalScope; afterLocalCanonicalRowBytes: readonly number[];
-	appendCount: number; appendReceived: boolean; author: string;
-	/** The capture's journal control (afterLocal was forecast under it). */
-	control: LiveJournalRetirementControl | null;
-}>): number {
+export function closedJournalCurrentEpochPlanWidthForSizing(
+	input: Readonly<{
+		canonicalRows: readonly Uint8Array[];
+		currentScope: LiveJournalScope;
+		afterLocalCanonicalRowBytes: readonly number[];
+		appendCount: number;
+		appendReceived: boolean;
+		author: string;
+		/** The capture's journal control (afterLocal was forecast under it). */
+		control: LiveJournalRetirementControl | null;
+	}>
+): number {
 	const scope = input.currentScope, key = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
 	// The append is a genuine mutation: before adding its rows it sheds the closed membership witness of every scope
 	// the control owes and of a completed drain's prefixes (journalMutationShedWitnessBytes, the same row edit afterLocal
 	// forecasts). Those bytes are closed scopes', not this epoch's, so the append's growth is measured over the capture
 	// as that shed leaves it.
-	const before = input.canonicalRows.reduce((total, raw) => total + raw.byteLength, 0) -
+	const before =
+		input.canonicalRows.reduce((total, raw) => total + raw.byteLength, 0) -
 		journalMutationShedWitnessBytes(input.canonicalRows, input.control);
 	const after = input.afterLocalCanonicalRowBytes.reduce((total, length) => total + length, 0);
 	// Past the shed, an append only adds rows. A postimage no larger than that (a capture that no longer describes the
@@ -16921,9 +16928,18 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 				set(`journal.future.fenceHorizon.${phase}.nativeImageBytes`, horizon.nativeImageBytes);
 			}
 		// The composer's single-epoch plan bound, from the same owner (closedJournalCurrentEpochPlanWidthForSizing).
-		set("journal.currentEpochPlan", closedJournalCurrentEpochPlanWidthForSizing({canonicalRows: facts.capture.journal.canonicalRows,
-			currentScope, afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes, appendCount: 1,
-			appendReceived: received !== undefined, author: scope.author, control: facts.capture.journal.control}));
+		set(
+			"journal.currentEpochPlan",
+			closedJournalCurrentEpochPlanWidthForSizing({
+				canonicalRows: facts.capture.journal.canonicalRows,
+				currentScope,
+				afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
+				appendCount: 1,
+				appendReceived: received !== undefined,
+				author: scope.author,
+				control: facts.capture.journal.control,
+			})
+		);
 		const controls: Readonly<Record<string, unknown>> = {journal: facts.capture.journal.control,
 			issuance: native.control ?? null, snapshot: facts.capture.snapshot.control,
 			ahe: facts.capture.ahe.control, signing: closedSigningControl(facts.capture.signingRows, seed.objectId)};
@@ -18289,10 +18305,15 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		// The single-epoch plan bound: this epoch's own rows must still fit the drain plan that retires them two closes
 		// later (a rollover cannot shrink a closed epoch). Same owner as the carrier's plan projection; the template
 		// evaluator supplies the same function's width (evaluateCreatorOrdinaryFinishingCapacityTemplate).
-		const currentEpochPlanWidth = closedJournalCurrentEpochPlanWidthForSizing({canonicalRows: capture.journal.canonicalRows,
-			currentScope: immediateJournalAppend.scope, afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
-			appendCount: 1 + currentContinuationAppends.length, appendReceived: received !== undefined, author: issuanceScope.author,
-			control: capture.journal.control});
+		const currentEpochPlanWidth = closedJournalCurrentEpochPlanWidthForSizing({
+			canonicalRows: capture.journal.canonicalRows,
+			currentScope: immediateJournalAppend.scope,
+			afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
+			appendCount: 1 + currentContinuationAppends.length,
+			appendReceived: received !== undefined,
+			author: issuanceScope.author,
+			control: capture.journal.control,
+		});
 		nativeObservations.push({width: compiler?.bind("journal.currentEpochPlan", currentEpochPlanWidth) ?? currentEpochPlanWidth,
 			maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes});
 		const manifest = decodeSnapshotManifest({

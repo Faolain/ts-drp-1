@@ -1280,8 +1280,12 @@ export function journalRetirementCanonicalRow(table: string, key: unknown, row: 
 	});
 }
 
-/** A scope header row without its closed membership witness: the edit a genuine mutation makes to every header
- * journalRetirementMutationShedScopes names (the adapters' clearCompletedMembership). */
+/**
+ * A scope header row without its closed membership witness: the edit a genuine mutation makes to every header
+ * journalRetirementMutationShedScopes names (the adapters' clearCompletedMembership).
+ * @param row - A decoded scope header row (SQLite or IndexedDB shape).
+ * @returns A copy of the row without the witness field.
+ */
 function shedClosedMembershipRow(row: unknown): Record<string, unknown> {
 	const shed = { ...(row as Record<string, unknown>) };
 	delete shed[Object.hasOwn(shed, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes"];
@@ -1300,14 +1304,20 @@ export function journalMutationShedWitnessBytes(
 	actualCanonicalRows: readonly Uint8Array[],
 	control: LiveJournalRetirementControl | null
 ): number {
-	const scopes = journalRetirementMutationShedScopes(control === null ? null : captureJournalRetirementControl(control));
+	const scopes = journalRetirementMutationShedScopes(
+		control === null ? null : captureJournalRetirementControl(control)
+	);
 	if (scopes.length === 0) return 0;
 	let shed = 0;
 	for (const frame of decodeNativeFrames(
 		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
 	))
-		if (frame.table === "scopes" && scopes.some((scope) => equalNative(frame.key, [scope.objectId, scope.epoch, scope.anchorDigest])))
-			shed += journalRetirementCanonicalRow(frame.table, frame.key, frame.row).byteLength -
+		if (
+			frame.table === "scopes" &&
+			scopes.some((scope) => equalNative(frame.key, [scope.objectId, scope.epoch, scope.anchorDigest]))
+		)
+			shed +=
+				journalRetirementCanonicalRow(frame.table, frame.key, frame.row).byteLength -
 				journalRetirementCanonicalRow(frame.table, frame.key, shedClosedMembershipRow(frame.row)).byteLength;
 	return shed;
 }
