@@ -598,7 +598,10 @@ export function createV3RoomRolloverPolicy(
 	// The batch moves not yet answered: still kept for the page (status().kept) while they are offered
 	// again, until the room admits, supersedes or declines one, or it is kept again.
 	let reofferPending: Readonly<Record<string, unknown>>[] = [];
-	const listedKept = (): Readonly<Record<string, unknown>>[] => [...reofferPending, ...kept];
+	// The kept and given-back moves set aside behind a newer move of their identity in flight (offerKept):
+	// still kept for the page, each handled again once those moves settle.
+	const setAside = new Set<Readonly<Record<string, unknown>>>();
+	const listedKept = (): Readonly<Record<string, unknown>>[] => [...reofferPending, ...setAside, ...kept];
 	// This session's own moves accepted in the current epoch (the page may not observe them yet).
 	let acceptedThisEpoch = 0;
 	// A member's view of its own settlement (the room's settlementStatus), and the given-back moves it
@@ -620,6 +623,12 @@ export function createV3RoomRolloverPolicy(
 	let requests = 0;
 	const requestOrder = new WeakMap<object, number>();
 	const latest = new Map<string, Readonly<{ operation: Readonly<Record<string, unknown>>; order: number }>>();
+	// Each identity's moves whose issue() has not settled yet, with their places. A move in flight was asked
+	// before any move offered after it, so the room signs it first: a member's install holds its moves and
+	// signs them in the order they were asked (logical time).
+	const flying = new Map<string, Map<Promise<void>, number>>();
+	const placeOf = (operation: Readonly<Record<string, unknown>>): number =>
+		handBackOf.has(operation) ? 0 : (requestOrder.get(operation) ?? 0);
 	const identityOf = (operation: Readonly<Record<string, unknown>>): string | undefined => {
 		try {
 			return input.identity?.(operation);
@@ -1023,7 +1032,8 @@ export function createV3RoomRolloverPolicy(
 	// answer), else, for a given-back move, the room's durable supersededBy (author order by origin, from
 	// the plan and the issued rows): after a reload this policy has no history. A supersededBy carrying
 	// the move itself (a stale carrier row of the same move) is no supersession (sameMove): the move is
-	// offered with its record.
+	// offered with its record. A newer new move of its identity still kept (kept, in this batch, or set
+	// aside) stands in its place too: offered again, it lands after it.
 	const supersededBy = (
 		operation: Readonly<Record<string, unknown>>
 	): Readonly<Record<string, unknown>> | undefined => {
@@ -1035,11 +1045,48 @@ export function createV3RoomRolloverPolicy(
 			newer !== undefined &&
 			!sameMove(newer, operation) &&
 			(givenBack || (requestOrder.get(operation) ?? 0) < (newest?.order ?? 0));
-		return superseded ? newer : undefined;
+		if (superseded) return newer;
+		if (identity === undefined) return undefined;
+		const place = placeOf(operation);
+		return listedKept().find(
+			(other) =>
+				other !== operation &&
+				!handBackOf.has(other) &&
+				(requestOrder.get(other) ?? 0) > place &&
+				identityOf(other) === identity &&
+				!sameMove(other, operation)
+		);
+	};
+	// The moves of a kept move's identity in flight that are newer than it (asked after it; for a given-back
+	// move, every new move: it is older than any move asked in this session).
+	const inFlightNewer = (operation: Readonly<Record<string, unknown>>): Promise<void>[] => {
+		const identity = identityOf(operation);
+		const moves = identity === undefined ? undefined : flying.get(identity);
+		if (moves === undefined) return [];
+		const place = placeOf(operation);
+		return [...moves].filter(([, other]) => other > place).map(([settled]) => settled);
+	};
+	// A move offered now lands after the newer moves in flight: offered again, an older placement would be
+	// signed after a newer one and every replica would go back to it (a given-back move's row stays the
+	// older placement until its record is declined). So it is set aside, signing nothing, and kept again
+	// once they settle: the next batch judges it once more (superseded if a newer move landed or is kept,
+	// else offered). Set aside, the batch goes on with its other moves; each wait ends with the moves in
+	// flight, each bounded by the room (the install hold) and by issue() itself (busy, closing, successor).
+	const setAsideBehind = (operation: Readonly<Record<string, unknown>>, waiting: Promise<void>[]): void => {
+		setAside.add(operation);
+		void Promise.all(waiting).then(() => {
+			setAside.delete(operation);
+			if (!closed) keep(operation, currentEpoch() - 1);
+		});
 	};
 	const offerKept = async (operation: Readonly<Record<string, unknown>>): Promise<"next" | "stop-new" | "stop-all"> => {
 		const newer = supersededBy(operation);
 		if (newer === undefined) {
+			const waiting = inFlightNewer(operation);
+			if (waiting.length > 0) {
+				setAsideBehind(operation, waiting);
+				return "next";
+			}
 			const answer = await offerOne(operation);
 			return answer === "issued" ? "next" : answer;
 		}
@@ -1165,7 +1212,24 @@ export function createV3RoomRolloverPolicy(
 		}, KEPT_POLL_MS);
 	};
 
-	async function issue(operation: Readonly<Record<string, unknown>>): Promise<void> {
+	// Every move, the page's and the kept batch's, is in flight for its identity until its issue() settles.
+	function issue(operation: Readonly<Record<string, unknown>>): Promise<void> {
+		const issued = issueMove(operation);
+		const identity = identityOf(operation);
+		if (identity === undefined) return issued;
+		const moves = flying.get(identity) ?? new Map<Promise<void>, number>();
+		flying.set(identity, moves);
+		const settle = (): void => {
+			moves.delete(settled);
+			if (moves.size === 0 && flying.get(identity) === moves) flying.delete(identity);
+		};
+		const settled: Promise<void> = issued.then(settle, settle);
+		// issueMove gave a new move its place before its first await; a given-back move has place 0.
+		moves.set(settled, placeOf(operation));
+		return issued;
+	}
+
+	async function issueMove(operation: Readonly<Record<string, unknown>>): Promise<void> {
 		const selected = room;
 		if (selected === undefined) throw new TypeError("v3 room rollover policy is not bound");
 		if (!handBackOf.has(operation) && !requestOrder.has(operation)) requestOrder.set(operation, ++requests);
