@@ -35,6 +35,7 @@ const EPOCHS = 6;
 const MOVES = 3;
 // Epochs 1 and 2 still fill the retention window; steady state from the third epoch on.
 const STEADY_FROM = 3;
+// Verbose: the top repeated decode and encode call sites per pass.
 const VERBOSE = process.env.TURNOVER_EXACT_BYTES_VERBOSE === "1";
 
 interface Tally {
@@ -125,8 +126,8 @@ it("a steady received turnover pass decodes each exact byte string once", async 
 		if (pass.seen[kind].has(key)) {
 			tally.repeatCalls++;
 			tally.repeatBytes += byteLength;
-			if (VERBOSE && kind === "decode") {
-				const at = site();
+			if (VERBOSE) {
+				const at = `${kind} ${site()}`;
 				const row = pass.sites.get(at) ?? { calls: 0, bytes: 0 };
 				row.calls++;
 				row.bytes += byteLength;
