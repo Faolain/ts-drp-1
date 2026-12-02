@@ -10689,6 +10689,19 @@ async function prepareClosedJournalDetails(
 				rows: Object.freeze(prefix.rows.map(row => Object.freeze({ ...row }))) }));
 			continue;
 		}
+		// A drained scope: the complete image, acquired and charged under the caller's reservation,
+		// holds none of its entries. Nothing in it can be collected, so it is retained from this
+		// image alone; a native readiness read could only refuse or find it empty. "empty" only
+		// retains (every deletion is its owner's own recheck, G9; absent means retain, G14) and is
+		// never remembered: a later image that holds entries for the scope classifies them (G10).
+		if (!input.image.canonicalRows.some((bytes): boolean => {
+			const frame = decodeCanonical(bytes);
+			return Array.isArray(frame) && (frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
+				Array.isArray(frame[1]) && closedRetirementEqual(frame[1].slice(0, 3), [scope.objectId, scope.epoch, scope.anchorDigest]);
+		})) {
+			retain("empty");
+			continue;
+		}
 		// The complete physical image is already acquired and charged under the
 		// caller's reservation. A nonlocal row makes this whole prefix ineligible;
 		// paging it cannot restore local issuance coverage. Retain all its bytes,
@@ -10844,8 +10857,12 @@ function canPrepareClosedJournalDetails(input: Parameters<typeof prepareClosedJo
 			}
 			if (!authenticated) continue;
 			if (carrier === undefined || !hasAuthority) {
+				// A drained scope (no entry in the image) is retained from the image alone, as is a
+				// scope with a non-local row; neither needs a native page.
 				if (input.resumePlan?.prefixes.some(prefix => closedRetirementEqual(prefix.scope, scope)) ||
-					closedJournalScopeHasNonLocalRows(input.image.canonicalRows, scope)) continue;
+					closedJournalScopeHasNonLocalRows(input.image.canonicalRows, scope) ||
+					!captured.some(frame => Array.isArray(frame) &&
+						(frame[0] === "accepted_entries" || frame[0] === "acceptedEntries") && matches(frame[1]))) continue;
 				return false;
 			}
 			if (!(carrier instanceof Uint8Array)) return false;
