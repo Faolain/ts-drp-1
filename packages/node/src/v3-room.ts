@@ -11894,6 +11894,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			},
 			clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 		});
+	// An opened creator session requests its epoch's held lull, as an adoption does: after a reopen
+	// the early-turnover token of the previous process is gone, so a retirement its last lull
+	// completed at this epoch's boundary would otherwise be resumed inside the next close. The lull
+	// runs that same original reconciliation first ("not-needed" when the close is clean). Not while
+	// the session's own interrupted-close retry is pending: that close goes first.
+	if (
+		input.receiveOnly !== true &&
+		creatorCloseHandle !== undefined &&
+		redirectedSession === undefined &&
+		creatorCloseHandle.interruptedClosePending?.() !== true
+	)
+		scheduleHeldLull();
 	if (input.receiveOnly !== true && input.creatorFinalitySigner !== undefined) {
 		interruptedCloseRetry = startInterruptedCloseRetry({
 			pending: () =>

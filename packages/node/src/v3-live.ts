@@ -25118,9 +25118,13 @@ function creatorCloseRegistration(
 			return task;
 		},
 		currentTrust: registration.payload.trust.trust,
-		...(registration.retirementReconstruction === undefined
-			? {}
-			: { retirementReconstruction: registration.retirementReconstruction }),
+		// Live, not a copy taken at binding: the reconstruction receipt a reopen found is discharged
+		// only by the same original reconstruction completing at a readiness boundary (a lull's or
+		// the ordinary readiness preparation's), which clears it on this registration. A copy kept
+		// the close resuming a receipt that boundary had already discharged.
+		get retirementReconstruction(): CreatorSnapshotRetirementReconstructionRequest | undefined {
+			return registration.retirementReconstruction;
+		},
 		exactCanonicalAnchorPreimageBytes: new Uint8ArrayConstructor(
 			registration.payload.input.exactCanonicalAnchorPreimageBytes
 		),
