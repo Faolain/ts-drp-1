@@ -288,6 +288,8 @@ export interface CreatorLiveCloseHandle {
 	status(): CreatorLiveCloseStatus;
 	/** This epoch's close is interrupted and holds ordinary admission until it adopts; the room retries it itself. */
 	interruptedClosePending?(): boolean;
+	/** This session is a creator reopen whose next close would resume a retirement (its lull runs that first). */
+	reopenResumeOwed?(): boolean;
 	stop(): Promise<void>;
 }
 
@@ -506,6 +508,8 @@ export interface V3CreatorCloseRegistration {
 	markInterruptedClose(): void;
 	/** This epoch's close is interrupted (reopen, genesis binding or in-process failure) and not yet adopted. */
 	interruptedClosePending(): boolean;
+	/** This session is a creator reopen whose activation halted on a retirement its next close would resume. */
+	reopenResumeOwed?(): boolean;
 	readonly currentTrust: CurrentAnchorTrust;
 	readonly retirementReconstruction?: CreatorSnapshotRetirementReconstructionRequest;
 	readonly exactCanonicalAnchorPreimageBytes: Uint8Array;
@@ -4863,6 +4867,8 @@ export async function bindCreatorLiveClose(
 			close,
 			interruptedClosePending: (): boolean =>
 				!stopping && lifecycle !== "successor-adopted" && registration.interruptedClosePending(),
+			reopenResumeOwed: (): boolean =>
+				!stopping && lifecycle !== "successor-adopted" && registration.reopenResumeOwed?.() === true,
 			acquireLocalSessionWithdrawal: (author: string): Promise<CreatorLocalSessionWithdrawal> => {
 				if (stopping || maintenanceJobs.size !== 0 || acquisitionTask !== undefined || closeTask !== undefined ||
 					maintenanceReleaseFailure !== undefined || dependenciesReleased || dependencyReleaseTask !== undefined || actor.status().terminal ||

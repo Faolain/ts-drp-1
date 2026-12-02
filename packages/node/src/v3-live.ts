@@ -3274,6 +3274,11 @@ interface V3PlaneRegistration {
 	 * ordinary local or received work may enter this epoch. The registration
 	 * retires at adoption; it is never cleared. */
 	creatorInterruptedClose?: true;
+	/** A creator reopen's activation found a retirement the next close would resume (an active
+	 * intent, a completion at this epoch's boundary, or its turnover receipt) and halted on it.
+	 * Never cleared: it only tells the reopened session to request its epoch's lull before that
+	 * close (its own resume rule stays the authority). */
+	creatorReopenResumeOwed?: true;
 	/** One nominal context sentinel and its exact ACL byte DATA, never admission authority. */
 	ordinaryIssuanceSourceIdentity?: Readonly<{ token: object; bindings: readonly unknown[]; aclBytes: Uint8Array;
 		/** Numerical byte correspondence only; never native freshness or ACL authority. */
@@ -25064,6 +25069,8 @@ function creatorCloseRegistration(
 		},
 		interruptedClosePending: (): boolean =>
 			currentRegistration(registration) && creatorInterruptedClosePending(registration),
+		reopenResumeOwed: (): boolean =>
+			currentRegistration(registration) && registration.creatorReopenResumeOwed === true,
 		captureCloseGraph: () => captureCreatorCloseGraph(registration),
 		prepareClosedEpochArchive: (hold: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[0],
 			limits: Parameters<V3CreatorCloseRegistration["prepareClosedEpochArchive"]>[1],
@@ -26549,6 +26556,7 @@ async function activateCreatorSuccessorLive(
 		if (retirementControl !== null && resumeCheckpoint) {
 			activatedRegistration.operationAdmissionHalted = true;
 			activatedRegistration.retirementResumeControl = retirementControl;
+			activatedRegistration.creatorReopenResumeOwed = true;
 		}
 		// Slice 14b (opt-in room retention host only): a retention-completed boundary at
 		// the same mature epoch is the same completed-boundary request. It halts exactly
@@ -26565,10 +26573,12 @@ async function activateCreatorSuccessorLive(
 			activatedRegistration.operationAdmissionHalted = true;
 			activatedRegistration.retirementResumeControl = retirementControl;
 			activatedRegistration.roomRetentionResumeControl = retirementControl;
+			activatedRegistration.creatorReopenResumeOwed = true;
 		}
 		if (receipt !== undefined) {
 			activatedRegistration.operationAdmissionHalted = true;
 			activatedRegistration.retirementReconstruction = receipt;
+			activatedRegistration.creatorReopenResumeOwed = true;
 		}
 		activatedRegistration.sourceRuntimeHandle = material.sourceRuntimeHandle;
 		try {
