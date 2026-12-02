@@ -207,7 +207,7 @@ module givenBackOwnRowOrigin {
       op' = if (superseded) op.put(nextRow, "M").put(nextRow + 1, byOp) else op.put(nextRow, "M"),
       nextRow' = if (superseded) nextRow + 2 else nextRow + 1,
       carrier' = nextRow, reissues' = reissues + 1,
-      duplicate' = if (duplicate) true else superseded and byOp == "M",
+      duplicate' = if (duplicate) true else (superseded and byOp == "M"),
       orderBroken' = if (orderBroken) true else (if (superseded) byOp else "M") != newest,
       lost' = lost, links' = links,
     },

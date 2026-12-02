@@ -39,6 +39,10 @@ jobs:
           key: quint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run the Quint PR tier
         run: pnpm run formal --jobs 4 --json "$RUNNER_TEMP/quint-pr.json"
+      # `x' = a and b` parses as `(x' = a) and b`: a split assignment makes a model's checks vacuous.
+      - name: Lint Quint assignment precedence
+        if: ${{ !cancelled() }}
+        run: pnpm run formal:lint --jobs 4
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
