@@ -288,6 +288,7 @@ put the long tasks in:
     `noSealWaits`.
   - Results: run 15/15 at 70 steps, verify 9/9 at 30 steps
     (`.logs/realtime-resume-2026-11-10/pool-lull-slicing-quint/`).
+  - CI (`scripts/quint/manifest.json`, nightly) verifies `init` at 20 steps, not 30, to fit the 1800 s nightly budget.
 - **Fix** 253bf58b0. On the box, tmpfs, unprofiled (`tooc-slice/runs/`, `lull-summary.py`):
 
   | | Creator lull longest task | Creator tasks over 16 ms per lull | Recipient lull longest task | Lull wall (creator) |

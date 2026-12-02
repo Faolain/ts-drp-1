@@ -51,6 +51,7 @@ behind a slow page.
    traces x 30 steps, Apalache to 8 steps. Each of five broken variants (reply before flush, no
    session check, optimistic display, emit after closed, reordered commands) gives a counterexample in
    both.
+   Nightly CI verifies the design at 7 steps (374 s; the 1800 s budget), not 8.
 
 Tests changed only because the product default changed or code moved, never their assertions:
 suites that read a room through the page module's bindings (track-x, track-w2) or drive Grid's
