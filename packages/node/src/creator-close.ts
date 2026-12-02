@@ -469,15 +469,21 @@ export interface V3CreatorCloseRegistration {
 	/** Schedules the original queued drain of retained received work after a
 	 * maintenance job that refused it has joined. Grants no admission. */
 	resumePendingIngress(): void;
+	/** Point observation: no ingress job is queued or running on this plane and no retained row is
+	 * draining (an arrival the transport still holds is handed over as soon as the prior one settles).
+	 * Scheduling only, never a grant (decision row 118). */
+	ingressSettled?(): boolean;
 	/** Holds every arrival behind an ordinary readiness preparation (decision row
 	 * 51), after the tasks already queued have finished. Resolves to the release,
 	 * which the caller runs on every path. Grants no admission. */
 	holdIngressForReadiness(): Promise<(successful: boolean) => void>;
 	/** Explicit queued quiescent boundary, never a presign maintenance grant.
-	 * `deferrable` reports an unavailable boundary before entry instead of halting. */
+	 * `deferrable` reports an unavailable boundary before entry instead of halting. A deferrable
+	 * consumer may end the boundary after one joined step ("continue", reported "continued"; no
+	 * `after`): the caller then requests the next step's boundary (decision row 118). */
 	runOrdinaryReadinessMaintenance(snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
-		consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete">,
-		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred">;
+		consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete" | "continue">,
+		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(receivedReceipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */
@@ -2490,11 +2496,68 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 /** Same finite original reconciliation schedule for a real close or an explicit
  * queued readiness boundary. Actual signing groups and native generations bound
  * fresh acquisitions; only the original planner classifies work or drains rows. */
+/**
+ * Decision row 118: a lull step whose boundary is unavailable right after the previous step (an
+ * arrival retained as pending ingress, another owner's boundary) is retried for at most this long;
+ * then the rest of the lull is owed, as for a pre-empted lull.
+ */
+const CREATOR_LULL_STEP_DEFERRAL_BOUND_MS = 2_000;
+/** The interval between those retries. */
+const CREATOR_LULL_STEP_RETRY_MS = 10;
+
 async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3CreatorCloseRegistration,
 	input: BindCreatorLiveCloseInput, actor: CreatorActor, generationCount: number,
 	seal: () => Promise<CreatorSnapshotRecoveryCloseHold | undefined>, acknowledgeCompletedJournalDrain = false,
 	requireClosedWorkflowCompletion = false, currentTrust?: CurrentAnchorTrust,
 	beforePass?: () => Promise<boolean>): Promise<"complete"> {
+	const passes = await openCreatorBoundedRecoveryMaintenance(registration, input, actor, generationCount,
+		acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion, currentTrust);
+	let primary: unknown, failed = false;
+	try {
+		for (;;) if (await passes.pass(seal, beforePass) === "complete") return "complete";
+	} catch (error) {
+		primary = error; failed = true;
+		throw error;
+	} finally {
+		try { await passes.release(); }
+		catch (cleanup) {
+			if (failed) throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {cause: primary});
+			throw cleanup;
+		}
+	}
+}
+
+/** The bounded maintenance passes of one reconciliation, run one pass per call. */
+type CreatorBoundedRecoveryMaintenancePasses = Readonly<{
+	/**
+	 * Runs the next bounded pass on the caller's freshly sealed census (or stops at `beforePass`).
+	 * @returns "complete" when maintenance is done (or stopped), "continue" when another pass is owed.
+	 */
+	pass(seal: () => Promise<CreatorSnapshotRecoveryCloseHold | undefined>,
+		beforePass?: () => Promise<boolean>): Promise<"complete" | "continue">;
+	/** Joins the maintenance job; idempotent. */
+	release(): Promise<void>;
+}>;
+
+/**
+ * Opens one reconciliation's bounded passes. The pass bound comes from the signing evidence read here
+ * and the generation count read by the caller. The maintenance job keeps only immutable syntax and
+ * authentication facts between passes (G10); each pass supplies its own freshly sealed census and
+ * performs the original native currency, planning and effect checks, so a caller may run each pass
+ * in its own boundary (decision row 118) and carries nothing else across.
+ * @param registration - The creator plane registration.
+ * @param input - The bound close input (its promotion context is required).
+ * @param actor - The creator actor whose retirement owners bound the passes.
+ * @param generationCount - The object's native generation count, read by the caller.
+ * @param acknowledgeCompletedJournalDrain - Whether a pass acknowledges a completed journal drain.
+ * @param requireClosedWorkflowCompletion - Whether a pass must complete the closed workflow (a resume).
+ * @param currentTrust - The current anchor trust.
+ * @returns The passes; the caller always runs `release`.
+ */
+async function openCreatorBoundedRecoveryMaintenance(registration: V3CreatorCloseRegistration,
+	input: BindCreatorLiveCloseInput, actor: CreatorActor, generationCount: number,
+	acknowledgeCompletedJournalDrain = false, requireClosedWorkflowCompletion = false,
+	currentTrust?: CurrentAnchorTrust): Promise<CreatorBoundedRecoveryMaintenancePasses> {
 	if (input.promotionContext === undefined) throw new TypeError("creator retirement authority is unavailable");
 	const signingRead = await actor.captureRetirementOwners().acquireEvidence();
 	const signingEpochs = new Set<number>();
@@ -2520,32 +2583,28 @@ async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3Creato
 		objectId: registration.objectId, store: registration.store,
 		snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
 		liveJournalStore: registration.liveJournalStore}, currentTrust);
-	let primary: unknown, failed = false;
-	try {
-		for (let pass = 0; pass < maxMaintenancePasses; pass++) {
+	let pass = 0, released: Promise<void> | undefined;
+	return Object.freeze({
+		pass: async (seal: () => Promise<CreatorSnapshotRecoveryCloseHold | undefined>,
+			beforePass?: () => Promise<boolean>): Promise<"complete" | "continue"> => {
+			if (released !== undefined || pass >= maxMaintenancePasses)
+				throw new TypeError("creator bounded retirement maintenance did not stabilize");
 			// The prior pass joined its readers and effects. A fresh hold below
 			// supplies all authority for the next bounded maintenance pass.
 			await yieldToHost();
 			// The prior pass joined: a boundary of an opt-in lull. A close waiting behind the lull
 			// stops it here only where that close would be clean (Track 50); every pass already
-			// run is complete, joined and acknowledged, and the release below joins this job.
+			// run is complete, joined and acknowledged, and the release joins this job.
 			if (await beforePass?.() === true) return "complete";
 			const closeHold = await seal();
 			const checkpoint = await maintenance.reconcile(closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion);
 			if (checkpoint !== "fresh-summary-required") return checkpoint;
-			if (pass === maxMaintenancePasses - 1) throw new TypeError("creator bounded retirement maintenance did not stabilize");
-		}
-		throw new TypeError("creator bounded retirement maintenance did not stabilize");
-	} catch (error) {
-		primary = error; failed = true;
-		throw error;
-	} finally {
-		try { await maintenance.release(); }
-		catch (cleanup) {
-			if (failed) throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {cause: primary});
-			throw cleanup;
-		}
-	}
+			pass++;
+			if (pass >= maxMaintenancePasses) throw new TypeError("creator bounded retirement maintenance did not stabilize");
+			return "continue";
+		},
+		release: (): Promise<void> => (released ??= maintenance.release()),
+	});
 }
 
 /** Prime the original immutable source facts without constructing hypothetical
@@ -5280,25 +5339,61 @@ export async function bindCreatorLiveClose(
 						if (!available() || maintenanceJobs.size !== 0 || promotionSource !== undefined || recoverySource !== undefined)
 							return busy;
 						// Same admitted-job join as readiness: stop waits for it, and the
-						// original consumer refuses concurrent ordinary quotes meanwhile.
-						let finish!: () => void;
-						const joined = new Promise<void>(resolve => {finish = resolve;});
-						maintenanceJobs.add(joined);
+						// original consumer refuses concurrent ordinary quotes meanwhile. Each
+						// step of the lull holds it only while that step's boundary runs.
+						let finish: (() => void) | undefined;
+						let joined: Promise<void> | undefined;
+						const holdJob = (): void => {
+							joined = new Promise<void>(resolve => {finish = resolve;});
+							maintenanceJobs.add(joined);
+						};
+						// Received moves refused while this job held the consumer were retained,
+						// not dropped: admit them now through the full path.
+						const releaseJob = (): void => {
+							if (joined === undefined) return;
+							maintenanceJobs.delete(joined); finish?.();
+							joined = undefined; finish = undefined;
+							registration.resumePendingIngress();
+						};
+						holdJob();
 						const priorOrdinarySource = ordinaryProofSource;
 						let detached = false;
+						// Decision row 118: an ordinary lull runs each bounded step (the ledger decision,
+						// then each maintenance pass) in a boundary of its own, so a move arriving during a
+						// step queues FIFO behind that step only (G23) and is admitted before the next
+						// step's boundary enters. Each step seals its own census; only the passes' immutable
+						// syntax and signed facts are kept between steps (G10). A resume run (the close's
+						// own resume rule, or a halted admission's recovery request) stays one boundary.
+						const splitSteps = !resumeOwed;
+						let ledgerPending = input.promotionContext !== undefined && !resumeOwed;
+						let passes: CreatorBoundedRecoveryMaintenancePasses | undefined;
+						let interrupted = false;
+						const releasePasses = async (): Promise<void> => {
+							const opened = passes;
+							passes = undefined;
+							await opened?.release();
+						};
 						try {
 							ordinaryProofSource = undefined; ordinaryTemplateReady = false; detached = true;
 							// Pool maintenance is background: its walks defer host turns behind
 							// co-located foreground work, and recheck availability after each.
-							const outcome = await registration.runOrdinaryReadinessMaintenance(
-								input.snapshotStore as SnapshotRecoveryStore<SnapshotVerificationReceipt>, (seal, requireClosedWorkflowCompletion) => runInBackgroundLane(async () => {
+							const step = (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean): Promise<"complete" | "continue"> =>
+								runInBackgroundLane(async (): Promise<"complete" | "continue"> => {
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+									if (joined === undefined) {
+										// A later step: another close-owner job that started between the steps
+										// (no arrival's job outlives its queue slot) owns the consumer. The lull
+										// stops here, as a pre-empted lull does; the rest is owed.
+										if (maintenanceJobs.size !== 0) { interrupted = true; preempted = true; return "complete"; }
+										holdJob();
+									}
 									// Slice 14b stage 2: an opted-in room host decides this boundary from its
 									// plane's verified-fact ledger when it can; otherwise the original below.
 									// A lull run for the close's resume rule runs exactly the close's resume (the
 									// original bounded reconciliation), never the ledger decision.
-									if (!requireClosedWorkflowCompletion && !resumeOwed && input.promotionContext !== undefined) {
-										if (await boundary("ledger", false)) return "complete" as const;
+									if (ledgerPending && !requireClosedWorkflowCompletion && input.promotionContext !== undefined) {
+										ledgerPending = false;
+										if (await boundary("ledger", false)) return "complete";
 										const ledger = await reconcileCreatorRoomRetentionFromLedger({...input.promotionContext,
 											objectId: registration.objectId, store: registration.store,
 											snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
@@ -5308,49 +5403,65 @@ export async function bindCreatorLiveClose(
 										}, registration.currentTrust);
 										if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 										if (ledger === "complete") return ledger;
+										if (splitSteps) return "continue";
 									}
-									const generations = await native.readGenerationPage({objectId: registration.objectId,
-										limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
-									if (!generations.ok) throw new TypeError("creator pool generation capacity is unavailable", {cause: generations});
-									const checkpoint = await reconcileCreatorBoundedRecoveryMaintenance(registration, input, actor,
-										generations.value.generations.length, async () => {
-											if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-											return seal();
-										}, true, requireClosedWorkflowCompletion, registration.currentTrust,
-										() => boundary("pass", requireClosedWorkflowCompletion || resumeOwed));
-									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									return checkpoint;
-								}), {deferrable: true, after: () => runInBackgroundLane(async () => {
-									// Runs in the boundary's queue slot after it released, before
-									// queued arrivals: they cannot change the census mid-capture.
-									const control = await native.readRetirementControl?.(registration.objectId);
-									if (control !== undefined && !control.ok)
-										throw new TypeError("creator pool retirement intent is unavailable", {cause: control});
-									earlyTurnover = control === undefined ? undefined :
-										captureCreatorEarlyTurnoverToken(registration.currentTrust.currentEpoch, control.value);
-									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									// The readiness capture is an optional warm hint the waiting close does not use
-									// (its adoption prepares the successor's): a preempted lull leaves it. With no
-									// pass run, the prior hint is restored, as for a deferred boundary.
-									if (preempted || await boundary("capture", false)) {
-										if (!worked) {
-											ordinaryProofSource = priorOrdinarySource;
-											ordinaryTemplateReady = priorOrdinarySource !== undefined &&
-												creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, resourceBound);
+									ledgerPending = false;
+									if (passes === undefined) {
+										const generations = await native.readGenerationPage({objectId: registration.objectId,
+											limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
+										if (!generations.ok) throw new TypeError("creator pool generation capacity is unavailable", {cause: generations});
+										passes = await openCreatorBoundedRecoveryMaintenance(registration, input, actor,
+											generations.value.generations.length, true, requireClosedWorkflowCompletion, registration.currentTrust);
+									}
+									const sealed = async (): Promise<CreatorSnapshotRecoveryCloseHold> => {
+										if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+										return seal();
+									};
+									const beforePass = (): Promise<boolean> => boundary("pass", requireClosedWorkflowCompletion || resumeOwed);
+									for (;;) {
+										const checkpoint = await passes.pass(sealed, beforePass);
+										if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+										if (checkpoint === "complete") {
+											await releasePasses();
+											return "complete";
 										}
-										detached = false;
-										return;
+										// One pass per boundary, except on a resume run.
+										if (splitSteps && !requireClosedWorkflowCompletion) return "continue";
 									}
-									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									// Same cold readiness capture the original boundary uses after maintenance.
-									await registration.prepareOrdinaryNativeMetadataForReadiness();
-									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
-									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									ordinaryProofSource = source; detached = false;
-									ordinaryTemplateReady = source !== undefined &&
-										creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
-								})});
+								});
+							const after = (): Promise<void> => runInBackgroundLane(async () => {
+								// Runs in the boundary's queue slot after it released, before
+								// queued arrivals: they cannot change the census mid-capture.
+								const control = await native.readRetirementControl?.(registration.objectId);
+								if (control !== undefined && !control.ok)
+									throw new TypeError("creator pool retirement intent is unavailable", {cause: control});
+								earlyTurnover = control === undefined ? undefined :
+									captureCreatorEarlyTurnoverToken(registration.currentTrust.currentEpoch, control.value);
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								// The readiness capture is an optional warm hint the waiting close does not use
+								// (its adoption prepares the successor's): a preempted lull leaves it. With no
+								// pass run, the prior hint is restored, as for a deferred boundary.
+								if (preempted || await boundary("capture", false)) {
+									if (!worked) {
+										ordinaryProofSource = priorOrdinarySource;
+										ordinaryTemplateReady = priorOrdinarySource !== undefined &&
+											creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, resourceBound);
+									}
+									detached = false;
+									return;
+								}
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								// Same cold readiness capture the original boundary uses after maintenance.
+								await registration.prepareOrdinaryNativeMetadataForReadiness();
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								ordinaryProofSource = source; detached = false;
+								ordinaryTemplateReady = source !== undefined &&
+									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
+							});
+							const snapshots = input.snapshotStore as SnapshotRecoveryStore<SnapshotVerificationReceipt>;
+							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
 							if (outcome === "deferred") {
 								// No hold, freeze or native work occurred: restore the joined hint,
 								// which every ordinary call still checks for fresh currency.
@@ -5359,17 +5470,68 @@ export async function bindCreatorLiveClose(
 									creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, input.readOrdinaryApplicationResourceBound);
 								return busy;
 							}
+							// Between steps: the job and every boundary are released, so the moves queued
+							// behind the step are admitted now, ahead of the next step's boundary. The hint
+							// stays detached (passes may have run); an arrival takes the exact path.
+							while (outcome === "continued") {
+								releaseJob();
+								// The transport hands the plane one arrival at a time, the next when the prior
+								// one settles: the next step is requested only once the arrivals queued during
+								// this step have all been admitted (or the deferral bound passed), so none waits
+								// behind it. A deferred next step (an arrival retained as pending ingress,
+								// another owner's boundary) is retried the same way. A waiting close whose close
+								// is clean stops the lull here, as at a boundary.
+								const deadline = performance.now() + CREATOR_LULL_STEP_DEFERRAL_BOUND_MS;
+								let stopped = false;
+								for (;;) {
+									await Promise.allSettled([...maintenanceJobs]);
+									await yieldToHost();
+									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+									if (registration.ingressSettled?.() === false && performance.now() < deadline) {
+										if (yieldTo?.() === true && await closeClean()) { stopped = true; outcome = "deferred"; break; }
+										await new Promise<void>(resolve => setTimeout(resolve, CREATOR_LULL_STEP_RETRY_MS));
+										continue;
+									}
+									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
+									if (outcome !== "deferred") break;
+									if (yieldTo?.() === true && await closeClean()) { stopped = true; break; }
+									if (performance.now() >= deadline) break;
+									registration.resumePendingIngress();
+									await new Promise<void>(resolve => setTimeout(resolve, CREATOR_LULL_STEP_RETRY_MS));
+								}
+								if (outcome === "deferred") {
+									// The rest is owed, as for a pre-empted lull: every step run is complete.
+									if (stopped) {
+										try {
+											const observer = Reflect.get(globalThis, "__warmProofEvent");
+											if (typeof observer === "function")
+												observer({kind: "recovery-pool-lull-preempted", epoch: currentEpoch, step: "pass"});
+										} catch { /* Observation cannot alter maintenance. */ }
+									} else interrupted = true;
+									preempted = true; detached = false;
+									break;
+								}
+							}
+							if (interrupted) {
+								try {
+									const observer = Reflect.get(globalThis, "__warmProofEvent");
+									if (typeof observer === "function")
+										observer({kind: "recovery-pool-lull-step-interrupted", epoch: registration.currentTrust.currentEpoch});
+								} catch { /* Observation cannot alter maintenance. */ }
+							}
+							// A lull that stopped between steps still joins its passes.
+							await releasePasses();
 							return Object.freeze(preempted ? {kind: "maintained" as const, preempted: true as const} : {kind: "maintained" as const});
-						} catch (cause) {
+						} catch (primary) {
+							let cause = primary;
+							try { await releasePasses(); }
+							catch (cleanup) { cause = new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {cause: primary}); }
 							if (detached) { ordinaryProofSource = undefined; ordinaryTemplateReady = false; }
 							earlyTurnover = undefined;
 							if (cause instanceof AggregateError) maintenanceReleaseFailure = cause;
 							throw cause;
 						} finally {
-							maintenanceJobs.delete(joined); finish();
-							// Received moves refused while this job held the consumer were
-							// retained, not dropped: admit them now through the full path.
-							registration.resumePendingIngress();
+							releaseJob();
 						}
 					},
 					releaseHeaderCustodyForSuccessorInstall: async (): Promise<void> => {
