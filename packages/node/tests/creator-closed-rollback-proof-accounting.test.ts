@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { canonicalCarrierResourceForSizing } from "@ts-drp/canonical/resource";
 import { CompactMerkleAccumulator, deriveCloseSetHistoryCommitment, type EpochVertex } from "@ts-drp/compaction";
 import { authorizeLatchedEnvelopeAuthor, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
@@ -183,6 +184,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 		const reader = execute<ReturnType<typeof createCreatorCanonicalSyntaxReader>>(`${code}\ncreateCreatorCanonicalSyntaxReader();`, {
 			AHE_BOUNDED_READ_LIMITS: bounds, Map: ObservedEntries,
 			decodeCanonical: (bytes: Uint8Array) => {stats.parses++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {stats.parses++; return decodeCanonicalExactness(bytes);},
 			encodeCanonical: (value: unknown) => {stats.roundtrips++; return encodeCanonical(value);},
 		});
 		return {reader, stats};
@@ -214,7 +216,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 			(value.payload as Uint8Array).fill(9); (value.members as string[]).push("foreign");
 		}
 		expect(old.stats.parses).toBe(143); expect(current.stats.parses).toBe(1);
-		expect(current.stats.roundtrips).toBe(1); expect(current.stats.entries).toBe(1);
+		expect(current.stats.roundtrips).toBe(0); expect(current.stats.entries).toBe(1);
 		expect(current.stats.bytes).toBe(raw.length);
 		expect(current.reader.record(raw)).toEqual(decodeCanonical(raw));
 		const altered = raw.slice(); altered[altered.length - 1] ^= 1;
@@ -564,11 +566,14 @@ describe("synchronous maintenance syntax ownership", () => {
 		const helper = syntaxSource.statements.find((node): node is ts.FunctionDeclaration =>
 			ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader");
 		if (helper === undefined) throw new Error("SYNTAX_OWNER_MISSING");
+		// Every fixture below is exact canonical bytes: the reader's exactness decode proves the canonical
+		// roundtrip, so no re-encode runs (roundtrips 0); a decode that cannot prove it still re-encodes.
 		let parses = 0, roundtrips = 0;
 		const reader = execute<ReturnType<typeof createCreatorCanonicalSyntaxReader>>(
 			`${helper.getText(syntaxSource).replace(/^export /, "")}\ncreateCreatorCanonicalSyntaxReader();`, {
 				AHE_BOUNDED_READ_LIMITS: bounds,
 				decodeCanonical: (bytes: Uint8Array) => { parses++; return decodeCanonical(bytes); },
+				decodeCanonicalExactness: (bytes: Uint8Array) => { parses++; return decodeCanonicalExactness(bytes); },
 				encodeCanonical: (value: unknown) => { roundtrips++; return encodeCanonical(value); },
 			});
 		return { reader, counts: () => ({ parses, roundtrips }) };
@@ -582,7 +587,7 @@ describe("synchronous maintenance syntax ownership", () => {
 			expect(reader.record(bytes)).not.toBe(first);
 			expect(reader.decode(bytes)).toEqual(first);
 		}
-		expect(counts()).toEqual({ parses: 1, roundtrips: 1 });
+		expect(counts()).toEqual({ parses: 1, roundtrips: 0 });
 		const fresh = createCreatorCanonicalSyntaxReader().record(bytes);
 		expect(fresh).toEqual(first);
 		expect(fresh).not.toBe(first);
@@ -611,7 +616,7 @@ describe("synchronous maintenance syntax ownership", () => {
 		expect(Object.keys(selected)).not.toContain("nested");
 		expect(Reflect.set(selected, "kind", "changed")).toBe(false);
 		expect(reader.selection(bytes)!.kind).toBe("one");
-		expect(counts()).toEqual({ parses: 1, roundtrips: 1 });
+		expect(counts()).toEqual({ parses: 1, roundtrips: 0 });
 	});
 	it("preserves null prototypes, own __proto__ data and every decoded typed-array constructor", () => {
 		const value = Object.create(null) as Record<string, unknown>;
@@ -647,10 +652,10 @@ describe("synchronous maintenance syntax ownership", () => {
 		// exact-byte capture (fresh native readers detach their buffers), so it is
 		// not a third parse. Authority stays exact bytes: the in-place mutation
 		// above reparsed, and a same-length copy with different bytes reparses.
-		expect(counts()).toEqual({ parses: 2, roundtrips: 2 });
+		expect(counts()).toEqual({ parses: 2, roundtrips: 0 });
 		const other = Uint8Array.from(bytes); other.set(encodeCanonical({ kind: "one", epoch: 3 }));
 		expect(reader.record(other)).toEqual({ kind: "one", epoch: 3 });
-		expect(counts()).toEqual({ parses: 3, roundtrips: 3 });
+		expect(counts()).toEqual({ parses: 3, roundtrips: 0 });
 		bytes[0] = 255;
 		expect(reader.record(bytes)).toBeUndefined();
 		expect(() => reader.decode(bytes)).toThrow();
@@ -681,11 +686,11 @@ describe("synchronous maintenance syntax ownership", () => {
 		expect(reader.record(second)).toEqual({ kind: "two" });
 		expect(reader.record(second)).toEqual({ kind: "two" });
 		expect(reader.record(first)).toEqual({ kind: "one" });
-		expect(counts()).toEqual({ parses: 3, roundtrips: 3 });
+		expect(counts()).toEqual({ parses: 3, roundtrips: 0 });
 		const tooLargeForReuse = encodeCanonical({ kind: "three", data: new Uint8Array(40) });
 		expect(reader.record(tooLargeForReuse)).toEqual(decodeCanonical(tooLargeForReuse));
 		expect(reader.record(tooLargeForReuse)).toEqual(decodeCanonical(tooLargeForReuse));
-		expect(counts()).toEqual({ parses: 5, roundtrips: 5 });
+		expect(counts()).toEqual({ parses: 5, roundtrips: 0 });
 	});
 	it("keeps full proof and unknown-byte charges independent of syntax reuse", () => {
 		const bytes = encodeCanonical({ kind: "one" });
@@ -772,8 +777,8 @@ describe("synchronous maintenance syntax ownership", () => {
 		const shared = recursePreclose(), fresh = recursePreclose({ freshControl: true });
 		expect(shared.result).toEqual(fresh.result);
 		expect(shared.calls).toBe(1);
-		expect(shared.counts).toEqual({ parses: 1, roundtrips: 1 });
-		expect(fresh.counts).toEqual({ parses: 2, roundtrips: 2 });
+		expect(shared.counts).toEqual({ parses: 1, roundtrips: 0 });
+		expect(fresh.counts).toEqual({ parses: 2, roundtrips: 0 });
 		expect(shared.result.unknownEncodedLengths).toEqual([17, 17]);
 		expect(shared.result.fullFutureProofEnvelopeByteLengths).toEqual([shared.bytes.byteLength + 34, shared.bytes.byteLength + 34]);
 		expect(shared.currentWidth).toBe(shared.futureWidth);
@@ -793,7 +798,7 @@ describe("synchronous maintenance syntax ownership", () => {
 			const shared = recursePreclose({ fault }), fresh = recursePreclose({ fault, freshControl: true });
 			expect(shared.result).toBe(shared.refusal);
 			expect(shared.result).toEqual(fresh.result);
-			expect(shared.counts).toEqual({ parses: 1, roundtrips: 1 });
+			expect(shared.counts).toEqual({ parses: 1, roundtrips: 0 });
 		}
 		for (const options of [{ preclose: false }, { adoptionDrain: true }]) {
 			const gated = recursePreclose(options);
@@ -805,16 +810,16 @@ describe("synchronous maintenance syntax ownership", () => {
 		const detached = recursePreclose({ mutate: "detached" });
 		expect(detached.result.ok).toBe(true);
 		expect(detached.bytes).toEqual(detached.original);
-		expect(detached.counts).toEqual({ parses: 1, roundtrips: 1 });
+		expect(detached.counts).toEqual({ parses: 1, roundtrips: 0 });
 		const changed = recursePreclose({ mutate: "input" });
 		expect(changed.result.ok).toBe(true);
-		expect(changed.counts).toEqual({ parses: 2, roundtrips: 2 });
+		expect(changed.counts).toEqual({ parses: 2, roundtrips: 0 });
 		expect(changed.before.kind).toBe("one");
 		expect(changed.seen!.reader.record(changed.bytes)!.kind).toBe("two");
 		const malformed = recursePreclose({ mutate: "malformed" });
 		expect(malformed.result).toBe(malformed.refusal);
 		expect(malformed.before.kind).toBe("one");
-		expect(malformed.counts).toEqual({ parses: 2, roundtrips: 1 });
+		expect(malformed.counts).toEqual({ parses: 2, roundtrips: 0 });
 	});
 	it("preserves raw-decoder ambiguity and cross-epoch recognized-kind refusal", () => {
 		const compose = unique((node): node is ts.FunctionDeclaration =>
@@ -2815,7 +2820,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 		transpiled.set(code, js);
 	}
-	const imports = { backgroundCheckpoint, createWorkCheckpoint, encodeCanonical, decodeCanonical, closedRetirementBytes: encodeCanonical,
+	const imports = { backgroundCheckpoint, createWorkCheckpoint, encodeCanonical, decodeCanonical, decodeCanonicalExactness, closedRetirementBytes: encodeCanonical,
 		closedObservationCarrierBytes: encodeCanonical, closedWarmSourceBytes: encodeCanonical, detachClosedCaptureJournal,
 		closedJournalObservationControl,
 		CREATOR_ORDINARY_PROOF_MAX_BYTES, CREATOR_MAINTENANCE_PROOF_MAX_BYTES: maintenanceProofMaxBytes(),
@@ -3218,6 +3223,7 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 			createCreatorClosedAcquisitionSyntax();`, {
 			AHE_BOUNDED_READ_LIMITS, Object: observedObject, compareBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(Buffer.from(a), Buffer.from(b)),
 			decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);},
 			sameRef: (a: {digest: string; byteLength: number}, b: {digest: string; byteLength: number}) => a.digest === b.digest && a.byteLength === b.byteLength,
 			requireLaw: (ok: unknown) => { if (!ok) throw Error("chain-invalid"); },
 		});
@@ -3402,7 +3408,8 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 			${declaration("closedSigningEvidenceClosureSupport")}
 			const syntax = createCreatorCanonicalSyntaxReader();
 			(closure, epoch) => closedSigningEvidenceClosureSupport(closure, epoch, ${original ? "undefined" : "syntax"});`,
-			{AHE_BOUNDED_READ_LIMITS, decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);}});
+			{AHE_BOUNDED_READ_LIMITS, decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);}});
 		return {read, decodes: () => decodes};
 	}
 	const evidenceClosure = () => {
@@ -5053,6 +5060,7 @@ function journalProtectionForSource(carried: Record<string, unknown> | undefined
 		`const ${nativeJournalDetailScopes.getText(parsed)}; const ${nativeJournalPreparation.getText(parsed)}; journalPreparation;`,
 		{
 			decodeCanonical,
+			decodeCanonicalExactness,
 			source: { journal: { control: carried ?? capture.journal.control, canonicalRows }, journalDetails: {protectedReplayScopes} },
 			journalScopes: journalPhysicalScopes.filter((scope) => scope.epoch <= 5),
 			journalPrefixes: [],
@@ -6146,6 +6154,7 @@ function rollbackScalarSizingFixture(oldKindCensus = false) {
 		 nativeCompare:(frame:unknown,a:unknown,b:unknown)=>{${nativeReturn.getText(parsed)}}});
 	`, {AHE_BOUNDED_READ_LIMITS, Object: observedObject, stats,
 		decodeCanonical: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonical(bytes);},
+		decodeCanonicalExactness: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonicalExactness(bytes);},
 		requireLaw: (value: unknown) => {if (!value) throw Error("chain-invalid");},
 	});
 	return {owner, stats};
@@ -6811,6 +6820,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 			...controls, CREATOR_ISSUANCE_RETIREMENT_KIND, AHE_BOUNDED_READ_LIMITS, digestBlob, hashDomain, countOwner: () => {stats.owners++;},
 			reportCaught: (error: unknown) => {caught.push(String(error));},
 			decodeCanonical: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonicalExactness(bytes);},
 			settlementProfileFor: (profile: string) => profile === "creator-trusted-settlement-v1" ? "v1" : "none",
 			// Explicit controlled crypto/control-plane seams. The actual parsing,
 			// selection, pair, exact-ref, context and control-opener guards above
@@ -6974,6 +6984,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 			epoch: n => !(${epoch.expression.getText(file)}), genuine: genuineRecoveryTrust});`, {
 			...promotion, openSealAuthority, digestBlob, AHE_BOUNDED_READ_LIMITS: {...AHE_BOUNDED_READ_LIMITS, maxUnionBytes: retainBytes},
 			decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);},
 		});
 		return {...result, decodes: () => decodes, source: readback.getText(file)};
 	}
