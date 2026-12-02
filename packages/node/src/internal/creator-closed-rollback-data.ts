@@ -10082,6 +10082,38 @@ export function closedJournalHeaderAuthenticates(input: Readonly<{
 	}
 }
 
+/**
+ * The received-close authorities the held classifier would read for this image
+ * (classifyClosedJournalDetails: every closed scope without a role authority whose header keeps a
+ * carrier, an anchor preimage and its signature), read through the same held reader.
+ * @param input - The image, the role authorities and the held lifetime's reader.
+ * @returns The authorities the reader verified, one per scope at most.
+ */
+function closedJournalReceivedAuthorities(input: Readonly<{
+	objectId: string;
+	image: LiveJournalRetirementImageObservation;
+	authorities: readonly ClosedJournalMembershipAuthority[];
+	read(value: Omit<ReceivedClosedJournalAuthorityRead, "exactCanonicalPinnedGenesisTrustStateRecordBytes">):
+		ReceivedClosedJournalAuthority | undefined;
+}>): readonly ReceivedClosedJournalAuthority[] {
+	const frames = input.image.canonicalRows.map(bytes => decodeCanonical(bytes));
+	const found: ReceivedClosedJournalAuthority[] = [];
+	for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
+		if (input.authorities.some(value => closedRetirementEqual(value.scope, scope))) continue;
+		const headers = frames.filter(frame => Array.isArray(frame) && frame[0] === "scopes" &&
+			closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])) as unknown[][];
+		const header = headers.length === 1 ? headers[0]![2] as Record<string, unknown> : undefined;
+		const carrier = header?.closed_membership_bytes ?? header?.closedMembershipBytes;
+		const preimage = header?.exact_anchor_preimage ?? header?.exactCanonicalAnchorPreimageBytes;
+		const signature = header?.detached_anchor_signature ?? header?.detachedAnchorSignature;
+		if (!(carrier instanceof Uint8Array) || !(preimage instanceof Uint8Array) || !(signature instanceof Uint8Array)) continue;
+		const authority = input.read({ scope, exactCanonicalMembershipBytes: carrier,
+			header: { exactCanonicalAnchorPreimageBytes: preimage, detachedAnchorSignature: signature } });
+		if (authority !== undefined && closedRetirementEqual(authority.scope, scope)) found.push(authority);
+	}
+	return found;
+}
+
 function closedNativeJournalScopes(
 	objectId: string,
 	journal: LiveJournalRetirementImageObservation
@@ -23897,10 +23929,26 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 		// The journal classifier of the existing reconciliation, in the form stage 1 uses for
 		// this hold: detached (pure over this boundary's captured image) when the hold allows
 		// it, otherwise held (it may read journal pages; step B re-checks every row it deletes).
-		const membershipAuthorities = roleProofs.flatMap((proof) => proof.journalMembershipAuthorities);
+		const roleAuthorities = roleProofs.flatMap((proof) => proof.journalMembershipAuthorities);
+		// The held classifier authenticates a scope outside the recovery window through its own kept
+		// received-close membership: lifetime.readClosedJournalAuthority re-verifies the header's
+		// carrier, anchor and signature against the pinned genesis. Read it here, under this same
+		// held lifetime and from the same image bytes, so the detached form sees exactly the
+		// authorities and authenticated scopes the held loop would. A signed fact used within this
+		// pass (G10); the installer recomputes it from bytes it binds before any deletion (G9,
+		// closedJournalHeaderAuthenticates).
+		const receivedAuthorities = lifetime.readClosedJournalAuthority === undefined ? [] :
+			closedJournalReceivedAuthorities({ objectId: input.objectId, image: journal.value, authorities: roleAuthorities,
+				read: (value) => lifetime.readClosedJournalAuthority!({ ...value,
+					exactCanonicalPinnedGenesisTrustStateRecordBytes: frame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes }) });
+		// The held loop's availability check after its reads: this frame is still the source's current one.
+		checkAbort(input.signal);
+		requireLaw(frame.alive && frames.get(source) === frame, "snapshot-unavailable");
+		const membershipAuthorities = [...roleAuthorities, ...receivedAuthorities];
 		const pureClassificationInput = { objectId: input.objectId, image: journal.value, summary, floor: roles.floor,
 			censusBytes: census, sourceTrust, unclassifiedReplay, protectedRoleScopes: snapshotScopes,
-			authenticatedScopes: journalScopes, journalMembershipAuthorities: membershipAuthorities, accounting };
+			authenticatedScopes: [...journalScopes, ...receivedAuthorities.map((authority) => authority.scope)],
+			journalMembershipAuthorities: membershipAuthorities, accounting };
 		// The original header consumers (stage 1 collects them before a detached preparation
 		// and after a held classification).
 		const headerScopes = (): readonly LiveJournalScope[] | undefined => !unclassifiedReplay && roles.floor.pending === null
