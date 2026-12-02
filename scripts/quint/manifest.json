@@ -3685,6 +3685,59 @@
 			]
 		},
 		{
+			"file": "packages/storage/formal/received-certificate-exactness.qnt",
+			"modules": [
+				{
+					"main": "receivedCertificateExactness",
+					"step": "step",
+					"tests": [
+						"fixBadTest",
+						"fixExactTest",
+						"fixLooseTest",
+						"preFixReencodesTest",
+						"trustParseTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"looseOpened",
+								"exactAccepted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"exactNoReencode"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustParse",
+							"invariants": [
+								"onlyCanonical"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 4,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/protocol-v2/formal/ahe-v2-signed-envelope-variables.qnt",
 			"typecheckOnly": "no step and no run declarations"
 		},
