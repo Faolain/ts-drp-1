@@ -25,6 +25,19 @@ module creatorLullPerPass {
   //                        moves are in arrival order; each was rechecked at admission, and only a
   //                        valid one is admitted.
   //   noInlineTurnover   - no close turns the pool over inline (Track 50).
+  //   noUntypedRefusal   - no admission is refused with the close's untyped carrier-cap codec failure.
+  //
+  // The live journal between two steps (row 118, amended 2026-12-02): a pass can drain the journal
+  // and still owe a fresh pass ("fresh-summary-required"). The drain is then held: complete but
+  // unacknowledged, and every journal read also carries drainSource, the store's reconstruction of
+  // the pre-drain journal from the read's own control, image and rows. The store admits an ordinary
+  // append on a held drain (it fences only an incomplete one), and the next pass acknowledges it. A
+  // held drain can be wide: its read, drainSource included, encodes past the close's per-carrier cap
+  // (786,432 bytes) although each of its components fits. Row 118 releases the boundary after such a
+  // pass, so the moves queued behind it are admitted against the held drain. Their acquisition
+  // compares its journal membership readback. By components (closedJournalNativeObservationEqual)
+  // that always completes; by one whole encode of the read (closedRetirementEqual) a wide read fails
+  // untyped, and the move stays retained (pending ingress).
   //
   // Variants:
   //   initWholeLull        - the pre-fix lull: every step runs inside one boundary, so moves queued
@@ -35,12 +48,18 @@ module creatorLullPerPass {
   //                          censusFixedInPass).
   //   initCloseBetweenSteps - mutant: the close may enter between two steps although the pool is
   //                          not clean (violates noInlineTurnover).
+  //   initWholeEncode      - cand/int7-c5c: the membership readback compares one whole encode of the
+  //                          read, so an admission against a wide held drain fails untyped (violates
+  //                          noUntypedRefusal).
+  //   initWholeLullWholeEncode - cand/int7-c5b: the whole encode under the one-boundary lull. No
+  //                          admission meets a held drain, so noUntypedRefusal holds. (A seal's
+  //                          pre-emption at a step boundary is modelled as leaving no drain held.)
   pure val STEPS = 4        // the ledger decision, then three passes
   pure val MAX_ARRIVALS = 3
   pure val MAX_CLOSES = 2
 
-  type Mutants = { whole: bool, carryCensus: bool, admitMidPass: bool, closeBetweenSteps: bool }
-  pure val SOUND: Mutants = { whole: false, carryCensus: false, admitMidPass: false, closeBetweenSteps: false }
+  type Mutants = { whole: bool, carryCensus: bool, admitMidPass: bool, closeBetweenSteps: bool, wholeEncode: bool }
+  pure val SOUND: Mutants = { whole: false, carryCensus: false, admitMidPass: false, closeBetweenSteps: false, wholeEncode: false }
 
   var m: Mutants
   var lullActive: bool
@@ -62,6 +81,10 @@ module creatorLullPerPass {
   var inlineTurnovers: int
   var midLullAdmissions: int  // moves admitted between two steps of a lull
   var passPreemptions: int    // lulls stopped by a waiting seal at a boundary after a pass
+  var drainHeld: bool         // the live journal holds a complete, unacknowledged drain
+  var drainWide: bool         // that drain's whole read encodes past the close's per-carrier cap
+  var untypedRefusals: int    // admissions refused with the codec's untyped carrier-cap failure
+  var wideDrainAdmissions: int // moves admitted (or refused at recheck) against a wide held drain
 
   action initWith(mu: Mutants): bool = all {
     m' = mu,
@@ -85,17 +108,25 @@ module creatorLullPerPass {
     inlineTurnovers' = 0,
     midLullAdmissions' = 0,
     passPreemptions' = 0,
+    drainHeld' = false,
+    drainWide' = false,
+    untypedRefusals' = 0,
+    wideDrainAdmissions' = 0,
   }
   action init = initWith(SOUND)
   action initWholeLull = initWith({ ...SOUND, whole: true })
   action initCarryCensus = initWith({ ...SOUND, carryCensus: true })
   action initAdmitMidPass = initWith({ ...SOUND, admitMidPass: true })
   action initCloseBetweenSteps = initWith({ ...SOUND, closeBetweenSteps: true })
+  action initWholeEncode = initWith({ ...SOUND, wholeEncode: true })
+  action initWholeLullWholeEncode = initWith({ ...SOUND, whole: true, wholeEncode: true })
 
   action keepIngress = all {
     queue' = queue, arrivedAt' = arrivedAt, valid' = valid, admitted' = admitted,
     refused' = refused, rechecked' = rechecked, nextId' = nextId, midLullAdmissions' = midLullAdmissions,
+    untypedRefusals' = untypedRefusals, wideDrainAdmissions' = wideDrainAdmissions,
   }
+  action keepJournal = all { drainHeld' = drainHeld, drainWide' = drainWide }
   action keepClose = all {
     sealWaiting' = sealWaiting, closes' = closes, inlineTurnovers' = inlineTurnovers,
   }
@@ -112,27 +143,38 @@ module creatorLullPerPass {
       nextId' = nextId + 1,
     },
     admitted' = admitted, refused' = refused, rechecked' = rechecked, midLullAdmissions' = midLullAdmissions,
+    untypedRefusals' = untypedRefusals, wideDrainAdmissions' = wideDrainAdmissions,
     m' = m, lullActive' = lullActive, stepsLeft' = stepsLeft, inStep' = inStep, clean' = clean,
     passPreemptions' = passPreemptions,
-    keepCensus, keepClose,
+    keepCensus, keepClose, keepJournal,
   }
 
   // The head of the queue is admitted with its provenance rechecked (outside any step's boundary).
+  // Its acquisition compares the journal membership readback: against a wide held drain, one whole
+  // encode of the read fails untyped and the move stays retained at the head of the queue.
   action admit = all {
     not(inStep) or m.admitMidPass,
     queue.length() > 0,
     val id = queue[0]
-    all {
+    val untyped = (m.wholeEncode and drainHeld and drainWide)
+    if (untyped) all {
+      queue' = queue, rechecked' = rechecked, admitted' = admitted, refused' = refused,
+      midLullAdmissions' = midLullAdmissions,
+      untypedRefusals' = untypedRefusals + 1,
+      wideDrainAdmissions' = wideDrainAdmissions,
+    } else all {
       queue' = queue.slice(1, queue.length()),
       rechecked' = rechecked.union(Set(id)),
       admitted' = if (valid.get(id)) admitted.append(id) else admitted,
       refused' = if (valid.get(id)) refused else refused.union(Set(id)),
+      midLullAdmissions' = if (lullActive) midLullAdmissions + 1 else midLullAdmissions,
+      untypedRefusals' = untypedRefusals,
+      wideDrainAdmissions' = if (drainHeld and drainWide) wideDrainAdmissions + 1 else wideDrainAdmissions,
     },
-    midLullAdmissions' = if (lullActive) midLullAdmissions + 1 else midLullAdmissions,
     arrivedAt' = arrivedAt, valid' = valid, nextId' = nextId,
     m' = m, lullActive' = lullActive, stepsLeft' = stepsLeft, inStep' = inStep, clean' = clean,
     passPreemptions' = passPreemptions,
-    keepCensus, keepClose,
+    keepCensus, keepClose, keepJournal,
   }
 
   // The next step's deferrable boundary enters: no pending ingress, no clean close waiting. Its
@@ -149,7 +191,7 @@ module creatorLullPerPass {
     censusSize' = if (m.carryCensus and stepsLeft < STEPS) censusSize else admitted.length(),
     m' = m, lullActive' = lullActive, stepsLeft' = stepsLeft, clean' = clean,
     passPreemptions' = passPreemptions,
-    keepIngress, keepClose,
+    keepIngress, keepClose, keepJournal,
   }
 
   // The pre-fix lull: the next pass starts inside the same boundary (it still seals a fresh census;
@@ -170,18 +212,30 @@ module creatorLullPerPass {
     // A step other than the ledger decision is a pass: it gives headroom.
     clean' = (clean or stepsLeft < STEPS),
     m' = m,
-    keepIngress, keepClose,
+    // Inside the one boundary a drain a pass leaves is acknowledged by the next pass before any
+    // admission (the pre-emption branch is modelled as leaving none held).
+    keepIngress, keepClose, keepJournal,
   }
 
   // The running step completes and its boundary releases (the pre-fix lull releases only after
   // its last step).
+  // A pass (not the ledger decision) acknowledges a held drain, and one that another pass follows
+  // may leave a new drain held, wide or not. The lull's last pass leaves none.
   action finishStep = all {
     inStep,
     not(m.whole) or stepsLeft == 1,
     inStep' = false,
     stepsLeft' = stepsLeft - 1,
-    lullActive' = stepsLeft > 1,
+    lullActive' = (stepsLeft > 1),
     clean' = (clean or stepsLeft < STEPS),
+    nondet leaves = oneOf(Set(true, false))
+    nondet wide = oneOf(Set(true, false))
+    val pass = (stepsLeft < STEPS)
+    val holds = (pass and stepsLeft > 1 and leaves)
+    all {
+      drainHeld' = if (pass) holds else drainHeld,
+      drainWide' = if (pass) (holds and wide) else drainWide,
+    },
     m' = m, passPreemptions' = passPreemptions,
     keepCensus, keepIngress, keepClose,
   }
@@ -197,7 +251,7 @@ module creatorLullPerPass {
     stepsLeft' = 0,
     passPreemptions' = passPreemptions + 1,
     m' = m, inStep' = inStep, clean' = clean,
-    keepCensus, keepIngress, keepClose,
+    keepCensus, keepIngress, keepClose, keepJournal,
   }
 
   // The policy requests the next seal; it waits behind the lull.
@@ -208,7 +262,7 @@ module creatorLullPerPass {
     closes' = closes, inlineTurnovers' = inlineTurnovers,
     m' = m, lullActive' = lullActive, stepsLeft' = stepsLeft, inStep' = inStep, clean' = clean,
     passPreemptions' = passPreemptions,
-    keepCensus, keepIngress,
+    keepCensus, keepIngress, keepJournal,
   }
 
   // The close runs once no lull holds the session barrier (or, mutant, between two steps). An
@@ -224,13 +278,13 @@ module creatorLullPerPass {
     lullActive' = true,
     stepsLeft' = STEPS,
     m' = m, inStep' = inStep, passPreemptions' = passPreemptions,
-    keepCensus, keepIngress,
+    keepCensus, keepIngress, keepJournal,
   }
 
   action stutter = all {
     m' = m, lullActive' = lullActive, stepsLeft' = stepsLeft, inStep' = inStep, clean' = clean,
     passPreemptions' = passPreemptions,
-    keepCensus, keepIngress, keepClose,
+    keepCensus, keepIngress, keepClose, keepJournal,
   }
 
   action step = any { arrive, admit, enterStep, nextStepInBoundary, finishStep, preempt, requestSeal, close, stutter }
@@ -258,7 +312,9 @@ module creatorLullPerPass {
 
   val noInlineTurnover: bool = inlineTurnovers == 0
 
-  val safety: bool = boundedArrivalWait and censusFixedInPass and ingressG23 and noInlineTurnover
+  val noUntypedRefusal: bool = untypedRefusals == 0
+
+  val safety: bool = boundedArrivalWait and censusFixedInPass and ingressG23 and noInlineTurnover and noUntypedRefusal
 
   // ---- witnesses (each must be reached by the sound model) ----
 
@@ -270,4 +326,6 @@ module creatorLullPerPass {
   val reachedRefusedAtRecheck: bool = refused.size() > 0
   // A second lull ran a step after a close (the census is resealed across lulls).
   val reachedSecondLullStep: bool = closes > 0 and inStep
+  // A move was handled at admission against a wide held drain (noUntypedRefusal is not vacuous).
+  val reachedWideDrainAdmission: bool = wideDrainAdmissions > 0
 }
