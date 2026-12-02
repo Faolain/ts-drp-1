@@ -2547,6 +2547,47 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/journal-owed-shed-plan-width.qnt",
+			"modules": [
+				{
+					"main": "journalOwedShedPlanWidth",
+					"step": "step",
+					"tests": [
+						"fixAdmitsShrinkingIssueTest",
+						"noOwedAgreesTest",
+						"preFixRefusesShrinkingIssueTest",
+						"preFixUnderchargesReceivedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverShrank"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"neverRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"chargedExactly"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{
