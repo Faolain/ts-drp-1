@@ -2911,6 +2911,87 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/pool-turnover-reopen.qnt",
+			"modules": [
+				{
+					"main": "poolTurnoverReopen",
+					"step": "step",
+					"tests": [
+						"fixDeathResumedByLullTest",
+						"fixReopenCloseCleanTest",
+						"preFixResumesInlineTest",
+						"staleViewResumesInlineTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reopenWitness"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"tokenSound"
+							],
+							"claim": "before the fix no token is unsound: the defect is the close's inline resume after a reopen"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOpenOnly",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleView",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initShortcut",
+							"invariants": [
+								"tokenSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/refused-replay-settlement.qnt",
 			"modules": [
 				{
