@@ -6044,6 +6044,100 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-browser/formal/ahe-control-birth-owner.qnt",
+			"modules": [
+				{
+					"main": "aheControlBirthOwner",
+					"step": "step",
+					"tests": [
+						"fixedBirthByOwnerTest",
+						"fixedRefusesConcurrentBirthTest",
+						"rawAddBreaksOwnershipOnlyTest",
+						"splitAddRefusesTest",
+						"splitPutOverwritesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverStepBBirth",
+								"neverOriginalBirth",
+								"neverStepBRefused"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initRawAdd",
+							"invariants": [
+								"oneBirth",
+								"noOverwrite"
+							],
+							"claim": "93ee9e8a's raw add has the fix's birth semantics: the defect is only who writes the control row"
+						},
+						{
+							"kind": "hold",
+							"init": "initPutBirth",
+							"invariants": [
+								"safety"
+							],
+							"claim": "inside the one step-B transaction (after its re-read) a get-then-put birth equals add"
+						},
+						{
+							"kind": "hold",
+							"init": "initSplit",
+							"invariants": [
+								"safety"
+							],
+							"claim": "add is what refuses a stale absence when the read and the write are not in one transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initRawAdd",
+							"invariants": [
+								"governedCalls"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitPut",
+							"invariants": [
+								"noOverwrite"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitPut",
+							"invariants": [
+								"oneBirth"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initRawAdd",
+							"invariants": [
+								"governedCalls"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }
