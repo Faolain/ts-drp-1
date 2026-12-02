@@ -8800,6 +8800,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (!Number.isSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
 				throw new TypeError("v3 room settlement fence lineage is unavailable");
 			}
+			// Test seam, like __creatorFenceQuoteHold: a hook may run between this lineage read and the fence's
+			// issue (own moves of the session may commit meanwhile). Unset in production.
+			const fenceLineageRead = Reflect.get(globalThis, "__settlementFenceLineageRead");
+			if (typeof fenceLineageRead === "function")
+				await fenceLineageRead(Object.freeze({ epoch: activeHandle?.epoch, creator: input.author === roomCreatorAuthor }));
 			const fenceLogicalTime = logicalTime;
 			logicalTime += 2;
 			await issueSettlement(
