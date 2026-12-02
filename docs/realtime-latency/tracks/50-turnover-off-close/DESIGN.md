@@ -841,3 +841,23 @@ this track's slicing. Baseline-before steps: p99 25.2 ms, max 68.7 ms.
   branch `diag/tooc-c3-slice` 2af3b6445): both runs pass, with 0/0 missing. Member issue p50/p95 is
   96 ms / 1.7 s and 93 ms / 1.8 s, creator frame p99 19 ms, steal 0.4%
   (`gate-tooc-slice-cr1`). The base, 15f12c23 on c3, failed both of its runs earlier (above).
+
+## A reopen's first close (decision row 116, 2026-12-02)
+
+Continued play at 100 epochs reopens at epoch 30, so a close follows the reopen. This track's
+30-epoch validation reopened at the very end, so no close ever did. At cand/int7-c5 that first close
+turned the pool over inline with `resume: true` on every run.
+
+- **Why.** The lull before the reopen completed a turnover at the epoch's boundary. The token that
+  tells the close "already done" is process local (G10), so the reopen loses it. The reopened
+  session finds the turnover receipt, and the close kept a copy of it taken when it bound. Nothing
+  lulled after a reopen, and a lull with no pool pressure answered "not-needed".
+- **Fix.** A reopen whose activation finds a resume the next close would owe requests the epoch's
+  lull at open. That lull counts the close's resume rule as work and hands over the token. The close
+  reads the receipt live. Other opens request nothing.
+- **Trade-off.** Such a reopen may run one extra lull in that epoch (row 116; row 70's one lull per
+  epoch otherwise stands). It does the turnover the close would otherwise do inline.
+- **Model.** `packages/node/formal/pool-turnover-reopen.qnt`.
+- **Open item.** A quiet reopen between an adoption and the lull it requested loses that lull, and
+  the next close turns the pool over inline on pressure. This is present at c5 and recorded in the
+  model as `initReopenWhileHeld`. It is a follow-up.
