@@ -250,6 +250,11 @@ export interface RoleEndpoint {
 	lullRacingSeal?(epoch: number): Promise<SealRace>;
 	/** Hex digests of every vertex this role accepted, in acceptance order, from index `from`. */
 	accepted(from: number): Promise<string[]>;
+	/** How often the room asked its transport for retained history: scheduled (`requestRetainedHistory`)
+	 * and single (`requestMissingRetainedHistory`, offered only with `singleRetainedRequest`). */
+	retainedRequests?(): Readonly<{ scheduled: number; single: number }>;
+	/** Pushes `copies` copies of each row into this room's gossip ingress at once, without waiting. */
+	inject?(rows: readonly WireRow[], copies: number): void;
 	census(): Promise<StoreCensus>;
 	/** This role's observer events since the previous drain. */
 	drainEvents(): Promise<ObservedEvent[]>;

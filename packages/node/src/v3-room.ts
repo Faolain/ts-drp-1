@@ -120,6 +120,7 @@ import {
 	V3_LOCAL_POLICY_REFUSAL_DETAIL,
 	withV3TerminalMigrationTargetFloor,
 	bindV3IngressCapacityRefusalListener,
+	bindV3IngressCopyRefusalObserver,
 } from "@ts-drp/node/v3-live";
 import {
 	type AdmittedReceivedVertexView,
@@ -5931,6 +5932,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		bindV3IngressCapacityRefusalListener(admittedSink, (reason) => {
 			if (!closed) onIngressCapacityRefusal(reason);
 		});
+	// R0: whether any plane of this session dropped a received copy at a bound or a hold since the
+	// recipient lull last asked for retained history (every drop site of v3-live reports it).
+	let ingressRefusedSinceLullRepair = false;
+	bindV3IngressCopyRefusalObserver(admittedSink, () => {
+		ingressRefusedSinceLullRepair = true;
+	});
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).
@@ -10611,11 +10618,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			throw error;
 		}
 		recipientLullResult = stepped.result;
-		// Arrivals queued behind the boundary; any refused at the bounded input
-		// pool are repaired through the same authenticated retained path a reconnect uses.
+		// Arrivals queued behind the boundary run full admission after it. A copy a plane dropped at a
+		// bound or a hold since the last lull repair (the bounded input pool behind the boundary among
+		// them) is asked for once through the same authenticated retained path, as one request (R0):
+		// never the cold-join schedule, and nothing when nothing was dropped. Track AA's refused and
+		// capacity gaps repair the same copies; this one conditional request stays as insurance.
 		// Not after close: close revoked the transport and the next open asks again.
-		if (stepped.step === "done" && stepped.result.kind === "maintained" && !closed && activeHandle === plane && transport === roomTransport)
-			roomTransport.requestRetainedHistory();
+		if (stepped.step === "done" && stepped.result.kind === "maintained" && !closed && activeHandle === plane &&
+			transport === roomTransport && ingressRefusedSinceLullRepair) {
+			ingressRefusedSinceLullRepair = false;
+			const single = roomTransport.requestMissingRetainedHistory;
+			// A transport without the single request keeps the scheduled one.
+			if (typeof single === "function") Reflect.apply(single, roomTransport, []);
+			else roomTransport.requestRetainedHistory();
+		}
 		return stepped.step;
 	};
 	// A deferred lull (its boundary unavailable, nothing ran) is tried again in the same epoch.

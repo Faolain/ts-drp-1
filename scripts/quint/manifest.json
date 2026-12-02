@@ -7982,6 +7982,59 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/retained-lull-repair.qnt",
+			"modules": [
+				{
+					"main": "retainedLullRepair",
+					"step": "step",
+					"tests": [
+						"noRepairLosesTest",
+						"preFixAsksSevenTest",
+						"quietLullAsksNothingTest",
+						"refusedRepairedTest",
+						"restoreServedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"lullAsksOnlyAfterRefusal"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRepair",
+							"invariants": [
+								"quietConverged"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
