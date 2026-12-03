@@ -2257,14 +2257,17 @@ test("AHE admission image observes absent control without native birth", async (
 		const acquire = Reflect.get(store, "acquireNativeReadReservation") as
 			(input: {objectId: string}) => Promise<NativeReadReservation>;
 		const originalPrepare = DatabaseSync.prototype.prepare;
-		let measuring = false, rawReads = 0;
+		let measuring = false, rawReads = 0, revisionReads = 0;
 		const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
 			if (measuring && /\bFROM\s+"?(?:blobs|generations|promotions)\b/iu.test(sql)) rawReads++;
+			// Witness of the path: a read through the connection's revision memo reads the revision; a held-image
+			// answer under a lease (#heldRetirementImage) reads nothing at all.
+			if (measuring && /pragma_data_version/iu.test(sql)) revisionReads++;
 			return Reflect.apply(originalPrepare, this, [sql]);
 		});
 		const measured = async () => {
-			rawReads = 0; measuring = true;
-			try {return {value: await reopened.call(store, objectId), rawReads};}
+			rawReads = 0; revisionReads = 0; measuring = true;
+			try {return {value: await reopened.call(store, objectId), rawReads, revisionReads};}
 			finally {measuring = false;}
 		};
 		// The read before this lease ran on the same connection at the same exact revision (G11: the
@@ -2276,6 +2279,9 @@ test("AHE admission image observes absent control without native birth", async (
 			const first = await measured(), repeated = await measured();
 			expect(first.rawReads).toBe(0); expect(repeated.rawReads).toBe(0);
 			expect(must(first.value)).toEqual(preLease);
+			// The first read under the lease goes through the revision memo; the repeat is the held image.
+			expect(first.revisionReads).toBeGreaterThan(0);
+			expect(repeated.revisionReads).toBe(0);
 			const firstValue = must(first.value), repeatedValue = must(repeated.value);
 			expect(repeatedValue).toEqual(firstValue); expect(repeatedValue.head).not.toBe(firstValue.head);
 			expect(repeatedValue.control).not.toBe(firstValue.control);
@@ -2327,7 +2333,8 @@ test("AHE admission image observes absent control without native birth", async (
 			await held.release(); held = undefined;
 			raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(bytes, digest);
 			held = await acquire.call(store, {objectId});
-			expect((await measured()).rawReads).toBeGreaterThan(0);
+			const restored = await measured();
+			expect(restored.rawReads).toBeGreaterThan(0);
 			// Joined native close uncertainty stays a rejection, and the adapter
 			// revokes reuse before that failing join. Cleanup the deliberately held
 			// native handle only after observing the original failure.
@@ -2341,9 +2348,27 @@ test("AHE admission image observes absent control without native birth", async (
 				await expect(held.release()).rejects.toBe(closeFailure);
 				await expect(held.check()).rejects.toThrow("RELEASED");
 			} finally {close.mockRestore(); failed.native?.close(); held = undefined;}
-			expect((await measured()).rawReads).toBeGreaterThan(0); // No lease means no reuse.
+			// No lease means no reuse of the held image: the read after the failure goes through the connection's
+			// revision memo (it reads the revision), not the held-image path. The reservation's failed close was on
+			// another connection; nothing changed in the file, so the G11 revision bracket of the AHE connection
+			// proves the answer equal to the last read, with no raw read.
+			const afterFailure = await measured();
+			expect(afterFailure.revisionReads).toBeGreaterThan(0);
+			expect(afterFailure.rawReads).toBe(0);
+			expect(afterFailure.value).toEqual(restored.value);
 			held = await acquire.call(store, {objectId});
-			expect((await measured()).rawReads).toBeGreaterThan(0);
+			const freshLease = await measured();
+			expect(freshLease.rawReads).toBe(0);
+			expect(freshLease.value).toEqual(restored.value);
+			await held.release();
+			held = undefined;
+			// A foreign raw write after the failed release (the staged closure's blob returns): the next read under a
+			// fresh lease takes the raw path and answers the new image.
+			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
+			held = await acquire.call(store, {objectId});
+			const foreignAfterFailure = await measured();
+			expect(foreignAfterFailure.rawReads).toBeGreaterThan(0);
+			expect(must(foreignAfterFailure.value).imageDigest).not.toBe(must(restored.value).imageDigest);
 			await store.close(); await expect(held.check()).rejects.toThrow("RELEASED");
 			await held.release(); held = undefined;
 		} finally {prepare.mockRestore();}
