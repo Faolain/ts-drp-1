@@ -1158,6 +1158,82 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-material-session-completion.qnt",
+			"modules": [
+				{
+					"main": "creatorMaterialSessionCompletion",
+					"step": "step",
+					"tests": [
+						"holdCompleteBlocksTest",
+						"keepEvictsCompleteFirstTest",
+						"keepServesAfterCompleteTest",
+						"preFixRefusesAfterCompleteTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessServedComplete",
+								"witnessEvict"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"admittedServed"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initHoldComplete",
+							"invariants": [
+								"completeNeverBlocks"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"admittedServed"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initHoldComplete",
+							"invariants": [
+								"completeNeverBlocks"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-move-equivocation-recovery.qnt",
 			"modules": [
 				{
