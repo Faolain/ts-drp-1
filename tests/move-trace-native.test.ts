@@ -286,6 +286,11 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			phase = `${prefix}.export`;
 			const exported = await stage(`${prefix}.export`, () => creator.exportOffer());
 			if (exported === undefined) break;
+			// The scheduled lull is requested right after the adoption and held until the next lifecycle admission
+			// after the export: a creator move issued now meets it.
+			phase = `${prefix}.post-adopt`;
+			await sleep(5);
+			await move("creator", `${prefix}.post-adopt.creator`);
 			phase = `${prefix}.mid-install`;
 			let held: Promise<Issued> | undefined;
 			const installed = await stage(`${prefix}.install`, async () => {
@@ -515,8 +520,12 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 					`${fmt(span.start - origin).padStart(10)} ${fmt(span.end - span.start).padStart(8)} ${fmt(self.get(span) ?? 0).padStart(8)} ${(span.cpuMs === undefined ? "" : fmt(span.cpuMs)).padStart(7)}  ${roleOf(span.peer).padEnd(8)} ${span.kind.padEnd(5)} ${span.name.padEnd(34)} ${span.on ?? ""}${span.args === undefined ? "" : ` ${JSON.stringify(span.args)}`}`
 				);
 		}
+		for (const span of spans)
+			if (span.name.startsWith("room.lull"))
+				stages.push({ name: `  ${span.name}(${JSON.stringify(span.args)})`, start: span.start, end: span.end });
+		stages.sort((a, b) => a.start - b.start);
 		const stageLines = stages.map(
-			(entry) => `${entry.name.padEnd(20)} ${fmt(entry.end - entry.start).padStart(9)} ms${entry.error === undefined ? "" : ` ERROR ${entry.error}`}`
+			(entry) => `${fmt(entry.start - started).padStart(9)} ${entry.name.padEnd(20)} ${fmt(entry.end - entry.start).padStart(9)} ms${entry.error === undefined ? "" : ` ERROR ${entry.error}`}`
 		);
 		const header = [
 			`# move trace ${LABEL}: ${issued.length} moves, ${spans.length} spans, ${((performance.now() - started) / 1000).toFixed(1)} s`,

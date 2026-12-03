@@ -12068,15 +12068,27 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						let barrier = new Promise<void>((resolve) => { open = resolve; });
 						poolMaintenanceBarrier = barrier;
 						let held = true;
+						// Measurement: the lull, and each interval it held the creator's new local moves.
+						const traceBarrier = activeMoveTrace === undefined ? undefined : performance.now();
+						let traceHeldFrom = traceBarrier;
+						let traceKind = "thrown";
+						const traceHold = (): void => {
+							if (traceHeldFrom !== undefined)
+								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull.local-hold",
+									kind: "wait", on: "pool-maintenance", start: traceHeldFrom, end: performance.now(), args: { scheduled } });
+							traceHeldFrom = undefined;
+						};
 						const admitLocalIssues = (): void => {
 							if (!held) return;
 							held = false;
+							traceHold();
 							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
 							open();
 						};
 						const holdLocalIssues = async (): Promise<void> => {
 							if (!held) {
 								held = true;
+								if (traceBarrier !== undefined) traceHeldFrom = performance.now();
 								barrier = new Promise<void>((resolve) => { open = resolve; });
 								poolMaintenanceBarrier = barrier;
 							}
@@ -12092,11 +12104,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								admitLocalIssues,
 								holdLocalIssues,
 							});
+							traceKind = result.kind;
 							// A waiting close preempted it: the rest runs right after that rollover.
 							if (result.kind === "maintained" && result.preempted === true) creatorLullOwed = true;
 							return result;
 						} finally {
 							admitLocalIssues();
+							if (traceBarrier !== undefined)
+								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull",
+									kind: "cpu", start: traceBarrier, end: performance.now(), args: { scheduled, result: traceKind } });
 						}
 					};
 					// One lull per epoch when scheduled: a settled epoch answers with its result.
