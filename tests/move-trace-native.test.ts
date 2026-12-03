@@ -49,6 +49,21 @@ const ROLLOVERS = Number(env.MOVE_TRACE_ROLLOVERS ?? 2);
 const VISIBLE_MS = Number(env.MOVE_TRACE_VISIBLE_MS ?? 15_000);
 const COUNTS = env.MOVE_TRACE_COUNTS === "1";
 const PROFILE = env.MOVE_TRACE_CPU_PROFILE;
+// MOVE_TRACE_ATTRIBUTE=1 (with MOVE_TRACE_COUNTS=1): canonical encodes of the steady moves by repository call stack,
+// per epoch and role (<label>-encode-sites.json), to find work that grows with room age.
+const ATTRIBUTE = env.MOVE_TRACE_ATTRIBUTE === "1";
+if (ATTRIBUTE) Error.stackTraceLimit = 60;
+const sites = new Map<string, { calls: number; bytes: number }>();
+const callSite = () => {
+	const ours: string[] = [];
+	for (const frame of (new Error().stack ?? "").split("\n").slice(3)) {
+		const match = /at (?:async )?(?:(\S+) )?\(?.*?\/((?:packages|examples)\/[^:]+):(\d+)/u.exec(frame);
+		if (match === null) continue;
+		ours.push(`${match[1] ?? "<anon>"}@${match[2]?.replace(/^packages\//u, "")}:${match[3]}`);
+		if (ours.length === 12) break;
+	}
+	return ours.join(" < ");
+};
 
 afterEach(async () => {
 	if (ENABLED) expect(await closeLongRooms()).toEqual([]);
@@ -107,6 +122,13 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 		observeCanonicalCalls((kind, byteLength) => {
 			bump(`canonical.${kind}`);
 			bump(`canonical.${kind}Bytes`, byteLength);
+			if (ATTRIBUTE && kind === "encode" && /steady/u.test(phase) && !/settle/u.test(phase)) {
+				const site = `${phase.replace(/\.steady\d+/u, "")} | ${callSite()}`;
+				const row = sites.get(site) ?? { calls: 0, bytes: 0 };
+				row.calls += 1;
+				row.bytes += byteLength;
+				sites.set(site, row);
+			}
 		});
 		restores.push(() => observeCanonicalCalls(undefined));
 		const distVerifications = (
@@ -194,7 +216,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			} catch (error) {
 				record.error = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 200) : String(error);
 			}
-			if (send && record.error === undefined) await deliver(role);
+			if (send && record.error === undefined) (record as { sent?: string[] }).sent = await deliver(role);
 			return record;
 		};
 		const stage = async <Result>(name: string, work: () => Promise<Result>): Promise<Result | undefined> => {
@@ -210,12 +232,24 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 				return undefined;
 			}
 		};
+		// A steady move is waited until visible on the other peer (bounded), so its phase holds its whole path
+		// (issue, delivery, the other peer's admission) and nothing of the next move's.
+		const visibleOnOther = async (record: Issued) => {
+			const digest = (record as { sent?: string[] }).sent?.at(-1);
+			if (digest === undefined) return;
+			const until = performance.now() + 3_000;
+			while (performance.now() < until) {
+				const [at] = (await other(record.role).acceptedAt?.([digest])) ?? [null];
+				if (at !== null && at !== undefined) return;
+				await sleep(1);
+			}
+		};
 		const steady = async (prefix: string) => {
 			for (let index = 0; index < STEADY; index++) {
 				phase = `${prefix}.steady${index}.creator`;
-				await move("creator", phase);
+				await visibleOnOther(await move("creator", phase));
 				phase = `${prefix}.steady${index}.writer`;
-				await move("writer", phase);
+				await visibleOnOther(await move("writer", phase));
 				phase = `${prefix}.steady${index}.settle`;
 				await sleep(20);
 			}
@@ -549,7 +583,16 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 		for (const instant of instants)
 			events.push({ ph: "i", s: "p", name: instant.name, ts: Math.round(instant.ts * 1000), pid: sqlitePid, tid: 1, args: { phase: instant.phase } });
 		writeFileSync(path.join(OUT, `${LABEL}-trace.json`), JSON.stringify({ traceEvents: events, displayTimeUnit: "ms" }));
+		if (ATTRIBUTE)
+			writeFileSync(
+				path.join(OUT, `${LABEL}-encode-sites.json`),
+				JSON.stringify([...sites.entries()].sort((a, b) => b[1].bytes - a[1].bytes).map(([site, row]) => ({ site, ...row })), null, 1)
+			);
 		if (COUNTS) {
+			const keys = ["sql.SELECT", "sql.beginRead", "sql.beginWrite", "rows", "canonical.encode", "canonical.encodeBytes", "canonical.decode", "hashedBytes", "verify"];
+			const table = [`phase | ${keys.join(" | ")}`];
+			for (const [name, row] of counts) if (/steady/u.test(name) && !/settle/u.test(name)) table.push(`${name} | ${keys.map((key) => row[key] ?? 0).join(" | ")}`);
+			writeFileSync(path.join(OUT, `${LABEL}-counts.txt`), `${table.join("\n")}\n`);
 			const signs = new Map<string, number>();
 			for (const span of spans) if (span.name === "live.issue.sign") for (const key of span.moves) signs.set(resolve(key), (signs.get(resolve(key)) ?? 0) + 1);
 			writeFileSync(
