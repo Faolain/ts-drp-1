@@ -30,10 +30,14 @@ const DEEP_DISTINCT = 400;
 const VISITS_PER_DISTINCT = 2;
 
 afterEach(async () => {
+	Reflect.deleteProperty(globalThis, "__maintenanceFoldMemoCheck");
 	expect(await closeLongRooms()).toEqual([]);
 }, 300_000);
 
 it("the creator's maintenance composition folds each unchanged subtree once, not once per occurrence", async () => {
+	// Debug cross-check (row 125): every memo hit in this run is refolded in full and must agree, or the
+	// composition refuses (MAINTENANCE_FOLD_MEMO_DIVERGED) and the room's outcome changes.
+	Reflect.set(globalThis, "__maintenanceFoldMemoCheck", true);
 	const compositions: { objectVisits: number; distinctObjects: number }[] = [];
 	const run = await runLongRoom(
 		{

@@ -12426,6 +12426,66 @@ function creatorArchiveSigningFramesForSizing(
 		canonicalFrameByteLength:maintenanceWidthSum([row.canonicalFrameByteLength,delta])})));
 }
 
+/** One subtree's fold: its width and the counts the fold's bounds are checked against. */
+interface MaintenanceFoldEntry {
+	readonly width: number;
+	readonly items: number;
+	readonly decodedItems: number;
+	/** Deepest node or atom reach below the subtree's root. */
+	readonly maxDepth: number;
+	/** The subtree holds an expanded atom (the decoded-item bound applies from there on). */
+	readonly expanded: boolean;
+}
+/**
+ * The width memo of ONE synchronous outer prospective maintenance composition (decision row 125). Keyed
+ * by the primitive width function, then by object identity; it holds only subtrees whose every object
+ * is frozen with plain data properties, so a remembered width cannot go stale while the composition
+ * runs (a Uint8Array's length changes only by a transfer, which no synchronous composition step
+ * performs). It is dropped when the outer composition returns: nothing outlives the quote (G10, G11).
+ */
+interface MaintenanceFoldComposition {
+	readonly memos: Map<unknown, WeakMap<object, MaintenanceFoldEntry>>;
+	/** Debug cross-check: every hit is refolded in full and must agree, or the composition refuses. */
+	readonly check: boolean;
+}
+let activeMaintenanceFoldMemo: MaintenanceFoldComposition | undefined;
+
+/** A frozen plain object or array whose own properties are all data properties. */
+function maintenanceFoldFrozen(node: object): boolean {
+	if (!Object.isFrozen(node)) return false;
+	const prototype = Object.getPrototypeOf(node);
+	if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) return false;
+	for (const key of Reflect.ownKeys(node))
+		if (!("value" in Object.getOwnPropertyDescriptor(node, key)!)) return false;
+	return true;
+}
+
+/** Refolds a remembered subtree without the memo; any difference refuses the composition. */
+function maintenanceFoldMemoCheck(node: object, primitiveWidth: (node: unknown) => number,
+	remembered: MaintenanceFoldEntry): void {
+	const census = maintenanceFoldCensus;
+	maintenanceFoldCensus = undefined;
+	let full: MaintenanceFoldEntry;
+	try { full = maintenanceCanonicalFold(node, primitiveWidth, undefined); } finally { maintenanceFoldCensus = census; }
+	if (full.width !== remembered.width || full.items !== remembered.items || full.decodedItems !== remembered.decodedItems ||
+		full.maxDepth !== remembered.maxDepth || full.expanded !== remembered.expanded)
+		throw new TypeError("MAINTENANCE_FOLD_MEMO_DIVERGED");
+}
+
+/**
+ * Freezes a composition-created sizing carrier and the plain objects and arrays below it, so the
+ * composition's width memo may reuse its width. Byte arrays, atoms and class instances are left as
+ * they are. Only private derived sizing data, which no composition step assigns after building it,
+ * is passed here.
+ */
+function freezeMaintenanceSizing<T>(value: T): T {
+	if (value === null || typeof value !== "object" || value instanceof Uint8Array || Object.isFrozen(value)) return value;
+	const prototype = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) return value;
+	for (const child of Object.values(value)) freezeMaintenanceSizing(child);
+	return Object.freeze(value);
+}
+
 /**
  * Diagnostic census of one outer prospective maintenance composition, active only while a proof-event
  * observer is installed: every object node the width fold visits, and the distinct objects among them.
@@ -12439,17 +12499,74 @@ let maintenanceFoldCensus: { visits: number; distinct: number; seen: WeakSet<obj
  * @returns The full encoded width, including every enclosing tag/key/count.
  */
 function maintenanceCanonicalWidth(value: unknown,
-	primitiveWidth: (node: unknown) => number = node => closedRetirementBytes(node).byteLength): number {
+	primitiveWidth: (node: unknown) => number = maintenanceDefaultPrimitiveWidth): number {
+	return maintenanceCanonicalFold(value, primitiveWidth, activeMaintenanceFoldMemo).width;
+}
+// One function object per primitive rule, so a composition's memo keys them stably.
+function maintenanceDefaultPrimitiveWidth(node: unknown): number {
+	return closedRetirementBytes(node).byteLength;
+}
+let maintenanceCapacityIntegerWidth: number | undefined;
+function maintenanceCapacityPrimitiveWidth(node: unknown): number {
+	if (typeof node === "number" && Number.isSafeInteger(node))
+		return maintenanceCapacityIntegerWidth ??= closedRetirementBytes(Number.MAX_SAFE_INTEGER).byteLength;
+	return closedRetirementBytes(node).byteLength;
+}
+
+/**
+ * The fold behind maintenanceCanonicalWidth, also reporting the subtree's counts. With a composition's
+ * memo, a deep-frozen subtree already folded under the same primitive width function is not visited
+ * again: its counts are applied when no bound can trip inside it from the running counts, and it is
+ * folded in full otherwise, so every refusal happens at the same node with the same message.
+ */
+function maintenanceCanonicalFold(value: unknown, primitiveWidth: (node: unknown) => number,
+	composition: MaintenanceFoldComposition | undefined): MaintenanceFoldEntry {
 	let items = 0;
 	let decodedItems = 0;
 	let expandedContainer = false;
 	const census = maintenanceFoldCensus;
+	let memo = composition?.memos.get(primitiveWidth);
+	if (composition !== undefined && memo === undefined) composition.memos.set(primitiveWidth, memo = new WeakMap());
+	// The open subtree's deepest reach (nodes and atoms), whether it met an expanded atom, and whether
+	// every object in it is frozen with plain data properties (only then may it be remembered).
+	let reach = 0, expandedBelow = false, frozenBelow = true;
 	const measure = (node: unknown, depth: number): number => {
+		if (memo === undefined || node === null || typeof node !== "object" || node instanceof Uint8Array)
+			return visit(node, depth);
+		if (maintenanceWidthAtom in node) {
+			if (!Object.isFrozen(node)) frozenBelow = false;
+			return visit(node, depth);
+		}
+		const remembered = memo.get(node);
+		if (remembered !== undefined && items + remembered.items <= 65_536 && depth + remembered.maxDepth <= 128 &&
+			(!(expandedContainer || remembered.expanded) || decodedItems + remembered.decodedItems <= 65_536)) {
+			if (composition!.check) maintenanceFoldMemoCheck(node, primitiveWidth, remembered);
+			items += remembered.items;
+			decodedItems += remembered.decodedItems;
+			expandedContainer ||= remembered.expanded;
+			reach = Math.max(reach, depth + remembered.maxDepth);
+			expandedBelow ||= remembered.expanded;
+			return remembered.width;
+		}
+		const outer = [reach, expandedBelow, frozenBelow] as const;
+		reach = depth; expandedBelow = false; frozenBelow = true;
+		const itemsBefore = items, decodedBefore = decodedItems;
+		const width = visit(node, depth);
+		const frozen = frozenBelow && maintenanceFoldFrozen(node);
+		if (frozen) memo.set(node, Object.freeze({ width, items: items - itemsBefore, decodedItems: decodedItems - decodedBefore,
+			maxDepth: reach - depth, expanded: expandedBelow }));
+		reach = Math.max(outer[0], reach);
+		expandedBelow = outer[1] || expandedBelow;
+		frozenBelow = outer[2] && frozen;
+		return width;
+	};
+	const visit = (node: unknown, depth: number): number => {
 		if (census !== undefined && node !== null && typeof node === "object" && !(node instanceof Uint8Array) &&
 			!(maintenanceWidthAtom in node)) {
 			census.visits++;
 			if (!census.seen.has(node)) { census.seen.add(node); census.distinct++; }
 		}
+		reach = Math.max(reach, depth);
 		decodedItems++;
 		if (++items > 65_536 || (expandedContainer && decodedItems > 65_536) || depth > 128)
 			throw new TypeError("creator maintenance carrier nesting is invalid");
@@ -12459,6 +12576,8 @@ function maintenanceCanonicalWidth(value: unknown,
 			items += (checked.expanded?.items ?? 1) - 1;
 			decodedItems += (checked.expanded?.items ?? 1) - 1;
 			expandedContainer ||= checked.expanded !== undefined;
+			expandedBelow ||= checked.expanded !== undefined;
+			reach = Math.max(reach, depth + (checked.expanded?.maxDepth ?? 0));
 			if (items > 65_536 || (expandedContainer && decodedItems > 65_536) ||
 				depth + (checked.expanded?.maxDepth ?? 0) > 128)
 				throw new TypeError("creator maintenance encoded container nesting is invalid");
@@ -12480,7 +12599,8 @@ function maintenanceCanonicalWidth(value: unknown,
 		}
 		return primitiveWidth(node);
 	};
-	return measure(value, 0);
+	const width = measure(value, 0);
+	return { width, items, decodedItems, maxDepth: reach, expanded: expandedBelow };
 }
 
 /** The original decoder charges collection edges as well as decoded nodes.
@@ -12516,9 +12636,7 @@ function maintenanceCheckRuntimeNativeShape(runtime: Readonly<{ items: number; m
 }
 
 function maintenanceCanonicalCapacityWidth(value: unknown): number {
-	const integerWidth = closedRetirementBytes(Number.MAX_SAFE_INTEGER).byteLength;
-	return maintenanceCanonicalWidth(value, node => typeof node === "number" && Number.isSafeInteger(node)
-		? integerWidth : closedRetirementBytes(node).byteLength);
+	return maintenanceCanonicalWidth(value, maintenanceCapacityPrimitiveWidth);
 }
 
 /** Same synchronous sizing tree only. Primitive values are immutable, so their
@@ -17494,22 +17612,30 @@ function creatorNextEpochAdmissionForecastDelta(input: Readonly<{
 function composeProspectiveCreatorMaintenancePrefixesForSizing(
 	...args: Parameters<typeof composeProspectiveCreatorMaintenanceComposition>
 ): ReturnType<typeof composeProspectiveCreatorMaintenanceComposition> {
-	if (maintenanceFoldCensus !== undefined) return composeProspectiveCreatorMaintenanceComposition(...args);
-	let observer: unknown;
-	try { observer = Reflect.get(globalThis, "__warmProofEvent"); } catch { observer = undefined; }
-	if (typeof observer !== "function") return composeProspectiveCreatorMaintenanceComposition(...args);
-	const census = { visits: 0, distinct: 0, seen: new WeakSet<object>() };
+	// Nested compositions (post-adoption alternatives, the conservative and FUTURE recompositions) run
+	// inside the same synchronous evaluation and share its memo and census.
+	if (activeMaintenanceFoldMemo !== undefined) return composeProspectiveCreatorMaintenanceComposition(...args);
+	let observer: unknown, check = false;
+	try {
+		observer = Reflect.get(globalThis, "__warmProofEvent");
+		check = Reflect.get(globalThis, "__maintenanceFoldMemoCheck") === true;
+	} catch { observer = undefined; }
+	const census = typeof observer === "function" ? { visits: 0, distinct: 0, seen: new WeakSet<object>() } : undefined;
+	activeMaintenanceFoldMemo = { memos: new Map(), check };
 	maintenanceFoldCensus = census;
 	try {
 		return composeProspectiveCreatorMaintenanceComposition(...args);
 	} finally {
+		activeMaintenanceFoldMemo = undefined;
 		maintenanceFoldCensus = undefined;
-		try {
-			observer({ kind: "maintenance-composition-folds", objectVisits: census.visits, distinctObjects: census.distinct });
-		} catch { /* Existing diagnostics cannot affect admission or cleanup. */ }
+		if (census !== undefined)
+			try {
+				(observer as (event: Readonly<Record<string, unknown>>) => void)({ kind: "maintenance-composition-folds",
+					objectVisits: census.visits, distinctObjects: census.distinct });
+			} catch { /* Existing diagnostics cannot affect admission or cleanup. */ }
 	}
 }
-/** The original composition; the wrapper above only scopes its diagnostic census. */
+/** The original composition; the wrapper above scopes its width memo and diagnostic census. */
 function composeProspectiveCreatorMaintenanceComposition(
 	input: ProspectiveCreatorMaintenancePrefixInput,
 	summaryEpochSchedule?: readonly number[],
@@ -19495,6 +19621,14 @@ function composeProspectiveCreatorMaintenanceComposition(
 					forward.wholeFloor.pending !== null || capture.currentTrust !== forward.currentTrust)
 					return Object.freeze({ ok: false, reason: "MAINTENANCE_SOURCE_UNAVAILABLE" });
 				const branch = copyProspectiveMaintenanceBranchSeeds(commonBranchSeeds, compiler);
+				// The branch's own copies of the participant controls, preparations, AHE and floor controls
+				// and signing rows are replaced, never assigned into: freeze them so the composition's
+				// width memo measures each once (row 125). The containers the branch appends to stay open.
+				for (const item of branch.preparations) freezeMaintenanceSizing(item);
+				for (const item of branch.maintenanceParticipants) freezeMaintenanceSizing(item);
+				freezeMaintenanceSizing(branch.aheOriginal);
+				freezeMaintenanceSizing(branch.maintenanceFloor);
+				freezeMaintenanceSizing(branch.retainedSigningData);
 				const { postAdoptionCensus, current, turnover } = validatedCommonFacts;
 				const { unknown, immediate, closeAdoptTransitions, nativeObservations, known,
 					preparations, maintenanceParticipants } = branch;
@@ -19522,7 +19656,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 						domains: p.domains,
 						...(generationSource === undefined ? {} : { generationSource }),
 					});
-					let completed = boundCompletedFields(prepared, completedPayload);
+					let completed = freezeMaintenanceSizing(boundCompletedFields(prepared, completedPayload));
+					freezeMaintenanceSizing(prepared);
 					for (const c of [old, prepared, completed]) aheControls(c);
 					// verifyCompleted7917 charges the point fields separately; the same
 					// raw completed control was already acquired by its original owner.
@@ -19597,6 +19732,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 								undefined,
 								undefined
 							);
+							freezeMaintenanceSizing(prepared);
+							freezeMaintenanceSizing(completed);
 							for (const c of [old, prepared, completed]) signingControls(c);
 							maintenanceParticipants[index] = completed;
 						} else {
@@ -19617,6 +19754,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 							// A fresh post-generation source already charges this exact RAW
 							// journal control. Its first native acquisition checks whole-control
 							// equality below; restored bases and every later version stay distinct.
+							freezeMaintenanceSizing(prepared);
+							freezeMaintenanceSizing(completed);
 							for (const c of index === 1 && reuseJournalSourceOld ? [prepared, completed] : [old, prepared, completed])
 								if (index === 1) addJournalNativeControl(c); else add(c);
 							if (index === 2)
@@ -19640,6 +19779,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 						active: null,
 						completed: labels,
 					};
+					freezeMaintenanceSizing(preparedFloor);
+					freezeMaintenanceSizing(completedFloor);
 					for (const c of [maintenanceFloor, preparedFloor, completedFloor])
 						add({ version: 1, scope: capture.floorImage.scope, state: floor, control: c });
 					maintenanceFloor = completedFloor;
@@ -19801,7 +19942,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 						unknown.push(signingAheStorageMetaWidth(aheOriginal));
 					}
 					let signingCompleted = maintenanceParticipants[3]!;
-					const evidencePlan = { baseControl: signingCompleted, entries: evidenceEntries, sourceDataDigest: digest };
+					const evidencePlan = freezeMaintenanceSizing({ baseControl: signingCompleted, entries: evidenceEntries,
+						sourceDataDigest: digest });
 					const evidenceStartRow = signingRetirementStorageMetaRow(objectId, signingCompleted);
 					add(["storageMeta", evidenceStartRow.key, evidenceStartRow]);
 					add(evidencePlan);
@@ -19823,8 +19965,8 @@ function composeProspectiveCreatorMaintenanceComposition(
 					if (journalCount !== 0) {
 						const completed = maintenanceParticipants[1]!;
 						reconstructedJournalControlWidth = maintenanceCanonicalWidth(completed);
-						const plan = { baseControl: completed, sourceImage: journalImage, prefixes: journalPrefixes,
-							...(prospectiveJournalHeaders ?? {}) };
+						const plan = freezeMaintenanceSizing({ baseControl: completed, sourceImage: journalImage,
+							prefixes: journalPrefixes, ...(prospectiveJournalHeaders ?? {}) });
 						add(plan);
 						reservedJournalPlan = plan;
 						for (let batch = 0; batch <= Math.ceil(journalCount / LIVE_JOURNAL_RETIREMENT_BATCH_ROWS); batch++) {
@@ -19895,11 +20037,11 @@ function composeProspectiveCreatorMaintenanceComposition(
 						unknown.push(signingAheStorageMetaWidth(aheOriginal));
 						const summaryCompleted = maintenanceParticipants[3];
 						if (summaryCompleted === undefined) throw new TypeError("prospective signing participant is unavailable");
-						const summaryPlan = {
+						const summaryPlan = freezeMaintenanceSizing({
 							kind: "signing-summary-retirement-plan-2",
 							baseControl: summaryCompleted,
 							...summarySource,
-						};
+						});
 						const summaryStartRow = signingRetirementStorageMetaRow(objectId, summaryCompleted);
 						add(["storageMeta", summaryStartRow.key, summaryStartRow]);
 						add(summaryPlan);
@@ -20180,12 +20322,14 @@ function composeProspectiveCreatorMaintenanceComposition(
 							}),
 							resumeBasisDigest: digest,
 						};
-						const p = {
+						// The candidate's source rides in its preparation and in four AHE controls: frozen,
+						// each is measured once per composition (row 125).
+						const p = freezeMaintenanceSizing({
 							...preparation,
 							generationRecordDigests: sourcePartition.recordDigests,
 							domains: generationDomains,
 							generationSource: source,
-						};
+						});
 						const sourceCarrier = maintenanceCanonicalWidth(
 							// Original install sourceBytes uses closedGenerationPostRows;
 							// the full BEFORE census remains in sourcePhysicalWidths/partition.
@@ -20229,7 +20373,9 @@ function composeProspectiveCreatorMaintenanceComposition(
 							generationIdentities: postPartition.identities,
 							generationDrain: { source, phase: "complete" },
 						};
-						const reclaimed = boundCompletedFields(completed, reclaimedPayload);
+						const reclaimed = freezeMaintenanceSizing(boundCompletedFields(completed, reclaimedPayload));
+						freezeMaintenanceSizing(prepared);
+						freezeMaintenanceSizing(completed);
 						for (const control of [aheOriginal, prepared, completed, reclaimed]) {
 							const width = maintenanceCanonicalWidth(control);
 							cost.push(width);
