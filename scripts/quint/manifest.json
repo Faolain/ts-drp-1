@@ -1007,9 +1007,10 @@
 								"reachedMidLullAdmission",
 								"reachedPassPreemption",
 								"reachedRefusedAtRecheck",
-								"reachedSecondLullStep"
+								"reachedSecondLullStep",
+								"reachedWideDrainAdmission"
 							],
-							"claim": "decision row 118 (the fix): a per-step creator lull admits each arrival by the next step boundary, keeps each step's census fixed and fresh, keeps G23 ingress, and never turns the pool over in a close"
+							"claim": "decision row 118 (amended 2026-12-02, fix/settle-per-pass-carrier-cap): a per-step creator lull admits each arrival by the next step boundary, also against a held (complete, unacknowledged) drain whose whole read is past the carrier cap, and never refuses one with the codec's untyped failure; keeps each step's census fixed and fresh, keeps G23 ingress, and never turns the pool over in a close"
 						},
 						{
 							"kind": "hold",
@@ -1029,6 +1030,27 @@
 							],
 							"maxSteps": 24,
 							"claim": "PREFIX (cand/int7-c5 36fd306a4): one boundary for the whole lull, so a move queued during a pass waits behind every later step"
+						},
+						{
+							"kind": "violate",
+							"init": "initWholeEncode",
+							"invariants": [
+								"noUntypedRefusal"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX (cand/int7-c5c f19e7eae0, product code 8dacd95b2): the membership readback compares one whole encode of the journal read, drainSource included, so a move admitted between two lull steps against a wide held drain fails untyped ('canonical value exceeds byte limit') and stays retained"
+						},
+						{
+							"kind": "hold",
+							"init": "initWholeLullWholeEncode",
+							"invariants": [
+								"noUntypedRefusal",
+								"censusFixedInPass",
+								"ingressG23",
+								"noInlineTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "cand/int7-c5b: the same whole encode under the one-boundary lull; no admission meets a held drain"
 						},
 						{
 							"kind": "violate",

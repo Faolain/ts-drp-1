@@ -10457,7 +10457,13 @@ async function collectSourceOwnedClosedJournalMembershipPrefixes(input: Readonly
 			if (prefix !== undefined) prefixes.push(prefix);
 		}
 		const actual = await input.readImage();
-		requireLaw(actual.ok && closedRetirementEqual(actual.value, input.image), "floor-stale");
+		// By components, as every other journal readback: control, exact control carriers, image and rows.
+		// Row 118 admits moves between lull steps, so this readback can meet a journal mid-drain (a pass that
+		// drained it and owes a fresh pass). That read also carries drainSource, the reconstruction of the
+		// pre-drain journal from those same components, and one encode of the whole read can pass the close's
+		// per-carrier cap. That failure is untyped ("canonical value exceeds byte limit"), so it refused the
+		// arrival, the lull ended with the drain owed, and every later acquisition failed the same way.
+		requireLaw(actual.ok && closedJournalNativeObservationEqual(actual.value, input.image), "floor-stale");
 		await input.checkCurrent();
 		input.checkAvailable();
 	});
