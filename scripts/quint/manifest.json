@@ -8534,6 +8534,64 @@
 			]
 		},
 		{
+			"file": "packages/seal/formal/signing-syntax-capture-reuse.qnt",
+			"modules": [
+				{
+					"main": "signingSyntaxCaptureReuse",
+					"step": "step",
+					"tests": [
+						"fixReusesUnchangedTest",
+						"fixReparsesChangedTest",
+						"fixTamperIsolatedTest",
+						"parsePaysPerCaptureTest",
+						"keyByObjectStaleTest",
+						"aliasedTamperTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"parsesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initParse",
+							"invariants": [
+								"parsesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyByObject",
+							"invariants": [
+								"captureMatchesRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
+							"invariants": [
+								"captureMatchesRows"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"parsesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/signing-image-revision-memo.qnt",
 			"modules": [
 				{
