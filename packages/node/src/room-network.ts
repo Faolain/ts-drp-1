@@ -10,6 +10,15 @@ import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "./eph
 
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
+// Track 51 (f): a summarized request is HISTORY_REQUEST, one NUL byte, then the canonical body
+// { anchor, heads, kind } of the requester's live plane (anchor digest and frontier, v3-live
+// `V3RetainedSummary`). The answer re-offers only rows the requester can still admit. kind "ask" also
+// asks the answering peer to ask back, with its own summary, when the requester holds rows it lacks
+// (this replaces the requester's blind push of its whole journal); kind "reply" is that ask-back and
+// is answered only. A request without a summary (or with one that does not parse) is the full request.
+const HISTORY_SUMMARY_MAX_HEADS = 64;
+const HISTORY_SUMMARY_LIMITS = Object.freeze({ maxBytes: HISTORY_SUMMARY_MAX_HEADS * 72 + 256, maxDepth: 2 });
+const HISTORY_SUMMARY_DIGEST = /^[0-9a-f]{64}$/u;
 // Retained transport schedules outlive the room's read-control call. Their own
 // admission must remain finite until timers and entered retry work have joined.
 const MAX_RETAINED_REQUEST_SCHEDULES = 32;
@@ -135,6 +144,18 @@ export interface NodeRoomDeliveryRepairTracking {
  * is the authenticated transport identity of the copy concerned: a routing hint, never
  * authority. `capacity` belongs to the reporting plane; another function is another plane.
  */
+/** Track 51 (f): a peer's retained summary: its live plane's anchor digest and frontier. */
+export interface NodeRoomRetainedSummary {
+	readonly anchor: string;
+	readonly heads: readonly string[];
+}
+
+/** Track 51 (f): the room's own summary for its requests, and whether it holds what a requester holds. */
+export interface NodeRoomRetainedSummaryProvider {
+	read(): NodeRoomRetainedSummary | undefined;
+	held(summary: NodeRoomRetainedSummary): boolean;
+}
+
 export interface NodeRoomDeliveryGap {
 	readonly kind: "missing" | "refused" | "capacity" | "retired";
 	readonly peerId?: string;
@@ -241,7 +262,11 @@ interface RoomRegistration {
 	ingressId: string | undefined;
 	missingRequestDue: boolean;
 	missingRequestTimer: ReturnType<typeof setTimeout> | undefined;
-	publisher(targetPeerId?: string): Promise<void>;
+	publisher(targetPeerId?: string, summary?: NodeRoomRetainedSummary): Promise<void>;
+	/** Track 51 (f): the room's summary provider, once bound. */
+	summary: NodeRoomRetainedSummaryProvider | undefined;
+	/** Track 51 (f): peers asked back, one request in flight per peer. */
+	readonly askBacks: Set<string>;
 	readonly repair: DeliveryRepair;
 	requestAttempt: Promise<void> | undefined;
 	requestPending: boolean;
@@ -277,7 +302,11 @@ export interface NodeRoomNetworkPort {
 		liveHandler: (message: Message) => void,
 		retainedHandler: (message: Message) => void
 	): void;
-	setRetainedPublisher(publisher: (targetPeerId?: string) => Promise<void>): void;
+	setRetainedPublisher(
+		publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>
+	): void;
+	/** Track 51 (f): the room's retained summary, sent with each retained-history request. */
+	setRetainedSummary?(provider: NodeRoomRetainedSummaryProvider): void;
 	requestSettlementSourceAuthorization(
 		request: NodeRoomSettlementSourceRequest,
 		options?: Readonly<{ signal?: AbortSignal }>
@@ -501,6 +530,8 @@ export class NodeRoomNetworkAdapter {
 			missingRequestDue: false,
 			missingRequestTimer: undefined,
 			publisher: () => Promise.resolve(),
+			summary: undefined,
+			askBacks: new Set(),
 			repair: {
 				probe: undefined,
 				tracking: undefined,
@@ -577,9 +608,15 @@ export class NodeRoomNetworkAdapter {
 				registration.ingressId = ingressId;
 				this.#byIngressId.set(ingressId, registration);
 			},
-			setRetainedPublisher: (publisher: (targetPeerId?: string) => Promise<void>): void => {
+			setRetainedPublisher: (
+				publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>
+			): void => {
 				if (registration.closed) throw new Error("room network is closed");
 				registration.publisher = publisher;
+			},
+			setRetainedSummary: (provider: NodeRoomRetainedSummaryProvider): void => {
+				if (registration.closed) throw new Error("room network is closed");
+				registration.summary = provider;
 			},
 			requestSettlementSourceAuthorization: (
 				request: NodeRoomSettlementSourceRequest,
@@ -639,14 +676,17 @@ export class NodeRoomNetworkAdapter {
 		if (message.type !== MessageType.MESSAGE_TYPE_CUSTOM) return false;
 		const registration = this.#byControlId.get(message.objectId);
 		if (registration === undefined || registration.closed) return false;
-		if (!sameBytes(message.data, HISTORY_REQUEST)) return this.#routeSelection(registration, message);
+		const request = historyRequestOf(message.data);
+		if (request === undefined) return this.#routeSelection(registration, message);
 		const gossipTopic = this.#networkNode.gossipTopicFor(message);
 		if (gossipTopic === registration.controlId) {
+			// A broadcast answer serves every peer: no single requester's summary narrows it.
 			void registration.publisher().catch(() => undefined);
 			return true;
 		}
 		if (gossipTopic !== undefined || !this.#networkNode.getAllPeers().includes(message.sender)) return true;
-		void registration.publisher(message.sender).catch(() => undefined);
+		void registration.publisher(message.sender, request.summary).catch(() => undefined);
+		if (request.summary !== undefined && request.kind === "ask") this.#askBack(registration, message.sender, request.summary);
 		return true;
 	}
 
@@ -1247,16 +1287,7 @@ export class NodeRoomNetworkAdapter {
 		let attempt: Promise<boolean>;
 		try {
 			attempt = this.#networkNode
-				.sendMessage(
-					peerId,
-					Message.create({
-						data: HISTORY_REQUEST.slice(),
-						objectId: registration.controlId,
-						sender: this.#networkNode.peerId,
-						type: MessageType.MESSAGE_TYPE_CUSTOM,
-					}),
-					{ signal: controller.signal }
-				)
+				.sendMessage(peerId, this.#historyRequest(registration, "ask"), { signal: controller.signal })
 				.then(
 					() => true,
 					() => false
@@ -1347,6 +1378,45 @@ export class NodeRoomNetworkAdapter {
 		}
 	}
 
+	/**
+	 * Track 51 (f): ask a summarizing requester for the rows it holds that this room lacks, with this
+	 * room's own summary (kind "reply": answered, never asked back). One request in flight per peer.
+	 * @param registration - The room.
+	 * @param peerId - The requester (a connected peer, authenticated by its direct stream).
+	 * @param summary - The requester's summary.
+	 */
+	#askBack(registration: RoomRegistration, peerId: string, summary: NodeRoomRetainedSummary): void {
+		try {
+			const provider = registration.summary;
+			if (provider === undefined || registration.closed || registration.askBacks.has(peerId)) return;
+			if (provider.held(summary)) return;
+			registration.askBacks.add(peerId);
+			void this.#networkNode
+				.sendMessage(peerId, this.#historyRequest(registration, "reply"), {
+					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+				})
+				.catch(() => undefined)
+				.finally(() => registration.askBacks.delete(peerId));
+		} catch {
+			// Advisory: the requester's next request asks again.
+		}
+	}
+
+	/**
+	 * The room's retained-history request: summarized when the room's plane has a summary.
+	 * @param registration - The room.
+	 * @param kind - "ask" (answer, and ask back for rows the answering peer lacks) or "reply".
+	 * @returns The request message.
+	 */
+	#historyRequest(registration: RoomRegistration, kind: "ask" | "reply"): Message {
+		return Message.create({
+			data: historyRequestData(roomSummary(registration), kind),
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+	}
+
 	#connected(peerId: string): boolean {
 		try {
 			return this.#networkNode.getAllPeers().includes(peerId);
@@ -1421,19 +1491,17 @@ export class NodeRoomNetworkAdapter {
 		if (registration.closed) return;
 		await registration.connect().catch(() => undefined);
 		if (registration.closed) return;
-		const message = Message.create({
-			data: HISTORY_REQUEST.slice(),
-			objectId: registration.controlId,
-			sender: this.#networkNode.peerId,
-			type: MessageType.MESSAGE_TYPE_CUSTOM,
-		});
+		const message = this.#historyRequest(registration, "ask");
 		const creatorPeerId = registration.creatorPeerId;
 		if (creatorPeerId === undefined || creatorPeerId === this.#networkNode.peerId) {
 			await registration.publisher().catch(() => undefined);
 			return;
 		}
+		// A summarized request pushes nothing blind: the creator asks back for exactly the rows this
+		// room holds that it lacks (track 51 f). Without a summary the full push stays.
+		const summarized = message.data.byteLength > HISTORY_REQUEST.byteLength;
 		await Promise.allSettled([
-			registration.publisher(creatorPeerId),
+			...(summarized ? [] : [registration.publisher(creatorPeerId)]),
 			this.#networkNode.sendMessage(creatorPeerId, message, {
 				signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 			}),
@@ -1450,6 +1518,71 @@ function repairReadyAt(entry: DeliveryRepairPeer, now: number): number {
 			DELIVERY_REPAIR_MAX_BACKOFF_MS
 		)
 	);
+}
+
+function roomSummary(registration: RoomRegistration): NodeRoomRetainedSummary | undefined {
+	try {
+		return registration.summary?.read();
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Track 51 (f): the bytes of a retained-history request, summarized when a valid summary is given.
+ * @param summary - The requester's live plane summary.
+ * @param kind - "ask" or "reply".
+ * @returns HISTORY_REQUEST alone, or HISTORY_REQUEST, NUL and the canonical summary body.
+ */
+function historyRequestData(summary: NodeRoomRetainedSummary | undefined, kind: "ask" | "reply"): Uint8Array {
+	const valid =
+		summary !== undefined &&
+		typeof summary.anchor === "string" &&
+		HISTORY_SUMMARY_DIGEST.test(summary.anchor) &&
+		Array.isArray(summary.heads) &&
+		summary.heads.length > 0 &&
+		summary.heads.length <= HISTORY_SUMMARY_MAX_HEADS &&
+		summary.heads.every((head) => typeof head === "string" && HISTORY_SUMMARY_DIGEST.test(head));
+	if (!valid) return HISTORY_REQUEST.slice();
+	return concatBytes(
+		HISTORY_REQUEST,
+		new Uint8Array([0]),
+		encodeCanonical({ anchor: summary.anchor, heads: [...summary.heads], kind })
+	);
+}
+
+/**
+ * Track 51 (f): read a retained-history request.
+ * @param data - The custom message's bytes.
+ * @returns undefined when it is no history request; otherwise its summary (undefined: the full request).
+ */
+function historyRequestOf(
+	data: Uint8Array
+): Readonly<{ summary: NodeRoomRetainedSummary | undefined; kind: "ask" | "reply" }> | undefined {
+	if (sameBytes(data, HISTORY_REQUEST)) return { summary: undefined, kind: "ask" };
+	if (data.byteLength <= HISTORY_REQUEST.byteLength + 1 || !startsWithBytes(data, HISTORY_REQUEST)) return undefined;
+	if (data[HISTORY_REQUEST.byteLength] !== 0) return undefined;
+	try {
+		const body = decodeCanonical(data.subarray(HISTORY_REQUEST.byteLength + 1), HISTORY_SUMMARY_LIMITS);
+		if (body === null || typeof body !== "object" || Array.isArray(body) || body instanceof Uint8Array)
+			return { summary: undefined, kind: "ask" };
+		const record = body as Record<string, unknown>;
+		const { anchor, heads, kind } = record;
+		if (
+			Object.keys(record).length !== 3 ||
+			(kind !== "ask" && kind !== "reply") ||
+			typeof anchor !== "string" ||
+			!HISTORY_SUMMARY_DIGEST.test(anchor) ||
+			!Array.isArray(heads) ||
+			heads.length === 0 ||
+			heads.length > HISTORY_SUMMARY_MAX_HEADS ||
+			!heads.every((head) => typeof head === "string" && HISTORY_SUMMARY_DIGEST.test(head))
+		)
+			return { summary: undefined, kind: "ask" };
+		return { summary: Object.freeze({ anchor, heads: Object.freeze([...(heads as string[])]) }), kind };
+	} catch {
+		return { summary: undefined, kind: "ask" };
+	}
 }
 
 function historyControlId(objectId: string): string {

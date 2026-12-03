@@ -75,10 +75,11 @@ const SETTLED = {
 	deliveryRepairWake: 0,
 };
 
+// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
 const isHistoryRequest = (message: Message) =>
 	message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-	message.data.byteLength === HISTORY_REQUEST.byteLength &&
-	message.data.every((byte, index) => byte === HISTORY_REQUEST[index]);
+	(message.data.byteLength === HISTORY_REQUEST.byteLength || message.data[HISTORY_REQUEST.byteLength] === 0) &&
+	HISTORY_REQUEST.every((byte, index) => message.data[index] === byte);
 
 /**
  * The creator's direct HISTORY_REQUESTs, by recipient and send time.

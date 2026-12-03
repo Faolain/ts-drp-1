@@ -27,8 +27,9 @@ describe.each(PROFILES)("Track AA lost repair answer, %s", (profile) => {
 					from === receiver.peerId &&
 					to === sender.peerId &&
 					message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-					message.data.length === HISTORY_REQUEST.length &&
-					message.data.every((byte, index) => byte === HISTORY_REQUEST[index])
+					// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
+					(message.data.length === HISTORY_REQUEST.length || message.data[HISTORY_REQUEST.length] === 0) &&
+					HISTORY_REQUEST.every((byte, index) => message.data[index] === byte)
 				)
 					requests++;
 			});
@@ -69,8 +70,9 @@ describe.each(PROFILES)("Track AA lost repair answer, %s", (profile) => {
 					from === creator.peerId &&
 					to === writer.peerId &&
 					message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-					message.data.length === HISTORY_REQUEST.length &&
-					message.data.every((byte, index) => byte === HISTORY_REQUEST[index])
+					// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
+					(message.data.length === HISTORY_REQUEST.length || message.data[HISTORY_REQUEST.length] === 0) &&
+					HISTORY_REQUEST.every((byte, index) => message.data[index] === byte)
 				)
 					requests++;
 			});
