@@ -149,7 +149,7 @@ it("a move's role read and currency checks execute no row statement on an unchan
 it("a foreign write, a tampered borrowed carrier and a reopen are each still caught", async () => {
 	const filename = file();
 	const store = open(filename);
-	await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
+	const head = await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
 	await move(store);
 	// A foreign write that leaves the role image unchanged (an unreferenced blob): the check takes the whole read,
 	// answers current, and the next check is proven again by the revision.
@@ -169,17 +169,16 @@ it("a foreign write, a tampered borrowed carrier and a reopen are each still cau
 			census.stop();
 		}
 		await reader.release();
-		// A foreign write that changes the role image (the head's blob replaced): stale.
+		// A foreign connection (another store on the same file) adopts a generation: the role image changes: stale.
 		const changed = await acquire(store);
-		const [lent] = changed.blobs;
-		if (lent === undefined) throw new Error("ROLE_READ_WITHOUT_BLOB");
-		raw.exec("PRAGMA foreign_keys=OFF");
-		raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(9), lent.ref.digest);
+		const producer = createSqliteAheDurableStore({ filename }) as Store;
+		try {
+			await adopt(producer, generation("b"), head);
+		} finally {
+			await producer.close();
+		}
 		expect(await changed.checkCurrency()).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
 		await changed.release();
-		raw
-			.prepare("UPDATE blobs SET bytes=? WHERE digest=?")
-			.run(new TextEncoder().encode(`payload:${generation("a")}`), lent.ref.digest);
 	} finally {
 		raw.close();
 	}
