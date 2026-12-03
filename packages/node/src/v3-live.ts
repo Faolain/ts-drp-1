@@ -9162,7 +9162,7 @@ function enqueueCapturedV3Ingress(
 	// behind it through the same barrier as a terminal transition, captured
 	// and charged to the bounded input pool first, outside the FIFO.
 	const hold = registration.readinessIngressHold;
-	// Decision row 122: a sealing creator plane keeps what this gate would drop.
+	// Decision row 125: a sealing creator plane keeps what this gate would drop.
 	if (
 		(!currentRegistration(registration) ||
 			(hold === undefined && registration.blueprintClosing && registration.readinessMaintenanceEntered !== true)) &&
@@ -9401,7 +9401,7 @@ function collectLateIngress(registration: V3PlaneRegistration, exactWireBytes: U
 }
 
 /**
- * Decision row 122 (track 51, slice S1): the rows that reach a creator plane after its seal stage
+ * Decision row 125 (track 51, slice S1): the rows that reach a creator plane after its seal stage
  * starts. The stage shuts application admission (blueprintClosing) and the fold clears the plane's
  * pending ingress (row 89: the close needs an empty pending ingress), so such a row was dropped
  * without a trace (at enqueueCapturedV3Ingress's closing gate, or by authenticateV3Ingress for one

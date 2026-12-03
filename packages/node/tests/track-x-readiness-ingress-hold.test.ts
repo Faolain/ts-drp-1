@@ -144,7 +144,7 @@ function plane(maxPendingBytes = 1_048_576): {
 			ingressJobsInFlight: new WeakMap(),
 			pendingIngressCarries: new WeakMap(),
 			deletePendingIngressCarry: () => undefined,
-			// No creator seal keep is open in these fixtures (row 122): the closing gates drop as before.
+			// No creator seal keep is open in these fixtures (row 125): the closing gates drop as before.
 			keepSealIngress: () => false,
 			keepCapturedSealIngress: () => false,
 			ingressFailureLog: (category: string, stage?: string) => {
@@ -538,7 +538,7 @@ describe("readiness ingress hold: no FIFO task can await it", () => {
 			'void enqueueV3Ingress(registration, message, "retained");'
 		);
 		// The only other entry is the same-epoch carry's re-offer, awaited outside the FIFO too.
-		// And the seal keep's hand-over to a same-epoch recovered plane (row 122), not awaited either.
+		// And the seal keep's hand-over to a same-epoch recovered plane (row 125), not awaited either.
 		expect(holders(liveTree, "enqueueCapturedV3Ingress")).toEqual([
 			"enqueueCapturedV3Ingress",
 			"enqueueV3Ingress",

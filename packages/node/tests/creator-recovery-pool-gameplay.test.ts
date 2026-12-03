@@ -33,7 +33,7 @@ function ingressFixture() {
 		ingressCopyRefusalObservers: new WeakMap(),
 		// Same-epoch carry bookkeeping (no carry is open in this fixture).
 		ingressJobsInFlight: new WeakMap(), pendingIngressCarries: new WeakMap(), deletePendingIngressCarry: () => undefined,
-		// No creator seal keep is open in this fixture (row 122): the closing gate drops as before.
+		// No creator seal keep is open in this fixture (row 125): the closing gate drops as before.
 		keepCapturedSealIngress: () => false,
 		ingressFailureLog: (reason: string) => {calls.push(`log:${reason}`);},
 		captureV3Ingress: () => ({exactWireBytes: Uint8Array.of(1), sender: "peer", transport: "gossip"}),

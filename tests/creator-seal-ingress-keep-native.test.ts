@@ -1,4 +1,4 @@
-// Track 51 slice S1 (decision row 122): the creator keeps the rows that reach it while it seals.
+// Track 51 slice S1 (decision row 125): the creator keeps the rows that reach it while it seals.
 //
 // The creator's seal stage shuts application admission (blueprintClosing) and its fold clears the
 // plane's pending ingress (row 89). Until this rule, a row that reached the creator from then until its

@@ -8382,7 +8382,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				creatorCloseUnavailableContinuity = "continuous";
 			}
 			if (carried !== undefined) reofferV3CarriedPendingIngress(activeHandle, carried);
-			// Decision row 122: a seal-time row of the same epoch and anchor is re-offered to the recovered plane.
+			// Decision row 125: a seal-time row of the same epoch and anchor is re-offered to the recovered plane.
 			if (predecessor !== undefined) handV3SealIngress(predecessor, activeHandle);
 			if (receivedRetry) terminalFailure = undefined;
 		} catch (error) {
@@ -10629,7 +10629,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			} catch (error) {
 				return await throwAfterReplacementCleanup(error);
 			}
-			// Decision row 122: the rows that reached the sealed plane after its seal began are handed to the
+			// Decision row 125: the rows that reached the sealed plane after its seal began are handed to the
 			// live replacement once (released at this epoch change; their authors re-offer them in the
 			// successor epoch).
 			handV3SealIngress(predecessor, replacement);
