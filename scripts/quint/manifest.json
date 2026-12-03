@@ -8931,6 +8931,21 @@
 								"all_"
 							],
 							"witnesses": [
+								"someLegacyServed",
+								"someTransientRepaired",
+								"someMemoHit",
+								"someAskBack"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "hold",
+							"init": "initNew",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
 								"someTransientRepaired",
 								"someMemoHit",
 								"someAskBack",
@@ -8938,7 +8953,7 @@
 								"someOtherEpochSkip",
 								"someExcused"
 							],
-							"samples": 2000,
+							"samples": 10000,
 							"maxSteps": 25
 						},
 						{
@@ -8993,6 +9008,24 @@
 								"boundedCopies"
 							],
 							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initSummaryToOld",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initCapabilityKept",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 2000,
 							"maxSteps": 25
 						},
 						{
