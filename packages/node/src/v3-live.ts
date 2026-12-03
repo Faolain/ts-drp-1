@@ -21667,7 +21667,44 @@ export function speculateV3IngressVertex(
 			registration.retainedBootstrapHold
 		)
 			return refuse("inactive");
-		const message = input.message;
+		return speculateOnPlane(registration, input.message);
+	} catch {
+		return refuse("malformed");
+	}
+}
+
+/**
+ * Decision row 126 (track 51, slice S5): display-only authentication of one live gossip envelope
+ * against a sealed creator plane, the plane its row was signed for: this creator's own plane once its
+ * seal stage has started (admission shut), or its just-closed predecessor after the adoption. Only a
+ * plane holding a seal keep (decision row 125) qualifies, so only a creator, and a row that plane
+ * admitted is refused ("admitted"): what is shown is outside the closed epoch's cut, never in the
+ * successor's base. The same envelope, signature, scope and Writer checks as speculateV3IngressVertex;
+ * it only reads the plane and grants no admission authority.
+ * @param input - A sealed creator plane's handle and the original live message.
+ * @returns The authenticated application vertex, or why it is not shown.
+ */
+export function speculateV3SealedIngressVertex(
+	input: Readonly<{ readonly plane: V3PlaneHandle; readonly message: Message }>
+): V3SpeculativeIngressResult {
+	try {
+		const registration = v3HandleRegistrations.get(input.plane);
+		if (
+			registration === undefined ||
+			!sealIngressKeeps.has(registration) ||
+			(currentRegistration(registration) && !registration.blueprintClosing)
+		)
+			return ObjectFreeze({ ok: false as const, reason: "inactive" as const });
+		return speculateOnPlane(registration, input.message);
+	} catch {
+		return ObjectFreeze({ ok: false as const, reason: "malformed" as const });
+	}
+}
+
+function speculateOnPlane(registration: V3PlaneRegistration, message: Message): V3SpeculativeIngressResult {
+	const refuse = (reason: Extract<V3SpeculativeIngressResult, { ok: false }>["reason"]): V3SpeculativeIngressResult =>
+		ObjectFreeze({ ok: false as const, reason });
+	try {
 		if (
 			message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE ||
 			message.objectId !== registration.topic ||
