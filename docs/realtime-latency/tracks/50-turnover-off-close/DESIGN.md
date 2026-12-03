@@ -928,3 +928,22 @@ d0d9c28a9 turned this track's per-close lull on there (default on every host sin
   `track-x-readiness-ingress-hold-red` fails at base as well. Fast-check against f19e7eae0 passes (0 need attention; 25
   chronic failures also fail at base). Continued play (box bx_fh7w34pn, steal 0.1-0.3%): settle p50/p95 at the fix 3.5/6.9 s
   and 3.1/6.5 s, against a68890836 at 5.5/9.0 s and 2.4/6.0 s (.logs/realtime-resume-2026-11-10/settle-cc).
+
+## Received turnover pass cost: open items (2026-12-02)
+
+The exact-byte decode scope (F1, `perf/turnover-pass-exact-bytes`), the exact received-certificate
+open (F1b (a), `perf/turnover-pass-exact-encodes`) and the drained-scope plus received-authority
+detached classification (F3, this branch) landed as candidates. What stays open:
+
+- **F1b (b)/(c) dropped.** Checking carried issuance-row or retirement-image bytes with the exact
+  decoder costs 0.65 to 0.82 times the encode it would replace, out of about 10 ms per pass.
+- **x6 dropped.** A member's closed scope whose journal rows lie outside the creator's Cut needs
+  the held settled-source (R5) and installed-floor (R5b) reads; detaching the rest of that held
+  classification saves about 56 ms per held pass (lap 288 ms median, R5 206 ms, detached 38 ms).
+- **R5 settled-source facts can regress.** `settledLocalSourceFacts` depends on prunable issued
+  rows, the current registration, own-epoch fences and the settlement plan, so any detached use of
+  them needs an installer recheck (G9), not a monotonicity argument.
+- **Stage-1 received-authority read parked.** Stage-1 reconciliation still declines at x3 for
+  envelope-authenticated scopes (epochs 25 to 30 in the 4x Grid leg); the expected gain is small.
+- **R5 read cost.** The settled-source reads take about 200 ms per held member pass, the first pass
+  of each epoch; a possible future track.

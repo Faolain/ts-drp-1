@@ -8945,6 +8945,94 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/turnover-drained-scope-detached.qnt",
+			"modules": [
+				{
+					"main": "turnoverDrainedScopeDetached",
+					"step": "step",
+					"tests": [
+						"emptyDeletesTest",
+						"fixEnvelopeRewriteTest",
+						"fixEnvelopeTest",
+						"fixMissingEntriesTest",
+						"fixReappearTest",
+						"fixSteadyTest",
+						"memoryTest",
+						"noRecheckTest",
+						"preEnvelopeHeldTest",
+						"preFixHeldTest",
+						"trustEnvelopeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"drainedDetached",
+								"reappeared",
+								"staleRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"steadyDetached"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreEnvelope",
+							"invariants": [
+								"steadyDetached"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustEnvelope",
+							"invariants": [
+								"collectAuthorized"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"collectAuthorized"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMemory",
+							"invariants": [
+								"fromRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initEmptyDeletes",
+							"invariants": [
+								"emptyRetains"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
