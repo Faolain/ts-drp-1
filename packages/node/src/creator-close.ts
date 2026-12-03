@@ -5492,6 +5492,10 @@ export async function bindCreatorLiveClose(
 							// stays detached (passes may have run); an arrival takes the exact path.
 							while (outcome === "continued") {
 								releaseJob();
+								// The session's local moves queued behind the step are issued from here until the
+								// next step is requested, so a local move waits for the step in flight only, never
+								// for the whole lull (decision row 118, amended).
+								options?.admitLocalIssues?.();
 								// The transport hands the plane one arrival at a time, the next when the prior
 								// one settles: the next step is requested only once the arrivals queued during
 								// this step have all been admitted (or the deferral bound passed), so none waits
@@ -5509,8 +5513,12 @@ export async function bindCreatorLiveClose(
 										await new Promise<void>(resolve => setTimeout(resolve, CREATOR_LULL_STEP_RETRY_MS));
 										continue;
 									}
+									await options?.holdLocalIssues?.();
+									// A move's issuance job releases its slot after the move settles: the step finds the consumer free.
+									await Promise.allSettled([...maintenanceJobs]);
 									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
 									if (outcome !== "deferred") break;
+									options?.admitLocalIssues?.();
 									if (yieldTo?.() === true && await closeClean()) { stopped = true; break; }
 									if (performance.now() >= deadline) break;
 									registration.resumePendingIngress();
