@@ -47,6 +47,7 @@ import {
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 	type SettlementPlan,
 	type SettlementPlanEntry,
+	settlementEntrySourceRoom,
 	settlementPlanHasExactEffectLink,
 	settlementReplacementLastLogicalTime,
 } from "@ts-drp/issuance-store";
@@ -2498,6 +2499,9 @@ class BrowserIssuanceImplementation {
 				!authenticatedSettled &&
 				plan?.entries.some(
 					(entry) =>
+						// An own row only: an external or inherited entry's ordinal is a row of another
+						// room, never of this prefix (decision row 119).
+						settlementEntrySourceRoom(entry) === undefined &&
 						entry.replacementSequence === null &&
 						entry.sourceSequence >= from &&
 						entry.sourceSequence <= captured.throughAuthorSequence

@@ -346,9 +346,18 @@ export function cloneDurableIssueCommit(commit: DurableIssueCommit): DurableIssu
 										intentDigest: new Uint8Array(commit.planEffect.intentDigest),
 										kind: "replacement" as const,
 										sourceSequence: commit.planEffect.sourceSequence,
+										...(commit.planEffect.sourceObjectId === undefined
+											? {}
+											: { sourceObjectId: commit.planEffect.sourceObjectId }),
 										throughIntent: commit.planEffect.throughIntent,
 									}
-								: { kind: "replacement" as const, sourceSequence: commit.planEffect.sourceSequence },
+								: {
+										kind: "replacement" as const,
+										sourceSequence: commit.planEffect.sourceSequence,
+										...(commit.planEffect.sourceObjectId === undefined
+											? {}
+											: { sourceObjectId: commit.planEffect.sourceObjectId }),
+									},
 				}),
 	};
 }
@@ -376,9 +385,14 @@ export function copySettlementPlanEffect(value: unknown): SettlementPlanEffect |
 			: undefined;
 	}
 	if (!isClosedDurableIssuanceRecord(value, ["kind"])) {
-		if (isClosedDurableIssuanceRecord(value, ["kind", "sourceSequence"])) {
+		// The replaced row's external room (decision row 119), present only for a row of another object.
+		const external = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceObjectId");
+		const room = external ? (value as { readonly sourceObjectId: unknown }).sourceObjectId : undefined;
+		if (external && !isValidDurableScopeField(room)) return undefined;
+		const located = external ? { sourceObjectId: room as string } : {};
+		if (isClosedDurableIssuanceRecord(value, ["kind", "sourceSequence", ...(external ? ["sourceObjectId"] : [])])) {
 			return value.kind === "replacement" && isValidDurableAuthorSequence(value.sourceSequence)
-				? { kind: "replacement", sourceSequence: value.sourceSequence }
+				? { kind: "replacement", sourceSequence: value.sourceSequence, ...located }
 				: undefined;
 		}
 		if (
@@ -387,6 +401,7 @@ export function copySettlementPlanEffect(value: unknown): SettlementPlanEffect |
 				"intentDigest",
 				"kind",
 				"sourceSequence",
+				...(external ? ["sourceObjectId"] : []),
 				"throughIntent",
 			]) ||
 			value.kind !== "replacement" ||
@@ -405,6 +420,7 @@ export function copySettlementPlanEffect(value: unknown): SettlementPlanEffect |
 					intentDigest,
 					kind: "replacement",
 					sourceSequence: value.sourceSequence,
+					...located,
 					throughIntent: value.throughIntent,
 				}
 			: undefined;
@@ -958,9 +974,7 @@ function settlementReissueChain(
 	const rows = [reissueSequence];
 	let current = reissueSequence;
 	for (let depth = 0; plan !== null && depth <= plan.entries.length; depth++) {
-		const entry = plan.entries.find(
-			(candidate) => candidate.sourceObjectId === undefined && candidate.sourceSequence === current
-		);
+		const entry = plan.entries.find((candidate) => settlementEntryNamesOwnRow(candidate, current));
 		const next =
 			entry === undefined
 				? undefined
@@ -997,10 +1011,7 @@ export function settlementReissueOriginsUnsettled(
 	const admitted = (sequence: number): boolean =>
 		sequence <= admittedThrough &&
 		!displaced.has(sequence) &&
-		!plan.entries.some(
-			(entry) =>
-				entry.sourceObjectId === undefined && entry.sourceSequence === sequence && entry.disposition !== "committed"
-		);
+		!plan.entries.some((entry) => settlementEntryNamesOwnRow(entry, sequence) && entry.disposition !== "committed");
 	const kept = origins.filter((entry) => !admitted(settlementReissueLastCarrier(plan, entry.reissueSequence)));
 	return kept.length === 0 ? undefined : kept.length === origins.length ? origins : kept;
 }
@@ -1124,18 +1135,18 @@ export function copySettlementPlan(value: unknown, scope: DurableIssueScope): Se
 	const reissueOrigins = hasReissueOrigins ? copySettlementReissueOrigins(value.reissueOrigins) : undefined;
 	if (hasReissueOrigins && reissueOrigins === undefined) return undefined;
 	const entries: SettlementPlanEntry[] = [];
-	let prior = -1;
+	// Strictly ascending by plan key (room, source sequence; decision row 119): one entry per source row.
 	for (const rawEntry of value.entries) {
 		const entry = copySettlementPlanEntry(rawEntry);
+		const prior = entries.at(-1);
 		if (
 			entry === undefined ||
-			entry.sourceSequence <= prior ||
+			(prior !== undefined && compareSettlementEntries(prior, entry) >= 0) ||
 			entry.sourceObjectId === scope.objectId ||
 			(entry.inheritance !== undefined && entry.inheritance.targetObjectId !== scope.objectId)
 		)
 			return undefined;
 		entries.push(entry);
-		prior = entry.sourceSequence;
 	}
 	const sourceContexts: SettlementSourceContext[] = [];
 	if (hasContexts) {
@@ -1186,6 +1197,92 @@ export function settlementEntryOwesReplacement(entry: SettlementPlanEntry): bool
 }
 
 /**
+ * The room of an entry's source row (decision row 119): the external room the entry names (its
+ * sourceObjectId, or its inheritance's source), or undefined for a row of the plan's own object. A plan
+ * keys its entries by (room, source sequence), never by the sequence alone: a migrated author's own
+ * lineage starts again at 0 in the target, so its own rows and its source room's rows share ordinals.
+ * @param entry - A validated entry.
+ * @returns The external room, or undefined for an own row.
+ */
+export function settlementEntrySourceRoom(entry: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId">): string | undefined {
+	return entry.sourceObjectId ?? entry.inheritance?.sourceObjectId;
+}
+
+/**
+ * Whether `entry` is the entry of source row `sourceSequence` of `room` (decision row 119).
+ * @param entry - A validated entry.
+ * @param sourceSequence - The row's author sequence in its own room.
+ * @param room - The row's external room, or undefined for a row of the plan's own object.
+ * @returns Whether the entry names exactly that row.
+ */
+export function settlementEntryNamesRow(
+	entry: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">,
+	sourceSequence: number,
+	room?: string
+): boolean {
+	return entry.sourceSequence === sourceSequence && settlementEntrySourceRoom(entry) === room;
+}
+
+/**
+ * Whether `entry` is the entry of the own row `sourceSequence` (a row of the plan's own object; decision
+ * row 119). Every lookup from an own row, an own replacement link or an own record uses it.
+ * @param entry - A validated entry.
+ * @param sourceSequence - The own row's author sequence.
+ * @returns Whether the entry names that own row.
+ */
+export function settlementEntryNamesOwnRow(
+	entry: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">,
+	sourceSequence: number
+): boolean {
+	return settlementEntryNamesRow(entry, sourceSequence, undefined);
+}
+
+/**
+ * Whether two entries name the same source row (the same room and sequence; decision row 119).
+ * @param left - A validated entry.
+ * @param right - A validated entry.
+ * @returns Whether they share the plan key.
+ */
+export function settlementEntriesShareRow(
+	left: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">,
+	right: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">
+): boolean {
+	return settlementEntryNamesRow(left, right.sourceSequence, settlementEntrySourceRoom(right));
+}
+
+/**
+ * The plan's entry order (decision row 119): by source sequence, then the own row before an external
+ * one, external rooms by code unit order. A plan whose sequences are all distinct (every plan written
+ * before row 119) is in this order exactly when its sequences ascend, so stored plans read unchanged.
+ * @param left - A validated entry.
+ * @param right - A validated entry.
+ * @returns Negative, zero (the same plan key) or positive.
+ */
+export function compareSettlementEntries(
+	left: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">,
+	right: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">
+): number {
+	if (left.sourceSequence !== right.sourceSequence) return left.sourceSequence - right.sourceSequence;
+	const leftRoom = settlementEntrySourceRoom(left), rightRoom = settlementEntrySourceRoom(right);
+	if (leftRoom === rightRoom) return 0;
+	if (leftRoom === undefined) return -1;
+	if (rightRoom === undefined) return 1;
+	return leftRoom < rightRoom ? -1 : 1;
+}
+
+/**
+ * The plan's own owed rows (unreplaced own rebase/transform entries) by source sequence: the sources a
+ * source-authority record may name. A record holds the authority of an own source epoch; an external
+ * row's authority is the migration's source custody, never a record (decision row 119).
+ * @param entries - The plan's validated entries.
+ * @returns The own owed source sequences.
+ */
+function settlementOwnOwedSources(entries: readonly SettlementPlanEntry[]): Set<number> {
+	return new Set(entries.filter(entry => settlementEntrySourceRoom(entry) === undefined && settlementEntryOwesReplacement(entry))
+		.map(entry => entry.sourceSequence));
+}
+
+/**
  * Validates and detaches a plan's source-authority records (SettlementSourceAuthority): present only
  * when non-empty, ascending by source epoch without duplicates, within SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
  * each digest the source-authority-domain hash of its exact bytes, and each source an owed entry of
@@ -1197,7 +1294,7 @@ export function settlementEntryOwesReplacement(entry: SettlementPlanEntry): bool
 function copySettlementSourceAuthorities(value: unknown, entries: readonly SettlementPlanEntry[]):
 	SettlementSourceAuthority[] | undefined {
 	if (!Array.isArray(value) || value.length === 0 || value.length > SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxRecords) return undefined;
-	const owed = new Set(entries.filter(settlementEntryOwesReplacement).map(entry => entry.sourceSequence));
+	const owed = settlementOwnOwedSources(entries);
 	const named = new Set<number>();
 	const records: SettlementSourceAuthority[] = [];
 	for (const raw of value) {
@@ -1233,7 +1330,7 @@ export const SETTLEMENT_SOURCE_AUTHORITY_DOMAIN = "ts-drp/settlement-source-auth
  */
 export function normalizeSettlementSourceAuthorities<T extends SettlementPlan>(plan: T): T {
 	if (plan.sourceAuthorities === undefined) return plan;
-	const owed = new Set(plan.entries.filter(settlementEntryOwesReplacement).map(entry => entry.sourceSequence));
+	const owed = settlementOwnOwedSources(plan.entries);
 	const records = plan.sourceAuthorities
 		.map(record => ({ ...record, sources: record.sources.filter(source => owed.has(source)) }))
 		.filter(record => record.sources.length > 0);
@@ -1428,8 +1525,8 @@ export function assertSettlementPlanProgressTransition(
 	// source is still owed: only the write that replaces or gives back the row drops it.
 	for (const prior of current.sourceAuthorities ?? []) {
 		const candidate = next.sourceAuthorities?.find((record) => record.sourceEpoch === prior.sourceEpoch);
-		const stillOwed = prior.sources.filter((source) =>
-			next.entries.some((entry) => entry.sourceSequence === source && settlementEntryOwesReplacement(entry)));
+		const nextOwed = settlementOwnOwedSources(next.entries);
+		const stillOwed = prior.sources.filter((source) => nextOwed.has(source));
 		if (
 			(candidate !== undefined && (!durableIssuanceBytesEqual(candidate.digest, prior.digest) ||
 				!durableIssuanceBytesEqual(candidate.exactCanonicalAuthorityBytes, prior.exactCanonicalAuthorityBytes))) ||
@@ -1438,7 +1535,7 @@ export function assertSettlementPlanProgressTransition(
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement source authority changed");
 	}
 	for (const prior of current.entries) {
-		const candidate = next.entries.find((entry) => entry.sourceSequence === prior.sourceSequence);
+		const candidate = next.entries.find((entry) => settlementEntriesShareRow(entry, prior));
 		if (candidate === undefined) {
 			if (prior.replacementProgress !== undefined && prior.replacementSequence === null) {
 				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement replacement progress changed");
@@ -1701,7 +1798,7 @@ export function applySettlementPlanEffect(
 		}
 		return { ...cloneSettlementPlan(plan), fenceSequence: authorSequence, revision: plan.revision + 1 };
 	}
-	const index = plan.entries.findIndex((entry) => entry.sourceSequence === effect.sourceSequence);
+	const index = plan.entries.findIndex((entry) => settlementEntryNamesRow(entry, effect.sourceSequence, effect.sourceObjectId));
 	const entry = plan.entries[index];
 	if (
 		entry === undefined ||
@@ -1798,7 +1895,7 @@ export function settlementPlanHasExactEffectLink(
 				))
 		);
 	}
-	const entry = plan?.entries.find((candidate) => candidate.sourceSequence === effect.sourceSequence);
+	const entry = plan?.entries.find((candidate) => settlementEntryNamesRow(candidate, effect.sourceSequence, effect.sourceObjectId));
 	if (!("fromIntent" in effect)) return entry?.replacementSequence === authorSequence;
 	const progress = entry?.replacementProgress;
 	if (progress === undefined || !durableIssuanceBytesEqual(progress.intentDigest, effect.intentDigest)) return false;
@@ -2062,7 +2159,7 @@ export function assertDurableIssueBatchEffects(effects: readonly (SettlementPlan
 				? "fence"
 				: effect.kind === "hand-back"
 					? `hand-back:${effect.sourceSequence}:${effect.intent}`
-					: `replacement:${effect.sourceSequence}`;
+					: `replacement:${effect.sourceObjectId ?? ""}:${effect.sourceSequence}`;
 		if (targets.has(target))
 			throw createDurableIssuanceFailure("ISSUANCE_COMMIT_INVALID", "batch repeats a settlement effect target");
 		targets.add(target);

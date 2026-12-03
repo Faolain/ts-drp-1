@@ -22,6 +22,7 @@ import { assertTrustPreserved, createCurrentAnchorTrustStore } from "@ts-drp/con
 import {
 	applySettlementPlanEffect,
 	cloneSettlementPlan,
+	compareSettlementEntries,
 	copySettlementPlan,
 	type DurableBuildAndSign,
 	type DurableIssuanceOutboxRecord,
@@ -36,6 +37,9 @@ import {
 	type DurableOutboxPublicationTransitionInput,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
+	settlementEntryNamesOwnRow,
+	settlementEntryNamesRow,
+	settlementEntrySourceRoom,
 	settlementHandBacksAtOrigin,
 	type SettlementPlan,
 	settlementReplacementLastLogicalTimeFromPreimage,
@@ -912,6 +916,10 @@ type V3RebaseSource = Readonly<{
 	/** The creator's signed settlement frontier classifies this row displaced: its epoch closed without
 	 * it, so it can never be admitted (the settlement window may expire it). */
 	readonly frontierDisplaced: boolean;
+	/** The room of an external source row: the displaced source's own (a migration's source room), as the
+	 * row's scope names it. Absent for a row of this plane's own object. A settlement entry names exactly
+	 * this room (sourceObjectId), as the replacement owner requires. */
+	readonly sourceObjectId?: string;
 	issueReplacement(
 		input: V3LocalIssueInput & Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]> }>
 	): Promise<V3LocalIssueResult>;
@@ -7094,7 +7102,9 @@ async function verifyLocalNativeSettlementSource(
 	const plan = await nativeStore.readSettlementPlan(scope);
 	if (sharedAccounting !== undefined && (!sharedAccounting.charge(encodeCanonical(issued)) ||
 		!sharedAccounting.charge(encodeCanonical(source)) || !sharedAccounting.charge(encodeCanonical(plan)))) return false;
-	const entry = plan?.entries.find((row) => row.sourceSequence === record.sourceSequence);
+	// The source row's entry: its room (none for a row of this object) and sequence (decision row 119).
+	const entry = plan?.entries.find((row) => settlementEntryNamesRow(row, record.sourceSequence as number,
+		record.sourceObjectId === target.objectId ? undefined : record.sourceObjectId as string));
 	const range = entry?.replacementProgress?.chunks.find((chunk) => chunk.replacementSequence === target.authorSequence);
 	if (
 		issued === null ||
@@ -10316,7 +10326,9 @@ async function captureCreatorOrdinarySourceLinkedApplicationEffects(registration
 				!await ownSourceSettlementIsComplete(registration, selected, plan, vertexFacts, accounting, settledFences)) return undefined;
 			verifiedSources.add(sources[0]!.authorSequence);
 		}
-		const entry = plan?.entries.find(entry => entry.sourceSequence === source.sourceSequence);
+		// The own row's entry (decision row 119), inline for the source-linked tests that run this on data.
+		const entry = plan?.entries.find(entry => entry.sourceSequence === source.sourceSequence &&
+			entry.sourceObjectId === undefined && entry.inheritance === undefined);
 		if (entry?.replacementSequence == null || entry.replacementSequence !== row.authorSequence &&
 			!entry.replacementProgress?.chunks.some(chunk => chunk.replacementSequence === row.authorSequence)) return undefined;
 		const vertex = encodeCanonical(classified.authenticated.vertex);
@@ -10697,7 +10709,9 @@ async function retainCreatorAcceptedSourceCustody(registration: V3PlaneRegistrat
 			throw new TypeError("creator source custody native pair differs");
 		const row = ObjectFreeze({scope, authorSequence: issued.authorSequence, canonicalPreimageBytes: issued.canonicalPreimageBytes,
 			signature: issued.signature, digest: issued.digest, publishState: outbox[0]!.publishState});
-		const existing = entries.find(entry => entry.sourceSequence === issued.authorSequence);
+		// An own row's entry only (decision row 119): a migrated author's plan also holds its source room's
+		// rows (an inherited or external entry), whose ordinals its own target lineage restarts below.
+		const existing = entries.find(entry => settlementEntryNamesOwnRow(entry, issued.authorSequence));
 		const retainedSource = retained.get(issued.authorSequence);
 		const retainedVertex = retainedSource === undefined || !sameBytes(retainedSource.sourceDigest, issued.digest) ? undefined :
 			authenticateRetainedSourceVertex(retainedSource.contract, issued.canonicalPreimageBytes, issued.signature,
@@ -10798,7 +10812,7 @@ async function retainCreatorAcceptedSourceCustody(registration: V3PlaneRegistrat
 	}
 	let selected = prior;
 	if (added) {
-		entries.sort((a, b) => a.sourceSequence - b.sourceSequence);
+		entries.sort(compareSettlementEntries);
 		contexts.sort((a, b) => lowerHexDigest(a.digest)!.localeCompare(lowerHexDigest(b.digest)!));
 		const persistedFrontier = memberFrontier ?? prior?.memberFrontier;
 		const plan = copySettlementPlan(
@@ -10874,7 +10888,8 @@ async function prepareCreatorRetainedSourceContracts(plan: SettlementPlan | null
 		// below opens and checks (creator-signed Cut membership of the replacement); the link itself is
 		// proven from signed content by the census on every install (replacementCommittedResolution).
 		if (entry.sourceResolutionKind === "replacement") {
-			const replacement = plan?.entries.find(value => value.sourceSequence === entry.replacementSequence);
+			const replacement = entry.replacementSequence === null ? undefined
+				: plan?.entries.find(value => settlementEntryNamesOwnRow(value, entry.replacementSequence!));
 			if (resolution === undefined || entry.replacementSequence === null || replacement?.disposition !== "committed" ||
 				replacement.sourceContextDigest === undefined || replacement.sourceResolutionDigest === undefined ||
 				!sameBytes(replacement.sourceResolutionDigest, resolution.digest))
@@ -10930,7 +10945,7 @@ async function prepareCreatorRetainedSourceContracts(plan: SettlementPlan | null
 
 function creatorRetainedSourceMatchesPlan(source: CreatorRetainedSourceRow, sequence: number,
 	plan: SettlementPlan | null | undefined): boolean {
-	const context = source.contract.identity.context, entry = plan?.entries.find(value => value.sourceSequence === sequence);
+	const context = source.contract.identity.context, entry = plan?.entries.find(value => settlementEntryNamesOwnRow(value, sequence));
 	return entry !== undefined && sameBytes(entry.sourceDigest, source.sourceDigest) && entry.sourceContextDigest !== undefined &&
 		sameBytes(entry.sourceContextDigest, context.digest) && plan?.sourceContexts?.some(actual =>
 			sameBytes(actual.digest, context.digest) && sameBytes(actual.exactCanonicalContextBytes, context.exactCanonicalContextBytes)) === true;
@@ -10942,7 +10957,7 @@ function creatorRetainedCompletionMatchesPlan(source: CreatorRetainedSourceRow, 
 	plan: SettlementPlan | null | undefined): boolean {
 	const completion = source.completion, context = source.contract.identity.context;
 	if (completion === undefined || plan == null) return false;
-	const entry = plan.entries.find(value => value.sourceSequence === sequence);
+	const entry = plan.entries.find(value => settlementEntryNamesOwnRow(value, sequence));
 	return entry?.disposition === "committed" && sameBytes(entry.sourceDigest, source.sourceDigest) &&
 		entry.sourceContextDigest !== undefined && sameBytes(entry.sourceContextDigest, context.digest) &&
 		entry.sourceResolutionDigest !== undefined && sameBytes(entry.sourceResolutionDigest, completion.digest) &&
@@ -10956,7 +10971,7 @@ function creatorRetainedExpiryMatchesPlan(source: CreatorRetainedSourceRow, sequ
 	plan: SettlementPlan | null | undefined): boolean {
 	const expiry = source.expiry, context = source.contract.identity.context;
 	if (expiry === undefined || plan == null) return false;
-	const entry = plan.entries.find(value => value.sourceSequence === sequence);
+	const entry = plan.entries.find(value => settlementEntryNamesOwnRow(value, sequence));
 	return entry?.disposition === "expire" && entry.replacementSequence === null && sameBytes(entry.sourceDigest, source.sourceDigest) &&
 		entry.sourceContextDigest !== undefined && sameBytes(entry.sourceContextDigest, context.digest) &&
 		entry.sourceResolutionDigest !== undefined && sameBytes(entry.sourceResolutionDigest, expiry.digest) &&
@@ -12250,7 +12265,7 @@ async function readCreatorRecoveryDependencyCensus(
 						return undefined;
 					plans.set(scope.author, plan);
 				}
-				const entry = plans.get(scope.author)?.entries.find((entry) => entry.sourceSequence === row.authorSequence);
+				const entry = plans.get(scope.author)?.entries.find((entry) => settlementEntryNamesOwnRow(entry, row.authorSequence));
 				openSource =
 					entry !== undefined &&
 					entry.disposition !== "expire" && entry.disposition !== "committed" &&
@@ -12541,16 +12556,16 @@ async function readCreatorRecoveryDependencyCensus(
 			// authenticated at preparation; a committed-replacement resolution is proven here, on every install,
 			// by the same link step the lost-twice chain walk uses. Anything else refuses.
 			const release = scope.author === registration.issuanceScope.author
-				? inheritancePlan?.entries.find(value => value.sourceSequence === row.authorSequence && value.sourceResolutionScope !== undefined)
+				? inheritancePlan?.entries.find(value => settlementEntryNamesOwnRow(value, row.authorSequence) && value.sourceResolutionScope !== undefined)
 				: undefined;
 			if (release !== undefined) {
 				const plan = inheritancePlan === null ? undefined : copySettlementPlan(inheritancePlan, scope);
 				const live = observation.liveRegistration;
 				if (!sameBytes(release.sourceDigest, row.digest) || (classified.kind !== "displaced" && classified.kind !== "covered-historical") ||
 					release.sourceResolutionKind === "replacement" && (plan === undefined || live === undefined ||
-						!replacementCommittedResolution(registration, plan, plan.entries.find(value => value.sourceSequence === row.authorSequence)!,
+						!replacementCommittedResolution(registration, plan, plan.entries.find(value => settlementEntryNamesOwnRow(value, row.authorSequence))!,
 							proveReplacementLink(live.payload, registration, ObjectFreeze({ ...classified, row }),
-								plan.entries.find(value => value.sourceSequence === row.authorSequence)!, plan, replacementChunkClaims(plan),
+								plan.entries.find(value => settlementEntryNamesOwnRow(value, row.authorSequence))!, plan, replacementChunkClaims(plan),
 								nativeRows.issued, vertexFacts)))) {
 					observation.stage = `replaced-source-release:${row.authorSequence}`; return undefined;
 				}
@@ -12695,7 +12710,7 @@ async function readCreatorRecoveryDependencyCensus(
 		}
 		for (const activeSource of activeSources) {
 			if (scope.author !== activeSource.row.scope.author || settlementProfileFor(currentTrust.profileId) !== "v1") continue;
-			const entry = plan?.entries.find((row) => row.sourceSequence === activeSource.row.authorSequence);
+			const entry = plan?.entries.find((row) => settlementEntryNamesOwnRow(row, activeSource.row.authorSequence));
 			if (
 				entry === undefined ||
 				!sameBytes(entry.sourceDigest, activeSource.row.digest) ||
@@ -16304,6 +16319,24 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 	}
 }
 
+/**
+ * Decision row 119: a held source's replacement effect names the row's room when the row is external (the
+ * migration's source room), exactly as the row's plan entry does (sourceObjectId), and none for a row of
+ * this plane's own object. The source's owner stamps it from the row it holds; callers never supply it.
+ * @param effect - The captured effect.
+ * @param source - The held source row.
+ * @param ownObjectId - This plane's issuance object.
+ * @returns The effect naming the row's room.
+ */
+function replacementEffectOfSource(
+	effect: CapturedLocalIssueInput["planEffect"],
+	source: ClassifiedRebaseRow,
+	ownObjectId: string
+): CapturedLocalIssueInput["planEffect"] {
+	if (effect?.kind !== "replacement" || source.row.scope.objectId === ownObjectId) return effect;
+	return ObjectFreeze({ ...effect, sourceObjectId: source.row.scope.objectId });
+}
+
 interface CapturedLocalIssueInput {
 	readonly operations: readonly Readonly<{
 		readonly logicalTime: number;
@@ -18259,7 +18292,7 @@ async function issueLocal(
 			registration.operationAdmissionHalted = true;
 			return localIssueFailure("issuance-rejected", "v3 settlement replacement plan read failed");
 		}
-		const entry = plan?.entries.find((candidate) => candidate.sourceSequence === effect.sourceSequence);
+		const entry = plan?.entries.find((candidate) => settlementEntryNamesRow(candidate, effect.sourceSequence, effect.sourceObjectId));
 		const progress = entry?.replacementProgress;
 		if (
 			progress === undefined ||
@@ -18573,7 +18606,9 @@ function proveReplacementLink(payload: PreparedV3LivePayload, registration: Crea
 		}
 		if (replacement.kind === "current") { step("current"); continue; }
 		if (replacement.kind === "covered-historical") { step("covered"); continue; }
-		const next = plan.entries.find(value => value.sourceSequence === chunk);
+		// A replacement is an own row: its entry names no external room (decision row 119).
+		const next = plan.entries.find(value => value.sourceSequence === chunk && value.sourceObjectId === undefined &&
+			value.inheritance === undefined);
 		if (replacement.kind !== "displaced" || next === undefined || !sameBytes(next.sourceDigest, rows[0]!.digest) ||
 			next.disposition === "committed" || next.disposition === "inherited" ||
 			next.disposition === "expire" && next.replacementSequence !== null) return undefined;
@@ -18599,7 +18634,8 @@ function replacementCommittedResolution(registration: CreatorRecoveryCensusConte
 	steps: ReturnType<typeof proveReplacementLink>): boolean {
 	const step = steps?.length === 1 ? steps[0] : undefined;
 	const completion = step === undefined ? undefined : registration.historicalIssuance?.retainedSources?.get(step.chunk)?.completion;
-	const replacement = step === undefined ? undefined : plan.entries.find(value => value.sourceSequence === step.chunk);
+	const replacement = step === undefined ? undefined : plan.entries.find(value => value.sourceSequence === step.chunk &&
+		value.sourceObjectId === undefined && value.inheritance === undefined);
 	return entry !== undefined && step !== undefined && step.end === "committed" && entry.replacementSequence === step.chunk &&
 		entry.replacementProgress === undefined && completion !== undefined && replacement?.disposition === "committed" &&
 		replacement.sourceResolutionDigest !== undefined && sameBytes(replacement.sourceResolutionDigest, completion.digest) &&
@@ -18633,7 +18669,8 @@ async function replacementChainLive(live: V3PlaneRegistration, registration: Cre
 		const sequence = node.row.authorSequence;
 		if (visited.has(sequence) || ++steps > bound) return false;
 		visited.add(sequence);
-		const entry = plan.entries.find(value => value.sourceSequence === sequence);
+		const entry = plan.entries.find(value => value.sourceSequence === sequence && value.sourceObjectId === undefined &&
+			value.inheritance === undefined);
 		if (entry === undefined || node.kind !== "displaced") return false;
 		const custody = retainedSources?.get(sequence);
 		const inCustody = custody !== undefined && custody.completion === undefined && custody.expiry === undefined &&
@@ -18675,7 +18712,9 @@ async function ownSourceSettlementIsComplete(
 		creatorRetainedCompletionMatchesPlan(retained, source.authorSequence, plan);
 	const policy = registration.payload.input.settlementPolicy;
 	const operations = settlementSourceOperations(registration.payload, source.vertex.operation);
-	const entries = plan?.entries.filter(value => value.sourceSequence === selected.row.authorSequence) ?? [];
+	// The own row's entry (decision row 119: an external or inherited entry of the same ordinal is another row).
+	const entries = plan?.entries.filter(value => value.sourceSequence === selected.row.authorSequence &&
+		value.sourceObjectId === undefined && value.inheritance === undefined) ?? [];
 	const entry = entries[0];
 	if (entries.length !== 1 || entry === undefined || policy === undefined ||
 		policy.blueprintDigest !== registration.payload.provenance.blueprintDigest ||
@@ -19031,6 +19070,8 @@ async function verifyNestedNativeSource(
 		const entry = plan?.entries.find(
 			(value) =>
 				value.sourceSequence === record.sourceSequence &&
+				value.sourceObjectId === undefined &&
+				value.inheritance === undefined &&
 				(value.replacementSequence === row.authorSequence ||
 					value.replacementProgress?.chunks.some((chunk) => chunk.replacementSequence === row.authorSequence))
 		);
@@ -19370,8 +19411,11 @@ async function ownedReplacementSignContext(
 	const plan = census.rows.plans.find((candidate) => sameScope(candidate.scope, registration.issuanceScope));
 	const effect = input.planEffect;
 	if (effect?.kind !== "replacement") throw new TypeError("replacement effect is unavailable");
-	const entry = plan?.entries.find((candidate) => candidate.sourceSequence === selected.row.authorSequence);
+	// The held row's entry, by its room and sequence; the effect names that room too (decision row 119).
+	const room = externalSource ? selected.row.scope.objectId : undefined;
+	const entry = plan?.entries.find((candidate) => settlementEntryNamesRow(candidate, selected.row.authorSequence, room));
 	if (
+		effect.sourceObjectId !== room ||
 		row === undefined ||
 		!sameBytes(row.digest, selected.row.digest) ||
 		!sameBytes(row.canonicalPreimageBytes, selected.row.canonicalPreimageBytes) ||
@@ -19428,7 +19472,8 @@ async function readRebaseOutbox(
 	registration: V3PlaneRegistration,
 	includePublishedSources = false,
 	settlementFrontier?: SettlementFrontierContext,
-	openProgressSources?: ReadonlySet<number>
+	openProgressSources?: ReadonlySet<number>,
+	openExternalSources?: ReadonlySet<number>
 ): Promise<V3RebaseOutboxResult> {
 	const checkpoint = createWorkCheckpoint();
 	if (!currentRegistration(registration)) {
@@ -19542,7 +19587,9 @@ async function readRebaseOutbox(
 					);
 					if (
 						(ownRowClass === "terminal" || ownRowClass === "old-incarnation") &&
-						openProgressSources?.has(classified.row.authorSequence) !== true
+						// The open work of the scanned room's rows: own, or the migration source's (decision row 119).
+						(selectedScope.objectId === registration.issuanceScope.objectId ? openProgressSources : openExternalSources)
+							?.has(classified.row.authorSequence) !== true
 					) {
 						continue;
 					}
@@ -19665,6 +19712,10 @@ async function readRebaseOutbox(
 				selected.authenticated.admitted.epoch, selected.row.authorSequence, settlementFrontier.terminalThrough),
 		intents: ObjectFreeze(intents),
 		vertexDigest: selected.authenticated.digest,
+		// The same test as the replacement owner's (externalSource in prepareReplacement and issueReplacement).
+		...(selected.row.scope.objectId === registration.issuanceScope.objectId
+			? {}
+			: { sourceObjectId: selected.row.scope.objectId }),
 	};
 	const heldSource = selected;
 	if (selected.authenticated.admitted.settlementSource !== undefined) {
@@ -19711,7 +19762,11 @@ async function readRebaseOutbox(
 			(custody) => {
 				const captured = capturedLocalIssueInput(registration.payload, rawInput, custody);
 				if ("ok" in captured) return () => Promise.resolve(captured);
-				const owned = ObjectFreeze({ ...captured, settlementSource: heldSource });
+				const owned = ObjectFreeze({
+					...captured,
+					planEffect: replacementEffectOfSource(captured.planEffect, heldSource, registration.issuanceScope.objectId),
+					settlementSource: heldSource,
+				});
 				return async () => {
 					let custody: LocalReplacementCustody | undefined;
 					let outcome: V3LocalIssueResult;
@@ -19887,7 +19942,11 @@ async function readRebaseOutbox(
 						const refused: V3ReplacementBatchResult = input.ok ? localIssueFailure("malformed-input", "replacement batch input is invalid") : input;
 						return () => Promise.resolve(refused);
 					}
-					captured.push(ObjectFreeze({ ...input, settlementSource: owner.source }));
+					captured.push(ObjectFreeze({
+						...input,
+						planEffect: replacementEffectOfSource(input.planEffect, owner.source, registration.issuanceScope.objectId),
+						settlementSource: owner.source,
+					}));
 				}
 				return async () => {
 					// Only what issueReplacement issues nonportable batches: no creator selection held,
@@ -22202,7 +22261,13 @@ function prepareCreatorSettlementContinuation(
 			originalEntry.replacementSequence !== null
 		)
 			continue;
-		const entry = plan.entries.find((row) => row.sourceSequence === originalEntry.sourceSequence);
+		// This continuation re-derives only this room's own rows. A source-room
+		// entry names another room's row at the same ordinal (decision row 119),
+		// which this target's issued rows cannot authenticate.
+		const entry =
+			settlementEntrySourceRoom(originalEntry) === undefined
+				? plan.entries.find((row) => settlementEntryNamesOwnRow(row, originalEntry.sourceSequence))
+				: undefined;
 		const issued = rows.issued.find(
 			(row) => row.author === candidate.scope.author && row.authorSequence === originalEntry.sourceSequence
 		);
@@ -22308,7 +22373,7 @@ function prepareCreatorSettlementContinuation(
 						...plan,
 						revision: plan.revision + 1,
 						entries: plan.entries.map((row) =>
-							row.sourceSequence === entry.sourceSequence
+							settlementEntryNamesOwnRow(row, entry.sourceSequence)
 								? {
 										...row,
 										replacementProgress: {
@@ -22756,7 +22821,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 										...plan,
 										revision: plan.revision + 1,
 										entries: plan.entries.map((entry) =>
-											entry.sourceSequence === progress.sourceSequence
+											settlementEntryNamesOwnRow(entry, progress.sourceSequence)
 												? {
 														...entry,
 														replacementProgress: {
@@ -22775,7 +22840,10 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 							}
 							const sourceSequence =
 								job.intent.planEffect?.kind === "replacement" ? job.intent.planEffect.sourceSequence : undefined;
-							const sourceEntry = plan.entries.find((entry) => entry.sourceSequence === sourceSequence);
+							const sourceEntry =
+								sourceSequence === undefined
+									? undefined
+									: plan.entries.find((entry) => settlementEntryNamesOwnRow(entry, sourceSequence));
 							if (sourceEntry === undefined) throw new TypeError("prospective continuation phase source is missing");
 							const previous = [...(immediateIntent === undefined ? [] : [immediateIntent]), ...futureJobs.slice(0, index).map((job) => job.intent)];
 							const journalRows = [
@@ -27281,15 +27349,20 @@ async function readSettlementSources(
 	// the creator admits the fence its frontier calls the row terminal. That boundary only records the
 	// author's own fence: the row's epoch closed without it when its entry was written, so it can never be
 	// admitted, and its move is carried by the replacement issued above the fence.
+	// An own row and a source-room row (an external entry) can share an ordinal after a redirect (decision
+	// row 119): each room's open work is its own set.
+	const open = plan?.entries.filter((entry) => entry.replacementSequence === null && (
+		(entry.replacementProgress !== undefined || entry.sourceContextDigest !== undefined) &&
+			entry.disposition !== "expire" && entry.disposition !== "committed" && entry.disposition !== "inherited" ||
+		entry.disposition === "rebase" || entry.disposition === "transform")) ?? [];
 	const openProgressSources = new Set(
-		plan?.entries
-			.filter((entry) => entry.replacementSequence === null && (
-				(entry.replacementProgress !== undefined || entry.sourceContextDigest !== undefined) &&
-					entry.disposition !== "expire" && entry.disposition !== "committed" && entry.disposition !== "inherited" ||
-				entry.disposition === "rebase" || entry.disposition === "transform"))
-			.map((entry) => entry.sourceSequence) ?? []
+		open.filter((entry) => (entry.sourceObjectId ?? entry.inheritance?.sourceObjectId) === undefined)
+			.map((entry) => entry.sourceSequence)
 	);
-	return readRebaseOutbox(registration, true, settlementFrontier, openProgressSources);
+	const openExternalSources = new Set(
+		open.filter((entry) => entry.sourceObjectId !== undefined).map((entry) => entry.sourceSequence)
+	);
+	return readRebaseOutbox(registration, true, settlementFrontier, openProgressSources, openExternalSources);
 }
 
 /** Store domain of a source-authority record's digest (SETTLEMENT_SOURCE_AUTHORITY_DOMAIN). */
@@ -27815,7 +27888,7 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 	const inspect = async () => {
 		const read = await census(censusInput);
 		const plan = read.rows.plans.find(value => sameScope(value.scope, scope)) ?? null;
-		const entry = plan?.entries.find(value => value.sourceSequence === selector.sourceSequence);
+		const entry = plan?.entries.find(value => settlementEntryNamesOwnRow(value, selector.sourceSequence));
 		if (plan === null || entry === undefined || !sameBytes(entry.sourceDigest, selector.sourceDigest) ||
 			entry.sourceContextDigest === undefined || !sameBytes(entry.sourceContextDigest, selector.sourceContextDigest))
 			throw new TypeError("creator source abandonment selector differs from the retained source");
@@ -27939,7 +28012,7 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 			reissueOrigins = recorded.reissueOrigins;
 		}
 	}
-	const entries = prior.entries.map(entry => entry.sourceSequence !== selector.sourceSequence ? entry :
+	const entries = prior.entries.map(entry => !settlementEntryNamesOwnRow(entry, selector.sourceSequence) ? entry :
 		{...entry, disposition: "expire" as const, replacementSequence: null, sourceResolutionDigest: new Uint8ArrayConstructor(expiry.digest),
 			...(frontierProof ? {sourceResolutionKind: "frontier" as const} : {})});
 	const contexts = [...(prior.sourceContexts ?? [])];
@@ -27975,7 +28048,7 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 		!sameBytes(encodeCanonical(stored, limits), encodeCanonical(plan, limits)))
 		throw new TypeError("creator source abandonment plan readback differs");
 	await custody.check();
-	const recorded = plan.entries.find(entry => entry.sourceSequence === selector.sourceSequence);
+	const recorded = plan.entries.find(entry => settlementEntryNamesOwnRow(entry, selector.sourceSequence));
 	if (recorded === undefined) throw new TypeError("creator source abandonment plan readback differs");
 	return creatorSourceAbandonmentResult(scope.author, recorded);
 }
@@ -28079,7 +28152,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 		let fences: ReturnType<typeof scanOwnFences> | undefined;
 		const scan = (): ReturnType<typeof scanOwnFences> => (fences ??= scanOwnFences(store, scope));
 		const rows = selectors.map(selector => {
-			const entry = plan.entries.find(value => value.sourceSequence === selector.sourceSequence);
+			const entry = plan.entries.find(value => settlementEntryNamesOwnRow(value, selector.sourceSequence));
 			if (entry === undefined || !sameBytes(entry.sourceDigest, selector.sourceDigest) || entry.sourceContextDigest === undefined ||
 				!sameBytes(entry.sourceContextDigest, selector.sourceContextDigest))
 				throw new TypeError("creator source frontier resolution selector differs from the retained source");
@@ -28221,7 +28294,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 	}
 	if (resolved.size === 0) return ObjectFreeze(results);
 	const entries = prior.entries.map(entry => {
-		const expiry = resolved.get(entry.sourceSequence);
+		const expiry = settlementEntrySourceRoom(entry) === undefined ? resolved.get(entry.sourceSequence) : undefined;
 		return expiry === undefined ? entry : {...entry, disposition: "expire" as const, replacementSequence: null,
 			sourceResolutionDigest: new Uint8ArrayConstructor(expiry.digest), sourceResolutionKind: "frontier" as const};
 	});
@@ -28260,7 +28333,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 		throw new TypeError("creator source frontier resolution plan readback differs");
 	await custody.check();
 	for (const sequence of resolved.keys()) {
-		const recorded = plan.entries.find(entry => entry.sourceSequence === sequence);
+		const recorded = plan.entries.find(entry => settlementEntryNamesOwnRow(entry, sequence));
 		if (recorded === undefined) throw new TypeError("creator source frontier resolution plan readback differs");
 		results.push(creatorSourceAbandonmentResult(scope.author, recorded));
 	}

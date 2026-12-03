@@ -17,6 +17,9 @@ import {
 	isValidDurableAuthorSequence,
 	isValidDurableScopeField,
 	normalizeSettlementSourceAuthorities,
+	settlementEntriesShareRow,
+	settlementEntryNamesOwnRow,
+	settlementEntrySourceRoom,
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "./contract.js";
 import { potentialEntryCharge } from "./potential-entry-width.js";
@@ -269,7 +272,8 @@ export function issuancePotentialSourceCustody(rows: Readonly<{issued: readonly 
 }>[]; plans: readonly SettlementPlan[]}>, scope: DurableIssueScope, geometry: IssuanceSourceCustodyGeometry | undefined):
 	Readonly<{count: number; maxPreimageByteLength: number}> {
 	const own = rows.plans.find(plan => plan.scope.objectId === scope.objectId && plan.scope.author === scope.author);
-	const entered = new Set((own?.entries ?? []).filter(entry => entry.sourceObjectId === undefined).map(entry => entry.sourceSequence));
+	// Only an entry for this room's own row covers it: a source-room entry may share the ordinal (decision row 119).
+	const entered = new Set((own?.entries ?? []).filter(entry => settlementEntrySourceRoom(entry) === undefined).map(entry => entry.sourceSequence));
 	let count = 0, maxPreimageByteLength = 0;
 	for (const row of rows.issued) {
 		if (row.objectId !== scope.objectId || row.author !== scope.author) continue;
@@ -1811,7 +1815,7 @@ export function issuanceUnsignedContinuationWidths(
 		if (job.initializeProgress !== undefined) {
 			const progress = job.initializeProgress;
 			const prior = projected.plans.find(row => row.scope.author === scope.author);
-			const entry = prior?.entries.find(row => row.sourceSequence === progress.sourceSequence);
+			const entry = prior?.entries.find(row => settlementEntryNamesOwnRow(row, progress.sourceSequence));
 			if (prior === undefined || entry === undefined || entry.replacementSequence !== null ||
 				entry.replacementProgress !== undefined || entry.disposition === "expire" || entry.disposition === "committed" || entry.disposition === "manual-review" || entry.disposition === "inherited" ||
 				!Number.isSafeInteger(progress.intentCount) || progress.intentCount < 1 ||
@@ -2867,7 +2871,7 @@ function retirementFenceIsReleasable(plan: SettlementPlan, entry: SettlementPlan
 export function issuanceRetirementFenceIsReleasable(rows: IssuanceRetirementRows,
 	row: Readonly<{ objectId: string; author: string; authorSequence: number; digest: Uint8Array }>): boolean {
 	const plan = rows.plans.find(value => value.scope.objectId === row.objectId && value.scope.author === row.author);
-	const entry = plan?.entries.find(value => value.sourceObjectId === undefined && value.sourceSequence === row.authorSequence);
+	const entry = plan?.entries.find(value => settlementEntryNamesOwnRow(value, row.authorSequence));
 	return plan !== undefined && entry !== undefined && issuanceRetirementBytesEqual(entry.sourceDigest, row.digest) &&
 		retirementFenceIsReleasable(plan, entry, rows);
 }
@@ -3316,7 +3320,7 @@ export function assertIssuanceRetirementPlanAllowed(
 	const prior = rows.plans.find(value => value.scope.objectId === plan.scope.objectId && value.scope.author === plan.scope.author);
 	const unchangedCustody = (entry: SettlementPlan["entries"][number]): boolean => {
 		if (!retirementEntryIsCustody(entry)) return false;
-		const previous = prior?.entries.find(value => value.sourceSequence === entry.sourceSequence);
+		const previous = prior?.entries.find(value => settlementEntriesShareRow(value, entry));
 		if (previous === undefined || !issuanceRetirementBytesEqual(encodeCanonical(previous), encodeCanonical(entry))) return false;
 		const source = retirementLocalSource(plan, entry, rows);
 		if (source === undefined) {
@@ -3514,7 +3518,7 @@ export function settlementEntryIsAuthenticatedExpiry(entry: SettlementPruningEnt
  */
 function issuanceRowHasAuthenticatedRelease(rows: IssuanceRetirementRows, row: RetirementIssuedRow): boolean {
 	const plan = rows.plans.find(value => value.scope.objectId === row.objectId && value.scope.author === row.author);
-	return plan?.entries.some(entry => entry.sourceObjectId === undefined && entry.sourceSequence === row.authorSequence &&
+	return plan?.entries.some(entry => settlementEntryNamesOwnRow(entry, row.authorSequence) &&
 		issuanceRetirementBytesEqual(entry.sourceDigest, row.digest) &&
 		(settlementEntryIsAuthenticatedExpiry(entry) || settlementEntryHasReplacedSourceResolution(entry))) === true;
 }

@@ -11,7 +11,10 @@ import {
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
 	settlementBacklogMoves,
+	settlementEntryNamesOwnRow,
+	settlementEntryNamesRow,
 	settlementEntryOwesReplacement,
+	settlementEntrySourceRoom,
 	type SettlementHandBackReason,
 	settlementHandBacksAtOrigin,
 	settlementOwnRowOrigin,
@@ -7252,6 +7255,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		authorSequence: number;
 		epoch: number;
 		frontierDisplaced: boolean;
+		/** The room of an external source row (a migration's source room); absent for an own row. */
+		sourceObjectId?: string;
 		intents: readonly Readonly<{
 			logicalTime: number;
 			operation: Readonly<Record<string, unknown>>;
@@ -7288,6 +7293,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	}>;
 	type RoomSettlementPlan = NonNullable<Awaited<ReturnType<typeof issuanceStore.readSettlementPlan>>>;
 	type RoomSettlementPlanEntry = RoomSettlementPlan["entries"][number];
+	/**
+	 * Decision row 119: a plan entry's key, its row's room and sequence (the store's
+	 * settlementEntrySourceRoom; undefined room: this room's own row). A redirected session's own lineage
+	 * starts at 0 in the target, so its own rows and its source room's rows share ordinals.
+	 */
+	const settlementRowKey = (room: string | undefined, sequence: number): string => `${room ?? ""}\u0000${sequence}`;
+	const settlementEntryKey = (entry: RoomSettlementPlanEntry): string =>
+		settlementRowKey(settlementEntrySourceRoom(entry), entry.sourceSequence);
 	type RoomReplacementEffect = Readonly<{
 		readonly fromIntent: number;
 		readonly intentDigest: Uint8Array;
@@ -7712,7 +7725,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @returns Completer for original fence fields, after the original source validation/read ordering.
 	 */
 	const mergedSettlementPlan = (
-		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "vertexDigest">[],
+		sources: readonly Pick<DisplacedSource, "authorSequence" | "intents" | "sourceObjectId" | "vertexDigest">[],
 		current: RoomSettlementPlan | null,
 		inheritances: ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>> = new Map(),
 		prunedSources: ReadonlySet<number> = new Set(),
@@ -7728,13 +7741,24 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const { handBacks, reissueOrigins } = records;
 		const selectedHandBacks = handBacks === undefined || handBacks.length === 0 ? undefined : handBacks;
 		const selectedOrigins = reissueOrigins === undefined || reissueOrigins.length === 0 ? undefined : reissueOrigins;
-		const priorEntries = new Map(current?.entries.map((entry) => [entry.sourceSequence, entry] as const));
+		// Decision row 119: the plan keys an entry by its row's room and sequence (the store's
+		// settlementEntrySourceRoom), never by the sequence alone. A redirected session's own target lineage
+		// starts at 0, so its own rows and its source room's rows (an inherited or external entry) share
+		// ordinals. Local to this closure, which the settlement tests run on data.
+		const roomOf = (entry: RoomSettlementPlanEntry): string | undefined =>
+			entry.sourceObjectId ?? entry.inheritance?.sourceObjectId;
+		const keyOf = (room: string | undefined, sequence: number): string => `${room ?? ""}\u0000${sequence}`;
+		const priorEntries = new Map(
+			current?.entries.map((entry) => [keyOf(roomOf(entry), entry.sourceSequence), entry] as const)
+		);
 		const entries: RoomSettlementPlanEntry[] = [];
 		for (const source of [...sources].sort((left, right) => left.authorSequence - right.authorSequence)) {
-			const prior = priorEntries.get(source.authorSequence);
-			const inheritance = inheritances.get(source.authorSequence) ?? prior?.inheritance;
+			const prior = priorEntries.get(keyOf(source.sourceObjectId, source.authorSequence));
+			// An inheritance names a source-room row; an own row never inherits.
+			const inheritance =
+				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ?? prior?.inheritance;
 			// The settlement window resolves an unreplaced displaced move as expired (settlementWindowExpired).
-			const expired = windowExpired.has(source.authorSequence);
+			const expired = source.sourceObjectId === undefined && windowExpired.has(source.authorSequence);
 			// A refused replay's hand-back is terminal: the source keeps its `expire` (it is never replaced).
 			// So is any `expire` the plan holds. The window's expiry gave the move back in its own write and
 			// `expire` is never replayed, while the evidence the window read (the chain's older links) is
@@ -7745,10 +7769,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				inheritance === undefined ? (expired ? "expire" : settlementDisposition(source)) : "inherited";
 			if (disposition === undefined) continue;
 			const sourceDigest = bytes(source.vertexDigest);
-			const sourceObjectId =
-				inheritance === undefined && sourceMaterial !== undefined
-					? migrationInviteAuthority(sourceMaterial).objectId
-					: undefined;
+			// The entry names the room of its own row, as the scan reports it: the migration's source room for
+			// a row of the displaced source's store, none for a row of this room. Never the session's: a
+			// redirected session keeps its source invite for life, but only its first target plane scans the
+			// source room; later planes scan its own rows (a custody fence that missed its Cut, an own move).
+			if (
+				source.sourceObjectId !== undefined &&
+				(sourceMaterial === undefined || migrationInviteAuthority(sourceMaterial).objectId !== source.sourceObjectId)
+			)
+				throw new TypeError("v3 room displaced source room is not this room's migration source");
+			const sourceObjectId = inheritance === undefined ? source.sourceObjectId : undefined;
 			if (sourceDigest.byteLength !== 32) throw new TypeError("v3 room displaced source digest is invalid");
 			if (
 				prior !== undefined &&
@@ -7788,11 +7818,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// recovery census can meet the source again. Carrying it would name retired work, which
 		// the store refuses on every later plan write.
 		for (const prior of current?.entries ?? []) {
-			if (prunedSources.has(prior.sourceSequence)) continue;
-			if (!entries.some((entry) => entry.sourceSequence === prior.sourceSequence)) entries.push(prior);
+			// Pruning removes completed own entries only (completedSettlementSourcesPruned).
+			if (roomOf(prior) === undefined && prunedSources.has(prior.sourceSequence)) continue;
+			const key = keyOf(roomOf(prior), prior.sourceSequence);
+			if (!entries.some((entry) => keyOf(roomOf(entry), entry.sourceSequence) === key)) entries.push(prior);
 		}
-		entries.sort((left, right) => left.sourceSequence - right.sourceSequence);
-		const displacedSequences = new Set(sources.map((source) => source.authorSequence));
+		// The store's order (compareSettlementEntries): by sequence, the own row first, then external rooms.
+		entries.sort((left, right) => {
+			const leftRoom = roomOf(left) ?? "", rightRoom = roomOf(right) ?? "";
+			return left.sourceSequence - right.sourceSequence || (leftRoom < rightRoom ? -1 : leftRoom > rightRoom ? 1 : 0);
+		});
+		// The plan's fence is an own row: only an own displaced row clears it.
+		const displacedSequences = new Set(
+			sources.filter((source) => source.sourceObjectId === undefined).map((source) => source.authorSequence)
+		);
 		return (priorFenceEpoch, activeEpoch): RoomSettlementPlan => {
 			const fenceSequence =
 				current?.fenceSequence !== null &&
@@ -7850,7 +7889,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (
 				entry.sourceObjectId !== undefined ||
 				entry.inheritance !== undefined ||
-				sources.some((source) => source.authorSequence === entry.sourceSequence) ||
+				// An own entry; only an own scanned row is its source (decision row 119).
+				sources.some((source) => source.sourceObjectId === undefined && source.authorSequence === entry.sourceSequence) ||
 				(entry.disposition !== "expire" && entry.disposition !== "committed" &&
 					(entry.disposition === "manual-review" ||
 						entry.disposition === "inherited" ||
@@ -7882,8 +7922,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const active = activeHandle?.epoch;
 		if (active === undefined) return expired;
 		for (const source of sources) {
-			if (!source.frontierDisplaced || source.intents.length === 0) continue;
-			const prior = current?.entries.find((entry) => entry.sourceSequence === source.authorSequence);
+			if (!source.frontierDisplaced || source.intents.length === 0 || source.sourceObjectId !== undefined) continue;
+			// An own row's entry: no external room (decision row 119).
+			const prior = current?.entries.find(
+				(entry) =>
+					entry.sourceSequence === source.authorSequence &&
+					entry.sourceObjectId === undefined &&
+					entry.inheritance === undefined
+			);
 			if (
 				prior !== undefined &&
 				(prior.replacementSequence !== null ||
@@ -7946,8 +7992,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (handle?.settlementSourceAuthority === undefined || closed === undefined || closed < 0) return plan;
 		const records = [...(plan.sourceAuthorities ?? [])];
 		const named = new Set(records.flatMap((record) => record.sources));
-		const prior = new Set(current?.entries.map((entry) => entry.sourceSequence));
-		const closedSources = new Set(sources.filter((source) => source.epoch === closed).map((source) => source.authorSequence));
+		// Own rows only (decision row 119): a record holds an own source epoch's authority.
+		const prior = new Set(
+			current?.entries.filter((entry) => settlementEntrySourceRoom(entry) === undefined).map((entry) => entry.sourceSequence)
+		);
+		const closedSources = new Set(
+			sources
+				.filter((source) => source.epoch === closed && source.sourceObjectId === undefined)
+				.map((source) => source.authorSequence)
+		);
 		const fresh = plan.entries
 			.filter((entry) => settlementEntryOwesReplacement(entry) && entry.sourceObjectId === undefined &&
 				entry.inheritance === undefined && entry.sourceContextDigest === undefined && !named.has(entry.sourceSequence) &&
@@ -7987,7 +8040,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const expiring: Parameters<typeof settlementWindowHandBacks>[1][number][] = [];
 		for (const source of [...sources].sort((left, right) => left.authorSequence - right.authorSequence)) {
 			if (!windowExpired.has(source.authorSequence)) continue;
-			if (current?.entries.find((entry) => entry.sourceSequence === source.authorSequence)?.disposition === "expire") {
+			if (current?.entries.find((entry) => settlementEntryNamesOwnRow(entry, source.authorSequence))?.disposition === "expire") {
 				expired.add(source.authorSequence);
 				continue;
 			}
@@ -8058,20 +8111,25 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// A row still waits while its move is still in the room. A row whose move ended (given back or
 		// expired, committed, inherited), directly or at the end of its replacement chain, only waits
 		// for retirement: the application holds a given-back move, so it is not counted.
-		const entryBySequence = new Map(plan.entries.map((entry) => [entry.sourceSequence, entry] as const));
-		const moveEnded = (sequence: number): boolean => {
-			const seen = new Set<number>();
-			for (let entry = entryBySequence.get(sequence); entry !== undefined && !seen.has(entry.sourceSequence); ) {
-				seen.add(entry.sourceSequence);
+		// A chain starts at the scanned row's own entry (its room and sequence); every replacement is an own row.
+		const entryByKey = new Map(plan.entries.map((entry) => [settlementEntryKey(entry), entry] as const));
+		const moveEnded = (source: DisplacedSource): boolean => {
+			const seen = new Set<string>();
+			for (
+				let entry = entryByKey.get(settlementRowKey(source.sourceObjectId, source.authorSequence));
+				entry !== undefined && !seen.has(settlementEntryKey(entry));
+
+			) {
+				seen.add(settlementEntryKey(entry));
 				if (entry.disposition === "expire" || entry.disposition === "committed" || entry.disposition === "inherited")
 					return true;
 				if (entry.replacementSequence === null) return false;
-				entry = entryBySequence.get(entry.replacementSequence);
+				entry = entryByKey.get(settlementRowKey(undefined, entry.replacementSequence));
 			}
 			return false;
 		};
 		const waiting = sources
-			.filter((source) => source.frontierDisplaced && !moveEnded(source.authorSequence))
+			.filter((source) => source.frontierDisplaced && !moveEnded(source))
 			.map((source) => source.epoch);
 		settlementSources = sources;
 		settlementDisplaced = new Map(sources.map((source) => [source.authorSequence, source.intents.length] as const));
@@ -8200,7 +8258,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			| { readonly kind: "fence" }
 			| { readonly kind: "replacement"; readonly sourceSequence: number }
 			| RoomReplacementEffect
-		>
+		>,
+		/** The replaced row's room (its source's sourceObjectId; decision row 119). */
+		room?: string
 	): boolean => {
 		if (plan === null || plan.revision !== prior.revision + 1 || plan.entries.length !== prior.entries.length)
 			return false;
@@ -8213,8 +8273,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				)
 			);
 		if (plan.fenceSequence !== prior.fenceSequence) return false;
-		const entry = plan.entries.find((candidate) => candidate.sourceSequence === effect.sourceSequence);
-		const before = prior.entries.find((candidate) => candidate.sourceSequence === effect.sourceSequence);
+		const entry = plan.entries.find((candidate) => settlementEntryNamesRow(candidate, effect.sourceSequence, room));
+		const before = prior.entries.find((candidate) => settlementEntryNamesRow(candidate, effect.sourceSequence, room));
 		if (
 			entry === undefined ||
 			before === undefined ||
@@ -8224,7 +8284,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			!sameBytes(entry.sourceDigest, before.sourceDigest) ||
 			plan.entries.some(
 				(row, index) =>
-					row.sourceSequence !== effect.sourceSequence &&
+					!settlementEntryNamesRow(row, effect.sourceSequence, room) &&
 					!sameSettlementEntry(row, prior.entries[index] as RoomSettlementPlanEntry)
 			)
 		)
@@ -8293,12 +8353,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 	};
 	let recoveredSettlementSources:
-		| Readonly<{ owner: RoomPlaneHandle; sources: ReadonlyMap<number, DisplacedSource> }>
+		| Readonly<{ owner: RoomPlaneHandle; sources: ReadonlyMap<string, DisplacedSource> }>
 		| undefined;
-	const readRecoveredSettlementSources = async (): Promise<ReadonlyMap<number, DisplacedSource>> => {
+	const readRecoveredSettlementSources = async (): Promise<ReadonlyMap<string, DisplacedSource>> => {
 		if (activeHandle === undefined) throw new TypeError("v3 room replacement recovery owner is unavailable");
 		if (recoveredSettlementSources?.owner === activeHandle) return recoveredSettlementSources.sources;
-		const sources = new Map<number, DisplacedSource>();
+		// Keyed as the plan keys entries: room and sequence (decision row 119).
+		const sources = new Map<string, DisplacedSource>();
 		let previousSequence = -1;
 		for (let count = 0; count <= 8192; count += 1) {
 			const page = await activeHandle.readRebaseOutbox();
@@ -8310,7 +8371,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (count === 8192 || page.source.author !== input.author || page.source.authorSequence <= previousSequence)
 				throw new TypeError("v3 room replacement recovery source did not advance");
 			previousSequence = page.source.authorSequence;
-			sources.set(page.source.authorSequence, page.source);
+			sources.set(settlementRowKey(page.source.sourceObjectId, page.source.authorSequence), page.source);
 		}
 		throw new TypeError("v3 room replacement recovery source is unbounded");
 	};
@@ -8336,7 +8397,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		reason: SettlementHandBackReason
 	): Promise<void> => {
 		const current = await issuanceStore.readSettlementPlan(settlementScope);
-		const entry = current?.entries.find((candidate) => candidate.sourceSequence === source.authorSequence);
+		// The source's own entry: its room and sequence (decision row 119).
+		const entry = current?.entries.find(
+			(candidate) =>
+				candidate.sourceSequence === source.authorSequence &&
+				(candidate.sourceObjectId ?? candidate.inheritance?.sourceObjectId) === source.sourceObjectId
+		);
 		if (
 			current === null ||
 			entry === undefined ||
@@ -8398,7 +8464,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				revision: current.revision + 1,
 				entries: Object.freeze(
 					current.entries.map((candidate) =>
-						candidate.sourceSequence === source.authorSequence
+						candidate === entry
 							? Object.freeze({
 									...candidate,
 									disposition: "expire" as const,
@@ -8528,7 +8594,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return SETTLEMENT_REPLAY_SETTLED;
 			}
 			const observed = await issuanceStore.readSettlementPlan(settlementScope);
-			const linked = readSettlementEffect(prior, observed, lineage.next, effect);
+			const linked = readSettlementEffect(prior, observed, lineage.next, effect, source?.sourceObjectId);
 			const unchanged = observed !== null && sameBytes(encodeCanonical(observed), encodeCanonical(prior));
 			if (!mayRecover || (!linked && !(signed && unchanged))) {
 				throw new TypeError(
@@ -8546,7 +8612,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			let recoveredSource = source;
 			if (effect.kind === "replacement") {
 				if (source === undefined) throw new TypeError("v3 room replacement recovery source is unavailable");
-				recoveredSource = (await readRecoveredSettlementSources()).get(source.authorSequence);
+				recoveredSource = (await readRecoveredSettlementSources()).get(
+					settlementRowKey(source.sourceObjectId, source.authorSequence)
+				);
 				if (
 					recoveredSource === undefined ||
 					recoveredSource.vertexDigest !== source.vertexDigest ||
@@ -8667,7 +8735,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return;
 		}
 		setAuthorFenceAwaited(undefined);
-		const sourceBySequence = new Map(sources.map((source) => [source.authorSequence, source] as const));
+		const sourceByKey = new Map(
+			sources.map((source) => [settlementRowKey(source.sourceObjectId, source.authorSequence), source] as const)
+		);
 		let sourceOwner = activeHandle;
 		const refreshSourceOwner = async (): Promise<void> => {
 			if (sourceOwner === activeHandle) return;
@@ -8682,8 +8752,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				assertSessionOpen();
 				if (!eligible(entry))
 					continue;
-				const selected = recoveredSources.get(entry.sourceSequence);
-				const original = sourceBySequence.get(entry.sourceSequence);
+				const selected = recoveredSources.get(settlementEntryKey(entry));
+				const original = sourceByKey.get(settlementEntryKey(entry));
 				if (
 					selected === undefined ||
 					original === undefined ||
@@ -8700,7 +8770,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					throw new TypeError(
 						"v3 room exact source-to-target creator authorization is required; protected work remains recoverable"
 					);
-				sourceBySequence.set(entry.sourceSequence, selected);
+				sourceByKey.set(settlementEntryKey(entry), selected);
 			}
 			sourceOwner = activeHandle;
 		};
@@ -8711,15 +8781,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// CAS with nothing written, and the drain prepares again from the plan as it now is. A crash
 		// before or at the CAS leaves no refusal; after it, every refusal is durable before the fence
 		// and before any replacement, as each was one at a time before.
-		let orderedBySequence = new Map<number, readonly Readonly<Record<string, unknown>>[]>();
+		let orderedByKey = new Map<string, readonly Readonly<Record<string, unknown>>[]>();
 		for (let attempt = 0; ; attempt++) {
 			await checkpoint();
 			assertSessionOpen();
-			orderedBySequence = new Map();
+			orderedByKey = new Map();
 			const selected: Readonly<{ entry: RoomSettlementPlanEntry; source: DisplacedSource }>[] = [];
 			for (const entry of plan.entries) {
 				if (!eligible(entry)) continue;
-				const source = sourceBySequence.get(entry.sourceSequence);
+				const source = sourceByKey.get(settlementEntryKey(entry));
 				if (source === undefined) throw new TypeError("v3 room settlement source is unavailable");
 				if (source.requiresCreatorSelection && authorizeSettlementSource === undefined) {
 					settlementAuthorizationHeld = true;
@@ -8736,7 +8806,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (decisions.length !== chunk.length) throw new TypeError("replacement preparation batch changed");
 				chunk.forEach((row, index) => preparedRows.push(Object.freeze({ ...row, prepared: decisions[index]! })));
 			}
-			const refusals = new Map<number, NonNullable<(typeof preparedRows)[number]["prepared"]["transformRefusal"]>>();
+			const refusals = new Map<string, NonNullable<(typeof preparedRows)[number]["prepared"]["transformRefusal"]>>();
 			for (const { entry, prepared } of preparedRows) {
 				if (prepared.disposition !== entry.disposition)
 					throw new TypeError("replacement preparation disposition changed");
@@ -8749,7 +8819,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				} else if (prepared.transformRefusal !== undefined) {
 					if (plan.fenceSequence !== null || entry.replacementProgress !== undefined)
 						throw new TypeError("replacement refusal must precede fence and effects");
-					refusals.set(entry.sourceSequence, prepared.transformRefusal);
+					refusals.set(settlementEntryKey(entry), prepared.transformRefusal);
 				}
 			}
 			if (refusals.size !== 0) {
@@ -8762,7 +8832,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							revision: plan.revision + 1,
 							entries: Object.freeze(
 								plan.entries.map((row) => {
-									const transformRefusal = refusals.get(row.sourceSequence);
+									const transformRefusal = refusals.get(settlementEntryKey(row));
 									return transformRefusal === undefined ? row : Object.freeze({ ...row, transformRefusal });
 								})
 							),
@@ -8798,7 +8868,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				) {
 					throw new TypeError("v3 room settlement replacement intent digest changed");
 				}
-				orderedBySequence.set(entry.sourceSequence, ordered);
+				orderedByKey.set(settlementEntryKey(entry), ordered);
 			}
 			break;
 		}
@@ -8833,7 +8903,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// batches leave are issued singly by the loop below, which skips each row already replaced.
 		// A chunk refused transiently before signing: that refusal was its head row's first attempt.
 		let batchTransientRefusal:
-			| Readonly<{ sourceSequence: number; issued: Extract<Awaited<ReturnType<RoomPlaneHandle["issueLocal"]>>, { readonly ok: false }> }>
+			| Readonly<{ key: string; issued: Extract<Awaited<ReturnType<RoomPlaneHandle["issueLocal"]>>, { readonly ok: false }> }>
 			| undefined;
 		// Rule R: before each chunk (and each row issued singly below), an install whose caller already holds a
 		// newer offer stops here. That epoch is sealed and admits no replacement; the rows stay eligible
@@ -8853,12 +8923,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const chunk: Readonly<{ entry: RoomSettlementPlanEntry; source: DisplacedSource; ordered: readonly Readonly<Record<string, unknown>>[] }>[] = [];
 			for (const now of current.entries) {
 				if (!eligible(now) || now.replacementProgress !== undefined) continue;
-				const prepared = plan.entries.find((row) => row.sourceSequence === now.sourceSequence);
-				const ordered = orderedBySequence.get(now.sourceSequence);
+				const prepared = plan.entries.find((row) => settlementEntryKey(row) === settlementEntryKey(now));
+				const ordered = orderedByKey.get(settlementEntryKey(now));
 				if (prepared === undefined || !eligible(prepared) || !sameBytes(prepared.sourceDigest, now.sourceDigest) || ordered === undefined)
 					continue;
 				await refreshSourceOwner();
-				const source = sourceBySequence.get(now.sourceSequence);
+				const source = sourceByKey.get(settlementEntryKey(now));
 				if (source === undefined) throw new TypeError("v3 room replacement source is unavailable");
 				chunk.push(Object.freeze({ entry: now, source, ordered }));
 				if (chunk.length === V3_SETTLEMENT_DRAIN_TURN_ROWS) break;
@@ -8927,10 +8997,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				// SETTLEMENT_TRANSIENT_RETRIES retries in all, never one more).
 				logicalTime = firstLogicalTime;
 				noteV3RoomSettlementFallback(`refused: ${issued.detail}`);
-				const headSequence = chunk[0]?.entry.sourceSequence;
-				if (headSequence !== undefined && issued.kind === "admission-rejected" && transientLocalRefusal(issued.kind, issued.detail))
+				const headEntry = chunk[0]?.entry;
+				if (headEntry !== undefined && issued.kind === "admission-rejected" && transientLocalRefusal(issued.kind, issued.detail))
 					batchTransientRefusal = Object.freeze({
-						sourceSequence: headSequence,
+						key: settlementEntryKey(headEntry),
 						issued: Object.freeze({ ok: false as const, kind: issued.kind, detail: issued.detail }),
 					});
 				break;
@@ -8955,7 +9025,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// row another plan write settled since (an expiry, a replacement): it is skipped, never
 			// replaced twice (settlement-drain-batch.qnt: without this re-check, exactlyOnce fails).
 			const now = (await issuanceStore.readSettlementPlan(settlementScope))?.entries.find(
-				(row) => row.sourceSequence === entry.sourceSequence
+				(row) => settlementEntryKey(row) === settlementEntryKey(entry)
 			);
 			if (now === undefined || !eligible(now) || !sameBytes(now.sourceDigest, entry.sourceDigest)) continue;
 			if (now.replacementProgress === undefined && newerOfferQueued()) {
@@ -8964,8 +9034,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			v3RoomSettlementBatchCounts.rowsSingly += 1;
 			await refreshSourceOwner();
-			const ordered = orderedBySequence.get(entry.sourceSequence);
-			let source = sourceBySequence.get(entry.sourceSequence);
+			const ordered = orderedByKey.get(settlementEntryKey(entry));
+			let source = sourceByKey.get(settlementEntryKey(entry));
 			if (source === undefined) throw new TypeError("v3 room replacement source is unavailable");
 			if (ordered === undefined) throw new TypeError("v3 room settlement replacement is unavailable");
 			const intentDigest = hashDomain(
@@ -8998,7 +9068,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (durableProgress === undefined) {
 				// Only the chunk's head row, and only as the first single this drain issues.
 				const firstTransientRefusal =
-					batchTransientRefusal?.sourceSequence === entry.sourceSequence ? batchTransientRefusal.issued : undefined;
+					batchTransientRefusal?.key === settlementEntryKey(entry) ? batchTransientRefusal.issued : undefined;
 				batchTransientRefusal = undefined;
 				const legacy = await issueSettlement(
 					operations,
@@ -9011,7 +9081,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (legacy.kind !== "split-required") throw new TypeError("v3 room settlement split result is invalid");
 				initialPrefixLength = legacy.prefixLength;
 				const current = await issuanceStore.readSettlementPlan(settlementScope);
-				const selected = current?.entries.find((candidate) => candidate.sourceSequence === entry.sourceSequence);
+				const selected = current?.entries.find((candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry));
 				if (current === null || selected === undefined || selected.replacementSequence !== null) {
 					throw new TypeError("v3 room settlement split plan changed");
 				}
@@ -9021,7 +9091,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						...current,
 						entries: Object.freeze(
 							current.entries.map((candidate) =>
-								candidate.sourceSequence === entry.sourceSequence
+								settlementEntryKey(candidate) === settlementEntryKey(entry)
 									? Object.freeze({
 											...candidate,
 											replacementProgress: Object.freeze({
@@ -9042,7 +9112,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			let fromIntent = consumed;
 			const refreshProgressPrefix = async (expectedThrough: number): Promise<void> => {
 				const current = await issuanceStore.readSettlementPlan(settlementScope);
-				const selected = current?.entries.find((candidate) => candidate.sourceSequence === entry.sourceSequence);
+				const selected = current?.entries.find((candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry));
 				const progress = selected?.replacementProgress;
 				if (
 					current === null ||
@@ -9058,10 +9128,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await checkpoint();
 				assertSessionOpen();
 				await refreshSourceOwner();
-				source = sourceBySequence.get(entry.sourceSequence);
+				source = sourceByKey.get(settlementEntryKey(entry));
 				if (source === undefined) throw new TypeError("v3 room replacement source is unavailable");
 				if (fromIntent > 0) {
-					const source = sourceBySequence.get(entry.sourceSequence);
+					const source = sourceByKey.get(settlementEntryKey(entry));
 					if (source === undefined || roomHeadAuthority?.acquireNativeReadReservation === undefined)
 						throw new TypeError("active settlement native source/floor custody is unavailable");
 					const floorView = await roomHeadAuthority.acquireNativeReadReservation({ scope: roomHeadScope });
