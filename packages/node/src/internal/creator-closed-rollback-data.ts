@@ -19669,8 +19669,10 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					}
 					return completed;
 				};
+				// Signing controls and drain progress (with its plan) are built and replaced, never assigned
+				// into: frozen, each is measured once per composition (row 125).
 				const signingControls = (control: Readonly<Record<string, unknown>>, drainReadback = false): void => {
-					add(control);
+					add(freezeMaintenanceSizing(control));
 					const row = signingRetirementStorageMetaRow(objectId, control);
 					// signingNative7625 charges raw controls. Full native control rows are
 					// charged by source3620 and actual drain readState5453/5705, not by
@@ -20033,11 +20035,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 						unknown.push(signingAheStorageMetaWidth(aheOriginal));
 						const summaryCompleted = maintenanceParticipants[3];
 						if (summaryCompleted === undefined) throw new TypeError("prospective signing participant is unavailable");
-						const summaryPlan = freezeMaintenanceSizing({
+						const summaryPlan = {
 							kind: "signing-summary-retirement-plan-2",
 							baseControl: summaryCompleted,
 							...summarySource,
-						});
+						};
 						const summaryStartRow = signingRetirementStorageMetaRow(objectId, summaryCompleted);
 						add(["storageMeta", summaryStartRow.key, summaryStartRow]);
 						add(summaryPlan);
@@ -20048,13 +20050,13 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							batch++
 						) {
 							const cursor = Math.min(selectedEntries.length, batch * SIGNING_DETAIL_RETIREMENT_BATCH_ROWS);
-							summaryProgress = freezeMaintenanceSizing(signingRetirementDrainFields(
+							summaryProgress = signingRetirementDrainFields(
 								{ ...summaryProgress, revision: Number(summaryProgress.revision) },
 								summaryPlan,
 								cursor,
 								batch,
 								digest
-							));
+							);
 							signingControls(summaryProgress, true);
 						}
 						maintenanceParticipants[3] = summaryProgress;
