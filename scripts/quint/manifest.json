@@ -8778,7 +8778,8 @@
 								"someShownAfterEpochChange",
 								"somePartlyReplaced",
 								"someWithdrawnByReplacement",
-								"someTimedOut"
+								"someTimedOut",
+								"someWithdrawnBySignedCopy"
 							],
 							"samples": 2000,
 							"maxSteps": 30
@@ -8851,6 +8852,15 @@
 							"init": "initRollbackAtEpochChange",
 							"invariants": [
 								"shownUntilDurable"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSignedSupersede",
+							"invariants": [
+								"noDoubleShow"
 							],
 							"samples": 1000,
 							"maxSteps": 30
