@@ -1509,6 +1509,74 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-consumed-drain-memo.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryConsumedDrainMemo",
+					"step": "step",
+					"tests": [
+						"fixDerivesOncePerSourceTest",
+						"fixSourcesApartTest",
+						"fixReplacedSourceDerivesTest",
+						"fixReassignedFieldsDeriveTest",
+						"fixTamperIsolatedTest",
+						"derivePaysPerMoveTest",
+						"keyByObjectAnswersOtherSourceTest",
+						"noFieldCheckAnswersReassignedTest",
+						"aliasedTamperTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"derivesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDerive",
+							"invariants": [
+								"derivesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyByObject",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoFieldCheck",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"derivesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-ordinary-backlog.qnt",
 			"modules": [
 				{
