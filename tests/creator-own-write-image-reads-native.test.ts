@@ -1,0 +1,171 @@
+import { afterEach, expect, it } from "vitest";
+
+// Delta program Q1 (packages/storage-node/formal/journal-own-append-image.qnt; coordinator 2026-12-03: "the journal
+// post-image and post-commit readback after our own append ... become the own delta applied inside the write
+// transaction and only after commit (row 91's form, under D-Q)"). Every source-bound append to the live journal (a
+// received move and the local issue's own row) read the object's whole retirement image twice after its own write:
+// the post-image inside the write transaction (the scope header changed, so the verify-once memo diverged at the first
+// row and captured every row again) and the post-commit readback (a full scan matched against that capture). Both
+// grow with the journal's retained rows (5 to 39 in the chat long room): 2.0 ms and 0.65 ms per move at epochs 4+.
+//
+// Counted (node:sqlite seams, forwarding unchanged): rows returned by ordered scans of the image tables (scopes,
+// accepted_entries ... ORDER BY) on the connection that ran an own INSERT INTO accepted_entries, split into
+//   inWrite - between that INSERT and its transaction's COMMIT (the post-image);
+//   after   - from that COMMIT until the connection's next BEGIN IMMEDIATE (the post-commit readback, custody, the
+//             next quote's reads on the same connection).
+// Each own append is attributed to its epoch and source kind from the INSERT itself. The bar, at mature epochs, for
+// both source kinds: no image row is scanned in the write, and the scans after it do not grow with the journal.
+
+const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
+const MATURE_FROM = 4;
+
+type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean };
+type Connection = { current?: Append; writing: boolean };
+
+const appends: Append[] = [];
+const connections = new WeakMap<object, Connection>();
+const statementConnection = new WeakMap<object, object>();
+const imageScan = /\bFROM\s+(?:main\.)?(?:scopes|accepted_entries)\s+WHERE\b[\s\S]*\bORDER\s+BY\b/iu;
+const ownInsert =
+	/^\s*INSERT\s+INTO\s+accepted_entries\s*\([^)]*\)\s*VALUES\s*\(\s*'(?:[^']|'')*'\s*,\s*(\d+)\s*,\s*'(?:[^']|'')*'\s*,\s*\d+\s*,\s*'([a-z-]+)'/iu;
+
+const state = (database: object): Connection => {
+	let found = connections.get(database);
+	if (found === undefined) {
+		found = { writing: false };
+		connections.set(database, found);
+	}
+	return found;
+};
+
+const count = (database: object | undefined, rows: number): void => {
+	if (database === undefined || rows === 0) return;
+	const selected = connections.get(database);
+	const current = selected?.current;
+	if (selected === undefined || current === undefined) return;
+	if (current.committed) current.after += rows;
+	else current.inWrite += rows;
+};
+
+const restores: (() => void)[] = [];
+const installSeams = async (): Promise<void> => {
+	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
+	const patch = (target: Record<string, unknown>, method: string, wrap: (original: (...args: unknown[]) => unknown) =>
+		(this: object, ...args: unknown[]) => unknown): void => {
+		const original = target[method] as (...args: unknown[]) => unknown;
+		target[method] = wrap(original);
+		restores.push(() => {
+			target[method] = original;
+		});
+	};
+	const database = sqlite.DatabaseSync!.prototype,
+		statement = sqlite.StatementSync!.prototype;
+	patch(database, "prepare", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const prepared = original.apply(this, args);
+			if (typeof prepared === "object" && prepared !== null) statementConnection.set(prepared, this);
+			return prepared;
+		}
+	);
+	patch(database, "exec", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const sql = String(args[0] ?? "");
+			const selected = state(this);
+			const result = original.apply(this, args);
+			const insert = ownInsert.exec(sql);
+			if (insert !== null) {
+				const append: Append = { epoch: Number(insert[1]), source: insert[2]!, inWrite: 0, after: 0, committed: false };
+				appends.push(append);
+				selected.current = append;
+			} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
+				selected.current = undefined;
+				selected.writing = true;
+			} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql) && selected.writing) {
+				selected.writing = false;
+				if (selected.current !== undefined) selected.current.committed = true;
+			}
+			return result;
+		}
+	);
+	const scanned = (self: object): object | undefined =>
+		imageScan.test(String((self as { sourceSQL?: string }).sourceSQL ?? "")) ? statementConnection.get(self) : undefined;
+	patch(statement, "all", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const rows = original.apply(this, args);
+			count(scanned(this), Array.isArray(rows) ? rows.length : 0);
+			return rows;
+		}
+	);
+	patch(statement, "get", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const row = original.apply(this, args);
+			count(scanned(this), row === undefined ? 0 : 1);
+			return row;
+		}
+	);
+	patch(statement, "iterate", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const iterator = original.apply(this, args) as IterableIterator<unknown>;
+			const connection = scanned(this);
+			if (connection === undefined) return iterator;
+			const next = iterator.next.bind(iterator);
+			iterator.next = (...values: [] | [unknown]) => {
+				const step = next(...values);
+				if (step.done !== true) count(connection, 1);
+				return step;
+			};
+			return iterator;
+		}
+	);
+};
+
+const { closeLongRooms, runLongRoom } = await import("./fixtures/canvas-chat-lull/node-long-room.js");
+
+afterEach(async () => {
+	for (const restore of restores.splice(0).reverse()) restore();
+	expect(await closeLongRooms()).toEqual([]);
+}, 300_000);
+
+const mean = (values: readonly number[]): number =>
+	values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
+
+it("an own journal append scans no image row in its write, and no more after it as the journal grows", async () => {
+	await installSeams();
+	const run = await runLongRoom({
+		app: "chat",
+		host: "node",
+		recipient: "writer",
+		bound: "shipped",
+		epochs: EPOCHS,
+		moves: 2,
+		lullMoves: 2,
+		lullLocalAfter: "delivery",
+	});
+	expect(run.epochs).toHaveLength(EPOCHS);
+	const report: Record<string, unknown> = {};
+	for (const source of ["received", "local-issued"]) {
+		const selected = appends.filter((append) => append.source === source);
+		const early = selected.filter((append) => append.epoch >= 1 && append.epoch < MATURE_FROM);
+		const mature = selected.filter((append) => append.epoch >= MATURE_FROM);
+		report[source] = {
+			appends: selected.length,
+			early: { n: early.length, inWrite: mean(early.map((a) => a.inWrite)), after: mean(early.map((a) => a.after)) },
+			mature: { n: mature.length, inWrite: mean(mature.map((a) => a.inWrite)), after: mean(mature.map((a) => a.after)) },
+			byEpoch: [...new Set(selected.map((a) => a.epoch))].map((epoch) => {
+				const inEpoch = selected.filter((a) => a.epoch === epoch);
+				return [epoch, mean(inEpoch.map((a) => a.inWrite)), mean(inEpoch.map((a) => a.after))];
+			}),
+		};
+		// Not vacuous: own appends of this kind happen at mature epochs.
+		expect(mature.length, source).toBeGreaterThan(0);
+	}
+	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
+	for (const source of ["received", "local-issued"]) {
+		const mature = appends.filter((append) => append.source === source && append.epoch >= MATURE_FROM);
+		const early = appends.filter((append) => append.source === source && append.epoch >= 1 && append.epoch < MATURE_FROM);
+		expect(Math.max(...mature.map((append) => append.inWrite)), `${source} post-image rows`).toBe(0);
+		expect(mean(mature.map((append) => append.after)), `${source} rows after the write`).toBeLessThanOrEqual(
+			1.25 * mean(early.map((append) => append.after)) + 2
+		);
+	}
+}, 900_000);
