@@ -14,6 +14,8 @@
 // lacks are asked back instead of pushed whole.
 // Track 51 (g), sender: an answer to a requester missing rows reads only those rows by journal sequence, so
 // the statements it costs do not grow with the journal (model: delivery-reoffer.qnt rangeEqualsWalk).
+// Track 51 (i), sender: a later answer to the same requester checks only the sequences it left owed and the
+// rows journaled since, so its cover lookups do not grow with the journal (model: deltaEqualsScan).
 import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +31,7 @@ import {
 } from "./fixtures/track-aa/creator-delivery-room.js";
 import { ingressWarnings, openAll, type OpenedPeer, place } from "./fixtures/track-aa/scenario.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { observeV3RetainedCoverLookups } from "../packages/node/src/v3-live.js";
 
 const { warnings } = vi.hoisted(() => {
 	const recorded: unknown[][] = [];
@@ -42,6 +45,7 @@ const { warnings } = vi.hoisted(() => {
 
 afterEach(async () => {
 	observeEd25519Verifications(undefined);
+	observeV3RetainedCoverLookups(undefined);
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
@@ -269,5 +273,60 @@ describe("track 51 (g) sender: an answer reads only the rows the requester lacks
 		expect(small).toBeGreaterThan(0);
 		// 30 more journal rows: a prefix walk reads each of them again (about eight statements a row).
 		expect(large, `statements for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 10);
+	}, 300_000);
+});
+
+/**
+ * A room whose Writer journaled `history` rows, then missed one creator row and asked (the creator's first
+ * answer to it), then missed another and asked again: the cover lookups of the answers to the second request.
+ * @param history - The Writer's journal rows before the first missed row.
+ * @returns Cover lookups on the second exchange's answers.
+ */
+async function secondAnswerLookups(history: number) {
+	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
+	const [creator, writer] = (await openAll(fixture)).map(required);
+	await place(required(writer), "journal", history);
+	await place(required(creator), "creator", 2, 6);
+	await fixture.network.idle();
+	const exchange = async (id: string, row: number) => {
+		let held = true;
+		fixture.network.lose(
+			({ from, to, message }) =>
+				held && from === required(creator).peerId && to === required(writer).peerId && operationId(message) === `${id}-0`
+		);
+		await place(required(creator), id, 1, row);
+		await fixture.network.idle();
+		const missed = required(
+			fixture.sentBy(required(creator).peerId).find(({ message }) => operationId(message) === `${id}-0`)
+		).digest;
+		expect(required(writer).accepted.has(missed)).toBe(false);
+		held = false;
+		required(fixture.ports.get(1)).requestMissingRetainedHistory();
+		expect(await eventually(() => required(writer).accepted.has(missed), 20_000), `the ${id} row`).toBe(true);
+		await sleep(1_500);
+		await fixture.network.idle();
+	};
+	await exchange("first", 8);
+	let lookups = 0;
+	observeV3RetainedCoverLookups((count) => {
+		lookups += count;
+	});
+	try {
+		await exchange("second", 9);
+	} finally {
+		observeV3RetainedCoverLookups(undefined);
+	}
+	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
+	return lookups;
+}
+
+describe("track 51 (i) sender: a later answer checks only what changed since the last one", () => {
+	it("the cover lookups of a second answer to a requester do not grow with the journal", async () => {
+		const small = await secondAnswerLookups(6);
+		const large = await secondAnswerLookups(36);
+		console.info(`TRACK_51I_SECOND_ANSWER_LOOKUPS ${JSON.stringify({ small, large })}`);
+		expect(small).toBeGreaterThan(0);
+		// 30 more journal rows: a full scan looks each of them up again.
+		expect(large, `lookups for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 4);
 	}, 300_000);
 });

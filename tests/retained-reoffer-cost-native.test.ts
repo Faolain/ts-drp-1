@@ -47,6 +47,7 @@ import {
 	createV3RoomSuccessorDelivery,
 	type V3RoomSuccessorDelivery,
 } from "../examples/v3-room/src/successor-delivery.js";
+import { observeV3RetainedCoverLookups } from "../packages/node/src/v3-live.js";
 
 const env = process.env;
 const ENABLED = env.RETAINED_REOFFER === "1";
@@ -289,6 +290,11 @@ it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-sen
 	observeEd25519Verifications((outcome) => {
 		if (state.counting) bump(`${role()}.verify.${outcome}`);
 	});
+	observeV3RetainedCoverLookups((lookups) => {
+		if (!state.counting) return;
+		counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+		bump("send.coverAnswers");
+	});
 	const room = await measuredRoom(false);
 	let failure: unknown;
 	try {
@@ -341,6 +347,7 @@ it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-sen
 	} finally {
 		state.counting = false;
 		observeEd25519Verifications(undefined);
+		observeV3RetainedCoverLookups(undefined);
 		restoreSql();
 		const cleanup = await room.close();
 		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
@@ -353,6 +360,11 @@ it.runIf(ENABLED)("retained repair across rollovers: every copy of the run by ve
 	});
 	observeEd25519Verifications((outcome) => {
 		if (state.counting) bump(`${role()}.verify.${outcome}`);
+	});
+	observeV3RetainedCoverLookups((lookups) => {
+		if (!state.counting) return;
+		counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+		bump("send.coverAnswers");
 	});
 	const room = await measuredRoom(true);
 	let failure: unknown;
@@ -399,6 +411,7 @@ it.runIf(ENABLED)("retained repair across rollovers: every copy of the run by ve
 	} finally {
 		state.counting = false;
 		observeEd25519Verifications(undefined);
+		observeV3RetainedCoverLookups(undefined);
 		restoreSql();
 		const cleanup = await room.close();
 		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");

@@ -20720,6 +20720,39 @@ function retainedReplayRowBytes(row: SnapshottedJournalRow): number {
 /** Journal rows per native page read (the native page bound is 1-128). */
 const RETAINED_JOURNAL_PAGE = 128;
 
+type RetainedCoverLookupObserver = (lookups: number) => void;
+let retainedCoverLookupObserver: RetainedCoverLookupObserver | undefined;
+
+/**
+ * Measurement seam for count-based cost tests: the cover lookups (`covered` calls) each summarized answer
+ * makes, reported once per answer. Never authority.
+ * @param observer - Receives each answer's lookups; undefined stops observing.
+ */
+export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObserver | undefined): void {
+	retainedCoverLookupObserver = observer;
+}
+
+/**
+ * The sequences a summarized answer owes: every kept digest the requester's cover does not cover.
+ * @param _registration - The answering plane.
+ * @param cover - The requester's summary cover.
+ * @param _targetPeerId - The requester.
+ * @param digests - The journal's row digests by sequence.
+ * @returns The owed sequences, ascending.
+ */
+function retainedOwedSequences(
+	_registration: V3PlaneRegistration,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[] }>,
+	_targetPeerId: string,
+	digests: readonly string[]
+): number[] {
+	const sequences: number[] = [];
+	for (let sequence = 0; sequence < digests.length; sequence++)
+		if (!cover.covered(digests[sequence] as string)) sequences.push(sequence);
+	retainedCoverLookupObserver?.(digests.length);
+	return sequences;
+}
+
 /**
  * Track 51 (g): the journal rows a summarized answer owes, read by sequence. The journal's digests by
  * sequence are kept (bound to the index) and extended by the rows journaled since the last answer; a row is
@@ -20733,7 +20766,8 @@ const RETAINED_JOURNAL_PAGE = 128;
  */
 async function readRetainedUncoveredRows(
 	registration: V3PlaneRegistration,
-	cover: Readonly<{ covered(digest: string): boolean }>
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[] }>,
+	targetPeerId: string
 ): Promise<Readonly<{ cursor: RetainedReplayCursor; sequences: readonly number[] }> | undefined> {
 	if (!currentRegistration(registration)) return undefined;
 	const index = registration.index;
@@ -20776,9 +20810,7 @@ async function readRetainedUncoveredRows(
 				digests.push(row.vertexDigest);
 			}
 		}
-		const sequences: number[] = [];
-		for (let sequence = 0; sequence < rowCount; sequence++)
-			if (!cover.covered(digests[sequence] as string)) sequences.push(sequence);
+		const sequences = retainedOwedSequences(registration, cover, targetPeerId, digests);
 		const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
 		const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
 		const rows: SnapshottedJournalRow[] = [];
@@ -21133,7 +21165,7 @@ async function republishRetained(
 	const owed =
 		cover === undefined || cover.wholeJournal
 			? undefined
-			: await read(() => readRetainedUncoveredRows(registration, cover));
+			: await read(() => readRetainedUncoveredRows(registration, cover, targetPeerId as string));
 	const prepared =
 		cover?.wholeJournal === true || owed !== undefined
 			? undefined
@@ -27404,19 +27436,20 @@ export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3Retained
 function retainedSummaryCover(
 	registration: V3PlaneRegistration,
 	summary: V3RetainedSummary
-): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean }> {
+): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[] }> {
 	// wholeJournal: every journal row is skipped (the journal is not read at all). The retained sources
 	// (a bounded set of this author's unpublished original pairs, issued under earlier anchors) are
 	// still offered as before.
 	if (summary.anchor !== registration.payload.provenance.anchorDigest)
-		return ObjectFreeze({ wholeJournal: true, covered: () => false });
+		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]) });
 	const index = registration.index;
-	const known = summary.heads.filter((head) => index.has(head));
+	const known = ObjectFreeze(summary.heads.filter((head) => index.has(head)));
 	const tips = index.tips();
 	// Every frontier row of this plane is one the requester holds: it holds every row admitted here.
 	const same = tips.every((tip) => known.includes(tip));
 	return ObjectFreeze({
 		wholeJournal: false,
+		known,
 		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
 		// plane's index is always re-offered).
 		covered: (digest: string): boolean =>
