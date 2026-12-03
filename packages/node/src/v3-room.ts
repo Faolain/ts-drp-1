@@ -11959,21 +11959,43 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							return Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 						await rebasePromise;
 						await migrationCompletionBarrier;
+						// Decision row 118, amended: the barrier holds local moves for a lull step only. It holds from
+						// the lull's start through its first step; the lull opens it once a step has released its
+						// boundary and holds it again right before it requests the next one, joining the moves it let
+						// through, so no move runs inside a step and none waits behind a later one.
 						let open!: () => void;
-						const barrier = new Promise<void>((resolve) => { open = resolve; });
+						let barrier = new Promise<void>((resolve) => { open = resolve; });
 						poolMaintenanceBarrier = barrier;
+						let held = true;
+						const admitLocalIssues = (): void => {
+							if (!held) return;
+							held = false;
+							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
+							open();
+						};
+						const holdLocalIssues = async (): Promise<void> => {
+							if (!held) {
+								held = true;
+								barrier = new Promise<void>((resolve) => { open = resolve; });
+								poolMaintenanceBarrier = barrier;
+							}
+							await drainPendingIssues();
+						};
 						try {
 							await drainPendingIssues();
 							assertSessionOpen();
 							const plane = activeHandle;
 							if (plane === undefined) return Object.freeze({kind: "deferred", reason: "unsupported"});
-							const result = await maintainCreatorRecoveryPool(plane, { yieldTo: () => sealsWaiting > 0 });
+							const result = await maintainCreatorRecoveryPool(plane, {
+								yieldTo: () => sealsWaiting > 0,
+								admitLocalIssues,
+								holdLocalIssues,
+							});
 							// A waiting close preempted it: the rest runs right after that rollover.
 							if (result.kind === "maintained" && result.preempted === true) creatorLullOwed = true;
 							return result;
 						} finally {
-							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
-							open();
+							admitLocalIssues();
 						}
 					};
 					// One lull per epoch when scheduled: a settled epoch answers with its result.
