@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
+import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
 
 /**
  * A native read reservation is a no-change BEGIN IMMEDIATE on a private connection: SQLite's writer
@@ -28,7 +29,7 @@ const owners: SqliteNativeReadReservationOwner[] = [];
 const connections: DatabaseSync[] = [];
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()));
-	for (const connection of connections.splice(0)) if (connection.isOpen) connection.close();
+	for (const connection of connections.splice(0)) if (sqliteIsOpen(connection)) connection.close();
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -202,7 +203,7 @@ describe("native read reservation: an owner reuses its idle private connection",
 			await expect(held.release()).rejects.toBe(failure);
 		} finally {
 			DatabaseSync.prototype.close = original;
-			if (failed?.isOpen) failed.close();
+			if (failed !== undefined && sqliteIsOpen(failed)) failed.close();
 		}
 	});
 

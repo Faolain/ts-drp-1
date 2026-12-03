@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SqliteSigningDatabase } from "../src/internal/signing-database.js";
+import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
 
 /**
  * The signing database's native read: a held writer reservation plus a currency check (file identity,
@@ -25,7 +26,7 @@ const directories: string[] = [];
 const owners: SqliteSigningDatabase[] = [];
 const raws: DatabaseSync[] = [];
 afterEach(async () => {
-	for (const raw of raws.splice(0)) if (raw.isOpen) raw.close();
+	for (const raw of raws.splice(0)) if (sqliteIsOpen(raw)) raw.close();
 	for (const owner of owners.splice(0)) await owner.close();
 	for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
 });
