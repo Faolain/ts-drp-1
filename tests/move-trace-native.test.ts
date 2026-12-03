@@ -177,6 +177,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 		}
 	}
 	const session = PROFILE === undefined ? undefined : new Session();
+	let profileStartedAt = 0;
 	const post = (method: string, params?: object): Promise<unknown> =>
 		new Promise<unknown>((resolve, reject) =>
 			(session as Session).post(method as never, params as never, (error: unknown, result: unknown) =>
@@ -286,6 +287,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			await post("Profiler.enable");
 			await post("Profiler.setSamplingInterval", { interval: 250 });
 			await post("Profiler.start");
+			profileStartedAt = performance.now();
 		}
 		for (let roll = 0; roll < ROLLOVERS; roll++) {
 			const prefix = `e${epoch}`;
@@ -394,7 +396,8 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 		}
 		if (session !== undefined) {
 			const result = (await post("Profiler.stop")) as Profiler.StopReturnType;
-			writeFileSync(PROFILE as string, JSON.stringify(result.profile));
+			// startedAtMs: performance.now() right after Profiler.start, to place samples against span times.
+			writeFileSync(PROFILE as string, JSON.stringify({ ...result.profile, startedAtMs: profileStartedAt }));
 			session.disconnect();
 		}
 		await recipient.close();
