@@ -140,7 +140,7 @@ it("any change reads again and the answer is the committed image", async () => {
 	const store = open(filename);
 	let head = await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
 	const before = await image(store);
-	// Another connection commits: a stray blob enters the admission census.
+	// Another connection commits a stray (unreferenced) blob: the revision moves, the admission image does not.
 	const stray = new TextEncoder().encode("stray blob");
 	const raw = new DatabaseSync(filename);
 	try {
@@ -157,7 +157,7 @@ it("any change reads again and the answer is the committed image", async () => {
 	} finally {
 		census.stop();
 	}
-	expect(other).not.toBe(before);
+	expect(other).toBe(before);
 	// An own commit changes the image.
 	head = await adopt(store, generation("b"), head);
 	const own = await image(store);

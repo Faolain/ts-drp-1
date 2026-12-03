@@ -2295,9 +2295,9 @@ test("AHE admission image observes absent control without native birth", async (
 				changes: own.prepare("SELECT total_changes() AS n").get()?.n,
 				version: own.prepare("PRAGMA data_version").get()?.data_version,
 			});
+			// The foreign write removes the staged closure's blob (an admission image change); it is restored after.
 			const beforeForeign = revision();
-			const foreignBytes = Uint8Array.of(3);
-			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(foreignBytes)), foreignBytes);
+			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
 			const afterForeign = revision();
 			expect(afterForeign.changes).toBe(beforeForeign.changes);
 			expect(afterForeign.version).not.toBe(beforeForeign.version);
@@ -2306,6 +2306,7 @@ test("AHE admission image observes absent control without native birth", async (
 			expect(must(foreign.value).imageDigest).not.toBe(repeatedValue.imageDigest);
 			expect((await measured()).rawReads).toBe(0);
 			await held.release(); held = undefined;
+			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
 			// Release-for-write ends the admitted lease. The next lease must scan
 			// the complete newly changed image, not reuse an old scalar digest.
 			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
