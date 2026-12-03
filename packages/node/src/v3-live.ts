@@ -7811,7 +7811,8 @@ const traceLocalMoves = (
 ): readonly string[] => operations.map(({ logicalTime }) => localMoveKey(registration.issuanceScope.author, logicalTime));
 
 function ingressFailureLog(category: V3IngressFailureCategory, stage?: string): void {
-	if (activeMoveTrace !== undefined) tracedIngressRefusal = stage === undefined ? category : `${category}:${stage}`;
+	// Measurement only; `typeof` as in enqueueCapturedV3Ingress (source-text tests run this body standalone).
+	if (typeof activeMoveTrace !== "undefined") tracedIngressRefusal = stage === undefined ? category : `${category}:${stage}`;
 	try {
 		if (typeof ConsoleWarn === "function")
 			ReflectApply(ConsoleWarn, ConsoleObject, ["::v3-ingress", category, ...(stage === undefined ? [] : [stage])]);
@@ -9293,7 +9294,8 @@ function enqueueCapturedV3Ingress(
 	};
 	// Counted until settled: a same-epoch recovery's carry forwards what these jobs end with.
 	ingressJobsInFlight.set(registration, (ingressJobsInFlight.get(registration) ?? 0) + 1);
-	const traceArrival = activeMoveTrace === undefined ? undefined : moveTraceOpen();
+	// Measurement only. `typeof` (not `=== undefined`): source-text tests run this body without the trace binding.
+	const traceArrival = typeof activeMoveTrace === "undefined" ? undefined : moveTraceOpen();
 	return enqueueRegistrationTask(
 		registration,
 		(custody): (() => Promise<void>) | Readonly<{ join: Promise<void> }> => {
