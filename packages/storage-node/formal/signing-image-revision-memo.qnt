@@ -105,10 +105,10 @@ module signingImageRevisionMemo {
   // One whole-image read inside a transaction (the open write transaction, if any).
   action read = all {
     reads < MAX_READS,
-    val hit = (mode == "noRevision" and memoAt != -1) or
-      ((mode == "fix" or mode == "keepOnReopen") and not(writing) and memoAt == revision) or
-      (mode == "writeTxn" and memoAt == revision)
-    val remember = not(hit) and mode != "txn" and (not(writing) or mode == "writeTxn")
+    val hit = ((mode == "noRevision") and (memoAt != -1)) or
+      (((mode == "fix") or (mode == "keepOnReopen")) and not(writing) and (memoAt == revision)) or
+      ((mode == "writeTxn") and (memoAt == revision))
+    val remember = not(hit) and (mode != "txn") and (not(writing) or (mode == "writeTxn"))
     val value = if (hit) memoValue else visible
     all {
       reads' = reads + 1,
@@ -117,7 +117,7 @@ module signingImageRevisionMemo {
       memoValue' = if (remember) visible else memoValue,
       memoAt' = if (remember) revision else memoAt,
       answer' = value,
-      answerCommitted' = writing or value == committed,
+      answerCommitted' = writing or (value == committed),
       mode' = mode, committed' = committed, visible' = visible, writing' = writing, revision' = revision,
       changes' = changes,
     },
@@ -135,19 +135,19 @@ module signingImageRevisionMemo {
   val safety = answersCommitted
 
   run fixAnswersFromMemoTest = init.then(read).then(read).then(read)
-    .expect(loads == 1 and answersCommitted and loadsBounded)
+    .expect((loads == 1) and answersCommitted and loadsBounded)
   run fixReloadsAfterOtherCommitTest = init.then(read).then(otherCommitTo(2)).then(read)
-    .expect(loads == 2 and answer == 2 and answersCommitted)
+    .expect((loads == 2) and (answer == 2) and answersCommitted)
   run fixReloadsAfterRollbackTest = init.then(read).then(ownWriteTo(2)).then(read).then(ownRollback).then(read)
-    .expect(answer == 0 and answersCommitted)
+    .expect((answer == 0) and answersCommitted)
   run fixReloadsAfterReopenTest = init.then(read).then(reopenTo(1)).then(read)
-    .expect(answer == 1 and answersCommitted)
+    .expect((answer == 1) and answersCommitted)
   run txnLoadsPerReadTest = initTxn.then(read).then(read)
-    .expect(loads == 2 and not(loadsBounded) and answersCommitted)
+    .expect((loads == 2) and not(loadsBounded) and answersCommitted)
   run noRevisionAnswersStaleTest = initNoRevision.then(read).then(otherCommitTo(2)).then(read)
-    .expect(answer == 0 and not(answersCommitted))
+    .expect((answer == 0) and not(answersCommitted))
   run keepOnReopenAnswersStaleTest = initKeepOnReopen.then(read).then(reopenTo(2)).then(read)
-    .expect(answer == 0 and not(answersCommitted))
+    .expect((answer == 0) and not(answersCommitted))
   run writeTxnAnswersRolledBackTest = initWriteTxn.then(ownWriteTo(2)).then(read).then(ownRollback).then(read)
-    .expect(answer == 2 and not(answersCommitted))
+    .expect((answer == 2) and not(answersCommitted))
 }

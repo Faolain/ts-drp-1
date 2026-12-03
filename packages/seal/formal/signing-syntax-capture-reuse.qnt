@@ -44,7 +44,7 @@ module signingSyntaxCaptureReuse {
   action initAliased = initWith("aliased")
 
   action changeTo(v: int): bool = all {
-    changes < MAX_CHANGES, v != rows,
+    changes < MAX_CHANGES, (v != rows),
     rows' = v, changes' = changes + 1,
     mode' = mode, keptRows' = keptRows, keptSyntax' = keptSyntax, captures' = captures, parses' = parses,
     syntax' = syntax, matches' = matches,
@@ -53,7 +53,7 @@ module signingSyntaxCaptureReuse {
 
   action capture = all {
     captures < MAX_CAPTURES,
-    val reuse = keptRows != -1 and (if (mode == "keyByObject") true else if (mode == "parse") false else keptRows == rows)
+    val reuse = (keptRows != -1) and (if (mode == "keyByObject") true else if (mode == "parse") false else (keptRows == rows))
     val value = if (reuse) keptSyntax else rows
     all {
       captures' = captures + 1,
@@ -61,7 +61,7 @@ module signingSyntaxCaptureReuse {
       keptRows' = if (reuse) keptRows else rows,
       keptSyntax' = if (reuse) keptSyntax else rows,
       syntax' = value,
-      matches' = value == rows,
+      matches' = (value == rows),
       mode' = mode, rows' = rows, changes' = changes,
     },
   }
@@ -86,15 +86,15 @@ module signingSyntaxCaptureReuse {
   val safety = captureMatchesRows
 
   run fixReusesUnchangedTest = init.then(capture).then(capture).then(capture)
-    .expect(parses == 1 and captureMatchesRows and parsesBounded)
+    .expect((parses == 1) and captureMatchesRows and parsesBounded)
   run fixReparsesChangedTest = init.then(capture).then(changeTo(2)).then(capture)
-    .expect(parses == 2 and syntax == 2 and captureMatchesRows)
+    .expect((parses == 2) and (syntax == 2) and captureMatchesRows)
   run fixTamperIsolatedTest = init.then(capture).then(tamper).then(capture)
-    .expect(syntax == 0 and captureMatchesRows)
+    .expect((syntax == 0) and captureMatchesRows)
   run parsePaysPerCaptureTest = initParse.then(capture).then(capture)
-    .expect(parses == 2 and not(parsesBounded) and captureMatchesRows)
+    .expect((parses == 2) and not(parsesBounded) and captureMatchesRows)
   run keyByObjectStaleTest = initKeyByObject.then(capture).then(changeTo(1)).then(capture)
-    .expect(syntax == 0 and not(captureMatchesRows))
+    .expect((syntax == 0) and not(captureMatchesRows))
   run aliasedTamperTest = initAliased.then(capture).then(tamper).then(capture)
-    .expect(syntax == TAMPERED and not(captureMatchesRows))
+    .expect((syntax == TAMPERED) and not(captureMatchesRows))
 }
