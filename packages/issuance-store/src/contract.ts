@@ -13,6 +13,7 @@ import type {
 	DurableSignedEnvelope,
 	SettlementHandBack,
 	SettlementHandBackKey,
+	SettlementEntryHandBackReason,
 	SettlementHandBackReason,
 	SettlementInheritance,
 	SettlementPlan,
@@ -587,7 +588,7 @@ function copySettlementPlanEntry(value: unknown): SettlementPlanEntry | undefine
 		rawHandedBack !== undefined &&
 		isClosedDurableIssuanceRecord(rawHandedBack, ["fromIntent", "reason"]) &&
 		isValidDurableAuthorSequence(rawHandedBack.fromIntent) &&
-		isSettlementHandBackReason(rawHandedBack.reason)
+		isSettlementEntryHandBackReason(rawHandedBack.reason)
 			? { fromIntent: rawHandedBack.fromIntent, reason: rawHandedBack.reason }
 			: undefined;
 	if (
@@ -662,6 +663,11 @@ function copySettlementPlanEntry(value: unknown): SettlementPlanEntry | undefine
  */
 function isSettlementHandBackReason(value: unknown): value is SettlementHandBackReason {
 	return value === "application-state-limit" || value === "admission-rejected" || value === "transient-exhausted";
+}
+
+/** An entry's handedBack reason: a refused replay's, or the drain's supersession decline (decision row 120). */
+function isSettlementEntryHandBackReason(value: unknown): value is SettlementEntryHandBackReason {
+	return isSettlementHandBackReason(value) || value === "superseded";
 }
 
 function copySettlementHandBack(value: unknown): SettlementHandBack | undefined {
