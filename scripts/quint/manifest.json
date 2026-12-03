@@ -1420,6 +1420,85 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-backlog.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryBacklog",
+					"step": "step",
+					"tests": [
+						"fixBacklogOfThreeTest",
+						"fixReceivedInBacklogTest",
+						"fixRefusesExactlyLikeFullTest",
+						"fixStaleHoldRefusesTest",
+						"doubleCountsTheAppendTwiceTest",
+						"dropMissesTheBacklogTest",
+						"headerStepIsChargedTest",
+						"staleBacklogAfterForeignCommitTest",
+						"coldTakesFullCompositionTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"backlogOrdinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDouble",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHeader",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStale",
+							"invariants": [
+								"commitSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCold",
+							"invariants": [
+								"backlogOrdinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedBacklogQuote"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedBacklogCommit"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-pending-intent-resume.qnt",
 			"modules": [
 				{
