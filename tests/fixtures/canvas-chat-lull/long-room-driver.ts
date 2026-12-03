@@ -44,6 +44,12 @@ export interface LongRoomOptions {
 	 * retirement selection is observed): a rollover that arrives mid-lull. See `SealRace`.
 	 */
 	readonly lullRacesSeal?: boolean;
+	/**
+	 * When the creator's own lull move is issued (`lullMoves` > 0): "delivery" (default), together
+	 * with the delivery of the Writer's rows, while a lull step is in flight; "remote", once those
+	 * rows were admitted, as a player who answers the other's moves (the endurance driver's order).
+	 */
+	readonly lullLocalAfter?: "delivery" | "remote";
 }
 
 /** A seal requested while the creator's lull runs (`lullRacesSeal`). Observation only. */
@@ -122,6 +128,14 @@ export interface LullIngress {
 	/** The last delivered row's acceptance, and the local move's, settled after the lull. */
 	readonly remoteSettledAfterLull: boolean | null;
 	readonly localSettledAfterLull: boolean;
+	/**
+	 * Decision row 118 (amended): the lull's maintenance step boundaries (a pass or the ledger
+	 * decision) that started after the creator's own move was issued and before it was accepted
+	 * (0: accepted before the next step's boundary).
+	 */
+	readonly localStepsBeforeAdmission: number;
+	/** The lull's maintenance step boundaries that started after the local move was issued, until it settled. */
+	readonly lullStepsAfterLocalIssue: number;
 	/**
 	 * Decision row 118: the lull's maintenance step boundaries (a pass or the ledger decision) that
 	 * started after the delivery and before the last delivered row was admitted (0: admitted before
@@ -205,7 +219,12 @@ export interface LullWithIngressResult {
 	readonly deliveredAfterMs: number;
 	readonly localIssuedDuringLull: boolean;
 	readonly remote: Readonly<{ ms: number; settledAfterLull: boolean; stepsBeforeAdmission: number }> | null;
-	readonly local: Readonly<{ ms: number; settledAfterLull: boolean }>;
+	readonly local: Readonly<{
+		ms: number;
+		settledAfterLull: boolean;
+		stepsBeforeAdmission: number;
+		lullStepsAfterIssue: number;
+	}>;
 	/** The lull's maintenance step boundaries (a pass or the ledger decision) that started after the delivery. */
 	readonly lullStepsAfterDelivery: number;
 	/** Hex digests this role accepted during the step, in acceptance order. */
@@ -433,6 +452,8 @@ export async function driveLongRoom(
 					fifo: reportedRows.every((value, index) => index === 0 || value > (reportedRows[index - 1] ?? -1)),
 					remoteSettledAfterLull: step.remote?.settledAfterLull ?? null,
 					localSettledAfterLull: step.local.settledAfterLull,
+					localStepsBeforeAdmission: step.local.stepsBeforeAdmission,
+					lullStepsAfterLocalIssue: step.local.lullStepsAfterIssue,
 					remoteStepsBeforeAdmission: step.remote?.stepsBeforeAdmission ?? null,
 					lullStepsAfterDelivery: step.lullStepsAfterDelivery,
 					order: step.accepted.flatMap((digest) => {

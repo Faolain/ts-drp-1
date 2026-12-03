@@ -726,11 +726,23 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 							settledAfterLull: settledAt === undefined ? false : performance.now() >= settledAt,
 							stepsBeforeAdmission: steps(deliveredIndex, events.length),
 						}));
-			const localIssuedDuringLull = settledAt === undefined;
-			const localStarted = performance.now();
-			const local = room
-				.issue(operationFor(options.app, index, epoch, ordinal))
-				.then(() => ({ ms: performance.now() - localStarted, settledAt: performance.now() }));
+			// The creator's own move: with the delivery (a step in flight), or once the delivered rows were
+			// admitted (`lullLocalAfter: "remote"`). Its step boundaries count from its own issue.
+			let localIssuedDuringLull = settledAt === undefined;
+			const issueLocal = async () => {
+				localIssuedDuringLull = settledAt === undefined;
+				const issuedIndex = events.length;
+				const localStarted = performance.now();
+				await room.issue(operationFor(options.app, index, epoch, ordinal));
+				return {
+					ms: performance.now() - localStarted,
+					settledAt: performance.now(),
+					issuedIndex,
+					stepsBeforeAdmission: steps(issuedIndex, events.length),
+				};
+			};
+			const local =
+				options.lullLocalAfter === "remote" && remote !== undefined ? remote.then(issueLocal) : issueLocal();
 			const [result, remoteResult, localResult] = await Promise.all([lull, remote, local]);
 			const lullEnd = settledAt ?? performance.now();
 			const lullStepsAfterDelivery = steps(deliveredIndex, settledIndex ?? events.length);
@@ -743,7 +755,12 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				deliveredAfterMs: deliveredAt - started,
 				localIssuedDuringLull,
 				remote: remoteResult ?? null,
-				local: { ms: localResult.ms, settledAfterLull: localResult.settledAt >= lullEnd },
+				local: {
+					ms: localResult.ms,
+					settledAfterLull: localResult.settledAt >= lullEnd,
+					stepsBeforeAdmission: localResult.stepsBeforeAdmission,
+					lullStepsAfterIssue: steps(localResult.issuedIndex, settledIndex ?? events.length),
+				},
 				accepted: acceptedOrder.slice(mark),
 			};
 		},
