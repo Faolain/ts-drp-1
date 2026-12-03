@@ -133,8 +133,14 @@ it("[RED] a re-delivered closed-epoch row the creator already shows costs no sig
 	const writer = await fixture.open(1);
 	const moves = async (after: number | null): ReturnType<typeof fixture.publishedAfter> =>
 		(await fixture.publishedAfter(1, after)).filter((row) => !isControl(row));
+	const digest = (row: { commit: { envelope: { digest: Uint8Array } } }): string =>
+		Buffer.from(row.commit.envelope.digest).toString("hex");
+	let sealMove = "";
 	const shown = (): number =>
-		events.filter((event) => event.kind === "visible" && event.entry.source === "remote-signed").length;
+		events.filter(
+			(event) =>
+				event.kind === "visible" && event.entry.source === "remote-signed" && event.entry.vertexDigest === sealMove
+		).length;
 
 	await writer.room.issue({ action: "placeBlock", id: "writer-0", kind: "stone", x: 2, y: 0 });
 	const before = await fixture.publishedAfter(1, null);
@@ -149,6 +155,7 @@ it("[RED] a re-delivered closed-epoch row the creator already shows costs no sig
 	const duringSeal = await moves(cursor);
 	expect(duringSeal.length).toBe(1);
 	cursor = required((await fixture.publishedAfter(1, cursor)).at(-1)).commit.authorSequence;
+	sealMove = digest(required(duringSeal[0]));
 	const firstCopy = displayVerifies;
 	creator.inject(duringSeal, 1);
 	await sleep(500);
