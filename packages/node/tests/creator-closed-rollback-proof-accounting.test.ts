@@ -10011,8 +10011,9 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				context: Object.freeze({bytes: Uint8Array.of(94)})});
 			const cold = makeQuote(), initialSource = options.initiallyMissing ? undefined : oldSource;
 			const run = () => execute<Promise<{quote: any; source: unknown; templateReady: boolean}>>([
-				// The consumer's own diagnostics local (which path sized the quote; decision row 130).
-				"(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, quote, quotePath = \"cold\";",
+				// The consumer's own diagnostics locals (which path sized the quote, whether it ran the capture between
+				// lull steps) and the lull's capture between steps, unarmed outside a lull (decision row 130).
+				"(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, quote, quotePath = \"cold\", lullStep, lullStepCapture;",
 				consumer, "return {quote, source: ordinaryProofSource, templateReady: ordinaryTemplateReady}; })();",
 			].join("\n"), {
 				initialSource, initiallyReady: options.initiallyReady ?? false, ordinaryDomain: true,
