@@ -114,7 +114,7 @@ describe("snapshot store reads proven by an unchanged revision open no transacti
 	it("every answer is a private copy: altering one never changes the next", async () => {
 		const store = open(file());
 		await retain(store, "slice-one");
-		const first = (await store.readRetirementAdmissionImage({ objectId: "slice-one" })) as Record<string, unknown>;
+		const first = await store.readRetirementAdmissionImage({ objectId: "slice-one" });
 		const snapshot = structuredClone(first);
 		try { Reflect.set(first, "image", "caller-mutated"); } catch { /* frozen is fine */ }
 		expect(await store.readRetirementAdmissionImage({ objectId: "slice-one" })).toEqual(snapshot);
