@@ -896,3 +896,34 @@ d0d9c28a9 turned this track's per-close lull on there (default on every host sin
   `boundedArrivalWait`; the per-step lull keeps it with `censusFixedInPass`, `ingressG23` and
   `noInlineTurnover`.
 - **Evidence.** Box bx_rf23teek: the RED fails at 464ff0bea and passes at 390b60cd4 and 7fb0ec820 (rows admitted with 0 later steps; lulls 3.1-4.5 s, admission 1.4-2.1 s after delivery); creator-lull-preempt, scheduled-lull-default, track-z readiness-hold, journal-drain-ack-owed, creator-lull-reopen-resume, track-z-room-database-default, native-directory-census-held-lock and the node recovery-pool suites pass (.logs/realtime-resume-2026-11-10/settle-b/tests). Continued play (Grid, app mode, same box bx_rf23teek, steal 0.6-4.2%): settle p50 at the fix 4.5, 3.7 and 5.6 s against c4 7e16ee276 3.5 and 5.8 s and c5b 36fd306a4 9.8 s (6 transitions over 10 s); a 100-epoch run at the fix passes (settle p50 4.6 s, max 8.4 s); every run at the fix passes, including Track 50's no-inline-turnover assertion (.logs/realtime-resume-2026-11-10/settle-b/runs/rf-*).
+
+### Amendment: an arrival between two steps can meet a held drain (2026-12-02)
+
+- **Regression.** At cand/int7-c5c the carrier-cap room (`tests/app-observation-carrier-cap-native.test.ts`) failed
+  with "canonical value exceeds byte limit", where c5b passed. The journal carrier did not grow between steps.
+  The per-step cut released the boundary after a pass that drained the live journal but still owed a fresh pass
+  (`fresh-summary-required`). That leaves a held drain: complete and unacknowledged, with every read also
+  carrying `drainSource`, the store's reconstruction of the pre-drain journal.
+- **How the room stopped.** The arrivals admitted between the steps ran the ordinary acquisition. Its journal
+  membership readback compared one encode of the whole read, `drainSource` included, and that went past the
+  close's 786,432-byte per-carrier cap and failed untyped. The move stayed retained, and the next step waited out
+  its 2 s bound. The lull then ended with the drain owed, and every later acquisition (the creator's own move
+  included) failed the same way.
+- **Fix.** The store admits an append on a held drain (it fences only an incomplete drain), and the close's other
+  journal readbacks already compare a read by its components. That readback now does the same
+  (`closedJournalNativeObservationEqual`). The comparison is exactly as strict, because `drainSource` is a
+  function of the compared fields. The ordinary path's fresh current-image check still compares one whole
+  encode (it runs only on a missing or stale probe, and no traced run hit it); that is an open follow-up.
+- **Rejected: fencing the step boundary while a drain is held.** It passes the carrier-cap room, but a move
+  queued behind the draining pass then waits one more step. `tests/creator-lull-per-pass-ingress-native.test.ts`
+  fails (epochs 4-8 each wait 1 later step), which gives back part of this row's benefit.
+- **Model.** `packages/node/formal/creator-lull-per-pass.qnt`: `noUntypedRefusal` (in `safety`) holds, with
+  witness `reachedWideDrainAdmission`. The c5c whole-encode readback (`initWholeEncode`) violates it. Under the
+  one-boundary lull (`initWholeLullWholeEncode`, c5b) it holds, because no admission meets a held drain.
+- **Evidence.** RED 373ab1ddd, model dc8f74ec4, fix 9cda7f940 (branch fix/settle-per-pass-carrier-cap). Boxes bx_fh7w34pn
+  and bx_mcsqdxnz: the RED fails at itself (product code of cand/int7-c5c) with the byte-limit refusal and passes at the fix. The carrier-cap
+  room passes 3 of 3 at the fix. The ingress test, the producer suite (71/71) and proof accounting (364/364) pass. The one
+  carrier-cap failure on an earlier head was a read-only "creator unreachable" connection flap.
+  `track-x-readiness-ingress-hold-red` fails at base as well. Fast-check against f19e7eae0 passes (0 need attention; 25
+  chronic failures also fail at base). Continued play (box bx_fh7w34pn, steal 0.1-0.3%): settle p50/p95 at the fix 3.5/6.9 s
+  and 3.1/6.5 s, against a68890836 at 5.5/9.0 s and 2.4/6.0 s (.logs/realtime-resume-2026-11-10/settle-cc).
