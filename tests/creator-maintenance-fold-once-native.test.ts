@@ -27,7 +27,12 @@ import { closeLongRooms, runLongRoom } from "./fixtures/canvas-chat-lull/node-lo
 const EPOCHS = 6;
 // A composition this large runs the deep pool's summary schedules and generation passes.
 const DEEP_DISTINCT = 400;
-const VISITS_PER_DISTINCT = 2;
+// Measured at the RED (f365afdf2 + census): 3.9 to 9.6 visits per distinct object, rising with the
+// pool's depth. After the fix: 1.7 to 2.4. What is still visited more than once is caller-owned and
+// not frozen (the capture's floor and journal images, decoded Cut records), which the composition must
+// not freeze, and one-shot wrappers. The RED's first bound (2) was set before measuring the fix; 3
+// separates the two cleanly.
+const VISITS_PER_DISTINCT = 3;
 
 afterEach(async () => {
 	Reflect.deleteProperty(globalThis, "__maintenanceFoldMemoCheck");
