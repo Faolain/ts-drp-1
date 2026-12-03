@@ -8779,7 +8779,9 @@
 								"somePartlyReplaced",
 								"someWithdrawnByReplacement",
 								"someTimedOut",
-								"someWithdrawnBySignedCopy"
+								"someWithdrawnBySignedCopy",
+								"someVerifySaved",
+								"someForgedRefused"
 							],
 							"samples": 2000,
 							"maxSteps": 30
@@ -8861,6 +8863,33 @@
 							"init": "initNoSignedSupersede",
 							"invariants": [
 								"noDoubleShow"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "hold",
+							"init": "initVerifyEach",
+							"invariants": [
+								"all_"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initMemoUnverified",
+							"invariants": [
+								"shownUntilDurable"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initMemoByAuthor",
+							"invariants": [
+								"memoEquivalent"
 							],
 							"samples": 1000,
 							"maxSteps": 30

@@ -14,6 +14,10 @@
 // recognised by its operation: its own signed copy withdraws the original in the same step.
 // A replacement chunk that lands before the original's first copy is remembered: the copy then shows
 // only the moves no chunk has carried yet.
+// Memo first: a copy of a row the overlay already shows or has withdrawn is skipped before its signature
+// is checked (a re-delivery costs O(1), not a verify). The memo holds only rows a verified copy put there,
+// keyed by the row itself, so a skipped copy is one that verify-every-delivery would show nothing for:
+// the two paths show the same rows (memoEquivalent). A copy may be forged (same row, bad signature).
 //
 // One display replica (the creator) and rows of two moves each. A row in the cut is admitted before
 // the seal (durable); a row outside the cut arrives after the seal, possibly in several copies, and is
@@ -21,17 +25,22 @@
 //
 // Invariants: noDoubleShow (a move is never both shown and durable), noReShow (a withdrawn row stays
 // withdrawn), refusedNeverStays (no row stays shown past the deadline), shownUntilDurable (an arrived
-// row outside the cut shows every move that is not durable until its deadline).
+// row outside the cut shows every move that is not durable until its deadline), memoEquivalent (no copy the
+// memo skips is one verify-every-delivery would have shown).
 // Modes: "s5" is the rule; "today" violates shownUntilDurable. Mutants: "noReplacementWithdraw" and
 // "partialNoTrim" violate noDoubleShow, "showInCutCopy" (no admitted check) violates noDoubleShow,
 // "noMemory" (a late copy re-shows a withdrawn row) violates noReShow, "noSignedSupersede" (the
 // replacement's own signed copy is shown beside the original) violates noDoubleShow, "noTimeout" violates
-// refusedNeverStays, "withdrawWholeOnChunk" and "rollbackAtEpochChange" violate shownUntilDurable.
+// refusedNeverStays, "withdrawWholeOnChunk" and "rollbackAtEpochChange" violate shownUntilDurable,
+// "memoUnverified" (a forged copy enters the memo before any verify) violates shownUntilDurable, "memoByAuthor"
+// (the memo keyed by author, not by row) violates memoEquivalent. "verifyEach" (every copy verified) holds all.
 module closedEpochDisplay {
 	pure val ROWS = Set(0, 1, 2)
 	pure val MOVES = Set(0, 1)
 	pure val TIMEOUT = 4
 	pure val MAX_COPIES = 2
+	// Rows 0 and 2 share an author.
+	pure def author(r: int): int = r % 2
 
 	var mode: str
 	// "open": the epoch admits. "sealed": the creator's seal began (admission shut). "next": the successor is live.
@@ -49,6 +58,13 @@ module closedEpochDisplay {
 	var timedOut: int -> bool
 	var age: int -> int
 	var everReplaced: bool
+	// Genuine copies arrived (copies counts forged ones too).
+	var gcopies: int -> int
+	// Display-path arrivals and the signature checks they cost.
+	var displayArrivals: int -> int
+	var verifies: int -> int
+	// Some copy the memo skipped would have been shown by verify-every-delivery.
+	var skippedShow: bool
 
 	action initMode(m: str): bool = all {
 		mode' = m,
@@ -65,6 +81,10 @@ module closedEpochDisplay {
 		timedOut' = ROWS.mapBy(_ => false),
 		age' = ROWS.mapBy(_ => 0),
 		everReplaced' = false,
+		gcopies' = ROWS.mapBy(_ => 0),
+		displayArrivals' = ROWS.mapBy(_ => 0),
+		verifies' = ROWS.mapBy(_ => 0),
+		skippedShow' = false,
 	}
 	action init = initMode("s5")
 	action initToday = initMode("today")
@@ -76,18 +96,36 @@ module closedEpochDisplay {
 	action initWithdrawWholeOnChunk = initMode("withdrawWholeOnChunk")
 	action initRollbackAtEpochChange = initMode("rollbackAtEpochChange")
 	action initNoSignedSupersede = initMode("noSignedSupersede")
+	action initVerifyEach = initMode("verifyEach")
+	action initMemoUnverified = initMode("memoUnverified")
+	action initMemoByAuthor = initMode("memoByAuthor")
 
 	// A copy of row r reaches the display replica.
-	action arrive(r: int): bool = all {
+	action arrive(r: int, genuine: bool): bool = all {
 		copies.get(r) < MAX_COPIES,
-		// A row in the cut was signed and delivered before the seal; outside the cut, after it.
+		// A row in the cut was signed and delivered before the seal; outside the cut, after it. Forged copies
+		// matter only to the display path (after the seal).
 		if (inCut.get(r)) copies.get(r) == 0 or phase != "open" else phase != "open",
+		genuine or phase != "open",
 		copies' = copies.setBy(r, c => c + 1),
+		gcopies' = if (genuine) gcopies.setBy(r, c => c + 1) else gcopies,
 		val firstInCut = inCut.get(r) and phase == "open"
-		// The closed-epoch display path: the sealed plane has not admitted the row (outside the cut).
-		val displayable = phase != "open" and (not(inCut.get(r)) or mode == "showInCutCopy") and mode != "today" and
+		val displayPath = phase != "open"
+		// What a verified copy would show: the sealed plane has not admitted the row (outside the cut).
+		val verifiedShowable = displayPath and (not(inCut.get(r)) or mode == "showInCutCopy") and mode != "today" and
 			shown.get(r) == Set() and (not(withdrawn.get(r)) or mode == "noMemory") and replaced.get(r) != MOVES
+		// The memo, consulted before the signature check.
+		val memoHit = displayPath and (
+			if (mode == "today" or mode == "verifyEach" or mode == "noMemory") false
+			else if (mode == "memoUnverified") copies.get(r) > 0
+			else if (mode == "memoByAuthor")
+				ROWS.exists(q => author(q) == author(r) and (shown.get(q) != Set() or withdrawn.get(q)))
+			else shown.get(r) != Set() or withdrawn.get(r))
+		val displayable = not(memoHit) and genuine and verifiedShowable
 		all {
+			displayArrivals' = if (displayPath) displayArrivals.setBy(r, v => v + 1) else displayArrivals,
+			verifies' = if (displayPath and not(memoHit)) verifies.setBy(r, v => v + 1) else verifies,
+			skippedShow' = (skippedShow or (memoHit and genuine and verifiedShowable)),
 			// A row in the cut is admitted durably on arrival (any shown copy is confirmed atomically).
 			durable' = if (firstInCut) durable.set(r, MOVES) else durable,
 			shown' = if (firstInCut) shown.set(r, Set())
@@ -105,6 +143,7 @@ module closedEpochDisplay {
 		phase' = "sealed",
 		mode' = mode, inCut' = inCut, copies' = copies, shown' = shown, durable' = durable, withdrawn' = withdrawn,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced, replaced' = replaced, shownRepl' = shownRepl,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	// The successor becomes live: the overlay's epoch change keeps the closed epoch's display entries.
@@ -118,6 +157,7 @@ module closedEpochDisplay {
 		},
 		mode' = mode, inCut' = inCut, copies' = copies, durable' = durable, replaced' = replaced, shownRepl' = shownRepl,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	// One chunk of row r's replacement becomes durable in the successor epoch, carrying its next move.
@@ -141,6 +181,7 @@ module closedEpochDisplay {
 		everReplaced' = true,
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, declined' = declined,
 		timedOut' = timedOut, age' = age,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	// The replacement's signed copy (re-issued, no settlement source) reaches the display replica and is
@@ -161,6 +202,7 @@ module closedEpochDisplay {
 		},
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, durable' = durable,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	// The author's replacement is refused or declined: no chunk will land.
@@ -170,6 +212,7 @@ module closedEpochDisplay {
 		declined' = declined.set(r, true),
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, shown' = shown, durable' = durable,
 		withdrawn' = withdrawn, timedOut' = timedOut, age' = age, everReplaced' = everReplaced, replaced' = replaced, shownRepl' = shownRepl,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	// Time passes; an entry past the overlay's deadline is rolled back and remembered.
@@ -183,11 +226,13 @@ module closedEpochDisplay {
 		},
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, durable' = durable, replaced' = replaced, shownRepl' = shownRepl,
 		declined' = declined, everReplaced' = everReplaced,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
 	}
 
 	action step = any {
 		nondet r = ROWS.oneOf()
-		any { arrive(r), replacementChunk(r), replacementSigned(r), decline(r) },
+		nondet genuine = Set(true, false).oneOf()
+		any { arrive(r, genuine), replacementChunk(r), replacementSigned(r), decline(r) },
 		seal,
 		epochChange,
 		tick,
@@ -199,9 +244,10 @@ module closedEpochDisplay {
 	val noReShow = ROWS.forall(r => withdrawn.get(r) implies shown.get(r) == Set())
 	val refusedNeverStays = ROWS.forall(r => shown.get(r) != Set() implies age.get(r) <= TIMEOUT)
 	val shownUntilDurable = ROWS.forall(r =>
-		(not(inCut.get(r)) and copies.get(r) > 0 and not(timedOut.get(r))) implies
+		(not(inCut.get(r)) and gcopies.get(r) > 0 and not(timedOut.get(r))) implies
 			MOVES.forall(m => durable.get(r).contains(m) or shown.get(r).contains(m) or shownRepl.get(r).contains(m)))
-	val all_ = noDoubleShow and noReShow and refusedNeverStays and shownUntilDurable
+	val memoEquivalent = not(skippedShow)
+	val all_ = noDoubleShow and noReShow and refusedNeverStays and shownUntilDurable and memoEquivalent
 
 	// Witnesses.
 	val someShownAfterEpochChange = phase == "next" and ROWS.exists(r => shown.get(r) != Set())
@@ -209,4 +255,7 @@ module closedEpochDisplay {
 	val someWithdrawnByReplacement = everReplaced and ROWS.exists(r => withdrawn.get(r) and durable.get(r) == MOVES and not(inCut.get(r)))
 	val someTimedOut = ROWS.exists(r => timedOut.get(r))
 	val someWithdrawnBySignedCopy = ROWS.exists(r => withdrawn.get(r) and shownRepl.get(r) != Set())
+	// A re-delivered known row skipped its signature check; a forged copy was refused.
+	val someVerifySaved = ROWS.exists(r => verifies.get(r) < displayArrivals.get(r))
+	val someForgedRefused = ROWS.exists(r => copies.get(r) > gcopies.get(r) and phase != "open")
 }
