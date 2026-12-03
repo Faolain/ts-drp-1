@@ -8832,6 +8832,119 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/turnover-pass-exact-bytes.qnt",
+			"modules": [
+				{
+					"main": "turnoverPassExactBytes",
+					"step": "step",
+					"tests": [
+						"byIdStaleTest",
+						"crossPassTest",
+						"fixOnceTest",
+						"fixRewriteInPassTest",
+						"preFixRepeatsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"secondRead",
+								"rewriteInPass"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"onceParsed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initById",
+							"invariants": [
+								"exactUse"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCrossPass",
+							"invariants": [
+								"passScoped"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage/formal/received-certificate-exactness.qnt",
+			"modules": [
+				{
+					"main": "receivedCertificateExactness",
+					"step": "step",
+					"tests": [
+						"fixBadTest",
+						"fixExactTest",
+						"fixLooseTest",
+						"preFixReencodesTest",
+						"trustParseTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"looseOpened",
+								"exactAccepted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"exactNoReencode"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustParse",
+							"invariants": [
+								"onlyCanonical"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 4,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
