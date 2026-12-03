@@ -10,14 +10,14 @@
 // New requester, old answerer: the new peer must still be answered (its request is the plain one) and
 // still deliver its own rows (blind push, or an answer to the old peer's request). Rows reach a peer by
 // the network only, never by a test seam into the plane.
-import { Message } from "@ts-drp/types";
+import type { Message } from "@ts-drp/types";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { NodeRoomNetworkAdapter as LegacyRoomNetworkAdapter } from "./fixtures/mixed-version/room-network-898539009.js";
 import { creatorDeliveryRoom, envelopeVertex, eventually, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
 import { openAll, place } from "./fixtures/track-aa/scenario.js";
-import { memoryNetwork } from "./fixtures/track-x/fence-delivery-room.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { memoryNetwork } from "./fixtures/track-x/fence-delivery-room.js";
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
@@ -29,7 +29,11 @@ const WRITER = "track-aa-peer-1";
 // The retained request schedule a peer runs after it opens (room-network RETAINED_REQUEST_DELAYS, 15 s).
 const OPEN_SCHEDULE_MS = 16_000;
 
-/** A room whose `legacy` peers run the pinned 898539009 room transport. */
+/**
+ * A room whose `legacy` peers run the pinned 898539009 room transport.
+ * @param legacy - Peer ids on the old transport.
+ * @returns The room, its creator and its Writer.
+ */
 async function mixedRoom(legacy: readonly string[]) {
 	const network = memoryNetwork({
 		roomTransport: (peerId, node, ephemeral) =>
@@ -43,10 +47,19 @@ async function mixedRoom(legacy: readonly string[]) {
 const operationId = (message: Message) =>
 	(envelopeVertex(message)?.operation as Readonly<Record<string, unknown>> | undefined)?.id;
 
-/** Lose every copy of one placement on one route until released. */
+/**
+ * Lose every copy of one placement on one route until released.
+ * @param fixture - The room.
+ * @param from - The sending peer.
+ * @param to - The receiving peer.
+ * @param id - The placement's operation id.
+ * @returns Releases the loss.
+ */
 function hold(fixture: Awaited<ReturnType<typeof creatorDeliveryRoom>>, from: string, to: string, id: string) {
 	let held = true;
-	fixture.network.lose((delivery) => held && delivery.from === from && delivery.to === to && operationId(delivery.message) === id);
+	fixture.network.lose(
+		(delivery) => held && delivery.from === from && delivery.to === to && operationId(delivery.message) === id
+	);
 	return () => {
 		held = false;
 	};

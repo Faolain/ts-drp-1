@@ -262,16 +262,12 @@ async function answerStatements(history: number) {
 }
 
 describe("track 51 (g) sender: an answer reads only the rows the requester lacks", () => {
-	it(
-		"the statements an answer costs for one missed row do not grow with the journal",
-		async () => {
-			const small = await answerStatements(6);
-			const large = await answerStatements(36);
-			console.info(`TRACK_51G_ANSWER_STATEMENTS ${JSON.stringify({ small, large })}`);
-			expect(small).toBeGreaterThan(0);
-			// 30 more journal rows: a prefix walk reads each of them again (about two statements a row).
-			expect(large, `statements for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 10);
-		},
-		300_000
-	);
+	it("the statements an answer costs for one missed row do not grow with the journal", async () => {
+		const small = await answerStatements(6);
+		const large = await answerStatements(36);
+		console.info(`TRACK_51G_ANSWER_STATEMENTS ${JSON.stringify({ small, large })}`);
+		expect(small).toBeGreaterThan(0);
+		// 30 more journal rows: a prefix walk reads each of them again (about eight statements a row).
+		expect(large, `statements for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 10);
+	}, 300_000);
 });

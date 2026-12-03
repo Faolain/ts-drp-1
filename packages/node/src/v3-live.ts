@@ -3278,8 +3278,10 @@ interface V3PlaneRegistration {
 	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
 	 * recordRetainedCheckpoint). Bound to the index they were read from. */
 	retainedCheckpoints?: RetainedCheckpoints;
-	/** Track 51 (g): the live journal's row digests by sequence, read once and then extended by the rows
-	 * journaled since (readRetainedUncoveredRows). Bound to the index (one journal scope per index). */
+	/**
+	 * Track 51 (g): the live journal's row digests by sequence, read once and then extended by the rows
+	 * journaled since (readRetainedUncoveredRows). Bound to the index (one journal scope per index).
+	 */
 	retainedJournalDigests?: Readonly<{ index: CausalityIndex; digests: string[] }>;
 	snapshotReadiness?: Readonly<{
 		readonly owner: SnapshotQuarantineStore<SnapshotVerificationReceipt>;
@@ -21129,9 +21131,13 @@ async function republishRetained(
 	// by sequence (the journal's digests are kept and extended by the rows journaled since). Unsure (a
 	// failed or changed read): the journal prefix is walked as before, skipping covered rows.
 	const owed =
-		cover === undefined || cover.wholeJournal ? undefined : await read(() => readRetainedUncoveredRows(registration, cover));
+		cover === undefined || cover.wholeJournal
+			? undefined
+			: await read(() => readRetainedUncoveredRows(registration, cover));
 	const prepared =
-		cover?.wholeJournal === true || owed !== undefined ? undefined : await read(() => prepareRetainedReplay(registration));
+		cover?.wholeJournal === true || owed !== undefined
+			? undefined
+			: await read(() => prepareRetainedReplay(registration));
 	if (prepared !== undefined && !("cursor" in prepared)) return prepared;
 	// Only one shared immutable row DATA prefix survives a turn. Each stream
 	// authenticates its next row under fresh custody, then releases the FIFO and

@@ -343,7 +343,8 @@ export class NodeRoomNetworkAdapter {
 		this.#ephemeral = ephemeral;
 		let scoped = false;
 		try {
-			scoped = typeof networkNode.subscribeToPeerDisconnects?.((peerId) => this.#summaryPeers.delete(peerId)) === "function";
+			scoped =
+				typeof networkNode.subscribeToPeerDisconnects?.((peerId) => this.#summaryPeers.delete(peerId)) === "function";
 		} catch {
 			scoped = false;
 		}

@@ -74,11 +74,11 @@ export interface MemoryNetworkOptions {
 	 * Mixed versions: the room transport a peer runs instead of this build's `NodeRoomNetworkAdapter`
 	 * (e.g. the pinned 898539009 transport in tests/fixtures/mixed-version). Undefined: this build's.
 	 */
-	readonly roomTransport?: (
+	roomTransport?(
 		peerId: string,
 		network: DRPNetworkNode,
 		ephemeral: NodeEphemeralAdapter
-	) => Pick<NodeRoomNetworkAdapter, "route" | "open"> | undefined;
+	): Pick<NodeRoomNetworkAdapter, "route" | "open"> | undefined;
 }
 
 /** One completed genuine gossip publication (`genuinePublication` only). */
