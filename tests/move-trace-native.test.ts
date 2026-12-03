@@ -190,7 +190,16 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 	let roles: { creator: RoleEndpoint; recipient: RoleEndpoint; restore(): void } | undefined;
 	const started = performance.now();
 	try {
-		roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
+		roles = await openLongRoom(
+			{ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 },
+			{
+				...(process.env.MOVE_TRACE_PRESENTATION === "1"
+					? { presentation: (index: 0 | 1, event: unknown) => (Reflect.get(globalThis, "__moveTracePresentation") as (role: number, event: unknown) => void)(index, event) }
+					: {}),
+				// MOVE_TRACE_INGRESS=node: received rows take the DRPNode gossip route, as in production.
+				...(process.env.MOVE_TRACE_INGRESS === "node" ? { ingressRoute: "node" as const } : {}),
+			}
+		);
 		const { creator, recipient } = roles;
 		const endpoint = (role: Role) => (role === "creator" ? creator : recipient);
 		const other = (role: Role) => (role === "creator" ? recipient : creator);

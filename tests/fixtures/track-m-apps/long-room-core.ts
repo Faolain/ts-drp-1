@@ -72,6 +72,7 @@ import { toCanvasWireOperation } from "../../../packages/blueprints/src/v3-canva
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
 import { createV3CanvasApplication } from "../../../packages/node/src/applications/canvas.js";
 import { readCreatorSuccessorExport } from "../../../packages/node/src/creator-adoption.js";
+import { routeV3Ingress } from "../../../packages/node/src/v3-live.js";
 import { parseStorageObjectId } from "../../../packages/storage/src/index.js";
 import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
 
@@ -123,6 +124,13 @@ export interface RoleEnvironment {
 	 * drives every lull itself. Unset keeps app mode's explicit true and otherwise the SDK default.
 	 */
 	readonly scheduledLull?: false;
+	/** Turns on the room's opt-in presentation overlay; each overlay event goes to this observer. */
+	presentation?(event: unknown): void;
+	/**
+	 * "node": `inject` routes each received row the way a DRPNode does for gossip (`routeV3Ingress`
+	 * on the network node, index.ts), not through the room transport's live handler.
+	 */
+	readonly ingressRoute?: "node";
 }
 
 export interface LongRoomHost {
@@ -730,19 +738,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		// 2026-11-22), so harness mode also gets one per close unless a role opts out.
 		...(appMode ? { recoveryPoolScheduledLull: true } : {}),
 		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
-		// Measurement only (tests/move-trace-native.test.ts, MOVE_TRACE_PRESENTATION=1): the opt-in presentation
-		// overlay, its events handed to a global observer with this role's index.
-		...(process.env.MOVE_TRACE_PRESENTATION === "1"
-			? {
-					presentation: {
-						onPresentationEvent: (event: unknown) =>
-							(Reflect.get(globalThis, "__moveTracePresentation") as ((role: number, event: unknown) => void) | undefined)?.(
-								index,
-								event
-							),
-					},
-				}
-			: {}),
+		...(env.presentation === undefined ? {} : { presentation: { onPresentationEvent: env.presentation } }),
 		...(index === 0
 			? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 			: {}),
@@ -855,18 +851,19 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		return value.reason === undefined ? value.kind : `${value.kind}:${value.reason}`;
 	};
 	const inject = async (rows: readonly WireRow[]): Promise<void> => {
-		for (const row of rows)
-			required(ingress)(
-				Message.create({
-					objectId: required(topic),
-					sender: peers[1 - index],
-					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-					data: V3Envelope.encode({
-						canonicalPreimage: fromBase64(row.preimage),
-						signature: fromBase64(row.signature),
-					}).finish(),
-				})
-			);
+		for (const row of rows) {
+			const message = Message.create({
+				objectId: required(topic),
+				sender: peers[1 - index],
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+				data: V3Envelope.encode({
+					canonicalPreimage: fromBase64(row.preimage),
+					signature: fromBase64(row.signature),
+				}).finish(),
+			});
+			if (env.ingressRoute === "node") routeV3Ingress(networkNode as never, message);
+			else required(ingress)(message);
+		}
 	};
 
 	return Object.freeze({
