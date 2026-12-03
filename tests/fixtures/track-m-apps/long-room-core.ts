@@ -730,6 +730,19 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		// 2026-11-22), so harness mode also gets one per close unless a role opts out.
 		...(appMode ? { recoveryPoolScheduledLull: true } : {}),
 		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
+		// Measurement only (tests/move-trace-native.test.ts, MOVE_TRACE_PRESENTATION=1): the opt-in presentation
+		// overlay, its events handed to a global observer with this role's index.
+		...(process.env.MOVE_TRACE_PRESENTATION === "1"
+			? {
+					presentation: {
+						onPresentationEvent: (event: unknown) =>
+							(Reflect.get(globalThis, "__moveTracePresentation") as ((role: number, event: unknown) => void) | undefined)?.(
+								index,
+								event
+							),
+					},
+				}
+			: {}),
 		...(index === 0
 			? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 			: {}),

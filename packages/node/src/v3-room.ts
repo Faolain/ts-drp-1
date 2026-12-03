@@ -5175,6 +5175,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const presentSignedIngress = (plane: V3PlaneHandle, message: Message): void => {
 		presentationHook((overlay) => {
 			const speculated = speculateV3IngressVertex({ plane, message });
+			// Measurement: why a received row was (not) shown on arrival.
+			if (activeMoveTrace !== undefined) {
+				const now = performance.now();
+				activeMoveTrace.span({ peer: input.author.slice(0, 8), moves: [speculated.ok ? speculated.vertexDigest : "~present"],
+					name: "room.present.speculate", kind: "cpu", start: now, end: now,
+					args: { outcome: speculated.ok ? "ok" : speculated.reason } });
+			}
 			if (!speculated.ok || overlay.hasRemoteSigned(speculated.vertexDigest)) return;
 			const rows = acceptedOperationsForVertex(input.application, speculated.vertex, currentMigrationRecordAuthority());
 			if (rows === undefined) return;

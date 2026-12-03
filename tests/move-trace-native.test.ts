@@ -88,6 +88,23 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 	const binds = new Map<string, string>();
 	const instants: { name: string; ts: number; phase: string }[] = [];
 	installMoveTraceSink({ span: (span) => spans.push(span), bind: (_peer, key, digest) => binds.set(key, digest) });
+	// MOVE_TRACE_PRESENTATION=1: the overlay's events (fixture-wired), as zero-length spans keyed by the row digest.
+	const presentationTally: Record<string, number> = {};
+	Reflect.set(globalThis, "__moveTracePresentation", (role: number, event: { kind: string; entry: { source: string; vertexDigest?: string } }) => {
+		const tally = `${event.kind}:${event.entry.source}:${role === 0 ? "creator" : "writer"}`;
+		presentationTally[tally] = (presentationTally[tally] ?? 0) + 1;
+		if (event.entry.vertexDigest === undefined) return;
+		const now = performance.now();
+		spans.push({ peer: role === 0 ? "creator-overlay" : "writer-overlay", moves: [event.entry.vertexDigest], name: `overlay.${event.kind}`,
+			kind: "cpu", on: event.entry.source, start: now, end: now });
+	});
+	// The creator maintenance quote's own diagnostics (warm hit, cold source prime, template compile), timestamped.
+	const warmProof: string[] = [];
+	const priorWarm = Reflect.get(globalThis, "__warmProofEvent");
+	Reflect.set(globalThis, "__warmProofEvent", (event: Record<string, unknown>) => {
+		warmProof.push(`${performance.now().toFixed(1)} ${JSON.stringify(event)}`);
+		if (typeof priorWarm === "function") priorWarm(event);
+	});
 	// Counts by phase (MOVE_TRACE_COUNTS=1). SQLite transaction begins and ends are always recorded as instants.
 	let phase = "setup";
 	const counts = new Map<string, Record<string, number>>();
@@ -98,6 +115,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 	};
 	const restores: (() => void)[] = [];
 	restores.push(() => installMoveTraceSink(undefined));
+	restores.push(() => Reflect.set(globalThis, "__warmProofEvent", priorWarm));
 	restores.push(
 		await installSqliteCountSeams((key) => {
 			if (/^sql\.(begin|commit|rollback)/u.test(key)) instants.push({ name: key, ts: performance.now(), phase });
@@ -436,6 +454,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 				"issuer",
 				"issue->resolved ms",
 				"issue->visible(peer) ms",
+				"issue->overlay(peer) ms",
 				"peer outcome",
 				"self time by target (ms, issuer+peer; top 5)",
 				"process cpu ms: issuer plane issue / peer ingress",
@@ -453,6 +472,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			const visible = list.find(
 				(span) => (span.name === "room.commit-visible" || span.name === "[carrier] room.commit-visible") && span.peer !== issuePeer
 			)?.end;
+			const overlay = list.find((span) => span.name === "overlay.visible" && span.on === "remote-signed")?.end;
 			const ingress = list.filter((span) => span.name === "live.ingress");
 			const outcome =
 				(ingress.map((span) => String(span.args?.outcome ?? "?")).join(",") || "-") +
@@ -506,6 +526,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 					record.role,
 					record.error === undefined ? (resolved === undefined ? "?" : fmt(resolved - origin)) : `ERR ${record.error.slice(0, 60)}`,
 					visible === undefined ? "not visible" : fmt(visible - origin),
+					overlay === undefined ? "-" : fmt(overlay - origin),
 					outcome,
 					topWaits || "-",
 					`${fmt(issuerCpu)} / ${fmt(peerCpu)}`,
@@ -531,6 +552,8 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			`# move trace ${LABEL}: ${issued.length} moves, ${spans.length} spans, ${((performance.now() - started) / 1000).toFixed(1)} s`,
 			`# steady=${STEADY} rollovers=${ROLLOVERS} counts=${COUNTS} cpus=${env.MOVE_TRACE_CPUSET ?? "?"} throttle=${env.MOVE_TRACE_THROTTLE ?? "none"}`,
 			"",
+			`# presentation events: ${JSON.stringify(presentationTally)}`,
+			"",
 			"## transitions",
 			...stageLines,
 			"",
@@ -538,6 +561,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			...summary,
 		];
 		writeFileSync(path.join(OUT, `${LABEL}-waterfall.txt`), `${[...header, "", "# waterfalls", ...lines].join("\n")}\n`);
+		writeFileSync(path.join(OUT, `${LABEL}-warm-proof.txt`), `${warmProof.join("\n")}\n`);
 		writeFileSync(path.join(OUT, `${LABEL}-spans.jsonl`), spans.map((span) => JSON.stringify(span)).join("\n"));
 		// Chrome trace: pid per peer, tid per move.
 		const pids = new Map<string, number>();
