@@ -28,7 +28,9 @@
 //
 // Modes (init*): proposal (the fix, peers on either build; proposalNew: both new); summaryToOld (a summary
 // to any peer); capabilityKept (capability survives a reconnect to a downgraded peer); rangeOffByOne (the
-// owed rows' range read starts one sequence late); today (full answer, blind push, signature check first); finalOnAnyDrop (a
+// owed rows' range read starts one sequence late); staleBoundary (an answer reuses its boundary for a requester
+// without checking that the requester's summary still covers what it covered); frozenBoundary (the boundary is
+// not extended by the rows journaled since it was kept); today (full answer, blind push, signature check first); finalOnAnyDrop (a
 // transient drop recorded in the memo); contentMsgId (the network drops a re-send as a duplicate of an earlier
 // copy by content id); anchorIgnored (the answer ignores the summary's epoch); noAskBack (no blind push and no
 // ask-back); noCheckpoints (the summary is the current frontier only); verifyFirst (sender fixed, receiver
@@ -39,7 +41,8 @@
 // answering peer lacks: a requester the answering peer is caught up with is answered exactly), receiverCapped
 // (no signature check for a copy whose verdict is final at the receiver), exchangeComplete (rows a requester
 // holds that the answering peer lacks are asked for in the same exchange), rangeEqualsWalk (a summarized
-// answer's sequence-range read returns exactly the rows the prefix walk would). boundedCopies and the
+// answer's sequence-range read returns exactly the rows the prefix walk would), deltaEqualsScan (an answer's owed
+// sequences, from its boundary for the requester, equal the full scan of the journal). boundedCopies and the
 // excused count apply to summarized answers; a plain answer (to or from an old peer) is today's.
 module deliveryReoffer {
 	pure val PEERS = Set(0, 1)
@@ -79,6 +82,15 @@ module deliveryReoffer {
 
 	type Request = { to: int, from: int, epoch: int, seen: Set[int], log: List[int], kind: str, summarized: bool }
 
+	// Track 51 (i): an answering plane's boundary for one requester (two peers: one per answering peer). `upTo`:
+	// the journal length at its last summarized answer to it; `owed`: the sequences below `upTo` that answer left
+	// owed; `heads`: the frontier of what the requester's summary covered then. The next answer reuses it only
+	// on the same plane, and only while the new summary still covers those heads (covered rows stay covered:
+	// a cover is closed under ancestry); it then checks the owed sequences and the rows journaled since.
+	type Boundary = { set: bool, epoch: int, upTo: int, owed: Set[int], heads: Set[int] }
+	type Delta = { b: int -> Boundary, mismatch: bool, reused: bool, reset: bool }
+	pure val NO_BOUNDARY: Boundary = { set: false, epoch: 0, upTo: 0, owed: ROWS.filter(_ => false), heads: NO_ROWS }
+
 	// Builds (track 51 h): "new" understands a summarized request; "old" (before track 51 f) answers only
 	// the plain request, drops a summarized one, pushes its journal blind with each request it makes and
 	// checks signatures first.
@@ -115,6 +127,7 @@ module deliveryReoffer {
 	var otherEpochSkip: bool
 	var legacyServed: bool
 	var rangeMismatch: bool
+	var delta: Delta
 
 	action initMode(m: str): bool = all {
 		mode' = m,
@@ -128,6 +141,7 @@ module deliveryReoffer {
 		wasted' = 0, verifyFinal' = 0, lost' = 0, unpushed' = 0, excused' = 0, memoHits' = 0,
 		repaired' = false, askedBack' = false, emptyAnswer' = false, otherEpochSkip' = false, legacyServed' = false,
 		rangeMismatch' = false,
+		delta' = { b: PEERS.mapBy(_ => NO_BOUNDARY), mismatch: false, reused: false, reset: false },
 	}
 	// proposal: each peer on either build; proposalNew: both on this build.
 	action init = initMode("proposal")
@@ -142,6 +156,8 @@ module deliveryReoffer {
 	action initSummaryToOld = initMode("summaryToOld")
 	action initCapabilityKept = initMode("capabilityKept")
 	action initRangeOffByOne = initMode("rangeOffByOne")
+	action initStaleBoundary = initMode("staleBoundary")
+	action initFrozenBoundary = initMode("frozenBoundary")
 
 	// Whether p's next request carries its summary.
 	def summarizes(p: int): bool = version.get(p) == "new" and (mode == "summaryToOld" or capable.get(p))
@@ -197,7 +213,7 @@ module deliveryReoffer {
 			published' = published.union(Set(r)),
 		},
 		mode' = mode, epoch' = epoch, queue' = queue, requests' = requests, wasted' = wasted, unpushed' = unpushed,
-		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
+		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
 		version' = version, capable' = capable,
 	}
 
@@ -210,6 +226,8 @@ module deliveryReoffer {
 		wasted' = wasted, verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused,
 		memoHits' = memoHits, repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer,
 		otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, version' = version, capable' = capable,
+		// A new plane: its boundaries are bound to the old one.
+		delta' = { ...delta, b: delta.b.set(p, NO_BOUNDARY) },
 	}
 
 	// p (re)identifies the other peer on the live connection: it learns what that peer's build advertises.
@@ -218,7 +236,7 @@ module deliveryReoffer {
 		mode' = mode, version' = version, epoch' = epoch, has' = has, log' = log, memo' = memo, dropped' = dropped,
 		everSent' = everSent, published' = published, queue' = queue, requests' = requests, wasted' = wasted,
 		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
-		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
 	}
 
 	// p restarts on an old build under the same peer id (its rows are durable, its memo is not); the
@@ -233,7 +251,23 @@ module deliveryReoffer {
 		mode' = mode, epoch' = epoch, has' = has, log' = log, dropped' = dropped,
 		everSent' = everSent, published' = published, requests' = requests, wasted' = wasted,
 		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
-		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
+	}
+
+	// Track 51 (i): p restarts with its storage lost, on the same build, epoch and peer id (a fresh replica): it
+	// holds nothing, so its next summary covers less than its last one. The connection drops (capability is
+	// relearned) and requests in flight on it are gone.
+	action wipe(p: int): bool = all {
+		requests < MAX_REQUESTS,
+		requests' = requests + 1,
+		has.get(p).size() > 0,
+		has' = has.set(p, Set()), log' = log.set(p, List()), memo' = memo.set(p, Set()), dropped' = dropped.set(p, Set()),
+		capable' = PEERS.mapBy(_ => false),
+		queue' = queue.filter(r => r.to != p and r.from != p),
+		mode' = mode, version' = version, epoch' = epoch, everSent' = everSent, published' = published, wasted' = wasted,
+		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip,
+		legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
 	}
 
 	// p asks the other peer. A new p summarizes only to a peer it knows understands a summary (summaryToOld:
@@ -261,7 +295,7 @@ module deliveryReoffer {
 			lost' = lost, verifyFinal' = verifyFinal, memoHits' = memoHits, repaired' = repaired,
 		},
 		mode' = mode, epoch' = epoch, published' = published, wasted' = wasted, excused' = excused,
-		askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
+		askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
 		version' = version, capable' = capable,
 	}
 
@@ -273,7 +307,7 @@ module deliveryReoffer {
 		requests' = requests + 1,
 		commit(arriveAll(current, p, only(r), NO_ROWS, false)),
 		mode' = mode, epoch' = epoch, published' = published, queue' = queue, wasted' = wasted, unpushed' = unpushed,
-		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
+		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
 		version' = version, capable' = capable,
 	}
 
@@ -294,8 +328,18 @@ module deliveryReoffer {
 		val owedIdx = responderLog.indices().filter(i => not(covered.contains(responderLog[i])))
 		// The prefix walk (every journal row, covered ones skipped) and the sequence-range read.
 		val walk = journal.exclude(covered)
-		val ranged = rangeRows(responderLog, owedIdx, if (mode == "rangeOffByOne") 1 else 0)
 		val ranges = not(dropped) and q.summarized and mode != "today" and (mode == "anchorIgnored" or sameEpoch)
+		// Track 51 (i): the owed sequences from the boundary kept for this requester: the sequences it left owed
+		// and the rows journaled since, when the boundary is this plane's and the new summary still covers its
+		// heads; otherwise the full scan.
+		val b = delta.b.get(responder)
+		val usable = b.set and b.epoch == epoch.get(responder) and b.upTo <= responderLog.length()
+		val regressed = not(b.heads.forall(h => covered.contains(h)))
+		val reuse = usable and (mode == "staleBoundary" or not(regressed))
+		val since = responderLog.indices().filter(i => i >= b.upTo and mode != "frozenBoundary")
+		val candidates = if (reuse) b.owed.union(since) else responderLog.indices()
+		val deltaIdx = candidates.filter(i => not(covered.contains(responderLog[i])))
+		val ranged = rangeRows(responderLog, deltaIdx, if (mode == "rangeOffByOne") 1 else 0)
 		val picks =
 			if (dropped) NO_ROWS
 			else if (mode == "today" or not(q.summarized)) journal
@@ -322,6 +366,14 @@ module deliveryReoffer {
 			// A summarized request is the secondary signal: its sender understands a summary.
 			capable' = if (q.summarized and not(dropped)) capable.set(responder, true) else capable,
 			rangeMismatch' = (rangeMismatch or (ranges and ranged != walk)),
+			delta' = if (ranges) {
+					b: delta.b.set(responder,
+						{ set: true, epoch: epoch.get(responder), upTo: responderLog.length(), owed: deltaIdx, heads: headsOf(covered) }),
+					mismatch: delta.mismatch or deltaIdx != owedIdx,
+					reused: delta.reused or (reuse and b.upTo > 0 and deltaIdx.size() > 0),
+					reset: delta.reset or (usable and regressed),
+				}
+				else delta,
 			legacyServed' = (legacyServed or (not(q.summarized) and delivered.size() > 0 and
 				(version.get(responder) == "old" or version.get(requester) == "old"))),
 			askedBack' = (askedBack or (q.kind == "reply" and delivered.size() > 0)),
@@ -336,7 +388,7 @@ module deliveryReoffer {
 		nondet r = ROWS.oneOf()
 		publish(r),
 		nondet p = PEERS.oneOf()
-		any { advance(p), request(p), identify(p), restartOld(p) },
+		any { advance(p), request(p), identify(p), restartOld(p), wipe(p) },
 		nondet p = PEERS.oneOf()
 		nondet r = ROWS.oneOf()
 		stray(p, r),
@@ -349,7 +401,8 @@ module deliveryReoffer {
 	val receiverCapped = verifyFinal == 0
 	val exchangeComplete = unpushed == 0
 	val rangeEqualsWalk = not(rangeMismatch)
-	val all_ = noLostRow and boundedCopies and receiverCapped and exchangeComplete and rangeEqualsWalk
+	val deltaEqualsScan = not(delta.mismatch)
+	val all_ = noLostRow and boundedCopies and receiverCapped and exchangeComplete and rangeEqualsWalk and deltaEqualsScan
 
 	val someTransientRepaired = repaired
 	val someMemoHit = memoHits > 0
@@ -358,4 +411,6 @@ module deliveryReoffer {
 	val someOtherEpochSkip = otherEpochSkip
 	val someExcused = excused > 0
 	val someLegacyServed = legacyServed
+	val someBoundaryReused = delta.reused
+	val someBoundaryReset = delta.reset
 }
