@@ -20712,6 +20712,24 @@ function retainedReplayRowBytes(row: SnapshottedJournalRow): number {
 	);
 }
 
+/**
+ * Track 51 (f): whether every row of the live journal is in the plane's index (each was admitted after it
+ * was journaled, recordRetainedCheckpoint). False when unsure: a row journaled but not yet admitted, rows
+ * the index held at install, or a failed read.
+ * @param registration - The plane.
+ * @returns Whether the journal holds no row outside the index.
+ */
+async function retainedJournalIndexed(registration: V3PlaneRegistration): Promise<boolean> {
+	const checkpoints = registration.retainedCheckpoints;
+	if (checkpoints?.index !== registration.index || !currentRegistration(registration)) return false;
+	try {
+		const readiness = await registration.liveJournalStore.readiness({ scope: liveJournalScope(registration.payload) });
+		return readiness.ok && readiness.ready && readiness.rowCount === checkpoints.journaled;
+	} catch {
+		return false;
+	}
+}
+
 async function prepareRetainedReplay(
 	registration: V3PlaneRegistration
 ): Promise<Readonly<{ ok: true; cursor: RetainedReplayCursor }> | V3EgressResult> {
@@ -21014,7 +21032,11 @@ async function republishRetained(
 		if (published !== true) return egressFailure("publish-failed", "v3 retained publication failed");
 		return egressSuccess("published");
 	};
-	const prepared = cover?.wholeJournal === true ? undefined : await read(() => prepareRetainedReplay(registration));
+	// A requester holding every row of this index is owed no journal row once every journal row is in the
+	// index: the journal is not read (one readiness read instead of a read per journal row).
+	const skipJournal =
+		cover?.wholeJournal === true || (cover?.complete === true && (await read(() => retainedJournalIndexed(registration))));
+	const prepared = skipJournal ? undefined : await read(() => prepareRetainedReplay(registration));
 	if (prepared !== undefined && !("cursor" in prepared)) return prepared;
 	// Only one shared immutable row DATA prefix survives a turn. Each stream
 	// authenticates its next row under fresh custody, then releases the FIFO and
@@ -27167,6 +27189,9 @@ interface RetainedCheckpoint {
 interface RetainedCheckpoints {
 	readonly index: CausalityIndex;
 	readonly list: readonly RetainedCheckpoint[];
+	/** Journal rows this index admitted (each journaled first): equal to the journal's row count only when
+	 * every journal row is in the index. Rows the index held at install are not counted. */
+	readonly journaled: number;
 }
 
 /**
@@ -27187,16 +27212,16 @@ function keepRetainedCheckpoint(count: number, size: number): boolean {
  * earlier frontiers: one from before the first row the answering peer lacks resolves there, and the
  * answer re-offers fewer than 4w rows the requester holds, w its admissions since that row, never its
  * history. Constant work per admission (a filter of about 2·log2(size) entries and the frontier copy).
- * @param registration - The plane that admitted a row.
+ * @param registration - The plane that admitted a row (journaled before it was admitted).
  */
 function recordRetainedCheckpoint(registration: V3PlaneRegistration): void {
 	const index = registration.index;
 	const size = index.size;
 	const previous = registration.retainedCheckpoints;
-	const list =
-		previous?.index === index ? previous.list.filter((checkpoint) => keepRetainedCheckpoint(checkpoint.count, size)) : [];
+	const current = previous?.index === index ? previous : undefined;
+	const list = current?.list.filter((checkpoint) => keepRetainedCheckpoint(checkpoint.count, size)) ?? [];
 	list.push(ObjectFreeze({ count: size, tips: index.tips() }));
-	registration.retainedCheckpoints = { index, list };
+	registration.retainedCheckpoints = { index, list, journaled: (current?.journaled ?? 0) + 1 };
 }
 
 /**
@@ -27278,12 +27303,12 @@ export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3Retained
 function retainedSummaryCover(
 	registration: V3PlaneRegistration,
 	summary: V3RetainedSummary
-): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean }> {
+): Readonly<{ wholeJournal: boolean; complete: boolean; covered(digest: string): boolean }> {
 	// wholeJournal: every journal row is skipped (the journal is not read at all). The retained sources
 	// (a bounded set of this author's unpublished original pairs, issued under earlier anchors) are
 	// still offered as before.
 	if (summary.anchor !== registration.payload.provenance.anchorDigest)
-		return ObjectFreeze({ wholeJournal: true, covered: () => false });
+		return ObjectFreeze({ wholeJournal: true, complete: false, covered: () => false });
 	const index = registration.index;
 	const known = summary.heads.filter((head) => index.has(head));
 	const tips = index.tips();
@@ -27291,6 +27316,8 @@ function retainedSummaryCover(
 	const same = tips.every((tip) => known.includes(tip));
 	return ObjectFreeze({
 		wholeJournal: false,
+		// complete: the requester holds every row of this index.
+		complete: same,
 		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
 		// plane's index is always re-offered).
 		covered: (digest: string): boolean =>
