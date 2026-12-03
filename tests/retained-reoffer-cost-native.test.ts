@@ -302,10 +302,12 @@ it.runIf(ENABLED)(
 		observeEd25519Verifications((outcome) => {
 			if (state.counting) bump(`${role()}.verify.${outcome}`);
 		});
-		observeV3RetainedCoverLookups((lookups) => {
+		observeV3RetainedCoverLookups((lookups, { reads, full }) => {
 			if (!state.counting) return;
 			counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+			counts.set("send.coverReads", (counts.get("send.coverReads") ?? 0) + reads);
 			bump("send.coverAnswers");
+			if (full) bump("send.coverFull");
 		});
 		const room = await measuredRoom(false);
 		let failure: unknown;
@@ -385,10 +387,12 @@ it.runIf(ENABLED)(
 		observeEd25519Verifications((outcome) => {
 			if (state.counting) bump(`${role()}.verify.${outcome}`);
 		});
-		observeV3RetainedCoverLookups((lookups) => {
+		observeV3RetainedCoverLookups((lookups, { reads, full }) => {
 			if (!state.counting) return;
 			counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+			counts.set("send.coverReads", (counts.get("send.coverReads") ?? 0) + reads);
 			bump("send.coverAnswers");
+			if (full) bump("send.coverFull");
 		});
 		const room = await measuredRoom(true);
 		let failure: unknown;

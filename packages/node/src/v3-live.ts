@@ -20745,12 +20745,14 @@ interface RetainedAnswerBoundary {
 /** Requesters whose boundary a plane keeps (each entry: two counts, a few heads and its owed sequences). */
 const RETAINED_ANSWER_BOUNDARY_LIMIT = 64;
 
-type RetainedCoverLookupObserver = (lookups: number) => void;
+type RetainedCoverLookupObserver = (lookups: number, detail: Readonly<{ reads: number; full: boolean }>) => void;
 let retainedCoverLookupObserver: RetainedCoverLookupObserver | undefined;
 
 /**
- * Measurement seam for count-based cost tests: the cover lookups (`covered` calls) each summarized answer
- * makes, reported once per answer. Never authority.
+ * Measurement seam for count-based cost tests: the index lookups each summarized answer makes, reported once
+ * per answer, with how many of them were for the rows journaled since the plane's last answer (`reads`: each
+ * row once per plane, whoever asks) and whether the answer checked every kept digest (`full`: no boundary
+ * for this requester, or its summary no longer covers what it covered). Never authority.
  * @param observer - Receives each answer's lookups; undefined stops observing.
  */
 export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObserver | undefined): void {
@@ -20824,7 +20826,7 @@ function retainedOwedSequences(
 		targetPeerId,
 		ObjectFreeze({ index, digests, upTo: digests.length, owed: ObjectFreeze(sequences.slice()), known: cover.known })
 	);
-	retainedCoverLookupObserver?.(lookups);
+	retainedCoverLookupObserver?.(lookups, { reads: readLookups, full: !cover.same && !reuse });
 	return sequences;
 }
 
