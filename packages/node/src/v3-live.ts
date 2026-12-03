@@ -292,6 +292,14 @@ import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/
 import { deriveV3StableTopic } from "./internal/v3-topic.js";
 import { snapshotParameterRecord, V3_ROOM_PARAMETER_SCHEMA as PARAMETER_SCHEMA } from "./internal/v3-room-parameters.js";
 import type { NodeRoomDeliveryRepairTracking } from "./room-network.js";
+import {
+	activeMoveTrace,
+	localMoveKey,
+	moveTraceClose,
+	moveTraceOpen,
+	moveTraced,
+	type MoveTraceMark,
+} from "./internal/move-trace.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";
 import { consumeRecoveredV3LiveAuthority, installRecoveredV3LiveAuthority } from "./v3-live-recovered-authority.js";
 
@@ -3558,6 +3566,9 @@ function releaseIdleEgressAdmissionOwner(registration: V3PlaneRegistration, owne
 // The room transport's bounded retained-history request, per network node and stable
 // room topic (the topic outlives every successor plane of one room session).
 const v3MissingDependencyRequests = new WeakMap<DRPNetworkNode, Map<string, (gap?: V3DeliveryGap) => void>>();
+// Track G: a room's display-only presenter for gossiped envelopes its plane queued (row 9). Keyed like
+// the dependency request: the live topic is stable across successors, so one binding serves every epoch.
+const v3IngressPresenters = new WeakMap<DRPNetworkNode, Map<string, (message: Message) => void>>();
 // Creator move equivocation recovery (R1): the room session's sink for an authenticated vertex under
 // the creator's own key that this creator did not sign, per network node and stable room topic.
 const v3CreatorSupersessionSinks = new WeakMap<
@@ -7791,7 +7802,17 @@ type V3IngressFailureCategory =
 	| "queue-rejected"
 	| "sink-rejected";
 
+// Measurement only (internal/move-trace.ts): the last ingress refusal, read by the traced job that logged it.
+let tracedIngressRefusal: string | undefined;
+const traceLocalPeer = (registration: V3PlaneRegistration): string => registration.issuanceScope.author.slice(0, 8);
+const traceLocalMoves = (
+	registration: V3PlaneRegistration,
+	operations: readonly Readonly<{ logicalTime: number }>[]
+): readonly string[] => operations.map(({ logicalTime }) => localMoveKey(registration.issuanceScope.author, logicalTime));
+
 function ingressFailureLog(category: V3IngressFailureCategory, stage?: string): void {
+	// Measurement only; `typeof` as in enqueueCapturedV3Ingress (source-text tests run this body standalone).
+	if (typeof activeMoveTrace !== "undefined") tracedIngressRefusal = stage === undefined ? category : `${category}:${stage}`;
 	try {
 		if (typeof ConsoleWarn === "function")
 			ReflectApply(ConsoleWarn, ConsoleObject, ["::v3-ingress", category, ...(stage === undefined ? [] : [stage])]);
@@ -7902,6 +7923,35 @@ export function bindV3MissingDependencyRequest(
 	if (registration !== undefined) reportDeliveryGap(registration, "capacity");
 	return (): void => {
 		if (ReflectApply(MapPrototypeGet, bound, [topic]) === request) ReflectApply(MapPrototypeDelete, bound, [topic]);
+	};
+}
+
+/**
+ * Binds a room session's display-only presenter for the gossiped envelopes of its live topic. The
+ * production gossip route (`routeV3Ingress`, called by the node for every gossip message) hands each
+ * envelope it queued for durable admission to the presenter, after the queue step. The presenter
+ * only reads (signature, scope, ACL, not yet admitted) and must not throw into ingress.
+ * @param networkNode - The room's network node.
+ * @param topic - The room's stable live topic.
+ * @param present - The session's presenter.
+ * @returns Unbind.
+ */
+export function bindV3IngressPresentation(
+	networkNode: DRPNetworkNode,
+	topic: string,
+	present: (message: Message) => void
+): () => void {
+	if (typeof topic !== "string" || topic.length === 0 || typeof present !== "function")
+		throw new TypeError("v3 ingress presentation binding is invalid");
+	let byTopic = v3IngressPresenters.get(networkNode);
+	if (byTopic === undefined) {
+		byTopic = new IntrinsicMap<string, (message: Message) => void>();
+		v3IngressPresenters.set(networkNode, byTopic);
+	}
+	const bound = byTopic;
+	ReflectApply(MapPrototypeSet, bound, [topic, present]);
+	return (): void => {
+		if (ReflectApply(MapPrototypeGet, bound, [topic]) === present) ReflectApply(MapPrototypeDelete, bound, [topic]);
 	};
 }
 
@@ -8395,16 +8445,24 @@ async function handleV3Ingress(
 		if (floor === undefined) return false;
 		let custody: LocalReplacementCustody | undefined;
 		try {
-			const image = await floor.readRetirementImage({scope: {objectId: registration.payload.provenance.objectId,
-				pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest}});
+			const image = await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.floor-read", "wait", "external-floor-read", () =>
+				floor.readRetirementImage({scope: {objectId: registration.payload.provenance.objectId,
+					pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest}}));
 			if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, registration.payload.trust.trust))
 				throw new TypeError("received append whole-floor is stale");
-			custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
-			return await handleV3IngressWithSource(registration, evidence, false, custody, signedAdmission);
+			custody = await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.custody", "wait", "replacement-custody", () =>
+				acquireLocalReplacementCustody(registration, encodeCanonical(image)));
+			const heldCustody = custody;
+			return await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.with-source", "cpu", undefined, () =>
+				handleV3IngressWithSource(registration, evidence, false, heldCustody, signedAdmission));
 		} catch {
 			ingressFailureLog("admission-rejected", "received-maintenance-custody");
 			return false;
-		} finally { await custody?.release(); }
+		} finally {
+			const heldCustody = custody;
+			if (heldCustody !== undefined)
+				await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.custody-release", "wait", "replacement-custody", () => heldCustody.release());
+		}
 	}
 	if (registration.index.has(evidence.authenticated.digest))
 		return handleV3IngressWithSource(registration, evidence, true);
@@ -8577,9 +8635,12 @@ async function handleV3IngressWithSource(
 			graphVersion: registration.graphVersion, index: registration.index});
 		let maintenancePhase = "capture";
 		try {
+			const traceMaintenance = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 			maintenanceAdmission = await consumer({kind: "received-append", receipt});
 			maintenancePhase = "begin-write";
 			await maintenanceAdmission.beginWrite();
+			if (traceMaintenance !== undefined)
+				moveTraceClose(traceMaintenance, traceLocalPeer(registration), [authenticated.digest], "live.ingress.maintenance-admission", "wait", "creator-maintenance");
 		} catch (error) {
 			await maintenanceAdmission?.release();
 			releaseOperationReservation(reservation);
@@ -8636,6 +8697,7 @@ async function handleV3IngressWithSource(
 			);
 			return false;
 		}
+		const traceAppend = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 		appended = await registration.liveJournalStore.appendAccepted({
 			detachedSignature: new Uint8ArrayConstructor(evidence.signature),
 			exactCanonicalPreimageBytes: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
@@ -8644,6 +8706,8 @@ async function handleV3IngressWithSource(
 			vertexDigest: authenticated.digest,
 			...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
 		});
+		if (traceAppend !== undefined)
+			moveTraceClose(traceAppend, traceLocalPeer(registration), [authenticated.digest], "live.ingress.journal-append", "wait", "journal-txn");
 		if (custody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
 				throw new TypeError("remote replacement native readback is unavailable");
@@ -8737,7 +8801,8 @@ async function handleV3IngressWithSource(
 	let disposition: Awaited<ReturnType<V3AdmittedVertexSink>> = undefined;
 	try {
 		await custody?.check();
-		disposition = await registration.onAdmittedVertex(delivery);
+		disposition = await moveTraced(traceLocalPeer(registration), () => [authenticated.digest], "live.ingress.deliver-room", "cpu", undefined, async () =>
+			registration.onAdmittedVertex(delivery));
 	} catch {
 		ingressFailureLog("sink-rejected");
 	}
@@ -8791,11 +8856,29 @@ function captureV3Ingress(
 	return ObjectFreeze({ exactWireBytes, sender, transport });
 }
 
-async function authenticateV3Ingress(registration: V3PlaneRegistration, captured: CapturedV3Ingress): Promise<void> {
+async function authenticateV3Ingress(
+	registration: V3PlaneRegistration,
+	captured: CapturedV3Ingress,
+	traceArrival?: MoveTraceMark
+): Promise<void> {
+	// Measurement only: stage marks of this arrival, emitted once its digest is known.
+	const traced = traceArrival === undefined || activeMoveTrace === undefined ? undefined : { job: moveTraceOpen() } as {
+		job: MoveTraceMark;
+		yielded?: MoveTraceMark;
+		authenticated?: MoveTraceMark;
+		handled?: MoveTraceMark;
+		digest?: string;
+		preimage?: Uint8Array;
+		outcome?: string;
+	};
 	try {
 		// The existing FIFO owns only captured input here. Start the native and
 		// admission work in a host turn, then recheck the original live owner.
 		await yieldToHost();
+		if (traced !== undefined) {
+			traced.yielded = moveTraceOpen();
+			tracedIngressRefusal = undefined;
+		}
 		if (!currentRegistration(registration) || registration.blueprintClosing) {
 			collectLateIngress(registration, captured.exactWireBytes, captured.sender);
 			return;
@@ -8823,6 +8906,7 @@ async function authenticateV3Ingress(registration: V3PlaneRegistration, captured
 			}
 			receivedCanonicalPreimageBytes = detachedPreimage;
 			signature = detachedSignature;
+			if (traced !== undefined) traced.preimage = detachedPreimage;
 		} catch {
 			ingressFailureLog("envelope-rejected");
 			return;
@@ -8847,6 +8931,10 @@ async function authenticateV3Ingress(registration: V3PlaneRegistration, captured
 			return;
 		}
 		const authenticated = authenticatedRecoveryVertex(extracted.vertex, receivedCanonicalPreimageBytes.byteLength);
+		if (traced !== undefined) {
+			traced.authenticated = moveTraceOpen();
+			traced.digest = authenticated?.digest;
+		}
 		if (authenticated === undefined) return ingressFailureLog("malformed-input");
 		if (!hasBoundedDependencies(registration.payload, authenticated)) return ingressFailureLog("admission-rejected");
 		const evidence = ObjectFreeze({
@@ -8876,9 +8964,37 @@ async function authenticateV3Ingress(registration: V3PlaneRegistration, captured
 			requestMissingDependencies(registration, captured.sender, authenticated.digest);
 			return ingressFailureLog("graph-rejected");
 		}
-		if (await handleV3Ingress(registration, evidence, retained.value)) await drainPendingIngress(registration);
+		const handled = await handleV3Ingress(registration, evidence, retained.value);
+		if (traced !== undefined) {
+			traced.handled = moveTraceOpen();
+			traced.outcome = handled ? "admitted" : (tracedIngressRefusal ?? "not-admitted");
+		}
+		if (handled) await drainPendingIngress(registration);
 	} catch {
 		ingressFailureLog("envelope-rejected");
+	} finally {
+		// A refused row has no authenticated digest: hash its preimage (one extra hash, tracing only).
+		if (traced !== undefined && traced.digest === undefined && traced.preimage !== undefined)
+			traced.digest = lowerHexDigest(hashDomain(V3_VERTEX_DOMAIN, traced.preimage));
+		if (traced !== undefined && traceArrival !== undefined && traced.digest !== undefined) {
+			const peer = traceLocalPeer(registration);
+			const moves = [traced.digest];
+			const outcome = traced.outcome ?? tracedIngressRefusal ?? "dropped";
+			activeMoveTrace?.span({ peer, moves, name: "live.ingress.fifo", kind: "wait", on: "plane-fifo", start: traceArrival.start, end: traced.job.start });
+			moveTraceClose(traced.job, peer, moves, "live.ingress", "wait", "whole-ingress", { outcome, transport: captured.transport });
+			const yielded = traced.yielded;
+			if (yielded !== undefined) {
+				activeMoveTrace?.span({ peer, moves, name: "live.ingress.yield", kind: "wait", on: "yieldToHost", start: traced.job.start, end: yielded.start });
+				const authenticated = traced.authenticated;
+				if (authenticated !== undefined) {
+					activeMoveTrace?.span({ peer, moves, name: "live.ingress.authenticate", kind: "cpu", start: yielded.start, end: authenticated.start, cpuMs: authenticated.cpu - yielded.cpu, args: { outcome } });
+					if (traced.handled !== undefined)
+						activeMoveTrace?.span({ peer, moves, name: "live.ingress.admit", kind: "cpu", start: authenticated.start, end: traced.handled.start, cpuMs: traced.handled.cpu - authenticated.cpu, args: { outcome } });
+				} else {
+					activeMoveTrace?.span({ peer, moves, name: "live.ingress.refused", kind: "cpu", start: yielded.start, end: performance.now(), args: { outcome } });
+				}
+			}
+		}
 	}
 }
 
@@ -9178,6 +9294,8 @@ function enqueueCapturedV3Ingress(
 	};
 	// Counted until settled: a same-epoch recovery's carry forwards what these jobs end with.
 	ingressJobsInFlight.set(registration, (ingressJobsInFlight.get(registration) ?? 0) + 1);
+	// Measurement only. `typeof` (not `=== undefined`): source-text tests run this body without the trace binding.
+	const traceArrival = typeof activeMoveTrace === "undefined" ? undefined : moveTraceOpen();
 	return enqueueRegistrationTask(
 		registration,
 		(custody): (() => Promise<void>) | Readonly<{ join: Promise<void> }> => {
@@ -9198,7 +9316,7 @@ function enqueueCapturedV3Ingress(
 				return { join: Promise.resolve() };
 			return captured === undefined
 				? { join: Promise.resolve() }
-				: (): Promise<void> => authenticateV3Ingress(registration, captured);
+				: (): Promise<void> => authenticateV3Ingress(registration, captured, traceArrival);
 		},
 		{
 			refuse,
@@ -17122,6 +17240,7 @@ async function issueOneVertex(
 														throw new TypeError("native replacement bytes differ from owned candidate");
 													return sign();
 												};
+									const traceBound = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 									if (!hasGraphCapacity(registration, selectedScope.author, bytes.byteLength)) {
 										capacityRejected = true;
 										throw new TypeError("v3 local issue graph is at capacity");
@@ -17130,14 +17249,19 @@ async function issueOneVertex(
 										stateLimitRejected = true;
 										throw new TypeError("v3 local operation would pass the room's application state limit");
 									}
+									if (traceBound !== undefined)
+										moveTraceClose(traceBound, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.capacity-state-bound", "cpu");
 									if (registration.creatorMaintenanceBound) {
 										const consumer = registration.creatorMaintenanceAdmission;
 										if (consumer === undefined || maintenanceAdmission !== undefined)
 											throw new TypeError("creator issuance maintenance admission is unavailable");
+										const traceMaintenance = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 										maintenanceAdmission = await consumer({kind: "local-issuance", exactCanonicalUnsignedVertexBytes: bytes,
 											...(planEffect === undefined ? {} : {planEffect}),
 											...(finishingSuffix === undefined ? {} : {finishingSuffix})});
 										await maintenanceAdmission.beginWrite();
+										if (traceMaintenance !== undefined)
+											moveTraceClose(traceMaintenance, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.maintenance-admission", "wait", "creator-maintenance");
 										if (
 											replacementContext !== undefined &&
 											(maintenanceAdmission.context.expectedIssuanceImageDigest !==
@@ -17148,18 +17272,28 @@ async function issueOneVertex(
 												))
 										)
 											throw new TypeError("replacement/maintenance native currency differs");
-										return nativeSignAdmission(bytes, sourceSign, maintenanceAdmission.context);
+										const maintenanceContext = maintenanceAdmission.context;
+										return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission",
+											() => nativeSignAdmission(bytes, sourceSign, maintenanceContext));
 									}
-									return nativeSignAdmission(
+									return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission", () => nativeSignAdmission(
 										bytes,
 										sourceSign,
 										replacementContext ??
 											(settlementReplacementReserve === undefined
 												? planEffect === undefined ? undefined : { planEffect }
 												: ObjectFreeze({ ...(planEffect === undefined ? {} : { planEffect }), settlementReplacementReserve }))
-									);
+									));
 								};
-					const builtCommit = await buildAndSign(authorSequence, admittedSign);
+					const builtCommit = await moveTraced(
+						traceLocalPeer(registration),
+						() => traceLocalMoves(registration, input.operations),
+						"live.issue.build-sign",
+						"cpu",
+						undefined,
+						() => buildAndSign(authorSequence, admittedSign)
+					);
+					const tracePost = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 					const candidateCommit = planEffect === undefined ? builtCommit : ObjectFreeze({ ...builtCommit, planEffect });
 					const candidateRow = outboxRowSnapshot(
 						ObjectFreeze({ commit: candidateCommit, publishState: "pending" as const }),
@@ -17176,6 +17310,8 @@ async function issueOneVertex(
 						stateLimitRejected = true;
 						throw new TypeError("v3 local operation would pass the room's application state limit");
 					}
+					if (tracePost !== undefined)
+						moveTraceClose(tracePost, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.post-build-checks", "cpu");
 					return candidateCommit;
 				};
 				if (requireTerminalAuthorization) {
@@ -17197,7 +17333,14 @@ async function issueOneVertex(
 					await maintenanceAdmission?.endWrite();
 					return protocolCommit(committed);
 				}
-				const committed = await registration.issuanceStore.transactIssue(selectedScope, buildInNativeJob);
+				const committed = await moveTraced(
+					traceLocalPeer(registration),
+					() => traceLocalMoves(registration, input.operations),
+					"live.issue.txn",
+					"wait",
+					"issuance-txn",
+					() => registration.issuanceStore.transactIssue(selectedScope, buildInNativeJob)
+				);
 				await maintenanceAdmission?.endWrite();
 				return protocolCommit(committed);
 			};
@@ -17207,7 +17350,14 @@ async function issueOneVertex(
 				publicKey: authorized,
 				signRegisteredVertexDigest: async (digest, request) => {
 					cryptoEntered = true;
-					const signature = await input.signRegisteredVertexDigest(digest, request);
+					const signature = await moveTraced(
+						traceLocalPeer(registration),
+						() => traceLocalMoves(registration, input.operations),
+						"live.issue.sign",
+						"cpu",
+						undefined,
+						() => input.signRegisteredVertexDigest(digest, request)
+					);
 					signerResolved = true;
 					return signature;
 				},
@@ -17301,15 +17451,24 @@ async function issueOneVertex(
 								(error instanceof Error ? error.message : String(error))}`
 						);
 		}
-		return await admitCommittedLocalVertex(
-			registration,
-			input,
-			scope,
-			commit,
-			controlOperation,
-			reservation,
-			requireTerminalAuthorization,
-			maintenanceAdmission
+		const admitCommitted = commit;
+		return await moveTraced(
+			traceLocalPeer(registration),
+			() => traceLocalMoves(registration, input.operations),
+			"live.issue.admit",
+			"cpu",
+			undefined,
+			() =>
+				admitCommittedLocalVertex(
+					registration,
+					input,
+					scope,
+					admitCommitted,
+					controlOperation,
+					reservation,
+					requireTerminalAuthorization,
+					maintenanceAdmission
+				)
 		);
 	} finally {
 		await maintenanceAdmission?.release();
@@ -17360,6 +17519,7 @@ async function admitCommittedLocalVertex(
 			? internalLocalIssueFailure(kind, detail, "outcome-unknown")
 			: localIssueFailure(kind, detail);
 	};
+	const tracePrepare = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 	const prepared = prepareCommittedLocalVertex(
 		registration,
 		input,
@@ -17369,6 +17529,8 @@ async function admitCommittedLocalVertex(
 		requireTerminalAuthorization,
 		committedFailure
 	);
+	if (tracePrepare !== undefined)
+		moveTraceClose(tracePrepare, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.admit.prepare", "cpu");
 	if ("ok" in prepared) return prepared;
 	const { row, authenticated } = prepared;
 	let appended;
@@ -17379,14 +17541,16 @@ async function admitCommittedLocalVertex(
 				!sameBytes(encodeCanonical(custodyImage.controlBytes), encodeCanonical(maintenanceImage.controlBytes))))
 			throw new TypeError("local journal contexts disagree");
 		const expectedNativeImage = custodyImage ?? maintenanceImage;
-		appended = await registration.liveJournalStore.appendAccepted({
-			author: scope.author,
-			authorSequence: row.authorSequence,
-			scope: liveJournalScope(registration.payload),
-			sourceKind: "local-issued",
-			vertexDigest: authenticated.digest,
-			...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
-		});
+		appended = await moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.journal-append", "wait", "journal-txn", () =>
+			registration.liveJournalStore.appendAccepted({
+				author: scope.author,
+				authorSequence: row.authorSequence,
+				scope: liveJournalScope(registration.payload),
+				sourceKind: "local-issued",
+				vertexDigest: authenticated.digest,
+				...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
+			})
+		);
 		if (input.settlementCustody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
 				throw new TypeError("replacement journal source-bound readback is unavailable");
@@ -17406,16 +17570,19 @@ async function admitCommittedLocalVertex(
 	) {
 		return committedFailure("journal-rejected", "v3 local issue journal append was rejected");
 	}
-	return finishCommittedLocalVertex(
-		registration,
-		input,
-		scope,
-		prepared,
-		appended,
-		controlOperation,
-		reservation,
-		maintenanceAdmission,
-		committedFailure
+	const finishAppended = appended;
+	return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.admit.finish", "cpu", undefined, () =>
+		finishCommittedLocalVertex(
+			registration,
+			input,
+			scope,
+			prepared,
+			finishAppended,
+			controlOperation,
+			reservation,
+			maintenanceAdmission,
+			committedFailure
+		)
 	);
 }
 
@@ -18207,7 +18374,14 @@ async function issueLocal(
 	if (first === undefined) return localIssueFailure("malformed-input", "v3 local issue operations are invalid");
 	if (registration.operationAdmissionHalted)
 		return localIssueFailure("admission-rejected", "v3 operation admission is halted until recovery");
-	const readinessFailure = await localSnapshotAdmissionFailure(registration);
+	const readinessFailure = await moveTraced(
+		traceLocalPeer(registration),
+		() => traceLocalMoves(registration, input.operations),
+		"live.issue.readiness",
+		"wait",
+		"snapshot-readiness",
+		() => localSnapshotAdmissionFailure(registration)
+	);
 	if (readinessFailure !== undefined) return readinessFailure;
 	if (registration.blueprintClosing || registration.terminalState !== "active" || registration.retainedBootstrapHold)
 		return localIssueFailure("not-active", "v3 plane is not accepting local issues");
@@ -18379,7 +18553,15 @@ async function issueLocal(
 				false,
 				planEffect
 			);
-			if (issued.ok) await drainPendingIngress(registration);
+			if (issued.ok)
+				await moveTraced(
+					traceLocalPeer(registration),
+					() => traceLocalMoves(registration, input.operations),
+					"live.issue.drain-pending-ingress",
+					"wait",
+					"pending-ingress",
+					() => drainPendingIngress(registration)
+				);
 			// A batch of new moves whose later moves would pass the room's application state limit: like
 			// the batch budget's split above, the caller issues the moves that fit and then the rest, so
 			// only the crossing moves are refused (settlement replays keep their own hand-back path).
@@ -18453,6 +18635,7 @@ function enqueueLocalIssue(
 	if (!currentRegistration(registration))
 		return Promise.resolve(localIssueFailure("not-active", "v3 plane is not accepting local issues"));
 	const barrier = registration.terminalBarrier;
+	const traceEnqueued = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 	return enqueueRegistrationTask(
 		registration,
 		(custody) => {
@@ -18460,10 +18643,19 @@ function enqueueLocalIssue(
 			return "ok" in captured
 				? (): Promise<V3LocalIssueResult> => Promise.resolve(captured)
 				: async (): Promise<V3LocalIssueResult> => {
+						const traceJob = traceEnqueued === undefined || activeMoveTrace === undefined ? undefined : moveTraceOpen();
 						// Keep this admitted input charged and in its original FIFO while
 						// timers run. issueLocal performs all current-owner/native checks.
 						await yieldToHost();
-						return issueLocal(registration, captured);
+						if (traceJob === undefined || traceEnqueued === undefined) return issueLocal(registration, captured);
+						const peer = traceLocalPeer(registration);
+						const moves = traceLocalMoves(registration, captured.operations);
+						activeMoveTrace?.span({ peer, moves, name: "live.issue.fifo", kind: "wait", on: "plane-fifo", start: traceEnqueued.start, end: traceJob.start, args: { pool } });
+						moveTraceClose(traceJob, peer, moves, "live.issue.yield", "wait", "yieldToHost");
+						const traceIssue = moveTraceOpen();
+						const result = await issueLocal(registration, captured);
+						moveTraceClose(traceIssue, peer, moves, "live.issueLocal", "wait", "plane-issue", { ok: result.ok, kind: result.kind });
+						return result;
 					};
 		},
 		{
@@ -20216,6 +20408,7 @@ async function publishPending(
 	registration: V3PlaneRegistration,
 	completionRow?: SnapshottedOutboxRow
 ): Promise<V3EgressResult> {
+	const traceSelect = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 	if (!currentRegistration(registration)) return egressFailure("not-active", "v3 plane is not active");
 	if (registration.retainedBootstrapHold) {
 		return egressFailure("not-active", "v3 retained bootstrap is incomplete");
@@ -20290,6 +20483,10 @@ async function publishPending(
 		skipPublication = ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [rowDigest]) === true;
 	}
 	const row = selectedRow;
+	const traceMoves = traceSelect === undefined ? undefined : [lowerHexDigest(row.digest) ?? "?"];
+	if (traceSelect !== undefined && traceMoves !== undefined)
+		moveTraceClose(traceSelect, traceLocalPeer(registration), traceMoves, "live.publish.select", "wait", "outbox-read");
+	const traceSend = traceMoves === undefined ? undefined : moveTraceOpen();
 	if (!skipPublication) {
 		const data = V3Envelope.encode({
 			canonicalPreimage: new Uint8ArrayConstructor(row.canonicalPreimageBytes),
@@ -20318,6 +20515,9 @@ async function publishPending(
 			return egressFailure("publication-state-unknown", "v3 publication state is unknown");
 		}
 	}
+	const traceMark = traceSend === undefined || traceMoves === undefined ? undefined : moveTraceOpen();
+	if (traceSend !== undefined && traceMoves !== undefined)
+		moveTraceClose(traceSend, traceLocalPeer(registration), traceMoves, "live.publish.send", "cpu", undefined, { skipped: skipPublication });
 	try {
 		await registration.issuanceStore.compareAndMarkOutboxPublished({
 			authorSequence: row.authorSequence,
@@ -20327,6 +20527,8 @@ async function publishPending(
 	} catch {
 		return egressFailure("publication-state-unknown", "v3 publication state is unknown");
 	}
+	if (traceMark !== undefined && traceMoves !== undefined)
+		moveTraceClose(traceMark, traceLocalPeer(registration), traceMoves, "live.publish.mark", "wait", "outbox-txn");
 	if (completionRow === undefined) registration.publicationCursor = row.authorSequence;
 	return egressSuccess("published");
 }
@@ -26823,6 +27025,16 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 				.catch(() => ingressFailureLog("queue-rejected"))
 				.finally(release)
 		);
+		// Track G (row 9): the room shows the queued envelope while durable admission waits.
+		const present = v3IngressPresenters.get(networkNode);
+		const presenter = present === undefined ? undefined : ReflectApply(MapPrototypeGet, present, [gossipTopic]);
+		if (presenter !== undefined) {
+			try {
+				presenter(message);
+			} catch {
+				// Display-only; the durable step is already queued.
+			}
+		}
 		return true;
 	} catch {
 		return message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE;

@@ -8529,6 +8529,69 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/presentation-remote-ingress-route.qnt",
+			"modules": [
+				{
+					"main": "presentationRemoteIngressRoute",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"witnesses": [
+								"reachedNodeGossipShown",
+								"reachedLiveHandlerShown",
+								"reachedRefused",
+								"reachedAdmittedFirst"
+							],
+							"claim": "decision row 9, amended (the fix): every route that queues a gossiped envelope for durable admission hands it to the room's presenter, so a peer's move is shown on arrival on the DRPNode gossip route too; nothing refused or retained is shown and admission is unchanged"
+						},
+						{
+							"kind": "hold",
+							"init": "initLiveHandlerOnly",
+							"invariants": [
+								"shownOnlyQueued",
+								"durableUntouched"
+							],
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveHandlerOnly",
+							"invariants": [
+								"handedOnArrival"
+							],
+							"maxSteps": 12,
+							"claim": "PREFIX (cand/int7-c6 1cadffa97): the presenter is called from the room transport's live handler only; a DRPNode routes gossip with routeV3Ingress directly, so a queued peer move is never presented"
+						},
+						{
+							"kind": "violate",
+							"init": "initBeforeQueue",
+							"invariants": [
+								"shownOnlyQueued"
+							],
+							"maxSteps": 12,
+							"claim": "mutant: the presenter is handed the envelope before the gossip queue's capacity check, so a refused copy is shown"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
