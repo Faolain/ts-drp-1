@@ -188,20 +188,21 @@ it("[RED] a re-delivered row the creator already admitted durably costs no displ
 	const rows = await fixture.publishedAfter(1, null);
 	const last = rows.findLastIndex((row) => !isControl(row));
 	await creator.receive(rows.slice(0, last + 1), 1);
-	const admitted = required(rows[last]);
+	// A Writer control row (its fence) the creator admitted durably: never an overlay entry, so only the
+	// admitted index can tell a copy of it is old (the trace's re-delivered control rows, 14-15 copies each).
+	const admitted = required(rows.slice(0, last + 1).find((row) => isControl(row)));
 	const admittedDigest = digest(admitted);
 	expect(
-		events.filter((event) => event.entry.source === "remote-signed" && event.entry.vertexDigest === admittedDigest),
-		"admitted durably, never shown by the overlay"
+		events.filter((event) => event.entry.vertexDigest === admittedDigest),
+		"admitted durably, never an overlay entry"
 	).toEqual([]);
 
-	// Copies of the admitted row: the active plane's index already holds it.
 	const before = displayVerifies;
 	for (let copy = 0; copy < 4; copy++) creator.inject([admitted], 1);
 	await sleep(500);
 	expect(displayVerifies - before, "re-delivered admitted row: no display signature check").toBe(0);
 	expect(
-		events.filter((event) => event.kind === "visible" && event.entry.vertexDigest === admittedDigest),
-		"never shown beside its durable row"
+		events.filter((event) => event.entry.vertexDigest === admittedDigest),
+		"still never an overlay entry"
 	).toEqual([]);
 }, 600_000);
