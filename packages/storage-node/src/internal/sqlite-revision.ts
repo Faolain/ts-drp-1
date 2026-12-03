@@ -77,6 +77,41 @@ function copied(value: unknown): { value: unknown; bytes: number } | undefined {
 	return { value: Object.isFrozen(value) ? Object.freeze(out) : out, bytes };
 }
 
+/**
+ * Structural equality of two read results built from primitives, Uint8Array, arrays and plain records (the shapes
+ * `copied` keeps): used by the debug cross-check of a revision-proven answer against a whole read.
+ * @param left - One result.
+ * @param right - The other result.
+ * @returns Whether both hold the same data.
+ */
+export function sameReadResult(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (left instanceof Uint8Array || right instanceof Uint8Array)
+		return (
+			left instanceof Uint8Array &&
+			right instanceof Uint8Array &&
+			left.byteLength === right.byteLength &&
+			left.every((byte, index) => byte === right[index])
+		);
+	if (Array.isArray(left) || Array.isArray(right))
+		return (
+			Array.isArray(left) &&
+			Array.isArray(right) &&
+			left.length === right.length &&
+			left.every((item, index) => sameReadResult(item, right[index]))
+		);
+	if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
+	const keys = Object.keys(left);
+	return (
+		keys.length === Object.keys(right).length &&
+		keys.every(
+			(key) =>
+				Object.hasOwn(right, key) &&
+				sameReadResult((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
+		)
+	);
+}
+
 /** Bounded memo of pure read results for one connection, valid for one exact revision. */
 export class RevisionReadMemo {
 	#revision: string | undefined;

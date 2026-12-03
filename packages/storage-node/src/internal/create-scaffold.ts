@@ -74,7 +74,7 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
-import { RevisionReadMemo } from "./sqlite-revision.js";
+import { connectionRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SqliteMutationOperation = Exclude<
@@ -125,6 +125,11 @@ type HeldAheRetirementAdmissionImage = Readonly<{lease: NonNullable<ReturnType<S
 
 /** Carries a refused (never remembered) read out of RevisionReadMemo.load. */
 const REVISION_READ_REFUSED = Object.freeze({});
+/**
+ * Debug mode (delta OQ2b, coordinator decision B): every revision-proven answer (a remembered read, a role currency
+ * check proven by the revision) is cross-checked by the whole read it replaces, and refuses on divergence.
+ */
+const REVISION_CROSS_CHECK = process.env.TS_DRP_REVISION_CROSS_CHECK === "1";
 class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	public readonly capabilities = STRICT_CAPABILITIES;
 	private locallyClosed = false;
@@ -661,17 +666,53 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
 		const prepared = prepareBoundedRecoveryRoleRead(input);
 		if (!prepared.ok) return Promise.resolve(prepared);
-		const result = this.runBoundedSteps(boundedRecoveryRoleReadSteps(prepared.value));
+		// R2 extended to the AHE role read and currency check (ahe-role-revision-currency.qnt): the acquisition is
+		// answered from this connection's memo at the same exact revision, and a currency check at the revision of the
+		// acquisition (or of the last whole check that answered current) is proven current without the whole read.
+		let provenAt: string | undefined;
+		const prove = (at: string): void => {
+			provenAt = at;
+		};
+		const result = this.runBoundedSteps(boundedRecoveryRoleReadSteps(prepared.value), undefined, {
+			memoKey: `recovery-role:${JSON.stringify(prepared.value)}`,
+			revision: prove,
+		});
 		return Promise.resolve(
 			!result.ok
 				? result
 				: {
 						ok: true,
-						value: createBoundedRecoveryRoleRead(result.value, (steps, released) =>
-							afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(steps, released)))
+						value: createBoundedRecoveryRoleRead(
+							result.value,
+							(steps, released) =>
+								afterBackgroundSlice(() =>
+									Promise.resolve(this.runBoundedSteps(steps, released, { revision: prove }))
+								),
+							{
+								proven: (released) =>
+									afterBackgroundSlice(() => Promise.resolve(this.revisionProven(provenAt, released))),
+								crossCheck: REVISION_CROSS_CHECK,
+							}
 						),
 					}
 		);
+	}
+
+	/**
+	 * Whether this connection's exact revision still equals `at` (no commit by this or any other connection since).
+	 * One statement, outside any transaction (RevisionReadMemo.probe's rule); never proves across connections.
+	 * @param at - The revision a whole read proved, if any.
+	 * @param released - Whether the reader was released.
+	 * @returns True only when proven unchanged.
+	 */
+	private revisionProven(at: string | undefined, released: () => boolean): boolean {
+		if (at === undefined || this.closed || this.poisoned || released()) return false;
+		if ((this.connection as { isTransaction?: boolean }).isTransaction !== false) return false;
+		try {
+			return connectionRevision(this.connection) === at;
+		} catch {
+			return false;
+		}
 	}
 
 	/**
@@ -684,8 +725,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private revisionRead<T>(key: string, load: () => StoreResult<T>): StoreResult<T> {
 		this.#revisionReads.begin(this.connection);
 		let refused: StoreResult<T> | undefined;
+		let loaded = false;
 		try {
 			const value = this.#revisionReads.load(key, () => {
+				loaded = true;
 				const result = load();
 				if (!result.ok) {
 					refused = result;
@@ -693,6 +736,11 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				}
 				return result.value;
 			});
+			if (!loaded && REVISION_CROSS_CHECK) {
+				const whole = load();
+				if (!whole.ok || !sameReadResult(whole.value, value))
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("REVISION_READ_DIVERGED") };
+			}
 			return { ok: true, value };
 		} catch (cause) {
 			if (cause === REVISION_READ_REFUSED && refused !== undefined) return refused;
@@ -704,7 +752,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 
 	private runBoundedSteps<T>(
 		steps: Generator<BoundedReadRequest, StoreResult<T>, unknown>,
-		released?: () => boolean
+		released?: () => boolean,
+		options?: Readonly<{ memoKey?: string; revision?: (at: string) => void }>
 	): StoreResult<T> {
 		if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
@@ -714,12 +763,19 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		try {
 			this.connection.exec("BEGIN");
 			active = true;
-			let step = steps.next();
-			while (!step.done) step = steps.next(loadNodeBoundedReadRequest(this.connection, step.value));
+			// The revision this read transaction observes, reported only for a successful result.
+			const at = options?.revision === undefined ? undefined : connectionRevision(this.connection);
+			const drive = (): StoreResult<T> => {
+				let step = steps.next();
+				while (!step.done) step = steps.next(loadNodeBoundedReadRequest(this.connection, step.value));
+				return step.value;
+			};
+			const result = options?.memoKey === undefined ? drive() : this.revisionRead(options.memoKey, drive);
 			this.connection.exec("COMMIT");
 			active = false;
-			this.latchBoundedFailure(step.value);
-			return step.value;
+			this.latchBoundedFailure(result);
+			if (result.ok && at !== undefined) options?.revision?.(at);
+			return result;
 		} catch (cause) {
 			if (active)
 				try {
