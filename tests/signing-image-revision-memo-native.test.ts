@@ -1,7 +1,8 @@
 import { encodeCanonical } from "@ts-drp/canonical";
-import { mkdtempSync, rmSync } from "node:fs";
+import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import path, { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -15,7 +16,9 @@ import { readSqliteSigningImage } from "../packages/storage-node/src/internal/si
 // revision, so an unchanged database loads no row; any change makes the next read load again, and the
 // answer always equals the committed image.
 //
-// Counted: SqliteSigningDatabase.rows calls (one per signing table per whole-image load).
+// Counted: SqliteSigningDatabase.rows calls (one per signing table per whole-image load), and canonical decodes
+// and encodes (packages/seal/formal/signing-syntax-capture-reuse.qnt: the syntax capture of an unchanged image
+// reuses the parse of the same exact bytes).
 
 const directories: string[] = [];
 const databases: SqliteSigningDatabase[] = [];
@@ -107,4 +110,35 @@ it("any change loads again and the answer is the committed image", () => {
 	const reopened = new SqliteSigningDatabase({ filename: file, initialization: "reopen" });
 	databases.push(reopened);
 	expect(image(reopened).digest).toBe(own.digest);
+});
+
+it("an unchanged signing image is answered and captured without a canonical decode or encode", async () => {
+	const { database } = open();
+	const first = image(database);
+	const counts = { decode: 0, encode: 0 };
+	const observe = (kind: string) => {
+		if (kind === "decode" || kind === "encode") counts[kind]++;
+	};
+	// Both canonical instances: the aliased source and the dist build the dist packages resolve.
+	const dist = path.resolve(import.meta.dirname, "../packages/canonical/dist/src/instrumentation.js");
+	const observers = [observeCanonicalCalls];
+	if (existsSync(dist)) {
+		const loaded = (await import(dist)) as { observeCanonicalCalls: typeof observeCanonicalCalls };
+		if (loaded.observeCanonicalCalls !== observeCanonicalCalls) observers.push(loaded.observeCanonicalCalls);
+	}
+	for (const register of observers) register(observe);
+	try {
+		for (let move = 0; move < 4; move++) {
+			const again = image(database);
+			expect(again.dataDigest).toBe(first.dataDigest);
+		}
+	} finally {
+		for (const register of observers) register(undefined);
+	}
+	console.info("SIGNING_IMAGE_CODEC", JSON.stringify(counts));
+	expect(counts).toEqual({ decode: 0, encode: 0 });
+	// The capture still delivers this read's own copies of the exact rows.
+	const delivered = image(database);
+	for (const bytes of delivered.data.readExactCanonicalRows()) bytes.fill(0xee);
+	expect(rounds(image(database).data.readExactCanonicalRows())).toEqual(rounds(first.frames));
 });
