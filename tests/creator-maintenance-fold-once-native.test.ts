@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, runLongRoom } from "./fixtures/canvas-chat-lull/node-long-room.js";
 
-// Decision row 125 (delta program A1): the creator's prospective maintenance composition folds each
+// Decision row 127 (delta program A1): the creator's prospective maintenance composition folds each
 // unchanged subtree once per composition instead of once per occurrence.
 //
 // Found by instrumenting the composition (delta-program/runs/a1, Chat long room, Node SQLite, 6
@@ -40,7 +40,7 @@ afterEach(async () => {
 }, 300_000);
 
 it("the creator's maintenance composition folds each unchanged subtree once, not once per occurrence", async () => {
-	// Debug cross-check (row 125): every memo hit in this run is refolded in full and must agree, or the
+	// Debug cross-check (row 127): every memo hit in this run is refolded in full and must agree, or the
 	// composition refuses (MAINTENANCE_FOLD_MEMO_DIVERGED) and the room's outcome changes.
 	Reflect.set(globalThis, "__maintenanceFoldMemoCheck", true);
 	const compositions: { objectVisits: number; distinctObjects: number }[] = [];

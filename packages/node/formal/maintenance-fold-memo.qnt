@@ -1,4 +1,4 @@
-// MODEL (perf/delta-compose-trie, delta program A1, decision row 125): the prospective maintenance composition measures each deep-frozen
+// MODEL (perf/delta-compose-trie, delta program A1, decision row 127): the prospective maintenance composition measures each deep-frozen
 // subtree once per composition and reuses that width; every other subtree is folded in full.
 //
 // Facts taken from the code (packages/node/src/internal/creator-closed-rollback-data.ts):

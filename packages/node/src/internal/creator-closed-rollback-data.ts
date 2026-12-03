@@ -12437,7 +12437,7 @@ interface MaintenanceFoldEntry {
 	readonly expanded: boolean;
 }
 /**
- * The width memo of ONE synchronous outer prospective maintenance composition (decision row 125). Keyed
+ * The width memo of ONE synchronous outer prospective maintenance composition (decision row 127). Keyed
  * by the primitive width rule, then by object identity; it holds only subtrees whose every object is
  * frozen with plain data properties, so a remembered width cannot go stale while the composition runs
  * (a Uint8Array's length changes only by a transfer, which no synchronous composition step performs).
@@ -12471,7 +12471,7 @@ function freezeMaintenanceSizing<T>(value: T): T {
 /**
  * Measures original canonical containers with private unknown leaves only.
  *
- * Inside one outer prospective maintenance composition (decision row 125) the composition's memo,
+ * Inside one outer prospective maintenance composition (decision row 127) the composition's memo,
  * maintenanceCanonicalWidth.composition, spares refolding a deep-frozen subtree already folded under
  * the same primitive width rule: its counts are applied when no bound can trip inside it from the
  * running counts, and it is folded in full otherwise, so every refusal happens at the same node with
@@ -12585,7 +12585,7 @@ function maintenanceCanonicalWidth(value: unknown, primitiveWidth?: (node: unkno
 	};
 	return fold(value, compositionMemo, composition?.census).width;
 }
-/** The open outer composition's memo (decision row 125); only that composition sets and clears it. */
+/** The open outer composition's memo (decision row 127); only that composition sets and clears it. */
 maintenanceCanonicalWidth.composition = undefined as MaintenanceFoldComposition | undefined;
 
 /** The original decoder charges collection edges as well as decoded nodes.
@@ -17588,7 +17588,7 @@ function creatorNextEpochAdmissionForecastDelta(input: Readonly<{
 }
 
 /**
- * Opens the width memo of an outer prospective maintenance composition (decision row 125) and, while a
+ * Opens the width memo of an outer prospective maintenance composition (decision row 127) and, while a
  * proof-event observer is installed, its fold census. A nested composition, already inside one, opens
  * nothing and closes nothing.
  */
@@ -17647,7 +17647,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 	  }
 	| { ok: false; reason: string }
 > {
-	// The outermost composition of one synchronous evaluation owns the width memo (row 125); nested
+	// The outermost composition of one synchronous evaluation owns the width memo (row 127); nested
 	// compositions (post-adoption alternatives, conservative and FUTURE recompositions) share it.
 	const maintenanceFoldScope = openMaintenanceFoldComposition();
 	try {
@@ -18005,7 +18005,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				state: "Adopted",
 			};
 		// The future body's rows (the reader's frozen rows, the superseded current copy and the new Q and L)
-		// are never assigned into; frozen, each is measured once per composition (row 125).
+		// are never assigned into; frozen, each is measured once per composition (row 127).
 		const bodyRows: readonly unknown[] = preclose
 			? currentRows
 			: freezeMaintenanceSizing([...currentRows.map((row) => (row === current ? { ...row, state: "Superseded" } : row)), q, l]);
@@ -19616,7 +19616,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				const branch = copyProspectiveMaintenanceBranchSeeds(commonBranchSeeds, compiler);
 				// The branch's own copies of the participant controls, preparations, AHE and floor controls
 				// and signing rows are replaced, never assigned into: freeze them so the composition's
-				// width memo measures each once (row 125). The containers the branch appends to stay open.
+				// width memo measures each once (row 127). The containers the branch appends to stay open.
 				for (const item of branch.preparations) freezeMaintenanceSizing(item);
 				for (const item of branch.maintenanceParticipants) freezeMaintenanceSizing(item);
 				freezeMaintenanceSizing(branch.aheOriginal);
@@ -19628,7 +19628,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				const add = widthAppender(unknown), observe = nativeObserver(nativeObservations),
 					measureAheControl = aheControlsFor(unknown, nativeObservations),
 					// The branch's AHE OLD/PREP/COMP controls are built and replaced, never assigned into:
-					// frozen, each is measured once per composition (row 125).
+					// frozen, each is measured once per composition (row 127).
 					aheControls = (control: Readonly<Record<string, unknown>>): void =>
 						measureAheControl(freezeMaintenanceSizing(control));
 				let aheOriginal = branch.aheOriginal, retainedSigningData = branch.retainedSigningData,
@@ -19670,7 +19670,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					return completed;
 				};
 				// Signing controls and drain progress (with its plan) are built and replaced, never assigned
-				// into: frozen, each is measured once per composition (row 125).
+				// into: frozen, each is measured once per composition (row 127).
 				const signingControls = (control: Readonly<Record<string, unknown>>, drainReadback = false): void => {
 					add(freezeMaintenanceSizing(control));
 					const row = signingRetirementStorageMetaRow(objectId, control);
@@ -20321,7 +20321,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							resumeBasisDigest: digest,
 						};
 						// The candidate's source rides in its preparation and in four AHE controls: frozen,
-						// each is measured once per composition (row 125).
+						// each is measured once per composition (row 127).
 						const p = freezeMaintenanceSizing({
 							...preparation,
 							generationRecordDigests: sourcePartition.recordDigests,
