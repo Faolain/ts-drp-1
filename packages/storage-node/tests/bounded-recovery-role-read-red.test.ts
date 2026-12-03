@@ -26,7 +26,14 @@ describe("bounded recovery role SQLite fresh-process RED", () => {
 				const native = spawnSync(process.execPath, ["--import", custody, "--import=tsx", child, mode, filename, name], {
 					encoding: "utf8",
 					timeout: CHILD_TIMEOUT_MS,
-					env: { ...process.env, BOUNDED_AHE_RUNTIME_CUSTODY: custodyFile },
+					env: {
+						...process.env,
+						BOUNDED_AHE_RUNTIME_CUSTODY: custodyFile,
+						// Delta OQ2b: the whole-read lifecycle cases run with the debug cross-check, so every
+						// revision-proven answer is also whole-read and compared (refusing on divergence) and their native
+						// terminal edges stay where they were; the revision-sqlite-* cases specify the proven path itself.
+						TS_DRP_REVISION_CROSS_CHECK: name.startsWith("revision-") ? "0" : "1",
+					},
 				});
 				expect(native.error, native.stderr).toBeUndefined();
 				expect(native.status, native.stdout + native.stderr).toBe(0);
