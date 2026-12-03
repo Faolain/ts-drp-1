@@ -270,6 +270,8 @@ export interface RunHooks {
 	 * passes `recoveryPoolScheduledLull: false`.
 	 */
 	readonly scheduledLull?: boolean;
+	/** Sees every proof event as it is filed under its role (after the run's own filing). */
+	readonly onEvent?: (role: "creator" | "recipient", event: Readonly<Record<string, unknown>>) => void;
 }
 
 /** A task longer than this delays a 30 Hz movement tick by more than half its period. */
@@ -358,6 +360,7 @@ export async function runLongRoom(
 		else {
 			events[role].push(event);
 			for (const listener of listeners[role]) listener(event);
+			hooks.onEvent?.(role, event);
 		}
 	});
 	const out = hooks.out;

@@ -12427,6 +12427,13 @@ function creatorArchiveSigningFramesForSizing(
 }
 
 /**
+ * Diagnostic census of one outer prospective maintenance composition, active only while a proof-event
+ * observer is installed: every object node the width fold visits, and the distinct objects among them.
+ * It counts; it never changes a width, a refusal or an admission.
+ */
+let maintenanceFoldCensus: { visits: number; distinct: number; seen: WeakSet<object> } | undefined;
+
+/**
  * Measures original canonical containers with private unknown leaves only.
  * @param value - Canonical fields and local opaque complete encoded-width leaves.
  * @returns The full encoded width, including every enclosing tag/key/count.
@@ -12436,7 +12443,13 @@ function maintenanceCanonicalWidth(value: unknown,
 	let items = 0;
 	let decodedItems = 0;
 	let expandedContainer = false;
+	const census = maintenanceFoldCensus;
 	const measure = (node: unknown, depth: number): number => {
+		if (census !== undefined && node !== null && typeof node === "object" && !(node instanceof Uint8Array) &&
+			!(maintenanceWidthAtom in node)) {
+			census.visits++;
+			if (!census.seen.has(node)) { census.seen.add(node); census.distinct++; }
+		}
 		decodedItems++;
 		if (++items > 65_536 || (expandedContainer && decodedItems > 65_536) || depth > 128)
 			throw new TypeError("creator maintenance carrier nesting is invalid");
@@ -17479,6 +17492,25 @@ function creatorNextEpochAdmissionForecastDelta(input: Readonly<{
  * @returns Full correlated future proof envelopes or a conservative refusal.
  */
 function composeProspectiveCreatorMaintenancePrefixesForSizing(
+	...args: Parameters<typeof composeProspectiveCreatorMaintenanceComposition>
+): ReturnType<typeof composeProspectiveCreatorMaintenanceComposition> {
+	if (maintenanceFoldCensus !== undefined) return composeProspectiveCreatorMaintenanceComposition(...args);
+	let observer: unknown;
+	try { observer = Reflect.get(globalThis, "__warmProofEvent"); } catch { observer = undefined; }
+	if (typeof observer !== "function") return composeProspectiveCreatorMaintenanceComposition(...args);
+	const census = { visits: 0, distinct: 0, seen: new WeakSet<object>() };
+	maintenanceFoldCensus = census;
+	try {
+		return composeProspectiveCreatorMaintenanceComposition(...args);
+	} finally {
+		maintenanceFoldCensus = undefined;
+		try {
+			observer({ kind: "maintenance-composition-folds", objectVisits: census.visits, distinctObjects: census.distinct });
+		} catch { /* Existing diagnostics cannot affect admission or cleanup. */ }
+	}
+}
+/** The original composition; the wrapper above only scopes its diagnostic census. */
+function composeProspectiveCreatorMaintenanceComposition(
 	input: ProspectiveCreatorMaintenancePrefixInput,
 	summaryEpochSchedule?: readonly number[],
 	preclose = false,
