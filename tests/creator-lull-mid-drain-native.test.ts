@@ -22,13 +22,24 @@
 // the same journal, and the creator's own move stopped the room (tests/app-observation-carrier-cap-native.test.ts
 // on cand/int7-c5c).
 //
-// This case runs that room and watches the creator's native journal with a read-only SQLite peek of its
-// retirement control (a drain plan is present exactly while the control holds a drain).
+// This case runs that room and watches the creator's native journal with a read-only SQLite peek: its
+// retirement control (a drain plan is present exactly while the control holds a drain) and the head of its
+// newest journal scope (next_journal_sequence, which only an append advances), read in one statement.
 // - Witness, so the case is not vacuous: the creator's ingress was open while its journal held a drain.
-//   Either an admitted Writer move ran against a held drain (the drain was sampled held just before the
-//   admission completed, and its append consumed the drain, because the store drops a completed drain's
-//   record on the next ordinary append), or a lull pass entered with a drain held (its step boundary was
-//   released with the drain held).
+//   Either a move was appended on a held drain, or a lull pass entered with a drain held (its step boundary
+//   was released with the drain held and no move came before the next step).
+//   An append on a held drain is read from two consecutive peeks: the first holds the drain, the second
+//   does not and the same newest scope has grown, so a move was appended in between. The store drops a
+//   completed drain's record on the next ordinary append, and only a later pass can acknowledge the drain
+//   otherwise; that pass enters with the drain held, which is the other witness. Every peek is compared
+//   with the one before it, so no transition is missed however long the host turn between them. The
+//   appended rows name their kind: 'received' (a Writer's move) or 'local-issued' (the creator's own).
+//   Since row 118's issue-tail amendment the creator's own moves are issued between lull steps as well,
+//   so a released step boundary is almost always met by a move, and a pass rarely enters with the drain
+//   still held (2026-12-03, a traced run at 1cadffa97: 4 of 5 held-drain windows were taken by a move whose
+//   acquisition read the journal with drainSource, 1 pass entered with the drain held; the gate's run there
+//   had none of the latter, and the earlier witness, an admission timed within 250 ms of the 10 ms sampler,
+//   missed the former because the sampler had already overwritten the held sample).
 // - Every move is admitted, the creator's included, and none is refused with the codec's untyped
 //   byte-limit failure (an arrival refused that way stays retained, and the creator's own move then
 //   fails the same way).
@@ -58,11 +69,14 @@ const ROUNDS = Number(env.MID_DRAIN_ROUNDS ?? 4);
 const SLOTS = 16;
 const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
 
+/** One peek of the creator's live journal: drain held, and the newest scope's head. */
+type JournalPeek = Readonly<{ held: boolean; epoch: number; anchor: string; next: number }> | undefined;
+
 /**
- * A read-only view of one peer's live-journal retirement control on the Node SQLite host.
+ * A read-only view of one peer's live-journal retirement control and newest scope on the Node SQLite host.
  * @param directory - The peer's storage directory.
  * @param name - The peer's database name.
- * @returns Whether the journal holds a drain plan now (false before the file exists).
+ * @returns The peek (undefined before the file or a scope exists) and the kinds of rows appended in a range.
  */
 function journalDrainProbe(directory: string, name: string) {
 	const file = join(
@@ -72,18 +86,31 @@ function journalDrainProbe(directory: string, name: string) {
 			.digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
 	);
 	let database: DatabaseSync | undefined;
+	const open = (): DatabaseSync | undefined => {
+		if (database === undefined && existsSync(file)) database = new DatabaseSync(file, { readOnly: true });
+		return database;
+	};
 	return {
-		// A drain plan row is present exactly while the control holds a drain (live-journal
-		// encodeJournalRetirementNativeCarriers writes planBytes iff drain != null).
-		active(): boolean {
-			if (database === undefined) {
-				if (!existsSync(file)) return false;
-				database = new DatabaseSync(file, { readOnly: true });
-			}
-			const row = database
-				.prepare("SELECT COUNT(*) AS n FROM retirement_controls WHERE plan_record IS NOT NULL")
-				.get() as { n: number } | undefined;
-			return (row?.n ?? 0) > 0;
+		// One statement, so one snapshot: a drain plan row is present exactly while the control holds a drain
+		// (live-journal encodeJournalRetirementNativeCarriers writes planBytes iff drain != null), and the
+		// newest scope's next_journal_sequence advances with every append to it (storage-node live-journal).
+		peek(): JournalPeek {
+			const row = open()
+				?.prepare(
+					"SELECT (SELECT COUNT(*) FROM retirement_controls WHERE plan_record IS NOT NULL) AS held, s.epoch AS epoch, s.anchor_digest AS anchor, s.next_journal_sequence AS next FROM (SELECT 1) LEFT JOIN (SELECT epoch, anchor_digest, next_journal_sequence FROM scopes ORDER BY epoch DESC LIMIT 1) AS s"
+				)
+				.get() as { held: number; epoch: number | null; anchor: string | null; next: number | null } | undefined;
+			if (row === undefined || row.epoch === null || row.anchor === null || row.next === null) return undefined;
+			return { held: row.held > 0, epoch: row.epoch, anchor: row.anchor, next: row.next };
+		},
+		// The source kind of each row appended to one scope in [from, to).
+		appended(epoch: number, anchor: string, from: number, to: number): string[] {
+			const rows = open()
+				?.prepare(
+					"SELECT source_kind AS kind FROM accepted_entries WHERE epoch=? AND anchor_digest=? AND journal_sequence>=? AND journal_sequence<?"
+				)
+				.all(epoch, anchor, from, to) as { kind: string }[] | undefined;
+			return (rows ?? []).map((row) => row.kind);
 		},
 		close(): void {
 			database?.close();
@@ -102,14 +129,33 @@ async function midDrainRoom(label: string) {
 	const deliveries: (V3RoomSuccessorDelivery | undefined)[] = [];
 	const admitted = new Map<string, number>();
 	const events: { epoch: number; trigger: string; moves: number }[] = [];
-	// Lull passes that entered with the journal mid-drain (no admission consumed the drain since the
-	// step before), and Writer-move admissions whose append consumed a held drain.
+	// Lull passes that entered with the journal mid-drain (no move was appended since the step before), and
+	// moves appended on a held drain, by the appended rows' kind (a Writer's 'received', the creator's own
+	// 'local-issued').
 	const midDrainPasses: unknown[] = [];
-	let heldDrainAppends = 0;
+	const heldDrainAppends = { received: 0, local: 0, unnamed: 0 };
 	let probe: ReturnType<typeof journalDrainProbe> | undefined;
-	// A 10 ms sampler of the journal's drain state, so an admission can be compared with the state just
-	// before it completed.
-	let sampled: { active: boolean; at: number } | undefined;
+	// Every peek is compared with the previous one (a 10 ms sampler, each accepted vertex and each lull step
+	// event), so a held drain that an append consumed is seen whenever the next peek runs.
+	let previous: JournalPeek;
+	const observe = (): JournalPeek => {
+		const now = probe?.peek();
+		if (
+			previous?.held === true &&
+			now !== undefined &&
+			!now.held &&
+			now.epoch === previous.epoch &&
+			now.anchor === previous.anchor &&
+			now.next > previous.next
+		) {
+			const kinds = required(probe).appended(now.epoch, now.anchor, previous.next, now.next);
+			if (kinds.includes("local-issued")) heldDrainAppends.local++;
+			if (kinds.includes("received")) heldDrainAppends.received++;
+			if (kinds.length === 0) heldDrainAppends.unnamed++;
+		}
+		if (now !== undefined) previous = now;
+		return now;
+	};
 	let sampler: ReturnType<typeof setInterval> | undefined;
 	let failure: unknown;
 	let cleanup: unknown[] = [];
@@ -134,26 +180,13 @@ async function midDrainRoom(label: string) {
 				const operations = (
 					root?.action === "applicationBatch" ? (root.batch?.entries ?? []).map((entry) => entry.operation) : [root]
 				) as ({ action?: string; id?: string; x?: number } | undefined)[];
-				let writerMoves = 0;
 				for (const operation of operations)
-					if (
-						operation?.action === "placeBlock" &&
-						operation.id?.startsWith("w") === true &&
-						operation.x !== undefined
-					) {
+					if (operation?.action === "placeBlock" && operation.id?.startsWith("w") === true && operation.x !== undefined)
 						admitted.set(operation.id, Math.max(admitted.get(operation.id) ?? -1, operation.x));
-						writerMoves++;
-					}
 				// An ordinary append on a held drain (complete, unacknowledged) drops the drain record (live-journal
-				// advanceJournalRetirementMutationControl); an incomplete drain fences the append instead. An
-				// admission takes over a second (row 118: 1.4-2.1 s from delivery) and never runs inside a lull
-				// step, so a drain sampled held within 250 ms before the admission completed and gone after it was
-				// consumed by that admission's append: the admission ran against the held drain.
+				// advanceJournalRetirementMutationControl); an incomplete drain fences the append instead.
 				try {
-					const active = probe?.active() === true;
-					const now = performance.now();
-					if (writerMoves > 0 && sampled?.active === true && !active && now - sampled.at < 250) heldDrainAppends++;
-					sampled = { active, at: now };
+					observe();
 				} catch (error) {
 					errors.push(`probe: ${errorText(error)}`);
 				}
@@ -162,7 +195,7 @@ async function midDrainRoom(label: string) {
 		probe = journalDrainProbe(join(fixture.directory, "peer-0"), "peer-0");
 		sampler = setInterval(() => {
 			try {
-				sampled = { active: probe?.active() === true, at: performance.now() };
+				observe();
 			} catch (error) {
 				errors.push(`probe: ${errorText(error)}`);
 			}
@@ -172,7 +205,7 @@ async function midDrainRoom(label: string) {
 		// the lull ended.
 		Reflect.set(globalThis, "__warmProofEvent", (event: Record<string, unknown>) => {
 			try {
-				if (event.kind === "recovery-pool-lull-step" && event.step === "pass" && probe?.active() === true)
+				if (event.kind === "recovery-pool-lull-step" && event.step === "pass" && observe()?.held === true)
 					midDrainPasses.push(event.epoch);
 			} catch (error) {
 				errors.push(`probe: ${errorText(error)}`);
@@ -296,11 +329,11 @@ async function midDrainRoom(label: string) {
 				heldDrainAppends,
 			})}\n`
 		);
-		// Not vacuous: the creator's ingress was open while its journal held a drain. Either an admitted
-		// Writer move's append consumed a held drain, or a lull pass entered with one held (a step released
-		// its boundary with the drain held and no move arrived before the next step).
+		// Not vacuous: the creator's ingress was open while its journal held a drain. Either a move (a
+		// Writer's or the creator's own) was appended on a held drain, or a lull pass entered with one held
+		// (a step released its boundary with the drain held and no move came before the next step).
 		expect(
-			heldDrainAppends + midDrainPasses.length,
+			heldDrainAppends.received + heldDrainAppends.local + heldDrainAppends.unnamed + midDrainPasses.length,
 			"the creator's ingress was never open while its live journal held a drain"
 		).toBeGreaterThan(0);
 		expect(errors.filter((error) => !error.includes("snapshot transfer session capacity is exhausted"))).toEqual([]);
@@ -327,7 +360,7 @@ async function midDrainRoom(label: string) {
 		// creator's move.)
 		expect(
 			errorText(error),
-			`a move was refused with the close's untyped carrier-cap codec failure (mid-drain passes ${JSON.stringify(midDrainPasses)}, held-drain appends ${heldDrainAppends})`
+			`a move was refused with the close's untyped carrier-cap codec failure (mid-drain passes ${JSON.stringify(midDrainPasses)}, held-drain appends ${JSON.stringify(heldDrainAppends)})`
 		).not.toMatch(/canonical value exceeds byte limit/u);
 		throw error;
 	} finally {
