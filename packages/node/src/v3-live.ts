@@ -20788,13 +20788,16 @@ function retainedOwedSequences(
 	};
 	const boundaries = (registration.retainedAnswerBoundaries ??= new IntrinsicMap<string, RetainedAnswerBoundary>());
 	const previous = boundaries.get(targetPeerId);
+	// A head the new summary still lists is covered by it (it is one of its heads): only the heads it dropped
+	// (its frontier moved past them, or a checkpoint rotated out) need an ancestry lookup.
+	const listed = new IntrinsicSet<string>(cover.known);
 	const reuse =
 		!cover.same &&
 		previous !== undefined &&
 		previous.index === index &&
 		previous.digests === digests &&
 		previous.upTo <= digests.length &&
-		previous.known.every((head) => covered(head));
+		previous.known.every((head) => listed.has(head) || covered(head));
 	const sequences: number[] = [];
 	if (cover.same) {
 		// The requester holds every frontier row here, so every row admitted here: it is owed exactly the
