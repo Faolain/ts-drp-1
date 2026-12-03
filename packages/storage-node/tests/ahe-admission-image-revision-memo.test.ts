@@ -140,24 +140,28 @@ it("any change reads again and the answer is the committed image", async () => {
 	const store = open(filename);
 	let head = await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
 	const before = await image(store);
-	// Another connection commits (a row rewritten in place: the image is unchanged, the revision is not).
+	// Another connection commits: a stray blob enters the admission census.
+	const stray = new TextEncoder().encode("stray blob");
 	const raw = new DatabaseSync(filename);
 	try {
-		raw.prepare("UPDATE objects SET head_record=head_record WHERE object_id=?").run(OBJECT);
+		const inserted = raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(stray)), stray);
+		expect(inserted.changes).toBe(1);
 	} finally {
 		raw.close();
 	}
 	const census = counter();
+	let other: string;
 	try {
-		expect(await image(store)).toBe(before);
+		other = await image(store);
 		expect(census.count()).toBeGreaterThan(0);
 	} finally {
 		census.stop();
 	}
+	expect(other).not.toBe(before);
 	// An own commit changes the image.
 	head = await adopt(store, generation("b"), head);
 	const own = await image(store);
-	expect(own).not.toBe(before);
+	expect(own).not.toBe(other);
 	expect(head.kind).toBe("present");
 	// A new connection to the same file reads the committed image.
 	await store.close();
