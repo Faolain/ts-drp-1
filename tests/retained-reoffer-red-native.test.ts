@@ -296,9 +296,9 @@ describe("track 51 (g) sender: an answer reads only the rows the requester lacks
  * A room whose Writer journaled `history` rows; then two exchanges, each with a lost row both ways (the
  * Writer misses a creator row, the creator misses a Writer row) and one Writer request: the creator
  * answers and asks back, the Writer replies. The first exchange is each side's first answer after the
- * history; the cover lookups of the second exchange's answers are returned.
+ * history; the cover lookups of each of the second exchange's answers are returned.
  * @param history - The Writer's journal rows before the first exchange.
- * @returns Cover lookups on the second exchange's answers.
+ * @returns Cover lookups per answer in the second exchange.
  */
 async function secondAnswerLookups(history: number) {
 	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
@@ -337,9 +337,9 @@ async function secondAnswerLookups(history: number) {
 		await fixture.network.idle();
 	};
 	await exchange("first", 8);
-	let lookups = 0;
+	const lookups: number[] = [];
 	observeV3RetainedCoverLookups((count) => {
-		lookups += count;
+		lookups.push(count);
 	});
 	try {
 		await exchange("second", 9);
@@ -355,8 +355,12 @@ describe("track 51 (i) sender: a later answer checks only what changed since the
 		const small = await secondAnswerLookups(6);
 		const large = await secondAnswerLookups(36);
 		console.info(`TRACK_51I_SECOND_ANSWER_LOOKUPS ${JSON.stringify({ small, large })}`);
-		expect(small).toBeGreaterThan(0);
-		// 30 more journal rows: a full scan looks each of them up again.
-		expect(large, `lookups for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 4);
+		expect(small.length).toBeGreaterThan(0);
+		expect(large.length).toBeGreaterThan(0);
+		// 30 more journal rows: a full scan looks each of them up again in every answer. How many answers fall
+		// in the exchange varies with timing; what one answer costs must not grow.
+		expect(Math.max(...large), `per answer for a 6-row journal: ${small.join(", ")}`).toBeLessThanOrEqual(
+			Math.max(...small) + 4
+		);
 	}, 300_000);
 });
