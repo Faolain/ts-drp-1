@@ -7092,7 +7092,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (;;) {
 			await checkpoint();
 			assertSessionOpen();
-			const published = await activeHandle.publishPending();
+			// One row per task, served from the outbox page cached on the plane where it offers it.
+			const published = await (activeHandle.publishPendingCached ?? activeHandle.publishPending)();
 			if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`);
 			if (published.kind === "empty") return;
 		}

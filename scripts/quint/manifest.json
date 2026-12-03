@@ -648,6 +648,356 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/prepare-turn-census-checks.qnt",
+			"modules": [
+				{
+					"main": "prepareTurnCensusChecks",
+					"step": "step",
+					"tests": [
+						"fixClassifiesOnceTest",
+						"preFixClassifiesSixTimesTest",
+						"revocationBeforeSealRefusedTest",
+						"revocationAfterSealRefusedTest",
+						"pendingFixClassifiesOnceTest",
+						"pendingPreFixClassifiesFourTimesTest",
+						"pendingEvidenceChangeRefusedTest",
+						"pendingEvidenceChangeAcceptedByIdentityOnlyTest",
+						"pageWriteBeforeDeriveRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedAfterSeal",
+								"neverReused",
+								"neverReusedWithPending",
+								"neverAcceptedWithPending"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepFixWriter",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverWriteBeforeDeriveRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPending",
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIdentityOnly",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePending",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePagesWriter",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnoreTrust",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoOuterEnd",
+							"invariants": [
+								"noAcceptAfterWriteBeforeDerive"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"boundedClassification"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chunk-custody-checks.qnt",
+			"modules": [
+				{
+					"main": "chunkCustodyChecks",
+					"step": "step",
+					"tests": [
+						"fixOneCheckTest",
+						"preFixTwoChecksPerRowTest",
+						"lossBeforeReadRefusedBeforeTest",
+						"lossAfterCheckRefusedInsideTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedBefore",
+								"neverRefusedInside"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"boundedPreTransactionChecks"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepCheckBeforeRead",
+							"invariants": [
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoRowCheck",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRegain",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/publication-page-walk.qnt",
+			"modules": [
+				{
+					"main": "publicationPageWalk",
+					"step": "step",
+					"tests": [
+						"fixCachedTest",
+						"preFixReadPerRowTest",
+						"appendAfterReadTest",
+						"pruneBetweenTasksTest",
+						"failureRetriedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded",
+								"noPrunedServe"
+							],
+							"witnesses": [
+								"neverTwoMarkedFromOneRead",
+								"neverDrained",
+								"neverAppendPublished",
+								"neverQuarantineMarked",
+								"neverPrunedThenPublished"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWholePage",
+							"invariants": [
+								"oneRowPerTask"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleEmpty",
+							"invariants": [
+								"drained"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnkeyedCache",
+							"invariants": [
+								"noSkip"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMarkBeforeSend",
+							"invariants": [
+								"markAfterSend"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepQuarantineAtRead",
+							"invariants": [
+								"quarantineFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepBlindMark",
+							"invariants": [
+								"exactMark"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded",
+								"noPrunedServe"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/closed-retirement-resume-classification.qnt",
 			"modules": [
 				{
