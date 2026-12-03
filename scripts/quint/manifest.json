@@ -8935,7 +8935,8 @@
 								"someMemoHit",
 								"someAskBack",
 								"someEmptyAnswer",
-								"someOtherEpochSkip"
+								"someOtherEpochSkip",
+								"someExcused"
 							],
 							"samples": 2000,
 							"maxSteps": 25
@@ -8981,6 +8982,15 @@
 							"init": "initNoAskBack",
 							"invariants": [
 								"exchangeComplete"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCheckpoints",
+							"invariants": [
+								"boundedCopies"
 							],
 							"samples": 1000,
 							"maxSteps": 25
