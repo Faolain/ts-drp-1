@@ -12,11 +12,13 @@
 // Sender (room-network HISTORY_REQUEST, republishRetained): a retained request carries the requester's plane
 // summary; the answer re-offers only the rows the requester lacks, and the requester's own rows the creator
 // lacks are asked back instead of pushed whole.
+// Track 51 (g), sender: an answer to a requester missing rows reads only those rows by journal sequence, so
+// the statements it costs do not grow with the journal (model: delivery-reoffer.qnt rangeEqualsWalk).
 import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { callSite } from "./fixtures/perf-counts/counts.js";
+import { callSite, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
 import {
 	creatorDeliveryRoom,
 	envelopeDigest,
@@ -210,5 +212,66 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 			expect(copies(required(creator), required(writer)), "rows the Writer holds, re-sent").toEqual([]);
 		},
 		TEST_TIMEOUT
+	);
+});
+
+/** The retained answer's own statements (the sender's replay read path), by call site. */
+const ANSWER_SITE =
+	/republishRetained|readRetainedReplayMessage|prepareRetainedReplay|readRetainedUncoveredRows|readRetainedNativeSource|authenticateRetainedJournalRow/u;
+
+/**
+ * A room whose Writer journaled `history` rows and then missed one creator row: the statements the
+ * retained answers to its one request cost (both sides: the creator's answer and the Writer's ask-back reply).
+ * @param history - The Writer's journal rows before the missed row.
+ * @returns Statements on the answer path.
+ */
+async function answerStatements(history: number) {
+	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
+	const [creator, writer] = (await openAll(fixture)).map(required);
+	await place(required(writer), "journal", history);
+	await place(required(creator), "creator", 2, 6);
+	await fixture.network.idle();
+	let held = true;
+	fixture.network.lose(
+		({ from, to, message }) =>
+			held && from === required(creator).peerId && to === required(writer).peerId && operationId(message) === "missed-0"
+	);
+	await place(required(creator), "missed", 1, 8);
+	await fixture.network.idle();
+	const missed = required(
+		fixture.sentBy(required(creator).peerId).find(({ message }) => operationId(message) === "missed-0")
+	).digest;
+	expect(required(writer).accepted.has(missed)).toBe(false);
+	held = false;
+	let statements = 0;
+	let counting = true;
+	const restore = await installSqliteCountSeams(() => {
+		if (counting && ANSWER_SITE.test(callSite(40))) statements++;
+	});
+	try {
+		required(fixture.ports.get(1)).requestMissingRetainedHistory();
+		expect(await eventually(() => required(writer).accepted.has(missed), 20_000), "the missed row").toBe(true);
+		await sleep(1_500);
+		await fixture.network.idle();
+	} finally {
+		counting = false;
+		restore();
+	}
+	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
+	return statements;
+}
+
+describe("track 51 (g) sender: an answer reads only the rows the requester lacks", () => {
+	it(
+		"the statements an answer costs for one missed row do not grow with the journal",
+		async () => {
+			const small = await answerStatements(6);
+			const large = await answerStatements(36);
+			console.info(`TRACK_51G_ANSWER_STATEMENTS ${JSON.stringify({ small, large })}`);
+			expect(small).toBeGreaterThan(0);
+			// 30 more journal rows: a prefix walk reads each of them again (about two statements a row).
+			expect(large, `statements for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 10);
+		},
+		300_000
 	);
 });
