@@ -11,9 +11,10 @@ import { SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS, SNAPSHOT_PULL_TOTAL_MS } from "../pa
 // Before, a member's entry was released only when it disconnected, so once four connected members
 // had installed a successor the fifth was refused for the whole epoch (its install expired after
 // 120 s, again and again); every room with five or more members stalled. A member's entry is now
-// released when its serving session ends: every chunk of the manifest served to it, or its pull
-// deadline (SNAPSHOT_PULL_TOTAL_MS) passed. An idle session may be evicted for a new requester only
-// past CREATOR_MATERIAL_SESSION_IDLE_MS; an active one never is. A requester refused while four
+// released when its pull deadline (SNAPSHOT_PULL_TOTAL_MS) passes, and gives way to a new requester
+// once every chunk of the manifest has been served to it (complete; decision row 150: it keeps
+// authorizing its member until then). An idle session may be evicted for a new requester only past
+// CREATOR_MATERIAL_SESSION_IDLE_MS; an active incomplete one never is. A requester refused while four
 // sessions are active retries by itself within seconds.
 
 const hexOf = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
@@ -167,20 +168,26 @@ const served = (server: ReturnType<typeof material.createCreatorSuccessorMateria
 const authorized = (server: ReturnType<typeof material.createCreatorSuccessorMaterialServer>, index: number) =>
 	server.authorization.authorForPeer(members[index]!.peer);
 
-it("four members served to completion free their sessions: a fifth and more connected members are served", async () => {
+it("four members served to completion give way: a fifth and more connected members are served", async () => {
 	const server = serverFor();
 	for (let index = 0; index < SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index++) {
 		expect((await fetchAs(server, index)).outcome).toBe("received");
 		expect(authorized(server, index), "the member's chunk pulls are authorized during its session").toBe(members[index]!.author);
 		served(server, index, [0, 1]);
 		served(server, index, [2]);
-		expect(authorized(server, index), "a completed session is released").toBeUndefined();
+		// Decision row 150: served is not received, so the completed session still authorizes its member;
+		// it gives way to the next requester instead (below).
+		expect(authorized(server, index), "a completed session keeps authorizing its member").toBe(members[index]!.author);
 	}
 	for (let index = SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index < members.length; index++) {
 		const fifth = await fetchAs(server, index);
 		expect(fifth.outcome, `member ${index} is served after earlier sessions completed`).toBe("received");
 		expect(fifth.attempts).toBe(1);
 		served(server, index, [0, 1, 2]);
+		expect(
+			members.filter((_, other) => authorized(server, other) !== undefined).length,
+			"a new requester took one completed session's place: the table stays at its ceiling"
+		).toBe(SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS);
 	}
 });
 

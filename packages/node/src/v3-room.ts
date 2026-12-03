@@ -5392,7 +5392,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					successorServingAdopted(serving) ? server.authorization.authorForPeer(peer) : undefined,
 				isAuthorizedAuthor: (author: string): boolean => server.authorization.isAuthorizedAuthor(author),
 			}),
-			// A member's serving session ends once every chunk has been served to it (concurrent bound).
+			// A member's session is complete once every chunk has been served to it: it keeps authorizing
+			// that member, and a new requester may take its place (concurrent bound, decision row 150).
 			onServed: (peerId, indices) => server.served(peerId, indices),
 			control: (stream, bytes) =>
 				server.control(
