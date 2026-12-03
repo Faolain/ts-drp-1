@@ -1713,6 +1713,9 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				verifyReceivedVertex: (input: Parameters<typeof verifyReceivedVertex>[0]) => {counts.signatures++; return verifyReceivedVertex(input);},
 				resolveCreatorSnapshotRecoveryCloseHold: () => hooks.verify === undefined ? undefined : {verifyVertex: hooks.verify},
 				closedRetirementEqual: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
+				// The membership readback compares by components (as the classifier binding above); this exact-bytes
+				// stand-in is as strict for the images these fixtures hold.
+				closedJournalNativeObservationEqual: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
 				closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, pair => Number.parseInt(pair, 16)),
 				captureCreatorRoomHeadState: (value: unknown) => value,
 				sameCreatorRoomHead: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
