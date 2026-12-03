@@ -8772,6 +8772,12 @@
 						"fixAppendMidDrainTakesExactTest",
 						"fixWaitingCloseSkipsCaptureTest",
 						"preFixExactAfterStepTest",
+						"lazyFirstQuoteCapturesTest",
+						"lazyIdleStepCapturesNothingTest",
+						"fixIdleStepCapturesTest",
+						"lazyWaitingCloseSkipsCaptureTest",
+						"fixRolloverMeetsStepCaptureTest",
+						"lazyRolloverNeverMeetsCaptureTest",
 						"noRecheckStaleTest"
 					],
 					"checks": [
@@ -8813,6 +8819,33 @@
 							]
 						},
 						{
+							"kind": "hold",
+							"init": "initLazy",
+							"invariants": [
+								"lazyDesign"
+							],
+							"witnesses": [
+								"neverPrepared",
+								"neverExactAfterAppend",
+								"lullNeverDone"
+							],
+							"claim": "decision row 130: a lazy capture prepares the first quote after a step and never runs unused"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noIdleCapture"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"rolloverNeverMeetsStepCapture"
+							]
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
@@ -8829,6 +8862,15 @@
 							],
 							"maxSteps": 10,
 							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "initLazy",
+							"invariants": [
+								"lazyDesign"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
 						}
 					]
 				}
