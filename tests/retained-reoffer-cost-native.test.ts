@@ -67,7 +67,7 @@ const { counts, warnings, state } = vi.hoisted(() => {
 	return { counts: new Map<string, number>(), warnings: recorded, state: { counting: false } };
 });
 
-const SEND = /republishRetained|readRetainedReplayMessage|prepareRetainedReplay|readRetainedNativeSource|authenticateRetainedJournalRow/u;
+const SEND = /republishRetained|readRetainedReplayMessage|prepareRetainedReplay|readRetainedUncoveredRows|readRetainedNativeSource|authenticateRetainedJournalRow/u;
 const INGRESS = /authenticateV3Ingress|captureV3Ingress|handleV3Ingress|drainPendingIngress|appendAccepted/u;
 const role = () => {
 	const site = callSite(40);
