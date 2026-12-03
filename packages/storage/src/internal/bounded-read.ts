@@ -948,7 +948,7 @@ export function* boundedRecoveryRoleCurrencySteps(
  */
 export type RoleRevisionProof = Readonly<{
 	/** Synchronous, so a whole read it does not replace starts exactly where it always did (inside checkCurrency). */
-	proven: (released: () => boolean) => boolean;
+	proven(released: () => boolean): boolean;
 	crossCheck: boolean;
 }>;
 

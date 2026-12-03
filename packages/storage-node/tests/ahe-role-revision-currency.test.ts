@@ -107,7 +107,11 @@ const view = (reader: AheBoundedRecoveryRoleRead): string =>
 		blobs: reader.blobs.map(({ ref, bytes }) => ({ ref, bytes: Array.from(bytes) })),
 	});
 
-/** One creator quote's AHE role work: acquire, two currency checks, release. */
+/**
+ * One creator quote's AHE role work: acquire, two currency checks, release.
+ * @param store - The AHE store.
+ * @returns The lent view, as text.
+ */
 async function move(store: Store): Promise<string> {
 	const reader = await acquire(store);
 	try {

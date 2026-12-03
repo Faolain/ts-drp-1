@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type * as Revision from "../src/internal/sqlite-revision.js";
+
 // Delta OQ2b debug mode (coordinator decision B, 2026-12-03): with TS_DRP_REVISION_CROSS_CHECK=1 every
 // revision-proven answer is cross-checked by the whole read it replaces and refuses on divergence. A sound
 // revision never diverges, so each case breaks the proof on purpose: a revision frozen to one text (the currency
@@ -23,7 +25,7 @@ const state = vi.hoisted(() => {
 	return { frozen: false };
 });
 vi.mock("../src/internal/sqlite-revision.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../src/internal/sqlite-revision.js")>();
+	const actual = await importOriginal<typeof Revision>();
 	return {
 		...actual,
 		connectionRevision: (database: DatabaseSync): string =>

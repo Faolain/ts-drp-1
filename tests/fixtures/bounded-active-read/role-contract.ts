@@ -221,6 +221,8 @@ function assertWhole(reader: RoleReader, image: Image, trace: Trace): void {
 /**
  * A SQLite answer proven by the connection's exact revision (total_changes, data_version, schema_version): it reads
  * no row, only the revision statement, in at most one read transaction (none for a currency check).
+ * @param trace - The observed native evidence.
+ * @returns Whether the answer was proven by the revision alone.
  */
 function revisionAnswered(trace: Trace): boolean {
 	return (
@@ -230,7 +232,11 @@ function revisionAnswered(trace: Trace): boolean {
 		trace.reads.every((read) => typeof read.query === "string" && /pragma_data_version/iu.test(read.query))
 	);
 }
-/** A current or stale currency verdict: the whole recapture, or a revision-proven answer (no row read). */
+/**
+ * A current or stale currency verdict: the whole recapture, or a revision-proven answer (no row read).
+ * @param image - The native image the verdict is about.
+ * @param trace - The observed native evidence.
+ */
 function assertCurrencyEvidence(image: Image, trace: Trace): void {
 	if (revisionAnswered(trace)) readOnly(trace);
 	else assertRecapture(image, trace);

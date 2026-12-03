@@ -685,9 +685,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 						value: createBoundedRecoveryRoleRead(
 							result.value,
 							(steps, released) =>
-								afterBackgroundSlice(() =>
-									Promise.resolve(this.runBoundedSteps(steps, released, { revision: prove }))
-								),
+								afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(steps, released, { revision: prove }))),
 							{
 								proven: (released) => this.revisionProven(provenAt, released),
 								crossCheck: REVISION_CROSS_CHECK,
@@ -752,7 +750,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private runBoundedSteps<T>(
 		steps: Generator<BoundedReadRequest, StoreResult<T>, unknown>,
 		released?: () => boolean,
-		options?: Readonly<{ memoKey?: string; revision?: (at: string) => void }>
+		options?: Readonly<{ memoKey?: string; revision?(at: string): void }>
 	): StoreResult<T> {
 		if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
