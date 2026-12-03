@@ -8771,6 +8771,67 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/settlement-fence-sequence.qnt",
+			"modules": [
+				{
+					"main": "settlementFenceSequence",
+					"step": "step",
+					"tests": [
+						"fixIssuedTest",
+						"fixMoveAfterReadTest",
+						"preFixMoveAfterReadTest",
+						"preFixQuietTest",
+						"preFixRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"moveAheadOfReadFenceWitness"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"issuedAtOwnSequence"
+							],
+							"claim": "f19e7eae0's native check never lets a fence commit off its own sequence: the defect is the refusal, which fails the adoption"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"fenceAtItsPosition"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"fenceAtItsPosition"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }

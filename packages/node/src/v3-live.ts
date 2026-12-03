@@ -18371,6 +18371,28 @@ async function issueAuthorFence(
 		try { await readCreatorUnresolvedAcceptedWork(registration); }
 		catch { return localIssueFailure("issuance-rejected", "v3 author fence retained source custody is unavailable"); }
 	}
+	// The fence names its own sequence, and it is read here, in the fence's own slot of the plane's issue queue
+	// (enqueueLocalIssue): nothing else of this author can commit between this read and the fence's commit. The
+	// caller's fenceSequence is the position it read before queueing; own moves queued ahead of the fence (the
+	// author's own adoption does not hold them) commit first and move it on, so it is only a lower bound.
+	let fenceLineage;
+	try {
+		fenceLineage = await registration.issuanceStore.readLineage(registration.issuanceScope);
+	} catch {
+		return localIssueFailure("issuance-rejected", "v3 author fence lineage read failed");
+	}
+	if (!currentRegistration(registration)) return localIssueFailure("not-active", "v3 plane is not active");
+	const requestedFenceSequence = Reflect.get(first.operation, "fenceSequence");
+	if (
+		!NumberIsSafeInteger(fenceLineage.next) ||
+		fenceLineage.next < 0 ||
+		fenceLineage.exhausted ||
+		!NumberIsSafeInteger(requestedFenceSequence) ||
+		(requestedFenceSequence as number) < 0 ||
+		(requestedFenceSequence as number) > fenceLineage.next
+	)
+		return localIssueFailure("issuance-rejected", "v3 author fence lineage is unavailable");
+	const fenceOperation = ObjectFreeze({ action: AUTHOR_FENCE_ACTION, fenceSequence: fenceLineage.next, version: 1 });
 	// issueOneVertex owns the transactIssue call; this dedicated path supplies the atomic fence planEffect.
 	const tips = registration.index.tips();
 	if (tips.length === 0 || tips.length > registration.payload.parameters.maxDependencies) {
@@ -18392,11 +18414,11 @@ async function issueAuthorFence(
 			const preimage = decodeCanonical(pending.canonicalPreimageBytes);
 			if (
 				pending.planEffect?.kind !== "fence" ||
-				pending.authorSequence !== first.operation.fenceSequence ||
+				pending.authorSequence !== fenceOperation.fenceSequence ||
 				pending.exactCanonicalPlanBytes === undefined ||
 				!sameBytes(pending.exactCanonicalPlanBytes, encodeCanonical(plan)) ||
 				!isObject(preimage) ||
-				!sameBytes(encodeCanonical(Reflect.get(preimage, "operation")), encodeCanonical(first.operation)) ||
+				!sameBytes(encodeCanonical(Reflect.get(preimage, "operation")), encodeCanonical(fenceOperation)) ||
 				!NumberIsSafeInteger(Reflect.get(preimage, "logicalTime")) ||
 				(Reflect.get(preimage, "logicalTime") as number) < 0
 			)
@@ -18412,7 +18434,7 @@ async function issueAuthorFence(
 		input,
 		tips,
 		fenceLogicalTime,
-		first.operation,
+		fenceOperation,
 		false,
 		ObjectFreeze({ kind: "fence" as const })
 	);

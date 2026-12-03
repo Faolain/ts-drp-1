@@ -8442,9 +8442,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): boolean => {
 		if (plan === null || plan.revision !== prior.revision + 1 || plan.entries.length !== prior.entries.length)
 			return false;
+		// The plane reads a fence's own sequence in the fence's issue slot (issueAuthorFence): own moves queued ahead
+		// of it may commit first, so the lineage position read before the issue (authorSequence) is a lower bound.
 		if (effect.kind === "fence")
 			return (
-				plan.fenceSequence === authorSequence &&
+				plan.fenceSequence !== null &&
+				plan.fenceSequence >= authorSequence &&
 				prior.fenceSequence === null &&
 				plan.entries.every((entry, index) =>
 					sameSettlementEntry(entry, prior.entries[index] as RoomSettlementPlanEntry)
@@ -9168,12 +9171,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (!Number.isSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
 				throw new TypeError("v3 room settlement fence lineage is unavailable");
 			}
+			// Test seam, like __creatorFenceQuoteHold: a hook may run between this lineage read and the fence's
+			// issue (own moves of the session may commit meanwhile). Unset in production.
+			const fenceLineageRead = Reflect.get(globalThis, "__settlementFenceLineageRead");
+			if (typeof fenceLineageRead === "function")
+				await fenceLineageRead(Object.freeze({ epoch: activeHandle?.epoch, creator: input.author === roomCreatorAuthor }));
 			const fenceLogicalTime = logicalTime;
 			logicalTime += 2;
 			await issueSettlement(
 				Object.freeze([
 					Object.freeze({
 						logicalTime: fenceLogicalTime,
+						// The position read here; the plane re-reads the fence's own sequence in its issue slot, after
+						// any own move queued ahead of it (issueAuthorFence).
 						operation: Object.freeze({
 							action: "$drp.author-fence.v1",
 							fenceSequence: lineage.next,
