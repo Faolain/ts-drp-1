@@ -18,6 +18,7 @@
 //     local    = moveUser() on peer 1 until it returns (includes DRPNode's synchronous change handler);
 //     recvToVisible = gossipsub message for the object's topic at peer 2 until peer 2's Grid state shows the move;
 //     endToEnd = moveUser() call on peer 1 until peer 2's Grid state shows the move (serial: one move in flight).
+//     blsSign  = keychain.signWithBls(vertex.hash) (DRPNode's signFinalityVertices, for a finality signer), timed apart.
 // Each sample records wall (performance.now) and process on-CPU (process.cpuUsage user+system, all threads).
 import { performance } from "node:perf_hooks";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -159,7 +160,8 @@ async function objectLevel() {
 		decode: Sample[] = [],
 		verify: Sample[] = [],
 		merge: Sample[] = [],
-		remote: Sample[] = [];
+		remote: Sample[] = [],
+		blsSign: Sample[] = [];
 	const bytesPerUpdate: number[] = [];
 	const t0 = performance.now(),
 		c0 = cpuMs();
@@ -176,6 +178,12 @@ async function objectLevel() {
 		c = cpuMs();
 		vertices[0].signature = await a.keychain.signWithSecp256k1(vertices[0].hash);
 		sign.push({ wall: performance.now() - w, cpu: cpuMs() - c });
+		// DRPNode's change handler also signs a BLS finality attestation per own vertex when the node is a
+		// finality signer (signFinalityVertices); timed here on its own, not added to "remote".
+		w = performance.now();
+		c = cpuMs();
+		a.keychain.signWithBls(vertices[0].hash);
+		blsSign.push({ wall: performance.now() - w, cpu: cpuMs() - c });
 		w = performance.now();
 		c = cpuMs();
 		const bytes = Update.encode(Update.create({ vertices, attestations: [] })).finish();
@@ -205,6 +213,7 @@ async function objectLevel() {
 		moves: OBJECT_MOVES,
 		local: summarize(local),
 		sign: summarize(sign),
+		blsSign: summarize(blsSign),
 		encode: summarize(encode),
 		decode: summarize(decode),
 		verify: summarize(verify),
