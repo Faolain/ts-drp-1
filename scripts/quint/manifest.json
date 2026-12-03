@@ -8380,6 +8380,69 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/drain-replacement-supersession.qnt",
+			"modules": [
+				{
+					"main": "drainReplacementSupersession",
+					"step": "step",
+					"tests": [
+						"fixDeclinesTest",
+						"fixOtherIdentityTest",
+						"preFixInvertsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverDeclined",
+								"neverSettled"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"newestNeverDeclined"
+							],
+							"witnesses": [
+								"neverSettled"
+							],
+							"claim": "before the fix nothing is declined: the defect is the order of the carried rows"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"settledNewest"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"settledNewest"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }

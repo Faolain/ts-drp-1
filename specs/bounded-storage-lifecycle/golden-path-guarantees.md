@@ -116,6 +116,28 @@ obligations, each with its evidence in
   bounded too: a log that grows with the session is read on demand, never streamed.
 - **G28.** Worker hosting needs three-engine evidence, as any native requirement does.
 
+## Declining a superseded carried move (decision row 120)
+
+The settlement drain declines a displaced own row whose every move a newer own move of the same
+displacement identity supersedes, instead of replacing it (`declineSupersededSources` in
+packages/node/src/v3-room.ts). The rule is the hand-back listing's `supersededBy` rule, in one helper
+(`newerOwnMovesOf`): the author's newest own issued row of the identity with a later origin whose operation
+differs from the move's.
+
+- **G3.** The identity's settled value is the author's newest move that was not declined: an older move is
+  never carried to commit after a newer one (model `packages/node/formal/drain-replacement-supersession.qnt`,
+  `settledNewest`). The newest move of an identity is never declined (`newestNeverDeclined`). A row carrying
+  the move's own operation is never a supersession, so a carrier whose origin the plan no longer links cannot
+  decline its own move.
+- **G16.** The decline is persisted as the entry's `handedBack` reason `"superseded"`, a new value of a closed
+  enumeration accepted only on an entry. A reader before the change refuses the plan, so a downgrade after
+  such a write fails closed. Nothing new goes on the wire.
+- **G22.** The decline is the refused replay's one-way transition (row 97): `expire` + `handedBack`, with no
+  record. The reserve already charges every entry that may still take it at the widest reason, which is
+  unchanged (`"superseded"` encodes shorter than `"application-state-limit"`).
+- **G26.** The check reads the author's issued rows from the oldest candidate's origin, memoized across
+  installs. It runs only when the drain has an eligible own row whose moves all have an identity.
+
 ## Rolling for a Writer's own capacity (decision row 92)
 
 The creator's rollover policy forecasts each settlement Writer's own admission from the rows it admitted

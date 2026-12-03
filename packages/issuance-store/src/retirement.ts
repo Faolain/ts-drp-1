@@ -34,7 +34,7 @@ import {
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
-	type SettlementHandBackReason,
+	type SettlementEntryHandBackReason,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
 	type SettlementPlan,
 } from "./types.js";
@@ -328,11 +328,12 @@ export function issuanceLegacySettlementPlanEntriesJson(plan: SettlementPlan): s
 	);
 }
 
-// Every refused-replay hand-back reason (types.ts SettlementHandBackReason; `satisfies` keeps the list
-// complete). G22: a reserve charges a hand-back field at the widest reason's encoding.
+// Every entry hand-back reason (types.ts SettlementEntryHandBackReason: a refused replay's, or the drain's
+// supersession decline, decision row 120; `satisfies` keeps the list complete). G22: a reserve charges a
+// hand-back field at the widest reason's encoding.
 const SETTLEMENT_HAND_BACK_REASONS = {"application-state-limit": true, "admission-rejected": true,
-	"transient-exhausted": true} satisfies Record<SettlementHandBackReason, true>;
-const WIDEST_HAND_BACK_REASON = (Object.keys(SETTLEMENT_HAND_BACK_REASONS) as SettlementHandBackReason[]).reduce((widest, reason) =>
+	"transient-exhausted": true, superseded: true} satisfies Record<SettlementEntryHandBackReason, true>;
+const WIDEST_HAND_BACK_REASON = (Object.keys(SETTLEMENT_HAND_BACK_REASONS) as SettlementEntryHandBackReason[]).reduce((widest, reason) =>
 	encodeCanonical(reason).byteLength > encodeCanonical(widest).byteLength ? reason : widest);
 /** The widest `handedBack` a refused replay's hand-back can write on an entry (its fromIntent at most a safe integer). */
 const WIDEST_HANDED_BACK = Object.freeze({fromIntent: Number.MAX_SAFE_INTEGER, reason: WIDEST_HAND_BACK_REASON});

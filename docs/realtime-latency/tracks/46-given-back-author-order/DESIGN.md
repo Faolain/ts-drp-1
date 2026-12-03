@@ -288,6 +288,15 @@ rules and a `settlement-window.qnt` witness (`handedBackThriceKeepsOrigin`). Unt
 raw room API should treat a `supersededBy` whose operation equals the given-back move's own as no
 supersession, as the shipped policy does.
 
+**Update (decision row 120, fix/drain-replacement-supersession).** The scan now skips every row whose operation
+equals the move's own (`newerOwnMovesOf` in v3-room.ts), so `supersededBy` never names a stale carrier of the move
+and the residual order effect above is gone: a newer different move D behind such a carrier is named. The same
+helper now also drives a room decision, not only advice: the settlement drain declines a displaced own row that a
+newer own move of its identity supersedes (entry `expire` + handedBack `"superseded"`, no record). A stale
+carrier of an older different move whose origin the plan no longer links can still read as newer than a move
+asked for before that carrier was signed; this needs the older move to have been re-offered after the newer one
+existed, which the shipped policy's supersession check refuses. The bounded fix above would close it.
+
 ## Decision: a move in flight is newer (fix/given-back-inflight-setaside, 2026-12-02)
 
 **Defect.** The kept batch judged a given-back or kept move only against moves whose `issue()` had resolved

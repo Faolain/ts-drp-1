@@ -17,6 +17,7 @@ import {
 	settlementEntrySourceRoom,
 	type SettlementHandBackReason,
 	settlementHandBacksAtOrigin,
+	settlementMoveOrigin,
 	settlementOwnRowOrigin,
 	settlementReissueOriginsUnsettled,
 	settlementSourceContextsForEntries,
@@ -510,9 +511,11 @@ export type V3RoomSettlementStatus = Readonly<{
 		 * author's newest own issued move of the same identity with a later origin, when one exists. Offered
 		 * again as a new move, this older move would land after it, so the policy offers that newer move again
 		 * right after this one. Durable: recomputed from the plan and the issued rows at each plan write (and
-		 * after own issues), so it survives a reload. Advisory: after a move is given back three times it can
-		 * name an older carrier row of this same move (its operation equals this move's own); treat that as
-		 * no supersession (docs/realtime-latency/tracks/46-given-back-author-order/DESIGN.md, known issue).
+		 * after own issues), so it survives a reload. A row carrying this move's own operation is never named
+		 * (decision row 120: it is this move, or an older carrier of it whose origin the plan no longer links;
+		 * docs/realtime-latency/tracks/46-given-back-author-order/DESIGN.md, known issue), so a newer different
+		 * move behind such a carrier is named. The same rule declines a displaced own row in the settlement
+		 * drain (never replaced: its entry settles `expire` with handedBack reason "superseded").
 		 */
 		supersededBy?: Readonly<{ authorSequence: number; operation: Readonly<Record<string, unknown>> }>;
 	}>[];
@@ -7406,8 +7409,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		| undefined;
 	const rowIdentities = new Map<
 		number,
-		readonly Readonly<{ key: string; operation: Readonly<Record<string, unknown>> }>[]
+		readonly Readonly<{ key: string; operation: Readonly<Record<string, unknown>>; bytes: Uint8Array }>[]
 	>();
+	// The lowest row each caller of newerOwnMovesOf still reads (the hand-back listing, the drain; none:
+	// infinity): rowIdentities keeps every row from the lower of the two.
+	const supersessionFloors = { "hand-back": Number.POSITIVE_INFINITY, drain: Number.POSITIVE_INFINITY };
+	const setSupersessionFloor = (owner: keyof typeof supersessionFloors, floor: number): void => {
+		supersessionFloors[owner] = floor;
+		const lowest = Math.min(supersessionFloors["hand-back"], supersessionFloors.drain);
+		for (const sequence of [...rowIdentities.keys()]) if (sequence < lowest) rowIdentities.delete(sequence);
+	};
 	const handBackKeyOf = (record: Pick<RoomHandBack, "intent" | "sourceSequence">): string =>
 		`${record.sourceSequence}:${record.intent}`;
 	const displacementKeyOf = (operation: Readonly<Record<string, unknown>>): string | undefined => {
@@ -7422,7 +7433,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const ownRowIdentities = (
 		preimage: Uint8Array
-	): readonly Readonly<{ key: string; operation: Readonly<Record<string, unknown>> }>[] => {
+	): readonly Readonly<{ key: string; operation: Readonly<Record<string, unknown>>; bytes: Uint8Array }>[] => {
 		let operation: unknown;
 		try {
 			operation = Reflect.get(decodeCanonical(preimage) as object, "operation");
@@ -7441,11 +7452,69 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (child === null || typeof child !== "object" || Array.isArray(child)) return [];
 			const value = child as Readonly<Record<string, unknown>>;
 			const key = displacementKeyOf(value);
-			return key === undefined ? [] : [Object.freeze({ key, operation: Object.freeze(value) })];
+			return key === undefined ? [] : [Object.freeze({ key, operation: Object.freeze(value), bytes: encodeCanonical(value) })];
 		});
 	};
 	/**
-	 * Recomputes which listed hand-back records a later own move of the same identity supersedes.
+	 * Decision row 120: the one supersession rule of the hand-back listing and the settlement drain. For
+	 * each candidate move (its displacement key, its origin and its operation), the author's newest own
+	 * issued row (by origin, then sequence) of the same key whose origin is later than the candidate's and
+	 * whose operation differs from it, or undefined when there is none. A row carrying the candidate's own
+	 * operation is never a supersession: it is that move, or an older carrier of it whose origin the plan no
+	 * longer links (track 46 known issue: a pruned carrier reads as a move of its own), and a newer move
+	 * equal to it settles the same value. The issued rows' identity keys are memoized (rowIdentities), so a
+	 * call reads only the rows it has not seen; rows below both callers' floors are dropped.
+	 * @param owner - The caller (its floor).
+	 * @param plan - The durable plan (origins: settlementOwnRowOrigin).
+	 * @param candidates - The moves to judge.
+	 * @returns The lineage head read, and each candidate's superseding move, in order.
+	 */
+	const newerOwnMovesOf = async (
+		owner: keyof typeof supersessionFloors,
+		plan: RoomSettlementPlan | null,
+		candidates: readonly Readonly<{ key: string; origin: number; operation: Readonly<Record<string, unknown>> }>[]
+	): Promise<Readonly<{ head: number; newer: readonly (HandBackSupersededBy | undefined)[] }>> => {
+		const from = candidates.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...candidates.map(({ origin }) => origin)) + 1;
+		setSupersessionFloor(owner, from);
+		const head = (await issuanceStore.readLineage(settlementScope)).next;
+		if (candidates.length === 0) return Object.freeze({ head, newer: Object.freeze([]) });
+		for (let sequence = from; sequence < head; sequence++) {
+			if (rowIdentities.has(sequence)) continue;
+			const row = await issuanceStore.readIssued(settlementScope, sequence);
+			rowIdentities.set(sequence, row === null ? [] : ownRowIdentities(row.envelope.canonicalPreimageBytes));
+		}
+		const keys = new Set(candidates.map(({ key }) => key));
+		const rows: Readonly<{ key: string; origin: number; sequence: number; operation: Readonly<Record<string, unknown>>; bytes: Uint8Array }>[] = [];
+		for (const [sequence, identities] of rowIdentities) {
+			if (sequence < from || sequence >= head) continue;
+			let origin: number | undefined;
+			for (const { key, operation, bytes } of identities) {
+				if (!keys.has(key)) continue;
+				origin ??= settlementOwnRowOrigin(plan, sequence);
+				rows.push({ key, origin, sequence, operation, bytes });
+			}
+		}
+		const newer = candidates.map(({ key, origin, operation }) => {
+			const own = encodeCanonical(operation);
+			let found: (typeof rows)[number] | undefined;
+			for (const row of rows) {
+				if (row.key !== key || row.origin <= origin || sameBytes(row.bytes, own)) continue;
+				if (
+					found === undefined ||
+					row.origin > found.origin ||
+					(row.origin === found.origin && row.sequence >= found.sequence)
+				)
+					found = row;
+			}
+			return found === undefined
+				? undefined
+				: Object.freeze({ authorSequence: found.sequence, operation: found.operation });
+		});
+		return Object.freeze({ head, newer: Object.freeze(newer) });
+	};
+	/**
+	 * Recomputes which listed hand-back records a later own move of the same identity supersedes
+	 * (newerOwnMovesOf, the rule the settlement drain also declines by).
 	 * @param plan - The durable plan whose listing is about to be published.
 	 */
 	const refreshHandBackSupersession = async (plan: RoomSettlementPlan | null): Promise<void> => {
@@ -7458,14 +7527,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			} catch {
 				return [];
 			}
-			const key =
-				operation !== null && typeof operation === "object" && !Array.isArray(operation)
-					? displacementKeyOf(operation as Readonly<Record<string, unknown>>)
-					: undefined;
-			return key === undefined ? [] : [{ record, key, origin: record.originSequence ?? record.sourceSequence }];
+			if (operation === null || typeof operation !== "object" || Array.isArray(operation)) return [];
+			const move = operation as Readonly<Record<string, unknown>>;
+			const key = displacementKeyOf(move);
+			return key === undefined ? [] : [{ record, key, origin: record.originSequence ?? record.sourceSequence, operation: move }];
 		});
 		if (keyed.length === 0) {
-			rowIdentities.clear();
+			setSupersessionFloor("hand-back", Number.POSITIVE_INFINITY);
 			handBackSupersession = Object.freeze({ revision, head: -1, superseded: new Map() });
 			return;
 		}
@@ -7477,48 +7545,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				(handBackSupersession.revision === revision && handBackSupersession.head >= head))
 		)
 			return;
-		const from = Math.min(...keyed.map(({ origin }) => origin)) + 1;
-		for (const sequence of [...rowIdentities.keys()]) if (sequence < from) rowIdentities.delete(sequence);
-		for (let sequence = from; sequence < head; sequence++) {
-			if (rowIdentities.has(sequence)) continue;
-			const row = await issuanceStore.readIssued(settlementScope, sequence);
-			rowIdentities.set(sequence, row === null ? [] : ownRowIdentities(row.envelope.canonicalPreimageBytes));
-		}
-		const keys = new Set(keyed.map(({ key }) => key));
-		const newest = new Map<
-			string,
-			Readonly<{ origin: number; authorSequence: number; operation: Readonly<Record<string, unknown>> }>
-		>();
-		for (const [sequence, identities] of rowIdentities) {
-			if (sequence >= head) continue;
-			const origin = settlementOwnRowOrigin(plan, sequence);
-			for (const { key, operation } of identities) {
-				if (!keys.has(key)) continue;
-				const prior = newest.get(key);
-				if (
-					prior === undefined ||
-					origin > prior.origin ||
-					(origin === prior.origin && sequence >= prior.authorSequence)
-				)
-					newest.set(key, Object.freeze({ origin, authorSequence: sequence, operation }));
-			}
-		}
+		const judged = await newerOwnMovesOf("hand-back", plan, keyed);
 		const superseded = new Map<string, HandBackSupersededBy>();
-		for (const { record, key, origin } of keyed) {
-			const later = newest.get(key);
-			if (later !== undefined && later.origin > origin)
-				superseded.set(
-					handBackKeyOf(record),
-					Object.freeze({ authorSequence: later.authorSequence, operation: later.operation })
-				);
-		}
+		keyed.forEach(({ record }, index) => {
+			const later = judged.newer[index];
+			if (later !== undefined) superseded.set(handBackKeyOf(record), later);
+		});
 		if (
 			handBackSupersession !== undefined &&
 			(handBackSupersession.revision > revision ||
-				(handBackSupersession.revision === revision && handBackSupersession.head >= head))
+				(handBackSupersession.revision === revision && handBackSupersession.head >= judged.head))
 		)
 			return;
-		handBackSupersession = Object.freeze({ revision, head, superseded });
+		handBackSupersession = Object.freeze({ revision, head: judged.head, superseded });
 	};
 	/**
 	 * The given-back moves: the plan's unconsumed hand-back records (written with the window's expiry or
@@ -8650,6 +8689,111 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		return issued;
 	};
+	/**
+	 * Decision row 120: declines the eligible displaced own rows whose every move a newer own move of the
+	 * same identity supersedes (newerOwnMovesOf). A row with a move that has no displacement identity, or
+	 * with a move no newer move supersedes, is replaced as before (with its superseded moves too: a
+	 * replacement carries exactly its source's intents; open item), as is a split replacement already
+	 * partly issued and a source room's row. One plan CAS for all of them, retried on a moved revision.
+	 * @param start - The plan as the drain prepared it.
+	 * @param eligible - The drain's eligibility test.
+	 * @param sourceByKey - The drain's displaced sources by plan key.
+	 * @returns The plan after the declines (the same plan when none).
+	 */
+	const declineSupersededSources = async (
+		start: RoomSettlementPlan,
+		eligible: (entry: RoomSettlementPlanEntry) => boolean,
+		sourceByKey: ReadonlyMap<string, DisplacedSource>
+	): Promise<RoomSettlementPlan> => {
+		let plan = start;
+		for (let attempt = 0; ; attempt++) {
+			const candidates: Readonly<{
+				entry: RoomSettlementPlanEntry;
+				moves: readonly Readonly<{ key: string; origin: number; operation: Readonly<Record<string, unknown>> }>[];
+			}>[] = [];
+			for (const entry of plan.entries) {
+				if (!eligible(entry) || entry.replacementProgress !== undefined || settlementEntrySourceRoom(entry) !== undefined)
+					continue;
+				const source = sourceByKey.get(settlementEntryKey(entry));
+				if (source === undefined || source.sourceObjectId !== undefined || source.intents.length === 0) continue;
+				const origin = settlementOwnRowOrigin(plan, entry.sourceSequence);
+				const moves = source.intents.map((intent) => {
+					const key = displacementKeyOf(intent.operation);
+					return key === undefined ? undefined : Object.freeze({ key, origin, operation: intent.operation });
+				});
+				if (moves.some((move) => move === undefined)) continue;
+				candidates.push(Object.freeze({ entry, moves: moves as NonNullable<(typeof moves)[number]>[] }));
+			}
+			if (candidates.length === 0) {
+				setSupersessionFloor("drain", Number.POSITIVE_INFINITY);
+				return plan;
+			}
+			const judged = await newerOwnMovesOf("drain", plan, candidates.flatMap(({ moves }) => moves));
+			let index = 0;
+			const declined = new Map<string, Readonly<{ entry: RoomSettlementPlanEntry; by: HandBackSupersededBy }>>();
+			for (const { entry, moves } of candidates) {
+				const newer = moves.map(() => judged.newer[index++]);
+				if (newer.every((by) => by !== undefined))
+					declined.set(settlementEntryKey(entry), Object.freeze({ entry, by: newer[newer.length - 1]! }));
+			}
+			if (declined.size === 0) return plan;
+			// The declined chains' reissue origins leave with them (the move is settled; no record takes them).
+			const settledReissues = new Set(
+				[...declined.values()].flatMap(({ entry }) => {
+					const reissue = settlementMoveOrigin(plan, entry.sourceSequence).reissue;
+					return reissue === undefined ? [] : [reissue.reissueSequence];
+				})
+			);
+			const reissueOrigins = (plan.reissueOrigins ?? []).filter((entry) => !settledReissues.has(entry.reissueSequence));
+			const { reissueOrigins: _priorOrigins, ...kept } = plan;
+			try {
+				plan = await issuanceStore.transactWriteSettlementPlan({
+					expectedRevision: plan.revision,
+					scope: settlementScope,
+					plan: Object.freeze(
+						normalizeSettlementSourceAuthorities({
+							...kept,
+							revision: plan.revision + 1,
+							entries: Object.freeze(
+								plan.entries.map((entry) =>
+									declined.has(settlementEntryKey(entry))
+										? Object.freeze({
+												...entry,
+												disposition: "expire" as const,
+												handedBack: Object.freeze({ fromIntent: 0, reason: "superseded" as const }),
+											})
+										: entry
+								)
+							),
+							...(reissueOrigins.length === 0 ? {} : { reissueOrigins: Object.freeze(reissueOrigins) }),
+						} as RoomSettlementPlan)
+					),
+				});
+			} catch (error) {
+				const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+				if (code !== "ISSUANCE_RETRY_REQUIRED" || attempt >= V3_SETTLEMENT_REFUSAL_CAS_ATTEMPTS - 1) throw error;
+				const current = await issuanceStore.readSettlementPlan(settlementScope);
+				if (current === null) throw new TypeError("v3 room settlement plan is unavailable");
+				plan = current;
+				continue;
+			}
+			// Observation only (the "__warmProofEvent" proof hook): each declined row and the move superseding it.
+			try {
+				const observer = Reflect.get(globalThis, "__warmProofEvent");
+				if (typeof observer === "function")
+					for (const { entry, by } of declined.values())
+						observer({
+							kind: "settlement-replacement-declined-superseded",
+							sourceSequence: entry.sourceSequence,
+							supersededBy: by.authorSequence,
+						});
+			} catch {
+				/* Diagnostics never alter the drain. */
+			}
+			await refreshHandBackListing();
+			return plan;
+		}
+	};
 	const drainSettlementOutbox = async (sources: readonly DisplacedSource[]): Promise<void> => {
 		const checkpoint = createWorkCheckpoint();
 		if (sources.length === 0) {
@@ -8872,6 +9016,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			break;
 		}
+		// Decision row 120: a displaced own row whose every move a newer own move of the same identity
+		// supersedes (newerOwnMovesOf, the hand-back listing's rule) is declined, never replaced. Replaced,
+		// it could commit after that newer move (rule R can leave the newer row for a later install, whose
+		// drain replaces in sequence order) and the older move would be the identity's settled value in every
+		// replica. ONE plan CAS turns each such entry `expire` + handedBack {fromIntent 0, "superseded"}, with
+		// no hand-back record (the decline settles the move, as declineHandBack does for a given-back move)
+		// and without its chain's reissue origin; a plan another writer moved meanwhile is read again.
+		plan = await timedStage("drain.declineSuperseded", () => declineSupersededSources(plan, eligible, sourceByKey));
 		if (plan.fenceSequence === null) {
 			const lineage = await issuanceStore.readLineage(settlementScope);
 			if (!Number.isSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
