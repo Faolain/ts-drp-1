@@ -8667,8 +8667,12 @@
 					"tests": [
 						"fixAnswersFromMemoTest",
 						"fixRereadsAfterCommitTest",
+						"fixRereadsAfterReopenTest",
+						"fixTamperIsolatedTest",
 						"txnPaysPerReadTest",
-						"noRevisionAnswersStaleTest"
+						"noRevisionAnswersStaleTest",
+						"keepOnReopenAnswersStaleTest",
+						"aliasedTamperTest"
 					],
 					"checks": [
 						{
@@ -8689,6 +8693,20 @@
 						{
 							"kind": "violate",
 							"init": "initNoRevision",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnReopen",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
 							"invariants": [
 								"answersCurrent"
 							]
