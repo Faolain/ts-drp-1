@@ -1015,9 +1015,14 @@ export function createBoundedRecoveryRoleRead(
 			const verdict = (): Promise<StoreResult<CurrentRole>> => {
 				if (proof === undefined || !proof.proven(() => released)) return whole();
 				if (!proof.crossCheck) return Promise.resolve({ ok: true, value: Object.freeze({ kind: "current" }) });
-				// The proof said unchanged; any whole verdict other than current (or a release/close in between) diverges.
+				// The proof said the native image is unchanged. A whole verdict other than current diverges unless a
+				// release or close came in between, or the caller's borrowed carriers no longer hold the lent bytes (the
+				// proven path refuses those too, by the final sweep).
 				return whole().then((recaptured) =>
-					recaptured.ok || recaptured.reason === "READ_RELEASED" || recaptured.reason === "STORE_CLOSED"
+					recaptured.ok ||
+					recaptured.reason === "READ_RELEASED" ||
+					recaptured.reason === "STORE_CLOSED" ||
+					(recaptured.reason === "READ_STALE_ROLE_VIEW" && !baselineIntact(baseline))
 						? recaptured
 						: { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("ROLE_REVISION_PROOF_DIVERGED") }
 				);
