@@ -8916,6 +8916,87 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/delivery-reoffer.qnt",
+			"modules": [
+				{
+					"main": "deliveryReoffer",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someTransientRepaired",
+								"someMemoHit",
+								"someAskBack",
+								"someEmptyAnswer",
+								"someOtherEpochSkip"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"boundedCopies"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initFinalOnAnyDrop",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initContentMsgId",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initAnchorIgnored",
+							"invariants": [
+								"boundedCopies"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initNoAskBack",
+							"invariants": [
+								"exchangeComplete"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initVerifyFirst",
+							"invariants": [
+								"receiverCapped"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						}
+					]
+				}
+			]
 		}
 	]
 }
