@@ -17,7 +17,8 @@ import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
  * Counts, not time: a statement object executed for the first time is one prepare (the per-move
  * harness's rule). After the first acquisition, an owner that opts in (keepIdle; no disposable session)
  * reuses its own idle connection, so later acquisitions prepare nothing. The signing database opts in:
- * its owner has no session on the shipped path. Every other owner keeps the original contract, pinned
+ * its owner has no session on the shipped path, and so do the journal, the issuance store and the room head
+ * (native-read-reservation-steady-owners.test.ts). The AHE store and every session-bound owner keep the original contract, pinned
  * below: release closes the private connection, so a native close failure is that release's rejection. Reuse never weakens what a reservation is:
  * the exclusion is still taken fresh per acquisition, custody is re-enforced on every acquisition, and
  * an idle connection is reused only while the path still names the file it opened (else the original

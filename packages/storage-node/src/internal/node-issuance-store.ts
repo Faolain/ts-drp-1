@@ -1117,7 +1117,9 @@ class NodeIssuanceImplementation {
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
 		this.#filename = filename;
-		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session);
+		// The steady move path and every retained replay turn take this reservation: without a disposable
+		// session it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
+		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	}
 
 	// True while this store's native read reservation is held: the WAL writer lock excludes every

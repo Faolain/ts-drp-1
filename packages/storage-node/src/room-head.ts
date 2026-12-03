@@ -204,7 +204,9 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 		database.close();
 		throw cause;
 	}
-	const reservations = new SqliteNativeReadReservationOwner(filename, session);
+	// Every retained replay turn takes this reservation: without a disposable session it reuses one idle
+	// private connection (the reuse rule is the owner's; a session keeps the fresh open).
+	const reservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	let closed = false,
 		closing: Promise<void> | undefined, genesisJoined: Promise<void> | undefined;
 	const ensureOpen = (): void => {
