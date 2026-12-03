@@ -1271,6 +1271,25 @@ export function createJournalRetirementImageCapture(): Readonly<{
 export type JournalRetirementCapturedFrame = Readonly<{ table: string; key: readonly unknown[]; bytes: Uint8Array }>;
 let imageShell: Readonly<{ rowsHead: Uint8Array; scopesHead: Uint8Array }> | undefined;
 /**
+ * The prefix check's memo, per frame object: the table and primitive key values the frame last PASSED
+ * against and the encoder's bytes of `[table, key]` that check produced. A later check of the same frame
+ * object against equal values compares those bytes with the frame's CURRENT first bytes instead of
+ * encoding them again (frames are mutable, so the bytes are always compared). Keys holding a non-primitive
+ * value are never remembered. Entries die with their frames.
+ */
+const checkedFramePrefixes = new WeakMap<Uint8Array, Readonly<{ table: string; key: readonly unknown[]; prefix: Uint8Array }>>();
+const primitiveKey = (key: readonly unknown[]): boolean =>
+	key.every((value) => value === null || (typeof value !== "object" && typeof value !== "function"));
+/** The encoder's bytes of `[table, key]` for a frame, from the memo when the frame passed against the same values. */
+function framePrefix(frame: JournalRetirementCapturedFrame): Readonly<{ prefix: Uint8Array; remembered: boolean }> {
+	const known = checkedFramePrefixes.get(frame.bytes);
+	if (known !== undefined && known.table === frame.table && known.key.length === frame.key.length &&
+		known.key.every((value, index) => Object.is(value, frame.key[index])))
+		return { prefix: known.prefix, remembered: true };
+	return { prefix: encodeCanonical([frame.table, frame.key]), remembered: false };
+}
+const arrayHeads = new Map<number, Uint8Array>();
+/**
  * The exact image of a subset of one capture's frames, assembled from each frame's own row syntax
  * instead of capturing and encoding every row again.
  *
@@ -1291,11 +1310,13 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
 	const scopes: Uint8Array[] = [], rows: Uint8Array[] = [];
 	let total = 0;
 	for (const frame of frames) {
-		const prefix = encodeCanonical([frame.table, frame.key]);
+		const { prefix, remembered } = framePrefix(frame);
 		const bytes = frame.bytes;
 		if (prefix.byteLength < 2 || prefix[1] !== 0x02 || bytes.byteLength <= prefix.byteLength ||
 			bytes[0] !== prefix[0] || bytes[1] !== 0x03 ||
 			compareBytes(bytes.subarray(2, prefix.byteLength), prefix.subarray(2)) !== 0) return undefined;
+		if (!remembered && primitiveKey(frame.key))
+			checkedFramePrefixes.set(bytes, Object.freeze({ table: frame.table, key: Object.freeze([...frame.key]), prefix }));
 		const row = bytes.subarray(prefix.byteLength);
 		(frame.table === "scopes" ? scopes : rows).push(row);
 		total += row.byteLength;
@@ -1312,8 +1333,14 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
 		return Object.freeze({ rowsHead: shell.slice(0, at), scopesHead: shell.slice(at + 1, shell.byteLength - 1) });
 	})();
 	const arrayHead = (count: number): Uint8Array => {
+		const known = arrayHeads.get(count);
+		if (known !== undefined) return known;
 		const nulls = encodeCanonical(new Array<null>(count).fill(null), { maxItems: Math.max(1, count) });
-		return nulls.subarray(0, nulls.byteLength - count);
+		const head = nulls.slice(0, nulls.byteLength - count);
+		// Bounded: the counts of the last few images (the rows head changes with every appended row).
+		if (arrayHeads.size >= 16) arrayHeads.delete(arrayHeads.keys().next().value!);
+		arrayHeads.set(count, head);
+		return head;
 	};
 	const rowsHead = arrayHead(rows.length), scopesHead = arrayHead(scopes.length);
 	const length = imageShell.rowsHead.byteLength + rowsHead.byteLength + imageShell.scopesHead.byteLength +

@@ -669,7 +669,9 @@ function deriveResidualEntry(
 			throw new Error("journal residual image diverged from a full native capture");
 		countResidualCrossCheck();
 	}
-	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames);
+	// The kept frames are this memo's own, the new ones were just encoded here: no copies.
+	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames,
+		undefined, true);
 }
 /**
  * Inside a source-bound append's write transaction, after its writes (decision row 128): the postimage entry
@@ -731,7 +733,9 @@ function deriveAppendedEntry(
 			throw new Error("journal appended image diverged from a full native capture");
 		countAppendCrossCheck();
 	}
-	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames);
+	// The kept frames are this memo's own, the new ones were just encoded here: no copies.
+	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames,
+		undefined, true);
 }
 /**
  * After a source-bound append commits (decision row 128): the committed rows are exactly the rows `derived`

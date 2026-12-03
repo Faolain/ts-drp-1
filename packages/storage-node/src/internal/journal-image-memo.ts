@@ -124,13 +124,18 @@ export class JournalRetirementImageMemo {
 	 * @param image - The finished frozen image.
 	 * @param frames - The frames that capture produced, when requested.
 	 * @param currency - The currency of the committed rows captured, if they were committed.
+	 * @param ownedFrames - The frames are already private to this memo (frames of its own entries, and frames
+	 * the store itself just encoded and hands to nobody else), so they are kept as they are, without copies.
+	 * A derivation passes them so that a kept frame stays the same object from entry to entry (the image
+	 * codec's prefix check remembers frames by object).
 	 */
 	public remember(
 		objectId: string,
 		rows: readonly JournalImageRowKey[],
 		image: LiveJournalRetirementImage,
 		frames: readonly Uint8Array[] | undefined,
-		currency?: JournalImageCurrency
+		currency?: JournalImageCurrency,
+		ownedFrames = false
 	): Readonly<JournalImageEntry> | undefined {
 		const prior = this.#entries.get(objectId);
 		this.#currencies.delete(objectId);
@@ -143,7 +148,7 @@ export class JournalRetirementImageMemo {
 			bytes += ROW_OVERHEAD;
 			for (const value of row) bytes += VALUE_OVERHEAD + valueBytes(value);
 		}
-		const copies = frames?.map((frame) => frame.slice());
+		const copies = ownedFrames ? frames?.slice() : frames?.map((frame) => frame.slice());
 		for (const frame of copies ?? []) bytes += VALUE_OVERHEAD + frame.byteLength;
 		if (bytes > this.#maxBytes) return undefined;
 		const entry: JournalImageEntry = Object.freeze({ rows: Object.freeze([...rows]), image,
