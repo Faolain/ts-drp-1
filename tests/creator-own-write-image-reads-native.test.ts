@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 
+import { callSite } from "./fixtures/perf-counts/counts.js";
+
 // Delta program Q1 (packages/storage-node/formal/journal-own-append-image.qnt; coordinator 2026-12-03: "the journal
 // post-image and post-commit readback after our own append ... become the own delta applied inside the write
 // transaction and only after commit (row 91's form, under D-Q)"). Every source-bound append to the live journal (a
@@ -45,7 +47,10 @@ const count = (database: object | undefined, rows: number, sql = ""): void => {
 	if (selected === undefined || current === undefined) return;
 	if (current.committed) current.after += rows;
 	else current.inWrite += rows;
-	const site = `${current.committed ? "after" : "inWrite"} ${sql.replace(/\s+/gu, " ").slice(0, 140)}`;
+	// OWN_WRITE_STACKS=1: the site also names the calling code (diagnosis only).
+	const site = `${current.committed ? "after" : "inWrite"} ${sql.replace(/\s+/gu, " ").slice(0, 100)}${
+		process.env.OWN_WRITE_STACKS === "1" ? ` @ ${callSite(7)}` : ""
+	}`;
 	current.sites.set(site, (current.sites.get(site) ?? 0) + rows);
 };
 
@@ -161,7 +166,7 @@ it("an own journal append scans no image row in its write, and no more after it 
 					return sum;
 				}, new Map<string, number>())]
 					.sort((x, y) => y[1] - x[1])
-					.slice(0, 6)
+					.slice(0, process.env.OWN_WRITE_STACKS === "1" ? 14 : 6)
 					.map(([site, rows]) => [site, rows / Math.max(1, mature.length)])
 			),
 			byEpoch: [...new Set(selected.map((a) => a.epoch))].map((epoch) => {
