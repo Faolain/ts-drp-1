@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { describe, expect, it } from "vitest";
@@ -24,6 +25,7 @@ function fixture(bounds: Readonly<{ maxObjectGenerations: number; maxClosureRefe
 	const key = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 	const context = { compareBytes, hashDomain, registry, AHE_BOUNDED_READ_LIMITS: bounds,
 		decodeCanonical: (bytes: Uint8Array) => { const k = key(bytes); counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1); return decodeCanonical(bytes); },
+		decodeCanonicalExactness: (bytes: Uint8Array) => { const k = key(bytes); counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1); return decodeCanonicalExactness(bytes); },
 		encodeCanonical: (value: unknown) => { counts.encodes++; return encodeCanonical(value as Parameters<typeof encodeCanonical>[0]); },
 		openCanonicalLatchedAclSnapshot: (input: Parameters<typeof openCanonicalLatchedAclSnapshot>[0]) => { counts.acl++; return openCanonicalLatchedAclSnapshot(input); } };
 	const js = ts.transpileModule(`${declarations}\n({reader:createCreatorCanonicalSyntaxReader, fresh:validateCreatorSnapshotData});`,

@@ -22,6 +22,7 @@ import {
 	type LongRoomOptions,
 	type ObservedEvent,
 	type RoleEndpoint,
+	type SealRace,
 	type StoreCensus,
 	toBase64,
 	type WireOffer,
@@ -74,6 +75,17 @@ export interface RoleEnvironment {
 	subscribe?(listener: (event: Readonly<Record<string, unknown>>) => void): () => void;
 	/** Recipient: carries one material request to the creator's `dispatch`. */
 	relay?(request: string): Promise<string[]>;
+	/**
+	 * `false` opens the session without its scheduled lull (the driver calls every lull itself);
+	 * omitted, the session takes the SDK default (on, since the owner's decision of 2026-11-22).
+	 */
+	readonly scheduledLull?: false;
+	/**
+	 * The transport also offers the single retained request (`requestMissingRetainedHistory`), as the
+	 * shipped RoomNetwork does; both request kinds are counted by `retainedRequests()`. Without it the
+	 * transport keeps only the scheduled `requestRetainedHistory` (counted too).
+	 */
+	readonly singleRetainedRequest?: boolean;
 }
 
 export interface LongRoomHost {
@@ -398,6 +410,8 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	track.heads.add(floor);
 	let ingress: ((message: Message) => void) | undefined;
 	let topic: string | undefined;
+	// Observation only: how often the room asked its transport for retained history, by kind.
+	const retainedRequests = { scheduled: 0, single: 0 };
 	const accepted = new Set<string>();
 	const acceptedOrder: string[] = [];
 	const acknowledged = new Map<string, () => void>();
@@ -418,6 +432,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		migrationDatabaseNamespace: name,
 		initialLogicalTime: 3,
 		objectId,
+		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
 		publicKeyBytes: ed25519.getPublicKey(identity.seed),
 		roomHeadAuthority: floor,
 		signRegisteredVertexDigest: (digest: Uint8Array) => Promise.resolve(ed25519.sign(digest, identity.seed)),
@@ -436,7 +451,16 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				openEphemeral: () => {
 					throw new TypeError("CANVAS_CHAT_LULL_EPHEMERAL_UNUSED");
 				},
-				requestRetainedHistory: () => undefined,
+				requestRetainedHistory: () => {
+					retainedRequests.scheduled++;
+				},
+				...(env.singleRetainedRequest === true
+					? {
+							requestMissingRetainedHistory: () => {
+								retainedRequests.single++;
+							},
+						}
+					: {}),
 				setRetainedPublisher: () => undefined,
 				setIngressHandler: (selectedTopic: string, handler: (message: Message) => void) => {
 					topic = selectedTopic;
@@ -681,21 +705,49 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			unsubscribe();
 			const pendingAtDelivery = settledAt === undefined;
 			const deliveredAt = performance.now();
+			// Decision row 118: the lull's maintenance step boundaries ("recovery-pool-lull-step" of a
+			// pass or the ledger decision; not the readiness capture, which runs in the last step's
+			// slot) that started between the delivery and the last delivered row's admission.
+			const events = env.events ?? [];
+			const deliveredIndex = events.length;
+			const steps = (from: number, to: number): number =>
+				events.slice(from, to).filter((event) => event.kind === "recovery-pool-lull-step" && event.step !== "capture")
+					.length;
+			let settledIndex: number | undefined;
+			void lull.then(
+				() => (settledIndex = events.length),
+				() => (settledIndex = events.length)
+			);
 			const remote =
 				rows.length === 0
 					? undefined
 					: deliver(rows).then((ms) => ({
 							ms,
 							settledAfterLull: settledAt === undefined ? false : performance.now() >= settledAt,
+							stepsBeforeAdmission: steps(deliveredIndex, events.length),
 						}));
-			const localIssuedDuringLull = settledAt === undefined;
-			const localStarted = performance.now();
-			const local = room
-				.issue(operationFor(options.app, index, epoch, ordinal))
-				.then(() => ({ ms: performance.now() - localStarted, settledAt: performance.now() }));
+			// The creator's own move: with the delivery (a step in flight), or once the delivered rows were
+			// admitted (`lullLocalAfter: "remote"`). Its step boundaries count from its own issue.
+			let localIssuedDuringLull = settledAt === undefined;
+			const issueLocal = async () => {
+				localIssuedDuringLull = settledAt === undefined;
+				const issuedIndex = events.length;
+				const localStarted = performance.now();
+				await room.issue(operationFor(options.app, index, epoch, ordinal));
+				return {
+					ms: performance.now() - localStarted,
+					settledAt: performance.now(),
+					issuedIndex,
+					stepsBeforeAdmission: steps(issuedIndex, events.length),
+				};
+			};
+			const local =
+				options.lullLocalAfter === "remote" && remote !== undefined ? remote.then(issueLocal) : issueLocal();
 			const [result, remoteResult, localResult] = await Promise.all([lull, remote, local]);
 			const lullEnd = settledAt ?? performance.now();
+			const lullStepsAfterDelivery = steps(deliveredIndex, settledIndex ?? events.length);
 			return {
+				lullStepsAfterDelivery,
 				ms: lullEnd - started,
 				kind: kindOf(result),
 				selected,
@@ -703,11 +755,98 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				deliveredAfterMs: deliveredAt - started,
 				localIssuedDuringLull,
 				remote: remoteResult ?? null,
-				local: { ms: localResult.ms, settledAfterLull: localResult.settledAt >= lullEnd },
+				local: {
+					ms: localResult.ms,
+					settledAfterLull: localResult.settledAt >= lullEnd,
+					stepsBeforeAdmission: localResult.stepsBeforeAdmission,
+					lullStepsAfterIssue: steps(localResult.issuedIndex, settledIndex ?? events.length),
+				},
 				accepted: acceptedOrder.slice(mark),
 			};
 		},
+		// A rollover that arrives mid-lull. The lull starts; inside its first retirement selection
+		// (its boundary entered, a pass in flight) the seal of `epoch` is requested synchronously,
+		// from the observer, and both are joined. Counted from this role's event list, between the
+		// request and the lull's settlement (the seal waits behind the lull in the room's lifecycle
+		// FIFO): the lull's boundaries that started then ("recovery-pool-lull-step") and those at
+		// which the waiting close was already clean; then, until the seal returned, the close's own
+		// retirement selections and inline turnovers.
+		lullRacingSeal: async (epoch: number): Promise<SealRace> => {
+			const events = env.events ?? [];
+			const count = (
+				from: number,
+				to: number,
+				kind: string,
+				where: (event: Readonly<Record<string, unknown>>) => boolean = () => true
+			) => events.slice(from, to).filter((event) => event.kind === kind && where(event)).length;
+			// Assigned from the observer and the lull's settlement (casts keep them unnarrowed).
+			let settledAt = undefined as number | undefined;
+			let settledIndex = 0;
+			let request = undefined as Readonly<{ index: number; at: number; pending: boolean }> | undefined;
+			let sealed = undefined as ReturnType<typeof room.sealEpoch> | undefined;
+			const requestSeal = (): void => {
+				if (sealed !== undefined) return;
+				request = { index: events.length, at: performance.now(), pending: settledAt === undefined };
+				sealed = room.sealEpoch();
+				sealed.catch(() => undefined);
+			};
+			const unsubscribe =
+				env.subscribe?.((event) => {
+					if (event.kind === "closed-retirement-selection") requestSeal();
+				}) ?? ((): void => undefined);
+			let result: unknown;
+			try {
+				result = await room.maintainRecoveryPool();
+			} finally {
+				settledAt = performance.now();
+				settledIndex = events.length;
+				unsubscribe();
+			}
+			const entered = sealed !== undefined;
+			requestSeal();
+			const closed = await required(sealed);
+			const done = performance.now();
+			const at = required(request);
+			if (!closed.ok || closed.epoch !== epoch)
+				throw new TypeError(`CANVAS_CHAT_LULL_SEAL_REFUSED ${JSON.stringify(closed)}`);
+			const lullEnd = at.pending ? settledIndex : at.index;
+			const step = "recovery-pool-lull-step";
+			return {
+				lull: kindOf(result),
+				entered,
+				pendingAtRequest: at.pending,
+				selectionsAfterRequest: count(at.index, lullEnd, "closed-retirement-selection"),
+				stepsAfterRequest: count(at.index, lullEnd, step),
+				cleanStepsAfterRequest: count(at.index, lullEnd, step, (event) => event.closeClean === true),
+				cleanStepKinds: events
+					.slice(at.index, lullEnd)
+					.filter((event) => event.kind === step && event.closeClean === true)
+					.map((event) => String(event.step)),
+				sealSelections: count(lullEnd, events.length, "closed-retirement-selection"),
+				sealInlineTurnovers: count(lullEnd, events.length, "creator-close-inline-turnover"),
+				waitedMs: at.pending ? Math.max(0, required(settledAt) - at.at) : 0,
+				sealMs: done - at.at,
+			};
+		},
 		accepted: async (from: number) => acceptedOrder.slice(from),
+		retainedRequests: () => ({ ...retainedRequests }),
+		// Pushes `copies` copies of each row into this room's gossip ingress in one synchronous burst and
+		// does not wait for admission: past the plane's bounded input queue the copies are refused.
+		inject: (rows: readonly WireRow[], copies: number) => {
+			for (let copy = 0; copy < copies; copy++)
+				for (const row of rows)
+					required(ingress)(
+						Message.create({
+							objectId: required(topic),
+							sender: peers[1 - index],
+							type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+							data: V3Envelope.encode({
+								canonicalPreimage: fromBase64(row.preimage),
+								signature: fromBase64(row.signature),
+							}).finish(),
+						})
+					);
+		},
 		census: () => host.census(name),
 		drainEvents: async () => {
 			const events = env.events ?? [];

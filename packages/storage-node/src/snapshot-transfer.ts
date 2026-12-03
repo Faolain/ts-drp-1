@@ -31,9 +31,11 @@ import { realpathSync } from "node:fs";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
+import { afterBackgroundSlice } from "./internal/host-slice.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
+import { RevisionReadMemo } from "./internal/sqlite-revision.js";
 import { cachedStatement, iterationStatement } from "./internal/sqlite-statement-cache.js";
 
 export interface NodeSnapshotQuarantineStoreOptions {
@@ -740,6 +742,26 @@ export function createNodeSnapshotQuarantineStore(
 		void query.sourceSQL;
 		return Object.freeze({ imageDigest, scopeCount: count, chunkCount, metadataBytes, scopes: Object.freeze(scopes) });
 	};
+	// Pure admission reads (retirement admission image, recovery role inventory, recovery status),
+	// remembered at the exact revision of the read transaction that produced them and answered without a
+	// transaction only while the connection's revision is unchanged (RevisionReadMemo.probe).
+	const admissionReads = new RevisionReadMemo(64, 1024 * 1024);
+	const remembered = <Result>(key: string, read: () => Result): Result => {
+		const hit = admissionReads.probe<Result>(database, key);
+		if (hit !== undefined) return hit.value;
+		return runTransaction(
+			database,
+			() => {
+				admissionReads.begin(database);
+				try {
+					return admissionReads.load(key, read);
+				} finally {
+					admissionReads.end();
+				}
+			},
+			"readonly"
+		);
+	};
 	let closed = false;
 	let terminated = false;
 	let closing: Promise<void> | undefined;
@@ -748,11 +770,13 @@ export function createNodeSnapshotQuarantineStore(
 		try { session?.assertCurrent(); } catch (primary) { return Promise.reject(primary); }
 		if (closed) return Promise.reject(failure("closed", "snapshot quarantine store is closed"));
 		const selected = tail
-			.then(() => {
-				session?.assertCurrent();
-				if (terminated) throw failure("closed", "snapshot quarantine store is closed");
-				return operation();
-			})
+			.then(() =>
+				afterBackgroundSlice(() => {
+					session?.assertCurrent();
+					if (terminated) throw failure("closed", "snapshot quarantine store is closed");
+					return operation();
+				})
+			)
 			.catch((error: unknown) => {
 				if (isError(error)) throw error;
 				throw failure("storage-failed", "Node snapshot quarantine operation failed", error);
@@ -1415,20 +1439,14 @@ export function createNodeSnapshotQuarantineStore(
 			const objectId = snapshotQuarantineContract.captureRecoveryRoleObject(input),
 				signal = options.signal;
 			throwIfAborted(signal);
-			return schedule(() =>
-				runTransaction(
-					database,
-					() => {
-						throwIfAborted(signal);
-						const captured = roleInventory(objectId),
-							custody = Object.freeze({});
-						throwIfAborted(signal);
-						inventories.set(custody, Object.freeze({ objectId, ...captured }));
-						return Object.freeze({ custody, ...captured });
-					},
-					"readonly"
-				)
-			);
+			return schedule(() => {
+				throwIfAborted(signal);
+				const captured = remembered(`role-inventory:${objectId}`, () => roleInventory(objectId)),
+					custody = Object.freeze({});
+				throwIfAborted(signal);
+				inventories.set(custody, Object.freeze({ objectId, ...captured }));
+				return Object.freeze({ custody, ...captured });
+			});
 		});
 	const reconcileRecoveryRoles: NonNullable<
 		SnapshotRecoveryStore<SnapshotVerificationReceipt>["reconcileRecoveryRoles"]
@@ -1908,16 +1926,10 @@ export function createNodeSnapshotQuarantineStore(
 		promiseCapture(() => {
 			const signal = options.signal;
 			throwIfAborted(signal);
-			return schedule(() =>
-				runTransaction(
-					database,
-					() => {
-						throwIfAborted(signal);
-						return ownerStatus(database);
-					},
-					"readonly"
-				)
-			);
+			return schedule(() => {
+				throwIfAborted(signal);
+				return remembered("recovery-status", () => ownerStatus(database));
+			});
 		});
 
 	const openScope = (
@@ -2386,17 +2398,14 @@ export function createNodeSnapshotQuarantineStore(
 		promiseCapture(() => {
 			const objectId = snapshotRetirementContract.captureObject(input);
 			return schedule(() => {
-				const captured = runTransaction(
-					database,
-					() =>
-						Object.freeze({
-							control: readControl(objectId),
-							image: nativeImage(objectId),
-							...(ownerStatus(database).classificationIntent?.objectId === objectId
-								? { classificationSource: nativeImage(objectId, true) }
-								: {}),
-						}),
-					"readonly"
+				const captured = remembered(`admission-image:${objectId}`, () =>
+					Object.freeze({
+						control: readControl(objectId),
+						image: nativeImage(objectId),
+						...(ownerStatus(database).classificationIntent?.objectId === objectId
+							? { classificationSource: nativeImage(objectId, true) }
+							: {}),
+					})
 				);
 				return captured;
 			});

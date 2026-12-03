@@ -32,6 +32,63 @@ export interface LongRoomOptions {
 	readonly lullMoves: number;
 	/** Close and reopen both roles from their persisted stores after this epoch (1-based). */
 	readonly reopenAfter?: number;
+	/**
+	 * Both roles' lulls run only after the epochs (1-based) that are multiples of this (default 1,
+	 * every epoch). 2 is the active continued-play cadence: one maintenance step per two rollovers.
+	 * A skipped lull is recorded as "skipped".
+	 */
+	readonly lullEvery?: number;
+	/**
+	 * On the epochs whose lulls run (see `lullEvery`), the creator first starts one more lull
+	 * right before its seal and requests the seal while that lull is still running (once its
+	 * retirement selection is observed): a rollover that arrives mid-lull. See `SealRace`.
+	 */
+	readonly lullRacesSeal?: boolean;
+	/**
+	 * When the creator's own lull move is issued (`lullMoves` > 0): "delivery" (default), together
+	 * with the delivery of the Writer's rows, while a lull step is in flight; "remote", once those
+	 * rows were admitted, as a player who answers the other's moves (the endurance driver's order).
+	 */
+	readonly lullLocalAfter?: "delivery" | "remote";
+}
+
+/** A seal requested while the creator's lull runs (`lullRacesSeal`). Observation only. */
+export interface SealRace {
+	/** The racing lull's result. */
+	readonly lull: string;
+	/** The lull's retirement selection was observed before the seal was requested. */
+	readonly entered: boolean;
+	/** The lull had not settled when the seal was requested. */
+	readonly pendingAtRequest: boolean;
+	/** The creator's retirement selections after the seal request and before the lull settled:
+	 * passes the rollover waited behind. */
+	readonly selectionsAfterRequest: number;
+	/** The lull's boundaries ("recovery-pool-lull-step": a pass, the ledger decision, the
+	 * readiness capture) that started after the seal request, before the lull settled. */
+	readonly stepsAfterRequest: number;
+	/** Of those, the ones at which the waiting close was already clean (work it did not need). */
+	readonly cleanStepsAfterRequest: number;
+	readonly cleanStepKinds: readonly string[];
+	/** Retirement selections after the lull settled and until the seal returned (the close's own). */
+	readonly sealSelections: number;
+	/** Inline pool turnovers of the waiting close ("creator-close-inline-turnover"). */
+	readonly sealInlineTurnovers: number;
+	/** Milliseconds from the seal request until the lull settled. */
+	readonly waitedMs: number;
+	/** Milliseconds from the seal request until the seal returned. */
+	readonly sealMs: number;
+}
+
+/** Host tasks while one role's lull ran, from a measuring host (`RunHooks.probeLulls`). Observation only. */
+export interface LullTasks {
+	/** Turns of a setImmediate chain that ran throughout the lull. */
+	readonly turns: number;
+	/** The longest gap between two of its turns (ms): the longest host task while the lull ran. */
+	readonly longestTaskMs: number;
+	/** Gaps longer than 16 ms. */
+	readonly tasksOver16: number;
+	/** The background lane's own slices over its task bound during the lull, where reported. */
+	readonly slicesOverBound?: number;
 }
 
 export type StoreCensus = Readonly<Record<string, readonly [rows: number, bytes: number]>>;
@@ -71,6 +128,22 @@ export interface LullIngress {
 	/** The last delivered row's acceptance, and the local move's, settled after the lull. */
 	readonly remoteSettledAfterLull: boolean | null;
 	readonly localSettledAfterLull: boolean;
+	/**
+	 * Decision row 118 (amended): the lull's maintenance step boundaries (a pass or the ledger
+	 * decision) that started after the creator's own move was issued and before it was accepted
+	 * (0: accepted before the next step's boundary).
+	 */
+	readonly localStepsBeforeAdmission: number;
+	/** The lull's maintenance step boundaries that started after the local move was issued, until it settled. */
+	readonly lullStepsAfterLocalIssue: number;
+	/**
+	 * Decision row 118: the lull's maintenance step boundaries (a pass or the ledger decision) that
+	 * started after the delivery and before the last delivered row was admitted (0: admitted before
+	 * the next step's boundary).
+	 */
+	readonly remoteStepsBeforeAdmission: number | null;
+	/** The lull's maintenance step boundaries that started after the delivery, until it settled. */
+	readonly lullStepsAfterDelivery: number;
 	/** Creator acceptance order of this step: "r<i>" = i-th delivered row, "l" = local move. */
 	readonly order: readonly string[];
 	/** The Writer recipient's issue time of each delivered row (before the lull started). */
@@ -102,6 +175,11 @@ export interface EpochRecord {
 	/** The creator's proof events per window. */
 	readonly windows: Readonly<{ seal: WindowEvents; adopt: WindowEvents; lull: WindowEvents; other: WindowEvents }>;
 	readonly lullIngress?: LullIngress;
+	/** `lullRacesSeal`: the seal of this epoch was requested while a creator lull ran. The seal
+	 * window then also holds that lull's events; this record splits them. */
+	readonly sealRace?: SealRace;
+	/** Host tasks while each role's lull ran (`RunHooks.probeLulls`). */
+	readonly lullTasks?: Readonly<{ creator?: LullTasks; recipient?: LullTasks }>;
 	/** Both roles were closed and reopened from their persisted stores after this epoch. */
 	readonly reopened?: Readonly<{ ms: number; state: boolean; authority: number | null }>;
 	/** Whatever the platform's `sample` hook returned after this epoch (e.g. long tasks). */
@@ -140,8 +218,15 @@ export interface LullWithIngressResult {
 	readonly pendingAtDelivery: boolean;
 	readonly deliveredAfterMs: number;
 	readonly localIssuedDuringLull: boolean;
-	readonly remote: Readonly<{ ms: number; settledAfterLull: boolean }> | null;
-	readonly local: Readonly<{ ms: number; settledAfterLull: boolean }>;
+	readonly remote: Readonly<{ ms: number; settledAfterLull: boolean; stepsBeforeAdmission: number }> | null;
+	readonly local: Readonly<{
+		ms: number;
+		settledAfterLull: boolean;
+		stepsBeforeAdmission: number;
+		lullStepsAfterIssue: number;
+	}>;
+	/** The lull's maintenance step boundaries (a pass or the ledger decision) that started after the delivery. */
+	readonly lullStepsAfterDelivery: number;
 	/** Hex digests this role accepted during the step, in acceptance order. */
 	readonly accepted: readonly string[];
 }
@@ -175,12 +260,20 @@ export interface RoleEndpoint {
 	/** Decision B: a reopened Writer confirms the creator's statement; returns the room's verdict. */
 	confirmCurrent?(statement: unknown): Promise<string>;
 	/** `maintainRecoveryPool()`: wall time and result kind. */
-	lull(): Promise<Readonly<{ ms: number; kind: string }>>;
+	lull(): Promise<Readonly<{ ms: number; kind: string; tasks?: LullTasks }>>;
 	/** Creator: `maintainRecoveryPool()` with `rows` delivered and one local move (`ordinal`)
 	 * issued while it runs, both joined; see long-room-core.ts. */
 	lullWithIngress(rows: readonly WireRow[], epoch: number, ordinal: number): Promise<LullWithIngressResult>;
+	/** Creator: starts `maintainRecoveryPool()`, requests the seal of `epoch` while it runs (once
+	 * its retirement selection is observed) and joins both; see long-room-core.ts. */
+	lullRacingSeal?(epoch: number): Promise<SealRace>;
 	/** Hex digests of every vertex this role accepted, in acceptance order, from index `from`. */
 	accepted(from: number): Promise<string[]>;
+	/** How often the room asked its transport for retained history: scheduled (`requestRetainedHistory`)
+	 * and single (`requestMissingRetainedHistory`, offered only with `singleRetainedRequest`). */
+	retainedRequests?(): Readonly<{ scheduled: number; single: number }>;
+	/** Pushes `copies` copies of each row into this room's gossip ingress at once, without waiting. */
+	inject?(rows: readonly WireRow[], copies: number): void;
 	census(): Promise<StoreCensus>;
 	/** This role's observer events since the previous drain. */
 	drainEvents(): Promise<ObservedEvent[]>;
@@ -281,8 +374,15 @@ export async function driveLongRoom(
 			await sameState();
 			if (hooks.settleMs !== undefined) await sleep(hooks.settleMs);
 			const other = [...(await creator.drainEvents())];
+			const lullDue = (epoch + 1) % (options.lullEvery ?? 1) === 0;
 			stage = "seal";
-			const seal = await creator.seal(epoch);
+			let seal: number;
+			let sealRace: SealRace | undefined;
+			if (options.lullRacesSeal === true && lullDue) {
+				if (creator.lullRacingSeal === undefined) throw new TypeError("CANVAS_CHAT_LULL_RACE_UNSUPPORTED");
+				sealRace = await creator.lullRacingSeal(epoch);
+				seal = sealRace.sealMs;
+			} else seal = await creator.seal(epoch);
 			const sealEvents = await creator.drainEvents();
 			stage = "adopt";
 			const adopt = await creator.adopt();
@@ -297,9 +397,10 @@ export async function driveLongRoom(
 			other.push(...(await creator.drainEvents()));
 
 			stage = "creator-lull";
-			let creatorLull: Readonly<{ ms: number; kind: string }>;
+			let creatorLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }>;
 			let lullIngress: LullIngress | undefined;
-			if (options.lullMoves === 0) creatorLull = await creator.lull();
+			if (!lullDue) creatorLull = { ms: 0, kind: "skipped" };
+			else if (options.lullMoves === 0) creatorLull = await creator.lull();
 			else {
 				// Moves that arrive while the creator's lull runs (G23): the Writer recipient's
 				// moves are issued first, then handed to the creator's ingress once its lull has
@@ -351,6 +452,10 @@ export async function driveLongRoom(
 					fifo: reportedRows.every((value, index) => index === 0 || value > (reportedRows[index - 1] ?? -1)),
 					remoteSettledAfterLull: step.remote?.settledAfterLull ?? null,
 					localSettledAfterLull: step.local.settledAfterLull,
+					localStepsBeforeAdmission: step.local.stepsBeforeAdmission,
+					lullStepsAfterLocalIssue: step.local.lullStepsAfterIssue,
+					remoteStepsBeforeAdmission: step.remote?.stepsBeforeAdmission ?? null,
+					lullStepsAfterDelivery: step.lullStepsAfterDelivery,
 					order: step.accepted.flatMap((digest) => {
 						const index = rows.findIndex((row) => row.digest === digest);
 						if (index >= 0) return [`r${index}`];
@@ -364,7 +469,9 @@ export async function driveLongRoom(
 			}
 			const lullEvents = await creator.drainEvents();
 			stage = "recipient-lull";
-			const recipientLull = await recipient.lull();
+			const recipientLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }> = lullDue
+				? await recipient.lull()
+				: { ms: 0, kind: "skipped" };
 			// The local lull move reaches the recipient before the census and the next epoch.
 			if (lullIngress !== undefined) {
 				const deliveries: number[] = [];
@@ -418,13 +525,22 @@ export async function driveLongRoom(
 					other: windowEvents(other),
 				},
 				...(lullIngress === undefined ? {} : { lullIngress }),
+				...(sealRace === undefined ? {} : { sealRace }),
+				...(creatorLull.tasks === undefined && recipientLull.tasks === undefined
+					? {}
+					: {
+							lullTasks: {
+								...(creatorLull.tasks === undefined ? {} : { creator: creatorLull.tasks }),
+								...(recipientLull.tasks === undefined ? {} : { recipient: recipientLull.tasks }),
+							},
+						}),
 				...(reopened === undefined ? {} : { reopened }),
 				...(sample === undefined ? {} : { sample }),
 			};
 			epochs.push(record);
 			hooks.write?.(record);
 			hooks.log?.(
-				`CANVAS_CHAT_LULL ${label} epoch=${epoch + 1} lulls=${record.lulls.creator}/${record.lulls.recipient} seal=${seal.toFixed(0)} (retire ${record.windows.seal.retirementSelections}) adopt=${adopt.toFixed(0)} install=${install.toFixed(0)} lull=${creatorLull.ms.toFixed(0)} (retire ${record.windows.lull.retirementSelections})/${recipientLull.ms.toFixed(0)}${lullIngress === undefined ? "" : ` ingress=${lullIngress.order.join(",")} actions=${lullIngress.deliveredActions.join(",")} entered=${String(lullIngress.entered)} pending=${String(lullIngress.pendingAtDelivery)} afterLull=${String(lullIngress.remoteSettledAfterLull)}/${String(lullIngress.localSettledAfterLull)} fifo=${String(lullIngress.fifo)} admitted=${String(lullIngress.allAdmitted)}`}${reopened === undefined ? "" : ` reopen=${reopened.ms.toFixed(0)}`}`
+				`CANVAS_CHAT_LULL ${label} epoch=${epoch + 1} lulls=${record.lulls.creator}/${record.lulls.recipient} seal=${seal.toFixed(0)} (retire ${record.windows.seal.retirementSelections}) adopt=${adopt.toFixed(0)} install=${install.toFixed(0)} lull=${creatorLull.ms.toFixed(0)} (retire ${record.windows.lull.retirementSelections})/${recipientLull.ms.toFixed(0)}${lullIngress === undefined ? "" : ` ingress=${lullIngress.order.join(",")} actions=${lullIngress.deliveredActions.join(",")} entered=${String(lullIngress.entered)} pending=${String(lullIngress.pendingAtDelivery)} afterLull=${String(lullIngress.remoteSettledAfterLull)}/${String(lullIngress.localSettledAfterLull)} fifo=${String(lullIngress.fifo)} admitted=${String(lullIngress.allAdmitted)}`}${sealRace === undefined ? "" : ` race=${sealRace.lull} afterRequest=${sealRace.selectionsAfterRequest} steps=${sealRace.stepsAfterRequest} clean=${sealRace.cleanStepsAfterRequest}[${sealRace.cleanStepKinds.join(",")}] waited=${sealRace.waitedMs.toFixed(0)} sealRetire=${sealRace.sealSelections} inline=${sealRace.sealInlineTurnovers}`}${reopened === undefined ? "" : ` reopen=${reopened.ms.toFixed(0)}`}`
 			);
 		}
 	} catch (error) {

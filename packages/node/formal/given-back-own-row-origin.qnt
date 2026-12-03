@@ -27,6 +27,10 @@
 //   noSameMove     superseded whenever supersededBy is set: a supersededBy carrying M itself makes the
 //                  policy offer M again as a new move (without its record);
 //   dropSuperseded an app on the raw API that drops a superseded given-back move.
+//   declining      createV3RoomRolloverPolicy offerKept since fix/kept-move-superseded: superseded only when
+//                  !sameMove(newer, move); a superseded move's record is declined (nothing is signed), else
+//                  the move is offered with its record. (`shipped` is the policy before that fix.)
+//   declineNoSameMove  a mutant of `declining` without the sameMove check.
 //
 // Invariants:
 //   noSelfSupersession  a given-back M is never supersededBy one of its own rows;
@@ -56,6 +60,11 @@
 //   $V --init initThirdNoSameMove --invariants noDuplicate      # violation: sameMove is load-bearing
 //   $V --init initReplacedReissued --invariants noSelfSupersession       # violation (gap, see report)
 //   $V --init initReplacedReissuedChain --invariants safety              # [ok] (candidate rule)
+//   $V --init initDeclining --invariants safety                 # [ok]: the decline loses no move
+//   $V --init initDeclining --invariants authorOrder            # [ok]
+//   $V --init initPreFixDeclining --invariants noLoss           # [ok]: sameMove guards a self-carrier
+//   $V --init initThirdDeclining --invariants noLoss            # [ok]: the documented stale carrier
+//   $V --init initThirdDeclineNoSameMove --invariants noLoss    # violation: sameMove is load-bearing
 module givenBackOwnRowOrigin {
   pure val MAXROW = 7      // own rows 0..MAXROW-1
   pure val NONE = -1
@@ -132,6 +141,10 @@ module givenBackOwnRowOrigin {
   action initThirdNaiveApp = initWith("ownRow", "dropSuperseded", 3, false)
   action initReplacedReissued = initWith("ownRow", "shipped", 2, true)
   action initReplacedReissuedChain = initWith("chainRecord", "shipped", 2, true)
+  action initDeclining = initWith("ownRow", "declining", 2, false)
+  action initPreFixDeclining = initWith("moveOrigin", "declining", 2, false)
+  action initThirdDeclining = initWith("ownRow", "declining", 3, false)
+  action initThirdDeclineNoSameMove = initWith("ownRow", "declineNoSameMove", 3, false)
 
   action keepConfig = all { rule' = rule, policy' = policy, maxGiveBacks' = maxGiveBacks, replaceReissued' = replaceReissued }
   action keepGhosts = all { duplicate' = duplicate, lost' = lost, orderBroken' = orderBroken }
@@ -179,10 +192,12 @@ module givenBackOwnRowOrigin {
     val rec = unconsumed.fold({ src: NONE, origin: NONE, reissue: NONE }, (x, r) => r)
     val by = supersededBy(rec.origin)
     val byOp = if (by == NONE) "" else op.get(by)
-    val superseded = if (by == NONE) false else if (policy == "noSameMove") true else byOp != "M"
+    val superseded = if (by == NONE) false else if (policy == "noSameMove" or policy == "declineNoSameMove") true else byOp != "M"
     val newest = if (dIssued) "D" else "M"
-    if (policy == "dropSuperseded" and by != NONE) all {
-      // The raw-API app drops M; a loss unless the newer move is a different one.
+    val drops = (policy == "dropSuperseded" and by != NONE) or
+      ((policy == "declining" or policy == "declineNoSameMove") and superseded)
+    if (drops) all {
+      // The record is dropped (declined) and M is not signed; a loss unless the newer move is a different one.
       lost' = byOp == "M", records' = records.exclude(Set(rec)),
       orderBroken' = orderBroken, duplicate' = duplicate,
       op' = op, nextRow' = nextRow, links' = links, entries' = entries, carrier' = carrier, reissues' = reissues,
@@ -192,7 +207,7 @@ module givenBackOwnRowOrigin {
       op' = if (superseded) op.put(nextRow, "M").put(nextRow + 1, byOp) else op.put(nextRow, "M"),
       nextRow' = if (superseded) nextRow + 2 else nextRow + 1,
       carrier' = nextRow, reissues' = reissues + 1,
-      duplicate' = if (duplicate) true else superseded and byOp == "M",
+      duplicate' = if (duplicate) true else (superseded and byOp == "M"),
       orderBroken' = if (orderBroken) true else (if (superseded) byOp else "M") != newest,
       lost' = lost, links' = links,
     },
@@ -239,6 +254,18 @@ module givenBackOwnRowOrigin {
   run replacedReissuedTest = initReplacedReissued.then(giveBack).then(offer).then(merge).then(replace).then(giveBack)
     .then(all { assert(records == Set({ src: 2, origin: 0, reissue: NONE }) and rowOrigin(2) == 1 and listedBy == 2 and
       not(noSelfSupersession)), unchangedAll })
+  // The decline (fix/kept-move-superseded): a genuinely newer D supersedes M, M's record is declined and
+  // nothing is signed; D stays the last row of the identity.
+  run declineGenuineNewerTest = initDeclining.then(issueD).then(giveBack)
+    .then(all { assert(listedBy == 1 and op.get(1) == "D"), offer })
+    .then(all { assert(unconsumed.size() == 0 and carrier == NONE and nextRow == 2 and safety and authorOrder), unchangedAll })
+  // Third hand-back with the decline: supersededBy names row 1, a stale carrier of M itself; sameMove
+  // makes it no supersession, so M is offered with its record, never declined.
+  run thirdHandBackDecliningTest = twice(initThirdDeclining).then(offer).then(merge).then(giveBack)
+    .then(all { assert(listedBy == 1 and op.get(1) == "M"), offer })
+    .then(all { assert(carrier == 3 and noLoss and noDuplicate), unchangedAll })
+  run thirdHandBackDeclineNoSameMoveTest = twice(initThirdDeclineNoSameMove).then(offer).then(merge).then(giveBack).then(offer)
+    .then(all { assert(lost and carrier == NONE), unchangedAll })
   run replacedReissuedChainTest = initReplacedReissuedChain.then(giveBack).then(offer).then(merge).then(replace).then(giveBack)
     .then(all { assert(rowOrigin(1) == 0 and rowOrigin(2) == 0 and listedBy == NONE and safety), unchangedAll })
 }

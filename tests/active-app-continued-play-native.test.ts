@@ -34,7 +34,7 @@ import {
 	rooms,
 } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery } from "./fixtures/track-m/settlement-room.js";
-import { sqliteFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
+import { sqliteDirectoryFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 import {
 	createV3RoomRolloverPolicy,
@@ -73,6 +73,25 @@ const streamMoves = Number(process.env.ACTIVE_CONTINUED_PLAY_STREAM ?? 4);
 const convergeMs = Number(process.env.ACTIVE_CONTINUED_PLAY_CONVERGE_MS ?? 20_000);
 /** App mode: a transition whose Writer stream has not triggered a rollover after this many moves stranded. */
 const APP_ROLLOVER_MAX_MOVES = 64;
+/**
+ * App mode (Track 50, residual): after the maintenance of each epoch listed here (comma separated),
+ * the Writer streams moves until the creator's policy rolls the room over and the measured window
+ * follows that rollover at once, so both roles' post-adoption lulls run inside it (the shape that
+ * failed run greena at 19c8e14c4, made deterministic). Unset: none.
+ */
+const windowAfterRolloverAt = new Set(
+	(process.env.ACTIVE_CONTINUED_PLAY_WINDOW_AFTER_ROLLOVER ?? "")
+		.split(",")
+		.filter((value) => value !== "")
+		.map(Number)
+);
+/** The ephemeral offer interval (one movement offer per peer per callback). */
+const EPHEMERAL_INTERVAL_MS = 10;
+/**
+ * Profile M: movement at 20 to 30 Hz; a host task longer than half a 30 Hz tick delays a tick by
+ * more than half its period. Two offer callbacks are at most one interval plus the longest task apart.
+ */
+const TASK_BOUND_MS = 16;
 /** App mode: the window around each automatic rollover runs from its seal start to this long after adoption. */
 const APP_ROLLOVER_WINDOW_TAIL_MS = 1_000;
 /**
@@ -111,7 +130,7 @@ function physicalCensus(directory: string) {
 							name,
 							bytes: stat.size,
 							kind: name.endsWith("-wal") ? "wal" : name.endsWith("-shm") ? "sharedMemory" : "primaryOrOther",
-							tables: name.endsWith(".sqlite") ? sqliteFileCensus(path) : undefined,
+							tables: name.endsWith(".sqlite") ? sqliteDirectoryFileCensus(path) : undefined,
 						},
 					]
 				: [];
@@ -312,6 +331,17 @@ it.skipIf(!enabled)(
 		}[] = [];
 		const floorTransitionObservations: unknown[] = [];
 		const diagnosticRestores: (() => void)[] = [];
+		// Track 50: every recovery-pool turnover a creator close ran inside itself (its own proof
+		// event), so app mode can require that none lands on the rollover path once the pool is mature.
+		const inlineTurnovers: Readonly<Record<string, unknown>>[] = [];
+		{
+			const previousObserver = Reflect.get(globalThis, "__warmProofEvent");
+			Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => {
+				if (event.kind === "creator-close-inline-turnover") inlineTurnovers.push({ ...event, at: performance.now() });
+				if (typeof previousObserver === "function") previousObserver(event);
+			});
+			diagnosticRestores.push(() => Reflect.set(globalThis, "__warmProofEvent", previousObserver));
+		}
 		if (traceWork) {
 			const originalYield = cooperativeWork.yieldToHost;
 			diagnosticRestores.push(
@@ -441,6 +471,12 @@ it.skipIf(!enabled)(
 				directory,
 				network,
 				peerIds: network.peerIds,
+				// App mode opens its sessions as the shipped pages do, with the per-epoch scheduled lull.
+				// One lull per close is what keeps the pool turnover out of the close (Track 50). Since
+				// the owner's decision of 2026-11-22 it is the SDK default on every host, so this explicit
+				// option is redundant; it stays to pin app mode's shape whatever the default (harness
+				// mode now runs with the default too).
+				...(rolloverMode === "app" ? { sessionOptions: { recoveryPoolScheduledLull: true } } : {}),
 				onAccepted: (receiver, digest, author) => {
 					// The creator's policy counts every vertex its room accepts (the shipped page's onAcceptedVertex).
 					if (receiver === 0 && policy !== undefined)
@@ -694,6 +730,7 @@ it.skipIf(!enabled)(
 				expect(matched, `durable convergence in ${phase}`).toBe(true);
 				return exactState();
 			};
+			const stepMeasurements = new Map<string, Readonly<Record<string, unknown>>>();
 			const step = async <Value>(
 				name: string,
 				work: () => Promise<Value>
@@ -725,11 +762,13 @@ it.skipIf(!enabled)(
 				};
 				let measurement: Readonly<Record<string, unknown>> = {};
 				let value!: Value;
+				const laneBefore = cooperativeWork.readBackgroundLaneCounts();
 				try {
 					value = await work();
 				} finally {
 					const stopped = performance.now(),
-						cpuAfter = process.cpuUsage();
+						cpuAfter = process.cpuUsage(),
+						laneAfter = cooperativeWork.readBackgroundLaneCounts();
 					quantum(stopped, cpuAfter);
 					measurement = {
 						kind: "step",
@@ -755,8 +794,16 @@ it.skipIf(!enabled)(
 						authorityEpochsBefore,
 						authorityEpochsAfter: peers.map(({ room }) => room.authority()?.epoch ?? 0),
 						authorityMismatch: mismatch() - mismatchBefore,
+						// Background-lane host turns (and, where the lane reports them, slices) in this step.
+						backgroundLane: Object.fromEntries(
+							Object.entries(laneAfter).map(([key, count]) => [
+								key,
+								key.startsWith("longest") ? count : count - Number(Reflect.get(laneBefore, key) ?? 0),
+							])
+						),
 					};
 					activeStep = undefined;
+					stepMeasurements.set(name, measurement);
 					record(measurement);
 					if (profiled) {
 						const captured = await new Promise<Profiler.StopReturnType>((resolve, reject) =>
@@ -1091,6 +1138,44 @@ it.skipIf(!enabled)(
 					await automaticRepair(epoch);
 				}
 				await baseline(`baseline-after-${epoch}`);
+				if (rolloverMode === "app" && windowAfterRolloverAt.has(epoch)) {
+					// Track 50, residual: the shape of run greena, made deterministic. The Writer streams
+					// moves until the creator's policy rolls the room over, the Writer installs, and the
+					// measured window starts at once, so the scheduled lulls that follow that adoption and
+					// install run inside it.
+					const creator = required(peers[0]),
+						counting = required(policy),
+						closing = creator.room.authority()?.epoch ?? 0;
+					await step(`rollover-before-window-${epoch}`, async () => {
+						for (
+							let ordinal = 0;
+							(creator.room.authority()?.epoch ?? 0) === closing &&
+							counting.stats().moves < GRID_ROLLOVER_BUDGET.movesPerAuthor;
+							ordinal++
+						) {
+							if (ordinal >= APP_ROLLOVER_MAX_MOVES) throw new Error("CONTINUED_PLAY_APP_ROLLOVER_NOT_TRIGGERED");
+							await issue(1, `window-rollover-${epoch}-${ordinal}`);
+						}
+						await counting.settled();
+						expect(rolloverErrors).toEqual([]);
+						expect(creator.room.authority()?.epoch ?? 0).toBeGreaterThan(closing);
+						// The Writer follows and both rooms hold the oracle's state (the window's precondition).
+						await converged();
+					});
+					const name = `baseline-after-rollover-${epoch}`;
+					await baseline(name);
+					const window = required(stepMeasurements.get(name)),
+						lane = window.backgroundLane as Readonly<Record<string, number>>;
+					// Not vacuous: background walks (the scheduled lulls) ran during the window.
+					expect(
+						(lane.backgroundTurns ?? 0) + (lane.sliceTurns ?? 0),
+						`background-lane turns during ${name}`
+					).toBeGreaterThan(0);
+					expect(
+						window.maxTaskGapMs,
+						`longest gap between ${EPHEMERAL_INTERVAL_MS} ms movement callbacks during ${name}`
+					).toBeLessThanOrEqual(EPHEMERAL_INTERVAL_MS + TASK_BOUND_MS);
+				}
 				if (rolloverMode === "app" ? !reopenDone && adoptedEpochs() >= reopenAt : epoch === reopenAt) {
 					reopenDone = true;
 					phase = `reopen-${epoch}`;
@@ -1147,6 +1232,14 @@ it.skipIf(!enabled)(
 				flushEpoch(epoch);
 			}
 			if (rolloverMode === "app") record({ kind: "rollover-windows", rolloverWindows: evaluateWindows(true) });
+			record({ kind: "inline-turnovers", inlineTurnovers });
+			if (rolloverMode === "app")
+				// Track 50: no rollover window carries a pool turnover once the bounded pool is mature
+				// (the creator's first maintained lull runs at epoch 3 or 4; the pool first fills at 4).
+				expect(
+					inlineTurnovers.filter((event) => typeof event.epoch === "number" && event.epoch >= 5),
+					"creator closes that turned the recovery pool over inline"
+				).toEqual([]);
 			expect(counters.rejected, "ephemeral publication exceptions").toEqual([0, 0]);
 			record({
 				kind: "complete",

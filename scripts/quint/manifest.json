@@ -271,6 +271,153 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/record-width-memo.qnt",
+			"modules": [
+				{
+					"main": "recordWidthMemo",
+					"step": "step",
+					"tests": [
+						"memoWarmCallEncodesNothingTest",
+						"memoDataRecordStillEncodedTest",
+						"memoConstantAlternativeOnceTest",
+						"preFixEncodesConstantAlternativeTest",
+						"preFixEncodesEveryKeyTest",
+						"brokenServesAcrossKnownChangeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedWarmEmptyCall",
+								"reachedDataCall"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"widthExact"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/issuance-store/formal/settlement-reserve-width.qnt",
+			"modules": [
+				{
+					"main": "settlementReserveWidth",
+					"step": "step",
+					"tests": [
+						"fixDeepEpochConstantEncodesTest",
+						"fixVaruintClassesExactTest",
+						"fixExtraFieldFallsBackTest",
+						"preFixEncodesTwicePerRowTest",
+						"underChargeSignedRowTest",
+						"noGuardExtraFieldTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedDeepEpoch",
+								"reachedMixedRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderCharge",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "violate",
+							"init": "initNoGuard",
+							"invariants": [
+								"reserveExact"
+							],
+							"samples": 500,
+							"maxSteps": 6
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"inductiveInvariant": "inductivePreFix",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"encodesBounded"
+							],
+							"maxSteps": 2,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/admitted-move-state-limit-race.qnt",
 			"modules": [
 				{
@@ -843,6 +990,174 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-lull-per-pass.qnt",
+			"modules": [
+				{
+					"main": "creatorLullPerPass",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 24,
+							"witnesses": [
+								"reachedMidLullAdmission",
+								"reachedPassPreemption",
+								"reachedRefusedAtRecheck",
+								"reachedSecondLullStep",
+								"reachedWideDrainAdmission"
+							],
+							"claim": "decision row 118 (amended 2026-12-02, fix/settle-per-pass-carrier-cap): a per-step creator lull admits each arrival by the next step boundary, also against a held (complete, unacknowledged) drain whose whole read is past the carrier cap, and never refuses one with the codec's untyped failure; keeps each step's census fixed and fresh, keeps G23 ingress, and never turns the pool over in a close"
+						},
+						{
+							"kind": "hold",
+							"init": "initWholeLull",
+							"invariants": [
+								"censusFixedInPass",
+								"ingressG23",
+								"noInlineTurnover"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initWholeLull",
+							"invariants": [
+								"boundedArrivalWait"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX (cand/int7-c5 36fd306a4): one boundary for the whole lull, so a move queued during a pass waits behind every later step"
+						},
+						{
+							"kind": "violate",
+							"init": "initWholeEncode",
+							"invariants": [
+								"noUntypedRefusal"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX (cand/int7-c5c f19e7eae0, product code 8dacd95b2): the membership readback compares one whole encode of the journal read, drainSource included, so a move admitted between two lull steps against a wide held drain fails untyped ('canonical value exceeds byte limit') and stays retained"
+						},
+						{
+							"kind": "hold",
+							"init": "initWholeLullWholeEncode",
+							"invariants": [
+								"noUntypedRefusal",
+								"censusFixedInPass",
+								"ingressG23",
+								"noInlineTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "cand/int7-c5b: the same whole encode under the one-boundary lull; no admission meets a held drain"
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryCensus",
+							"invariants": [
+								"censusFixedInPass"
+							],
+							"maxSteps": 24,
+							"claim": "mutant: a later step reuses the census sealed at the lull's first boundary (G10/G11)"
+						},
+						{
+							"kind": "violate",
+							"init": "initAdmitMidPass",
+							"invariants": [
+								"censusFixedInPass"
+							],
+							"maxSteps": 24,
+							"claim": "mutant: a move admitted while a step runs changes that step's census"
+						},
+						{
+							"kind": "violate",
+							"init": "initCloseBetweenSteps",
+							"invariants": [
+								"noInlineTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "mutant: the close enters between two steps before a pass made the pool clean (Track 50)"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-lull-local-issue.qnt",
+			"modules": [
+				{
+					"main": "creatorLullLocalIssue",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 24,
+							"witnesses": [
+								"reachedMidLullIssue",
+								"reachedWaitBehindStep",
+								"reachedMixedGap",
+								"reachedCloseAfterLull"
+							],
+							"claim": "decision row 118, amended (the fix): the creator's lull holds local moves for its step in flight only, joins them before its next step, keeps each step's census fixed, conserves local moves in order, and never turns the pool over in a close"
+						},
+						{
+							"kind": "hold",
+							"init": "initWholeBarrier",
+							"invariants": [
+								"censusFixedInStep",
+								"localConserved",
+								"noInlineTurnover"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initWholeBarrier",
+							"invariants": [
+								"boundedLocalWait"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX (cand/int7-c6 afbeff0ca): the lull holds the issue barrier from its start to its end, so a local move made during a step waits behind every later step"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoJoin",
+							"invariants": [
+								"censusFixedInStep"
+							],
+							"maxSteps": 24,
+							"claim": "mutant: the next step is requested without joining the local moves let through, so one is issued inside the step (G10/G11)"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-move-equivocation-recovery.qnt",
 			"modules": [
 				{
@@ -910,6 +1225,74 @@
 							],
 							"samples": 500,
 							"maxSteps": 30
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-ordinary-source-shed.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinarySourceShed",
+					"step": "step",
+					"tests": [
+						"fixKeepsSourceTest",
+						"noReleaseKeepsWitnessTest",
+						"preFixGoesColdTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"secondMove"
+							],
+							"claim": "the fix: the source's correspondence follows the shed of a genuine mutation"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoRelease",
+							"invariants": [
+								"keepSafety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"sourceKept"
+							],
+							"claim": "fd7b67a7e / c6 d27e3091f: the second move after the reopen goes cold"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRelease",
+							"invariants": [
+								"released"
+							],
+							"claim": "before 41caf7f1e: the leaked witness stays"
+						},
+						{
+							"kind": "violate",
+							"init": "initLax",
+							"invariants": [
+								"noForeign"
+							],
+							"claim": "mutant: a correspondence that skips the frames accepts a foreign append"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
 						}
 					]
 				}
@@ -1527,6 +1910,64 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-seal-source-authentication.qnt",
+			"modules": [
+				{
+					"main": "creatorSealSourceAuthentication",
+					"step": "step",
+					"tests": [
+						"fixReplaysUnchangedTest",
+						"fixMutatedRowMissesTest",
+						"preFixAuthenticatesTwiceTest",
+						"hashOnlyAnswersWrongTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"replayed",
+								"mutatedThenFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"authenticatedOnce"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"answersFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHashOnly",
+							"invariants": [
+								"answersFresh"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-successor-lineage-admission.qnt",
 			"modules": [
 				{
@@ -1682,6 +2123,49 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-syntax-reader-exactness.qnt",
+			"modules": [
+				{
+					"main": "creatorSyntaxReaderExactness",
+					"step": "step",
+					"tests": [
+						"fixSkipsExactTest",
+						"preFixReencodesExactTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"exactImpliesReencodes"
+							],
+							"witnesses": [
+								"neverAcceptedExact",
+								"neverRecheckedAfterRewrite",
+								"neverRefusedDecodable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"exactNeverReencoded"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"answersOriginalRule"
+							],
+							"claim": "the pre-fix reader already answers the original rule; the fix keeps it while skipping proved-exact re-encodes"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-unpublished-fence-census.qnt",
 			"modules": [
 				{
@@ -1745,15 +2229,122 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/given-back-inflight-setaside.qnt",
+			"modules": [
+				{
+					"main": "givenBackInflightSetAside",
+					"step": "step",
+					"tests": [
+						"f519SignsThenReoffersTest",
+						"fixKeptNewerDeclinesTest",
+						"fixKeptSetAsideTest",
+						"fixNewerDroppedOffersTest",
+						"fixOlderKeptByNewerKeptTest",
+						"fixOtherBlockInFlightTest",
+						"fixSetsAsideThenDeclinesTest",
+						"preFixKeptAfterNewerTest",
+						"preFixOlderKeptSignedThenOverwrittenTest",
+						"preFixSignsAfterNewerTest",
+						"undeclaredNeverSupersededTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverSetAside",
+								"neverDeclined",
+								"neverReissued",
+								"neverKeptLanded",
+								"neverKeptByKept"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"accounted",
+								"noLoss",
+								"typedExit"
+							],
+							"claim": "before the fix nothing is lost and nothing undeclared is judged: the defect is the order (an older move signed after a newer one in flight)"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noKeptAfterNewer"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"newestLands"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initF519",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"claim": "f51911d48 (re-sign, then re-offer the newest) still signs the given-back move after the newer move in flight"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "initF519",
+							"invariants": [
+								"noGivenBackAfterNewer"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/given-back-own-row-origin.qnt",
 			"modules": [
 				{
 					"main": "givenBackOwnRowOrigin",
 					"step": "step",
 					"tests": [
+						"declineGenuineNewerTest",
 						"genuineNewerTest",
 						"replacedReissuedChainTest",
 						"replacedReissuedTest",
+						"thirdHandBackDeclineNoSameMoveTest",
+						"thirdHandBackDecliningTest",
 						"thirdHandBackNoSameMoveTest",
 						"thirdHandBackTest",
 						"twiceFixedTest",
@@ -1847,6 +2438,42 @@
 							"claim": "chain-record rule closes the replaced-reissued residual"
 						},
 						{
+							"kind": "hold",
+							"init": "initDeclining",
+							"invariants": [
+								"safety",
+								"authorOrder"
+							],
+							"claim": "the decline of a superseded given-back move (fix/kept-move-superseded) loses no move"
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixDeclining",
+							"invariants": [
+								"noLoss"
+							],
+							"claim": "sameMove keeps a self-carrier supersededBy from declining M"
+						},
+						{
+							"kind": "hold",
+							"init": "initThirdDeclining",
+							"invariants": [
+								"noLoss",
+								"noDuplicate"
+							],
+							"claim": "the documented stale carrier (third hand-back) never makes the policy decline M"
+						},
+						{
+							"kind": "violate",
+							"init": "initThirdDeclineNoSameMove",
+							"invariants": [
+								"noLoss"
+							],
+							"samples": 500,
+							"maxSteps": 30,
+							"claim": "without sameMove the decline loses M: the check is load-bearing"
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
@@ -1855,6 +2482,81 @@
 							"maxSteps": 7,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initDeclining",
+							"invariants": [
+								"noLoss"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "the decline loses no move (Apalache; safety at 7 steps took 1785 s on a loaded host, noLoss 214 s for the pre-fix-origin scope)"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/given-back-superseded-no-revert.qnt",
+			"modules": [
+				{
+					"main": "givenBackSupersededNoRevert",
+					"step": "step",
+					"tests": [
+						"fixDeclinesTest",
+						"preFixRevertLastsWhileBehindTest",
+						"preFixRevertsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverSuperseded",
+								"neverDeclined"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"newestCarried",
+								"accounted"
+							],
+							"witnesses": [
+								"neverKeptNewer"
+							],
+							"claim": "before the fix nothing is lost in the session: the defect is the revert and its wait"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noOwnRevert"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noOwnRevert"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
 						}
 					]
 				}
@@ -2358,6 +3060,142 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/journal-drain-ack-membership.qnt",
+			"modules": [
+				{
+					"main": "journalDrainAckMembership",
+					"step": "step",
+					"tests": [
+						"legacyLeakKeptTest",
+						"legacyReleaseTest",
+						"releaseKeepsNeededTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "initOwed",
+							"invariants": [
+								"safety"
+							],
+							"claim": "candidate B (landed, cb78ab115): every property holds"
+						},
+						{
+							"kind": "hold",
+							"init": "initOwedRelease",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initLegacyRelease",
+							"invariants": [
+								"legacySafety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLegacy",
+							"invariants": [
+								"ackReleases"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCurrent",
+							"invariants": [
+								"released"
+							],
+							"claim": "the code before candidate B: the lull acknowledges first and the witness stays"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckSheds",
+							"invariants": [
+								"ackKeepsImage"
+							],
+							"claim": "7999dc875 (reverted): the acknowledgement sheds and changes the journal image"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrainSheds",
+							"invariants": [
+								"drainIntact"
+							],
+							"claim": "candidate A: the completing batch sheds a prefix header the drain source needs"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckDefers",
+							"invariants": [
+								"noExtraHold"
+							],
+							"claim": "candidate C: the settle passes leave the completed drain unacknowledged"
+						},
+						{
+							"kind": "violate",
+							"init": "initEager",
+							"invariants": [
+								"noEarly"
+							],
+							"claim": "mutant: a lull sheds the witness without a completed drain"
+						},
+						{
+							"kind": "verify",
+							"init": "initOwed",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/journal-owed-shed-plan-width.qnt",
+			"modules": [
+				{
+					"main": "journalOwedShedPlanWidth",
+					"step": "step",
+					"tests": [
+						"fixAdmitsShrinkingIssueTest",
+						"noOwedAgreesTest",
+						"preFixRefusesShrinkingIssueTest",
+						"preFixUnderchargesReceivedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverShrank"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"neverRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"chargedExactly"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{
@@ -2435,6 +3273,63 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/ledger-held-target-law.qnt",
+			"modules": [
+				{
+					"main": "ledgerHeldTargetLaw",
+					"step": "step",
+					"tests": [
+						"amendRepeatTest",
+						"replaceRepeatTest",
+						"handoffRecordsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safetyAll"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixClosed",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"safety"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initPreCutFix",
+							"invariants": [
+								"safety"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initReplace",
+							"invariants": [
+								"recordLaw"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-turnover-token.qnt",
 			"modules": [
 				{
@@ -2450,6 +3345,8 @@
 						"shippedEdgeSkipsTest",
 						"soundAbandonTurnsOverTest",
 						"soundEdgeTurnsOverTest",
+						"soundEdgeLullClearsTest",
+						"holesFirstEdgeTest",
 						"unsettledLullSkipsOwedTest",
 						"workOnlyMissesEdgeTest"
 					],
@@ -2458,8 +3355,17 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safetyAll"
 							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHolesFirst",
+							"invariants": [
+								"settleAgrees"
+							],
+							"samples": 2000,
+							"maxSteps": 30
 						},
 						{
 							"kind": "violate",
@@ -2729,6 +3635,254 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/pool-lull-slicing.qnt",
+			"modules": [
+				{
+					"main": "poolLullSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 70,
+							"claim": "the 4 ms slice with pauses: every property holds"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoGc",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice without pauses holds (what it was sized for)"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 70,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initSlice8",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice with pauses breaks only taskBound"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 70,
+							"claim": "before the fix (host turns only at pass boundaries)"
+						},
+						{
+							"kind": "violate",
+							"init": "initSlice8",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 70,
+							"claim": "the 8 ms slice: a pause in the last operation of a full slice outlasts the bound"
+						},
+						{
+							"kind": "violate",
+							"init": "initMidTxn",
+							"invariants": [
+								"atomic"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: yields inside the transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a sliced continuation drops the rest of the pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a sliced continuation drops the rest of the pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noDup"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: a boundary continuation replays the previous pass"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoPreempt",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 70,
+							"claim": "mutant: the sliced lull no longer preempts"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: a lull sliced mid-pass that finishes (not reached at 2000 samples, seed 7; reached at 5000 with seeds 1, 2, 3, 7, 11)",
+							"samples": 5000,
+							"maxSteps": 70
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "CI depth 20 steps (44 s on a boat large box); the recorded proof is 30 steps (1339 s on a loaded Mac, track 50 DESIGN.md); reduced to fit the 1800 s nightly budget"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/pool-turnover-off-close.qnt",
+			"modules": [
+				{
+					"main": "poolTurnoverOffClose",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 24,
+							"claim": "PERCLOSE (the fix): bounds, no in-close turnover on the golden path, no seal waits"
+						},
+						{
+							"kind": "hold",
+							"init": "initBroken",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initReserve",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initPerCloseOnly",
+							"invariants": [
+								"noInCloseTurnover",
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "hold",
+							"init": "initNoToken",
+							"invariants": [
+								"bounds"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX: one lull per two closes turns the pool over in the close"
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX: a lull pass starts while a clean seal waits"
+						},
+						{
+							"kind": "violate",
+							"init": "initReserve",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "950c80e8: max - 3 covers one close at B = 2"
+						},
+						{
+							"kind": "violate",
+							"init": "initPerCloseOnly",
+							"invariants": [
+								"noSealWaits"
+							],
+							"maxSteps": 24,
+							"claim": "the per-close lull without preemption (the browser before the fix)"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoToken",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 24,
+							"claim": "a preemption that drops the token: the close resumes the retirement inline"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"goldenPreemptWitness"
+							],
+							"claim": "reachability witness: a lull preempted on the golden path (noInCloseTurnover is not vacuous)",
+							"maxSteps": 24
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 16,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/refused-replay-settlement.qnt",
 			"modules": [
 				{
@@ -2840,6 +3994,353 @@
 								"safety"
 							],
 							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/retention-control-birth.qnt",
+			"modules": [
+				{
+					"main": "retentionControlBirth",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"allSafety"
+							],
+							"maxSteps": 14,
+							"claim": "FIXED: step B creates every absent control in its one transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initPrefix",
+							"invariants": [
+								"onePass"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the fix: stage 1 declines an absent control, the original path runs passes"
+						},
+						{
+							"kind": "violate",
+							"init": "initPrefix",
+							"invariants": [
+								"birthInStepB"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the fix: the original path creates the controls"
+						},
+						{
+							"kind": "violate",
+							"init": "initSeparate",
+							"invariants": [
+								"birthInStepB"
+							],
+							"maxSteps": 14,
+							"claim": "creation in its own transaction before step B"
+						},
+						{
+							"kind": "violate",
+							"init": "initPutBirth",
+							"invariants": [
+								"noOverwrite"
+							],
+							"maxSteps": 14,
+							"claim": "an unconditional creation overwrites a control created after planning"
+						},
+						{
+							"kind": "violate",
+							"init": "initDomainsOnly",
+							"invariants": [
+								"issuanceSizes"
+							],
+							"maxSteps": 14,
+							"claim": "09fc6929: the turnover rule recognizes only a fence with participant domains"
+						},
+						{
+							"kind": "violate",
+							"init": "initEveryFence",
+							"invariants": [
+								"closeWorkAsBefore"
+							],
+							"maxSteps": 14,
+							"claim": "turning over after every fence adds work to the rollover"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoWindow",
+							"invariants": [
+								"neverTrustEvicted"
+							],
+							"maxSteps": 14,
+							"claim": "the ledger record without its window filter trusts an evicted fact"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreImageHoles",
+							"invariants": [
+								"holesAsExisting"
+							],
+							"maxSteps": 14,
+							"claim": "the code before the holes fix: holes from the journal before the decision retires its prefixes"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoJournal",
+							"invariants": [
+								"holesAsExisting"
+							],
+							"maxSteps": 14,
+							"claim": "the decision ignores the physical journal and releases a surviving scope's record"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noStepBBirth"
+							],
+							"claim": "reachability witness: step B creates a control",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noBackstopBirth"
+							],
+							"claim": "reachability witness: the backstop creates a control after a refusal",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noSecondLedgerBoundary"
+							],
+							"claim": "reachability witness: a second boundary decided by the ledger in one pass",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noBirthFenceClose"
+							],
+							"claim": "reachability witness: the close after step B's birth fence sizes",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noThirdLedgerBoundary"
+							],
+							"claim": "reachability witness: a third boundary decided by the ledger in one pass",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noMissingDecline"
+							],
+							"claim": "reachability witness: a ledger boundary declines an evicted fact as missing",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noStepBHoles"
+							],
+							"claim": "reachability witness: step B writes nonempty holes equal to the existing path's",
+							"maxSteps": 14
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noSurvivingScopeHole"
+							],
+							"claim": "reachability witness: step B keeps a surviving journal scope's record as a hole",
+							"maxSteps": 14
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"allSafety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/role-observation-slicing.qnt",
+			"modules": [
+				{
+					"main": "roleObservationSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 30,
+							"claim": "the fix: a slice turn before the selection and each authentication"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 30,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initPaired",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 30,
+							"claim": "no turn between the authentications breaks only taskBound"
+						},
+						{
+							"kind": "hold",
+							"init": "initLiveRead",
+							"invariants": [
+								"taskBound",
+								"noStalePublish"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "hold",
+							"init": "initNoFinal",
+							"invariants": [
+								"taskBound",
+								"sameResult"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 30,
+							"claim": "before the fix: the selection and both authentications in one host task"
+						},
+						{
+							"kind": "violate",
+							"init": "initPaired",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 30,
+							"claim": "mutant (the retained-cut loop before its fix): no turn between two steps"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameResult"
+							],
+							"maxSteps": 30,
+							"claim": "mutant: an authentication reads the live image"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoFinal",
+							"invariants": [
+								"noStalePublish"
+							],
+							"maxSteps": 30,
+							"claim": "mutant: no final currency and floor checks"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: an observation that turned and published",
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/room-parameters-owner.qnt",
+			"modules": [
+				{
+					"main": "roomParametersOwner",
+					"step": "step",
+					"tests": [
+						"soundTest",
+						"exportBridgeTest",
+						"limitOnlyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"claim": "the internal owner: the invite agrees with the plane and v3-live's surface is unchanged"
+						},
+						{
+							"kind": "violate",
+							"init": "initExportBridge",
+							"invariants": [
+								"surfaceUnchanged"
+							],
+							"maxSteps": 8,
+							"claim": "the branch before the fix: a new public v3-live export"
+						},
+						{
+							"kind": "violate",
+							"init": "initLimitOnly",
+							"invariants": [
+								"inviteAgreesWithPlane"
+							],
+							"maxSteps": 8,
+							"claim": "judging only the limit acquires a host for a record the plane refuses"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
@@ -2989,6 +4490,136 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/room-state-limit-policy.qnt",
+			"modules": [
+				{
+					"main": "roomStateLimitPolicy",
+					"step": "step",
+					"tests": [
+						"defaultRoomTest",
+						"fullRoomKeepsPlayingTest",
+						"aboveCeilingRefusedTest",
+						"aboveCeilingNoIssueTest",
+						"belowFloorRefusedTest",
+						"belowFloorNoCloseTest",
+						"unavailableDefersTest",
+						"memberLocalDefaultTest",
+						"uncheckedCeilingTest",
+						"admitUnavailableTest",
+						"snapshotBoundTest",
+						"memberSnapshotBoundTest",
+						"writerSourceTest",
+						"custodyRegistryOnlyTest",
+						"custodyRegistryOnlyDefaultTest",
+						"custodyBoundRegistryOnlyTest",
+						"untypedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the per-room limit: agreement, bound, no wedge, typed refusal, custody accepts"
+						},
+						{
+							"kind": "hold",
+							"init": "initAdmitUnavailable",
+							"invariants": [
+								"signedWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "the seal's fold is the backstop"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemberLocalDefault",
+							"invariants": [
+								"limitsAgree"
+							],
+							"maxSteps": 12,
+							"claim": "a Writer enforces the library default"
+						},
+						{
+							"kind": "violate",
+							"init": "initCreatorLocalDefault",
+							"invariants": [
+								"limitsAgree"
+							],
+							"maxSteps": 12,
+							"claim": "the creator's admission and seal use the default"
+						},
+						{
+							"kind": "violate",
+							"init": "initUncheckedCeiling",
+							"invariants": [
+								"joinedOnlyValid"
+							],
+							"maxSteps": 12,
+							"claim": "a member joins a room whose limit is outside [default, ceiling]"
+						},
+						{
+							"kind": "violate",
+							"init": "initAdmitUnavailable",
+							"invariants": [
+								"stateWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "the creator admits unchecked while its state check is unavailable"
+						},
+						{
+							"kind": "violate",
+							"init": "initUntyped",
+							"invariants": [
+								"writerKeepsPlaying"
+							],
+							"maxSteps": 12,
+							"claim": "an untyped refusal"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemberSnapshotBound",
+							"invariants": [
+								"memberStateWithinLimit"
+							],
+							"maxSteps": 12,
+							"claim": "before f85588820: a snapshot import bounded by the snapshot bound"
+						},
+						{
+							"kind": "violate",
+							"init": "initCustodyRegistryOnly",
+							"invariants": [
+								"writerSourceAccepted"
+							],
+							"maxSteps": 12,
+							"claim": "the custody before its fix refuses a declared limit's record"
+						},
+						{
+							"kind": "violate",
+							"init": "initCustodyBoundRegistryOnly",
+							"invariants": [
+								"writerSourceAccepted"
+							],
+							"maxSteps": 12,
+							"claim": "the half fix: the registry-only width bound"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/scheduled-lull-export-order.qnt",
 			"modules": [
 				{
@@ -3021,6 +4652,72 @@
 							"samples": 500,
 							"maxSteps": 30,
 							"claim": "without the flush the export overtakes track Z (stepOpen reaches the later epochs, per the model's note)"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/scheduled-lull-once-per-epoch.qnt",
+			"modules": [
+				{
+					"main": "scheduledLullOncePerEpoch",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"claim": "recipient with the fix (join + monotone settle)"
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFixFifo",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 14,
+							"claim": "the creator's FIFO serializes calls, so the pre-fix run holds there"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"oneRunning"
+							],
+							"maxSteps": 14,
+							"claim": "pre-fix run on a recipient: two lulls of one epoch run"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"oneSettling"
+							],
+							"maxSteps": 14,
+							"claim": "pre-fix run on a recipient: two observed lulls settle one epoch"
+						},
+						{
+							"kind": "violate",
+							"init": "initJoinOnly",
+							"invariants": [
+								"oneSettling"
+							],
+							"maxSteps": 14,
+							"claim": "the join without the monotone settle"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
 						}
 					]
 				}
@@ -3066,6 +4763,136 @@
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/settlement-plan-room-keyed.qnt",
+			"modules": [
+				{
+					"main": "settlementPlanRoomKeyed",
+					"step": "step",
+					"tests": [
+						"fixCustodyBesideInheritedTest",
+						"fixMergeBesideInheritedTest",
+						"preFixCustodyConflictTest",
+						"preFixMergeSourceDiffersTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"witnesses": [
+								"noSharedOrdinal"
+							],
+							"claim": "the fix (decision row 119): the plan keys an entry by its row's room and sequence, so a redirected Writer's own fence custody and own-row merge sit beside the source room's entry at the same ordinal"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"custodyAccepted"
+							],
+							"maxSteps": 10,
+							"claim": "PREFIX (.. 5c0e1d465): the plan keys entries by sequence alone, so the receive's custody of an own fence finds the inherited source-room entry at its ordinal and refuses (migrated Grid 'creator source custody plan conflicts')"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"mergeAccepted"
+							],
+							"maxSteps": 10,
+							"claim": "PREFIX: the room merge of an own displaced row finds the source-room entry at its ordinal and refuses ('settlement plan source differs')"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"custodyAccepted"
+							],
+							"maxSteps": 8,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/settlement-redirect-row-object.qnt",
+			"modules": [
+				{
+					"main": "settlementRedirectRowObject",
+					"step": "step",
+					"tests": [
+						"fixKeepsCustodyFenceTest",
+						"fixReplacesOwnMoveTest",
+						"preFixMoveNamesSourceTest",
+						"preFixRefusesCustodyFenceTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"witnesses": [
+								"neverReplaced"
+							],
+							"claim": "the fix: the merge names each entry's own row room, so a custody fence that missed its Cut is kept and an own move is replaced on a redirected session"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"neverRefused"
+							],
+							"maxSteps": 12,
+							"claim": "PREFIX (ec7d04fbc .. f19e7eae0): the redirected session names the source room for every entry, so the merge refuses the custody entry of an own fence that missed its Cut (migrated Grid 'source differs')"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"replacementAccepted"
+							],
+							"maxSteps": 12,
+							"claim": "PREFIX: an own displaced move's entry names the source room and its replacement owner refuses it"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"neverRefused"
+							],
+							"maxSteps": 8,
+							"expect": "violation"
 						}
 					]
 				}
@@ -3270,6 +5097,171 @@
 							],
 							"samples": 500,
 							"maxSteps": 30
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/sizing-build-slicing.qnt",
+			"modules": [
+				{
+					"main": "sizingBuildSlicing",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 40,
+							"claim": "the fix: the build sliced between its stages at the 4 ms slice"
+						},
+						{
+							"kind": "hold",
+							"init": "initUnsliced",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 40,
+							"claim": "before the fix only taskBound breaks"
+						},
+						{
+							"kind": "hold",
+							"init": "initCoarse",
+							"invariants": [
+								"safetyButBound"
+							],
+							"maxSteps": 40,
+							"claim": "a coarse stage breaks only taskBound"
+						},
+						{
+							"kind": "hold",
+							"init": "initNoRevoke",
+							"invariants": [
+								"noPublishRevoked"
+							],
+							"maxSteps": 40,
+							"claim": "the owner's final check still refuses to publish a revoked frame"
+						},
+						{
+							"kind": "violate",
+							"init": "initUnsliced",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 40,
+							"claim": "before the fix: the build in one host task"
+						},
+						{
+							"kind": "violate",
+							"init": "initCoarse",
+							"invariants": [
+								"taskBound"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: one stage costs more than BOUND - SLICE + 1"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a stage reads the live source state"
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveRead",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a stage reads the live source state"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"sameDecisions"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation skips a stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noDup"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"noLost"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initDup",
+							"invariants": [
+								"sameEnd"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: a continuation replays the previous stage"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevoke",
+							"invariants": [
+								"noStageAfterRevoke"
+							],
+							"maxSteps": 40,
+							"claim": "mutant: no frame check after a turn"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"sliceWitness"
+							],
+							"claim": "reachability witness: a build that turned mid-way and finished",
+							"maxSteps": 40
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"expect": "hold",
+							"timeoutMs": 1800000
 						}
 					]
 				}
@@ -4026,6 +6018,7 @@
 				},
 				{
 					"main": "journalNativeFenceParticipant",
+					"step": "step",
 					"tests": [
 						"journalNativeBusyConsumedTest",
 						"journalNativeCommittedReadbackTest",
@@ -4040,7 +6033,29 @@
 						"journalNativeProtectedHoleTest",
 						"journalNativeRowCurrencyTest",
 						"journalNativeStaleAbortKilledTest",
-						"journalNativeStaleAbortTest"
+						"journalNativeStaleAbortTest",
+						"journalNativeReadbackFencedTest",
+						"journalNativeReadbackUnfencedKilledTest",
+						"journalNativeReadbackLiveTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnfenced",
+							"invariants": [
+								"readbackSound"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
 					]
 				},
 				{
@@ -5499,6 +7514,82 @@
 			]
 		},
 		{
+			"file": "packages/room-worker/formal/room-worker-bridge.qnt",
+			"modules": [
+				{
+					"main": "roomWorkerBridge",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 30,
+							"claim": "the bridge: no unadmitted display, read-your-writes, display currency, lifecycle FIFO, page order"
+						},
+						{
+							"kind": "violate",
+							"init": "initReplyBeforeFlush",
+							"invariants": [
+								"readYourWrites"
+							],
+							"maxSteps": 30,
+							"claim": "the result is posted before the pending stream value"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSessionCheck",
+							"invariants": [
+								"displayCurrency"
+							],
+							"maxSteps": 30,
+							"claim": "the page handles a dead worker's messages"
+						},
+						{
+							"kind": "violate",
+							"init": "initOptimisticDisplay",
+							"invariants": [
+								"noUnadmittedDisplay"
+							],
+							"maxSteps": 30,
+							"claim": "the page renders a move when it posts it"
+						},
+						{
+							"kind": "violate",
+							"init": "initEmitAfterClosed",
+							"invariants": [
+								"lifecycleFifo"
+							],
+							"maxSteps": 30,
+							"claim": "the worker's emit is not gated on closed"
+						},
+						{
+							"kind": "violate",
+							"init": "initReorderCommands",
+							"invariants": [
+								"pageOrder"
+							],
+							"maxSteps": 30,
+							"claim": "the worker runs any queued command"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "CI depth 7 steps (374 s on a boat large box); the recorded proof is 8 steps (36 min, formal/README.md); reduced to fit the 1800 s nightly budget"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/seal/formal/seal-pacemaker-admission.qnt",
 			"modules": [
 				{
@@ -5858,6 +7949,582 @@
 							"maxSteps": 10,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-browser/formal/ahe-control-birth-owner.qnt",
+			"modules": [
+				{
+					"main": "aheControlBirthOwner",
+					"step": "step",
+					"tests": [
+						"fixedBirthByOwnerTest",
+						"fixedRefusesConcurrentBirthTest",
+						"rawAddBreaksOwnershipOnlyTest",
+						"splitAddRefusesTest",
+						"splitPutOverwritesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverStepBBirth",
+								"neverOriginalBirth",
+								"neverStepBRefused"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initRawAdd",
+							"invariants": [
+								"oneBirth",
+								"noOverwrite"
+							],
+							"claim": "93ee9e8a's raw add has the fix's birth semantics: the defect is only who writes the control row"
+						},
+						{
+							"kind": "hold",
+							"init": "initPutBirth",
+							"invariants": [
+								"safety"
+							],
+							"claim": "inside the one step-B transaction (after its re-read) a get-then-put birth equals add"
+						},
+						{
+							"kind": "hold",
+							"init": "initSplit",
+							"invariants": [
+								"safety"
+							],
+							"claim": "add is what refuses a stale absence when the read and the write are not in one transaction"
+						},
+						{
+							"kind": "violate",
+							"init": "initRawAdd",
+							"invariants": [
+								"governedCalls"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitPut",
+							"invariants": [
+								"noOverwrite"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitPut",
+							"invariants": [
+								"oneBirth"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initRawAdd",
+							"invariants": [
+								"governedCalls"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/pool-turnover-reopen.qnt",
+			"modules": [
+				{
+					"main": "poolTurnoverReopen",
+					"step": "step",
+					"tests": [
+						"fixDeathResumedByLullTest",
+						"fixImmatureReopenNoLullTest",
+						"fixReopenCloseCleanTest",
+						"openAlwaysSecondLullTest",
+						"preFixResumesInlineTest",
+						"reopenWhileHeldInlineTest",
+						"staleViewResumesInlineTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reopenWitness"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"tokenSound"
+							],
+							"claim": "before the fix no token is unsound: the defect is the close's inline resume after a reopen"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOpenOnly",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleView",
+							"invariants": [
+								"noInCloseTurnover"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initShortcut",
+							"invariants": [
+								"tokenSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOpenAlways",
+							"invariants": [
+								"oneLullPerEpoch"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReopenWhileHeld",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"claim": "residual gap, present at c5 and left open: a quiet reopen between an adoption and its held lull loses that lull, and the next close turns the pool over inline on pressure"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"noInCloseTurnover"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/canonical/formal/canonical-object-descriptor-reads.qnt",
+			"modules": [
+				{
+					"main": "canonicalObjectDescriptorReads",
+					"step": "step",
+					"tests": [
+						"fixReordersProxyListTest",
+						"tableObservesTheSameTest",
+						"rawOrderBreaksTest",
+						"lazyBreaksTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noDescriptorTable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTable",
+							"invariants": [
+								"noDescriptorTable"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRawOrder",
+							"invariants": [
+								"ordinaryTraversal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLazy",
+							"invariants": [
+								"readsBeforeValues"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noDescriptorTable"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/native-read-reservation-reuse.qnt",
+			"modules": [
+				{
+					"main": "nativeReadReservationReuse",
+					"step": "step",
+					"tests": [
+						"fixReusesTest",
+						"fixReopensAfterReplaceTest",
+						"fixRefusesLostTest",
+						"fixClosesIdleTest",
+						"freshOpensPerAcquisitionTest",
+						"noIdentityReservesOldFileTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFresh",
+							"invariants": [
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoIdentity",
+							"invariants": [
+								"exclusionOnNamedFile"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-browser/formal/issuance-entered-fold.qnt",
+			"modules": [
+				{
+					"main": "issuanceEnteredFold",
+					"step": "step",
+					"tests": [
+						"foldIssuesInTwoWritesTest",
+						"splitIssuesInThreeWritesTest",
+						"splitCancelsProvisionalTest",
+						"foldResumesEnteredDebtTest",
+						"otherBytesBlockedByDebtTest",
+						"sameIntentRetryResignsSameTest",
+						"brokenCancelEquivocatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"writesBounded"
+							],
+							"witnesses": [
+								"reachedIssued",
+								"reachedTwoIssued"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSplit",
+							"invariants": [
+								"writesBounded"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initBroken",
+							"invariants": [
+								"noEquivocation",
+								"escapedAccounted"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"writesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/signing-currency-revision-proof.qnt",
+			"modules": [
+				{
+					"main": "signingCurrencyRevisionProof",
+					"step": "step",
+					"tests": [
+						"fixProvesByRevisionTest",
+						"fixReprovesAfterChangeTest",
+						"txnPaysPerCheckTest",
+						"noRevisionAcceptsStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/revision-proven-read-memo.qnt",
+			"modules": [
+				{
+					"main": "revisionProvenReadMemo",
+					"step": "step",
+					"tests": [
+						"fixAnswersFromMemoTest",
+						"fixRereadsAfterCommitTest",
+						"txnPaysPerReadTest",
+						"noRevisionAnswersStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"readTxBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readTxBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/retained-lull-repair.qnt",
+			"modules": [
+				{
+					"main": "retainedLullRepair",
+					"step": "step",
+					"tests": [
+						"noRepairLosesTest",
+						"preFixAsksSevenTest",
+						"quietLullAsksNothingTest",
+						"refusedRepairedTest",
+						"restoreServedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"lullAsksOnlyAfterRefusal"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRepair",
+							"invariants": [
+								"quietConverged"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/drain-replacement-supersession.qnt",
+			"modules": [
+				{
+					"main": "drainReplacementSupersession",
+					"step": "step",
+					"tests": [
+						"fixDeclinesTest",
+						"fixOtherIdentityTest",
+						"preFixInvertsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverDeclined",
+								"neverSettled"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"newestNeverDeclined"
+							],
+							"witnesses": [
+								"neverSettled"
+							],
+							"claim": "before the fix nothing is declined: the defect is the order of the carried rows"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"settledNewest"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"settledNewest"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
 						}
 					]
 				}

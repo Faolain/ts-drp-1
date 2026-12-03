@@ -137,6 +137,10 @@ async function longRoomFixture() {
 			application,
 			storageHost: options.reopen ? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" }) : host,
 			author: identity.author,
+			// Each rollover drives both roles' lulls itself, after a census that opens a second
+			// issuance handle; a scheduled lull would run beside it with the store's native read
+			// reservation (BEGIN IMMEDIATE) held across its host turns.
+			recoveryPoolScheduledLull: false,
 			...(index === 0
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 				: {}),

@@ -33,6 +33,12 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 // behaviours follow a maintained lull: the room must keep admitting moves after a
 // persisted close and reopen, and an orderly close must not turn the lull's retained
 // repair, which its peers are still serving, into a transport fault.
+//
+// R0 (decision row 104): a maintained recipient lull asks for retained history only when a
+// plane of the session dropped a received copy since its last lull repair, and asks nothing
+// otherwise. The close tests therefore drop one creator move at the recipient's bounded
+// input queue before the last lull, so that lull repairs, and every test checks the converse:
+// a maintained lull with no dropped copy asks for nothing.
 const directories = new Set<string>();
 const rooms = new Set<V3RoomSession<CanvasProjection>>();
 const heads = new Set<ReturnType<typeof createNodeRoomHeadAuthority>>();
@@ -138,6 +144,9 @@ async function lullFixture() {
 			storageHost: selectedHost,
 			author: identity.localAuthorId,
 			...(options.receiveOnly ? { receiveOnly: true as const } : {}),
+			// Each rollover drives both roles' lulls itself and reads what the lull just did (its
+			// result, its retained repair request); a scheduled lull would settle the epoch first.
+			recoveryPoolScheduledLull: false,
 			...(identity === creator ? { creatorFinalitySigner: await creator.acquireLocalAuthorFinalitySigner() } : {}),
 			creatorInvite: invite,
 			databaseName: name,
@@ -181,6 +190,16 @@ async function lullFixture() {
 		const room = await createV3RoomSession(input);
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
+		const message = (envelope: DurableIssueCommit["envelope"]) =>
+			Message.create({
+				objectId: required(topic),
+				sender: "canvas-creator",
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+				data: V3Envelope.encode({
+					canonicalPreimage: envelope.canonicalPreimageBytes,
+					signature: envelope.signature,
+				}).finish(),
+			});
 		const receive = async (envelopes: readonly DurableIssueCommit["envelope"][], finalDigest: string) => {
 			if (accepted.has(finalDigest)) return;
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -189,29 +208,25 @@ async function lullFixture() {
 				timer = setTimeout(() => reject(new TypeError("LULL_REOPEN_REMOTE_ADMISSION_TIMEOUT")), 30_000);
 			});
 			try {
-				for (const envelope of envelopes)
-					required(ingress)(
-						Message.create({
-							objectId: required(topic),
-							sender: "canvas-creator",
-							type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-							data: V3Envelope.encode({
-								canonicalPreimage: envelope.canonicalPreimageBytes,
-								signature: envelope.signature,
-							}).finish(),
-						})
-					);
+				for (const envelope of envelopes) required(ingress)(message(envelope));
 				await joined;
 			} finally {
 				if (timer !== undefined) clearTimeout(timer);
 				acknowledged.delete(finalDigest);
 			}
 		};
+		// Pushes `copies` copies of each envelope into the room's gossip ingress in one synchronous
+		// burst and does not wait for admission: copies past the plane's bounded input queue are dropped.
+		const inject = (envelopes: readonly DurableIssueCommit["envelope"][], copies: number) => {
+			for (let copy = 0; copy < copies; copy++) for (const envelope of envelopes) required(ingress)(message(envelope));
+		};
 		return {
 			room,
 			floor,
 			networkNode,
 			receive,
+			inject,
+			hasAccepted: (digest: string) => accepted.has(digest),
 			publisher: () => required(publisher),
 			retainedRequests: () => retainedRequests,
 			transportRevoked: () => transportRevoked,
@@ -339,9 +354,34 @@ async function deliverEpoch(fixture: LullFixture, recipient: OpenedRoom, epoch: 
 	);
 }
 
+// v3-live MAX_ADMITTED_INPUT_JOBS: the plane's bounded gossip input queue.
+const INPUT_QUEUE_JOBS = 32;
+
+// Drops one received copy at the recipient (R0's trigger): the creator issues its next move at
+// `epoch`, and the recipient's bounded gossip input queue is filled, in one synchronous burst,
+// with copies of a row it already holds; the move arrives in the same burst and is refused
+// unread. Returns the dropped move's digest.
+async function dropCreatorMove(fixture: LullFixture, creator: OpenedRoom, recipient: OpenedRoom, epoch: number) {
+	const held = required((await fixture.issued()).filter((row) => epochOf(row) === epoch - 1).at(-1));
+	expect(recipient.hasAccepted(hex(held.envelope.digest)), "the filler row is one the recipient holds").toBe(true);
+	await creator.room.issue(paint(`dropped-${epoch}`, [2, 4, 6]));
+	const move = required((await fixture.issued()).at(-1));
+	expect(epochOf(move)).toBe(epoch);
+	recipient.inject([held.envelope], INPUT_QUEUE_JOBS);
+	recipient.inject([move.envelope], 1);
+	return hex(move.envelope.digest);
+}
+
 // The integrated Grid's rollover with the opt-in lull: gameplay, seal, adopt, install,
-// then the creator's lull and the recipient's lull at the new epoch.
-async function rollover(fixture: LullFixture, creator: OpenedRoom, recipient: OpenedRoom, epoch: number) {
+// then the creator's lull and the recipient's lull at the new epoch. With `dropCopy`, the
+// recipient drops a copy of the creator's next move after the creator's lull and before its own.
+async function rollover(
+	fixture: LullFixture,
+	creator: OpenedRoom,
+	recipient: OpenedRoom,
+	epoch: number,
+	options: Readonly<{ dropCopy?: boolean }> = {}
+) {
 	await creator.room.issue(paint(`paint-${epoch}-a`, [1, 2, 3]));
 	await creator.room.issue(paint(`paint-${epoch}-b`, [3, 2, 1]));
 	await deliverEpoch(fixture, recipient, epoch);
@@ -353,9 +393,24 @@ async function rollover(fixture: LullFixture, creator: OpenedRoom, recipient: Op
 	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers });
 	expect(recipient.room.authority()).toMatchObject({ epoch: epoch + 1, objectId: fixture.objectId });
 	const creatorLull = await creator.room.maintainRecoveryPool();
+	const dropped =
+		options.dropCopy === true ? await dropCreatorMove(fixture, creator, recipient, epoch + 1) : undefined;
 	const requestsBefore = recipient.retainedRequests();
 	const recipientLull = await recipient.room.maintainRecoveryPool();
-	return { creatorLull, recipientLull, repairRequested: recipient.retainedRequests() > requestsBefore };
+	const repairRequested = recipient.retainedRequests() > requestsBefore;
+	if (dropped !== undefined)
+		expect(recipient.hasAccepted(dropped), "the recipient's input queue dropped the creator's move unread").toBe(false);
+	return { creatorLull, recipientLull, repairRequested, dropped };
+}
+
+// R0's converse: a maintained recipient lull with no copy dropped since the last lull repair asks for nothing.
+function expectNoRepairWithoutDrop(lulls: readonly Awaited<ReturnType<typeof rollover>>[]) {
+	const maintained = lulls.filter((lull) => lull.recipientLull.kind === "maintained" && lull.dropped === undefined);
+	expect(maintained.length, JSON.stringify(lulls)).toBeGreaterThan(0);
+	expect(
+		maintained.filter((lull) => lull.repairRequested),
+		"a maintained lull with no dropped copy asks for no retained history"
+	).toEqual([]);
 }
 
 // Enough rollovers for the recipient lull to find turnover due and complete a retirement
@@ -371,6 +426,7 @@ it("a recipient whose lull completed a retirement admits the creator's next move
 	const lulls: Awaited<ReturnType<typeof rollover>>[] = [];
 	for (let epoch = 0; epoch < EPOCHS; epoch++) lulls.push(await rollover(fixture, creator, recipient, epoch));
 	expect(lulls.at(-1)?.recipientLull, JSON.stringify(lulls)).toEqual({ kind: "maintained" });
+	expectNoRepairWithoutDrop(lulls);
 	// The maintained lull completed the recipient's own retirement at this epoch.
 	const control = required(await fixture.retirementControl("observer"));
 	expect(control.active).toBeNull();
@@ -392,6 +448,7 @@ it("a recipient whose lull completed a retirement admits the creator's next move
 	// ... and keeps following the room through its next rollover and lull.
 	const next = await rollover(fixture, creator, recipient, EPOCHS);
 	expect(next.recipientLull.kind).not.toBe("deferred");
+	expect(next.repairRequested, "no copy dropped since the reopen, so no lull repair").toBe(false);
 	await creator.room.issue(paint("after-next-rollover", [4, 5, 6]));
 	await deliverEpoch(fixture, recipient, EPOCHS + 1);
 	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
@@ -402,15 +459,19 @@ it("an orderly close cancels the retained repair it is serving after a recipient
 	const creator = await fixture.open("creator", fixture.creator);
 	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
 	const lulls: Awaited<ReturnType<typeof rollover>>[] = [];
-	for (let epoch = 0; epoch < EPOCHS; epoch++) lulls.push(await rollover(fixture, creator, recipient, epoch));
+	for (let epoch = 0; epoch < EPOCHS; epoch++)
+		lulls.push(await rollover(fixture, creator, recipient, epoch, { dropCopy: epoch === EPOCHS - 1 }));
 	const last = required(lulls.at(-1));
 	expect(last.recipientLull, JSON.stringify(lulls)).toEqual({ kind: "maintained" });
-	// The maintained lull fired its unawaited retained repair at the recipient's transport.
+	// The recipient dropped a copy before this lull, so the maintained lull fired its unawaited
+	// retained repair at the recipient's transport.
 	expect(last.repairRequested).toBe(true);
+	expectNoRepairWithoutDrop(lulls);
 	// Current-epoch rows for the creator to republish.
 	await creator.room.issue(paint("served-a", [7, 7, 7]));
 	await creator.room.issue(paint("served-b", [8, 8, 8]));
 	await deliverEpoch(fixture, recipient, EPOCHS);
+	expect(recipient.hasAccepted(required(last.dropped)), "the dropped move is admitted once delivered again").toBe(true);
 
 	// The transport serves that request on the creator by calling the room's own retained
 	// publisher with the requester, as the integrated transport does. A transport counts a
@@ -480,10 +541,16 @@ it("an orderly close cancels a retained send that its own transport revocation r
 	const creator = await fixture.open("creator", fixture.creator);
 	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
 	const lulls: Awaited<ReturnType<typeof rollover>>[] = [];
-	for (let epoch = 0; epoch < EPOCHS; epoch++) lulls.push(await rollover(fixture, creator, recipient, epoch));
-	expect(required(lulls.at(-1)).repairRequested).toBe(true);
+	for (let epoch = 0; epoch < EPOCHS; epoch++)
+		lulls.push(await rollover(fixture, creator, recipient, epoch, { dropCopy: epoch === EPOCHS - 1 }));
+	const last = required(lulls.at(-1));
+	expect(last.recipientLull, JSON.stringify(lulls)).toEqual({ kind: "maintained" });
+	// The recipient dropped a copy before this lull, so the maintained lull asked for retained history.
+	expect(last.repairRequested).toBe(true);
+	expectNoRepairWithoutDrop(lulls);
 	await creator.room.issue(paint("served-c", [6, 6, 6]));
 	await deliverEpoch(fixture, recipient, EPOCHS);
+	expect(recipient.hasAccepted(required(last.dropped)), "the dropped move is admitted once delivered again").toBe(true);
 
 	// Like the integrated transport, this one refuses sends once its owner has closed it.
 	// The close revokes the transport first and retires the plane later; a send the plane

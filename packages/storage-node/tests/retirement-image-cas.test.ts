@@ -3299,7 +3299,8 @@ test("R10 completed journal drain acknowledgement compacts only terminal metadat
 		const stale = must(await store.acquireRetirementControl(selector)), ack = must(await store.acquireRetirementControl(selector));
 		expect(await ack.acknowledgeCompletedDrain.call({...ack})).toEqual({ok: false, kind: "malformed-input"});
 		const result = must(await ack.acknowledgeCompletedDrain());
-		expect(result).toEqual({...completed.control, revision: completed.control!.revision + 1, drain: null});
+		// Track 50 candidate B: the drained scope's closed witness stays owed until the next genuine mutation.
+		expect(result).toEqual({...completed.control, revision: completed.control!.revision + 1, drain: null, owedScopes: [old.scope]});
 		expect(await ack.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-released"}); await ack.release();
 		expect(await stale.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-stale"}); await stale.release();
 		const compact = must(await store.readRetirementImage(selector));
@@ -3314,6 +3315,7 @@ test("R10 completed journal drain acknowledgement compacts only terminal metadat
 		succeed(await store.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator",
 			authorSequence: 1, vertexDigest: "c".repeat(64)}));
 		expect(must(await store.readRetirementImage(selector)).control?.completed).toEqual(source.control.completed);
+		expect(must(await store.readRetirementImage(selector)).control?.owedScopes).toBeUndefined();
 	} finally {raw.close(); await store.close(); await rm(directory, {recursive: true, force: true});}
 });
 

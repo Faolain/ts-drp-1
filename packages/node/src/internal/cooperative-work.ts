@@ -36,15 +36,48 @@ let running: Lane;
 // Advanced by every resumed turn outside the background lane. Registered
 // foreground runs through such turns, so an idle window observes none.
 let progress = 0;
-// Measurement only (never read by scheduling): background host turns, and how
-// each deferred one resumed.
-const laneCounts = { backgroundTurns: 0, deferred: 0, released: 0, idle: 0, bound: 0 };
+/**
+ * One slice of a background walk: once the current host task has run this long since the walk's
+ * slice began in it, the walk's next checkpoint (`backgroundCheckpoint`) starts a new task. A
+ * quarter of the task bound below, so a slice plus one indivisible step (a native transaction or a
+ * stage between two checkpoints, measured at up to 6.5 ms) plus a garbage-collection pause landing
+ * in it (measured at 5 to 9 ms on Node) stays inside it. At half the bound (8 ms) a pause in a full
+ * slice's last step outlasted it.
+ */
+export const BACKGROUND_SLICE_MS = 4;
+/**
+ * The longest host task a background walk may hold: half a 30 Hz movement tick (Profile M's
+ * ephemeral rate is 20 to 30 Hz), so a tick is never late by more than half its period.
+ * Measured (`readBackgroundLaneCounts`), never enforced by scheduling.
+ */
+export const BACKGROUND_TASK_BOUND_MS = 16;
+// Background walks entered and not yet settled.
+let activeWalks = 0;
+// When the walk's slice began in the current drain (cleared when the drain ends); read by
+// `backgroundCheckpoint`.
+let sliceStarted: number | undefined;
+// Measurement only (never read by scheduling): background host turns, how each deferred one
+// resumed, and the background slices (how many, how many outlasted the task bound, the longest,
+// and the slice turns that ended one).
+const laneCounts = {
+	backgroundTurns: 0,
+	deferred: 0,
+	released: 0,
+	idle: 0,
+	bound: 0,
+	slices: 0,
+	slicesOverBound: 0,
+	longestSliceMs: 0,
+	sliceTurns: 0,
+};
 
 /** Background-lane host turn counts since load; for tests and diagnostics only. */
 export type BackgroundLaneCounts = Readonly<typeof laneCounts>;
 /**
  * Reads the background-lane counters. Scheduling never reads them.
- * @returns A frozen copy: resumed background turns, how many deferred, and how each deferral ended.
+ * @returns A frozen copy: resumed background turns, how many deferred, how each deferral ended,
+ * and the background slices (count, how many ran longer than `BACKGROUND_TASK_BOUND_MS`, the
+ * longest, and how many ended in a slice turn).
  */
 export function readBackgroundLaneCounts(): BackgroundLaneCounts {
 	return Object.freeze({ ...laneCounts });
@@ -58,12 +91,26 @@ const endOfDrain: ((callback: () => void) => void) | undefined = ((): ((callback
 		? (callback: () => void): void => Reflect.apply(tick, undefined, [callback])
 		: undefined;
 })();
+// Begins the walk's slice in the current drain, once; it ends with the drain.
+function markSlice(): void {
+	if (sliceStarted !== undefined || endOfDrain === undefined) return;
+	const started = performance.now();
+	sliceStarted = started;
+	endOfDrain(() => {
+		if (sliceStarted === started) sliceStarted = undefined;
+		const ms = performance.now() - started;
+		laneCounts.slices++;
+		if (ms > BACKGROUND_TASK_BOUND_MS) laneCounts.slicesOverBound++;
+		if (ms > laneCounts.longestSliceMs) laneCounts.longestSliceMs = ms;
+	});
+}
 function restore(lane: Lane): void {
 	if (lane === undefined || endOfDrain === undefined) {
 		running = undefined;
 		return;
 	}
 	running = lane;
+	markSlice();
 	endOfDrain(() => {
 		running = undefined;
 	});
@@ -152,9 +199,11 @@ export function beginForegroundWork(): () => void {
  * @returns What `work` resolves to.
  */
 export function runInBackgroundLane<T>(work: () => Promise<T>): Promise<T> {
+	activeWalks++;
 	return hostTurn("background")
 		.then(work)
 		.finally(() => {
+			activeWalks--;
 			running = undefined;
 		});
 }
@@ -167,6 +216,33 @@ export function runInBackgroundLane<T>(work: () => Promise<T>): Promise<T> {
  */
 export function yieldToHost(): Promise<void> {
 	return hostTurn(running);
+}
+
+/**
+ * A slice boundary of a background walk, for a caller between two complete steps (never inside a
+ * native transaction). While a walk is active, in a drain the lane was restored for, or in any
+ * drain while no foreground work is registered (a walk's continuation can resume in a drain the
+ * lane was not restored for: a store queue another caller settled), the first call begins the
+ * slice and a call once it has run `BACKGROUND_SLICE_MS` starts the next step in a new host task.
+ * That turn only gives timers and transport a task: it does not defer behind foreground, so a
+ * caller that is not a walk at worst starts its step one task later. Registered foreground work
+ * never waits here. Callers keep their ownership and recheck currency after a turn, as after any.
+ * @returns The host turn to await before the next step, or undefined to continue in this task.
+ */
+export function backgroundCheckpoint(): Promise<void> | undefined {
+	if (activeWalks === 0 || endOfDrain === undefined || (running !== "background" && foreground.size !== 0))
+		return undefined;
+	if (sliceStarted === undefined) {
+		markSlice();
+		return undefined;
+	}
+	if (performance.now() - sliceStarted < BACKGROUND_SLICE_MS) return undefined;
+	laneCounts.sliceTurns++;
+	const lane = running;
+	return new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => {
+		restore(lane);
+		markSlice();
+	});
 }
 
 /**

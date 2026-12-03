@@ -42,7 +42,7 @@ Abbreviations:
 | G7 | One retirement decision owner; no sweeper; epoch age, TTL, head observation, `adopted: true`, counts, labels are not deletion proof | BSL:182-187 "One owner per decision", R2E:369 (R7), R2E:2581, R2E:2587 |
 | G8 | A database watermark or physical deletion alone is not authority under the untrusted-bytes model | PLAN:96895-96899, PLAN:96310-96312 |
 | G9 | Each physical owner rechecks its own monotone facts transactionally immediately before its own deletion | 6B:66-67, 6B:84-88, PLAN:88070-88074 |
-| G10 | Only immutable syntax and signed facts may outlive a stage; native currency, progress, authority and paid proof may not | R2E:34-35, R2E:56-57, R2E:741-742, creator-closed-rollback-data.ts:21663-21673, creator-close.ts:2423-2425 |
+| G10 | Only immutable syntax and signed facts may outlive a stage; native currency, progress, authority and paid proof may not | R2E:34-35, R2E:56-57, R2E:741-742, creator-closed-rollback-data.ts:21669-21679, creator-close.ts:2423-2425 |
 | G11 | Currency reuse only inside the same held native readonly transaction (browser) / data_version brackets (SQLite); revision/incarnation alone is unsound (modelled counterexample) | R2E:137-140, R2E:1456-1458, R2E:4958-4959 |
 | G12 | Foreign READWRITE must be natively excluded; Web Locks / JS locks are not native exclusion; no timer or Promise stands in for exclusion | R2E:4854-4868, R2E:2897, R2E:2426, native-read-reservation.ts:100-122 (`HeldReadView`) |
 | G13 | Web Locks are advisory scheduling only; they never decide eligibility or authorize deletion | 6B:65, 6B:180-182, 6B04:97-108 |
@@ -55,7 +55,7 @@ Abbreviations:
 | G20 | Snapshot lifecycle: verification does not pin forever; TTL is not a dependency lifetime; promotion precedes dependence | BSL:189-191, BSL:204-205, BSL:269 |
 | G21 | Bounded work: cardinality/byte bounds, bounded scans/queues, reviewed limits (not post-hoc constants) | BSL:257-267, R2E:1900 |
 | G22 | Proof budget: every proof pays full operation-local charges; joined acquisitions are separate lifetimes; no refunds; reservation precedes irreversible effects (maintenanceProofBytes 4 MiB) | BSL:21-24, BSL:264-266, R2E:934-982 (reservation before irreversible effects; no refund), types.ts:117-131 (the 4 MiB figure is `maintenanceProofBytes: 4_194_304` at types.ts:128; no spec states it) |
-| G23 | Ingress: during a deferrable lull, arriving ingress queues FIFO, nothing dropped, provenance rechecked at admission | v3-room.ts:564-581 (the idle and the scheduled lull; refreshed by Track Z, was :548-553), v3-live.ts:19518-19520, v3-live.ts:8094-8099, R2E:1037-1038 |
+| G23 | Ingress: during a deferrable lull, arriving ingress queues FIFO, nothing dropped, provenance rechecked at admission | v3-room.ts:821-837 (the idle and the scheduled lull; refreshed for decision row 118, was :564-581), v3-live.ts:13279-13282 and 24935-24938 (a deferrable boundary defers on pending ingress; refreshed, was :19518-19520), v3-live.ts:9121-9132 (arrivals queue FIFO behind a boundary; refreshed, was :8094-8099), creator-close.ts:5350-5357 (row 118: between two lull steps the retained arrivals are admitted), creator-closed-rollback-data.ts:10395-10401 (row 118 amended: an arrival admitted between two lull steps can meet a held drain, and its journal readback compares by components, never one whole encode under the carrier cap), R2E:1037-1038 |
 | G24 | Startup floor is a trusted expectation, never a substitute for proofs; a regressed floor is never repaired | 02D:14-18, 02D:86-99 |
 | G25 | Migrations/format changes must be authenticated and fence stale connections; no two authorities in the end state | BSL:216-221, BSL:236-241, R2E:3382-3385 |
 | G26 | Latency objectives never justify relaxing safety | PLAN:1275, R2E:49-51, R2E:70 (the latency objectives themselves: PLAN:18309-18312, R2E:71) |
@@ -63,7 +63,7 @@ Abbreviations:
 | G28 | Native requirements need native (three-engine, SIGKILL) evidence | BSL:27-32, R2E:367, R2E:369 |
 
 Stage exclusivity per proof and one generation per pass are implementation choices, not spec requirements
-(creator-close.ts:2398-2449 `reconcileCreatorBoundedRecoveryMaintenance`; creator-closed-rollback-data.ts:21663-21673).
+(creator-close.ts:2398-2449 `reconcileCreatorBoundedRecoveryMaintenance`; creator-closed-rollback-data.ts:21669-21679).
 A fused pass must still satisfy G9, G10, G14, G21 and G22, and its budget must be reviewed policy (BSL:261-263).
 
 Census reuse within one creator close hold is also an implementation choice (decision row 90). The recovery
@@ -115,6 +115,28 @@ obligations, each with its evidence in
 - **G21.** The bridge's queues and depths are bounded, with fixed reviewed limits. A stream value is
   bounded too: a log that grows with the session is read on demand, never streamed.
 - **G28.** Worker hosting needs three-engine evidence, as any native requirement does.
+
+## Declining a superseded carried move (decision row 120)
+
+The settlement drain declines a displaced own row whose every move a newer own move of the same
+displacement identity supersedes, instead of replacing it (`declineSupersededSources` in
+packages/node/src/v3-room.ts). The rule is the hand-back listing's `supersededBy` rule, in one helper
+(`newerOwnMovesOf`): the author's newest own issued row of the identity with a later origin whose operation
+differs from the move's.
+
+- **G3.** The identity's settled value is the author's newest move that was not declined: an older move is
+  never carried to commit after a newer one (model `packages/node/formal/drain-replacement-supersession.qnt`,
+  `settledNewest`). The newest move of an identity is never declined (`newestNeverDeclined`). A row carrying
+  the move's own operation is never a supersession, so a carrier whose origin the plan no longer links cannot
+  decline its own move.
+- **G16.** The decline is persisted as the entry's `handedBack` reason `"superseded"`, a new value of a closed
+  enumeration accepted only on an entry. A reader before the change refuses the plan, so a downgrade after
+  such a write fails closed. Nothing new goes on the wire.
+- **G22.** The decline is the refused replay's one-way transition (row 97): `expire` + `handedBack`, with no
+  record. The reserve already charges every entry that may still take it at the widest reason, which is
+  unchanged (`"superseded"` encodes shorter than `"application-state-limit"`).
+- **G26.** The check reads the author's issued rows from the oldest candidate's origin, memoized across
+  installs. It runs only when the drain has an eligible own row whose moves all have an identity.
 
 ## Rolling for a Writer's own capacity (decision row 92)
 

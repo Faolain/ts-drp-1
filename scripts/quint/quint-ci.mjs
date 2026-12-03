@@ -6,6 +6,7 @@
 //   node scripts/quint/quint-ci.mjs run [--tier pr|nightly] [--jobs N] [--filter REGEX] [--json FILE]
 //   node scripts/quint/quint-ci.mjs list [--tier pr|nightly] [--filter REGEX]
 //   node scripts/quint/quint-ci.mjs coverage
+//   node scripts/quint/quint-ci.mjs lint [--jobs N] [--filter REGEX] [FILE.qnt ...]
 //
 // Tiers
 //   pr       typecheck every .qnt; `quint test` (one sample, explicit --match of every `run`);
@@ -13,12 +14,25 @@
 //   nightly  the pr tier with each simulation's samples multiplied by `nightly.sampleScale`,
 //            plus every check marked tier "nightly" (deeper `violate`s that need more samples,
 //            Apalache `verify` at the model's recorded depth), plus the `external` runners.
+//            A `verify` that names an `inductiveInvariant` also passes it as --inductive-invariant:
+//            Apalache then checks that it holds initially, that every step preserves it, and that it
+//            implies the `invariants`, i.e. at every depth rather than up to `maxSteps`.
 //
 // A run fails when: a .qnt is missing from the manifest (or the manifest names a missing file);
 // a file does not typecheck; a test fails or runs fewer tests than the module declares; a `hold`
 // finds a violation or never reaches one of its witnesses; a `violate` does NOT violate its
 // invariant (the pre-fix counterexample went stale, or the model drifted); a `verify` disagrees
 // with its `expect`; an `external` exits non-zero; anything errors or times out.
+//
+// lint flags Quint's assignment-precedence trap, which silently turns a check vacuous: `x' = a and b`
+// parses as `(x' = a) and b`, and likewise for `or`, `implies` and `iff`; and in `x' = if (c) a else b
+// and d` the else branch swallows `and d`. It reads the parsed IR (quint parse --source-map) and the
+// effects (quint typecheck) of every manifest file, so a split that spans lines is still caught, and
+// it checks the source text between the operands, so a parenthesized right-hand side is not flagged.
+// A reviewed, intentional case is allowed by a comment on the assignment's line, the operator's line,
+// or the line above: `// quint-lint: allow-assign-conj (reason)` (or `allow-assign-else`). The
+// fixtures in scripts/quint/lint-fixtures/ mark each line the lint must flag with
+// `// quint-lint-expect: <rule>`; lint fails if the findings there differ from the marks.
 //
 // Every simulation is single-threaded (--n-threads 1) with a fixed seed, so a result reproduces
 // with the printed command and --jobs is the only parallelism knob.
@@ -152,7 +166,8 @@ function buildJobs() {
 				if (c.kind === "verify") {
 					// Apalache writes _apalache-out/ into its working directory: keep it out of the checkout.
 					const argv = [quint, "verify", join(repo, e.file), "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step",
-						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","), "--apalache-version", apalacheVersion,
+						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","),
+						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []), "--apalache-version", apalacheVersion,
 						"--server-endpoint", `localhost:${apalachePort}`];
 					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs });
 				} else {
@@ -217,8 +232,155 @@ function judge(j, r) {
 	}
 }
 
+// ---- precedence lint ----------------------------------------------------------------------------------
+const CONNECTIVES = new Set(["and", "or", "implies", "iff"]);
+const lintFixtureDir = join(here, "lint-fixtures");
+
+// Source text with comments blanked out (same length, newlines kept), so gaps between operands can be read.
+function stripComments(src) {
+	return src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+// Lints one file: returns findings in every source file the parse touched (imports included).
+async function lintFile(file, tmp) {
+	const base = join(tmp, file.replaceAll("/", "__"));
+	const parsed = await exec([quint, "parse", file, "--out", `${base}.ir.json`, "--source-map", `${base}.map.json`], { timeout: manifest.defaults.timeoutMs });
+	if (parsed.code !== 0 || !existsSync(`${base}.map.json`)) return { error: `${file}: quint parse failed\n${parsed.out.trim()}` };
+	const typed = await exec([quint, "typecheck", file, "--out", `${base}.tc.json`], { timeout: manifest.defaults.timeoutMs });
+	if (typed.code !== 0 || !existsSync(`${base}.tc.json`)) {
+		// --out suppresses the console report: rerun without it to show why.
+		const why = await exec([quint, "typecheck", file], { timeout: manifest.defaults.timeoutMs });
+		return { error: `${file}: quint typecheck failed\n${why.out.trim().split("\n").slice(0, 12).join("\n")}` };
+	}
+	const ir = JSON.parse(readFileSync(`${base}.ir.json`, "utf8"));
+	const tc = JSON.parse(readFileSync(`${base}.tc.json`, "utf8"));
+	const { sourceIndex, map } = JSON.parse(readFileSync(`${base}.map.json`, "utf8"));
+	// The effects come from a second parse: the ids must name the same nodes.
+	if (JSON.stringify(ir.modules) !== JSON.stringify(tc.modules)) return { error: `${file}: parse and typecheck IR ids differ; cannot read effects` };
+	const sources = new Map();
+	const source = (i) => {
+		if (!sources.has(i)) {
+			const text = readFileSync(sourceIndex[i], "utf8");
+			sources.set(i, { path: relative(repo, sourceIndex[i]), text, code: stripComments(text), lines: text.split("\n") });
+		}
+		return sources.get(i);
+	};
+	const span = (e) => map[e.id] && { src: source(map[e.id][0]), start: map[e.id][1], end: map[e.id][2] };
+	// Does the expression assign state? Only a concrete state variable counts: a parameter's or a let's
+	// effect carries an unconstrained `update` entity variable, yet it is a plain value.
+	const concrete = (ent) => (ent?.kind === "concrete" ? ent.stateVariables.length > 0 : ent?.kind === "union" ? ent.entities.some(concrete) : false);
+	const updates = (e) => {
+		const eff = tc.effects[e.id]?.effect;
+		if (eff) return eff.kind === "concrete" && eff.components.some((c) => c.kind === "update" && concrete(c.entity));
+		return JSON.stringify(e).includes('"opcode":"assign"');
+	};
+	// The operand that ends (or starts) textually next to a connective: descend through nested infix connectives.
+	const rightmost = (e) => (e.kind === "app" && CONNECTIVES.has(e.opcode) && e.args.length ? rightmost(e.args.at(-1)) : e);
+	const leftmost = (e) => (e.kind === "app" && CONNECTIVES.has(e.opcode) && e.args.length ? leftmost(e.args[0]) : e);
+	// The code between two nodes, e.g. "and" for an infix split, "," for a block `and { ... }` element.
+	const gap = (a, b) => {
+		const sa = span(a), sb = span(b);
+		if (!sa || !sb || sa.src !== sb.src) return undefined;
+		return sa.src.code.slice(sa.end.index + 1, sb.start.index).replace(/\s+/g, "");
+	};
+	const findings = [];
+	const report = (rule, assign, opNode, message) => {
+		const s = span(assign);
+		const op = span(opNode) ?? s;
+		findings.push({ rule, path: s.src.path, line: s.start.line + 1, col: s.start.col + 1, opLine: op.start.line + 1, message, src: s.src });
+	};
+	const visit = (e) => {
+		if (!e || typeof e !== "object") return;
+		if (e.kind === "app" && CONNECTIVES.has(e.opcode)) {
+			for (let i = 0; i + 1 < e.args.length; i++) {
+				const left = rightmost(e.args[i]);
+				const next = leftmost(e.args[i + 1]);
+				if (left.kind !== "app" || left.opcode !== "assign" || updates(next)) continue;
+				const g = gap(left, e.args[i + 1]);
+				// Only an infix split leaves just the operator (and any opening parens) between the operands;
+				// a `)` there means the assignment was closed off, a `,` means a block form.
+				if (g === undefined || !new RegExp(`^${e.opcode}\\(*$`).test(g)) continue;
+				const v = left.args[0].name;
+				report("assign-conj", left, next, `\`${v}' = ...\` is split by a top-level \`${e.opcode}\`: it parses as \`(${v}' = ...) ${e.opcode} ...\`; parenthesize the intended right-hand side`);
+			}
+		}
+		if (e.kind === "app" && e.opcode === "assign" && e.args[1]?.kind === "app" && e.args[1].opcode === "ite") {
+			let branch = e.args[1];
+			while (branch.kind === "app" && branch.opcode === "ite") branch = branch.args[2];
+			if (branch.kind === "app" && CONNECTIVES.has(branch.opcode) && branch.args.length === 2) {
+				const g = gap(rightmost(branch.args[0]), branch.args[1]);
+				const s = span(branch);
+				const before = s && s.src.code.slice(0, s.start.index).trimEnd().at(-1);
+				if (g !== undefined && new RegExp(`^${branch.opcode}\\(*$`).test(g) && before !== "(") {
+					const v = e.args[0].name;
+					report("assign-else", e, branch.args[1], `the last \`else\` of \`${v}' = if ...\` swallows a top-level \`${branch.opcode}\`; parenthesize the else branch or the whole if`);
+				}
+			}
+		}
+		for (const v of Object.values(e)) if (v && typeof v === "object") Array.isArray(v) ? v.forEach(visit) : visit(v);
+	};
+	for (const m of ir.modules) visit(m.declarations);
+	return { findings };
+}
+
+const allowed = (f) => {
+	const re = new RegExp(`//\\s*quint-lint:\\s*allow-${f.rule}\\s*\\(\\s*[^)\\s][^)]*\\)`);
+	return [f.line - 1, f.line, f.opLine].some((n) => n >= 1 && re.test(f.src.lines[n - 1] ?? ""));
+};
+
+async function lintFiles(files) {
+	const tmp = mkdtempSync(join(tmpdir(), "quint-lint-"));
+	const results = await pool(files, (f) => lintFile(f, tmp));
+	const errors = results.filter((r) => r.error).map((r) => r.error);
+	const seen = new Map();
+	for (const r of results) for (const f of r.findings ?? []) seen.set(`${f.rule}:${f.path}:${f.line}:${f.col}:${f.opLine}`, f);
+	const findings = [...seen.values()].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.col - b.col);
+	return { errors, findings };
+}
+
+// The lint's own regression check: on the fixtures, the flagged lines must be exactly the marked ones.
+async function lintSelfTest() {
+	if (!existsSync(lintFixtureDir)) return { problems: [], files: 0, expected: 0 };
+	const files = readdirSync(lintFixtureDir).filter((n) => n.endsWith(".qnt")).map((n) => relative(repo, join(lintFixtureDir, n)));
+	const { errors, findings } = await lintFiles(files);
+	const problems = [...errors];
+	const got = new Set(findings.filter((f) => !allowed(f)).map((f) => `${f.path}:${f.line}: ${f.rule}`));
+	const want = new Set();
+	for (const file of files)
+		readFileSync(join(repo, file), "utf8").split("\n").forEach((l, i) => {
+			for (const m of l.matchAll(/quint-lint-expect:\s*([\w-]+)/g)) want.add(`${file}:${i + 1}: ${m[1]}`);
+		});
+	for (const k of want) if (!got.has(k)) problems.push(`self-test: missed ${k}`);
+	for (const k of got) if (!want.has(k)) problems.push(`self-test: unexpected ${k}`);
+	return { problems, files: files.length, expected: want.size };
+}
+
+async function lint() {
+	const self = await lintSelfTest();
+	for (const p of self.problems) console.log(`FAIL lint ${p}`);
+	// Explicit .qnt arguments replace the manifest list (an ad-hoc check of a file outside it).
+	const named = args.slice(1).filter((a) => a.endsWith(".qnt")).map((a) => relative(repo, resolve(a)));
+	const files = named.length ? named : manifest.files.map((e) => e.file).filter((f) => filter.test(f));
+	const { errors, findings } = await lintFiles(files);
+	for (const e of errors) console.log(`FAIL lint ${e}`);
+	let allowedCount = 0;
+	let bad = 0;
+	for (const f of findings) {
+		if (allowed(f)) {
+			allowedCount++;
+			continue;
+		}
+		bad++;
+		const opAt = f.opLine !== f.line ? ` (operator operand at line ${f.opLine})` : "";
+		console.log(`${f.path}:${f.line}:${f.col}: ${f.rule}: ${f.message}${opAt}\n     | ${f.src.lines[f.line - 1].trim()}`);
+	}
+	const failed = bad + errors.length + self.problems.length;
+	console.log(`\nquint-ci lint: ${files.length} files, ${bad} findings, ${allowedCount} allowed, ${errors.length} errors; self-test ${self.problems.length ? "FAILED" : "ok"} (${self.expected} marked in ${self.files} fixtures)`);
+	process.exit(failed ? 1 : 0);
+}
+
 // ---- commands -----------------------------------------------------------------------------------------
-const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
+const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
 
 async function run() {
 	const t0 = Date.now();
@@ -257,7 +419,9 @@ else if (command === "list") {
 	for (const p of problems) console.log(p);
 	console.log(problems.length ? `${problems.length} coverage problems` : `all ${modelFiles().length} .qnt files are in the manifest`);
 	process.exit(problems.length ? 1 : 0);
+} else if (command === "lint") {
+	await lint();
 } else {
-	console.error("usage: quint-ci.mjs run|list|coverage [--tier pr|nightly] [--jobs N] [--filter REGEX] [--json FILE]");
+	console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--json FILE]");
 	process.exit(2);
 }

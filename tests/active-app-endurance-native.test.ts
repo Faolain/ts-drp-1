@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 import { APP_MEMBER_ROLLOVER_ISSUE_BOUND_MS, driveActiveAppEndurance } from "./fixtures/active-endurance/driver.js";
-import { installEnvironment, nodeHostFor, sqliteFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
+import { installEnvironment, nodeHostFor, sqliteDirectoryFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
 import { genesisProfileFor } from "./fixtures/track-m-apps/genesis-profile.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import type { AppKind, RoleEndpoint } from "./fixtures/track-m-apps/long-room-driver.js";
@@ -156,7 +156,7 @@ it.skipIf(!enabled).each(apps)(
 							name,
 							bytes: stat.size,
 							kind: name.endsWith("-wal") ? "wal" : name.endsWith("-shm") ? "sharedMemory" : "primaryOrOther",
-							tables: name.endsWith(".sqlite") ? sqliteFileCensus(join(directory, name)) : undefined,
+							tables: name.endsWith(".sqlite") ? sqliteDirectoryFileCensus(join(directory, name)) : undefined,
 						}));
 					appendFileSync(
 						log,

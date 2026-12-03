@@ -1,4 +1,5 @@
 import type { NativeReadReservation } from "@ts-drp/storage";
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -36,20 +37,46 @@ export function captureSqliteReadReservationObject(input: unknown): string {
 	return field.value;
 }
 
+/** The file a path names now (device and inode), or undefined when it names none. */
+function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> | undefined {
+	try {
+		const identity = statSync(filename);
+		return { dev: identity.dev, ino: identity.ino };
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * SQLite WAL readers do not exclude writers. This no-change transaction holds
  * SQLite's native writer reservation; it grants no application authority.
+ *
+ * An owner that opts in (keepIdle) and has no disposable session keeps the private connection of its
+ * last cleanly released reservation open, idle (no transaction, no lock), and the next acquisition
+ * reuses it instead of opening, preparing and closing a fresh one. Reuse changes no rule: the writer exclusion is taken
+ * fresh by every acquisition, custody is enforced again on every acquisition, and the idle connection
+ * is reused only while the path still names the file it opened (device and inode, checked before and
+ * after its open, as the signing database does); otherwise it is closed and the original fresh open
+ * runs, which refuses a lost store exactly as before. Session-bound owners keep the fresh open per
+ * acquisition, so the session's native handle accounting is unchanged. An owner that does not opt in
+ * keeps the original contract: release closes the private connection, and a native close failure is
+ * that release's rejection. For an opted-in owner, the close (and any failure of it) moves to the
+ * owner's close() or to the acquisition that finds the path names another file.
  */
 export class SqliteNativeReadReservationOwner {
 	#held?: NativeReadReservation;
+	#idle?: Readonly<{ database: DatabaseSync; dev: number; ino: number }>;
 	#closed = false;
 	#close?: Promise<void>;
 	#heldJoin?: Promise<void>;
 	/**
 	 * Opens reservations only over an already installed native owner.
 	 * @param filename - Original owner database path.
+	 * @param session - The disposable session whose native handles this owner accounts, if any.
+	 * @param options - keepIdle: reuse the idle private connection (ignored with a session).
 	 */
-	constructor(private readonly filename: string, private readonly session?: LocalSessionLifetime) {}
+	constructor(private readonly filename: string, private readonly session?: LocalSessionLifetime,
+		private readonly options?: Readonly<{ keepIdle?: boolean }>) {}
 
 	/** Original live exclusion identity only. It carries no admitted rows,
 	 * protocol authority or permission to reuse facts after release/revocation. */
@@ -73,11 +100,26 @@ export class SqliteNativeReadReservationOwner {
 		const uri = pathToFileURL(resolve(this.filename));
 		uri.searchParams.set("mode", "rw"); // Never recreate a lost native store.
 		let acquired: DatabaseSync | undefined;
-		try { acquired = new DatabaseSync(uri.href, {
-			allowExtension: false,
-			enableDoubleQuotedStringLiterals: false,
-			enableForeignKeyConstraints: false,
-		}); enforceNativeLocalSessionFile(acquired, this.filename, custodySession, false); } catch (primary) {
+		// The file this connection opened, when it may be kept idle for the next acquisition.
+		let opened: Readonly<{ dev: number; ino: number }> | undefined;
+		try {
+			const keepIdle = this.session === undefined && this.options?.keepIdle === true;
+			const reused = keepIdle ? this.#takeIdle() : undefined;
+			if (reused !== undefined) {
+				acquired = reused.database;
+				opened = reused;
+			} else {
+				const before = keepIdle ? fileIdentity(this.filename) : undefined;
+				acquired = new DatabaseSync(uri.href, {
+					allowExtension: false,
+					enableDoubleQuotedStringLiterals: false,
+					enableForeignKeyConstraints: false,
+				});
+				const after = before === undefined ? undefined : fileIdentity(this.filename);
+				if (before !== undefined && after !== undefined && before.dev === after.dev && before.ino === after.ino) opened = after;
+			}
+			enforceNativeLocalSessionFile(acquired, this.filename, custodySession, false);
+		} catch (primary) {
 			try { acquired?.close(); } catch (cleanup) { this.session?.fail(cleanup); throw new AggregateError([primary, cleanup], "native read open and native close failed", { cause: primary }); }
 			try { releaseHandle?.(); joined?.(); }
 			catch (cleanup) { throw new AggregateError([primary, cleanup], "native read open and handle release failed", { cause: primary }); }
@@ -95,6 +137,7 @@ export class SqliteNativeReadReservationOwner {
 			released = true;
 			return (terminal ??= new Promise<void>((resolve, reject) => {
 				const failures: unknown[] = [];
+				const begun = active;
 				if (active)
 					try {
 						database.exec("ROLLBACK");
@@ -102,11 +145,15 @@ export class SqliteNativeReadReservationOwner {
 					} catch (cause) {
 						failures.push(cause);
 					}
-				try {
-					database.close();
-				} catch (cause) {
-					failures.push(cause);
-				}
+				// Only a connection whose exclusion was taken and rolled back cleanly is kept idle.
+				if (begun && !failures.length && opened !== undefined && !this.#closed && this.#idle === undefined)
+					this.#idle = Object.freeze({ database, dev: opened.dev, ino: opened.ino });
+				else
+					try {
+						database.close();
+					} catch (cause) {
+						failures.push(cause);
+					}
 				releaseWriter?.();
 				if (this.#held === held) this.#held = undefined;
 				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
@@ -155,6 +202,20 @@ export class SqliteNativeReadReservationOwner {
 		}
 	}
 
+	/**
+	 * Takes the idle connection when the path still names the file it opened; otherwise closes it.
+	 * @returns The reusable connection and its file, or undefined (open fresh).
+	 */
+	#takeIdle(): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
+		const idle = this.#idle;
+		if (idle === undefined) return undefined;
+		this.#idle = undefined;
+		const now = fileIdentity(this.filename);
+		if (now !== undefined && now.dev === idle.dev && now.ino === idle.ino) return idle;
+		idle.database.close();
+		return undefined;
+	}
+
 	/** Revokes new acquisitions and successful checks immediately, retaining exclusion. */
 	revoke(): void {
 		this.#closed = true;
@@ -166,6 +227,12 @@ export class SqliteNativeReadReservationOwner {
 	 */
 	close(): Promise<void> {
 		this.revoke();
-		return (this.#close ??= this.session ? this.#heldJoin ?? Promise.resolve() : this.#held?.release() ?? Promise.resolve());
+		return (this.#close ??= (async (): Promise<void> => {
+			// An idle connection holds no transaction; it closes before (and independently of) any held one.
+			const idle = this.#idle;
+			this.#idle = undefined;
+			idle?.database.close();
+			await (this.session ? this.#heldJoin ?? Promise.resolve() : this.#held?.release() ?? Promise.resolve());
+		})());
 	}
 }

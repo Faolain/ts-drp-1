@@ -116,6 +116,7 @@ function plane(maxPendingBytes = 1_048_576): {
 		liveTree,
 		[
 			"InputCaptureCapacityError",
+			"observeIngressCopyRefused",
 			"trackRegistrationJoinedWork",
 			"enqueueRegistrationTask",
 			"authenticateV3Ingress",
@@ -137,6 +138,8 @@ function plane(maxPendingBytes = 1_048_576): {
 			MAX_ADMITTED_PENDING_PUBLICATION_JOBS: constant("MAX_ADMITTED_PENDING_PUBLICATION_JOBS"),
 			MAX_ADMITTED_EGRESS_CONTROL_JOBS: constant("MAX_ADMITTED_EGRESS_CONTROL_JOBS"),
 			currentRegistration: (value: Registration) => value === registration && state.current,
+			// R0's copy-refusal observation runs as shipped; no room observer is bound in this fixture.
+			ingressCopyRefusalObservers: new WeakMap(),
 			// Same-epoch carry bookkeeping (no carry is open in these fixtures).
 			ingressJobsInFlight: new WeakMap(),
 			pendingIngressCarries: new WeakMap(),

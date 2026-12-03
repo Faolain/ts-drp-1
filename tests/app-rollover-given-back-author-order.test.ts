@@ -34,6 +34,7 @@ const blockIdentity = (operation: Readonly<Record<string, unknown>>) =>
 function memberRoom() {
 	let epoch = 3;
 	const accepted: { operation: Readonly<Record<string, unknown>>; handBack: unknown }[] = [];
+	const declined: { sourceSequence: number; intent: number }[] = [];
 	let listed:
 		| { handBack: { sourceSequence: number; intent: number }; operation: Readonly<Record<string, unknown>> }
 		| undefined;
@@ -55,6 +56,18 @@ function memberRoom() {
 			)
 				listed = undefined;
 			return Promise.resolve();
+		},
+		// The room's decline of a given-back move (V3RoomSession.declineHandBack): drops an unconsumed record.
+		declineHandBack: (handBack: { sourceSequence: number; intent: number }) => {
+			const had =
+				listed !== undefined &&
+				handBack.sourceSequence === listed.handBack.sourceSequence &&
+				handBack.intent === listed.handBack.intent;
+			if (had) {
+				declined.push(handBack);
+				listed = undefined;
+			}
+			return Promise.resolve({ kind: had ? ("declined" as const) : ("absent" as const), handBack });
 		},
 		settlementStatus: () => ({
 			epoch,
@@ -84,6 +97,7 @@ function memberRoom() {
 		giveBack: (operation: Readonly<Record<string, unknown>>) =>
 			(listed = { handBack: { sourceSequence: 7, intent: 0 }, operation }),
 		listed: () => listed,
+		declined,
 		install: (next: number) => (epoch = next),
 	};
 }
@@ -216,8 +230,8 @@ it("a superseded kept or given-back move is accounted for (V3RoomKeptMoveSuperse
 		).toEqual(newest);
 }, 30_000);
 
-it("the newer move offered again after a superseded given-back move takes what the epoch's budget leaves", async () => {
-	const { room, accepted, giveBack, install } = memberRoom();
+it("a superseded given-back move signs nothing: its record is declined and the newer move is signed once", async () => {
+	const { room, accepted, giveBack, install, listed, declined } = memberRoom();
 	let epoch = 3;
 	const acceptedIn = new Map<Readonly<Record<string, unknown>>, number[]>();
 	const issue = room.issue;
@@ -230,7 +244,7 @@ it("the newer move offered again after a superseded given-back move takes what t
 		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
 	)({
 		role: "member",
-		// One kept re-offer per epoch: the given-back move spends it, so the newer move waits a later epoch.
+		// One kept re-offer per epoch: a superseded given-back move must not depend on it.
 		budget: { movesPerAuthor: 1, idleMs: 10_000 },
 		identity: blockIdentity,
 		hooks: { onError: (error: unknown) => reported.push(error) },
@@ -248,13 +262,299 @@ it("the newer move offered again after a superseded given-back move takes what t
 		install(next);
 		await sleep(1_500);
 	}
-	const reoffers = accepted.slice(2).map((move) => move.operation);
-	expect(reoffers, "the given-back move, then the newer move once, after it").toEqual([older, newer]);
-	expect(acceptedIn.get(older), "the given-back move: issued at 3, offered again in 4").toEqual([3, 4]);
-	expect(acceptedIn.get(newer), "the newer move offered again in the next epoch's budget").toEqual([3, 5]);
+	expect(
+		accepted.slice(2).map((move) => move.operation),
+		"nothing is signed again: no older row after the newer one"
+	).toEqual([]);
+	expect(acceptedIn.get(older), "the given-back move: issued once, at 3").toEqual([3]);
+	expect(acceptedIn.get(newer), "the newer move is signed once, at 3").toEqual([3]);
+	expect(listed(), "the superseded record no longer holds a backlog slot").toBeUndefined();
+	expect(declined, "the superseded record is declined").toEqual([{ sourceSequence: 7, intent: 0 }]);
 	expect(
 		reported.filter((error) => error instanceof rollover.V3RoomKeptMoveSuperseded),
 		"the superseded given-back move is reported once"
 	).toHaveLength(1);
+	expect(policy.status().kept, "nothing is left kept").toEqual([]);
+}, 30_000);
+
+// A member's install holds its new moves (packages/node/src/v3-room.ts holdIssue) and, once it settles,
+// issues them in logical-time order: the order the room was asked for them. A held move is accepted, but
+// its issue() has not resolved yet. Seen in the browser Grid FPS run at 4x CPU on the own-move overlay
+// (.logs/realtime-resume-2026-11-10/own-overlay-c5/diag4x-1-m16-trace.txt): m-16's newer placement was
+// held by an install when its older given-back placement was offered again; the install signed the newer
+// one, then the given-back one after it, and both replicas showed the older placement for ~3 minutes
+// until the record was declined. A given-back move is older than every move asked in this session, so
+// while a newer move of its identity is in flight it signs nothing; once those settle it is declined
+// (superseded) if a newer move landed or is kept, else offered.
+function holdingRoom() {
+	const member = memberRoom();
+	const issue = member.room.issue;
+	const held: { operation: Readonly<Record<string, unknown>>; release(): void }[] = [];
+	let holding = false;
+	member.room.issue = (operation, options) => {
+		if (!holding) return issue(operation, options);
+		return new Promise<void>((resolve, reject) => {
+			held.push({
+				operation,
+				release: () => {
+					issue(operation, options).then(resolve, reject);
+				},
+			});
+		});
+	};
+	return {
+		...member,
+		held,
+		hold: () => (holding = true),
+		// The install settles: its held moves are issued in the order they were asked for.
+		release: () => {
+			holding = false;
+			for (const move of held.splice(0)) move.release();
+		},
+	};
+}
+
+const waitFor = async (condition: () => boolean, label: string, ms = 10_000) => {
+	const started = Date.now();
+	while (!condition()) {
+		if (Date.now() - started > ms) throw new Error(`timed out waiting for ${label}`);
+		await sleep(20);
+	}
+};
+
+const supersededReports = (reported: unknown[]) =>
+	reported
+		.filter((error): error is rollover.V3RoomKeptMoveSuperseded => error instanceof rollover.V3RoomKeptMoveSuperseded)
+		.map((error) => ({ operation: error.operation, by: error.supersededBy, givenBack: error.givenBack }));
+
+it("a given-back move listed while a newer move of its block is held by an install signs nothing", async () => {
+	const { room, accepted, giveBack, install, held, hold, release, listed, declined } = holdingRoom();
+	const reported: unknown[] = [];
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+		identity: blockIdentity,
+		hooks: { onError: (error: unknown) => reported.push(error) },
+	});
+	policies.add(policy);
+	policy.bind(room);
+	const older = Object.freeze({ action: "placeBlock", id: "b-6", kind: "stone", x: 1, y: 0 });
+	const newer = Object.freeze({ action: "placeBlock", id: "b-6", kind: "wood", x: 2, y: 0 });
+	await policy.issue(older);
+	// An install begins: the newer placement is accepted by the room and held until the install settles.
+	hold();
+	const newerIssued = policy.issue(newer);
+	// Meanwhile the older placement's rows expire from the settlement window: the room gives it back, and
+	// the policy handles it (one settlement poll and one kept poll, ~2 s) before the newer placement's
+	// issue() has resolved.
+	giveBack(older);
+	await sleep(2_500);
+	expect(
+		held.map((move) => move.operation),
+		"the given-back move signs nothing while a newer move of its block is in flight"
+	).toEqual([newer]);
+	expect(policy.status().kept, "the given-back move waits, still listed for the page").toContain(older);
+	release();
+	await newerIssued;
+	for (let next = 4; next <= 6; next++) {
+		install(next);
+		await sleep(1_500);
+	}
+	expect(
+		accepted.filter((move) => move.operation.id === "b-6").map((move) => move.operation),
+		"nothing older is signed after the newer placement: each placement is signed once"
+	).toEqual([older, newer]);
+	expect(declined, "the superseded record is declined").toEqual([{ sourceSequence: 7, intent: 0 }]);
+	expect(listed(), "the superseded record no longer holds a backlog slot").toBeUndefined();
+	expect(supersededReports(reported), "the given-back move is reported superseded by the newer move, once").toEqual([
+		{ operation: older, by: newer, givenBack: true },
+	]);
+	expect(policy.status().kept, "nothing is left kept").toEqual([]);
+}, 30_000);
+
+it("a newer move asked while a given-back move waits behind an in-flight move lands last; the given-back move signs nothing", async () => {
+	const { room, accepted, giveBack, install, held, hold, release, listed, declined } = holdingRoom();
+	const reported: unknown[] = [];
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+		identity: blockIdentity,
+		hooks: { onError: (error: unknown) => reported.push(error) },
+	});
+	policies.add(policy);
+	policy.bind(room);
+	const oldest = Object.freeze({ action: "placeBlock", id: "b-7", kind: "stone", x: 0, y: 0 });
+	const older = Object.freeze({ action: "placeBlock", id: "b-7", kind: "wood", x: 1, y: 0 });
+	const newest = Object.freeze({ action: "placeBlock", id: "b-7", kind: "glass", x: 2, y: 0 });
+	await policy.issue(oldest);
+	// An install begins and holds the next placement; the oldest placement is given back meanwhile.
+	hold();
+	const olderIssued = policy.issue(older);
+	giveBack(oldest);
+	await sleep(2_500);
+	// The page places the block again while the given-back move still waits; the install holds it too.
+	const newestIssued = policy.issue(newest);
+	await waitFor(() => held.some((move) => move.operation === newest), "the newest placement held");
+	expect(
+		held.map((move) => move.operation),
+		"the given-back move signs nothing while newer moves of its block are in flight"
+	).toEqual([older, newest]);
+	release();
+	await Promise.all([olderIssued, newestIssued]);
+	for (let next = 4; next <= 6; next++) {
+		install(next);
+		await sleep(1_500);
+	}
+	const ofBlock = accepted.filter((move) => move.operation.id === "b-7").map((move) => move.operation);
+	expect(ofBlock.at(-1), "the member's last accepted operation for b-7 is its newest placement").toEqual(newest);
+	expect(ofBlock, "nothing older is signed after a newer placement: each placement is signed once").toEqual([
+		oldest,
+		older,
+		newest,
+	]);
+	expect(declined, "the superseded record is declined").toEqual([{ sourceSequence: 7, intent: 0 }]);
+	expect(listed(), "the superseded record no longer holds a backlog slot").toBeUndefined();
+	expect(
+		supersededReports(reported),
+		"the given-back move is reported superseded by the last accepted placement, once"
+	).toEqual([{ operation: oldest, by: newest, givenBack: true }]);
+	expect(policy.status().kept, "nothing is left kept").toEqual([]);
+}, 30_000);
+
+it("a kept move offered while a newer move of its block is held by an install signs nothing", async () => {
+	const { room, accepted, install, held, hold, release } = holdingRoom();
+	const issue = room.issue;
+	let refusedOnce = false;
+	room.issue = (operation, options) => {
+		if (!refusedOnce) {
+			refusedOnce = true;
+			const refusal = new Error("v3 room local backlog is full: 64 of 64 own moves are not reaching the host");
+			refusal.name = "V3RoomLocalBacklogFull";
+			return Promise.reject(refusal);
+		}
+		return issue(operation, options);
+	};
+	const reported: unknown[] = [];
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+		identity: blockIdentity,
+		hooks: { onError: (error: unknown) => reported.push(error) },
+	});
+	policies.add(policy);
+	policy.bind(room);
+	const older = Object.freeze({ action: "placeBlock", id: "b-8", kind: "stone", x: 1, y: 0 });
+	const newer = Object.freeze({ action: "placeBlock", id: "b-8", kind: "wood", x: 2, y: 0 });
+	await expect(policy.issue(older)).rejects.toThrow(rollover.V3RoomNotReachingHost);
+	// The room moves on and an install begins: the newer placement is held; the kept older placement is
+	// handled (one kept poll) before the newer placement's issue() has resolved.
+	install(4);
+	hold();
+	const newerIssued = policy.issue(newer);
+	await sleep(2_500);
+	expect(
+		held.map((move) => move.operation),
+		"the kept move signs nothing while a newer move of its block is in flight"
+	).toEqual([newer]);
+	expect(policy.status().kept, "the kept move waits, still listed for the page").toContain(older);
+	release();
+	await newerIssued;
+	for (let next = 5; next <= 7; next++) {
+		install(next);
+		await sleep(1_500);
+	}
+	expect(
+		accepted.filter((move) => move.operation.id === "b-8").map((move) => move.operation),
+		"the older placement is never signed: only the newer one is"
+	).toEqual([newer]);
+	expect(supersededReports(reported), "the kept move is reported superseded by the newer move, once").toEqual([
+		{ operation: older, by: newer, givenBack: false },
+	]);
+	expect(policy.status().kept, "nothing is left kept").toEqual([]);
+}, 30_000);
+
+// Two placements of a block, both refused up front (the member's backlog is full) and kept. Offered again,
+// the older one would be signed and then overwritten by the newer one: every replica shows the older
+// placement until the newer one lands, which waits for the member to reach the host again (epochs, when it
+// is behind). The newer kept placement stands in its place: the older one is declined, typed.
+const refusingRoom = (refusals: number) => {
+	const member = memberRoom();
+	const issue = member.room.issue;
+	let refused = 0;
+	member.room.issue = (operation, options) => {
+		if (refused < refusals) {
+			refused++;
+			const refusal = new Error("v3 room local backlog is full: 64 of 64 own moves are not reaching the host");
+			refusal.name = "V3RoomLocalBacklogFull";
+			return Promise.reject(refusal);
+		}
+		return issue(operation, options);
+	};
+	return member;
+};
+
+it("an older kept placement overwritten before it was signed is declined (superseded by the newer kept one), never signed", async () => {
+	const { room, accepted, install } = refusingRoom(2);
+	const reported: unknown[] = [];
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+		identity: blockIdentity,
+		hooks: { onError: (error: unknown) => reported.push(error) },
+	});
+	policies.add(policy);
+	policy.bind(room);
+	const older = Object.freeze({ action: "placeBlock", id: "b-9", kind: "stone", x: 1, y: 0 });
+	const newer = Object.freeze({ action: "placeBlock", id: "b-9", kind: "wood", x: 2, y: 0 });
+	await expect(policy.issue(older)).rejects.toThrow(rollover.V3RoomNotReachingHost);
+	await expect(policy.issue(newer)).rejects.toThrow(rollover.V3RoomNotReachingHost);
+	expect(policy.status().kept).toEqual([older, newer]);
+	for (let next = 4; next <= 6; next++) {
+		install(next);
+		await sleep(1_500);
+	}
+	expect(
+		accepted.map((move) => move.operation),
+		"only the newer placement is signed: the older one is never signed then overwritten"
+	).toEqual([newer]);
+	expect(supersededReports(reported), "the older kept placement exits typed, superseded by the newer one").toEqual([
+		{ operation: older, by: newer, givenBack: false },
+	]);
+	expect(policy.status().kept, "nothing is left kept").toEqual([]);
+}, 30_000);
+
+it("without a declared identity (Canvas, Chat) no kept move is judged superseded: each is signed, in order", async () => {
+	const { room, accepted, install } = refusingRoom(2);
+	const reported: unknown[] = [];
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
+		role: "member",
+		budget: { movesPerAuthor: 7, idleMs: 10_000 },
+		hooks: { onError: (error: unknown) => reported.push(error) },
+	});
+	policies.add(policy);
+	policy.bind(room);
+	const first = Object.freeze({ action: "message", clientOperationId: "c-1", text: "one" });
+	const second = Object.freeze({ action: "message", clientOperationId: "c-2", text: "two" });
+	await expect(policy.issue(first)).rejects.toThrow(rollover.V3RoomNotReachingHost);
+	await expect(policy.issue(second)).rejects.toThrow(rollover.V3RoomNotReachingHost);
+	for (let next = 4; next <= 6; next++) {
+		install(next);
+		await sleep(1_500);
+	}
+	expect(
+		accepted.map((move) => move.operation),
+		"both kept moves are signed, in the order asked"
+	).toEqual([first, second]);
+	expect(supersededReports(reported), "nothing is judged superseded").toEqual([]);
 	expect(policy.status().kept, "nothing is left kept").toEqual([]);
 }, 30_000);

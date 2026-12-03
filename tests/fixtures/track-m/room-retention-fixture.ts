@@ -172,6 +172,10 @@ export async function lullFixture(options: RoomHostOptions) {
 			objectId,
 			publicKeyBytes: Uint8Array.from(Buffer.from(identity.localAuthorId, "hex")),
 			roomHeadAuthority: floor,
+			// Track M drives every lull itself (its cadence, its retention counts and its crash points
+			// are per explicit lull), so it opts out of the session's scheduled lull, the SDK default on
+			// every host since the owner's decision of 2026-11-22 (Track 50).
+			recoveryPoolScheduledLull: false,
 			signRegisteredVertexDigest: (digest) => identity.signWithLocalAuthor(digest),
 			onProjection: () => undefined,
 			onAcceptedVertex: (vertex) => {

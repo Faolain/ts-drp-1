@@ -1,4 +1,5 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
 	type ActiveGenerationSnapshot,
 	type AheBoundedReadAcquisition,
@@ -59,6 +60,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { SqliteAheDurableStoreOptions, NodeNativeReadPort } from "../index.js";
 import { applyNodeBoundedAheReclamation, registerNodeAheReclamationMaintenance } from "./ahe-reclamation.js";
 import { loadNodeBoundedReadRequest } from "./bounded-read.js";
+import { afterBackgroundSlice } from "./host-slice.js";
 import { captureSqliteReadReservationObject, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, nativeWriterBusyError, nativeWriterHeld } from "./native-writer-gate.js";
 import {
@@ -162,6 +164,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		const objectId = captureSqliteReadReservationObject(input);
 		const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!prepared.ok) throw new TypeError("INVALID_ARGUMENT");
+		const turn = backgroundCheckpoint();
+		if (turn !== undefined) await turn;
 		if (this.closed) throw new Error("STORE_CLOSED");
 		if (this.poisoned) throw new Error("STORE_POISONED");
 		this.#heldRetirementImage = undefined;
@@ -184,6 +188,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public readRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> {
+		return afterBackgroundSlice(() => this.readRetirementControlNow(objectId));
+	}
+
+	private readRetirementControlNow(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> {
 		const input = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!input.ok) return Promise.resolve(input);
 		if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" });
@@ -210,11 +218,11 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	public readRetirementImage(
 		objectId: StorageObjectId
 	): Promise<StoreResult<Pick<AheRetirementControlRead, "control" | "head" | "imageDigest" | "metadataBytes">>> {
-		return this.readRetirementImagePoint(objectId, false);
+		return afterBackgroundSlice(() => this.readRetirementImagePoint(objectId, false));
 	}
 
 	public readRetirementAdmissionImage(objectId: StorageObjectId): Promise<StoreResult<AheRetirementAdmissionImage>> {
-		return this.readRetirementImagePoint(objectId, true);
+		return afterBackgroundSlice(() => this.readRetirementImagePoint(objectId, true));
 	}
 
 	private readRetirementImagePoint(
@@ -297,6 +305,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public acquireRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
+		return afterBackgroundSlice(() => this.acquireRetirementControlNow(objectId));
+	}
+
+	private acquireRetirementControlNow(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
 		const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!prepared.ok) return Promise.resolve(prepared);
 		if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" });
@@ -351,8 +363,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					head.value,
 					admitted.value.imageDigest,
 					(next, mutation) =>
-						Promise.resolve(
-							this.compareControl(objectId, expected, expectedHead, admitted.value.imageDigest, next, mutation)
+						afterBackgroundSlice(() =>
+							Promise.resolve(
+								this.compareControl(objectId, expected, expectedHead, admitted.value.imageDigest, next, mutation)
+							)
 						),
 					this,
 					expected
@@ -608,6 +622,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public acquireBoundedActiveRead(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
+		return afterBackgroundSlice(() => this.acquireBoundedActiveReadNow(input));
+	}
+
+	private acquireBoundedActiveReadNow(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
 		const prepared = prepareBoundedRead(input);
 		if (!prepared.ok) return Promise.resolve(prepared);
 		const result = this.runBoundedSteps(boundedActiveReadSteps(prepared.value));
@@ -615,12 +633,18 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		return Promise.resolve({
 			ok: true,
 			value: createBoundedReadAcquisition(result.value, (head, released) =>
-				Promise.resolve(this.runBoundedSteps(boundedHeadSteps(head.objectId), released))
+				afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(boundedHeadSteps(head.objectId), released)))
 			),
 		});
 	}
 
 	public acquireBoundedRecoveryRoleRead(
+		input: AheBoundedRecoveryRoleReadInput
+	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
+		return afterBackgroundSlice(() => this.acquireBoundedRecoveryRoleReadNow(input));
+	}
+
+	private acquireBoundedRecoveryRoleReadNow(
 		input: AheBoundedRecoveryRoleReadInput
 	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
 		const prepared = prepareBoundedRecoveryRoleRead(input);
@@ -632,7 +656,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				: {
 						ok: true,
 						value: createBoundedRecoveryRoleRead(result.value, (steps, released) =>
-							Promise.resolve(this.runBoundedSteps(steps, released))
+							afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(steps, released)))
 						),
 					}
 		);
@@ -793,6 +817,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private run(command: unknown): Promise<StoreResult<unknown>> {
+		return afterBackgroundSlice(() => this.runNow(command));
+	}
+
+	private runNow(command: unknown): Promise<StoreResult<unknown>> {
 		const prepared = prepareStorageAdapterCommand(command);
 		if (!prepared.ok) return Promise.resolve(prepared);
 		if (this.closed) {

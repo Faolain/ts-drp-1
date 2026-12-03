@@ -122,6 +122,7 @@ export function createCreatorCanonicalSyntaxReader() {
 	const entries = new Maps<Uint8Array, {
 		bytes: Uint8Array;
 		value: unknown;
+		exact: boolean;
 		recordChecked: boolean;
 		record?: Readonly<Record<string, unknown>>;
 	}>();
@@ -131,7 +132,7 @@ export function createCreatorCanonicalSyntaxReader() {
 	const read = (bytes: Uint8Array): NonNullable<ReturnType<typeof entries.get>> => {
 		if (!live) {
 			const captured = new Bytes(bytes);
-			return {bytes: captured, value: decodeCanonical(captured), recordChecked: false,
+			return {bytes: captured, ...decodeCanonicalExactness(captured), recordChecked: false,
 				record: undefined as Readonly<Record<string, unknown>> | undefined};
 		}
 		const previous = entries.get(bytes);
@@ -164,7 +165,9 @@ export function createCreatorCanonicalSyntaxReader() {
 			return matching.entry!;
 		}
 		const captured = new Bytes(bytes);
-		const entry = { bytes: captured, value: decodeCanonical(captured), recordChecked: false,
+		// The capture is this owner's own plain array, so its exactness decode is
+		// canonicalCreatorDataRecord's rule: same value, limits and errors.
+		const entry = { bytes: captured, ...decodeCanonicalExactness(captured), recordChecked: false,
 			record: undefined as Readonly<Record<string, unknown>> | undefined };
 		if (live && maximumEntries > 0 && captured.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes) {
 			// Decode first. A malformed/oversized newcomer must not evict another
@@ -195,8 +198,10 @@ export function createCreatorCanonicalSyntaxReader() {
 		const entry = read(bytes);
 		if (!entry.recordChecked) {
 			const value = entry.value;
+			// A decode that proved default-limit canonicality skips the re-encode;
+			// otherwise the original decode-encode-compare runs unchanged.
 			entry.record = value !== null && typeof value === "object" && !isArray(value) &&
-				compareBytes(encodeCanonical(value), entry.bytes) === 0
+				(entry.exact || compareBytes(encodeCanonical(value), entry.bytes) === 0)
 				? value as Readonly<Record<string, unknown>> : undefined;
 			entry.recordChecked = true;
 		}

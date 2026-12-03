@@ -324,6 +324,26 @@ export async function admitBrowserRetirementControl(
 }
 
 /**
+ * The AHE owner's original control birth: a fresh incarnation, nothing prepared or completed.
+ * The one birth both the original acquisition and the retention path's step B create.
+ * @param objectId - Exact object address.
+ * @returns The born control (not yet written).
+ */
+export function browserRetirementControlBirth(objectId: StorageObjectId): AheRetirementControl {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return {
+		kind: "ahe-retirement-control-2" as const,
+		objectId,
+		incarnation: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
+}
+
+/**
  * Native request success is provisional; caller must join its original transaction outcome.
  * @param transaction
  * @param control

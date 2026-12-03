@@ -54,6 +54,7 @@ const config = defineConfig({
 			"@ts-drp/keychain": path.resolve(__dirname, "packages/keychain/src/index.ts"),
 			"@ts-drp/network/seal": path.resolve(__dirname, "packages/network/src/seal.ts"),
 			"@ts-drp/node/creator-close": path.resolve(__dirname, "packages/node/src/creator-close.ts"),
+			"@ts-drp/node/cooperative-work": path.resolve(__dirname, "packages/node/src/internal/cooperative-work.ts"),
 			"@ts-drp/node/creator-adoption": path.resolve(__dirname, "packages/node/src/creator-adoption.ts"),
 			"@ts-drp/node/creator-adoption-activate": path.resolve(
 				__dirname,

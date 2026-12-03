@@ -9,6 +9,11 @@ import { expect, it } from "vitest";
 // owner can be made to fail there, so this proof runs the exact source of the gate, the adoption
 // tail and the adoption wrapper of packages/node/src/v3-room.ts (as astra's consult-3 probe did),
 // with only the tail's collaborators stubbed. The file itself is never changed.
+//
+// The adoption runs inside the retained-read pauses' try/finally (f7e1f3a2d, 2026-10-23), so the
+// extracted tail declares those pauses (none taken) and opens the same try; stage timing, host
+// yields, the restore currency gate (current), host foreground and held local issues are stubbed
+// as no-ops. Every assertion is unchanged.
 
 const settled = <T>(promise: Promise<T>): Promise<string> =>
 	promise.then(
@@ -51,7 +56,13 @@ const shutdown = async () => { closed = true; }, throwAfterJoinedCleanup = async
 const publishAccepted = async () => {}, drainRebaseOutbox = async () => {};
 const enqueueLifetimeTransition = (task) => Promise.resolve().then(task), assertSessionOpen = () => {};
 let redirectPromise, redirectedSession, scheduledLulls;
+const scheduleHeldLull = () => scheduledLulls?.schedule();
+const timedStage = (_stage, run) => run(), yieldToHost = async () => {};
+const supersessionRefusal = () => undefined, creatorRestoreGate = undefined;
+const beginForegroundWork = () => () => {}, releaseHeldIssues = () => {};
 const performCreatorSuccessorAdoption = async () => {
+let successorReadPause, retainedReadPause, restoreRetainedReads = true, successorReady = false;
+try {
 ${source.slice(tailStart, wrapperStart)}
 ${source.slice(wrapperStart, wrapperEnd)}
 return { hold: holdUntilSuccessorAdopted, adopt: adoptCreatorSuccessor, adopted: successorAdopted,

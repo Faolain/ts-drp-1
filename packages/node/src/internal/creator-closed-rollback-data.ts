@@ -1,4 +1,5 @@
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE, creatorSourceCustodyGeometryForSizing } from "./creator-source-custody.js";
+import type { CreatorAcquisitionAuthentication, CreatorCloseAuthenticationReplay } from "./creator-close-authentication-replay.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalRecordResourceForSizing,
@@ -53,6 +54,10 @@ import type {
 import {
 	captureLiveJournalSignedAnchorReadObservation,
 	advanceJournalRetirementMutationControl,
+	acknowledgeJournalRetirementDrainControl,
+	journalMutationShedWitnessBytes,
+	journalRetirementOwedSizingControl,
+	journalRetirementOwedSizingMargin,
 	encodeJournalRetirementControl,
 	encodeJournalRetirementNativeCarriers,
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
@@ -66,6 +71,7 @@ import {
 	journalRetirementFrameDigest,
 	journalRetirementDrainItemCount,
 	journalRetirementAllows,
+	journalRetirementShedRows,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
 	LIVE_JOURNAL_FAILURE_KINDS,
@@ -216,7 +222,7 @@ import {
 	type ClosedEpochRetirementMetadataRead,
 	validateClosedEpochRetirementMetadataDomain,
 } from "./closed-epoch-cleanup.js";
-import { createWorkCheckpoint, yieldToHost } from "./cooperative-work.js";
+import { backgroundCheckpoint, createWorkCheckpoint, yieldToHost } from "./cooperative-work.js";
 import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
@@ -257,6 +263,7 @@ import {
 	prepareCreatorTransitionAdvanceRecheck,
 	openCreatorForwardPromotion,
 	openCreatorSnapshotRecoveryRoleReadback,
+	openCreatorSnapshotRecoveryRoleReadbackSliced,
 	openCreatorSnapshotRecoverySourceTrust,
 	openCreatorOrdinaryHistoricalSnapshotSource,
 	openCreatorTransitionClosedCutEvidence,
@@ -1151,9 +1158,16 @@ function anchorOf(trustRecord: Readonly<Record<string, unknown>>, syntax?: Retur
  * reader's entry/byte bounds and overflow behavior apply across assembly awaits.
  * Clear after all acquisition work and failed cleanup joins, before delivery:
  * deferred currency closures then use the original uncached parsing path. */
-function createCreatorClosedAcquisitionSyntax() {
-	const recoveryEvidence = createCreatorSnapshotRecoveryEvidenceJob();
+function createCreatorClosedAcquisitionSyntax(authentication?: CreatorAcquisitionAuthentication) {
+	// The pure signature/closure openers of this acquisition. Within a close, a later acquisition takes an
+	// earlier one's result only for an identical input (creator-close-authentication-replay.ts); without
+	// the close's replay every call is the original opener. No native read, currency or floor goes here.
+	const authenticate = <A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A): R =>
+		authentication === undefined ? open(...args) : authentication.open(name, open, ...args);
+	// The job's charged readback runs on every acquisition; only its inner pure openers take this route.
+	const recoveryEvidence = createCreatorSnapshotRecoveryEvidenceJob(authentication === undefined ? undefined : authenticate);
 	let syntax: ReturnType<typeof createCreatorCanonicalSyntaxReader> | undefined = recoveryEvidence.syntax;
+	let succeeded = false;
 	return Object.freeze({
 		record: (bytes: Uint8Array) => record(bytes, syntax),
 		canonicalSelection: (bytes: Uint8Array) => syntax === undefined ? canonicalCreatorDataRecord(bytes) : syntax.canonicalSelection(bytes),
@@ -1167,9 +1181,22 @@ function createCreatorClosedAcquisitionSyntax() {
 		// survives release: later consumers take the original fresh boundary.
 		snapshot: (...args: Parameters<typeof validateCreatorSnapshotData>) => syntax === undefined
 			? validateCreatorSnapshotData(...args) : syntax.snapshot(...args),
-		recoverySourceTrust: recoveryEvidence.sourceTrust,
-		recoveryReadback: recoveryEvidence.readback,
-		release: (): void => { syntax = undefined; recoveryEvidence.release(); },
+		recoverySourceTrust: (input: unknown) => authenticate("recovery-source-trust-job", recoveryEvidence.sourceTrust, input),
+		recoveryReadback: (input: unknown) => authenticate("recovery-readback-job", recoveryEvidence.readback, input),
+		pinTrust: (input: Parameters<typeof openCurrentAnchorTrust>[0]) => authenticate("pin-trust", openCurrentAnchorTrust, input),
+		checkpointTrust: (input: unknown) => authenticate("checkpoint-trust", openCreatorCheckpointTrust, input),
+		forwardPromotionCheckpointTrust: (input: unknown) =>
+			authenticate("forward-promotion-checkpoint-trust", openCreatorForwardPromotionCheckpointTrust, input),
+		successorTrust: (input: unknown) => authenticate("successor-trust", openCreatorSuccessorTrust, input),
+		settlementSourceTrust: (...args: Parameters<typeof openCreatorSettlementSourceTrust>) =>
+			authenticate("settlement-source-trust", openCreatorSettlementSourceTrust, ...args),
+		sourceTrust: (input: unknown) => authenticate("recovery-source-trust", openCreatorSnapshotRecoverySourceTrust, input),
+		checkpointPoint: (input: unknown) => authenticate("checkpoint-point", openCreatorCheckpointPoint, input),
+		checkpointAttachment: (input: unknown) => authenticate("checkpoint-attachment", openCreatorCheckpointAttachment, input),
+		roleReadback: (input: unknown) => authenticate("role-readback", openCreatorSnapshotRecoveryRoleReadback, input),
+		/** Marks this acquisition successful: its authentication results become what the close's next acquisition may replay. */
+		succeeded: (): void => { succeeded = true; },
+		release: (): void => { syntax = undefined; recoveryEvidence.release(); authentication?.end(succeeded); },
 	});
 }
 type CreatorClosedAcquisitionSyntax = ReturnType<typeof createCreatorClosedAcquisitionSyntax>;
@@ -2253,7 +2280,7 @@ async function acquireRecoveryRoleCertificate(
 			const selected = selectedRoleRows(reader, currentTrust.currentEpoch,
 				{owner: "ahe", role: "current", objectId: input.objectId}, parsing);
 			const pinRecord = readRecord(input.exactCanonicalPinnedGenesisTrustStateRecordBytes);
-			const pin = openCurrentAnchorTrust({expectedObjectId: input.objectId,
+			const pin = (parsing?.pinTrust ?? openCurrentAnchorTrust)({expectedObjectId: input.objectId,
 				pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 				exactCanonicalTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 			requireLaw(pin.ok, "chain-invalid");
@@ -2263,6 +2290,8 @@ async function acquireRecoveryRoleCertificate(
 			const sourceTrusts = new Set<CurrentAnchorTrust>([pin.trust, currentTrust, predecessorTrust]);
 			const linkAnchors: {epoch: number; anchorDigest: string}[] = [];
 			for (const generation of reader.generations) {
+				// A slice boundary between two generations' source verification (Track 50).
+				{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 				const closure = view(reader, reader.generations.indexOf(generation));
 				const carrier = readUnique(closure, "drp-anchor-trust-state"), carrierRecord = readRecord(carrier.bytes);
 				const epoch = Number(carrierRecord.currentEpoch);
@@ -2278,7 +2307,7 @@ async function acquireRecoveryRoleCertificate(
 					const predecessorClosure = previousGeneration === undefined ? undefined : view(reader, reader.generations.indexOf(previousGeneration));
 					const historical = historicalOnly ? openCreatorOrdinaryHistoricalSnapshotSource({creatorTrust: currentTrust, closure,
 						exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes}) : undefined;
-					const opened = historicalOnly ? undefined : openCreatorSnapshotRecoverySourceTrust({currentTrust, closure,
+					const opened = historicalOnly ? undefined : (parsing?.sourceTrust ?? openCreatorSnapshotRecoverySourceTrust)({currentTrust, closure,
 						...(point ? {anchorChain: []} : {predecessorClosure}),
 						exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 					if (opened?.ok === false) throw new Refusal(failure("chain-invalid", "snapshot", `RECOVERY_NATIVE_SOURCE:${epoch}:${opened.reason}`));
@@ -2308,7 +2337,7 @@ async function acquireRecoveryRoleCertificate(
 				}
 				sources.push({exactCanonicalGenerationBytes: encodeGenerationRecordV1(generation), closure, snapshot});
 			}
-			const opened = openCreatorSnapshotRecoveryRoleReadback({kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
+			const opened = await openCreatorSnapshotRecoveryRoleReadbackSliced({kind: checkpoint === undefined ? "native-local-recovery" : "native-checkpoint-recovery",
 				checkpoint: checkpoint ?? null, currentTrust,
 				exactCanonicalNativeHeadBytes: encodeHeadRecordV1(expectedHead), sourceMaterials: sources,
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
@@ -3853,7 +3882,7 @@ async function authenticate(
 			requireLaw(compareBytes(readUnique(proposed, "drp-anchor-trust-state", n).bytes, currentCarrier.bytes) === 0);
 			if (n === 1) {
 				requireLaw(compareBytes(predecessorCarrier.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0);
-				const opened = openCreatorSuccessorTrust({
+				const opened = (parsing?.successorTrust ?? openCreatorSuccessorTrust)({
 					currentTrust: pin,
 					exactCanonicalCommitQcBytes: qc.bytes,
 					exactCanonicalCutValueBytes: cut.bytes,
@@ -3864,8 +3893,8 @@ async function authenticate(
 			} else {
 				const opened = (
 					readRecord(cut.bytes).forwardPromotion === undefined
-						? openCreatorCheckpointTrust
-						: openCreatorForwardPromotionCheckpointTrust
+						? parsing?.checkpointTrust ?? openCreatorCheckpointTrust
+						: parsing?.forwardPromotionCheckpointTrust ?? openCreatorForwardPromotionCheckpointTrust
 				)({
 					detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 					exactCanonicalCommitQcBytes: qc.bytes,
@@ -4204,14 +4233,21 @@ export async function authenticateCreatorClosedRollbackData(
 export async function acquireCreatorForwardPromotionSource(
 	value: CreatorClosedRollbackDataInput,
 	closedEpoch: number,
-	options?: Readonly<{ sealed: true }>
+	options?: Readonly<{ sealed?: true; authentication?: CreatorClosedSourceAuthentication }>
 ): Promise<CreatorClosedRollbackDataResult> {
 	if (!Number.isSafeInteger(closedEpoch) || closedEpoch < 0) return failure("malformed-input");
-	if (options?.sealed !== true) return acquireClosedData(value, closedEpoch);
+	if (options?.sealed !== true && options?.authentication === undefined) return acquireClosedData(value, closedEpoch);
 	// prettier-ignore
 	return acquireClosedData(value, closedEpoch, undefined, undefined, undefined, undefined, undefined, undefined,
-		undefined, undefined, undefined, undefined, undefined, true);
+		undefined, undefined, undefined, undefined, undefined, options.sealed === true, options.authentication);
 }
+
+/**
+ * A close's authentication replay as one source acquisition receives it: the close's owner and this
+ * acquisition's purpose. Pure opener results only (creator-close-authentication-replay.ts), never
+ * custody, currency or authority; every native read and check of the acquisition still runs.
+ */
+export type CreatorClosedSourceAuthentication = Readonly<{ replay: CreatorCloseAuthenticationReplay; lane: string }>;
 
 /**
  * Holds the authenticated current recovery closure and both retained closed scopes.
@@ -4462,7 +4498,8 @@ interface CreatorOrdinaryPreparedJournalGeometry {
 }
 
 function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJournalGeometry,
-	present: LiveJournalRetirementImageObservation, current: LiveJournalScope): CreatorOrdinaryPreparedJournalGeometry | undefined {
+	present: LiveJournalRetirementImageObservation, current: LiveJournalScope,
+	shed: readonly LiveJournalScope[] = []): CreatorOrdinaryPreparedJournalGeometry | undefined {
 	try {
 		const pending = seed.pending;
 		if (present.image.imageDigest !== (pending?.imageDigest ?? seed.imageDigest)) return undefined;
@@ -4471,8 +4508,14 @@ function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJour
 			if (control === null || pending.controlBytes === null ? control !== pending.controlBytes : compareBytes(control, pending.controlBytes) !== 0)
 				return undefined;
 		}
-		const rows = present.canonicalRows, old = seed.canonicalRows;
-		if (pending === undefined) return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]!) === 0) ? seed : undefined;
+		const rows = present.canonicalRows;
+		if (pending === undefined) {
+			const old = seed.canonicalRows;
+			return rows.length === old.length && rows.every((raw, index) => compareBytes(raw, old[index]!) === 0) ? seed : undefined;
+		}
+		// The accepted append is a genuine mutation: it also shed the witness of every scope its
+		// control owed (creatorOrdinaryJournalShedScopes). Those headers compare in their shed form.
+		const old = shed.length === 0 ? seed.canonicalRows : journalRetirementShedRows(seed.canonicalRows, shed);
 		if (rows.length !== old.length + 1 || seed.currentRows.length !== seed.projection.snapshot.currentHeader.ordinal)
 			return undefined;
 		// Preserve EVERY old accepted/closed frame byte-for-byte. Only the known
@@ -6001,6 +6044,8 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 	let enrollReadiness: (() => void) | undefined;
 	if (readiness !== undefined && applicationControlCapture?.preparation !== undefined) {
 		const facts = creatorOrdinaryIssuanceSourceFacts(source)!;
+		// A slice boundary before the readiness sizing (Track 50); it rechecks currency first.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		enrollReadiness = await prepareCreatorOrdinarySourceReadinessForSizing(facts, applicationControlCapture.preparation,
 			frame, {...capture, nativeIssuance: native}, readiness, readAvailable);
 	}
@@ -6095,6 +6140,7 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			nativeIssuance: detach(capture.nativeIssuance), journal: detachClosedCaptureJournal(capture.journal),
 			capacity: {material: createCreatorOrdinaryFinishingMaterialIndex(knownMaterial, knownMaterialUses)},
 		});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const enroll = await prepareCreatorOrdinarySourceReadinessForSizing(sourceFacts, prepared.preparation,
 			facts.frame, capture, options, async () => {available();});
 		if (enroll === undefined) return decline("complete-finishing-preparation-inconclusive");
@@ -6204,11 +6250,25 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(source: CreatorOrd
 		await checkpoint();
 		if (!frame.alive || frame.headerConsumersRevoked) return;
 		const totals = proofMaterialOwners.get(frame.accounting)!.captureKnownResourceTotals();
-		derived = buildCreatorOrdinaryFinishingResourceProgramForSizing({source, capture: preparedCapture, current: preparation.current,
+		const stages = buildCreatorOrdinaryFinishingResourceProgramForSizing({source, capture: preparedCapture, current: preparation.current,
 			application: Object.freeze({byteLength: value.byteLength, items: value.items, maxDepth: value.maxDepth}),
 			nativeCapacity: preparation.nativeCapacity, unsignedByteLength: preparation.nativeCapacity.preimage,
 			received: false, knownCarriers: Object.freeze([]), nativeControlRevisionDelta: 0, knownResourceTotals: totals,
 			lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(source)}, options, createCreatorNoneResourceProgramCompiler());
+		// In a creator lull the build takes a background slice turn between two of its stages once the
+		// lane's slice is spent (outside the lane no turn is due and the stages run back to back). A
+		// frame revoked at a turn stops the build there: no later stage runs and nothing is published.
+		for (;;) {
+			const next = stages.next();
+			if (next.done === true) {
+				derived = next.value;
+				break;
+			}
+			const turn = backgroundCheckpoint();
+			if (turn === undefined) continue;
+			await turn;
+			if (!frame.alive || frame.headerConsumersRevoked) return;
+		}
 	} catch (cause) {
 		// Unsupported numerical schema/hook: no prepared state escapes. Preserve
 		// the exact decline for the existing bounded observer instead of guessing
@@ -6224,8 +6284,9 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(source: CreatorOrd
 	if (derived?.program === undefined || application === undefined || journal === undefined || !frame.alive || frame.headerConsumersRevoked) return;
 	const limits = {maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128};
 	const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+	// Widest revision, and (G22) the owed list at its bound, never the observed one.
 	const control = originalJournal.control === null ? null :
-		{...originalJournal.control, revision: Number.MAX_SAFE_INTEGER};
+		{...journalRetirementOwedSizingControl(originalJournal.control), revision: Number.MAX_SAFE_INTEGER};
 	const image = {...originalJournal.image, scopeCount: Number.MAX_SAFE_INTEGER, rowCount: Number.MAX_SAFE_INTEGER, byteCharge: Number.MAX_SAFE_INTEGER};
 	// The carrier's control holds a drain plan by digest (closedJournalObservationControl); the source-bound append's
 	// FULL materialized control is its own separately charged occurrence (journalContextControlWidth).
@@ -6342,10 +6403,32 @@ async function checkCreatorOrdinaryJournalCurrentImage(read: LiveJournalRetireme
 	return undefined; // No replacement authority or cross-book enrollment.
 }
 
+/** The scopes whose closed membership witness a genuine journal mutation shed since the source's
+ * capture. A mutation sheds every owed scope's witness and owes none (advanceJournalRetirementMutationControl,
+ * journalRetirementMutationShedScopes), so a source captured while its control owed scopes (the creator's
+ * reopen acknowledgement owing leaked witnesses) meets, after its own next move, a control without an owed
+ * list and those headers without their witness. That is the source's own journal one mutation later, not a
+ * foreign change: its correspondence compares the control without the owed list and those headers in their
+ * shed form (journalRetirementShedRows), and everything else exactly as before.
+ * @param prior - The source's captured control.
+ * @param present - The fresh control, through the same observation projection.
+ * @returns The shed scopes, or none while the present control still owes or the source owed nothing. */
+function creatorOrdinaryJournalShedScopes(prior: LiveJournalRetirementControl | null | undefined,
+	present: LiveJournalRetirementControl | null | undefined): readonly LiveJournalScope[] {
+	return prior?.owedScopes !== undefined && present != null && present.owedScopes === undefined ? prior.owedScopes : [];
+}
+/** The source's captured control after the shed creatorOrdinaryJournalShedScopes names: its owed list gone. */
+function creatorOrdinaryJournalControlAfterShed(prior: LiveJournalRetirementControl | null,
+	shed: readonly LiveJournalScope[]): LiveJournalRetirementControl | null {
+	if (prior === null || shed.length === 0) return prior;
+	const { owedScopes: _shed, ...rest } = prior;
+	return Object.freeze(rest) as LiveJournalRetirementControl;
+}
+
 /** Fresh original native custody plus exact immutable-source correspondence.
  * No released observation, old reader, old paid book or copied full census is minted. */
 function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetirementImageObservation,
-	present: LiveJournalRetirementImageObservation, current: LiveJournalScope):
+	present: LiveJournalRetirementImageObservation, current: LiveJournalScope, shed: readonly LiveJournalScope[] = []):
 	Readonly<{currentRows: readonly LiveJournalAcceptedRow[]; nativeFrames: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}> | undefined {
 	try {
 		const frames = (rows: readonly Uint8Array[]) => {
@@ -6363,7 +6446,10 @@ function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetireme
 			}
 			return result;
 		};
-		const before = frames(prior.canonicalRows), after = frames(present.canonicalRows);
+		// Old closed headers whose witness a genuine mutation shed since (creatorOrdinaryJournalShedScopes)
+		// compare in their shed form; every other old frame stays byte-exact.
+		const before = frames(shed.length === 0 ? prior.canonicalRows : journalRetirementShedRows(prior.canonicalRows, shed)),
+			after = frames(present.canonicalRows);
 		if (before === undefined || after === undefined) return undefined;
 		// These keys are already canonical, privately decoded arrays. Comparing
 		// their primitive context fields needs no second canonical round trip.
@@ -6692,8 +6778,10 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null;
 		// The source holds its journal as the charged carrier (a drain plan by its rows' digest,
 		// detachClosedCaptureJournal); the present control compares through the same projection.
+		// The projection only replaces a drain's plan; the owed list it leaves is the control's own.
+		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, journal.value.control);
 		if (!sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
-			seed.journal.control) ||
+			creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
 			draining && !(closedRetirementEqual(journal.value.image, seed.journal.image) &&
 				closedJournalRowsEqual(journal.value.canonicalRows, seed.journal.canonicalRows)))
 			throw unavailable;
@@ -6701,12 +6789,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const readinessAtCapture = seed.capacity.readiness;
 		const preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
 			readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
-			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope) : undefined;
+			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, shed) : undefined;
 		// Exact producer enrollment + genuine append CAS/postimage + complete old
 		// byte correspondence replaces only syntax reconstruction. Every row is
 		// still authenticated against fresh native issuance and graph below.
 		const journalCorrespondence = preparedJournal === undefined
-			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope)
+			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, shed)
 			: Object.freeze({currentRows: preparedJournal.currentRows,
 				get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
 		if (journalCorrespondence === undefined) throw unavailable;
@@ -7322,7 +7410,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 					const roleData = creatorClosedPromotionRoleData(forward);
 					const owner = snapshotInventory.owner;
 					const required = currentCreatorMaintenanceRequiresSnapshotReceiptCapture(forward.reader.generations.length,
-						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch);
+						owner, images.ahe.value.control?.completed, forward.currentTrust.currentEpoch,
+						images.ahe.value.control?.sequence === 1);
 					const authenticated = !required ? undefined : forward.certificates.length === 0 && forward.installed.length !== 0
 						? installedPromotionSnapshotTurnoverInventory(snapshotInventory) : selectAuthenticatedSnapshotTurnoverInventory({
 						predecessorTrust: forward.predecessorTrust, recoveryRoleTransfer: forward.certificates[0]?.transfer ?? null,
@@ -7443,7 +7532,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 				forward.reader.generations.length,
 				snapshotInventory.owner,
 				ahe.value.control?.completed,
-				currentTrust.currentEpoch
+				currentTrust.currentEpoch,
+				ahe.value.control?.sequence === 1
 			)
 		) {
 			receivedRecoveryScopes = await captureCreatorMaintenanceReceivedRecoveryScopes(input, frame, snapshotInventory, async () => {
@@ -7704,7 +7794,8 @@ async function acquireClosedData(
 		 * qualify. It receives the original book, never a live proof/frame. */
 		qualify(accounting: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation>;
 	}>,
-	sealedHostTurns = false
+	sealedHostTurns = false,
+	authentication?: CreatorClosedSourceAuthentication
 ): Promise<CreatorClosedRollbackDataResult> {
 	// The maintenance job captured these input bindings before its first pass.
 	// A new observation object still owns every actual read and native lifetime;
@@ -7736,7 +7827,8 @@ async function acquireClosedData(
 	let signingDependencies: CreatorSigningDependencyRead | undefined;
 	let nominationControl: AheRetirementControl | undefined;
 	let headerHold: NativeReadReservation | undefined;
-	const parsing = ownedMaintenance?.parsing ?? createCreatorClosedAcquisitionSyntax();
+	const parsing = ownedMaintenance?.parsing ?? createCreatorClosedAcquisitionSyntax(
+		authentication === undefined || closedEpoch === undefined ? undefined : authentication.replay.begin(`${authentication.lane}:${closedEpoch}`));
 	const readRecord = parsing.record;
 	const readAnchor = parsing.anchorOf;
 	const readUnique = parsing.unique;
@@ -7820,7 +7912,7 @@ async function acquireClosedData(
 			);
 		}
 		checkAbort(input.signal);
-		const pin = openCurrentAnchorTrust({
+		const pin = (parsing.pinTrust ?? openCurrentAnchorTrust)({
 			exactCanonicalTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
 			expectedObjectId: input.objectId,
 			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
@@ -8376,6 +8468,10 @@ async function acquireClosedData(
 				const proved: CurrentAnchorTrust[] = [];
 				const sourceReader = reader;
 				for (const cut of retainedCuts) {
+					// Each cut's source trust opening starts a host task of its own once a background walk's
+					// slice is spent (Node's store answers synchronously); it reads the captured bounded read,
+					// and the final currency and floor checks below refuse a moved one.
+					{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 					const matches = sourceReader.generations
 						.map((row, index) => ({ row, closure: view(sourceReader, index) }))
 						.filter(
@@ -8573,7 +8669,7 @@ async function acquireClosedData(
 				}
 				try { await headerHold?.release(); } catch { result ??= failure("release-failed"); }
 			}
-		} finally { if (ownedMaintenance === undefined) parsing.release(); }
+		} finally { if (result === undefined && facts !== undefined) parsing.succeeded(); if (ownedMaintenance === undefined) parsing.release(); }
 	}
 	if (result !== undefined) return result;
 	if (facts === undefined) return failure("internal-invariant");
@@ -9344,6 +9440,9 @@ async function authenticateExcludedHistoricalGenerations(
 	}
 	const proved: CurrentAnchorTrust[] = [];
 	for (const item of selected) {
+		// A slice boundary between two generations' authentication (Track 50).
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
+		checkAbort(input.signal);
 		if (item.n === 0 && item.closure.candidates.length === 1 &&
 			compareBytes(item.closure.candidates[0]!.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0) {
 			// The initial trust-only native publication is not a usable live
@@ -10358,7 +10457,13 @@ async function collectSourceOwnedClosedJournalMembershipPrefixes(input: Readonly
 			if (prefix !== undefined) prefixes.push(prefix);
 		}
 		const actual = await input.readImage();
-		requireLaw(actual.ok && closedRetirementEqual(actual.value, input.image), "floor-stale");
+		// By components, as every other journal readback: control, exact control carriers, image and rows.
+		// Row 118 admits moves between lull steps, so this readback can meet a journal mid-drain (a pass that
+		// drained it and owes a fresh pass). That read also carries drainSource, the reconstruction of the
+		// pre-drain journal from those same components, and one encode of the whole read can pass the close's
+		// per-carrier cap. That failure is untyped ("canonical value exceeds byte limit"), so it refused the
+		// arrival, the lull ended with the drain owed, and every later acquisition failed the same way.
+		requireLaw(actual.ok && closedJournalNativeObservationEqual(actual.value, input.image), "floor-stale");
 		await input.checkCurrent();
 		input.checkAvailable();
 	});
@@ -10575,7 +10680,11 @@ async function prepareClosedJournalDetails(
 	const retainedScopes: ClosedJournalDetailClassification["retainedScopes"][number][] = [];
 	let scannedRows = 0;
 	let usedClosedMembership = false;
+	// Decoded once for every scope's header lookup (the image is immutable here).
+	let decodedRows: readonly unknown[] | undefined;
 	for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
+		// A slice boundary between two scopes (Track 50); the held check below follows it.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		await held?.check();
 		held?.checkAvailable?.();
 		const retain = (reason: ClosedJournalDetailClassification["retainedScopes"][number]["reason"]): void => {
@@ -10596,7 +10705,7 @@ async function prepareClosedJournalDetails(
 		let authenticated = input.authenticatedScopes.some(value => closedRetirementEqual(value, scope));
 		if (!incomplete && held?.readClosedJournalAuthority !== undefined &&
 			!authorities.some(value => closedRetirementEqual(value.scope, scope))) {
-			const headers = input.image.canonicalRows.map(bytes => decodeCanonical(bytes)).filter(frame =>
+			const headers = (decodedRows ??= input.image.canonicalRows.map(bytes => decodeCanonical(bytes))).filter(frame =>
 				Array.isArray(frame) && frame[0] === "scopes" &&
 				closedRetirementEqual(frame[1], [scope.objectId, scope.epoch, scope.anchorDigest])) as unknown[][];
 			const header = headers.length === 1 ? headers[0]![2] as Record<string, unknown> : undefined;
@@ -10625,6 +10734,7 @@ async function prepareClosedJournalDetails(
 			// R5b: the held classification's own durable floor, nothing pending (else `incomplete`).
 			...(held === undefined ? {} : {installedThroughEpoch: () =>
 				input.floor.pending === null && input.floor.stable.objectId === input.objectId ? input.floor.stable.epoch : undefined})};
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) { await turn; await held?.check(); held?.checkAvailable?.(); } }
 		const membershipPrefix = held === undefined ? await prepareClosedJournalMembershipPrefix(membershipInput) :
 			await closedJournalMembershipPrefix({...membershipInput, check: held.check});
 		held?.checkAvailable?.();
@@ -11777,7 +11887,7 @@ async function acknowledgeClosedJournalDrain(input: Readonly<{
 				closedRetirementEqual(read.drainSource.control, state.plan.baseControl) &&
 				closedRetirementEqual(read.drainSource.image, state.plan.sourceImage), "floor-stale");
 			image = read.image; rows = read.readExactCanonicalRows();
-			expected = advanceJournalRetirementMutationControl(read.control);
+			expected = acknowledgeJournalRetirementDrainControl(read.control, rows);
 			// Compact known request/postimage and delivered outcome are distinct
 			// carriers. No UNKNOWN credit or old-source subtraction is introduced.
 			for (const bytes of [...closedJournalReconstructedControlCarriers(expected),
@@ -13361,19 +13471,33 @@ export const JOURNAL_POSTIMAGE_NOT_GROWN = "MAINTENANCE_JOURNAL_POSTIMAGE_NOT_GR
  * measured here on the same plan fields the carrier projects; no factor is written down.
  * Conservative: every integer at its widest, every author at the wider of the local author and a 64-hex key, the
  * widest completed preparation, and each new received row charged afterLocal's whole canonical growth.
- * @param input - The captured journal, this admission's afterLocal frame widths and appends, and the local author.
+ * @param input - The captured journal and its control, this admission's afterLocal frame widths and appends, and the
+ * local author.
  * @returns The plan's canonical width (a width error past the codec's own bounds refuses, as every width does).
  */
-export function closedJournalCurrentEpochPlanWidthForSizing(input: Readonly<{
-	canonicalRows: readonly Uint8Array[]; currentScope: LiveJournalScope; afterLocalCanonicalRowBytes: readonly number[];
-	appendCount: number; appendReceived: boolean; author: string;
-}>): number {
+export function closedJournalCurrentEpochPlanWidthForSizing(
+	input: Readonly<{
+		canonicalRows: readonly Uint8Array[];
+		currentScope: LiveJournalScope;
+		afterLocalCanonicalRowBytes: readonly number[];
+		appendCount: number;
+		appendReceived: boolean;
+		author: string;
+		/** The capture's journal control (afterLocal was forecast under it). */
+		control: LiveJournalRetirementControl | null;
+	}>
+): number {
 	const scope = input.currentScope, key = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
-	const before = input.canonicalRows.reduce((total, raw) => total + raw.byteLength, 0);
+	// The append is a genuine mutation: before adding its rows it sheds the closed membership witness of every scope
+	// the control owes and of a completed drain's prefixes (journalMutationShedWitnessBytes, the same row edit afterLocal
+	// forecasts). Those bytes are closed scopes', not this epoch's, so the append's growth is measured over the capture
+	// as that shed leaves it.
+	const before =
+		input.canonicalRows.reduce((total, raw) => total + raw.byteLength, 0) -
+		journalMutationShedWitnessBytes(input.canonicalRows, input.control);
 	const after = input.afterLocalCanonicalRowBytes.reduce((total, length) => total + length, 0);
-	// An append only adds rows. A postimage no larger than its capture (an open drain checkpoint
-	// whose plan the postimage applies, or a capture that no longer describes the journal) is not a
-	// width this admission can bound: fail closed, typed, before any frame is read.
+	// Past the shed, an append only adds rows. A postimage no larger than that (a capture that no longer describes the
+	// journal) is not a width this admission can bound: fail closed, typed, before any frame is read.
 	if (after <= before) throw new TypeError(`${JOURNAL_POSTIMAGE_NOT_GROWN}:${before}:${after}`);
 	const group = creatorOrdinaryJournalDescriptorGroupsForSizing(creatorOrdinaryNativeJournalFrames(input.canonicalRows), key,
 		{count: input.appendCount, frameByteLength: Math.max(0, after - before),
@@ -13915,7 +14039,9 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(input: Readonly<{
 		const currentKey = JSON.stringify([runtime.objectId, runtime.epoch, runtime.anchorDigest]);
 		const oldIssuedBytes = sum(...rows.issued.map(row => closedRetirementBytes(row).byteLength));
 		const oldNativeControlBytes = closedJournalNativeControlCarriers(capture.journal);
-		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength));
+		// G22: plus the owed list at its bound over the observed one (journalRetirementOwedSizingControl).
+		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength),
+			capture.journal.control === null ? 0 : journalRetirementOwedSizingMargin(runtime.objectId, capture.journal.control.owedScopes));
 		const journalContextBound = capture.journal.control === null ? 0 : state.journalContextControlWidth;
 		// The ordinary domain has exactly the registered PRE fields and at most
 		// sixteen dependency digests. The ORIGINAL field owner inserts operation
@@ -14476,7 +14602,7 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 	if ((facts.current.runtime.kind === "received-append") !== (received !== undefined)) return undefined;
 	const knownCarriers = Object.freeze([unsignedBytes.slice(), facts.current.candidate.exactCanonicalEpochVertexBytes.slice(),
 		facts.current.candidate.exactCanonicalOperationBytes.slice(), ...(received === undefined ? [] : [received.signature.slice()])]);
-	const derived = buildCreatorOrdinaryFinishingResourceProgramForSizing({source: facts.sourceFacts, capture: facts.proofFacts.capture,
+	const derived = runCreatorOrdinarySizingStages(buildCreatorOrdinaryFinishingResourceProgramForSizing({source: facts.sourceFacts, capture: facts.proofFacts.capture,
 		current: facts.current, application: facts.applicationResource.value, nativeCapacity,
 		unsignedByteLength: unsignedBytes.byteLength, received: received !== undefined, knownCarriers,
 		nativeControlRevisionDelta: facts.settlementCapacity?.nativeControlRevisionDelta ?? 0,
@@ -14484,7 +14610,7 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 		...(facts.sourceFacts.capacity.readiness?.reader !== options.reader ? {} : {
 			lifetimeMaterial: creatorOrdinaryFinishingLifetimeMaterialForSizing(facts.sourceFacts,
 				facts.sourceFacts.capacity.material.projectCurrentProtected(proof.accounting))
-		})}, options, compiler, onCompilationFailure);
+		})}, options, compiler, onCompilationFailure));
 	if (derived === undefined) return undefined;
 	const owner = proofMaterialOwners.get(proof.accounting);
 	if (owner === undefined || maintenanceWidthSum([owner.projectByteLengths(derived.capacity.knownCarriers).whole,
@@ -14493,11 +14619,25 @@ function deriveCreatorOrdinaryFinishingCapacityScalarForSizing(facts: CreatorOrd
 	} catch { return undefined; } // Preserve the original scalar numerical-miss boundary.
 }
 
+/** Runs every stage of a staged sizing build in this call (no host turn). */
+function runCreatorOrdinarySizingStages<T>(stages: Generator<void, T, void>): T {
+	for (;;) {
+		const next = stages.next();
+		if (next.done === true) return next.value;
+	}
+}
+
 /** Resource-only schema construction. Candidate admission/receipts and the
  * original complete-current-book fit stay outside this pure numerical owner.
  * Explicit readiness preparation supplies symbolic geometry, never a signed
- * candidate or an ordinary runtime/admission capability. */
-function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
+ * candidate or an ordinary runtime/admission capability.
+ *
+ * A generator of its stages: each bare `yield` sits between two complete statements, and the result
+ * is the generator's return value. The scalar caller runs every stage in one call
+ * (runCreatorOrdinarySizingStages); readiness preparation in a creator lull takes a background slice
+ * turn between stages and stops at a revoked frame. All input is captured by the caller before the
+ * first stage and the compiler is the build's own, so the stages read nothing another task writes. */
+function* buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 	source: CreatorOrdinaryIssuanceSourceFacts;
 	capture: Omit<CreatorOrdinaryResourceDimensionFacts["proofFacts"]["capture"], "journalFrames"> &
 		Readonly<{journalFrames?: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}>;
@@ -14512,7 +14652,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 	lifetimeMaterial?: CreatorOrdinaryFinishingLifetimeMaterial;
 }>, options: CreatorOrdinaryCapacityOptions,
 	compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>, onCompilationFailure?: () => void
-): CreatorOrdinaryCapacityDerivation | undefined {
+): Generator<void, CreatorOrdinaryCapacityDerivation | undefined, void> {
 	let commit: (() => void) | undefined;
 	try {
 		const observer = Reflect.get(globalThis, "__warmProofEvent");
@@ -14555,6 +14695,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			} catch { /* Bounded numerical diagnostic, never retirement authority. */ }
 			return undefined;
 		}
+		yield;
 		const {beforeBirthGenerationDrains} = generationCapacity;
 		const limits = {maxBytes: CREATOR_MAINTENANCE_PROOF_MAX_BYTES, maxItems: 65_536, maxDepth: 128};
 		const actual = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
@@ -14605,6 +14746,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (!creatorPristineSigningSourceMatchesForSizing({objectId: runtime.objectId, currentEpoch: runtime.epoch,
 			currentAnchorDigest: runtime.anchorDigest, signerId: members[0].signerId,
 			storageIncarnation: options.storageIncarnation, actualRows: capture.signingRows})) return undefined;
+		yield;
 		const successorAcl = record({...fields(aclValue), epoch: integer});
 		const scope = record({objectId: runtime.objectId, epoch: integer, anchor: digest, manifestDigest: digest});
 		const pair = record({scope, incarnation: primitive("0".repeat(36))});
@@ -14619,9 +14761,11 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			signerSetByteLength: trustRecord.exactCanonicalSignerSetBytes.byteLength, snapshotChunkBytes: current.parameters.snapshotChunkBytes,
 			application, successorAcl, recoveryRoles, catalog: current.blueprint.catalog}, compiler === undefined ? undefined : {compiler});
 		if (artifacts === undefined) return undefined;
+		yield;
 		const signing = readCreatorPlacementSigningCapacityForSizing({objectId: runtime.objectId, signerId: members[0].signerId,
 			storageIncarnation: options.storageIncarnation, ...artifacts}, compiler === undefined ? undefined : {compiler});
 		if (signing === undefined) return undefined;
+		yield;
 		const {receivedPreimages, preimage, fencePreimage, runtimeWidths, issuance} = input.nativeCapacity;
 		const witnessLengths = [...current.currentSignedPreimageByteLengths, input.unsignedByteLength];
 		const originalWitnesses = canonicalArrayResourcesForSizing(witnessLengths.map(byteLength => canonicalRecordResourceForSizing({vertexDigest: digest,
@@ -14644,6 +14788,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			compiler.outputResource("membership", membership);
 			firstStageThroughNode = compiler.checkpoint();
 		}
+		yield;
 		const journalInput = {canonicalPreimageByteLength: preimage, canonicalAuthorByteLength: primitive(runtime.issuanceScope.author).byteLength,
 			successorAnchorByteLength: artifacts.anchor.byteLength, parametersByteLength: parametersBytes.byteLength,
 			closedMembershipByteLength: membership.byteLength,
@@ -14652,6 +14797,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			...journalInput, actualCanonicalRows: capture.journal.canonicalRows,
 			currentScope: {objectId: runtime.objectId, epoch: runtime.epoch, anchorDigest: runtime.anchorDigest}})
 			: capture.preparedJournal.projection.quote(journalInput);
+		yield;
 		const inventory = recordValue(source.inventoryBytes), owner = recordValue(closedRetirementBytes(inventory.owner));
 		if (!Array.isArray(inventory.scopes) || inventory.legacyScopes !== undefined || owner.migration !== "ready" ||
 			owner.classificationIntent !== undefined || owner.legacyUnclassifiedScopes !== 0 || owner.legacyUnclassifiedContentBytes !== 0 ||
@@ -14683,6 +14829,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (owner.recoveryScopes < retired.length || owner.recoveryContentBytes < retiredContent ||
 			owner.recoveryScopes - retired.length + 1 > owner.limits.maxRecoveryScopes ||
 			owner.recoveryContentBytes - retiredContent + content > owner.limits.maxRecoveryContentBytes) return undefined;
+		yield;
 		const snapshotCapacity = readCreatorOrdinaryNoneSnapshotCapacityForSizing({objectId: runtime.objectId, epoch: runtime.epoch,
 			snapshotScopes: capture.snapshot.image.scopes, latestClosedScope, maintenance});
 		if (snapshotCapacity === undefined) return undefined;
@@ -14722,6 +14869,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const partition = record({recordDigests, identities, protectedIndices: array(generationCountTerm, integer), retireIndices: array(generationCountTerm, integer)});
 		const domains = tuple([3, 4, 8, 16, 32, 192].map(role => tuple([primitive(role), bytes32, bytes32, integer, bytes32, bytes32, integer])));
 		const labels = {throughEpoch: integer, decisionDigest: digest, sourceProofDigest: digest};
+		yield;
 		const journalAuthors = nativeFrames.flatMap(({frame, row}) => {
 			if (frame[0] === "scopes") return [];
 			const author = row.localAuthor ?? row.local_author;
@@ -14736,6 +14884,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const authorWidth = inputResource("author.maximum", authorMaximum);
 		const protectedRecords = array(inputNumber("issued.count", rows.issued.length + Number(!input.received) + current.successorFenceCount +
 			settlementAdoptionReserveProtections(current.successorFenceCount, !input.received)), record({author: authorWidth, authorSequence: integer, digest}));
+		yield;
 		const oldSigning = closedSigningControl(capture.signingRows, runtime.objectId);
 		const signingData = closedSigningDataRows(capture.signingRows, runtime.objectId), signingFrames = signingData.map(raw => decodeCanonical(raw) as unknown[]);
 		const incarnations = capture.signingRows.flatMap(raw => {
@@ -14762,6 +14911,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const participantPreps = [record({...labels, protectedScopes: array(protectedSnapshotCountTerm, pair)}), record({...labels, protectedScopes: protectedHeaders}),
 			record({...labels, floorEpoch: integer, protectedRecords, planRewrite: inputResource("issuance.planRewrite",
 				issuance.planRewriteResource ?? nil)}), maximum(signingPrep, summaryPrep)];
+		yield;
 		const preparation = record({head, floorEpoch: integer, floorAnchor: digest, decisionDigest: digest, sourceProofDigest: digest,
 			generationRecordDigests: recordDigests, snapshotScopes: snapshotHoles, protectedIndices: array(snapshotCountTerm, integer),
 			retireIndices: array(snapshotCountTerm, integer), domains});
@@ -14775,6 +14925,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const generationPreparation = record({head, floorEpoch: integer, floorAnchor: digest, decisionDigest: digest, sourceProofDigest: digest,
 			generationRecordDigests: recordDigests, snapshotScopes: snapshotHoles, protectedIndices: array(snapshotCountTerm, integer),
 			retireIndices: array(snapshotCountTerm, integer), domains, generationSource});
+		yield;
 		const episodeCount = 2 * (1 + signingEpochCount + generationCount);
 		const horizon = creatorOrdinaryAssertCounterHorizon;
 		const controls = [capture.snapshot.control, capture.journal.control, native.control ?? null, oldSigning];
@@ -14786,11 +14937,13 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		horizon(capture.ahe.control, 3 * episodeCount + 4, episodeCount);
 		horizon(capture.floorImage.control, 2 * episodeCount + 2, 0);
 		if (source.head.revision > Number.MAX_SAFE_INTEGER - 2 || runtime.epoch > Number.MAX_SAFE_INTEGER - 2) return undefined;
+		yield;
 		const birthSlots = {objectId: runtime.objectId, incarnation: digest, revision: integer, sequence: integer, active: nil, completed: nil};
 		const baseFields: Readonly<Record<string, CanonicalResourceFootprint | string>>[] = controls.map((control, index) => {
 			if (control != null) {
 				if (!isRecord(control)) throw new TypeError("ORDINARY_NONE_NATIVE_CONTROL_INVALID");
-				const captured = fields(control);
+				// G22: the journal control is sized with its owed list at the bound, never the observed one.
+				const captured = fields(index === 1 ? journalRetirementOwedSizingControl(control as LiveJournalRetirementControl) : control);
 				return index !== 3 ? captured : Object.freeze(Object.fromEntries(Object.entries(captured)
 					.map(([key, value]) => [key, inputResource(`signing.base.${key}`, value)])));
 			}
@@ -14815,6 +14968,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			entries: summaryEntries, sourceDataDigest: digest, resumeBasisDigest: digest, eligibilityFence: signingPrep});
 		const signingPlan = maximum(evidencePlan, summaryPlan);
 		const signingDrain = record({plan: signingPlan, cursor: integer, batches: integer, remainingDataDigest: digest});
+		yield;
 		// SAME closedJournalMembershipPrefix descriptor schema: only received
 		// rows embed their full native frame. Local rows retain all five native
 		// references; their RAW/PRE/signature carriers remain separately charged.
@@ -14857,10 +15011,14 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		};
 		const groupRows = groupEntries.map((_, index) => descriptorRows(index, descriptorEligibility[index]!));
 		const successorDescriptorCount = inputNumber("journal.successor.count", current.successorFenceCount);
+		// The stage turn sits after the descriptor statements (localDescriptor .. successorDescriptorCount),
+		// which the classifier page geometry test runs on their own as one straight-line block.
+		yield;
 		const successorDescriptors = array(successorDescriptorCount,
 			descriptor(inputNumber("journal.successor.frame", journal.successorFenceFrameByteLength)));
 		const prefixes = tuple([...groupRows, successorDescriptors].map(group => record({scope: journalScope,
 			highWatermark: integer, rows: group, snapshot: nil})));
+		yield;
 		const headerDrain = (capture.preparedJournal?.projection ?? prepareJournalOrdinaryFinishingCapacityProjection({
 			actualCanonicalRows: capture.journal.canonicalRows, currentScope: {objectId: runtime.objectId, epoch: runtime.epoch,
 				anchorDigest: runtime.anchorDigest}})).snapshot.headerDrain;
@@ -14887,6 +15045,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		() => digest, footprintPlan).observed as CanonicalResourceFootprint;
 		// The single-epoch plan bound (closedJournalCurrentEpochPlanWidthForSizing in the exact composer): the candidate
 		// scope's own rows, whatever their eligibility now, must fit the plan that retires them two closes later.
+		yield;
 		const candidateGroup = groupEntries.findIndex(([key]) => key === candidateScopeKey);
 		if (candidateGroup < 0) throw new TypeError("ORDINARY_NONE_DESCRIPTOR_CURRENT_SCOPE_MISSING");
 		const currentEpochPlan = closedJournalDrainPlanCarriers({baseControl: completed[1],
@@ -14894,6 +15053,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 				rows: descriptorRows(candidateGroup, 1)}]}, () => digest, footprintPlan).plan as CanonicalResourceFootprint;
 		compiler?.limit(compiler.references(currentEpochPlan).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1);
 		if (currentEpochPlan.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined;
+		yield;
 		const nativeProgressFields = journalRetirementNativeProgressFields({...baseFields[1], revision: integer, sequence: integer,
 			active: nil, completed: participantPreps[1]}, digest, integer, integer, integer, digest);
 		// SAME original nested drain fields are a direct encoded child, not an
@@ -14902,13 +15062,14 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const semanticJournalProgress = record(journalRetirementControlFields({version2: true,
 			objectId: runtime.objectId, incarnation: baseFields[1]!.incarnation, revision: integer, sequence: integer,
 			active: nil, completed: participantPreps[1], drain: record({plan: observedJournalPlan, cursor: integer,
-				batches: integer, residualImageDigest: digest})}));
+				batches: integer, residualImageDigest: digest}), owedScopes: baseFields[1]!.owedScopes}));
 		// NEW plan projection is not permission to shrink an OLD/resumed plan.
 		// Retain every old field (including drain), widening only monotone counters. An old drain's plan rides in this
 		// carrier by digest too (closedJournalObservationControl); its exact bytes are the native carriers charged apart.
 		const journalControl = maximum(semanticJournalProgress,
 			record({...(controls[1] == null ? baseFields[1] : fields(closedJournalObservationControl(controls[1]))),
 				revision: integer, sequence: integer}));
+		yield;
 		const participantBounds = participantPreps.map((prep, index) => {
 			const base = baseFields[index]!;
 			return record({...base, revision: integer, sequence: integer,
@@ -14923,6 +15084,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const floorImage = record(roomHeadImageFields({scope: actual(capture.floorImage.scope), state: floorDuringSwap, control: floorControl}));
 		const floorPoint = record({scope: actual(capture.floorImage.scope), state: floorDuringSwap, control: floorControl,
 			imageDigest: digest, metadataBytes: integer});
+		yield;
 		const aheBase = capture.ahe.control == null ? {kind: "ahe-retirement-control-2", ...birthSlots} : fields(capture.ahe.control);
 		const completion = record({...boundCompletionPayload({floorEpoch: Number.MAX_SAFE_INTEGER, decisionDigest: digest,
 			sourceProofDigest: digest, snapshotHoles, generationHoles: recordDigests, generationIdentities: identities, domains,
@@ -14939,6 +15101,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const aheControl = record({...nominatedFutureControlFields(ahePreparedFields, "stage", nominee),
 			revision: integer, sequence: integer, active: record(ahePreparedFields.active),
 			completed: aheCompletedBound});
+		yield;
 		// Evidence/summary metadata preserves the complete OLD completion in PREP,
 		// but neither its NEW active preparation nor NEW completion has a GEN source.
 		const serialAhePreparedFields = boundPreparedFields({...aheBase, revision: 0, completed: aheCompletedBound},
@@ -14954,6 +15117,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			record({key: aheKey, record: bytes(width(aheControl))})]);
 		const ahePoint = record({head, imageDigest: digest, metadataBytes: integer});
 		const aheObservation = record({control: aheControl, head, imageDigest: digest, metadataBytes: integer});
+		yield;
 		const futureNative = creatorOrdinaryFutureNativeResourceForSizing({current},
 			{receivedPreimages, preimage, fencePreimage, runtimeWidths, issuance}, journal.successorFenceFrameByteLength);
 		const nativeRows = inputResource("native.rows", futureNative.rows);
@@ -14991,6 +15155,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const finalRuntimeTerms = [runtimeEnvelopeTerms[0]!, runtimeEnvelopeTerms[3]!];
 		const runtimeEnvelopeTerm = compiler?.maximum(...finalRuntimeTerms) ?? Math.max(...finalRuntimeTerms.map(value => typeof value === "number" ? value : value.value));
 		const runtimeEnvelope = typeof runtimeEnvelopeTerm === "number" ? runtimeEnvelopeTerm : runtimeEnvelopeTerm.value;
+		yield;
 		const snapshotImage = record({imageDigest: digest, scopeCount: integer, chunkCount: integer, metadataBytes: integer, scopes: snapshotPairs});
 		const snapshotWrapper = record({control: participantBounds[0], image: snapshotImage});
 		const journalImage = record({imageDigest: digest, scopeCount: integer, rowCount: integer, byteCharge: integer});
@@ -15005,10 +15170,12 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 				successorAnchorDigest: digest, cutRef: reference, commitQcRef: reference, manifestDigest: digest, payloadDigest: digest,
 				stateDigest: digest, closedAclDigest: digest, successorAclDigest: digest, payloadByteLength: integer,
 				representation: current.successorFenceCount === 0 ? "aggregate-retirement" : "settlement"})])});
+		yield;
 		const sourceBranches = readCreatorClosedRetirementSourceCapacityForSizing({summary: sourceSummary, floor,
 			rows: generations, snapshots: snapshotPairs, snapshotImage, journalImage, cut: artifacts.cut,
 			journalPrefixes: prefixes, journalHeaders, signingDetails: evidenceEntries, summarySource, generationSource}, compiler === undefined ? undefined : {compiler});
 		const sourceAndDecision = Math.max(...sourceBranches.map(branch => branch.byteLength));
+		yield;
 		// Original installClosedRetirementSource suppresses row prefixes and new
 		// signing details for generation work, even when classification found them.
 		// Independent header work survives; retain its complete empty-prefix source.
@@ -15021,6 +15188,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		const signingPhysical = sum(...signingData.map(raw => raw.byteLength), signing.allPhaseOccurrenceBytes, signingControlFrame.byteLength, aheFrame.byteLength);
 		const signingPhysicalTerm = compiler?.sum(inputNumber("signing.rawBytes", sum(...signingData.map(raw => raw.byteLength))),
 			compiler.output("signing.allPhaseOccurrenceBytes"), width(signingControlFrame), width(aheFrame));
+		yield;
 		if (compiler !== undefined) {
 			compiler.limit(signingPhysicalTerm!, AHE_BOUNDED_READ_LIMITS.maxUnionBytes);
 			for (const [value, maxBytes, maxItems, maxDepth] of [
@@ -15053,6 +15221,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// material). A local public row is a native reference, never a hybrid with
 		// received PRE/signature fields. Full signed material, native wrappers and
 		// every conservative scope/page count remain separately present below.
+		yield;
 		const publicRow = record({scope: journalScope, journalSequence: integer, vertexDigest: digest, sourceKind: "local-issued",
 			author: authorWidth, authorSequence: integer});
 		const token = record({kind: "v3-live-journal-snapshot-token-1", scope: journalScope, highWatermark: integer,
@@ -15081,6 +15250,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		if (journal.scopeCount !== groupEntries.length + 1) return undefined;
 		if (compiler !== undefined) compiler.limit(compiler.number(inputNumber("journal.scopes", journal.scopeCount)),
 			groupEntries.length + 1, groupEntries.length + 1);
+		yield;
 		const classifierBranches = creatorOrdinaryJournalClassifierResultCapacityForSizing({base: classifierResultBase,
 			retained: record({scope: journalScope, reason: "source-coverage-incomplete"}),
 			groups: [...groupRows, successorDescriptors].map((group, index) => ({
@@ -15103,6 +15273,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// census/signing observations above. Ordinary I and successor jobs retain
 		// the complete wrapper and native limit. Keep every distinct reconstructed
 		// RAW header/row/control; no whole close material is removed.
+		yield;
 		const journalRawSupplement = creatorOrdinaryJournalRawSupplementForSizing(capture.journal, source.knownProtectedMaterial);
 		const rawSourcePhysical = sum(runtimeEnvelope, signingPhysical, journal.canonicalRowByteLengthsTotal,
 			nativeProgress.byteLength, journalPlan.byteLength, snapshotWrapper.byteLength, snapshotWrapper.byteLength,
@@ -15174,6 +15345,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 		// each runtime entry uses that phase's full original overhead. Final/serial
 		// coverage stays in rawSourcePhysical/runtimeEnvelope above, and cold coverage keeps
 		// both inventories. No current I charge or prior UNKNOWN is removed.
+		yield;
 		const successorObservations = current.successorFenceCount === 0 ? [] : creatorIssuanceMaintenanceObservationCarriers({
 			journal: {control: journalControl, image: journalImage,
 				canonicalRows: inputResource("journal.rows", journal.canonicalRows)},
@@ -15200,6 +15372,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 			sum(lifetimeBase("serial"), rawSourcePhysical, generationMetadataEpisode, generationSource.byteLength, 4 * aheFrame.byteLength, headerOnlyDrain),
 			sum(lifetimeBase("cold"), futureInventory.byteLength, futureInventory.byteLength, newFact.byteLength),
 		]);
+		yield;
 		let sealedProgram: CreatorOrdinarySourceResourceProgram | undefined;
 		if (compiler !== undefined && firstStageThroughNode !== undefined) {
 			const sourceDecisionTerm = compiler.maximum(...sourceBranches.map(branch => compiler.sum(width(branch.source), width(branch.decision))));
@@ -15244,6 +15417,7 @@ function buildCreatorOrdinaryFinishingResourceProgramForSizing(input: Readonly<{
 					finalSigning: compiler.output("signing.finalPhaseBytes"), signingControl: width(signingControlFrame), aheControl: width(aheFrame)})));
 			// Each observation is one carrier the job encodes with closedRetirementBytes: the same cap.
 			successorObservations.forEach(value => compiler.limit(compiler.references(value).byteLength, CLOSED_RETIREMENT_BYTES.maxBytes, 1));
+			yield;
 			const roots = [compiler.maximum(compiler.sum(lifetimeBaseTerm("closeAdopt"), rawSourcePhysicalTerm, currentTurnoverTerm, generationTransitions, compiler.product(2, width(floorImage)), compiler.product(6, width(aheControl))),
 				compiler.sum(lifetimeBaseTerm("currentTurnover"), rawSourcePhysicalTerm, currentTurnoverTerm, generationTransitions, compiler.product(2, width(floorImage)), compiler.product(6, width(aheControl))), ...successorJobTerms),
 				compiler.sum(lifetimeBaseTerm("serial"), rawSourcePhysicalTerm, metadataTerm, drainTerm),
@@ -16097,13 +16271,15 @@ function selectCurrentSnapshotTurnoverInventory(
  * @param owner - Original globally bounded snapshot owner status.
  * @param completed - Original captured coordinator completion, not a label grant.
  * @param currentEpoch - Same held source's current trust epoch.
+ * @param firstFence - Whether that completion is the control's first fence (its sequence is 1).
  * @returns Whether the original lookup loop must populate its bounded result.
  */
 function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 	generationCount: number,
 	owner: Pick<SnapshotRecoveryRoleInventory["owner"], "recoveryScopes" | "limits">,
 	completed: Readonly<{ throughEpoch: number; domains?: unknown }> | null | undefined,
-	currentEpoch: number
+	currentEpoch: number,
+	firstFence = false
 ): boolean {
 	return (
 		generationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2 ||
@@ -16111,7 +16287,14 @@ function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
 		// At the first successor the authenticated union has only its current
 		// inherited snapshot, not a mature two-rollback transfer. Classification
 		// fences may be completed here but cannot create turnover eligibility.
-		(currentEpoch >= 2 && completed?.domains !== undefined && completed.throughEpoch + 1 === currentEpoch)
+		// A fence of the previous epoch requires it when the coordinator wrote it
+		// (its participant domains) or when it is the control's FIRST fence
+		// (sequence 1): the retention path's step B now writes that birth fence
+		// without domains (Track 47 (ii)), and the close after it meets the first
+		// mature recovery certificate, which only this turnover sizes. A later
+		// step-B fence keeps the close free of it, as before.
+		(currentEpoch >= 2 && completed != null && completed.throughEpoch + 1 === currentEpoch &&
+			(completed.domains !== undefined || firstFence))
 	);
 }
 
@@ -16137,7 +16320,8 @@ export function readProspectiveCreatorSnapshotTurnoverForSizing(proof: CreatorIs
 		return Object.freeze({ ok: false, reason: "MAINTENANCE_TURNOVER_MIGRATION_UNAVAILABLE" });
 	const fullPool = owner.recoveryScopes >= owner.limits.maxRecoveryScopes;
 	if (!currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
-		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch
+		forward.reader.generations.length, owner, capture.ahe.control?.completed, capture.currentTrust.currentEpoch,
+		capture.ahe.control?.sequence === 1
 	)) return Object.freeze({ ok: true, required: false,
 		survivingScopes: Object.freeze(inventory.scopes.map(row => row.scope)), retiringScopes: Object.freeze([]) });
 	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(capture.closeHold, {
@@ -16815,9 +16999,18 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 				set(`journal.future.fenceHorizon.${phase}.nativeImageBytes`, horizon.nativeImageBytes);
 			}
 		// The composer's single-epoch plan bound, from the same owner (closedJournalCurrentEpochPlanWidthForSizing).
-		set("journal.currentEpochPlan", closedJournalCurrentEpochPlanWidthForSizing({canonicalRows: facts.capture.journal.canonicalRows,
-			currentScope, afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes, appendCount: 1,
-			appendReceived: received !== undefined, author: scope.author}));
+		set(
+			"journal.currentEpochPlan",
+			closedJournalCurrentEpochPlanWidthForSizing({
+				canonicalRows: facts.capture.journal.canonicalRows,
+				currentScope,
+				afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
+				appendCount: 1,
+				appendReceived: received !== undefined,
+				author: scope.author,
+				control: facts.capture.journal.control,
+			})
+		);
 		const controls: Readonly<Record<string, unknown>> = {journal: facts.capture.journal.control,
 			issuance: native.control ?? null, snapshot: facts.capture.snapshot.control,
 			ahe: facts.capture.ahe.control, signing: closedSigningControl(facts.capture.signingRows, seed.objectId)};
@@ -18183,9 +18376,15 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		// The single-epoch plan bound: this epoch's own rows must still fit the drain plan that retires them two closes
 		// later (a rollover cannot shrink a closed epoch). Same owner as the carrier's plan projection; the template
 		// evaluator supplies the same function's width (evaluateCreatorOrdinaryFinishingCapacityTemplate).
-		const currentEpochPlanWidth = closedJournalCurrentEpochPlanWidthForSizing({canonicalRows: capture.journal.canonicalRows,
-			currentScope: immediateJournalAppend.scope, afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
-			appendCount: 1 + currentContinuationAppends.length, appendReceived: received !== undefined, author: issuanceScope.author});
+		const currentEpochPlanWidth = closedJournalCurrentEpochPlanWidthForSizing({
+			canonicalRows: capture.journal.canonicalRows,
+			currentScope: immediateJournalAppend.scope,
+			afterLocalCanonicalRowBytes: journal.afterLocal.canonicalRowBytes,
+			appendCount: 1 + currentContinuationAppends.length,
+			appendReceived: received !== undefined,
+			author: issuanceScope.author,
+			control: capture.journal.control,
+		});
 		nativeObservations.push({width: compiler?.bind("journal.currentEpochPlan", currentEpochPlanWidth) ?? currentEpochPlanWidth,
 			maxBytes: CLOSED_RETIREMENT_BYTES.maxBytes});
 		const manifest = decodeSnapshotManifest({
@@ -22217,10 +22416,13 @@ function roomRetentionLimits(): RoomRetentionTransactionLimits {
 }
 
 /**
- * Whether every owner control is in a state the retention path continues from: each
- * control exists (births stay on the existing path), nothing is active, no drain or
- * summary work of the existing path is pending, and no existing-path work of THIS
- * closed epoch is in flight (its resume owns it). Observation of currency only.
+ * Whether every owner control is in a state the retention path continues from: nothing
+ * is active, no drain or summary work of the existing path is pending, and no
+ * existing-path work of THIS closed epoch is in flight (its resume owns it). An absent
+ * control is no reason: step B creates it inside the decision's one room transaction
+ * (its owner's original birth, then prepare and commit), with the absence digest as its
+ * base, so creation is part of the decision's atomicity (Track 47 (ii)). Observation of
+ * currency only.
  * @returns The first reason to keep the existing path, or undefined.
  */
 function roomRetentionDeclineReason(input: Readonly<{
@@ -22233,19 +22435,19 @@ function roomRetentionDeclineReason(input: Readonly<{
 	floorEpoch: number;
 }>): string | undefined {
 	const {ahe, journal, snapshot, signing} = input;
-	if (ahe === null) return "ahe-birth";
-	if (ahe.active !== null || ahe.nominee != null || ahe.binding != null) return "ahe-active";
-	if (ahe.completed !== null && (ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
+	if (ahe !== null && (ahe.active !== null || ahe.nominee != null || ahe.binding != null)) return "ahe-active";
+	if (ahe !== null && ahe.completed !== null &&
+		(ahe.kind !== "ahe-retirement-control-3" || ahe.completed.generationDrain?.phase === "pending"))
 		return "ahe-drain";
 	if (input.floor.control.active !== null) return "floor-active";
-	if (snapshot === null) return "snapshot-birth";
-	if (snapshot.active !== null) return "snapshot-active";
-	if (journal === null || journal === undefined) return "journal-birth";
-	if (journal.active !== null) return "journal-active";
-	const journalDrain = journal.drain ?? null;
-	if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
-	if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
-		return "journal-same-epoch";
+	if (snapshot !== null && snapshot.active !== null) return "snapshot-active";
+	if (journal != null) {
+		if (journal.active !== null) return "journal-active";
+		const journalDrain = journal.drain ?? null;
+		if (journalDrain !== null && journalDrain.cursor !== journalRetirementDrainItemCount(journalDrain.plan)) return "journal-drain";
+		if (journalDrain !== null && journalDrain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1)
+			return "journal-same-epoch";
+	}
 	if (signing !== null) {
 		if (signing.active !== null) return "signing-active";
 		const drain = signing.drain;
@@ -22256,8 +22458,8 @@ function roomRetentionDeclineReason(input: Readonly<{
 		if (drain != null && drain.plan.baseControl.completed?.throughEpoch === input.floorEpoch - 1) return "signing-same-epoch";
 	}
 	const issuance = input.issuance as Readonly<{ active?: unknown }> | null | undefined;
-	if (issuance === null || issuance === undefined) return "issuance-birth";
-	if (issuance.active !== null) return "issuance-active";
+	if (issuance === undefined) return "issuance-unobserved";
+	if (issuance !== null && issuance.active !== null) return "issuance-active";
 	return undefined;
 }
 
@@ -22605,11 +22807,14 @@ async function applyRoomRetentionPass(plan: RoomRetentionPassPlan): Promise<bool
 				let snapshotAuthority: Readonly<{ capability: object; custody: object }> | undefined;
 				if (selection.snapshot.retire.length !== 0) {
 					const turnover = plan.turnover;
-					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined && priorSnapshotControl !== null, "snapshot-unavailable");
+					requireLaw(turnover !== undefined && priorSnapshotControl !== undefined, "snapshot-unavailable");
 					const capability = Object.freeze({}), custody = Object.freeze({});
+					// An absent snapshot control is born in step B: the turnover then has no prior
+					// control, as the existing turnover after a birth.
 					retirementDecisions.set(capability, Object.freeze({ owner: input.snapshotStore, custody,
 						protectedScopes: Object.freeze(turnover.kept.map(scope => Object.freeze({ ...scope }))),
-						decision: Object.freeze({ ...turnover.decision, priorRetirementControl: priorSnapshotControl }) }));
+						decision: Object.freeze({ ...turnover.decision,
+							...(priorSnapshotControl === null ? {} : { priorRetirementControl: priorSnapshotControl }) }) }));
 					snapshotAuthority = Object.freeze({ capability, custody });
 				}
 				const applyStarted = performance.now();
@@ -22747,11 +22952,23 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 	const censusFacts = record(source.census);
 	const nativeIssuance = censusFacts.nativeIssuance as Readonly<{ rows: IssuanceRetirementRows; control?: unknown }> | undefined;
 	requireLaw(nativeIssuance !== undefined && nativeIssuance !== null && nativeIssuance.control !== undefined, "snapshot-unavailable");
+	// The holes are those of the journal this decision leaves: its own collectible prefixes are
+	// retired in the same step-B transaction. The existing path reaches the same holes in its
+	// later pass of the boundary, recomputed after its journal pass retired these prefixes; from
+	// the journal before them, every record of a retired prefix's scope would stay a hole for
+	// one more boundary (Track 47 (ii) follow-up).
+	const retiredJournalEntries = new Set(journalDetails.collectiblePrefixes.flatMap(prefix => prefix.rows.map(row =>
+		JSON.stringify([prefix.scope.objectId, prefix.scope.epoch, prefix.scope.anchorDigest, row.journalSequence]))));
+	const decidedJournalRows = journal.canonicalRows.filter(bytes => {
+		const frame = decodeCanonical(bytes);
+		return !(Array.isArray(frame) && (frame[0] === "acceptedEntries" || frame[0] === "accepted_entries") &&
+			retiredJournalEntries.has(JSON.stringify(frame[1])));
+	});
 	const issuance = Object.freeze(closedIssuanceProtectedRecordsForRetirement({ objectId: input.objectId,
 		throughEpoch: through, rows: nativeIssuance.rows, control: nativeIssuance.control as DurableIssuanceRetirementControl | null,
 		intent: (nativeIssuance.control as DurableIssuanceRetirementControl | null)?.active?.preparation,
 		censusRows: censusFacts.rows, protectedReplayScopes: journalDetails.protectedReplayScopes,
-		physicalJournalRows: journal.canonicalRows,
+		physicalJournalRows: decidedJournalRows,
 		dependenciesClassified: !source.unclassifiedSigning && !source.unclassifiedGenerationReplay }));
 	const snapshot: RoomRetentionSelection["snapshot"] = source.turnover === undefined
 		? Object.freeze({ retire: Object.freeze([]), turnover: null })
@@ -22813,24 +23030,25 @@ function buildRoomRetentionPassPlan(source: Readonly<{
 		}
 	}
 	// Each owner control exactly as this acquisition read it (14b): the owner's canonical
-	// control encoding; the signing owner's exact control frame.
+	// control encoding, or the absence digest of a control step B creates (Track 47 (ii));
+	// the signing owner's exact control frame (its image commits an absent row too).
 	const signingControlFrame = signingRows.find(bytes => {
 		const frame = decodeCanonical(bytes) as unknown[];
 		return Array.isArray(frame) && frame[0] === "storageMeta" && frame[1] === `signing-retirement:${input.objectId}`;
 	});
 	const issuanceControl = nativeIssuance.control as DurableIssuanceRetirementControl | null;
-	const controls: RoomRetentionControls | undefined = source.aheControl === null || journal.control === null ||
-		snapshotImage.control === null || signingControlFrame === undefined || issuanceControl === null
+	const controls: RoomRetentionControls | undefined = signingControlFrame === undefined
 		? undefined
 		: Object.freeze({
-			ahe: roomRetentionControlDigest(encodeAheRetirementControl(source.aheControl)),
-			journal: roomRetentionControlDigest(encodeJournalRetirementControl(journal.control)),
-			snapshot: roomRetentionControlDigest(snapshotRetirementContract.encodeControl(snapshotImage.control)),
+			ahe: roomRetentionControlDigest(source.aheControl === null ? null : encodeAheRetirementControl(source.aheControl)),
+			journal: roomRetentionControlDigest(journal.control === null ? null : encodeJournalRetirementControl(journal.control)),
+			snapshot: roomRetentionControlDigest(snapshotImage.control === null ? null
+				: snapshotRetirementContract.encodeControl(snapshotImage.control)),
 			signing: roomRetentionControlDigest(signingControlFrame),
-			issuance: roomRetentionControlDigest(encodeIssuanceRetirementControl(issuanceControl)),
+			issuance: roomRetentionControlDigest(issuanceControl === null ? null : encodeIssuanceRetirementControl(issuanceControl)),
 		});
 	if (aheImage === undefined) return Object.freeze({ declined: "ahe-image" });
-	if (controls === undefined) return Object.freeze({ declined: "control-birth" });
+	if (controls === undefined) return Object.freeze({ declined: "signing-control-frame" });
 	const survivorBasis: RoomRetentionSurvivorBasis = Object.freeze({
 		aheImage,
 		snapshotImage: snapshotImage.image.imageDigest,
@@ -22918,7 +23136,7 @@ function roomRetentionLedgerLimits(): Readonly<{ maxEpochs: number; maxBytes: nu
 	} catch { /* Default bounds. */ }
 	return Object.freeze(defaults);
 }
-function observeRoomRetentionLedger(ledger: RoomRetentionLedger, event: Readonly<{ action: "recorded" | "declined" | "dropped";
+function observeRoomRetentionLedger(ledger: RoomRetentionLedger, event: Readonly<{ action: "recorded" | "amended" | "declined" | "dropped";
 	epoch: number; role: RoomRetentionLedgerRole; source?: string; reason?: string }>): void {
 	observeRoomRetention({ kind: "room-retention-ledger", ...event, ledger: { id: ledger.id, generation: ledger.generation },
 		facts: ledger.size() });
@@ -23029,16 +23247,31 @@ interface RoomRetentionLedgerCommit {
 	commit(decisions: readonly RoomRetentionDecisionPlan[]): void;
 	drop(reason: string): void;
 }
+/** The boundary each ledger (one per generation: a fork is a new ledger) last recorded at. */
+const roomRetentionLedgerRecordedAt = new WeakMap<object, string>();
 function roomRetentionLedgerCommit(context: Readonly<{ ledger: RoomRetentionLedger; store: object; role: RoomRetentionLedgerRole;
 	epoch: number; source: "boundary" | "open-verification"; draft: RoomRetentionLedgerDraft }>): RoomRetentionLedgerCommit {
 	const { ledger, store, role, epoch } = context;
 	return Object.freeze({
 		commit: (decisions: readonly RoomRetentionDecisionPlan[]): void => {
-			const recorded = ledger.record(Object.freeze({ ...context.draft, retired: roomRetentionRetiredIdentities(decisions) }),
+			// A repeat applied pass at the same boundary (the member lull's further passes: an own
+			// source, or the window edge) keeps the identities the boundary's earlier passes retired:
+			// the next boundary's rollback check reads only the record's `retired`. At the same ledger
+			// generation it amends that boundary's record (one record per boundary and generation);
+			// after a genuine handoff (fork) it is the new generation's first record.
+			const prior = ledger.current();
+			const sameBoundary = prior !== undefined && prior.objectId === context.draft.objectId &&
+				prior.boundaryEpoch === context.draft.boundaryEpoch && prior.boundaryAnchorDigest === context.draft.boundaryAnchorDigest;
+			const boundaryKey = JSON.stringify([context.draft.objectId, context.draft.boundaryEpoch, context.draft.boundaryAnchorDigest]);
+			const amends = sameBoundary && roomRetentionLedgerRecordedAt.get(ledger) === boundaryKey;
+			const retired = roomRetentionRetiredIdentities(decisions);
+			const recorded = ledger.record(Object.freeze({ ...context.draft,
+				retired: sameBoundary ? Object.freeze([...new Set([...prior.retired, ...retired])]) : retired }),
 				roomRetentionLedgerLimits());
 			if (recorded.ok) {
 				roomRetentionLedgerHints.set(store, true);
-				observeRoomRetentionLedger(ledger, { action: "recorded", source: context.source, epoch, role });
+				roomRetentionLedgerRecordedAt.set(ledger, boundaryKey);
+				observeRoomRetentionLedger(ledger, { action: amends ? "amended" : "recorded", source: context.source, epoch, role });
 			} else {
 				// Over the byte cap the ledger was cleared whole: never trusted in part.
 				roomRetentionLedgerHints.delete(store);
@@ -25147,6 +25380,9 @@ async function reconcileSnapshotRecoveryRoles(
 			nativeGenerationSource.reclamation.closedEpoch + 1 === roles.floor.stable.epoch &&
 			closedRetirementEqual(nativeGenerationSource.reclamation.expectedHead, closeFacts.summary.head) &&
 			(aheControl.value?.active !== null || aheControl.value?.completed?.generationDrain?.phase === "pending");
+		// Slice boundaries between the classifiers below (Track 50): each classifies captured inputs
+		// only, and the held checks after them recheck currency.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Slice 14b: the retention path selects summaries after its evidence decision
 		// (the existing fresh rule, evaluated on the state that decision leaves).
 		const signingSummaries = continuingGeneration || retentionDeferred
@@ -25162,6 +25398,7 @@ async function reconcileSnapshotRecoveryRoles(
 					summary: closeFacts.summary,
 					accounting: sourceFrame.accounting,
 				});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const signingDetails =
 			signingSummaries !== undefined || continuingGeneration
 				? { rows: signingRows, reconstructed: false, entries: Object.freeze([]) }
@@ -25176,6 +25413,7 @@ async function reconcileSnapshotRecoveryRoles(
 						summary: closeFacts.summary,
 						accounting: sourceFrame.accounting,
 					});
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Summary retirement advances from the ACTUAL residual journal, not the
 		// prior detail drain's OLD reconstruction. Header selection must use that
 		// same image: otherwise a header already lawfully removed in the detail
@@ -25190,6 +25428,7 @@ async function reconcileSnapshotRecoveryRoles(
 			...(signingSummaries === undefined && journalReconstructed ? {resumePlan: journalPlan!} : {}),
 			floor: roles.floor, closeAnchors: sourceFrame.closeDependencies.dependencyAnchors, protectedScopes: closeUnion.snapshotScopes,
 			proofs: roleProofs, unclassified: unclassifiedSigning });
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		// Slice 14b: the retention path selects its AHE units itself (same classifier).
 		const generationSource = !retentionDeferred &&
 			(continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0))
@@ -26031,20 +26270,20 @@ async function authenticateRole(
 		const cut = readUnique(live, "drp-hard-epoch-cut", n - 1), qc = readUnique(live, "drp-seal-qc", n - 1),
 			settlement = readUnique(live, "drp-creator-author-settlement-state"), closedAcl = readUnique(live, "drp-v3-latched-acl", n - 1);
 		requireLaw(remote !== undefined);
-		const source = openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+		const source = (parsing?.checkpointTrust ?? openCreatorCheckpointTrust)({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 			exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
 			exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
 			exactCanonicalPredecessorTrustStateRecordBytes: remote.exactCanonicalPredecessorTrustStateRecordBytes,
 			expectedCurrentHead: roomHead, expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest});
 		law(source.ok, "RETAINED_POINT_SIGNED_AUTHORITY"); requireLaw(source.ok);
-		const original = openCreatorSnapshotRecoverySourceTrust({currentTrust: source.currentTrust, closure: live, anchorChain: [],
+		const original = (parsing?.sourceTrust ?? openCreatorSnapshotRecoverySourceTrust)({currentTrust: source.currentTrust, closure: live, anchorChain: [],
 			exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes});
 		law(original.ok, "RETAINED_POINT_NATIVE_CLOSURE"); requireLaw(original.ok);
 		const cutRecord = readRecord(cut.bytes), scope = {objectId: input.objectId, epoch: n - 1,
 			anchor: String(cutRecord.previousAnchor), manifestDigest: String(cutRecord.snapshotManifestDigest)};
 		const snapshot = await captureCreatorClosedSnapshotEvidence(input, scope, accounting);
-		const opened = openCreatorCheckpointPoint({expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		const opened = (parsing?.checkpointPoint ?? openCreatorCheckpointPoint)({expectedObjectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 			detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalReattachmentCheckpointBytes: checkpointBytes, exactCanonicalCutValueBytes: cut.bytes,
@@ -26102,7 +26341,7 @@ async function authenticateRole(
 				compareBytes(certificate.exactCanonicalSettlementBytes, readUnique(live, "drp-creator-author-settlement-state").bytes) === 0,
 				"EXACT_RECEIVED_CHECKPOINT_ROLE_BIRTH");
 			requireLaw(point !== undefined && certificate.exactCanonicalSettlementBytes !== null);
-			const opened = openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+			const opened = (parsing?.checkpointTrust ?? openCreatorCheckpointTrust)({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
 				exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
@@ -26112,7 +26351,7 @@ async function authenticateRole(
 			const sourceRecord = readRecord(baseCarrier.bytes), sourceAnchor = sourceRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				sourceSignature = sourceRecord.detachedCurrentAnchorSignature;
 			requireLaw(sourceAnchor instanceof Uint8Array && sourceSignature instanceof Uint8Array);
-			const localTrust = openCreatorSettlementSourceTrust(opened.currentTrust, sourceAnchor, sourceSignature,
+			const localTrust = (parsing?.settlementSourceTrust ?? openCreatorSettlementSourceTrust)(opened.currentTrust, sourceAnchor, sourceSignature,
 				input.objectId, input.pinnedGenesisAnchorDigest);
 			law(localTrust !== undefined && localTrust.currentEpoch === baseEpoch && compareBytes(baseCarrier.bytes,
 				encodeCanonical({...readRecord(carrier.bytes), currentEpoch: localTrust.currentEpoch,
@@ -26123,7 +26362,7 @@ async function authenticateRole(
 			law(creatorSnapshotProjectionAuthorityMatches(readRecord(previousProjection.bytes), readRecord(sourceAnchor),
 				localTrust.currentAnchorDigest), "PREVIOUS_PROJECTION_AUTHORITY");
 			const snapshot = await captureCreatorClosedSnapshotEvidence(input, scope, accounting);
-			const attachment = openCreatorCheckpointAttachment({localBaseHead: generation.baseExpectedHead, localTrust,
+			const attachment = (parsing?.checkpointAttachment ?? openCreatorCheckpointAttachment)({localBaseHead: generation.baseExpectedHead, localTrust,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalReattachmentCheckpointBytes: certificate.exactCanonicalReattachmentCheckpointBytes,
@@ -26206,7 +26445,7 @@ async function authenticateRole(
 		}
 		if (n === 1) {
 			requireLaw(compareBytes(predecessorCarrier.bytes, input.exactCanonicalPinnedGenesisTrustStateRecordBytes) === 0);
-			const opened = openCreatorSuccessorTrust({
+			const opened = (parsing?.successorTrust ?? openCreatorSuccessorTrust)({
 				currentTrust: pin,
 				exactCanonicalCommitQcBytes: qc.bytes,
 				exactCanonicalCutValueBytes: cut.bytes,
@@ -26218,8 +26457,8 @@ async function authenticateRole(
 		} else {
 			const opened = (
 				readRecord(cut.bytes).forwardPromotion === undefined
-					? openCreatorCheckpointTrust
-					: openCreatorForwardPromotionCheckpointTrust
+					? parsing?.checkpointTrust ?? openCreatorCheckpointTrust
+					: parsing?.forwardPromotionCheckpointTrust ?? openCreatorForwardPromotionCheckpointTrust
 			)({
 				detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalCommitQcBytes: qc.bytes,
@@ -26415,6 +26654,10 @@ export async function observeCreatorProtectedRecoveryRoles(
 		if (reader.head.kind !== "present") throw new RoleRefusal(roleFailure("ahe-empty", debt));
 		checkAbort(captured.signal);
 		const accounting = createCreatorClosedRollbackProofAccounting(reader.blobs);
+		// On Node the store answers synchronously, so the selection and each authentication below start
+		// a host task of their own once a background walk's slice is spent. Each still reads the image
+		// this bounded read captured; the final currency and floor checks refuse a moved one.
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		const { currentRows, pendingRows, publication } = selectProtectedRoleImage(reader, floor.state, captured.objectId);
 		const currentGeneration = currentRows[0] as GenerationRecord;
 		const used = new Set([...currentRows, ...pendingRows].map((g) => g.generationId));
@@ -26430,6 +26673,7 @@ export async function observeCreatorProtectedRecoveryRoles(
 				);
 		const pinRecord = record(captured.exactCanonicalPinnedGenesisTrustStateRecordBytes);
 		debt = { owner: "ahe", role: "current", objectId: captured.objectId, generationId: currentGeneration.generationId };
+		{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 		let current = await authenticateRole(
 			captured,
 			reader,
@@ -26448,6 +26692,7 @@ export async function observeCreatorProtectedRecoveryRoles(
 				objectId: captured.objectId,
 				generationId: pendingRows[0]?.generationId,
 			};
+			{ const turn = backgroundCheckpoint(); if (turn !== undefined) await turn; }
 			pending = await authenticateRole(
 				captured,
 				reader,

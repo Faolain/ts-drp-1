@@ -1,9 +1,10 @@
 import "@ts-drp/protocol-v3";
-import {createWorkCheckpoint} from "../src/internal/cooperative-work.js";
+import {backgroundCheckpoint, createWorkCheckpoint} from "../src/internal/cooperative-work.js";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { canonicalCarrierResourceForSizing } from "@ts-drp/canonical/resource";
 import { CompactMerkleAccumulator, deriveCloseSetHistoryCommitment, type EpochVertex } from "@ts-drp/compaction";
 import { authorizeLatchedEnvelopeAuthor, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
@@ -183,6 +184,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 		const reader = execute<ReturnType<typeof createCreatorCanonicalSyntaxReader>>(`${code}\ncreateCreatorCanonicalSyntaxReader();`, {
 			AHE_BOUNDED_READ_LIMITS: bounds, Map: ObservedEntries,
 			decodeCanonical: (bytes: Uint8Array) => {stats.parses++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {stats.parses++; return decodeCanonicalExactness(bytes);},
 			encodeCanonical: (value: unknown) => {stats.roundtrips++; return encodeCanonical(value);},
 		});
 		return {reader, stats};
@@ -214,7 +216,7 @@ describe("bounded syntax retention replaces cold parse facts without changing va
 			(value.payload as Uint8Array).fill(9); (value.members as string[]).push("foreign");
 		}
 		expect(old.stats.parses).toBe(143); expect(current.stats.parses).toBe(1);
-		expect(current.stats.roundtrips).toBe(1); expect(current.stats.entries).toBe(1);
+		expect(current.stats.roundtrips).toBe(0); expect(current.stats.entries).toBe(1);
 		expect(current.stats.bytes).toBe(raw.length);
 		expect(current.reader.record(raw)).toEqual(decodeCanonical(raw));
 		const altered = raw.slice(); altered[altered.length - 1] ^= 1;
@@ -564,11 +566,14 @@ describe("synchronous maintenance syntax ownership", () => {
 		const helper = syntaxSource.statements.find((node): node is ts.FunctionDeclaration =>
 			ts.isFunctionDeclaration(node) && node.name?.text === "createCreatorCanonicalSyntaxReader");
 		if (helper === undefined) throw new Error("SYNTAX_OWNER_MISSING");
+		// Every fixture below is exact canonical bytes: the reader's exactness decode proves the canonical
+		// roundtrip, so no re-encode runs (roundtrips 0); a decode that cannot prove it still re-encodes.
 		let parses = 0, roundtrips = 0;
 		const reader = execute<ReturnType<typeof createCreatorCanonicalSyntaxReader>>(
 			`${helper.getText(syntaxSource).replace(/^export /, "")}\ncreateCreatorCanonicalSyntaxReader();`, {
 				AHE_BOUNDED_READ_LIMITS: bounds,
 				decodeCanonical: (bytes: Uint8Array) => { parses++; return decodeCanonical(bytes); },
+				decodeCanonicalExactness: (bytes: Uint8Array) => { parses++; return decodeCanonicalExactness(bytes); },
 				encodeCanonical: (value: unknown) => { roundtrips++; return encodeCanonical(value); },
 			});
 		return { reader, counts: () => ({ parses, roundtrips }) };
@@ -582,7 +587,7 @@ describe("synchronous maintenance syntax ownership", () => {
 			expect(reader.record(bytes)).not.toBe(first);
 			expect(reader.decode(bytes)).toEqual(first);
 		}
-		expect(counts()).toEqual({ parses: 1, roundtrips: 1 });
+		expect(counts()).toEqual({ parses: 1, roundtrips: 0 });
 		const fresh = createCreatorCanonicalSyntaxReader().record(bytes);
 		expect(fresh).toEqual(first);
 		expect(fresh).not.toBe(first);
@@ -611,7 +616,7 @@ describe("synchronous maintenance syntax ownership", () => {
 		expect(Object.keys(selected)).not.toContain("nested");
 		expect(Reflect.set(selected, "kind", "changed")).toBe(false);
 		expect(reader.selection(bytes)!.kind).toBe("one");
-		expect(counts()).toEqual({ parses: 1, roundtrips: 1 });
+		expect(counts()).toEqual({ parses: 1, roundtrips: 0 });
 	});
 	it("preserves null prototypes, own __proto__ data and every decoded typed-array constructor", () => {
 		const value = Object.create(null) as Record<string, unknown>;
@@ -647,10 +652,10 @@ describe("synchronous maintenance syntax ownership", () => {
 		// exact-byte capture (fresh native readers detach their buffers), so it is
 		// not a third parse. Authority stays exact bytes: the in-place mutation
 		// above reparsed, and a same-length copy with different bytes reparses.
-		expect(counts()).toEqual({ parses: 2, roundtrips: 2 });
+		expect(counts()).toEqual({ parses: 2, roundtrips: 0 });
 		const other = Uint8Array.from(bytes); other.set(encodeCanonical({ kind: "one", epoch: 3 }));
 		expect(reader.record(other)).toEqual({ kind: "one", epoch: 3 });
-		expect(counts()).toEqual({ parses: 3, roundtrips: 3 });
+		expect(counts()).toEqual({ parses: 3, roundtrips: 0 });
 		bytes[0] = 255;
 		expect(reader.record(bytes)).toBeUndefined();
 		expect(() => reader.decode(bytes)).toThrow();
@@ -681,11 +686,11 @@ describe("synchronous maintenance syntax ownership", () => {
 		expect(reader.record(second)).toEqual({ kind: "two" });
 		expect(reader.record(second)).toEqual({ kind: "two" });
 		expect(reader.record(first)).toEqual({ kind: "one" });
-		expect(counts()).toEqual({ parses: 3, roundtrips: 3 });
+		expect(counts()).toEqual({ parses: 3, roundtrips: 0 });
 		const tooLargeForReuse = encodeCanonical({ kind: "three", data: new Uint8Array(40) });
 		expect(reader.record(tooLargeForReuse)).toEqual(decodeCanonical(tooLargeForReuse));
 		expect(reader.record(tooLargeForReuse)).toEqual(decodeCanonical(tooLargeForReuse));
-		expect(counts()).toEqual({ parses: 5, roundtrips: 5 });
+		expect(counts()).toEqual({ parses: 5, roundtrips: 0 });
 	});
 	it("keeps full proof and unknown-byte charges independent of syntax reuse", () => {
 		const bytes = encodeCanonical({ kind: "one" });
@@ -772,8 +777,8 @@ describe("synchronous maintenance syntax ownership", () => {
 		const shared = recursePreclose(), fresh = recursePreclose({ freshControl: true });
 		expect(shared.result).toEqual(fresh.result);
 		expect(shared.calls).toBe(1);
-		expect(shared.counts).toEqual({ parses: 1, roundtrips: 1 });
-		expect(fresh.counts).toEqual({ parses: 2, roundtrips: 2 });
+		expect(shared.counts).toEqual({ parses: 1, roundtrips: 0 });
+		expect(fresh.counts).toEqual({ parses: 2, roundtrips: 0 });
 		expect(shared.result.unknownEncodedLengths).toEqual([17, 17]);
 		expect(shared.result.fullFutureProofEnvelopeByteLengths).toEqual([shared.bytes.byteLength + 34, shared.bytes.byteLength + 34]);
 		expect(shared.currentWidth).toBe(shared.futureWidth);
@@ -793,7 +798,7 @@ describe("synchronous maintenance syntax ownership", () => {
 			const shared = recursePreclose({ fault }), fresh = recursePreclose({ fault, freshControl: true });
 			expect(shared.result).toBe(shared.refusal);
 			expect(shared.result).toEqual(fresh.result);
-			expect(shared.counts).toEqual({ parses: 1, roundtrips: 1 });
+			expect(shared.counts).toEqual({ parses: 1, roundtrips: 0 });
 		}
 		for (const options of [{ preclose: false }, { adoptionDrain: true }]) {
 			const gated = recursePreclose(options);
@@ -805,16 +810,16 @@ describe("synchronous maintenance syntax ownership", () => {
 		const detached = recursePreclose({ mutate: "detached" });
 		expect(detached.result.ok).toBe(true);
 		expect(detached.bytes).toEqual(detached.original);
-		expect(detached.counts).toEqual({ parses: 1, roundtrips: 1 });
+		expect(detached.counts).toEqual({ parses: 1, roundtrips: 0 });
 		const changed = recursePreclose({ mutate: "input" });
 		expect(changed.result.ok).toBe(true);
-		expect(changed.counts).toEqual({ parses: 2, roundtrips: 2 });
+		expect(changed.counts).toEqual({ parses: 2, roundtrips: 0 });
 		expect(changed.before.kind).toBe("one");
 		expect(changed.seen!.reader.record(changed.bytes)!.kind).toBe("two");
 		const malformed = recursePreclose({ mutate: "malformed" });
 		expect(malformed.result).toBe(malformed.refusal);
 		expect(malformed.before.kind).toBe("one");
-		expect(malformed.counts).toEqual({ parses: 2, roundtrips: 1 });
+		expect(malformed.counts).toEqual({ parses: 2, roundtrips: 0 });
 	});
 	it("preserves raw-decoder ambiguity and cross-epoch recognized-kind refusal", () => {
 		const compose = unique((node): node is ts.FunctionDeclaration =>
@@ -1713,6 +1718,9 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				verifyReceivedVertex: (input: Parameters<typeof verifyReceivedVertex>[0]) => {counts.signatures++; return verifyReceivedVertex(input);},
 				resolveCreatorSnapshotRecoveryCloseHold: () => hooks.verify === undefined ? undefined : {verifyVertex: hooks.verify},
 				closedRetirementEqual: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
+				// The membership readback compares by components (as the classifier binding above); this exact-bytes
+				// stand-in is as strict for the images these fixtures hold.
+				closedJournalNativeObservationEqual: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
 				closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, pair => Number.parseInt(pair, 16)),
 				captureCreatorRoomHeadState: (value: unknown) => value,
 				sameCreatorRoomHead: (a: unknown, b: unknown) => Buffer.compare(Buffer.from(encodeCanonical(a)), Buffer.from(encodeCanonical(b))) === 0,
@@ -2815,7 +2823,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 		transpiled.set(code, js);
 	}
-	const imports = { createWorkCheckpoint, encodeCanonical, decodeCanonical, closedRetirementBytes: encodeCanonical,
+	const imports = { backgroundCheckpoint, createWorkCheckpoint, encodeCanonical, decodeCanonical, decodeCanonicalExactness, closedRetirementBytes: encodeCanonical,
 		closedObservationCarrierBytes: encodeCanonical, closedWarmSourceBytes: encodeCanonical, detachClosedCaptureJournal,
 		closedJournalObservationControl,
 		CREATOR_ORDINARY_PROOF_MAX_BYTES, CREATOR_MAINTENANCE_PROOF_MAX_BYTES: maintenanceProofMaxBytes(),
@@ -3033,7 +3041,7 @@ describe("cold source factory compound read and deferred enrollment", () => {
 });
 
 describe("readiness-local journal geometry ownership", () => {
-	function fixture(sql: boolean) {
+	function fixture(sql: boolean, overrides: Record<string, unknown> = {}) {
 		const current = anchorMaterial(2), selected = current.scope, digest = "b".repeat(64);
 		const preimage = encodeCanonical({fixture: "already authenticated PRE"});
 		const header = sql ? {object_id: selected.objectId, epoch: selected.epoch, anchor_digest: selected.anchorDigest,
@@ -3073,14 +3081,16 @@ describe("readiness-local journal geometry ownership", () => {
 			},
 			proofMaterialOwners: new WeakMap([[frame.accounting, {captureKnownResourceTotals: () => ({knownBytes: 0, protectedBytes: 0, unknownEncodedBytes: 0})}]]),
 			creatorOrdinaryFinishingLifetimeMaterialForSizing: () => ({}), createCreatorNoneResourceProgramCompiler: () => ({}),
-			buildCreatorOrdinaryFinishingResourceProgramForSizing: (input: any) => {
+			// The build is a generator of its stages (the owner may take a host turn between two of them).
+			buildCreatorOrdinaryFinishingResourceProgramForSizing: function* (input: any) {
 				state.compiled = input.capture; expect(sourceFacts.capacity).toEqual({});
 				return {program: {}, commit: () => {state.programCommitted = true;}};
 			},
 			creatorIssuanceMaintenanceObservationCarriers: (input: any) => [input.journal],
 			maintenanceWidthSum: (values: number[]) => values.reduce((sum, value) => sum + value, 0),
+			...overrides,
 		});
-		return {state, sourceFacts, selected, preparation, journal, run: () => prepare(sourceFacts, preparation, frame,
+		return {state, sourceFacts, selected, preparation, journal, frame, run: () => prepare(sourceFacts, preparation, frame,
 			{journal, snapshot: {}, ahe: {}, floorImage: {}, signingRows: []}, {reader}, async () => {
 				state.checks++; if (state.refuseFinal && state.checks === 3) throw Error("final original currency refused");
 			})};
@@ -3104,6 +3114,62 @@ describe("readiness-local journal geometry ownership", () => {
 		await expect(f.run()).rejects.toThrow("final original currency refused");
 		expect(f.state.projections).toBe(1); expect(f.state.programCommitted).toBe(false);
 		expect(f.sourceFacts.capacity).toEqual({});
+	});
+	// Track 50 residual: in a creator lull the sizing build ran as one host task (about 15 to 20 ms on
+	// the box, the longest lull task left). The readiness owner drives it in stages and takes a
+	// background slice turn between two stages; a frame revoked at that turn stops the build there.
+	it("drives the sizing build in stages with a background slice turn between them, and stops at a revoked frame", async () => {
+		const events: string[] = [];
+		const staged = (program: object) => function* (input: any) {
+			events.push("stage-1"); yield; events.push("stage-2"); yield; events.push("stage-3");
+			expect(input.capture.journalFrames).toHaveLength(2);
+			return {program, commit: () => {events.push("commit");}};
+		};
+		const program = {};
+		const sliced = fixture(true, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("turn"); return Promise.resolve();}});
+		const enroll = await sliced.run();
+		expect(enroll).toBeTypeOf("function");
+		expect(events).toEqual(["stage-1", "turn", "stage-2", "turn", "stage-3"]);
+		enroll!(); expect(events.at(-1)).toBe("commit");
+		// Outside a background slice (no turn due) the same stages run back to back.
+		events.length = 0;
+		const whole = fixture(false, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("no-turn"); return undefined;}});
+		expect(await whole.run()).toBeTypeOf("function");
+		expect(events).toEqual(["stage-1", "no-turn", "stage-2", "no-turn", "stage-3"]);
+		// A frame revoked during the turn: no later stage runs and nothing is published.
+		events.length = 0;
+		const revoked = fixture(true, {buildCreatorOrdinaryFinishingResourceProgramForSizing: staged(program),
+			backgroundCheckpoint: () => {events.push("turn"); revoked.frame.alive = false; return Promise.resolve();}});
+		expect(await revoked.run()).toBeUndefined();
+		expect(events).toEqual(["stage-1", "turn"]);
+		expect(revoked.state.checks).toBe(2); expect(revoked.sourceFacts.capacity).toEqual({});
+	});
+	it("yields the real sizing build only between its complete stages", () => {
+		const owner = ts.createSourceFile("builder.ts", declaration("buildCreatorOrdinaryFinishingResourceProgramForSizing"),
+			ts.ScriptTarget.Latest, true).statements[0] as ts.FunctionDeclaration;
+		expect(owner.asteriskToken).toBeDefined();
+		// The build's own try block (after the observer's), which holds every stage.
+		const outer = owner.body!.statements.filter(ts.isTryStatement).at(-1)!;
+		const yields: ts.YieldExpression[] = [];
+		const visit = (node: ts.Node): void => {if (ts.isYieldExpression(node)) yields.push(node); ts.forEachChild(node, visit);};
+		visit(owner.body!);
+		// Enough stage boundaries that no stage is a large share of the build.
+		expect(yields.length).toBeGreaterThanOrEqual(16);
+		for (const node of yields) {
+			// A bare statement in the build's own try block, or in the block that seals the compiled program.
+			expect(node.expression).toBeUndefined();
+			expect(ts.isExpressionStatement(node.parent)).toBe(true);
+			const block = node.parent.parent;
+			const sealing = ts.isBlock(block) && ts.isIfStatement(block.parent) && block.parent.parent === outer.tryBlock;
+			expect(block === outer.tryBlock || sealing).toBe(true);
+		}
+		// No yield inside a nested function, loop or callback (a stage is never split).
+		for (const node of yields) {
+			for (let at: ts.Node | undefined = node.parent; at !== undefined && at !== owner; at = at.parent)
+				expect(ts.isFunctionLike(at) || ts.isIterationStatement(at, false)).toBe(false);
+		}
 	});
 	it("uses prepared geometry in the real compiler while the unprepared path retains full public validation", () => {
 		const body = declaration("buildCreatorOrdinaryFinishingResourceProgramForSizing"), tree = ts.createSourceFile("builder.ts", body, ts.ScriptTarget.Latest, true);
@@ -3160,6 +3226,7 @@ describe("acquisition-job exact parsing reuse is never current authority", () =>
 			createCreatorClosedAcquisitionSyntax();`, {
 			AHE_BOUNDED_READ_LIMITS, Object: observedObject, compareBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(Buffer.from(a), Buffer.from(b)),
 			decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);},
 			sameRef: (a: {digest: string; byteLength: number}, b: {digest: string; byteLength: number}) => a.digest === b.digest && a.byteLength === b.byteLength,
 			requireLaw: (ok: unknown) => { if (!ok) throw Error("chain-invalid"); },
 		});
@@ -3344,7 +3411,8 @@ describe("same sizing owner eliminates repeated canonical primitive and evidence
 			${declaration("closedSigningEvidenceClosureSupport")}
 			const syntax = createCreatorCanonicalSyntaxReader();
 			(closure, epoch) => closedSigningEvidenceClosureSupport(closure, epoch, ${original ? "undefined" : "syntax"});`,
-			{AHE_BOUNDED_READ_LIMITS, decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);}});
+			{AHE_BOUNDED_READ_LIMITS, decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);}});
 		return {read, decodes: () => decodes};
 	}
 	const evidenceClosure = () => {
@@ -4995,6 +5063,7 @@ function journalProtectionForSource(carried: Record<string, unknown> | undefined
 		`const ${nativeJournalDetailScopes.getText(parsed)}; const ${nativeJournalPreparation.getText(parsed)}; journalPreparation;`,
 		{
 			decodeCanonical,
+			decodeCanonicalExactness,
 			source: { journal: { control: carried ?? capture.journal.control, canonicalRows }, journalDetails: {protectedReplayScopes} },
 			journalScopes: journalPhysicalScopes.filter((scope) => scope.epoch <= 5),
 			journalPrefixes: [],
@@ -6088,6 +6157,7 @@ function rollbackScalarSizingFixture(oldKindCensus = false) {
 		 nativeCompare:(frame:unknown,a:unknown,b:unknown)=>{${nativeReturn.getText(parsed)}}});
 	`, {AHE_BOUNDED_READ_LIMITS, Object: observedObject, stats,
 		decodeCanonical: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonical(bytes);},
+		decodeCanonicalExactness: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonicalExactness(bytes);},
 		requireLaw: (value: unknown) => {if (!value) throw Error("chain-invalid");},
 	});
 	return {owner, stats};
@@ -6753,6 +6823,7 @@ describe("transition inspect-tree synchronous syntax reuse affected controls", (
 			...controls, CREATOR_ISSUANCE_RETIREMENT_KIND, AHE_BOUNDED_READ_LIMITS, digestBlob, hashDomain, countOwner: () => {stats.owners++;},
 			reportCaught: (error: unknown) => {caught.push(String(error));},
 			decodeCanonical: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {stats.decodes++; return decodeCanonicalExactness(bytes);},
 			settlementProfileFor: (profile: string) => profile === "creator-trusted-settlement-v1" ? "v1" : "none",
 			// Explicit controlled crypto/control-plane seams. The actual parsing,
 			// selection, pair, exact-ref, context and control-opener guards above
@@ -6916,6 +6987,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 			epoch: n => !(${epoch.expression.getText(file)}), genuine: genuineRecoveryTrust});`, {
 			...promotion, openSealAuthority, digestBlob, AHE_BOUNDED_READ_LIMITS: {...AHE_BOUNDED_READ_LIMITS, maxUnionBytes: retainBytes},
 			decodeCanonical: (bytes: Uint8Array) => {decodes++; return decodeCanonical(bytes);},
+			decodeCanonicalExactness: (bytes: Uint8Array) => {decodes++; return decodeCanonicalExactness(bytes);},
 		});
 		return {...result, decodes: () => decodes, source: readback.getText(file)};
 	}
@@ -6979,7 +7051,7 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		// A retained private syntax owner may already exist; its first semantic
 		// use still follows the original fresh nominal-trust admission check.
 		expect(originalGenuineCheck).toBeLessThan(f.source.indexOf("const carrier = select("));
-		for (const originalCheck of ["openCreatorCheckpointTrust({", "inspectCreatorClosedCutSuccessorBinding({", "inspectCreatorTransitionAdvanceOwned({", "openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({", "consumeCreatorRecoveryRoleRetiredReadback("]) expect(f.source).toContain(originalCheck);
+		for (const originalCheck of ['"readback-checkpoint-trust", openCreatorCheckpointTrust, {', "inspectCreatorClosedCutSuccessorBinding({", "inspectCreatorTransitionAdvanceOwned({", "openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({", "consumeCreatorRecoveryRoleRetiredReadback("]) expect(f.source).toContain(originalCheck);
 		// Only metadata and original admission predicates are executed here. Real
 		// complete role readback, snapshots, signatures and native currency remain
 		// covered by the existing genuine healthy/mature native fixtures.
@@ -7360,6 +7432,8 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 		canonicalRowsShape: Readonly<Record<"ordinaryPending" | "ordinaryFinal" | "successorPending" | "successorFinal", {items: number; maxDepth: number}>>};
 	async function fixture(next = 2, retained = 2, foreign = true, presentControl = true) {
 		const codec = await import("../../issuance-store/src/retirement.js"), contract = await import("../../issuance-store/src/contract.js");
+		// 62a0f817f: the extracted widths read the codec's key and empty-record widths from their own module.
+		const widths = await import("../../issuance-store/src/canonical-key-width.js");
 		const path = new URL("../../issuance-store/src/retirement.ts", import.meta.url);
 		const file = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 		const extract = (name: string) => {
@@ -7378,7 +7452,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			// 1515daab: source-custody plan sizing and its native read bound joined the owner.
 			"sourceCustodyPlanWidths", "checkSourceCustodyNativeWidths",
 			"issuanceOrdinaryFinishingCapacityWidths",
-		].map(extract).join("\n")}\nissuanceOrdinaryFinishingCapacityWidths;`, {...codec, ...contract});
+		].map(extract).join("\n")}\nissuanceOrdinaryFinishingCapacityWidths;`, {...codec, ...contract, ...widths});
 		const scope = {objectId: "room", author: "1".repeat(64)}, foreignScope = {...scope, author: "2".repeat(64)};
 		const bytes = (selected: Scope, sequence: number, payload = "short") => encodeCanonical({kind: "drp-vertex", protocolMajor: 3,
 			...selected, authorSequence: sequence, epoch: 3, anchor: "a".repeat(64), dependencies: ["a".repeat(64)],
@@ -7409,7 +7483,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			array(children: readonly {items: number; maxDepth: number}[]): {items: number; maxDepth: number};
 			record(known: object, unknown: object): {items: number; maxDepth: number}}>(`${constant("invalid")}\n${constant("unsignedEncodingLimits")}\n${[
 			"unsignedCanonicalShape", "unsignedArrayShape", "unsignedRecordShape"].map(extract).join("\n")}\n
-			({shape: unsignedCanonicalShape, array: unsignedArrayShape, record: unsignedRecordShape});`, {...codec, ...contract});
+			({shape: unsignedCanonicalShape, array: unsignedArrayShape, record: unsignedRecordShape});`, {...codec, ...contract, ...widths});
 		return {codec, contract, owner, rows, scope, foreignScope, input, intent, signed, constant, extract, shapes};
 	}
 	function dominates(bound: Width, exact: Width) {
@@ -10045,5 +10119,56 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 			expect(f.calls).toEqual({prime: 0, incremental: 1, warm: 0, cold: 1, charge: 1});
 			expect(f.cold.proof.accounting).not.toBe(f.quotes[0].proof.accounting);
 		});
+	});
+});
+
+describe("protected recovery role observation slices between its steps", () => {
+	// On Node the store answers synchronously, so after the bounded read the role image selection and
+	// both role authentications ran in one host task of a member lull (33 to 42 ms profiled). Each now
+	// starts after a background slice checkpoint; the final currency and floor checks are unchanged.
+	it("takes a background slice checkpoint before the role image selection and before each role authentication", () => {
+		const owner = ts.createSourceFile("observer.ts", declaration("observeCreatorProtectedRecoveryRoles"),
+			ts.ScriptTarget.Latest, true).statements[0] as ts.FunctionDeclaration;
+		const calls: ts.CallExpression[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+				["selectProtectedRoleImage", "authenticateRole"].includes(node.expression.text)) calls.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(owner.body!);
+		expect(calls.map((call) => (call.expression as ts.Identifier).text))
+			.toEqual(["selectProtectedRoleImage", "authenticateRole", "authenticateRole"]);
+		const isCheckpoint = (node: ts.Node | undefined): boolean => {
+			if (node === undefined || !ts.isBlock(node) || node.statements.length !== 2) return false;
+			const [turn, wait] = node.statements;
+			return ts.isVariableStatement(turn!) && /^const turn = backgroundCheckpoint\(\);$/.test(turn.getText()) &&
+				ts.isIfStatement(wait!) && /^if \(turn !== undefined\) await turn;$/.test(wait.getText());
+		};
+		for (const call of calls) {
+			let statement: ts.Node = call;
+			while (!ts.isBlock(statement.parent)) statement = statement.parent;
+			const block = statement.parent as ts.Block, index = block.statements.indexOf(statement as ts.Statement);
+			// The checkpoint is the statement right before the step, in the step's own block.
+			expect(isCheckpoint(block.statements[index - 1])).toBe(true);
+		}
+	});
+	// The same shape in closed data acquisition: each retained cut's source trust opening (about 12 ms
+	// profiled for the cuts of one acquisition) reads the captured bounded read, and the final
+	// currency and floor checks are unchanged.
+	it("takes a background slice checkpoint before each retained cut's source trust opening in closed data acquisition", () => {
+		const owner = ts.createSourceFile("acquire.ts", declaration("acquireClosedData"), ts.ScriptTarget.Latest, true)
+			.statements[0] as ts.FunctionDeclaration;
+		const loops: ts.ForOfStatement[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isForOfStatement(node) && node.expression.getText() === "retainedCuts" &&
+				node.statement.getText().includes("openCreatorSnapshotRecoverySourceTrust(")) loops.push(node);
+			ts.forEachChild(node, visit);
+		};
+		visit(owner.body!);
+		expect(loops).toHaveLength(1);
+		const body = loops[0]!.statement as ts.Block, first = body.statements[0];
+		expect(first !== undefined && ts.isBlock(first) && first.statements.length === 2 &&
+			/^const turn = backgroundCheckpoint\(\);$/.test(first.statements[0]!.getText()) &&
+			/^if \(turn !== undefined\) await turn;$/.test(first.statements[1]!.getText())).toBe(true);
 	});
 });

@@ -217,6 +217,28 @@ export function sqliteFileCensus(filename: string): StoreCensus {
 	return Object.freeze(out);
 }
 
+/** A snapshot dependency coordination file (`<owner>.dependency-<slot>.sqlite`, storage-node snapshot-transfer). */
+const DEPENDENCY_LOCK_FILE = /\.dependency-\d+\.sqlite$/;
+
+/**
+ * The census of one native file of a directory walk. A snapshot dependency file is a native lock,
+ * not room state: DELETE journal, one fixed row, and its exclusive mode is an open `BEGIN EXCLUSIVE`
+ * that no other connection can read through. The walk that holds it may take host turns while it
+ * does (a background retirement between two native operations), so a census in such a turn finds
+ * it held and records `#held-exclusive` in place of its one row. Any other busy file still fails.
+ * @param filename - Existing SQLite database.
+ * @returns Table rows and BLOB/TEXT payload bytes, or `#held-exclusive` for a held dependency lock.
+ */
+export function sqliteDirectoryFileCensus(filename: string): StoreCensus {
+	try {
+		return sqliteFileCensus(filename);
+	} catch (error) {
+		if (DEPENDENCY_LOCK_FILE.test(filename) && Reflect.get(Object(error), "errcode") === 5)
+			return Object.freeze({ "#held-exclusive": [1, 0] as const });
+		throw error;
+	}
+}
+
 /** Rows and BLOB/TEXT payload bytes of every table of one role's SQLite owners. */
 function sqliteCensus(directory: string, name: string): StoreCensus {
 	const out: Record<string, readonly [number, number]> = {};

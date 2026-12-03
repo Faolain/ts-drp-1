@@ -88,6 +88,9 @@ it("a member's install does not repeat the received turnover its own lull ran at
 		members: ["late"],
 		format: "window",
 		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
+		// The skip is bound to the member's own explicit lull at each epoch, and the controls place
+		// every lull themselves; a scheduled lull would settle the epoch before them.
+		scheduledLull: false,
 	});
 	const creator = await f.open(0);
 	let member: ChatSharesPeer = await f.open(1, { receiveOnly: true });

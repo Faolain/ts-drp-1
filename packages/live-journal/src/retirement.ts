@@ -39,6 +39,9 @@ export const LIVE_JOURNAL_RETIREMENT_LIMITS = Object.freeze({
 	maxImageBytes: LOCAL_WORKLOAD_CAPACITY.journalImageBytes,
 });
 export const LIVE_JOURNAL_RETIREMENT_BATCH_ROWS = 16;
+/** The bound on a control's owed scopes (`owedScopes`): the same bound as one drain plan's
+ * prefixes (maxScopes). A drain whose acknowledgement would owe more does not begin. */
+export const LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX = LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes;
 /**
  * Bounds complete physical header/detail capture independently of the seven
  * authenticated protected scopes and eligible prefixes. Every captured native
@@ -234,10 +237,91 @@ export function captureJournalRetirementPreparation(
 /** Original native control fields, without validation or a retirement grant. */
 export function journalRetirementControlFields<O, I, R, S, A, C, D>(input: Readonly<{
 	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
+}>): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>>;
+export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(input: Readonly<{
+	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
+	/** An absent (undefined) list is omitted, as the durable record omits an empty one. */
+	owedScopes: W | undefined;
+}>): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>> & {owedScopes?: W};
+export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(input: Readonly<{
+	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
+	owedScopes?: W | undefined;
+}>) {
+	const base = journalRetirementBaseControlFields(input);
+	return input.version2 && input.owedScopes !== undefined ? {...base, owedScopes: input.owedScopes} : base;
+}
+function journalRetirementBaseControlFields<O, I, R, S, A, C, D>(input: Readonly<{
+	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
 }>) {
 	return {kind: input.version2 ? "v3-live-journal-retirement-control-2" as const : "v3-live-journal-retirement-control-1" as const,
 		objectId: input.objectId, incarnation: input.incarnation, revision: input.revision, sequence: input.sequence,
 		active: input.active, completed: input.completed, ...(input.version2 ? {drain: input.drain} : {})};
+}
+/** A present owed list: 1..LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX distinct scopes of this object, ascending. */
+function captureOwedScopes(value: unknown, objectId: string): readonly LiveJournalScope[] {
+	const owed: LiveJournalScope[] = [];
+	for (const item of dense(value, LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX)) {
+		const s = scope(item, objectId), prior = owed.at(-1);
+		if (prior !== undefined && scopeKey(s) <= scopeKey(prior)) throw new TypeError("malformed-input");
+		owed.push(s);
+	}
+	if (owed.length === 0) throw new TypeError("malformed-input");
+	return Object.freeze(owed);
+}
+/** The owed list after acknowledging `plan`: prior owed plus the plan's prefix scopes, less the
+ * empty headers the plan retired (their row and witness are gone), ascending and distinct. */
+function acknowledgedOwedScopes(
+	owed: readonly LiveJournalScope[] | undefined,
+	plan: LiveJournalRetirementDrainPlan
+): readonly LiveJournalScope[] {
+	const retired = new Set((plan.retiredEmptyHeaders ?? []).map((header) => scopeKey(header.scope)));
+	const byKey = new Map<string, LiveJournalScope>();
+	for (const s of [...(owed ?? []), ...plan.prefixes.map((prefix) => prefix.scope)])
+		if (!retired.has(scopeKey(s))) byKey.set(scopeKey(s), s);
+	return [...byKey.keys()].sort().map((key) => byKey.get(key)!);
+}
+/**
+ * The scopes whose closed membership witness a genuine journal mutation sheds: a completed drain's
+ * prefixes and every owed scope. Mechanical; the adapter sheds only headers that exist.
+ * @param control - Actual native control preimage, or absent birth.
+ * @returns The scopes, in no authority-bearing order.
+ */
+export function journalRetirementMutationShedScopes(
+	control: LiveJournalRetirementControl | null
+): readonly LiveJournalScope[] {
+	if (control === null) return [];
+	return [...(control.drain?.plan.prefixes.map((prefix) => prefix.scope) ?? []), ...(control.owedScopes ?? [])];
+}
+/**
+ * The journal rows a genuine mutation's shed leaves: every scope header `scopes` names loses its closed
+ * membership witness, the row edit the adapters' clearCompletedMembership makes for the scopes
+ * journalRetirementMutationShedScopes names. Every other frame, and a named header that has no witness,
+ * keeps its exact bytes, so the shed is idempotent. A consumer that holds a journal image across the
+ * mutation (the creator's ordinary source) compares the present image with these rows.
+ * @param actualCanonicalRows - Exact native frames of one journal image.
+ * @param scopes - The scopes whose witness the mutation sheds.
+ * @returns The frames after the shed, in the same order.
+ */
+export function journalRetirementShedRows(
+	actualCanonicalRows: readonly Uint8Array[],
+	scopes: readonly LiveJournalScope[]
+): readonly Uint8Array[] {
+	if (scopes.length === 0) return actualCanonicalRows;
+	const shed = new Set(scopes.map((selected) => JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest])));
+	return decodeNativeFrames(
+		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
+	).map((frame) => {
+		const [objectId, epoch, anchorDigest] = frame.key;
+		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object" ||
+			typeof objectId !== "string" || typeof epoch !== "number" || typeof anchorDigest !== "string" ||
+			!shed.has(JSON.stringify([objectId, epoch, anchorDigest])))
+			return frame.bytes;
+		const row = { ...(frame.row as Record<string, unknown>) };
+		const witness = Object.hasOwn(row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes";
+		if (!Object.hasOwn(row, witness)) return frame.bytes;
+		delete row[witness];
+		return journalRetirementCanonicalRow(frame.table, frame.key, row);
+	});
 }
 export function captureJournalRetirementControl(value: unknown): LiveJournalRetirementControl {
 	return captureJournalRetirementControlWithPlan(value);
@@ -252,6 +336,8 @@ function captureJournalRetirementControlWithPlan(
 	const kind =
 		value !== null && typeof value === "object" ? Object.getOwnPropertyDescriptor(value, "kind")?.value : undefined;
 	const version2 = kind === "v3-live-journal-retirement-control-2";
+	// Present only when non-empty, so a control written before owed scopes existed keeps its exact bytes.
+	const owing = version2 && Object.hasOwn(value as object, "owedScopes");
 	const r = record(value, [
 		"kind",
 		"objectId",
@@ -261,6 +347,7 @@ function captureJournalRetirementControlWithPlan(
 		"active",
 		"completed",
 		...(version2 ? ["drain"] : []),
+		...(owing ? ["owedScopes"] : []),
 	]);
 	const objectId = captureJournalRetirementObject({ objectId: r.objectId });
 	if (r.kind !== "v3-live-journal-retirement-control-1" && !version2) throw new TypeError("malformed-input");
@@ -283,7 +370,14 @@ function captureJournalRetirementControlWithPlan(
 		active,
 		completed,
 		drain: version2 && r.drain !== null ? captureJournalRetirementDrainState(r.drain, capturedPlan) : null,
+		owedScopes: owing ? captureOwedScopes(r.owedScopes, objectId) : undefined,
 	}));
+	if (control.owedScopes !== undefined) {
+		// Owed scopes were drained under a completed checkpoint, which only advances.
+		const completedEpoch = control.completed?.throughEpoch;
+		if (completedEpoch === undefined || control.owedScopes.some((s) => s.epoch > completedEpoch))
+			throw new TypeError("malformed-input");
+	}
 	if (control.drain != null) {
 		const state = control.drain,
 			base = state.plan.baseControl;
@@ -297,7 +391,10 @@ function captureJournalRetirementControlWithPlan(
 			control.sequence < base.sequence ||
 			control.completed === null ||
 			base.completed === null ||
-			!frontierAdvanceAllowed(base.completed, control.completed)
+			!frontierAdvanceAllowed(base.completed, control.completed) ||
+			// A drain neither adds nor sheds owed scopes, and its acknowledgement stays within the bound.
+			!equalNative(base.owedScopes ?? null, control.owedScopes ?? null) ||
+			acknowledgedOwedScopes(control.owedScopes, state.plan).length > LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX
 		)
 			throw new TypeError("malformed-input");
 		if (
@@ -365,6 +462,8 @@ export function captureJournalRetirementDrainPlan(value: unknown): LiveJournalRe
 		"active",
 		"completed",
 		...(baseKind === "v3-live-journal-retirement-control-2" ? ["drain"] : []),
+		...(baseKind === "v3-live-journal-retirement-control-2" && Object.hasOwn(r.baseControl as object, "owedScopes")
+			? ["owedScopes"] : []),
 	]);
 	if (
 		baseRaw.active !== null ||
@@ -531,15 +630,56 @@ const maximumPreparation = {
 		anchorDigest: i.toString(16).padStart(64, "0"),
 	})),
 };
+/** The widest owed list of one object: the bound's count of distinct scopes at the widest epoch. */
+function maximumOwedScopes(objectId: string): readonly LiveJournalScope[] {
+	return Array.from({ length: LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX }, (_, i) => ({
+		objectId,
+		epoch: Number.MAX_SAFE_INTEGER,
+		anchorDigest: i.toString(16).padStart(64, "0"),
+	}));
+}
 const maximumControl = {
-	kind: "v3-live-journal-retirement-control-1",
+	kind: "v3-live-journal-retirement-control-2",
 	objectId: maximumObject,
 	incarnation: "f".repeat(64),
 	revision: Number.MAX_SAFE_INTEGER,
 	sequence: Number.MAX_SAFE_INTEGER,
 	active: { sequence: Number.MAX_SAFE_INTEGER, preparation: maximumPreparation },
 	completed: maximumPreparation,
+	drain: null,
+	owedScopes: maximumOwedScopes(maximumObject),
 };
+/**
+ * Width sizing only (G22): the control as a later acknowledgement could leave it before the next
+ * genuine mutation, with its owed list at the bound. Sizing a quote by this shape, never by the
+ * observed owed list, keeps sized >= written however many drains a lull acknowledges first.
+ * @param control - Actual native control.
+ * @returns A width shape with the same fields and the widest owed list; never a durable record.
+ */
+export function journalRetirementOwedSizingControl(control: LiveJournalRetirementControl): LiveJournalRetirementControl {
+	return Object.freeze({
+		...control,
+		kind: "v3-live-journal-retirement-control-2",
+		drain: control.drain ?? null,
+		owedScopes: Object.freeze(maximumOwedScopes(control.objectId)),
+	});
+}
+/**
+ * Width sizing only (G22): the canonical bytes the owed list at its bound adds to a control carrier
+ * over the observed list (the same map entry rides in the full control and in its native progress
+ * record). It reads only the object id and the observed list, so a control of any shape (an older
+ * resumed one too) is charged the same entry. A record has far fewer than 128 keys, so adding the
+ * entry never widens the record's key-count header.
+ * @param objectId - The control's object (every owed scope names it).
+ * @param observed - The control's observed owed list, absent when it owes nothing.
+ * @returns A non-negative byte margin.
+ */
+export function journalRetirementOwedSizingMargin(objectId: string, observed: readonly LiveJournalScope[] | undefined): number {
+	const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32 };
+	const entry = (owedScopes: readonly LiveJournalScope[] | undefined): number => owedScopes === undefined ? 0 :
+		encodeCanonical({ owedScopes }, limits).byteLength - encodeCanonical({}, limits).byteLength;
+	return Math.max(0, entry(maximumOwedScopes(objectId)) - entry(observed));
+}
 export const LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES = Math.max(
 	encodeCanonical(maximumControl).byteLength,
 	LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
@@ -679,6 +819,7 @@ function decodeCapturedJournalRetirementNativeCarriers(
 		"active",
 		"completed",
 		"drain",
+		...(Object.hasOwn(raw, "owedScopes") ? ["owedScopes"] : []),
 	]);
 	const progress = record(fields.drain, ["planDigest", "planByteLength", "cursor", "batches", "residualImageDigest"]);
 	const plan = capture(planBytes);
@@ -916,10 +1057,83 @@ function advanceCapturedJournalRetirementMutationControl(
 	)
 		throw new TypeError("retirement-fenced");
 	if (control.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
+	// The mutation sheds every owed scope's witness (journalRetirementMutationShedScopes), so it owes none.
+	const { owedScopes: _shed, ...rest } = control;
 	return captureJournalRetirementControl({
-		...control,
+		...rest,
 		revision: control.revision + 1,
 		...(control.kind === "v3-live-journal-retirement-control-2" ? { drain: null } : {}),
+	});
+}
+/**
+ * Drained closed scopes whose witness no owed list records: an acknowledgement written before owed
+ * scopes existed (track 50 candidate B) dropped its drain record and shed nothing, so nothing names
+ * them. A scope is leaked when, in the journal image, its header keeps the closed membership witness
+ * and a next sequence above zero, it has no rows left, and the completed checkpoint refuses it
+ * (journalRetirementAllows). The next sequence only grows and no install or import writes a header
+ * above zero without rows, so such a header held entries that a drain removed.
+ * @param control - The control at the acknowledgement (no active preparation, a completed checkpoint).
+ * @param frames - The exact native rows of the journal image.
+ * @returns The leaked scopes, ascending.
+ */
+function leakedWitnessScopes(control: LiveJournalRetirementControl, frames: readonly Uint8Array[]): readonly LiveJournalScope[] {
+	if (control.completed === null || control.active !== null) return [];
+	const decoded = decodeNativeFrames(frames);
+	const withRows = new Set<string>();
+	for (const frame of decoded)
+		if (frame.table !== "scopes") withRows.add(encodeCanonical(frame.key.slice(0, 3)).join(","));
+	const leaked: LiveJournalScope[] = [];
+	for (const frame of decoded) {
+		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object") continue;
+		const row = frame.row as Readonly<Record<string, unknown>>, sql = Object.hasOwn(row, "object_id");
+		const next = row[sql ? "next_journal_sequence" : "nextJournalSequence"];
+		const [objectId, epoch, anchorDigest] = frame.key;
+		if (objectId !== control.objectId || typeof epoch !== "number" || typeof anchorDigest !== "string") continue;
+		const selected = { objectId, epoch, anchorDigest };
+		if (Object.hasOwn(row, sql ? "closed_membership_bytes" : "closedMembershipBytes") &&
+			typeof next === "number" && next > 0 && !withRows.has(encodeCanonical(frame.key).join(",")) &&
+			!journalRetirementAllows(control, selected))
+			leaked.push(selected);
+	}
+	return leaked.sort((a, b) => (scopeKey(a) < scopeKey(b) ? -1 : scopeKey(a) > scopeKey(b) ? 1 : 0));
+}
+/**
+ * The acknowledgement of a completed drain: the drain record goes, its prefix scopes become owed
+ * (their witnesses are shed by the next genuine mutation), and the journal image is unchanged. With
+ * the image's rows, leaked witnesses (leakedWitnessScopes) become owed too, in ascending order while
+ * the owed list is under its bound; the rest wait for a later acknowledgement.
+ * @param control - Actual native preimage holding a completed drain.
+ * @param frames - The exact native rows of the journal image the acknowledgement keeps.
+ * @returns The exact acknowledgement postimage.
+ */
+export function acknowledgeJournalRetirementDrainControl(
+	control: LiveJournalRetirementControl,
+	frames: readonly Uint8Array[] = []
+): LiveJournalRetirementControl {
+	return acknowledgeCapturedJournalRetirementDrainControl(captureJournalRetirementControl(control), frames);
+}
+function acknowledgeCapturedJournalRetirementDrainControl(
+	control: LiveJournalRetirementControl,
+	frames: readonly Uint8Array[]
+): LiveJournalRetirementControl {
+	const state = control.drain;
+	if (control.active !== null || control.completed === null || state == null ||
+		state.cursor !== journalRetirementDrainItemCount(state.plan))
+		throw new TypeError("retirement-transition");
+	if (control.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
+	const owing = acknowledgedOwedScopes(control.owedScopes, state.plan);
+	const byKey = new Map(owing.map((s) => [scopeKey(s), s] as const));
+	for (const s of leakedWitnessScopes(control, frames)) {
+		if (byKey.size >= LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX) break;
+		byKey.set(scopeKey(s), s);
+	}
+	const owed = [...byKey.keys()].sort().map((key) => byKey.get(key)!);
+	const { owedScopes: _prior, ...rest } = control;
+	return captureJournalRetirementControl({
+		...rest,
+		revision: control.revision + 1,
+		drain: null,
+		...(owed.length === 0 ? {} : { owedScopes: owed }),
 	});
 }
 function encodeNativeImagePart(value: unknown, limits: Partial<CanonicalLimits>): Uint8Array {
@@ -1138,6 +1352,48 @@ export function journalRetirementCanonicalRow(table: string, key: unknown, row: 
 		maxItems: 144,
 		maxDepth: 17,
 	});
+}
+
+/**
+ * A scope header row without its closed membership witness: the edit a genuine mutation makes to every header
+ * journalRetirementMutationShedScopes names (the adapters' clearCompletedMembership).
+ * @param row - A decoded scope header row (SQLite or IndexedDB shape).
+ * @returns A copy of the row without the witness field.
+ */
+function shedClosedMembershipRow(row: unknown): Record<string, unknown> {
+	const shed = { ...(row as Record<string, unknown>) };
+	delete shed[Object.hasOwn(shed, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes"];
+	return shed;
+}
+/**
+ * Canonical row bytes a genuine journal mutation removes from the captured journal before it appends: every header
+ * journalRetirementMutationShedScopes(control) names sheds its closed membership witness (the same row edit
+ * journalFutureAppendPostimageWidths forecasts). They are closed scopes' bytes, not the mutation's own, so a sizing
+ * that measures an append as its postimage's growth over the capture adds them back.
+ * @param actualCanonicalRows - Complete physical frames from the original capture.
+ * @param control - The capture's native control, or absent birth (sheds nothing).
+ * @returns A non-negative byte count: 0 when nothing is owed and no completed drain is held.
+ */
+export function journalMutationShedWitnessBytes(
+	actualCanonicalRows: readonly Uint8Array[],
+	control: LiveJournalRetirementControl | null
+): number {
+	const scopes = journalRetirementMutationShedScopes(
+		control === null ? null : captureJournalRetirementControl(control)
+	);
+	if (scopes.length === 0) return 0;
+	let shed = 0;
+	for (const frame of decodeNativeFrames(
+		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
+	))
+		if (
+			frame.table === "scopes" &&
+			scopes.some((scope) => equalNative(frame.key, [scope.objectId, scope.epoch, scope.anchorDigest]))
+		)
+			shed +=
+				journalRetirementCanonicalRow(frame.table, frame.key, frame.row).byteLength -
+				journalRetirementCanonicalRow(frame.table, frame.key, shedClosedMembershipRow(frame.row)).byteLength;
+	return shed;
 }
 
 type NativeFrame = Readonly<{ bytes: Uint8Array; table: string; key: readonly unknown[]; row: unknown }>;
@@ -1395,6 +1651,8 @@ export function journalFutureAppendPostimageWidths(
 		if (present.includes("control")) {
 			const control = options.control === null ? null : captureJournalRetirementControl(options.control);
 			if (!journalRetirementMutationAllows(control, local.scope)) throw new TypeError("retirement-fenced");
+			// The append sheds every owed scope's witness too (headers that still exist).
+			completedScopes = control?.owedScopes ?? [];
 			if (control?.drain != null) {
 				const drain = control.drain;
 				if (
@@ -1403,7 +1661,7 @@ export function journalFutureAppendPostimageWidths(
 					drain.residualImageDigest !== capturedImage.imageDigest
 				)
 					throw new TypeError("retirement-stale");
-				completedScopes = drain.plan.prefixes.map((prefix) => prefix.scope);
+				completedScopes = journalRetirementMutationShedScopes(control);
 				for (const retired of drain.plan.retiredEmptyHeaders ?? []) {
 					const key = [retired.scope.objectId, retired.scope.epoch, retired.scope.anchorDigest];
 					if (frames.some(frame => equalNative(frame.key.slice(0, 3), key))) throw new TypeError("retirement-stale");
@@ -1522,11 +1780,8 @@ export function journalFutureAppendPostimageWidths(
 		if (
 			f.table === "scopes" &&
 			completedScopes.some((scope) => equalNative(f.key, [scope.objectId, scope.epoch, scope.anchorDigest]))
-		) {
-			const row = { ...(f.row as Record<string, unknown>) };
-			delete row[Object.hasOwn(row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes"];
-			return { ...f, row };
-		}
+		)
+			return { ...f, row: shedClosedMembershipRow(f.row) };
 		return f;
 	});
 	updated.push({ table, key: [...currentKey, ordinal], row });
@@ -2816,6 +3071,10 @@ function createCapturedJournalRetirementControlRead(
 					!equalNative(plan.sourceImage, image)
 				)
 					{observeRefusal("source-control-image"); throw new TypeError("retirement-transition");}
+				// Its acknowledgement must stay within the owed bound; the next genuine mutation
+				// sheds what is owed, after which this drain can begin. Nothing irreversible yet.
+				if (acknowledgedOwedScopes(own.owedScopes, plan).length > LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX)
+					{observeRefusal("owed-bound", {owed: own.owedScopes?.length ?? 0}); throw new TypeError("retirement-transition");}
 				const actual = decodeNativeFrames(exactRows), items = drainItems(plan),
 					indexByKey = indexNativeDrainFrames(actual, items);
 				for (const selected of items) {
@@ -2892,9 +3151,10 @@ function createCapturedJournalRetirementControlRead(
 					state.cursor !== journalRetirementDrainItemCount(state.plan) ||
 					image.imageDigest !== state.residualImageDigest)
 					throw new TypeError("retirement-transition");
-				// The SAME compact delta already used by a subsequent genuine append,
-				// without inventing an operation or changing any data/header bytes.
-				return advanceCapturedJournalRetirementMutationControl(own);
+				// No data or header bytes change: the drained prefixes' witnesses (and leaked
+				// ones) become owed, and the next genuine mutation sheds them
+				// (journalRetirementMutationShedScopes).
+				return acknowledgeCapturedJournalRetirementDrainControl(own, exactRows);
 			});
 		},
 		release: async () => {

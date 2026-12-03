@@ -118,6 +118,11 @@ export interface RoleEnvironment {
 	 * settlement drain signs its rows).
 	 */
 	sign?(digest: Uint8Array, sign: () => Promise<Uint8Array>): Promise<Uint8Array>;
+	/**
+	 * False: this role runs no scheduled lull (`recoveryPoolScheduledLull: false`), for a test that
+	 * drives every lull itself. Unset keeps app mode's explicit true and otherwise the SDK default.
+	 */
+	readonly scheduledLull?: false;
 }
 
 export interface LongRoomHost {
@@ -721,8 +726,10 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		...(receiveOnly ? { receiveOnly: true as const } : {}),
 		// App mode runs as the shipped pages do: the browser binding schedules one recovery-pool lull
 		// per epoch after each adoption or install (examples/v3-room createV3RoomSession), where
-		// harness mode calls `lull` itself.
+		// harness mode calls `lull` itself. The SDK default is now on for every host (owner decision,
+		// 2026-11-22), so harness mode also gets one per close unless a role opts out.
 		...(appMode ? { recoveryPoolScheduledLull: true } : {}),
+		...(env.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
 		...(index === 0
 			? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 			: {}),

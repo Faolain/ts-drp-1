@@ -63,3 +63,5 @@ Quint 0.32.0, Apalache 0.56.1, on a loaded laptop (2026-11-20; logs in
 | `initReorderCommands`, `pageOrder`             | violation                                    | counterexample within 8 steps (7 s)             |
 
 A 10-step Apalache run of the design was stopped after 2 h 15 min without a result.
+
+CI (`scripts/quint/manifest.json`, nightly) verifies `init` at 7 steps (374 s on a box), not 8, to fit the 1800 s nightly budget.

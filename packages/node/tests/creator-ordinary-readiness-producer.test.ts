@@ -690,7 +690,7 @@ function terminalJournalAcknowledgement() {
 		// Row-by-row journal equality (as strict as one whole-array encode; the harness compares the arrays).
 		closedJournalRowsEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 		journalRetirementDrainItemCount: () => 1,
-		advanceJournalRetirementMutationControl: (control: any) => ({...control, revision: control.revision + 1, drain: null}),
+		acknowledgeJournalRetirementDrainControl: (control: any) => ({...control, revision: control.revision + 1, drain: null}),
 		closedJournalNativeControlCarriers: (read: any) => [encodeCanonical(read.control)],
 		closedJournalReconstructedControlCarriers: (control: any) => [encodeCanonical(control)],
 		joinedClosedRetirementRead: async (read: any, use: () => Promise<void>) => {try {await use();} finally {await read.release();}},
@@ -1440,6 +1440,10 @@ describe("original joined readiness job metadata ordering", () => {
 		const close = ts.createSourceFile("close.ts", readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 		const fn = close.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileCreatorBoundedRecoveryMaintenance");
 		if (!fn) throw Error("missing original bounded reconciliation");
+		// Decision row 118: the reconciliation opens its passes through this helper, which runs the same
+		// census, bound and maintenance job; both are evaluated together, with nothing substituted.
+		const opener = close.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "openCreatorBoundedRecoveryMaintenance");
+		if (!opener) throw Error("missing bounded maintenance opener");
 		for (const outcomes of [["fresh-summary-required", "complete"], ["fresh-summary-required", "fresh-summary-required"], ["native-error"]]) {
 			const trust = {objectId: "room", currentEpoch: 3, currentAnchorDigest: "anchor"};
 			const calls: unknown[] = [], actor = {captureRetirementOwners: () => ({acquireEvidence: async () => ({
@@ -1451,7 +1455,7 @@ describe("original joined readiness job metadata ordering", () => {
 					calls.push([ack, strict, currentTrust]); const next = outcomes.shift(); if (next === "native-error") throw Error("native verifier refused"); return next;
 				}, release: async () => {calls.push("maintenance-release");}};
 			}};
-			const js = ts.transpileModule(`${fn.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
+			const js = ts.transpileModule(`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
 				{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
 			const reconcile = new Function("createWorkCheckpoint", "yieldToHost", "bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(createWorkCheckpoint, yieldToHost, bindings);
 			const success = outcomes.includes("complete"), task = reconcile({objectId: "room"}, {promotionContext: {}}, actor, 0,
@@ -1468,7 +1472,11 @@ describe("original joined readiness job metadata ordering", () => {
 		const close = ts.createSourceFile("close.ts", readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 		const fn = close.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "reconcileCreatorBoundedRecoveryMaintenance");
 		if (!fn) throw Error("missing original bounded reconciliation");
-		const js = ts.transpileModule(`${fn.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
+		// Decision row 118: the reconciliation opens its passes through this helper, which runs the same
+		// census, bound and maintenance job; both are evaluated together, with nothing substituted.
+		const opener = close.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "openCreatorBoundedRecoveryMaintenance");
+		if (!opener) throw Error("missing bounded maintenance opener");
+		const js = ts.transpileModule(`${fn.getText(close)}\n${opener.getText(close)}\nreturn reconcileCreatorBoundedRecoveryMaintenance;`,
 			{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
 		for (const failCleanup of [false, true]) {
 			const primary = new Error("fresh seal failed"), cleanup = new Error("maintenance release failed");

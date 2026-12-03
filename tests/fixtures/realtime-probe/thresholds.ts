@@ -81,3 +81,12 @@ export function fpsThresholds(engine: string, _app: string): FpsThresholds {
 }
 
 export const FPS_THRESHOLDS_STATUS = "baseline 2026-10-27 (1.5 x worst page per engine)";
+
+/**
+ * Render latency bound (ms): a placed block reaching the other player's screen, Grid's block placement to remote
+ * render p95 in each direction (M->C: member blocks rendered at the creator; C->M: creator blocks at the member).
+ * The gate fails a 1x Chromium run whose p95 in either direction is above it, or that measured no sample in either
+ * direction. The same 5 s as the member rollover issue bound (APP_MEMBER_ROLLOVER_ISSUE_BOUND_MS), kept separate so
+ * neither moves with the other. Owner-approved 2026-12-02. It may only be tightened, never raised.
+ */
+export const RENDER_LATENCY_P95_BOUND_MS = 5_000;

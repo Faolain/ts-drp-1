@@ -13,7 +13,10 @@ import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
 afterEach(async () => expect(await closeFixtures()).toEqual([]));
 
 async function pendingBootstrapRoom() {
-	const fixture = await creatorDeliveryRoom({ profile: "shipped" });
+	// The creator's lulls are the test's own, and the substitution cases write the recipient's
+	// issuance database through a raw connection (no writer gate, no busy wait). A scheduled lull
+	// can hold that database's native read reservation (BEGIN IMMEDIATE) across its slice turns.
+	const fixture = await creatorDeliveryRoom({ profile: "shipped", sessionOptions: { recoveryPoolScheduledLull: false } });
 	const creator = await fixture.open(0);
 	await creator.room.issue({ action: "placeBlock", id: "retained", kind: "stone", x: 0, y: 0 });
 	expect(await creator.room.sealEpoch()).toMatchObject({ ok: true });

@@ -268,21 +268,36 @@ describe("Track AA proof: the admitted-copy filter (v3-live routeV3RetainedIngre
 			).toBe(true);
 			// Pending: the parent never reaches the creator, and neither do the creator's repair
 			// requests to the Writer, so the dependent stays held.
-			fixture.network.lose(
+			const loseRequests = fixture.network.lose(
 				({ from, to, message }) => from === creatorPeer && to === writerPeer && isHistoryRequest(message)
 			);
 			const loseParent = fixture.network.lose(({ from, to }) => from === writerPeer && to === creatorPeer);
-			await place(required(writer), "pending-parent", 1, 1);
+			const parent = await place(required(writer), "pending-parent", 1, 1);
 			await fixture.network.idle();
 			loseParent();
+			// network.idle() joins deliveries, not the creator's admission of them: a delivered row is
+			// authenticated, then held or admitted, after host turns (the admission FIFO yields,
+			// internal/cooperative-work.ts). Each read below waits for that input job to finish.
+			const admissionDone = (from: number) =>
+				planeCensus(required(creator)).admittedInputJobs === 0 &&
+				(ingressWarnings(warnings, from)["graph-rejected"] ?? 0) >= 1;
+			let mark = warnings.length;
 			const dependent = await place(required(writer), "pending-dependent", 1, 2);
 			await fixture.network.idle();
+			await eventually(() => admissionDone(mark), 10_000);
 			expect(planeCensus(required(creator)).pendingIngress, "the dependent is held").toBe(1);
 			const [dependentRow] = placedRows(fixture, required(writer), dependent);
-			const mark = warnings.length;
+			mark = warnings.length;
 			await writerNode.sendMessage(creatorPeer, required(dependentRow).message);
 			await fixture.network.idle();
+			await eventually(() => admissionDone(mark), 10_000);
 			expect(ingressWarnings(warnings, mark)["graph-rejected"], "the held row's copy was authenticated again").toBe(1);
+			expect(planeCensus(required(creator)).pendingIngress, "and it is still held, not dropped").toBe(1);
+			// Once the creator's repair reaches the Writer, the parent arrives and the held row is admitted.
+			loseRequests();
+			const both = [...placedRows(fixture, required(writer), parent), required(dependentRow)].map((row) => row.digest);
+			expect((await admitted(required(creator), both)).complete, "the held row is admitted after repair").toBe(true);
+			expect(planeCensus(required(creator)).pendingIngress, "and released from pending").toBe(0);
 		},
 		TEST_TIMEOUT
 	);

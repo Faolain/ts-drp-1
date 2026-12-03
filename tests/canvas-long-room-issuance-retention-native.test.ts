@@ -5,10 +5,11 @@ import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
 import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
@@ -205,6 +206,10 @@ async function canvasLongRoomFixture() {
 			application,
 			storageHost: options.reopen ? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" }) : host,
 			author: identity.author,
+			// Each rollover drives both roles' lulls itself, after a census that opens a second
+			// issuance handle; a scheduled lull would run beside it with the store's native read
+			// reservation (BEGIN IMMEDIATE) held across its host turns.
+			recoveryPoolScheduledLull: false,
 			...(index === 0
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
 				: {}),
@@ -346,7 +351,29 @@ async function canvasLongRoomFixture() {
 			await store.close();
 		}
 	};
-	return { identities, peers, application, objectId, invite, host, open, stop, issuance, publishedAfter };
+	// The retirement control and the closed membership witnesses of a peer's native live journal
+	// (observation only, a read-only connection beside the owner's).
+	const journal = (index: number) => {
+		const key = createHash("sha256")
+			.update(JSON.stringify(["journal", `peer-${index}`]))
+			.digest("hex");
+		const db = new DatabaseSync(join(directory, `${key}.sqlite.drp-live-journal-v1.sqlite`), { readOnly: true });
+		try {
+			const witnessed = (
+				db.prepare("SELECT epoch FROM scopes WHERE closed_membership_bytes IS NOT NULL ORDER BY epoch").all() as {
+					epoch: number;
+				}[]
+			).map((row) => row.epoch);
+			const controls = (db.prepare("SELECT record FROM retirement_controls").all() as { record: Uint8Array }[]).map(
+				(row) => decodeCanonical(row.record) as { owedScopes?: readonly { epoch: number }[] }
+			);
+			expect(controls).toHaveLength(1);
+			return { witnessed, owed: required(controls[0]).owedScopes?.map((scope) => scope.epoch) ?? [] };
+		} finally {
+			db.close();
+		}
+	};
+	return { identities, peers, application, objectId, invite, host, open, stop, issuance, publishedAfter, journal };
 }
 
 type Fixture = Awaited<ReturnType<typeof canvasLongRoomFixture>>;
@@ -472,9 +499,17 @@ interface LongRoomRun {
 	readonly cold: Readonly<{ epoch: number; creator: IssueWork[]; recipient: IssueWork[] }>;
 }
 
+/** Observation hooks only: nothing here changes, orders or grants anything in the room. */
+interface LongRoomProbe {
+	/** After the persisted reopen recreated both owners, before their first move. */
+	reopened?(fixture: Fixture): void;
+	/** After each move the reopened owners issue, once it is delivered. */
+	reopenedMove?(fixture: Fixture, ordinal: number): void;
+}
+
 // The shipped product order: gameplay, seal, adoption, install, native census, then the
 // creator's and the recipient's recovery-pool lull at the new epoch.
-async function runCanvasLongRoom(): Promise<LongRoomRun> {
+async function runCanvasLongRoom(epochs = EPOCHS, probe: LongRoomProbe = {}): Promise<LongRoomRun> {
 	const fixture = await canvasLongRoomFixture();
 	const opened = [await fixture.open(0), await fixture.open(1)];
 	const delivered: (number | null)[] = [null, null];
@@ -485,7 +520,7 @@ async function runCanvasLongRoom(): Promise<LongRoomRun> {
 		delivered[from] = required(rows.at(-1)).commit.authorSequence;
 	};
 	// Both Writers paint MOVES cells each, interleaved; each issue is measured alone.
-	const play = async (epoch: number) => {
+	const play = async (epoch: number, onMove?: (ordinal: number) => void) => {
 		const work = { epoch, creator: [] as IssueWork[], recipient: [] as IssueWork[] };
 		for (let ordinal = 0; ordinal < MOVES * 2; ordinal++) {
 			const index = ordinal % 2;
@@ -498,6 +533,7 @@ async function runCanvasLongRoom(): Promise<LongRoomRun> {
 			);
 			(index === 0 ? work.creator : work.recipient).push(workSince(before));
 			await flush(index);
+			onMove?.(ordinal);
 		}
 		expect(required(opened[1]).room.projection().state).toEqual(required(opened[0]).room.projection().state);
 		return work;
@@ -526,7 +562,7 @@ async function runCanvasLongRoom(): Promise<LongRoomRun> {
 		return record;
 	};
 	const hot: LongRoomRun["hot"][number][] = [];
-	for (let epoch = 0; epoch < EPOCHS; epoch++) {
+	for (let epoch = 0; epoch < epochs; epoch++) {
 		const work = await play(epoch);
 		hot.push(work);
 		verbose(`CANVAS_LONG_ROOM ${JSON.stringify({ ...(await rollover(epoch)), work })}`);
@@ -539,13 +575,14 @@ async function runCanvasLongRoom(): Promise<LongRoomRun> {
 	await fixture.stop(required(opened[0]));
 	opened[0] = await fixture.open(0, { reopen: true });
 	opened[1] = await fixture.open(1, { reopen: true });
-	expect(required(opened[1]).room.authority()).toMatchObject({ epoch: EPOCHS, objectId: fixture.objectId });
+	expect(required(opened[1]).room.authority()).toMatchObject({ epoch: epochs, objectId: fixture.objectId });
 	expect(required(opened[0]).room.projection().state).toEqual(world);
 	expect(required(opened[1]).room.projection().state).toEqual(world);
 	// Reopen neither resurrects nor drops a kept issuance row.
 	expect({ creator: await fixture.issuance(0), recipient: await fixture.issuance(1) }).toEqual(kept);
-	const cold = await play(EPOCHS);
-	verbose(`CANVAS_LONG_ROOM ${JSON.stringify({ ...(await rollover(EPOCHS)), work: cold, reopened: true })}`);
+	probe.reopened?.(fixture);
+	const cold = await play(epochs, (ordinal) => probe.reopenedMove?.(fixture, ordinal));
+	verbose(`CANVAS_LONG_ROOM ${JSON.stringify({ ...(await rollover(epochs)), work: cold, reopened: true })}`);
 	return { records, hot, cold };
 }
 
@@ -603,6 +640,69 @@ it(`a Canvas creator and Writer recipient keep bounded issuance and flat per-mov
 					peak(firstWork, field)
 				);
 	}
+}, 1_800_000);
+
+// The leaked-witness release (fix/browser-readback-fence, 41caf7f1e): the creator's reopen acknowledges
+// a completed drain and owes the closed membership witnesses its journal leaked; the creator's first
+// move after the reopen, a genuine journal mutation, sheds them. The creator's ordinary source, primed
+// at the reopen over that owing journal, must keep corresponding across the shed: every later ordinary
+// quote (its own moves and the Writer's received ones) stays incremental, not the cold recovery census.
+const SHED_EPOCHS = Number(process.env.CANVAS_SHED_EPOCHS ?? 6);
+it(`a creator's prepared ordinary source survives the shed of the witnesses its reopen acknowledgement owes (${SHED_EPOCHS} successors)`, async () => {
+	if (LEGACY_MEASUREMENT) return;
+	type Journal = ReturnType<Fixture["journal"]>;
+	const seen: { reopened?: Journal; shed?: Journal } = {};
+	const quotes: Readonly<{ kind: string; received: unknown }>[] = [];
+	let recording = false;
+	const prior: unknown = Reflect.get(globalThis, "__warmProofEvent");
+	Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => {
+		if (
+			recording &&
+			typeof event.kind === "string" &&
+			event.kind.startsWith("ordinary-incremental-") &&
+			event.kind !== "ordinary-incremental-source-prime"
+		)
+			quotes.push({ kind: event.kind, received: event.received });
+	});
+	try {
+		await runCanvasLongRoom(SHED_EPOCHS, {
+			reopened: (fixture) => {
+				seen.reopened = fixture.journal(0);
+				recording = true;
+			},
+			reopenedMove: (fixture, ordinal) => {
+				if (ordinal === 0) seen.shed = fixture.journal(0);
+				if (ordinal === MOVES * 2 - 1) recording = false;
+			},
+		});
+	} finally {
+		Reflect.set(globalThis, "__warmProofEvent", prior);
+	}
+	verbose(`CANVAS_SHED ${JSON.stringify({ ...seen, quotes })}`);
+	// The scenario: the reopen owes witnesses the journal still holds, and the first move sheds them.
+	const reopened = required(seen.reopened);
+	expect(reopened.owed.length, "the creator's reopen acknowledgement owes leaked witnesses").toBeGreaterThan(0);
+	expect(reopened.witnessed).toEqual(expect.arrayContaining(reopened.owed));
+	const shed = required(seen.shed);
+	expect(shed.owed, "the creator's first move after the reopen sheds what is owed").toEqual([]);
+	expect(
+		shed.witnessed.filter((epoch) => reopened.owed.includes(epoch)),
+		"the shed witnesses are gone"
+	).toEqual([]);
+	// Every ordinary quote after the reopen, through and after the shed, is incremental: the creator's
+	// own moves and the Writer's moves it receives, none of them the cold recovery census.
+	expect(
+		quotes.filter((quote) => quote.kind !== "ordinary-incremental-hit"),
+		"the creator's ordinary quotes after the reopen that fall back to the cold census"
+	).toEqual([]);
+	expect(
+		quotes.filter((quote) => quote.received === false),
+		"the creator's own moves"
+	).toHaveLength(MOVES);
+	expect(
+		quotes.filter((quote) => quote.received === true).length,
+		"the Writer's moves it receives"
+	).toBeGreaterThanOrEqual(MOVES);
 }, 1_800_000);
 
 // Measurement only (CANVAS_LONG_ROOM_PROFILE=creator-trusted-v1): the legacy profile's census

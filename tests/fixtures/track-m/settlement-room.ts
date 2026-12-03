@@ -127,6 +127,9 @@ export async function settlementRoom(options: Readonly<{ retention: boolean; nam
 			objectId,
 			publicKeyBytes: ed25519.getPublicKey(identity.seed),
 			roomHeadAuthority: floor,
+			// Like the Track M lull fixture, this room's tests drive every lull themselves, so it opts
+			// out of the session's scheduled lull (the SDK default on every host since 2026-11-22).
+			recoveryPoolScheduledLull: false,
 			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, identity.seed)),
 			onProjection: () => undefined,
 			onAcceptedVertex: (vertex) => {

@@ -95,14 +95,19 @@ export async function driveActiveAppEndurance(
 	const started = performance.now();
 	const issueTimes: number[] = [];
 	const receiveTimes: number[] = [];
-	// App mode: `receiveTimes` holds the bounded 5 s acceptance poll below, so a row the creator closed its
-	// epoch without (carried later by its author's settlement) reads as ~5 s. Split for reporting only:
-	// rows accepted inside the poll ("accepted live"), and rows carried by settlement, timed from delivery
-	// to the receiver's actual admission of the exact row or of every replacement chunk that carries it
-	// (lostRowDisposition's chain), resolved at each epoch's settlement audit.
+	// App mode: `receiveTimes` holds the bounded acceptance poll below. It ends at the row's acceptance, at
+	// the positive signal that the row will not be accepted live (both roles' authority has passed its
+	// epoch: the receiver closed it without the row, and its author installed past it, so the author's
+	// settlement carries it), or at the 5 s bound. A carried row therefore reads as the time to that signal,
+	// not ~5 s; a poll that reaches the bound with neither is counted and reported (liveWait.expired).
+	// Split for reporting only: rows accepted inside the poll ("accepted live"), and rows carried by
+	// settlement, timed from delivery to the receiver's actual admission of the exact row or of every
+	// replacement chunk that carries it (lostRowDisposition's chain), resolved at each epoch's settlement audit.
 	const acceptedLiveTimes: number[] = [];
 	const carriedTimes: number[] = [];
 	const carriedKinds = { lateExact: 0, replaced: 0 };
+	// App mode: how each flush acceptance poll ended (accepted, closed without the row, or the 5 s bound).
+	const liveWait = { accepted: 0, closed: 0, expired: 0 };
 	// Every dropped first copy, from its drop to the admission that carries it (accountDroppedRows).
 	const droppedRowLatencies: number[] = [];
 	// App mode: every expiry of appSettle's bounded re-offer wait (reported, never silent).
@@ -116,8 +121,8 @@ export async function driveActiveAppEndurance(
 	// published when its author accepts it (the room's own accept callback, acceptedAt); a 50 ms observer reads
 	// each role's in-memory authority epoch (no storage reads, so it does not perturb the rooms); the driver
 	// records when it delivers (injects) a row and when the creator closed each epoch. The replacement's wait
-	// between its publication and the driver's delivery is driver pacing (the 5 s poll and round boundaries
-	// block flush), not product work, and is excluded from the product latency.
+	// between its publication and the driver's delivery is driver pacing (the acceptance poll and round
+	// boundaries block flush), not product work, and is excluded from the product latency.
 	const injectedAt = new Map<string, number>();
 	// Every delivery of each row: a copy the receiver dropped is admitted only from a later re-offer.
 	const injections = new Map<string, number[]>();
@@ -267,16 +272,37 @@ export async function driveActiveAppEndurance(
 					if (appMode) {
 						// The creator may close the receiver's epoch while a row is in flight; a row it closed
 						// without is carried by its author's settlement after the install, so its acceptance
-						// is awaited for a bounded time, never joined.
+						// is awaited for a bounded time, never joined. The wait ends early on the positive
+						// signal that the row will not be accepted live: the receiver's authority has passed
+						// the row's epoch (it closed that epoch without the row) and so has its author's (the
+						// author installed the successor, whose settlement carries the row).
 						const receivedAt = performance.now();
 						markInjected(chunk);
 						await required(peers[1 - from]).inject(chunk);
 						const final = chunk[last];
-						if (final !== undefined)
+						if (final !== undefined) {
+							const rowEpoch = rowValue(final).epoch;
+							let ended: keyof typeof liveWait = "expired";
 							for (const deadline = receivedAt + 5_000; performance.now() < deadline; ) {
-								if ((await required(peers[1 - from]).acceptance([final.digest]))[0] === true) break;
+								if ((await required(peers[1 - from]).acceptance([final.digest]))[0] === true) {
+									ended = "accepted";
+									break;
+								}
+								if (
+									((await required(peers[1 - from]).authorityEpoch()) ?? 0) > rowEpoch &&
+									((await required(peers[from]).authorityEpoch()) ?? 0) > rowEpoch
+								) {
+									ended = "closed";
+									break;
+								}
 								await new Promise((resolve) => setTimeout(resolve, 10));
 							}
+							liveWait[ended]++;
+							if (ended === "expired")
+								console.warn(
+									`ENDURANCE_LIVE_WAIT_EXPIRED from=${from} epoch=${rowEpoch} digest=${final.digest} waitedMs=5000`
+								);
+						}
 						const waited = performance.now() - receivedAt;
 						receiveTimes.push(waited);
 						if (final !== undefined) {
@@ -872,11 +898,15 @@ export async function driveActiveAppEndurance(
 				p99: q(issueTimes, 0.99),
 				max: Math.max(...issueTimes),
 			},
-			// App mode: includes the bounded acceptance poll (a carried row reads ~5 s); see receiveSplit.
+			// App mode: includes the bounded acceptance poll (a carried row reads as the time until both roles'
+			// authority passed its epoch, at most 5 s); see receiveSplit.
 			receiveMs: { p50: q(receiveTimes, 0.5), p95: q(receiveTimes, 0.95), max: Math.max(...receiveTimes) },
 			...(appMode
 				? {
 						receiveSplit: {
+							// How each flush acceptance poll ended: accepted, closed (both roles past the row's
+							// epoch, so it is carried by settlement) or expired (the 5 s bound with neither).
+							liveWait: { ...liveWait },
 							acceptedLiveMs: {
 								count: acceptedLiveTimes.length,
 								p50: q(acceptedLiveTimes, 0.5),
@@ -892,7 +922,7 @@ export async function driveActiveAppEndurance(
 								max: carriedTimes.length ? Math.max(...carriedTimes) : null,
 							},
 							// Carried rows: each stage from timestamps; driverWaitMs is the replacement's wait for the
-							// driver's next delivery (poll deadline / round boundary / flush), productMs the rest.
+							// driver's next delivery (poll end / round boundary / flush), productMs the rest.
 							carriedWaterfall: Object.fromEntries(
 								(
 									[

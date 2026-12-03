@@ -1,6 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import {
 	advanceJournalRetirementMutationControl,
+	journalRetirementMutationShedScopes,
 	captureJournalRetirementControl,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
@@ -93,6 +94,7 @@ import {
 } from "./internal/native-read-reservation.js";
 import {
 	chargeRetentionRow,
+	RETENTION_ABSENT_BASE,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
@@ -427,25 +429,24 @@ function admitRetirementControl(raw: unknown, selected: LiveJournalScope): LiveJ
 }
 function advanceRetirementControl(transaction: IDBTransaction, control: LiveJournalRetirementControl | null): void {
 	if (control !== null) {
-		if (control.drain != null) {
-			if (control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
-				throw new Error("retirement-fenced");
-			for (const prefix of control.drain.plan.prefixes) {
-				const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")),
-					request = scopes.get(scopeKey(prefix.scope));
-				request.addEventListener(
-					"success",
-					() => {
-						if (request.result === undefined) return;
-						const retained = { ...request.result } as Record<string, unknown>;
-						if (Object.hasOwn(retained, "closedMembershipBytes")) {
-							delete retained.closedMembershipBytes;
-							scopes.put(retained);
-						}
-					},
-					{ once: true }
-				);
-			}
+		if (control.drain != null && control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
+			throw new Error("retirement-fenced");
+		// A completed drain's prefixes and every scope an acknowledgement left owed.
+		for (const shed of journalRetirementMutationShedScopes(control)) {
+			const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")),
+				request = scopes.get(scopeKey(shed));
+			request.addEventListener(
+				"success",
+				() => {
+					if (request.result === undefined) return;
+					const retained = { ...request.result } as Record<string, unknown>;
+					if (Object.hasOwn(retained, "closedMembershipBytes")) {
+						delete retained.closedMembershipBytes;
+						scopes.put(retained);
+					}
+				},
+				{ once: true }
+			);
 		}
 		const next = advanceJournalRetirementMutationControl(control);
 		transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).put(nativeRetirementRecord(next));
@@ -868,18 +869,6 @@ function existingProbe(row: StoredRow | undefined): Readonly<Record<string, unkn
 			};
 }
 
-async function readSnapshot(database: IDBDatabase, scope: LiveJournalScope): Promise<DurableSnapshot | null> {
-	if (needsNativeReadReservationTurn(database))
-		return runNativeReservedRead(database, () => readSnapshot(database, scope));
-	const transaction = strictTransaction(database, ["acceptedEntries", "scopes"], "readonly");
-	const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope));
-	const rowsRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries")).getAll(rowRange(scope));
-	const [storedScope, rawRows] = await Promise.all([requestResult(scopeRequest), requestResult(rowsRequest)]);
-	await transactionComplete(transaction);
-	if (storedScope === undefined) return null;
-	return { rows: (rawRows as unknown[]).map(fromRawRow), scope: fromRawScope(storedScope) };
-}
-
 const WRONG_SCOPE_SNAPSHOT = Symbol("wrong-scope-snapshot");
 type ReplaySnapshotRead = Readonly<{
 	readonly durable: DurableSnapshot | null | typeof WRONG_SCOPE_SNAPSHOT;
@@ -1118,16 +1107,26 @@ function captureEmptyClosure(
 	return snapshot === undefined ? failed("store-poisoned") : { kind: "empty", ok: true, snapshot };
 }
 
+/**
+ * A mutation's post-write readback found its scope fenced. The writer committed in its own native
+ * transaction; a fence (and possibly a drain of the scope's detail) committed before this readback's
+ * transaction. The readback reads the fence in its own transaction and answers as the writer's
+ * in-transaction check would have: retirement-fenced, never a drained scope's header/rows mismatch.
+ */
+const READBACK_FENCED = Symbol("readback-fenced");
+
 async function readEmptyClosure(
 	database: IDBDatabase,
-	input: LiveJournalSignedAnchorReadInput
-): Promise<EmptyClosureRead> {
+	input: LiveJournalSignedAnchorReadInput,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): Promise<EmptyClosureRead | typeof READBACK_FENCED> {
 	if (needsNativeReadReservationTurn(database))
-		return runNativeReservedRead(database, () => readEmptyClosure(database, input));
-	const transaction = strictTransaction(database, ["acceptedEntries", "scopes"], "readonly");
+		return runNativeReservedRead(database, () => readEmptyClosure(database, input, codec));
+	const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
 	const terminal = signedTransactionTerminal(transaction);
-	let result: EmptyClosureRead | undefined;
+	let result: EmptyClosureRead | typeof READBACK_FENCED | undefined;
 	try {
+		await checkReplayRetirement(transaction, input.scope, codec);
 		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(input.scope));
 		// One complete-prefix lower-bound key probe includes nonnumeric sequence keys.
 		const entryRequest = transaction
@@ -1135,7 +1134,8 @@ async function readEmptyClosure(
 			.getKey(IDBKeyRange.lowerBound(scopeKey(input.scope)));
 		const [raw, key] = await Promise.all([requestResult(scopeRequest), requestResult(entryRequest)]);
 		result = captureEmptyClosure(input, raw, key);
-	} catch {
+	} catch (error) {
+		if (error instanceof Error && error.message === "retirement-fenced") result = READBACK_FENCED;
 		// Join the terminal below even when the request or capture failed.
 	}
 	if (!(await terminal) || result === undefined) throw new Error("indexeddb-read-failed");
@@ -1451,8 +1451,8 @@ function appendWriter(
 											const selectedScope = fromRawScope(value).scope;
 											if (indexedDB.cmp(scopeKey(selectedScope), scopeKey(scope.scope)) === 0) return postScope;
 											if (
-												control?.drain?.plan.prefixes.some(
-													(prefix) => indexedDB.cmp(scopeKey(prefix.scope), scopeKey(selectedScope)) === 0
+												journalRetirementMutationShedScopes(control ?? null).some(
+													(shed) => indexedDB.cmp(scopeKey(shed), scopeKey(selectedScope)) === 0
 												)
 											) {
 												const retained = { ...(value as Record<string, unknown>) };
@@ -1674,8 +1674,8 @@ function appendLocalBatchWriter(
 					const selectedScope = fromRawScope(value).scope;
 					if (indexedDB.cmp(scopeKey(selectedScope), scopeKey(scope.scope)) === 0) return postScope;
 					if (
-						sourceImage.control?.drain?.plan.prefixes.some(
-							(prefix) => indexedDB.cmp(scopeKey(prefix.scope), scopeKey(selectedScope)) === 0
+						journalRetirementMutationShedScopes(sourceImage.control ?? null).some(
+							(shed) => indexedDB.cmp(scopeKey(shed), scopeKey(selectedScope)) === 0
 						)
 					) {
 						const retained = { ...(value as Record<string, unknown>) };
@@ -1892,11 +1892,16 @@ function createJournalStoreOver(
 		return "internal-invariant";
 	};
 
-	const postWriteSnapshot = async (scope: LiveJournalScope): Promise<DurableSnapshot | null | undefined> => {
+	// One native readonly transaction reads the fence, the header and the rows (readReplaySnapshot): a
+	// fence that committed after the writer answers retirement-fenced (READBACK_FENCED).
+	const postWriteSnapshot = async (
+		scope: LiveJournalScope
+	): Promise<DurableSnapshot | null | undefined | typeof READBACK_FENCED> => {
 		try {
-			return await readSnapshot(database, scope);
-		} catch {
-			return undefined;
+			const { durable } = await readReplaySnapshot(database, scope, retirementCodec);
+			return durable === WRONG_SCOPE_SNAPSHOT ? null : durable;
+		} catch (error) {
+			return error instanceof Error && error.message === "retirement-fenced" ? READBACK_FENCED : undefined;
 		}
 	};
 
@@ -1924,6 +1929,7 @@ function createJournalStoreOver(
 		// Retained headers may now have drained detail, not a live replay prefix.
 		if (outcome.rejected === "retirement-fenced") return failed(outcome.rejected);
 		const actual = await postWriteSnapshot(selected.stored.scope);
+		if (actual === READBACK_FENCED) return failed("retirement-fenced");
 		if (outcome.rejected !== undefined) {
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
@@ -1975,6 +1981,7 @@ function createJournalStoreOver(
 		// validation to deliberately drained old detail would poison this facade.
 		if (outcome.rejected === "retirement-fenced") return failed(outcome.rejected);
 		const actual = await postWriteSnapshot(candidate.scope);
+		if (actual === READBACK_FENCED) return failed("retirement-fenced");
 		if (outcome.rejected !== undefined) {
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
@@ -2023,6 +2030,7 @@ function createJournalStoreOver(
 		if (needsNativeReadReservationTurn(database))
 			return runNativeReservedRead(database, () => readLocalBatch(scope, sequences));
 		const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
+		await checkReplayRetirement(transaction, scope, retirementCodec);
 		const entries = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"));
 		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope));
 		const rowResults = sequences.map((sequence) => requestResult(entries.get([...scopeKey(scope), sequence])));
@@ -2060,6 +2068,7 @@ function createJournalStoreOver(
 		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale") return failed(outcome.rejected);
 		if (outcome.rejected !== undefined) {
 			const actual = await postWriteSnapshot(scope);
+			if (actual === READBACK_FENCED) return failed("retirement-fenced");
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
 			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
@@ -2077,7 +2086,8 @@ function createJournalStoreOver(
 				scope,
 				rows.map(({ journalSequence }) => journalSequence)
 			);
-		} catch {
+		} catch (error) {
+			if (error instanceof Error && error.message === "retirement-fenced") return failed("retirement-fenced");
 			observed = undefined;
 		}
 		let decision: unknown;
@@ -2377,7 +2387,8 @@ function createJournalStoreOver(
 		if (!outcome.admitted) return failed("substrate-failure");
 		let actual: DurableSnapshot | null | undefined;
 		try {
-			const closure = await readEmptyClosure(database, { maxBytes: selected.maxBytes, scope: selected.stored.scope });
+			const closure = await readEmptyClosure(database, { maxBytes: selected.maxBytes, scope: selected.stored.scope }, retirementCodec);
+			if (closure === READBACK_FENCED) return failed("retirement-fenced");
 			if (!closure.ok) {
 				if (closure.kind === "store-poisoned") {
 					poison();
@@ -2448,7 +2459,7 @@ function createJournalStoreOver(
 						selected.scope
 					);
 					admitRetirementMutation(control, selected.scope);
-					const clearScopes = control?.drain?.plan.prefixes.map((prefix) => prefix.scope) ?? [];
+					const clearScopes = journalRetirementMutationShedScopes(control);
 					const postScopes = before.scopes.map((value) => {
 						const scope = fromRawScope(value).scope,
 							retained = { ...(value as Record<string, unknown>) };
@@ -2679,17 +2690,7 @@ function createJournalStoreOver(
 				if (captured.control === null) {
 					const beforeBirth = unavailable();
 					if (beforeBirth !== undefined) return beforeBirth;
-					const bytes = new Uint8Array(32);
-					crypto.getRandomValues(bytes);
-					const born: LiveJournalRetirementControl = {
-						kind: "v3-live-journal-retirement-control-1",
-						objectId,
-						incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
-					};
+					const born = journalRetirementControlBirth(objectId);
 					let writeError: unknown;
 					try {
 						await readRetirementSnapshot(objectId, {
@@ -2801,17 +2802,7 @@ function createJournalStoreOver(
 				captured = await session.run(async (transaction) => {
 					const snapshot = await readRetirementSnapshot(objectId, undefined, true, transaction);
 					if (snapshot.image.scopeCount === 0 || snapshot.control !== null) return snapshot;
-					const bytes = new Uint8Array(32);
-					crypto.getRandomValues(bytes);
-					const born: LiveJournalRetirementControl = {
-						kind: "v3-live-journal-retirement-control-1",
-						objectId,
-						incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
-					};
+					const born = journalRetirementControlBirth(objectId);
 					await readRetirementSnapshot(
 						objectId,
 						{ expected: null, imageDigest: snapshot.image.imageDigest, next: born },
@@ -2968,6 +2959,26 @@ export function acquireBrowserRoomJournalRetirement(
 	return entry.acquire(session, input);
 }
 
+/**
+ * The journal owner's original control birth: a fresh incarnation, nothing prepared or
+ * completed. The one birth both the original acquisitions and the retention path's step B create.
+ * @param objectId - Exact object address.
+ * @returns The born control (not yet written).
+ */
+function journalRetirementControlBirth(objectId: string): LiveJournalRetirementControl {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return {
+		kind: "v3-live-journal-retirement-control-1",
+		objectId,
+		incarnation: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
+}
+
 function sameJournalScope(left: LiveJournalScope, right: LiveJournalScope): boolean {
 	return left.objectId === right.objectId && left.epoch === right.epoch && left.anchorDigest === right.anchorDigest;
 }
@@ -2986,7 +2997,9 @@ function journalRetentionCorrupt(detail: string): never {
  * already fenced by the current control. The target control is the original prepare and
  * commit of the same preparation the per-owner install composes (journal rows before
  * their header: a prefix header stays, its membership carrier stripped exactly as the
- * existing completed-drain acknowledgement strips it).
+ * existing completed-drain acknowledgement strips it). An absent control of an installed
+ * journal is born here and completed in the same transaction; its base is the absence
+ * digest and its write never overwrites (Track 47 (ii)).
  */
 const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({
 	owner: "journal" as const,
@@ -2998,15 +3011,19 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			const store = (logical: string): IDBObjectStore =>
 				transaction.objectStore(roomStoreName(transaction.db, "journal", logical));
 			const rawControl: unknown = await requestResult(store("retirementControls").get(objectId));
-			if (rawControl === undefined) retentionStale("journal:control-absent");
-			chargeRetentionRow(book, "journal", "retirementControls", objectId, rawControl);
+			// Track 47 (ii): an absent control is born here, inside step B's transaction.
+			const birth = rawControl === undefined;
 			let control: LiveJournalRetirementControl;
-			try {
-				const decoded = retirementControl(rawControl, objectId);
-				if (decoded === null) return journalRetentionCorrupt("control");
-				control = decoded;
-			} catch {
-				return journalRetentionCorrupt("control");
+			if (birth) control = journalRetirementControlBirth(objectId);
+			else {
+				chargeRetentionRow(book, "journal", "retirementControls", objectId, rawControl);
+				try {
+					const decoded = retirementControl(rawControl, objectId);
+					if (decoded === null) return journalRetentionCorrupt("control");
+					control = decoded;
+				} catch {
+					return journalRetentionCorrupt("control");
+				}
 			}
 			if (control.active !== null) retentionStale("journal:active");
 			const drain = control.drain ?? null;
@@ -3017,11 +3034,13 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			const { revision: _revision, drain: _drain, ...state } = control as LiveJournalRetirementControl & {
 				drain?: unknown;
 			};
-			const base = retentionValueDigest("retirementControls", objectId, state);
+			const base = birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state);
 			const range = IDBKeyRange.bound([objectId], [objectId, []]);
 			const scopeCount = await requestResult(store("scopes").count(range));
 			if (!journalRetirementImageCountsFit(scopeCount, 0))
 				throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:scopes");
+			// The original birth needs an installed journal.
+			if (birth && scopeCount === 0) retentionStale("journal:not-installed");
 			const headerRows: unknown[] = await requestResult(store("scopes").getAll(range, scopeCount + 1));
 			if (headerRows.length !== scopeCount) retentionStale("journal:scope-census");
 			const headers = headerRows.map((raw) => {
@@ -3180,7 +3199,7 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			return Object.freeze<RoomRetentionSectionDraft>({
 				owner: "journal" as const,
 				base,
-				control: roomRetentionControlDigest(encodeJournalRetirementControl(control)),
+				control: roomRetentionControlDigest(birth ? null : encodeJournalRetirementControl(control)),
 				through,
 				deletes: Object.freeze(deletes),
 				rewrites: Object.freeze(rewrites),
@@ -3236,7 +3255,9 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 							await requestResult(writeStore("scopes").put(value));
 						}
 						writeBook.write({ kind: "control", owner: "journal" });
-						await requestResult(writeStore("retirementControls").put(target.value));
+						// A birth never overwrites: a row created since the re-plan fails the transaction.
+						const controls = writeStore("retirementControls");
+						await requestResult(birth ? controls.add(target.value) : controls.put(target.value));
 					}),
 			});
 		}),

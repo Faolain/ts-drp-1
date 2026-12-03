@@ -14,9 +14,11 @@ import {
 	labelOf,
 	type LongRoomOptions,
 	type LongRoomRun,
+	type LullTasks,
 	type RoleEndpoint,
 	type StoreCensus,
 } from "./long-room-driver.js";
+import * as cooperativeWork from "../../../packages/node/src/internal/cooperative-work.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
 
@@ -27,6 +29,7 @@ export type {
 	HostKind,
 	LongRoomOptions,
 	LongRoomRun,
+	LullTasks,
 	RecipientMode,
 } from "./long-room-driver.js";
 export { RETIREMENT_SELECTION } from "./long-room-driver.js";
@@ -257,6 +260,73 @@ export interface RunHooks {
 	readonly out?: string;
 	readonly tree?: string;
 	readonly verbose?: boolean;
+	/** Measure host tasks while each role's lull runs (`EpochRecord.lullTasks`). */
+	readonly probeLulls?: boolean;
+	/** Directory the room's native databases are created under (default: the OS temporary directory). */
+	readonly root?: string;
+	/**
+	 * Open both sessions with the SDK's default scheduled lull. Without it the driver's explicit
+	 * lulls are the only ones (the cadence every long-room test was written for), so each session
+	 * passes `recoveryPoolScheduledLull: false`.
+	 */
+	readonly scheduledLull?: boolean;
+}
+
+/** A task longer than this delays a 30 Hz movement tick by more than half its period. */
+const TASK_PROBE_BOUND_MS = 16;
+
+/**
+ * Runs a role's lull while a setImmediate chain turns: each gap between two turns is one event-loop
+ * iteration, so the longest gap is the longest host task while the lull ran. Where the background
+ * lane reports its own slices, the count of those over its bound is added.
+ * @param lull - The role's lull.
+ * @returns The lull's result with its host tasks.
+ */
+async function probedLull(
+	lull: RoleEndpoint["lull"]
+): Promise<Readonly<{ ms: number; kind: string; tasks: LullTasks }>> {
+	const lane = (): Readonly<Record<string, number>> =>
+		cooperativeWork.readBackgroundLaneCounts() as unknown as Readonly<Record<string, number>>;
+	const before = lane();
+	let last = performance.now(),
+		longest = 0,
+		over = 0,
+		turns = 0,
+		stopped = false;
+	const gap = (now: number): void => {
+		const ms = now - last;
+		last = now;
+		if (ms > longest) longest = ms;
+		if (ms > TASK_PROBE_BOUND_MS) over++;
+	};
+	const turn = (): void => {
+		if (stopped) return;
+		turns++;
+		gap(performance.now());
+		setImmediate(turn);
+	};
+	setImmediate(turn);
+	try {
+		const result = await lull();
+		gap(performance.now());
+		const after = lane();
+		const slices =
+			typeof after.slicesOverBound === "number"
+				? { slicesOverBound: after.slicesOverBound - (before.slicesOverBound ?? 0) }
+				: {};
+		return { ...result, tasks: { turns, longestTaskMs: longest, tasksOver16: over, ...slices } };
+	} finally {
+		stopped = true;
+	}
+}
+
+/**
+ * Wraps both roles' lulls with `probedLull`.
+ * @param endpoint - The role.
+ * @returns The same role with a measured lull.
+ */
+function probed(endpoint: RoleEndpoint): RoleEndpoint {
+	return Object.freeze({ ...endpoint, lull: () => probedLull(endpoint.lull) });
 }
 
 /**
@@ -270,7 +340,7 @@ export async function runLongRoom(
 	hooks: RunHooks = {}
 ): Promise<LongRoomRun & Readonly<{ unattributed: number }>> {
 	const label = labelOf(options);
-	const directory = mkdtempSync(join(tmpdir(), "canvas-chat-lull-"));
+	const directory = mkdtempSync(join(hooks.root ?? tmpdir(), "canvas-chat-lull-"));
 	directories.add(directory);
 	const events: Record<Role, Readonly<Record<string, unknown>>[]> = { creator: [], recipient: [] };
 	// Synchronous per-role listeners (the creator's lull-ingress trigger, long-room-core.ts).
@@ -320,6 +390,7 @@ export async function runLongRoom(
 					track,
 					events: creatorEvents,
 					subscribe: subscribe("creator"),
+					...(hooks.scheduledLull === true ? {} : { scheduledLull: false as const }),
 				})
 			)
 		);
@@ -333,11 +404,14 @@ export async function runLongRoom(
 					track,
 					events: recipientEvents,
 					subscribe: subscribe("recipient"),
+					...(hooks.scheduledLull === true ? {} : { scheduledLull: false as const }),
 					relay: (request) => creator.dispatch(request),
 				})
 			)
 		);
-		return [creator, recipient] as const;
+		return hooks.probeLulls === true
+			? ([probed(creator), probed(recipient)] as const)
+			: ([creator, recipient] as const);
 	};
 	try {
 		let endpoints = await open(false);

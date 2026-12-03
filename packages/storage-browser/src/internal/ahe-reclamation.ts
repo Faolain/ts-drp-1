@@ -45,10 +45,13 @@ import { runInternalPrimaryDispatch } from "./primary-dispatch.js";
 import {
 	admitBrowserRetirementControl,
 	advanceBrowserRetirementControl,
+	browserRetirementControlBirth,
 	readBrowserRetirementControl,
+	writeBrowserRetirementControl,
 } from "./retirement-control.js";
 import {
 	chargeRetentionRow,
+	RETENTION_ABSENT_BASE,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
@@ -672,7 +675,10 @@ function retentionReclamationRefusal(cause: unknown): never {
  * replay must be pure, and the post census and image digest must equal the unit's. Every
  * delete names the exact stored row it removes. The target control is the completed
  * kind-3 control the original prepare, commit and reclaim reach for the same labels,
- * without participant domains or a drain (one transaction has nothing to resume).
+ * without participant domains or a drain (one transaction has nothing to resume). An absent
+ * control is born here (the original birth, admitted into the census as the original birth
+ * admits it) and completed in the same transaction; its base is the absence digest and its
+ * write never overwrites (Track 47 (ii)).
  */
 export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({
 	owner: "ahe" as const,
@@ -685,12 +691,18 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 			const metaStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_5C_STORAGE_META_STORE));
 			const controlKey = `ahe-retirement:${objectId}`;
 			const rawControl = await requestValue(metaStore.get(controlKey));
-			if (rawControl === undefined) return retentionStale("ahe:control-absent");
-			const base = chargeRetentionRow(book, "ahe", PHASE_5C_STORAGE_META_STORE, controlKey, rawControl);
+			// Track 47 (ii): an absent control is created here, inside step B's transaction (the
+			// original birth, admitted into the census exactly as the original birth admits it).
+			const birth = rawControl === undefined;
+			const base = birth
+				? RETENTION_ABSENT_BASE
+				: chargeRetentionRow(book, "ahe", PHASE_5C_STORAGE_META_STORE, controlKey, rawControl);
 			let control: AheRetirementControl | null;
 			let admitted: Awaited<ReturnType<typeof admitBrowserRetirementControl>>;
 			try {
-				control = await readBrowserRetirementControl(transaction, parsed.value);
+				control = birth
+					? browserRetirementControlBirth(parsed.value)
+					: await readBrowserRetirementControl(transaction, parsed.value);
 				if (control === null) return retentionStale("ahe:control-absent");
 				admitted = await admitBrowserRetirementControl(transaction, parsed.value, encodeAheRetirementControl(control));
 			} catch (cause) {
@@ -882,10 +894,13 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				retentionStale("ahe:monotone");
 			const post = retentionCensus(state);
 			const current = control;
+			// The control compose produced, bound to the exact target row it returned: write hands it
+			// to the control's one writer (retirement-control.ts), which writes those same row bytes.
+			let composed: { readonly value: object; readonly control: AheRetirementControl } | undefined;
 			const section: RoomRetentionSectionDraft = Object.freeze({
 				owner: "ahe" as const,
 				base,
-				control: roomRetentionControlDigest(encodeAheRetirementControl(current)),
+				control: roomRetentionControlDigest(birth ? null : encodeAheRetirementControl(current)),
 				through,
 				census: admitted.value.imageDigest,
 				deletes: Object.freeze(deletes),
@@ -915,6 +930,7 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 						return retentionStale("ahe:transition");
 					}
 					const value = { key: controlKey, record: encodeAheRetirementControl(next) };
+					composed = Object.freeze({ value, control: next });
 					return Object.freeze({
 						value,
 						digest: retentionValueDigest(PHASE_5C_STORAGE_META_STORE, controlKey, value),
@@ -923,6 +939,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				},
 				write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook) =>
 					session.run(async (writer) => {
+						if (composed === undefined || composed.value !== target.value) return aheRetentionCorrupt("target");
+						const targetControl = composed.control;
 						const writeStore = (logical: string): IDBObjectStore =>
 							writer.objectStore(roomStoreName(writer.db, "ahe", logical));
 						for (const row of rewrites) {
@@ -934,7 +952,10 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 							await requestValue(writeStore(row.store).delete(row.key as IDBValidKey));
 						}
 						writeBook.write({ kind: "control", owner: "ahe" });
-						await requestValue(writeStore(PHASE_5C_STORAGE_META_STORE).put(target.value));
+						// The control row is written by its owner, as the original acquisition writes it: a
+						// birth is `add`, never `put`, so a row created since the re-plan fails the
+						// transaction instead of being overwritten.
+						await writeBrowserRetirementControl(writer, targetControl, birth);
 					}),
 			});
 			return section;

@@ -188,7 +188,8 @@ export class SqliteSigningDatabase {
 		this.#filename = filename;
 		const identity = statSync(filename);
 		this.#fileIdentity = { dev: identity.dev, ino: identity.ino };
-		this.#reads = new SqliteNativeReadReservationOwner(filename);
+		// No disposable session here: the per-move signing image reservation reuses one idle connection.
+		this.#reads = new SqliteNativeReadReservationOwner(filename, undefined, { keepIdle: true });
 	}
 
 	/** Each physical alias must independently present the original native custody. */
@@ -463,6 +464,32 @@ export class SqliteSigningDatabase {
 	}
 
 	/**
+	 * The currency check of a native read, proven without a transaction when it can be. Outside any
+	 * transaction, one statement reads the connection's exact revision; when it equals both the catalog
+	 * memo and the currency memo (each recorded at a revision whose catalog, resp. incarnation, a read
+	 * transaction proved), no row and no schema changed since, so that transaction would return at both
+	 * memos and prove nothing new. File identity is checked before and after, as transact does. Any other
+	 * revision (or no memo, or an open transaction) takes the original transact(false, assertCurrency),
+	 * which re-proves both.
+	 */
+	#checkCurrency(): void {
+		if (!this.#transaction && this.#catalogAt !== undefined && this.#catalogAt === this.#currencyAt) {
+			this.#identity();
+			let revision: string;
+			try {
+				revision = connectionRevision(this.#database);
+			} catch {
+				throw new Error("STORAGE_LOSS");
+			}
+			if (revision === this.#currencyAt) {
+				this.#identity();
+				return;
+			}
+		}
+		this.transact(false, () => this.assertCurrency());
+	}
+
+	/**
 	 *
 	 */
 	assertCurrency(): void {
@@ -506,7 +533,7 @@ export class SqliteSigningDatabase {
 		try {
 			held = await group.ready;
 			this.#mechanics();
-			this.transact(false, () => this.assertCurrency());
+			this.#checkCurrency();
 		} catch (cause) {
 			try {
 				await release();
@@ -520,7 +547,7 @@ export class SqliteSigningDatabase {
 				if (released) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 				this.#mechanics();
 				await held.check();
-				this.transact(false, () => this.assertCurrency());
+				this.#checkCurrency();
 			},
 			release,
 		});

@@ -287,3 +287,64 @@ latest carrier. This adds fields to closed records, so it needs G22 charging (si
 rules and a `settlement-window.qnt` witness (`handedBackThriceKeepsOrigin`). Until then, an application on the
 raw room API should treat a `supersededBy` whose operation equals the given-back move's own as no
 supersession, as the shipped policy does.
+
+**Update (decision row 120, fix/drain-replacement-supersession).** The scan now skips every row whose operation
+equals the move's own (`newerOwnMovesOf` in v3-room.ts), so `supersededBy` never names a stale carrier of the move
+and the residual order effect above is gone: a newer different move D behind such a carrier is named. The same
+helper now also drives a room decision, not only advice: the settlement drain declines a displaced own row that a
+newer own move of its identity supersedes (entry `expire` + handedBack `"superseded"`, no record). A stale
+carrier of an older different move whose origin the plan no longer links can still read as newer than a move
+asked for before that carrier was signed; this needs the older move to have been re-offered after the newer one
+existed, which the shipped policy's supersession check refuses. The bounded fix above would close it.
+
+## Decision: a move in flight is newer (fix/given-back-inflight-setaside, 2026-12-02)
+
+**Defect.** The kept batch judged a given-back or kept move only against moves whose `issue()` had resolved
+(`latest`). A member's install holds the author's moves (`holdIssue`) and signs them in the order they were
+asked, so a newer move held by an install was accepted but not yet in `latest`. A move offered meanwhile was
+signed after it: the older placement after the newer one, in every replica. Seen on the own-move overlay at
+4x CPU (m-16, `.logs/realtime-resume-2026-11-10/own-overlay-c5/diag4x-1-m16-trace.txt`): the older wood
+placement was re-signed after the newer stone placement, and both replicas showed wood for ~3 min 14 s,
+until the record was declined. f51911d48 (fix/kept-order-supersession, not merged) shortens that window by
+re-offering the newest move after the re-signed one; the older row is still signed.
+
+**Rule.**
+- `issue()` records each move of an identity, with its place, until it settles.
+- A kept or given-back move with a newer move of its identity in flight is set aside. It signs nothing and
+  stays listed in `status().kept`.
+- When those moves settle it is kept again, and the next batch judges it once more:
+  - superseded if a newer move landed, or a newer new move of the identity is still kept (kept, in the
+    batch, or set aside);
+  - otherwise offered.
+- A superseded move always exits typed: `V3RoomKeptMoveSuperseded`, with `supersededBy` naming the newer
+  move. A given-back record is declined (`declineHandBack`), as in 570f7f29c. Nothing is dropped silently.
+
+**Semantics change (accepted by the coordinator 2026-12-02).** The "newer move still kept" test applies at
+every judgement, not only after a set-aside. So an older kept placement of a block that was overwritten
+before it was signed is now **declined rather than signed and then overwritten**. Before, both kept
+placements were signed in order, and every replica showed the older one until the newer one landed. When the
+member is behind, that can take epochs, because the newer kept move waits for the member to reach the host.
+Limiting the test to the set-aside path would bring that revert back. The final state is the same: the
+author's newest placement.
+
+**Scope: only a declared identity is judged.**
+- Supersession, the newer-kept test and the in-flight wait all need the policy's `input.identity` to return
+  a key. Grid declares the block identity (examples/grid/src/v3-zone.ts, `identity:` in the
+  `createV3RoomRolloverPolicy` call).
+- Canvas (examples/canvas/src/canvas-room.ts) and Chat (examples/chat/src/chat-room.ts) declare none:
+  - `identityOf` returns undefined, so `latest` is never written (`noteAccepted`);
+  - `supersededBy` finds no newer kept move;
+  - `inFlightNewer` is empty, because `issue()` tracks nothing without an identity.
+- The room's durable `supersededBy` for their given-back moves is keyed by `clientOperationId` (the Canvas
+  and Chat applications' `displacedOperationIdentity`). It can name only the same stroke or message, which
+  `sameMove` excludes.
+- So a Canvas stroke or a Chat message is never judged superseded.
+
+**Model.** `packages/node/formal/given-back-inflight-setaside.qnt` covers identity 0 (none declared) and two
+blocks.
+- Invariants: `noGivenBackAfterNewer`, `noKeptAfterNewer`, `noOwnRevert`, `newestLands` (the newest move of
+  each identity is never superseded and is eventually its last signed move, unless told to the page), noLoss
+  over all identities, and `typedExit` (only a newer move of the same declared identity supersedes).
+- c5's policy violates `noGivenBackAfterNewer`, `noKeptAfterNewer` and `newestLands`. f51911d48's policy
+  violates `noGivenBackAfterNewer`. The fix holds all seven.
+- RED: `tests/app-rollover-given-back-author-order.test.ts` (the three in-flight cases, 2b763584c).

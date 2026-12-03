@@ -131,3 +131,12 @@ assertion and two 120-second timeouts. The comparison uses identical test bodies
 and direct worktree-local node sources; its exact results and source hashes are
 recorded in the performance evidence. Those historical whole suites are not
 claimed green.
+
+## Open items
+
+- The opt-in periodic-cost measurement (`tests/track-aa-periodic-cost.test.ts`,
+  `TRACK_AA_MEASURE_COST=1`) is stale. It issues a 512-row current epoch from one
+  Writer, which the later 64-move local backlog bound refuses: on cand/int7-c5 both
+  profiles fail with "v3 room local backlog is full: 64 of 64 own moves are not
+  reaching the host". It is recorded here and left unchanged; it is not part of the
+  default suite.

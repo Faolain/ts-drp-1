@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
 	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
@@ -412,8 +413,10 @@ export class SqliteSigningRetirementOwner {
 		return read;
 	}
 	async #acquire(input: Readonly<{ objectId: string }>, allowAbsent: boolean): Promise<SigningRetirementObservation> {
-		const objectId = this.#object(input),
-			held = await this.#takeNativeRead();
+		const objectId = this.#object(input);
+		const turn = backgroundCheckpoint();
+		if (turn !== undefined) await turn;
+		const held = await this.#takeNativeRead();
 		let captured: SqliteSigningImage;
 		try {
 			captured = this.#database.transact(false, () => readSqliteSigningImage(this.#database, objectId, allowAbsent));
@@ -472,6 +475,12 @@ export class SqliteSigningRetirementOwner {
 			return this.#track(
 				(async (): Promise<SigningRetirementResult> => {
 					await release();
+					// A slice boundary between the capture and the compare-and-write transaction (Track 50);
+					// the write rereads the image and refuses a changed one.
+					{
+						const turn = backgroundCheckpoint();
+						if (turn !== undefined) await turn;
+					}
 					this.session?.assertCurrent();
 					if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
 					return this.#database.transact(true, () => {
@@ -523,6 +532,10 @@ export class SqliteSigningRetirementOwner {
 			return this.#track(
 				(async (): Promise<SigningRetirementResult> => {
 					await release();
+					{
+						const turn = backgroundCheckpoint();
+						if (turn !== undefined) await turn;
+					}
 					if (this.#closed) return { ok: false as const, reason: "STORE_CLOSED" };
 					this.session?.assertCurrent();
 					return this.#database.transact(true, () => this.#drain(objectId, captured, kind, plan));

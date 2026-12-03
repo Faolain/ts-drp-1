@@ -1,11 +1,36 @@
 import { encodeAheRetirementControl, type AheRetirementControl } from "@ts-drp/storage";
 
-/** Outcome of an explicit, opt-in recovery-pool maintenance boundary. */
+/**
+ * Outcome of an explicit, opt-in recovery-pool maintenance boundary. `preempted`: a waiting
+ * close stopped the lull at a boundary where that close runs no turnover (Track 50); the
+ * session owes the rest of the lull right after that rollover.
+ */
 export type CreatorRecoveryPoolResult = Readonly<
-	| { kind: "maintained" }
+	| { kind: "maintained"; preempted?: true }
 	| { kind: "not-needed" }
 	| { kind: "deferred"; reason: "busy" | "unsupported" }
 >;
+
+/** Scheduling hints a session passes to its creator's lull. They grant nothing. */
+export type CreatorRecoveryPoolOptions = Readonly<{
+	/**
+	 * Read at each boundary of the lull (before a bounded pass, the ledger decision or the
+	 * readiness capture): a close is waiting behind this lull. The lull then stops, but only
+	 * where that close would be clean by its own triggers (capacity, scopes, resume rule).
+	 */
+	yieldTo?(): boolean;
+	/**
+	 * Called when a lull that runs its steps in boundaries of their own (decision row 118) has
+	 * released a step's boundary and maintenance job: the session's local moves queued behind that
+	 * step are issued from now on, as arrivals are, instead of after the whole lull. Scheduling only.
+	 */
+	admitLocalIssues?(): void;
+	/**
+	 * Awaited right before the lull requests its next step's boundary: the session holds its local
+	 * moves again and joins those it admitted since `admitLocalIssues`, so no move runs inside a step.
+	 */
+	holdLocalIssues?(): Promise<void>;
+}>;
 
 /**
  * Soft watermark: the bounded pool is full (the next close would have to turn it

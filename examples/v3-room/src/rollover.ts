@@ -207,17 +207,17 @@ export class V3RoomKeptMoveRefused extends Error {
  * Reported through `onError` (never thrown to the caller): a kept or given-back move was superseded by
  * a newer accepted move of the same author and identity (the policy's `identity`, as a later placement
  * of the same block). Offered again as a new move, the older move would land after the newer one and
- * replace it in every replica, so the newer move stands as the author's final state for that identity:
- * a superseded kept move is not offered again; a superseded given-back move is offered again with its
- * record (only its own row consumes the record) and `supersededBy` is offered again right after it, so
- * it lands last. Either way the older move is accounted for here, never silently dropped.
+ * replace it in every replica (the author's own screen too), so it is never offered again: the newer
+ * move stands as the author's final state for that identity, carried by its own row. A superseded
+ * given-back move's hand-back record is declined (V3RoomSession.declineHandBack), which frees its backlog
+ * slot. Either way the older move is accounted for here, never silently dropped.
  */
 export class V3RoomKeptMoveSuperseded extends Error {
 	/**
 	 * @param operation - The older kept or given-back move.
 	 * @param supersededBy - The newer accepted move of the same identity that stands in its place.
 	 * @param epoch - The epoch the policy found it superseded in.
-	 * @param givenBack - Whether the older move was a given-back move (offered again with its record).
+	 * @param givenBack - Whether the older move was a given-back move (its record declined).
 	 */
 	constructor(
 		readonly operation: Readonly<Record<string, unknown>>,
@@ -227,7 +227,7 @@ export class V3RoomKeptMoveSuperseded extends Error {
 	) {
 		super(
 			givenBack
-				? "a given-back move was superseded by a newer accepted move of the same identity; the newer move is sent again after it"
+				? "a given-back move was superseded by a newer accepted move of the same identity; its record is declined and the newer move stands in its place"
 				: "a kept move was superseded by a newer accepted move of the same identity; the newer move stands in its place"
 		);
 		this.name = "V3RoomKeptMoveSuperseded";
@@ -598,7 +598,10 @@ export function createV3RoomRolloverPolicy(
 	// The batch moves not yet answered: still kept for the page (status().kept) while they are offered
 	// again, until the room admits, supersedes or declines one, or it is kept again.
 	let reofferPending: Readonly<Record<string, unknown>>[] = [];
-	const listedKept = (): Readonly<Record<string, unknown>>[] => [...reofferPending, ...kept];
+	// The kept and given-back moves set aside behind a newer move of their identity in flight (offerKept):
+	// still kept for the page, each handled again once those moves settle.
+	const setAside = new Set<Readonly<Record<string, unknown>>>();
+	const listedKept = (): Readonly<Record<string, unknown>>[] => [...reofferPending, ...setAside, ...kept];
 	// This session's own moves accepted in the current epoch (the page may not observe them yet).
 	let acceptedThisEpoch = 0;
 	// A member's view of its own settlement (the room's settlementStatus), and the given-back moves it
@@ -620,6 +623,12 @@ export function createV3RoomRolloverPolicy(
 	let requests = 0;
 	const requestOrder = new WeakMap<object, number>();
 	const latest = new Map<string, Readonly<{ operation: Readonly<Record<string, unknown>>; order: number }>>();
+	// Each identity's moves whose issue() has not settled yet, with their places. A move in flight was asked
+	// before any move offered after it, so the room signs it first: a member's install holds its moves and
+	// signs them in the order they were asked (logical time).
+	const flying = new Map<string, Map<Promise<void>, number>>();
+	const placeOf = (operation: Readonly<Record<string, unknown>>): number =>
+		handBackOf.has(operation) ? 0 : (requestOrder.get(operation) ?? 0);
 	const identityOf = (operation: Readonly<Record<string, unknown>>): string | undefined => {
 		try {
 			return input.identity?.(operation);
@@ -973,7 +982,8 @@ export function createV3RoomRolloverPolicy(
 			void (async (): Promise<void> => {
 				try {
 					for (const [index, operation] of batch.entries()) {
-						if (!keptRoomLeft()) {
+						// A superseded move signs nothing (offerKept), so it never waits for the epoch's budget.
+						if (!keptRoomLeft() && supersededBy(operation) === undefined) {
 							// The epoch's budget is spent: the rest of the batch waits for a later epoch, in order.
 							for (const unoffered of batch.slice(index)) keep(unoffered, currentEpoch());
 							break;
@@ -1009,21 +1019,24 @@ export function createV3RoomRolloverPolicy(
 	//
 	// Author order: a kept move is older than any accepted move of its identity the page asked for after
 	// it, and a given-back move is older than every accepted move of its identity. Offered again as a
-	// new move it would land after that newer move and replace it in every replica. So a kept new move
-	// such a move supersedes is not offered again (the newer accepted move stands in its place). A
-	// superseded given-back move is still offered again with its record (only its own row may consume
-	// the record), and the newest accepted move of its identity is offered right after it, so the newer
-	// move lands last. Either is reported (V3RoomKeptMoveSuperseded), never silently dropped. The newer
-	// move offered again is a kept re-offer like any other: it takes what the epoch's budget leaves, and
-	// with none left (or while it is kept already) it waits, kept, for a later epoch, still after the
-	// older move.
+	// new move it would land after that newer move and replace it in every replica: the author's own
+	// screen and every replica would go back to the older move. So a superseded move is never offered
+	// again; the newer accepted move stands in its place, and it is carried by its own row (delivered,
+	// or given back with its own record and offered again). A superseded kept new move is simply not
+	// offered. A superseded given-back move's record is declined (declineHandBack: one durable plan
+	// write), which frees its backlog slot without signing anything. Either is reported
+	// (V3RoomKeptMoveSuperseded), never silently dropped.
 	//
 	// The newer move is this session's last accepted move of the identity when there is one (every move
 	// accepted in this session is newer than any row issued before it, and at least as new as the room's
 	// answer), else, for a given-back move, the room's durable supersededBy (author order by origin, from
-	// the plan and the issued rows): after a reload this policy has no history, and the room's answer
-	// still keeps the older move from landing last.
-	const offerKept = async (operation: Readonly<Record<string, unknown>>): Promise<"next" | "stop-new" | "stop-all"> => {
+	// the plan and the issued rows): after a reload this policy has no history. A supersededBy carrying
+	// the move itself (a stale carrier row of the same move) is no supersession (sameMove): the move is
+	// offered with its record. A newer new move of its identity still kept (kept, in this batch, or set
+	// aside) stands in its place too: offered again, it lands after it.
+	const supersededBy = (
+		operation: Readonly<Record<string, unknown>>
+	): Readonly<Record<string, unknown>> | undefined => {
 		const identity = identityOf(operation);
 		const newest = identity === undefined ? undefined : latest.get(identity);
 		const givenBack = handBackOf.has(operation);
@@ -1032,23 +1045,70 @@ export function createV3RoomRolloverPolicy(
 			newer !== undefined &&
 			!sameMove(newer, operation) &&
 			(givenBack || (requestOrder.get(operation) ?? 0) < (newest?.order ?? 0));
-		if (superseded && !givenBack) {
-			hooks.onError?.(new V3RoomKeptMoveSuperseded(operation, newer, currentEpoch(), false));
-			return "next";
-		}
-		const answer = await offerOne(operation);
-		if (answer !== "issued") return answer;
-		if (superseded) {
-			hooks.onError?.(new V3RoomKeptMoveSuperseded(operation, newer, currentEpoch(), true));
-			// The room's answer is a copy of the operation, so "kept already" compares the move itself.
-			if (kept.some((candidate) => sameMove(candidate, newer))) return "next";
-			if (!keptRoomLeft()) {
-				keep(newer, currentEpoch());
+		if (superseded) return newer;
+		if (identity === undefined) return undefined;
+		const place = placeOf(operation);
+		return listedKept().find(
+			(other) =>
+				other !== operation &&
+				!handBackOf.has(other) &&
+				(requestOrder.get(other) ?? 0) > place &&
+				identityOf(other) === identity &&
+				!sameMove(other, operation)
+		);
+	};
+	// The moves of a kept move's identity in flight that are newer than it (asked after it; for a given-back
+	// move, every new move: it is older than any move asked in this session).
+	const inFlightNewer = (operation: Readonly<Record<string, unknown>>): Promise<void>[] => {
+		const identity = identityOf(operation);
+		const moves = identity === undefined ? undefined : flying.get(identity);
+		if (moves === undefined) return [];
+		const place = placeOf(operation);
+		return [...moves].filter(([, other]) => other > place).map(([settled]) => settled);
+	};
+	// A move offered now lands after the newer moves in flight: offered again, an older placement would be
+	// signed after a newer one and every replica would go back to it (a given-back move's row stays the
+	// older placement until its record is declined). So it is set aside, signing nothing, and kept again
+	// once they settle: the next batch judges it once more (superseded if a newer move landed or is kept,
+	// else offered). Set aside, the batch goes on with its other moves; each wait ends with the moves in
+	// flight, each bounded by the room (the install hold) and by issue() itself (busy, closing, successor).
+	const setAsideBehind = (operation: Readonly<Record<string, unknown>>, waiting: Promise<void>[]): void => {
+		setAside.add(operation);
+		void Promise.all(waiting).then(() => {
+			setAside.delete(operation);
+			if (!closed) keep(operation, currentEpoch() - 1);
+		});
+	};
+	const offerKept = async (operation: Readonly<Record<string, unknown>>): Promise<"next" | "stop-new" | "stop-all"> => {
+		const newer = supersededBy(operation);
+		if (newer === undefined) {
+			const waiting = inFlightNewer(operation);
+			if (waiting.length > 0) {
+				setAsideBehind(operation, waiting);
 				return "next";
 			}
-			const again = await offerOne(newer);
-			return again === "issued" ? "next" : again;
+			const answer = await offerOne(operation);
+			return answer === "issued" ? "next" : answer;
 		}
+		const handBack = handBackOf.get(operation);
+		if (handBack !== undefined) {
+			try {
+				const selected = room;
+				if (selected?.declineHandBack === undefined) throw new TypeError("v3 room hand-back decline is unavailable");
+				await selected.declineHandBack(handBack);
+			} catch (error) {
+				// Not declined: the room still lists the record, so the next settlement poll keeps the move
+				// again, and it is handled again past this epoch (one attempt per record per epoch).
+				const key = handBackKey(handBack);
+				handBackOf.delete(operation);
+				takenBack.delete(key);
+				refusedGivenBack.set(key, currentEpoch());
+				hooks.onError?.(error);
+				return "next";
+			}
+			handBackOf.delete(operation);
+		}
+		hooks.onError?.(new V3RoomKeptMoveSuperseded(operation, newer, currentEpoch(), handBack !== undefined));
 		return "next";
 	};
 	const offerOne = async (
@@ -1152,7 +1212,24 @@ export function createV3RoomRolloverPolicy(
 		}, KEPT_POLL_MS);
 	};
 
-	async function issue(operation: Readonly<Record<string, unknown>>): Promise<void> {
+	// Every move, the page's and the kept batch's, is in flight for its identity until its issue() settles.
+	function issue(operation: Readonly<Record<string, unknown>>): Promise<void> {
+		const issued = issueMove(operation);
+		const identity = identityOf(operation);
+		if (identity === undefined) return issued;
+		const moves = flying.get(identity) ?? new Map<Promise<void>, number>();
+		flying.set(identity, moves);
+		const settle = (): void => {
+			moves.delete(settled);
+			if (moves.size === 0 && flying.get(identity) === moves) flying.delete(identity);
+		};
+		const settled: Promise<void> = issued.then(settle, settle);
+		// issueMove gave a new move its place before its first await; a given-back move has place 0.
+		moves.set(settled, placeOf(operation));
+		return issued;
+	}
+
+	async function issueMove(operation: Readonly<Record<string, unknown>>): Promise<void> {
 		const selected = room;
 		if (selected === undefined) throw new TypeError("v3 room rollover policy is not bound");
 		if (!handBackOf.has(operation) && !requestOrder.has(operation)) requestOrder.set(operation, ++requests);
