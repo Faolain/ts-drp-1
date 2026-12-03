@@ -14,13 +14,14 @@ import type { DerivedResidual } from "./journal-residual-image.js";
 //
 // A source-bound append inserts, inside one BEGIN IMMEDIATE transaction, exactly one accepted row (the scope's
 // next journal sequence) and moves that scope's next_journal_sequence by one; the retirement control row it also
-// advances is not an image row. The image after the append is then exactly the image before it with that scope row
+// advances is not an image row, and the advance's only image write is clearing, by primary key, the closed membership
+// of each scope a completed drain sheds. The image after the append is then exactly the image before it with those scope rows
 // replaced and the new row inserted in scan order, provided (all checked by appendAccepted): the rows before were
 // verified in that same transaction (an image memo entry the transaction's own scan, match or unchanged answer
 // returned, with frames); no own statement changed a row between that proof and the INSERT; the INSERT and the
 // header UPDATE moved total_changes() by exactly two (total_changes counts every row any statement or trigger
-// program inserts, updates or deletes); the mutation advance cleared no scope's membership (its only other image
-// write); and no DDL ran. The two changed rows are read back by key, captured exactly as a scan captures them, and
+// program inserts, updates or deletes); the mutation advance moved it by exactly its control upsert plus one per shed
+// scope whose verified row held a membership; and no DDL ran. The changed rows are read back by key, captured exactly as a scan captures them, and
 // the image is assembled from the frames' exact row syntax (journalRetirementImageOfCapturedFrames) instead of
 // scanning and capturing every retained row again. The entry is remembered without currency (the rows are
 // uncommitted: it then answers only a full row-by-row match) and adopted under the connection's currency only after
@@ -83,45 +84,71 @@ function compareKeys(left: readonly unknown[], right: readonly unknown[]): numbe
 }
 
 /**
- * The verified entry's rows with the append's scope row replaced and its accepted row inserted, with the exact image.
+ * Whether the verified entry's row of a scope holds a closed membership (a scan drops a NULL membership column).
+ * @param entry - A verified entry.
+ * @param scope - The scope.
+ * @returns Whether that scope's row is present with a membership; undefined when the row is absent.
+ */
+export function scopeRowHasMembership(entry: Readonly<JournalImageEntry>, scope: LiveJournalScope): boolean | undefined {
+	for (const row of entry.rows) {
+		if (row[0] !== "scopes") continue;
+		const key = frameKey(row);
+		if (key === undefined || key[0] !== scope.objectId || key[1] !== scope.epoch || key[2] !== scope.anchorDigest) continue;
+		for (let index = 1; index < row.length; index += 2) if (row[index] === "closed_membership_bytes") return true;
+		return false;
+	}
+	return undefined;
+}
+
+/**
+ * The verified entry's rows with the append's scope rows replaced and its accepted row inserted, with the exact image.
  * @param entry - The entry verified for the rows before the append, in the same transaction.
  * @param scope - The appended scope.
- * @param scopeRow - The scope row after the append, captured exactly as a scan captures it.
+ * @param scopeRows - Every scope row the append wrote (the appended scope's header, and any scope whose membership
+ * the mutation advance cleared), each captured exactly as a scan captures it after the append.
  * @param acceptedRow - The appended accepted row, captured exactly as a scan captures it.
- * @returns The post-append rows, frames and image, or undefined when the entry has no frames, the scope row is not
- * exactly one of its rows, the accepted row's key is already present, a key cannot be ordered, or a frame is not of
- * the capture's exact shape (the caller then captures in full).
+ * @returns The post-append rows, frames and image, or undefined when the entry has no frames, a written scope row is
+ * not exactly one of its rows, the accepted row's key is already present, a key cannot be ordered, or a frame is not
+ * of the capture's exact shape (the caller then captures in full).
  */
 export function deriveOwnAppend(
 	entry: Readonly<JournalImageEntry>,
 	scope: LiveJournalScope,
-	scopeRow: Readonly<Record<string, unknown>>,
+	scopeRows: readonly Readonly<Record<string, unknown>>[],
 	acceptedRow: Readonly<Record<string, unknown>>
 ): DerivedResidual | undefined {
 	const frames = entry.frames;
 	if (frames === undefined || frames.length !== entry.rows.length) return undefined;
-	const scopeKey = [scope.objectId, scope.epoch, scope.anchorDigest];
-	const acceptedKey = [...scopeKey, acceptedRow.journal_sequence];
+	const acceptedKey = [scope.objectId, scope.epoch, scope.anchorDigest, acceptedRow.journal_sequence];
 	if (
-		scopeRow.object_id !== scope.objectId || scopeRow.epoch !== scope.epoch || scopeRow.anchor_digest !== scope.anchorDigest ||
 		acceptedRow.object_id !== scope.objectId || acceptedRow.epoch !== scope.epoch ||
-		acceptedRow.anchor_digest !== scope.anchorDigest || !Number.isSafeInteger(acceptedRow.journal_sequence)
+		acceptedRow.anchor_digest !== scope.anchorDigest || !Number.isSafeInteger(acceptedRow.journal_sequence) ||
+		!scopeRows.some((row) => row.object_id === scope.objectId && row.epoch === scope.epoch && row.anchor_digest === scope.anchorDigest)
 	)
 		return undefined;
-	const scopeRowKey = journalImageRowKey("scopes", scopeRow),
-		acceptedRowKey = journalImageRowKey("accepted_entries", acceptedRow);
-	if (scopeRowKey === undefined || acceptedRowKey === undefined) return undefined;
-	let scopeFrame: Uint8Array | undefined, acceptedFrame: Uint8Array | undefined;
+	const acceptedRowKey = journalImageRowKey("accepted_entries", acceptedRow);
+	if (acceptedRowKey === undefined) return undefined;
+	// Each written scope row: its key, row key and frame, captured as a scan captures it.
+	const written: { key: readonly unknown[]; row: JournalImageRowKey; frame: Uint8Array; used: boolean }[] = [];
+	let acceptedFrame: Uint8Array | undefined;
 	const capture = createJournalRetirementImageCapture();
 	try {
-		scopeFrame = capture.append("scopes", scopeRow, scopeKey);
+		for (const row of scopeRows) {
+			if (row.object_id !== scope.objectId) return undefined;
+			const key = [row.object_id, row.epoch, row.anchor_digest];
+			const rowKey = journalImageRowKey("scopes", row),
+				frame = capture.append("scopes", row, key);
+			if (rowKey === undefined || frame === undefined || written.some((other) => compareKeys(other.key, key) === 0))
+				return undefined;
+			written.push({ key, row: rowKey, frame, used: false });
+		}
 		acceptedFrame = capture.append("accepted_entries", acceptedRow, acceptedKey);
 	} catch {
 		return undefined;
 	} finally {
 		capture.release();
 	}
-	if (scopeFrame === undefined || acceptedFrame === undefined) return undefined;
+	if (acceptedFrame === undefined) return undefined;
 	const rows: JournalImageRowKey[] = [],
 		kept: Uint8Array[] = [],
 		captured: JournalRetirementCapturedFrame[] = [];
@@ -130,18 +157,20 @@ export function deriveOwnAppend(
 		kept.push(bytes);
 		captured.push({ table: row[0] as string, key, bytes });
 	};
-	let replaced = 0,
-		inserted = false;
+	let inserted = false;
 	for (let index = 0; index < entry.rows.length; index++) {
 		const row = entry.rows[index],
 			bytes = frames[index],
 			key = row === undefined ? undefined : frameKey(row);
 		if (row === undefined || bytes === undefined || key === undefined || typeof row[0] !== "string") return undefined;
 		if (row[0] === "scopes") {
-			if (compareKeys(key, scopeKey) === 0 && key[0] === scope.objectId) {
-				replaced++;
-				push(scopeRowKey, scopeFrame, scopeKey);
-			} else push(row, bytes, key);
+			const replacement = key[0] === scope.objectId ? written.find((other) => compareKeys(other.key, key) === 0) : undefined;
+			if (replacement === undefined) push(row, bytes, key);
+			else {
+				if (replacement.used) return undefined;
+				replacement.used = true;
+				push(replacement.row, replacement.frame, replacement.key);
+			}
 			continue;
 		}
 		if (!inserted) {
@@ -154,7 +183,7 @@ export function deriveOwnAppend(
 		}
 		push(row, bytes, key);
 	}
-	if (replaced !== 1) return undefined;
+	if (written.some((other) => !other.used)) return undefined;
 	if (!inserted) push(acceptedRowKey, acceptedFrame, acceptedKey);
 	const image = journalRetirementImageOfCapturedFrames(captured);
 	if (image === undefined) return undefined;

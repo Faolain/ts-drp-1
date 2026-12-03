@@ -82,6 +82,7 @@ import {
 	countOwnAppendCrossCheck,
 	deriveOwnAppend,
 	ownWriteImageDebug,
+	scopeRowHasMembership,
 } from "./internal/journal-own-append-image.js";
 import {
 	beginJournalTransaction,
@@ -672,6 +673,7 @@ function deriveResidualEntry(
  * @param verified - The entry verified for the object's rows in this transaction, before the append.
  * @param scope - The appended scope.
  * @param journalSequence - The appended row's journal sequence.
+ * @param shed - The scopes whose closed membership the mutation advance cleared (by primary key).
  * @returns The derived image and its remembered entry (undefined when the memo's bounds refused it), or undefined
  * when it cannot be derived (the caller captures in full).
  */
@@ -679,26 +681,37 @@ function deriveOwnAppendEntry(
 	database: DatabaseSync,
 	verified: Readonly<JournalImageEntry>,
 	scope: LiveJournalScope,
-	journalSequence: number
+	journalSequence: number,
+	shed: readonly LiveJournalScope[]
 ): Readonly<{ image: LiveJournalRetirementImage; entry: Readonly<JournalImageEntry> | undefined }> | undefined {
-	// The two rows the append wrote, by key, under the scan's own projection and fences.
-	if (
-		configuredStatement(
+	// The rows the append wrote, by key, under the scan's own projection and fences.
+	const scopeRows: Record<string, unknown>[] = [];
+	for (const written of [scope, ...shed]) {
+		if (scopeRows.some((row) => row.epoch === written.epoch && row.anchor_digest === written.anchorDigest)) continue;
+		if (
+			configuredStatement(
+				database,
+				"SELECT 1 AS invalid FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL AND (typeof(closed_membership_bytes)<>'blob' OR length(closed_membership_bytes)=0 OR length(closed_membership_bytes)>?) LIMIT 1"
+			).get(...scopeParameters(written), LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) !== undefined
+		)
+			throw new Error("retirement-fenced");
+		const row = configuredStatement(
 			database,
-			"SELECT 1 AS invalid FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL AND (typeof(closed_membership_bytes)<>'blob' OR length(closed_membership_bytes)=0 OR length(closed_membership_bytes)>?) LIMIT 1"
-		).get(...scopeParameters(scope), LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) !== undefined
-	)
-		throw new Error("retirement-fenced");
-	const scopeRow = configuredStatement(
-		database,
-		`SELECT ${imageRowColumns("scopes")} FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?`
-	).get(...scopeParameters(scope));
+			`SELECT ${imageRowColumns("scopes")} FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?`
+		).get(...scopeParameters(written));
+		// A shed scope without a row is unchanged only when the verified rows had none either.
+		if (row === undefined) {
+			if (scopeRowHasMembership(verified, written) !== undefined || written === scope) return undefined;
+			continue;
+		}
+		scopeRows.push(capturedImageRow("scopes", row));
+	}
 	const acceptedRow = configuredStatement(
 		database,
 		`SELECT ${imageRowColumns("accepted_entries")} FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?`
 	).get(...scopeParameters(scope), journalSequence);
-	if (scopeRow === undefined || acceptedRow === undefined) return undefined;
-	const derived = deriveOwnAppend(verified, scope, capturedImageRow("scopes", scopeRow), capturedImageRow("accepted_entries", acceptedRow));
+	if (acceptedRow === undefined) return undefined;
+	const derived = deriveOwnAppend(verified, scope, scopeRows, capturedImageRow("accepted_entries", acceptedRow));
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
 		const frames: Uint8Array[] = [];
@@ -1713,18 +1726,27 @@ export function createNodeDurableLiveJournalStore(
 				} else rejected = "internal-invariant";
 			}
 			if (rejected === undefined) {
-				// The mutation advance's only image write is a completed drain's membership clears.
-				const clears = !idempotent && retirement !== null && journalRetirementMutationShedScopes(retirement).length !== 0;
+				// The mutation advance's only image write clears, by primary key, the membership of each scope a
+				// completed drain sheds; with its control upsert it moves total_changes by exactly the rows it changed.
+				const shed = !idempotent && retirement !== null ? journalRetirementMutationShedScopes(retirement) : [];
+				const beforeAdvance = ownAppend === undefined ? undefined : journalConnectionCurrency(database);
 				if (!idempotent) advanceMutation(retirement);
+				const afterAdvance = ownAppend === undefined ? undefined : journalConnectionCurrency(database);
 				if (expectedNativeImage !== undefined) {
 					// The append's own delta: exactly its two image rows changed since the pre-image was verified.
-					const derived =
-						ownAppend !== undefined && verifiedPre !== undefined && provedPre !== undefined && !clears &&
+					let derived: ReturnType<typeof deriveOwnAppendEntry>;
+					const pre = verifiedPre;
+					if (
+						ownAppend !== undefined && pre !== undefined && provedPre !== undefined &&
+						beforeAdvance !== undefined && afterAdvance !== undefined &&
 						ownAppend.before.totalChanges === provedPre.totalChanges &&
 						ownAppend.after.totalChanges === ownAppend.before.totalChanges + 2 &&
-						ownAppend.after.schemaVersion === provedPre.schemaVersion
-							? deriveOwnAppendEntry(database, verifiedPre, candidate.scope, ownAppend.sequence)
-							: undefined;
+						beforeAdvance.totalChanges === ownAppend.after.totalChanges &&
+						afterAdvance.totalChanges - beforeAdvance.totalChanges ===
+							(retirement === null ? 0 : 1) + shed.filter((cleared) => scopeRowHasMembership(pre, cleared) === true).length &&
+						afterAdvance.schemaVersion === provedPre.schemaVersion
+					)
+						derived = deriveOwnAppendEntry(database, pre, candidate.scope, ownAppend.sequence, shed);
 					const image = derived?.image ?? retirementImage(database, candidate.scope.objectId),
 						control = readRetirementControl(database, candidate.scope.objectId, retirementCodec);
 					nativeImage = Object.freeze({
