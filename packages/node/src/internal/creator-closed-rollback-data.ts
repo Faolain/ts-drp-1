@@ -6450,17 +6450,34 @@ function creatorOrdinaryJournalConsumedDrain(
 	// source's own detached control carriers and rows (immutable syntax, G10), so each source journal derives them
 	// once; a hit requires the same control, carriers and rows objects, and what is kept is frozen.
 	const kept = consumedDrainCandidates.get(prior);
-	if (kept !== undefined && kept.control === prior.control && kept.carriers === prior.exactCanonicalControlCarriers &&
-		kept.rows === prior.canonicalRows) return kept.candidates;
+	if (
+		kept !== undefined &&
+		kept.control === prior.control &&
+		kept.carriers === prior.exactCanonicalControlCarriers &&
+		kept.rows === prior.canonicalRows
+	)
+		return kept.candidates;
 	const candidates = deriveCreatorOrdinaryJournalConsumedDrain(prior);
-	consumedDrainCandidates.set(prior, Object.freeze({control: prior.control, carriers: prior.exactCanonicalControlCarriers,
-		rows: prior.canonicalRows, candidates}));
+	consumedDrainCandidates.set(
+		prior,
+		Object.freeze({
+			control: prior.control,
+			carriers: prior.exactCanonicalControlCarriers,
+			rows: prior.canonicalRows,
+			candidates,
+		})
+	);
 	return candidates;
 }
-type CreatorOrdinaryConsumedDrainCandidates = readonly Readonly<{control: LiveJournalRetirementControl; shed: readonly LiveJournalScope[]}>[];
+type CreatorOrdinaryConsumedDrainCandidates = readonly Readonly<{
+	control: LiveJournalRetirementControl;
+	shed: readonly LiveJournalScope[];
+}>[];
 /** The consumed-drain candidates each source journal derived, with the objects they were derived from. */
-const consumedDrainCandidates = new WeakMap<object, Readonly<{control: unknown; carriers: unknown; rows: unknown;
-	candidates: CreatorOrdinaryConsumedDrainCandidates}>>();
+const consumedDrainCandidates = new WeakMap<
+	object,
+	Readonly<{ control: unknown; carriers: unknown; rows: unknown; candidates: CreatorOrdinaryConsumedDrainCandidates }>
+>();
 function deriveCreatorOrdinaryJournalConsumedDrain(
 	prior: Pick<LiveJournalRetirementImageObservation, "control" | "exactCanonicalControlCarriers" | "canonicalRows">
 ): CreatorOrdinaryConsumedDrainCandidates {
@@ -6474,7 +6491,7 @@ function deriveCreatorOrdinaryJournalConsumedDrain(
 		// Each mutation sheds what live-journal says it sheds (journalRetirementMutationShedScopes): over a
 		// held drain its prefix scopes and the owed list; after the acknowledgement, the owed list it wrote.
 		const frozenShed = (scopes: readonly LiveJournalScope[]): readonly LiveJournalScope[] =>
-			Object.freeze(scopes.map(scope => Object.freeze({...scope})));
+			Object.freeze(scopes.map((scope) => Object.freeze({ ...scope })));
 		const candidates: Readonly<{control: LiveJournalRetirementControl; shed: readonly LiveJournalScope[]}>[] = [
 			Object.freeze({control: advanceJournalRetirementMutationControl(actual), shed: frozenShed(journalRetirementMutationShedScopes(actual))})];
 		const acknowledged = acknowledgeJournalRetirementDrainControl(actual, prior.canonicalRows);
