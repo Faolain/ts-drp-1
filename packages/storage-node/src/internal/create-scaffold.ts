@@ -74,8 +74,8 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
-import { cachedStatement } from "./sqlite-statement-cache.js";
 import { RevisionReadMemo } from "./sqlite-revision.js";
+import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SqliteMutationOperation = Exclude<
 	StorageAdapterCommand["kind"],

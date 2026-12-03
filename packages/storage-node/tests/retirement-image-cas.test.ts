@@ -2267,10 +2267,15 @@ test("AHE admission image observes absent control without native birth", async (
 			try {return {value: await reopened.call(store, objectId), rawReads};}
 			finally {measuring = false;}
 		};
+		// The read before this lease ran on the same connection at the same exact revision (G11: the
+		// connection's total_changes/data_version/schema_version bracket; delta OQ2). Nothing changed since, so the
+		// first read under a fresh lease answers that read's image without a raw read.
+		const preLease = must(await reopened.call(store, objectId));
 		try {
 			held = await acquire.call(store, {objectId});
 			const first = await measured(), repeated = await measured();
-			expect(first.rawReads).toBeGreaterThan(0); expect(repeated.rawReads).toBe(0);
+			expect(first.rawReads).toBe(0); expect(repeated.rawReads).toBe(0);
+			expect(must(first.value)).toEqual(preLease);
 			const firstValue = must(first.value), repeatedValue = must(repeated.value);
 			expect(repeatedValue).toEqual(firstValue); expect(repeatedValue.head).not.toBe(firstValue.head);
 			expect(repeatedValue.control).not.toBe(firstValue.control);
@@ -2283,6 +2288,24 @@ test("AHE admission image observes absent control without native birth", async (
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
 			await held.check(); await held.release();
 			await expect(held.check()).rejects.toThrow("RELEASED"); held = undefined;
+			// A FOREIGN connection commits between leases: our connection made no change (total_changes
+			// unchanged) but its data_version moved, so the next lease must take the raw path and see the new image.
+			const own = Reflect.get(store, "connection") as DatabaseSync;
+			const revision = (): Readonly<{ changes: unknown; version: unknown }> => ({
+				changes: own.prepare("SELECT total_changes() AS n").get()?.n,
+				version: own.prepare("PRAGMA data_version").get()?.data_version,
+			});
+			const beforeForeign = revision();
+			const foreignBytes = Uint8Array.of(3);
+			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(foreignBytes)), foreignBytes);
+			const afterForeign = revision();
+			expect(afterForeign.changes).toBe(beforeForeign.changes);
+			expect(afterForeign.version).not.toBe(beforeForeign.version);
+			held = await acquire.call(store, {objectId});
+			const foreign = await measured(); expect(foreign.rawReads).toBeGreaterThan(0);
+			expect(must(foreign.value).imageDigest).not.toBe(repeatedValue.imageDigest);
+			expect((await measured()).rawReads).toBe(0);
+			await held.release(); held = undefined;
 			// Release-for-write ends the admitted lease. The next lease must scan
 			// the complete newly changed image, not reuse an old scalar digest.
 			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
