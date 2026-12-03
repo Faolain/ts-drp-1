@@ -3566,6 +3566,9 @@ function releaseIdleEgressAdmissionOwner(registration: V3PlaneRegistration, owne
 // The room transport's bounded retained-history request, per network node and stable
 // room topic (the topic outlives every successor plane of one room session).
 const v3MissingDependencyRequests = new WeakMap<DRPNetworkNode, Map<string, (gap?: V3DeliveryGap) => void>>();
+// Track G: a room's display-only presenter for gossiped envelopes its plane queued (row 9). Keyed like
+// the dependency request: the live topic is stable across successors, so one binding serves every epoch.
+const v3IngressPresenters = new WeakMap<DRPNetworkNode, Map<string, (message: Message) => void>>();
 // Creator move equivocation recovery (R1): the room session's sink for an authenticated vertex under
 // the creator's own key that this creator did not sign, per network node and stable room topic.
 const v3CreatorSupersessionSinks = new WeakMap<
@@ -7919,6 +7922,35 @@ export function bindV3MissingDependencyRequest(
 	if (registration !== undefined) reportDeliveryGap(registration, "capacity");
 	return (): void => {
 		if (ReflectApply(MapPrototypeGet, bound, [topic]) === request) ReflectApply(MapPrototypeDelete, bound, [topic]);
+	};
+}
+
+/**
+ * Binds a room session's display-only presenter for the gossiped envelopes of its live topic. The
+ * production gossip route (`routeV3Ingress`, called by the node for every gossip message) hands each
+ * envelope it queued for durable admission to the presenter, after the queue step. The presenter
+ * only reads (signature, scope, ACL, not yet admitted) and must not throw into ingress.
+ * @param networkNode - The room's network node.
+ * @param topic - The room's stable live topic.
+ * @param present - The session's presenter.
+ * @returns Unbind.
+ */
+export function bindV3IngressPresentation(
+	networkNode: DRPNetworkNode,
+	topic: string,
+	present: (message: Message) => void
+): () => void {
+	if (typeof topic !== "string" || topic.length === 0 || typeof present !== "function")
+		throw new TypeError("v3 ingress presentation binding is invalid");
+	let byTopic = v3IngressPresenters.get(networkNode);
+	if (byTopic === undefined) {
+		byTopic = new IntrinsicMap<string, (message: Message) => void>();
+		v3IngressPresenters.set(networkNode, byTopic);
+	}
+	const bound = byTopic;
+	ReflectApply(MapPrototypeSet, bound, [topic, present]);
+	return (): void => {
+		if (ReflectApply(MapPrototypeGet, bound, [topic]) === present) ReflectApply(MapPrototypeDelete, bound, [topic]);
 	};
 }
 
@@ -26991,6 +27023,16 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 				.catch(() => ingressFailureLog("queue-rejected"))
 				.finally(release)
 		);
+		// Track G (row 9): the room shows the queued envelope while durable admission waits.
+		const present = v3IngressPresenters.get(networkNode);
+		const presenter = present === undefined ? undefined : ReflectApply(MapPrototypeGet, present, [gossipTopic]);
+		if (presenter !== undefined) {
+			try {
+				presenter(message);
+			} catch {
+				// Display-only; the durable step is already queued.
+			}
+		}
 		return true;
 	} catch {
 		return message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE;

@@ -77,6 +77,7 @@ import {
 	authorizeV3NewLocalOperation,
 	bindV3BlueprintLivePlane,
 	bindV3CreatorSupersession,
+	bindV3IngressPresentation,
 	bindV3MissingDependencyRequest,
 	deactivateV3LivePlaneJoined,
 	prepareV3LiveGeneration,
@@ -5546,6 +5547,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const selectionApprovalControllers = new Set<AbortController>();
 	let transportCloseTask: Promise<void> | undefined;
 	let unbindMissingDependencyRequest: (() => void) | undefined;
+	let unbindIngressPresentation: (() => void) | undefined;
 	let unbindCreatorSupersession: (() => void) | undefined;
 	// Track X (decision row 51): a gossip republication of retained history waits for
 	// a subscriber inside the plane's FIFO. On a settlement creator it runs after the startup
@@ -5578,6 +5580,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const controller of selectionApprovalControllers) controller.abort();
 		unbindMissingDependencyRequest?.();
 		unbindMissingDependencyRequest = undefined;
+		unbindIngressPresentation?.();
+		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
 		unbindCreatorSupersession = undefined;
 		if (transportCloseTask !== undefined) return;
@@ -6190,7 +6194,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			(message) => {
 				if (!closed) {
 					localOwner?.assertCurrent();
-					presentRemoteIngress(message);
 					routeV3Ingress(openedTransport.networkNode, message);
 					observeCreatorVertex(message);
 				}
@@ -6203,6 +6206,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 			}
 		);
+		// Track G (row 9): every route that queues a gossiped envelope presents it, including the node's own
+		// gossip dispatch (`routeV3Ingress`), which never reaches this transport's live handler.
+		if (input.presentation !== undefined)
+			unbindIngressPresentation = bindV3IngressPresentation(openedTransport.networkNode, activeHandle.topic, presentRemoteIngress);
 		// The live topic is stable across successors, so one binding serves every epoch.
 		if (
 			typeof openedTransport.requestMissingRetainedHistory === "function" ||
