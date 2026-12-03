@@ -89,7 +89,9 @@ function retainedBroadcastGate() {
 		};
 		if (!held) return start();
 		return new Promise<void>((resolve, reject) => {
-			deferred.push(() => start().then(resolve, reject));
+			deferred.push(() => {
+				void start().then(resolve, reject);
+			});
 		});
 	};
 	return {
