@@ -8760,6 +8760,104 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/closed-epoch-display.qnt",
+			"modules": [
+				{
+					"main": "closedEpochDisplay",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someShownAfterEpochChange",
+								"somePartlyReplaced",
+								"someWithdrawnByReplacement",
+								"someTimedOut"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"shownUntilDurable"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoReplacementWithdraw",
+							"invariants": [
+								"noDoubleShow"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initPartialNoTrim",
+							"invariants": [
+								"noDoubleShow"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initShowInCutCopy",
+							"invariants": [
+								"noDoubleShow"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoMemory",
+							"invariants": [
+								"noReShow"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initNoTimeout",
+							"invariants": [
+								"refusedNeverStays"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initWithdrawWholeOnChunk",
+							"invariants": [
+								"shownUntilDurable"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initRollbackAtEpochChange",
+							"invariants": [
+								"shownUntilDurable"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						}
+					]
+				}
+			]
 		}
 	]
 }
