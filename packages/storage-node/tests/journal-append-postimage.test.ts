@@ -27,8 +27,9 @@ vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
 		},
 	};
 });
-// Canonical captures and encodes of the retirement image codec (one or more per captured row).
-const work = vi.hoisted(() => ({ captured: 0, imageHash: 0 }));
+// Canonical captures and encodes of the retirement image codec (one or more per captured row), public
+// canonical encodes (the image assembly's per-frame prefix checks among them) and image hashes.
+const work = vi.hoisted(() => ({ captured: 0, encodes: 0, imageHash: 0 }));
 vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/canonical/encoding-capture")>();
 	return {
@@ -53,6 +54,10 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
 	return {
 		...original,
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+			work.encodes++;
+			return original.encodeCanonical(...args);
+		},
 		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
 			if (args[0] === "ts-drp/live-journal-retirement-image/v1") work.imageHash++;
 			return original.hashDomain(...args);
@@ -64,7 +69,7 @@ function must<T>(result: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false
 	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
 	return result.value;
 }
-type Work = Readonly<{ scanned: number; captured: number; imageHash: number }>;
+type Work = Readonly<{ scanned: number; captured: number; encodes: number; imageHash: number }>;
 
 /** One more source-bound append to a journal of `rows` rows, and the work it and its next image read did. */
 async function appendWork(rows: number): Promise<Readonly<{ append: Work; readback: Work; rowCount: number }>> {
@@ -86,9 +91,10 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 	const measured = async <T>(operation: () => Promise<T>): Promise<[T, Work]> => {
 		scans.rows = 0;
 		work.captured = 0;
+		work.encodes = 0;
 		work.imageHash = 0;
 		const result = await operation();
-		return [result, { scanned: scans.rows, captured: work.captured, imageHash: work.imageHash }];
+		return [result, { scanned: scans.rows, captured: work.captured, encodes: work.encodes, imageHash: work.imageHash }];
 	};
 	try {
 		expect(await store.installGenesis(current.install)).toMatchObject({ ok: true });
@@ -108,7 +114,7 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 }
 
 describe("source-bound journal append work is independent of the journal's length", () => {
-	test("an append to 8 rows and to 48 rows scans, captures and hashes the same", async () => {
+	test("an append to 8 rows and to 48 rows scans, captures, encodes and hashes the same", async () => {
 		const small = await appendWork(8);
 		const large = await appendWork(48);
 		console.info("source-bound append work", JSON.stringify({ small, large }));
@@ -118,7 +124,7 @@ describe("source-bound journal append work is independent of the journal's lengt
 		// after the previous append's readback). The append must not grow with the journal, and the image
 		// read after it must answer without a scan:
 		expect(large.append).toEqual(small.append);
-		expect(large.readback).toEqual({ scanned: 0, captured: 0, imageHash: 0 });
+		expect(large.readback).toEqual({ scanned: 0, captured: 0, encodes: 0, imageHash: 0 });
 		expect(large.append.imageHash).toBeLessThanOrEqual(1);
 	});
 });
