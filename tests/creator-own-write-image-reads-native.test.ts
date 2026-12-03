@@ -19,7 +19,7 @@ import { afterEach, expect, it } from "vitest";
 const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
 const MATURE_FROM = 4;
 
-type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean };
+type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean; sites: Map<string, number> };
 type Connection = { current?: Append; writing: boolean };
 
 const appends: Append[] = [];
@@ -38,13 +38,15 @@ const state = (database: object): Connection => {
 	return found;
 };
 
-const count = (database: object | undefined, rows: number): void => {
+const count = (database: object | undefined, rows: number, sql = ""): void => {
 	if (database === undefined || rows === 0) return;
 	const selected = connections.get(database);
 	const current = selected?.current;
 	if (selected === undefined || current === undefined) return;
 	if (current.committed) current.after += rows;
 	else current.inWrite += rows;
+	const site = `${current.committed ? "after" : "inWrite"} ${sql.replace(/\s+/gu, " ").slice(0, 140)}`;
+	current.sites.set(site, (current.sites.get(site) ?? 0) + rows);
 };
 
 const restores: (() => void)[] = [];
@@ -74,7 +76,7 @@ const installSeams = async (): Promise<void> => {
 			const result = original.apply(this, args);
 			const insert = ownInsert.exec(sql);
 			if (insert !== null) {
-				const append: Append = { epoch: Number(insert[1]), source: insert[2]!, inWrite: 0, after: 0, committed: false };
+				const append: Append = { epoch: Number(insert[1]), source: insert[2]!, inWrite: 0, after: 0, committed: false, sites: new Map() };
 				appends.push(append);
 				selected.current = append;
 			} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
@@ -87,31 +89,32 @@ const installSeams = async (): Promise<void> => {
 			return result;
 		}
 	);
-	const scanned = (self: object): object | undefined =>
-		imageScan.test(String((self as { sourceSQL?: string }).sourceSQL ?? "")) ? statementConnection.get(self) : undefined;
+	const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
+	const scanned = (self: object): object | undefined => (imageScan.test(sqlOf(self)) ? statementConnection.get(self) : undefined);
 	patch(statement, "all", (original) =>
 		function (this: object, ...args: unknown[]) {
 			const rows = original.apply(this, args);
-			count(scanned(this), Array.isArray(rows) ? rows.length : 0);
+			count(scanned(this), Array.isArray(rows) ? rows.length : 0, sqlOf(this));
 			return rows;
 		}
 	);
 	patch(statement, "get", (original) =>
 		function (this: object, ...args: unknown[]) {
 			const row = original.apply(this, args);
-			count(scanned(this), row === undefined ? 0 : 1);
+			count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
 			return row;
 		}
 	);
 	patch(statement, "iterate", (original) =>
 		function (this: object, ...args: unknown[]) {
 			const iterator = original.apply(this, args) as IterableIterator<unknown>;
-			const connection = scanned(this);
+			const connection = scanned(this),
+				sql = sqlOf(this);
 			if (connection === undefined) return iterator;
 			const next = iterator.next.bind(iterator);
 			iterator.next = (...values: [] | [unknown]) => {
 				const step = next(...values);
-				if (step.done !== true) count(connection, 1);
+				if (step.done !== true) count(connection, 1, sql);
 				return step;
 			};
 			return iterator;
@@ -151,6 +154,16 @@ it("an own journal append scans no image row in its write, and no more after it 
 			appends: selected.length,
 			early: { n: early.length, inWrite: mean(early.map((a) => a.inWrite)), after: mean(early.map((a) => a.after)) },
 			mature: { n: mature.length, inWrite: mean(mature.map((a) => a.inWrite)), after: mean(mature.map((a) => a.after)) },
+			// Where the mature scans come from (statement text, rows per append).
+			sites: Object.fromEntries(
+				[...mature.reduce((sum, a) => {
+					for (const [site, rows] of a.sites) sum.set(site, (sum.get(site) ?? 0) + rows);
+					return sum;
+				}, new Map<string, number>())]
+					.sort((x, y) => y[1] - x[1])
+					.slice(0, 6)
+					.map(([site, rows]) => [site, rows / Math.max(1, mature.length)])
+			),
 			byEpoch: [...new Set(selected.map((a) => a.epoch))].map((epoch) => {
 				const inEpoch = selected.filter((a) => a.epoch === epoch);
 				return [epoch, mean(inEpoch.map((a) => a.inWrite)), mean(inEpoch.map((a) => a.after))];
