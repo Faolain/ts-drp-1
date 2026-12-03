@@ -2301,11 +2301,13 @@ test("AHE admission image observes absent control without native birth", async (
 			const afterForeign = revision();
 			expect(afterForeign.changes).toBe(beforeForeign.changes);
 			expect(afterForeign.version).not.toBe(beforeForeign.version);
-			held = await acquire.call(store, {objectId});
-			const foreign = await measured(); expect(foreign.rawReads).toBeGreaterThan(0);
+			held = await acquire.call(store, { objectId });
+			const foreign = await measured();
+			expect(foreign.rawReads).toBeGreaterThan(0);
 			expect(must(foreign.value).imageDigest).not.toBe(repeatedValue.imageDigest);
 			expect((await measured()).rawReads).toBe(0);
-			await held.release(); held = undefined;
+			await held.release();
+			held = undefined;
 			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
 			// Release-for-write ends the admitted lease. The next lease must scan
 			// the complete newly changed image, not reuse an old scalar digest.
