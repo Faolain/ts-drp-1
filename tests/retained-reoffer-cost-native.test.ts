@@ -12,11 +12,15 @@
 // reaches a peer after gossipsub (a gossip copy is a first delivery of a publish; a direct envelope copy is a
 // retained re-send).
 //
-// Verdict of a copy at its receiver, decided at arrival against what the receiver had admitted:
+// Verdict of a copy at its receiver, decided at arrival:
+//   other-epoch  the row's epoch is not the receiver's current epoch (a final refusal: its plane's anchor differs)
 //   admitted     the receiver had already admitted the row (a duplicate; final)
 //   needed       the first copy of a row the receiver later admitted
 //   early-dup    a further copy of such a row before it was admitted
-//   never        a row the receiver never admitted (a final refusal: a closed epoch, a displaced row)
+//   never        a row of the receiver's epoch it never admitted
+// A row is admitted at a peer once the peer's application saw it (onAcceptedVertex: application rows) or the
+// peer itself sent it (its own publish, or a retained re-send: only journal rows are re-sent), which covers
+// control rows, which reach no application callback.
 //
 // Windows:
 //   history      join, then for each history size H: issue rows until the epoch holds about H rows, then a
@@ -34,7 +38,7 @@ import { expect, it, vi } from "vitest";
 
 import { nativePlayNetwork } from "./fixtures/active-endurance/native-network.js";
 import { callSite, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
-import { creatorDeliveryRoom, envelopeDigest, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
+import { creatorDeliveryRoom, envelopeDigest, envelopeVertex, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 import { createV3RoomRolloverPolicy, type V3RoomRolloverPolicy } from "../examples/v3-room/src/rollover.js";
@@ -48,7 +52,7 @@ const env = process.env;
 const ENABLED = env.RETAINED_REOFFER === "1";
 const LABEL = env.RETAINED_REOFFER_LABEL ?? "reoffer";
 const OUT = path.resolve(env.RETAINED_REOFFER_OUT ?? "retained-reoffer-out");
-const HISTORY = (env.RETAINED_REOFFER_HISTORY ?? "12,48").split(",").map(Number);
+const HISTORY = (env.RETAINED_REOFFER_HISTORY ?? "12,48,96").split(",").map(Number);
 const QUIET_MS = Number(env.RETAINED_REOFFER_QUIET_MS ?? 12_000);
 const RECONNECT_MS = Number(env.RETAINED_REOFFER_RECONNECT_MS ?? 17_000);
 const ROLLOVERS = Number(env.RETAINED_REOFFER_ROLLOVERS ?? 2);
@@ -64,7 +68,7 @@ const { counts, warnings, state } = vi.hoisted(() => {
 });
 
 const SEND = /republishRetained|readRetainedReplayMessage|prepareRetainedReplay|readRetainedNativeSource|authenticateRetainedJournalRow/u;
-const INGRESS = /authenticateV3Ingress|captureV3Ingress|handleV3Ingress|drainPendingIngress/u;
+const INGRESS = /authenticateV3Ingress|captureV3Ingress|handleV3Ingress|drainPendingIngress|appendAccepted/u;
 const role = () => {
 	const site = callSite(40);
 	return SEND.test(site) ? "send" : INGRESS.test(site) ? "ingress" : "other";
@@ -87,7 +91,8 @@ interface Copy {
 	readonly digest: string;
 	readonly bytes: number;
 	readonly window: string;
-	verdict?: Verdict;
+	readonly control: boolean;
+	verdict?: Verdict | "other-epoch";
 }
 
 async function measuredRoom(withRollover: boolean) {
@@ -111,6 +116,11 @@ async function measuredRoom(withRollover: boolean) {
 	const indexOf = new Map(network.peerIds.map((peerId, index) => [peerId, index]));
 	const copies: Copy[] = [];
 	const requests = new Map<string, number>();
+	// Journal evidence: digests each peer itself sent (its own publishes and its retained re-sends).
+	const sentByPeer = new Map<number, Set<string>>();
+	const admittedAt = (peer: number, digest: string) =>
+		fixture.accepted.get(peer)?.has(digest) === true || sentByPeer.get(peer)?.has(digest) === true;
+	let epochOfPeer: (index: number) => number = () => 0;
 	let window = "open";
 	network.observe(({ kind, from, to, message }) => {
 		if (message.type === MessageType.MESSAGE_TYPE_CUSTOM) {
@@ -121,16 +131,24 @@ async function measuredRoom(withRollover: boolean) {
 		const digest = envelopeDigest(message);
 		if (digest === undefined) return;
 		const receiver = indexOf.get(to) ?? -1;
+		const sender = indexOf.get(from) ?? -1;
+		const vertex = envelopeVertex(message);
+		const operation = vertex?.operation as Readonly<Record<string, unknown>> | undefined;
 		const copy: Copy = {
 			kind,
-			from: indexOf.get(from) ?? -1,
+			from: sender,
 			to: receiver,
 			digest,
 			bytes: Message.encode(message).finish().byteLength,
 			window,
+			control: operation?.action !== "placeBlock",
 		};
-		if (fixture.accepted.get(receiver)?.has(digest) === true) copy.verdict = "admitted";
+		if (typeof vertex?.epoch === "number" && vertex.epoch !== epochOfPeer(receiver)) copy.verdict = "other-epoch";
+		else if (admittedAt(receiver, digest)) copy.verdict = "admitted";
 		copies.push(copy);
+		let sent = sentByPeer.get(sender);
+		if (sent === undefined) sentByPeer.set(sender, (sent = new Set()));
+		sent.add(digest);
 	});
 	const peers: Awaited<ReturnType<typeof fixture.open>>[] = [];
 	for (let index = 0; index <= 2; index++) peers.push(await fixture.open(index));
@@ -161,14 +179,15 @@ async function measuredRoom(withRollover: boolean) {
 			delivery.bind(peer.room as never);
 		}
 	}
-	const epochOf = (index: number) => peers[index]!.room.authority()?.epoch ?? 0;
+	const epochOf = (index: number) => peers[index]?.room.authority()?.epoch ?? 0;
+	epochOfPeer = epochOf;
 	// Settle the verdicts of every copy not yet admitted at arrival.
 	const settle = () => {
 		const first = new Set<string>();
 		for (const copy of copies) {
-			if (copy.verdict === "admitted") continue;
+			if (copy.verdict !== undefined) continue;
 			const key = `${copy.to}:${copy.digest}`;
-			if (fixture.accepted.get(copy.to)?.has(copy.digest) !== true) copy.verdict = "never";
+			if (!admittedAt(copy.to, copy.digest)) copy.verdict = "never";
 			else if (first.has(key)) copy.verdict = "early-dup";
 			else {
 				first.add(key);
@@ -176,23 +195,28 @@ async function measuredRoom(withRollover: boolean) {
 			}
 		}
 	};
-	const snapshot = () => ({ counts: new Map(counts), warnings: warnings.length });
-	const summarize = (name: string, before: ReturnType<typeof snapshot>, durationMs: number) => {
+	const snapshot = () => ({
+		counts: new Map(counts),
+		warnings: warnings.length,
+		epochRows: peers.map((_, index) => epochRows.get(`${index}:${epochOf(index)}`) ?? 0),
+		epochs: peers.map((_, index) => epochOf(index)),
+	});
+	const summarize = (name: string, before: ReturnType<typeof snapshot>, after: ReturnType<typeof snapshot>, durationMs: number) => {
 		const own = copies.filter((copy) => copy.window === name);
 		const byVerdict: Record<string, { copies: number; bytes: number }> = {};
 		for (const copy of own) {
-			const key = `${copy.kind}.${copy.verdict ?? "?"}`;
+			const key = `${copy.kind}.${copy.control ? "control" : "move"}.${copy.verdict ?? "?"}`;
 			const slot = (byVerdict[key] ??= { copies: 0, bytes: 0 });
 			slot.copies++;
 			slot.bytes += copy.bytes;
 		}
 		const work: Record<string, number> = {};
-		for (const [key, value] of counts) {
+		for (const [key, value] of after.counts) {
 			const delta = value - (before.counts.get(key) ?? 0);
 			if (delta !== 0) work[key] = delta;
 		}
 		const ingress: Record<string, number> = {};
-		for (const args of warnings.slice(before.warnings)) {
+		for (const args of warnings.slice(before.warnings, after.warnings)) {
 			const key = args.slice(1).join(" ");
 			ingress[key] = (ingress[key] ?? 0) + 1;
 		}
@@ -200,7 +224,9 @@ async function measuredRoom(withRollover: boolean) {
 		return {
 			window: name,
 			durationMs: Math.round(durationMs),
-			epochRows: peers.map((_, index) => epochRows.get(`${index}:${epochOf(index)}`) ?? 0),
+			epochs: after.epochs,
+			// Application rows each peer admitted in its current epoch at the window's end (control rows excluded).
+			epochRows: after.epochRows,
 			requests: Object.fromEntries([...requests].filter(([key]) => key.startsWith(`${name}.`))),
 			copies: byVerdict,
 			directCopies: direct.length,
@@ -250,8 +276,9 @@ async function measured<T>(room: Awaited<ReturnType<typeof measuredRoom>>, name:
 	await run();
 	await room.network.idle();
 	const durationMs = performance.now() - started;
+	const after = room.snapshot();
 	room.setWindow(`${name}.after`);
-	return { before, durationMs };
+	return { before, after, durationMs };
 }
 
 it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-send, against epoch history", async () => {
@@ -265,7 +292,7 @@ it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-sen
 	let failure: unknown;
 	try {
 		state.counting = true;
-		const windows: { name: string; before: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
+		const windows: { name: string; before: ReturnType<typeof room.snapshot>; after: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
 		windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
 		let issued = 0;
 		for (const size of HISTORY) {
@@ -302,7 +329,7 @@ it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-sen
 		}
 		state.counting = false;
 		room.settle();
-		const summaries = windows.map(({ name, before, durationMs }) => room.summarize(name, before, durationMs));
+		const summaries = windows.map(({ name, before, after, durationMs }) => room.summarize(name, before, after, durationMs));
 		results.push({ scenario: "history", summaries });
 		for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER ${JSON.stringify(summary)}\n`);
 		write();
@@ -330,7 +357,7 @@ it.runIf(ENABLED)("retained repair across rollovers: every copy of the run by ve
 	let failure: unknown;
 	try {
 		state.counting = true;
-		const windows: { name: string; before: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
+		const windows: { name: string; before: ReturnType<typeof room.snapshot>; after: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
 		windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
 		let move = 0;
 		for (let round = 0; round < ROLLOVERS; round++) {
@@ -360,7 +387,7 @@ it.runIf(ENABLED)("retained repair across rollovers: every copy of the run by ve
 		windows.push({ name: "tail", ...(await measured(room, "tail", () => sleep(QUIET_MS))) });
 		state.counting = false;
 		room.settle();
-		const summaries = windows.map(({ name, before, durationMs }) => room.summarize(name, before, durationMs));
+		const summaries = windows.map(({ name, before, after, durationMs }) => room.summarize(name, before, after, durationMs));
 		results.push({ scenario: "rollover", summaries, epochs: room.peers.map((_, index) => room.epochOf(index)) });
 		for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER_ROLLOVER ${JSON.stringify(summary)}\n`);
 		write();
