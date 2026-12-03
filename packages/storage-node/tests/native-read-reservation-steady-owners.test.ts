@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
+import { createSqliteAheDurableStore } from "../src/index.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import { createNodeRoomHeadAuthority } from "../src/room-head.js";
@@ -22,6 +23,11 @@ import { d109bIssue } from "../../../tests/fixtures/phase-6b/issuance-retention-
  * fresh by every acquisition, custody is enforced again on every acquisition, and the idle connection is
  * reused only while the path still names the file it opened. Counts, not time: after the first
  * acquisition, an owner prepares no statement and closes no connection per acquisition.
+ *
+ * The AHE store joined them by owner decision (2026-12-03, decision row 121 amended): its reservation used
+ * to close its private connection at every release so that a native close failure was that release's
+ * rejection. Now the idle connection closes at the store's close, and a close failure is that close's
+ * rejection: it still surfaces, at the owner's close instead of at a release.
  */
 
 const directories: string[] = [];
@@ -143,4 +149,74 @@ it("each owner's close closes its idle connection: no native connection outlives
 	}
 	// Each owner closes its main connection and its reservation's idle connection.
 	expect(counts.closes(), "native closes by two owner closes").toBe(4);
+});
+
+const aheObjectId = `steady-owner-ahe:${"a".repeat(32)}`;
+
+it("the AHE store's native read reservation reuses its idle private connection (count-based)", async () => {
+	const store = createSqliteAheDurableStore({ filename: join(await directory(), "ahe.sqlite") });
+	closers.push(() => store.close());
+	const counts = await steadyCounts({ acquire: () => store.acquireNativeReadReservation({ objectId: aheObjectId }) });
+	expect(counts, "4 AHE acquisitions after the first").toEqual({ closes: 0, prepares: 0 });
+});
+
+/**
+ * The private connection behind the AHE store's next reservation: the connection that takes its BEGIN IMMEDIATE.
+ * @param acquire - The acquisition to observe.
+ * @returns The held reservation and its connection.
+ */
+async function reservationConnection<T>(acquire: () => Promise<T>): Promise<{ held: T; connection: DatabaseSync }> {
+	const exec = DatabaseSync.prototype.exec;
+	const seen: DatabaseSync[] = [];
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
+		if (sql === "BEGIN IMMEDIATE") seen.push(this);
+		Reflect.apply(exec, this, [sql]);
+	};
+	try {
+		const held = await acquire();
+		expect(seen, "one BEGIN IMMEDIATE per acquisition").toHaveLength(1);
+		return { held, connection: seen[0]! };
+	} finally {
+		DatabaseSync.prototype.exec = exec;
+	}
+}
+
+it("the AHE store's close closes its idle connection, and a native close failure there is the close's rejection", async () => {
+	const store = createSqliteAheDurableStore({ filename: join(await directory(), "ahe.sqlite") });
+	const { held, connection } = await reservationConnection(() => store.acquireNativeReadReservation({ objectId: aheObjectId }));
+	await held.check();
+	await held.release(); // Kept idle: the release closes nothing, so it cannot fail on a close.
+	await expect(held.check()).rejects.toThrow("RELEASED");
+	const failure = new Error("controlled idle reservation close failure");
+	const close = DatabaseSync.prototype.close;
+	let closes = 0;
+	DatabaseSync.prototype.close = function (this: DatabaseSync): void {
+		closes++;
+		if (this === connection) throw failure;
+		Reflect.apply(close, this, []);
+	};
+	try {
+		await expect(store.close(), "the owner's close surfaces the idle close failure").rejects.toBe(failure);
+		await expect(store.close(), "the close terminal is stable").rejects.toBe(failure);
+	} finally {
+		DatabaseSync.prototype.close = close;
+		connection.close(); // The controlled failure left the native handle open.
+	}
+	expect(closes, "the store's close closed its main connection and its reservation's idle connection").toBe(2);
+});
+
+it("a reservation held across the AHE store's close is revoked and closes its connection at its release", async () => {
+	const store = createSqliteAheDurableStore({ filename: join(await directory(), "ahe.sqlite") });
+	const warm = await store.acquireNativeReadReservation({ objectId: aheObjectId });
+	await warm.release();
+	const held = await store.acquireNativeReadReservation({ objectId: aheObjectId });
+	const counts = countNative();
+	try {
+		await store.close();
+		await expect(held.check()).rejects.toThrow("RELEASED");
+		await held.release();
+	} finally {
+		counts.restore();
+	}
+	expect(counts.closes(), "main connection + the held reservation's connection").toBe(2);
 });
