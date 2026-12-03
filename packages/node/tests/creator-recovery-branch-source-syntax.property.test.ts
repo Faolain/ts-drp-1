@@ -19,17 +19,33 @@ import { uniqueCreatorTransitionCandidate } from "../src/internal/creator-transi
 
 const path = new URL("../src/internal/creator-transition-advance.ts", import.meta.url);
 const ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+// The extracted declarations and their transpiled form depend only on the source file, so each is computed once
+// per file; every harness still evaluates a fresh copy of the body bound to its own recording premises. (Doing the
+// extraction and ts.transpile per harness, twice per case, was most of this property's run time.)
+const declarations = new Map<string, string>();
 function declaration(name: string): string {
+	const cached = declarations.get(name);
+	if (cached !== undefined) return cached;
 	const found = ast.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	const [only] = found;
 	if (found.length !== 1 || only === undefined) throw Error(`BRANCH_SOURCE_SYNTAX_DECLARATION:${name}`);
-	return only.getText(ast).replace(/^export /, "");
+	const text = only.getText(ast).replace(/^export /, "");
+	declarations.set(name, text);
+	return text;
 }
+const compiled = new Map<string, (...premises: unknown[]) => unknown>();
 function execute<T>(source: string, context: Record<string, unknown>): T {
-	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
-	return new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context)) as T;
+	const names = Object.keys(context);
+	const key = `${names.join(",")}\n${source}`;
+	let evaluate = compiled.get(key);
+	if (evaluate === undefined) {
+		const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+		evaluate = new Function(...names, `return eval(${JSON.stringify(js)});`) as (...premises: unknown[]) => unknown;
+		compiled.set(key, evaluate);
+	}
+	return evaluate(...Object.values(context)) as T;
 }
 
 const hex = (bytes: unknown): unknown => (bytes instanceof Uint8Array ? Buffer.from(bytes).toString("hex") : bytes);
