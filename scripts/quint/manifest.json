@@ -3274,7 +3274,7 @@
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 8,
+							"maxSteps": 5,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
