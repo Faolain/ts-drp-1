@@ -665,10 +665,13 @@ describe("presentation isolation", () => {
 	it("authenticates a speculative remote vertex without mutating the live registration", () => {
 		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 		const file = ts.createSourceFile("live.ts", source, ts.ScriptTarget.Latest, true);
-		const declaration = file.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "speculateV3IngressVertex"
-		)!;
+		// The active-plane entry, the sealed-plane entry (decision row 126) and their shared checks.
+		const declarations = ["speculateV3IngressVertex", "speculateV3SealedIngressVertex", "speculateOnPlane"].map(
+			(name) =>
+				file.statements.find(
+					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+				)!
+		);
 		const writes: string[] = [];
 		const visit = (node: ts.Node): void => {
 			if (
@@ -693,14 +696,17 @@ describe("presentation isolation", () => {
 			}
 			ts.forEachChild(node, visit);
 		};
-		visit(declaration);
+		for (const declaration of declarations) visit(declaration);
 		expect(writes).toEqual([]);
 		// Execute the actual body against a registration that refuses every write.
 		const js = ts
-			.transpileModule(`${declaration.getText(file)}\nreturn speculateV3IngressVertex;`, {
-				compilerOptions: { target: ts.ScriptTarget.ES2022 },
-			})
-			.outputText.replace(/^export /mu, "");
+			.transpileModule(
+				`${declarations.map((declaration) => declaration.getText(file)).join("\n")}\nreturn speculateV3IngressVertex;`,
+				{
+					compilerOptions: { target: ts.ScriptTarget.ES2022 },
+				}
+			)
+			.outputText.replace(/^export /gmu, "");
 		const guard = <T extends object>(value: T): T =>
 			new Proxy(value, {
 				set: () => {
@@ -755,6 +761,7 @@ describe("presentation isolation", () => {
 			isControlOperation: () => false,
 			aclOperation: () => null,
 			isV3ApplicationAuthorAuthorized: () => true,
+			sealIngressKeeps: new WeakMap(),
 		};
 		const speculate = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
 		const message = { type: 9, objectId: "room", data: Uint8Array.of(3) };
@@ -947,6 +954,46 @@ describe("closed-epoch display", () => {
 		);
 		expect(show(h, row)).toBe(false);
 		expect(h.overlay.projection().count).toBe(1);
+	});
+
+	it("[RED] a re-issued move (no settlement source) withdraws the closed-epoch row when it is shown, never both", () => {
+		const h = harness("local", 10_000);
+		const row = vertex("peer", 4, op("x", 1), 0);
+		expect(show(h, row)).toBe(true);
+		h.seal();
+		const reissued = replacementOf(row, 8, 1);
+		expect(show(h, reissued, false), "the re-issued row is shown").toBe(true);
+		expect(
+			h.overlay.pending().map((entry) => entry.vertexDigest),
+			"the original is withdrawn in the same step"
+		).toEqual([reissued.digest]);
+		expect(
+			h.views.every((view) => view.count <= 1),
+			"never counted twice"
+		).toBe(true);
+		h.admit([reissued]);
+		expect(h.overlay.pending()).toEqual([]);
+		const end = h.events.filter((event) => event.kind === "confirmed" && event.entry.vertexDigest === row.digest);
+		expect(end.length === 1 && end[0]?.kind === "confirmed" && [end[0].stage, end[0].vertexDigest]).toEqual([
+			"signed",
+			reissued.digest,
+		]);
+	});
+
+	it("[RED] a durable re-issued move withdraws the closed-epoch row, and a later copy of the original is not shown", () => {
+		const h = harness("local", 10_000);
+		const row = vertex("peer", 4, op("x", 1), 0);
+		expect(show(h, row)).toBe(true);
+		h.seal();
+		const reissued = replacementOf(row, 8, 1);
+		h.admit([reissued]);
+		expect(h.overlay.pending()).toEqual([]);
+		expect(h.views.every((view) => view.count <= 1)).toBe(true);
+		const fresh = harness("local", 10_000);
+		fresh.seal();
+		const original = vertex("peer", 4, op("y", 1), 0);
+		fresh.admit([replacementOf(original, 8, 1)]);
+		expect(show(fresh, original), "the move is already durable through its re-issued row").toBe(false);
 	});
 
 	it("[RED] a closed-epoch row that is never replaced rolls back at its deadline and is not shown again", () => {
