@@ -99,3 +99,36 @@ it("the application projection order encodes per move independently of the epoch
 		expect(summary[name]!.deep, `${name} per move`).toBeLessThanOrEqual(1);
 	}
 });
+
+it("every extended order equals the full derivation (debug cross-check on)", async () => {
+	const reports: { equal: boolean; appended: number; size: number }[] = [];
+	Reflect.set(globalThis, "__projectionOrderDeltaCheck", (report: { equal: boolean; appended: number; size: number }) => {
+		reports.push(report);
+	});
+	try {
+		const stopped = await runLongRoom(
+			{ app: "grid", host: "node", recipient: "writer", creatorLull: false, epochs: 1, moves: 24 },
+			(creator, writer) => [
+				// As above: the creator issues once (opening admission), the Writer every ordinal.
+				{
+					...creator,
+					issue: (...args: Parameters<RoleEndpoint["issue"]>) =>
+						Number(args[1]) < 1 ? creator.issue(...args) : Promise.resolve(0),
+					seal: async () => Promise.reject(STOP),
+				} as RoleEndpoint,
+				{ ...writer, seal: async () => Promise.reject(STOP) } as RoleEndpoint,
+			]
+		).then(
+			() => new Error("PROJECTION_DELTA_SEAL_NOT_REACHED"),
+			(error: unknown) => error
+		);
+		if (stopped !== STOP && (stopped as { cause?: unknown } | undefined)?.cause !== STOP)
+			throw new Error("PROJECTION_DELTA_CROSS_CHECK_RUN_FAILED", { cause: stopped });
+	} finally {
+		Reflect.deleteProperty(globalThis, "__projectionOrderDeltaCheck");
+	}
+	console.info(`PROJECTION_ORDER_CROSS_CHECKS ${JSON.stringify({ checks: reports.length, largest: Math.max(...reports.map((report) => report.size)) })}`);
+	// Both roles extend their order at least once per Writer move after the first few.
+	expect(reports.length).toBeGreaterThanOrEqual(24);
+	expect(reports.every((report) => report.equal)).toBe(true);
+});
