@@ -27,7 +27,8 @@
 // request with the blind push. A restart on an old build drops the connection: capability is relearned.
 //
 // Modes (init*): proposal (the fix, peers on either build; proposalNew: both new); summaryToOld (a summary
-// to any peer); capabilityKept (capability survives a reconnect to a downgraded peer); today (full answer, blind push, signature check first); finalOnAnyDrop (a
+// to any peer); capabilityKept (capability survives a reconnect to a downgraded peer); rangeOffByOne (the
+// owed rows' range read starts one sequence late); today (full answer, blind push, signature check first); finalOnAnyDrop (a
 // transient drop recorded in the memo); contentMsgId (the network drops a re-send as a duplicate of an earlier
 // copy by content id); anchorIgnored (the answer ignores the summary's epoch); noAskBack (no blind push and no
 // ask-back); noCheckpoints (the summary is the current frontier only); verifyFirst (sender fixed, receiver
@@ -37,7 +38,9 @@
 // boundedCopies (no answer re-offers a row of another epoch, or one the requester held before its first row the
 // answering peer lacks: a requester the answering peer is caught up with is answered exactly), receiverCapped
 // (no signature check for a copy whose verdict is final at the receiver), exchangeComplete (rows a requester
-// holds that the answering peer lacks are asked for in the same exchange).
+// holds that the answering peer lacks are asked for in the same exchange), rangeEqualsWalk (a summarized
+// answer's sequence-range read returns exactly the rows the prefix walk would). boundedCopies and the
+// excused count apply to summarized answers; a plain answer (to or from an old peer) is today's.
 module deliveryReoffer {
 	pure val PEERS = Set(0, 1)
 	// Rows 0 and 1 the creator's, 2 and 3 the member's (3 on the creator's 1), all epoch 0 but 4 (epoch 1).
@@ -67,6 +70,13 @@ module deliveryReoffer {
 		log.indices().filter(j => log.indices().forall(k => k > j or journal.contains(log[k]))).map(j => log[j])
 
 	// summarized: the request carries the summary (a plain request is answered with the whole journal).
+	// Track 51 (g): the rows a summarized answer reads by journal sequence. `log` is the answering plane's
+	// journal in sequence order (a row is journaled as it is admitted); `owedIdx` the sequences its summary
+	// cover leaves owed; each run is read from `afterSequence: start - 1` (rangeOffByOne: from `start`, so
+	// every row comes from one sequence later).
+	pure def rangeRows(log: List[int], owedIdx: Set[int], shift: int): Set[int] =
+		owedIdx.filter(i => i + shift < log.length()).map(i => log[i + shift])
+
 	type Request = { to: int, from: int, epoch: int, seen: Set[int], log: List[int], kind: str, summarized: bool }
 
 	// Builds (track 51 h): "new" understands a summarized request; "old" (before track 51 f) answers only
@@ -104,6 +114,7 @@ module deliveryReoffer {
 	var emptyAnswer: bool
 	var otherEpochSkip: bool
 	var legacyServed: bool
+	var rangeMismatch: bool
 
 	action initMode(m: str): bool = all {
 		mode' = m,
@@ -116,6 +127,7 @@ module deliveryReoffer {
 		published' = Set(), queue' = Set(), requests' = 0,
 		wasted' = 0, verifyFinal' = 0, lost' = 0, unpushed' = 0, excused' = 0, memoHits' = 0,
 		repaired' = false, askedBack' = false, emptyAnswer' = false, otherEpochSkip' = false, legacyServed' = false,
+		rangeMismatch' = false,
 	}
 	// proposal: each peer on either build; proposalNew: both on this build.
 	action init = initMode("proposal")
@@ -129,6 +141,7 @@ module deliveryReoffer {
 	action initNoCheckpoints = initMode("noCheckpoints")
 	action initSummaryToOld = initMode("summaryToOld")
 	action initCapabilityKept = initMode("capabilityKept")
+	action initRangeOffByOne = initMode("rangeOffByOne")
 
 	// Whether p's next request carries its summary.
 	def summarizes(p: int): bool = version.get(p) == "new" and (mode == "summaryToOld" or capable.get(p))
@@ -184,7 +197,7 @@ module deliveryReoffer {
 			published' = published.union(Set(r)),
 		},
 		mode' = mode, epoch' = epoch, queue' = queue, requests' = requests, wasted' = wasted, unpushed' = unpushed,
-		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed,
+		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
 		version' = version, capable' = capable,
 	}
 
@@ -196,7 +209,7 @@ module deliveryReoffer {
 		mode' = mode, everSent' = everSent, published' = published, queue' = queue, requests' = requests,
 		wasted' = wasted, verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused,
 		memoHits' = memoHits, repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer,
-		otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, version' = version, capable' = capable,
+		otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, version' = version, capable' = capable,
 	}
 
 	// p (re)identifies the other peer on the live connection: it learns what that peer's build advertises.
@@ -205,7 +218,7 @@ module deliveryReoffer {
 		mode' = mode, version' = version, epoch' = epoch, has' = has, log' = log, memo' = memo, dropped' = dropped,
 		everSent' = everSent, published' = published, queue' = queue, requests' = requests, wasted' = wasted,
 		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
-		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
 	}
 
 	// p restarts on an old build under the same peer id (its rows are durable, its memo is not); the
@@ -220,7 +233,7 @@ module deliveryReoffer {
 		mode' = mode, epoch' = epoch, has' = has, log' = log, dropped' = dropped,
 		everSent' = everSent, published' = published, requests' = requests, wasted' = wasted,
 		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
-		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
 	}
 
 	// p asks the other peer. A new p summarizes only to a peer it knows understands a summary (summaryToOld:
@@ -248,7 +261,7 @@ module deliveryReoffer {
 			lost' = lost, verifyFinal' = verifyFinal, memoHits' = memoHits, repaired' = repaired,
 		},
 		mode' = mode, epoch' = epoch, published' = published, wasted' = wasted, excused' = excused,
-		askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed,
+		askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
 		version' = version, capable' = capable,
 	}
 
@@ -260,7 +273,7 @@ module deliveryReoffer {
 		requests' = requests + 1,
 		commit(arriveAll(current, p, only(r), NO_ROWS, false)),
 		mode' = mode, epoch' = epoch, published' = published, queue' = queue, wasted' = wasted, unpushed' = unpushed,
-		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed,
+		excused' = excused, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip, legacyServed' = legacyServed, rangeMismatch' = rangeMismatch,
 		version' = version, capable' = capable,
 	}
 
@@ -277,10 +290,16 @@ module deliveryReoffer {
 		val prior = heldPrefix(q.log, journal)
 		val covered = resolved(headsOf(q.seen), journal).union(if (mode == "noCheckpoints") NO_ROWS else prior)
 		val dropped = q.summarized and version.get(responder) == "old"
+		val responderLog = log.get(responder)
+		val owedIdx = responderLog.indices().filter(i => not(covered.contains(responderLog[i])))
+		// The prefix walk (every journal row, covered ones skipped) and the sequence-range read.
+		val walk = journal.exclude(covered)
+		val ranged = rangeRows(responderLog, owedIdx, if (mode == "rangeOffByOne") 1 else 0)
+		val ranges = not(dropped) and q.summarized and mode != "today" and (mode == "anchorIgnored" or sameEpoch)
 		val picks =
 			if (dropped) NO_ROWS
 			else if (mode == "today" or not(q.summarized)) journal
-			else if (mode == "anchorIgnored" or sameEpoch) journal.exclude(covered)
+			else if (mode == "anchorIgnored" or sameEpoch) ranged
 			else NO_ROWS
 		val unsent =
 			if (dropped) q.seen.filter(r => epochOf(r) == epoch.get(responder) and not(journal.contains(r))) else NO_ROWS
@@ -302,6 +321,7 @@ module deliveryReoffer {
 				else excused,
 			// A summarized request is the secondary signal: its sender understands a summary.
 			capable' = if (q.summarized and not(dropped)) capable.set(responder, true) else capable,
+			rangeMismatch' = (rangeMismatch or (ranges and ranged != walk)),
 			legacyServed' = (legacyServed or (not(q.summarized) and delivered.size() > 0 and
 				(version.get(responder) == "old" or version.get(requester) == "old"))),
 			askedBack' = (askedBack or (q.kind == "reply" and delivered.size() > 0)),
@@ -328,7 +348,8 @@ module deliveryReoffer {
 	val boundedCopies = wasted == 0
 	val receiverCapped = verifyFinal == 0
 	val exchangeComplete = unpushed == 0
-	val all_ = noLostRow and boundedCopies and receiverCapped and exchangeComplete
+	val rangeEqualsWalk = not(rangeMismatch)
+	val all_ = noLostRow and boundedCopies and receiverCapped and exchangeComplete and rangeEqualsWalk
 
 	val someTransientRepaired = repaired
 	val someMemoHit = memoHits > 0

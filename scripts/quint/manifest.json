@@ -9030,6 +9030,16 @@
 						},
 						{
 							"kind": "violate",
+							"init": "initRangeOffByOne",
+							"invariants": [
+								"rangeEqualsWalk",
+								"noLostRow"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
 							"init": "initVerifyFirst",
 							"invariants": [
 								"receiverCapped"
