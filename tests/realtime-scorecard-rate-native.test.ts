@@ -83,6 +83,9 @@ const installMutex = (env.SCORECARD_INSTALL_MUTEX ?? "1") === "1";
 // HARNESS ARTIFACT GUARD: by default every peer gets its own native storage host and directory (separate
 // devices never share SQLite files or a host); "0" restores the fixture's single shared host.
 const separateStorage = (env.SCORECARD_SEPARATE_STORAGE ?? "1") === "1";
+// Move baseline (measure/main-vs-golden-move): MB_PRESENTATION=1 opens every peer with the opt-in presentation
+// overlay (Track G) and records each move's own-overlay and remote-signed-overlay "visible" times.
+const mbPresentation = env.MB_PRESENTATION === "1";
 const lateJoins = (env.SCORECARD_LATE_JOINS ?? "")
 	.split(",")
 	.filter((value) => value.trim() !== "")
@@ -146,6 +149,9 @@ interface IssueRecord {
 	localEpoch?: number;
 	acceptedBy: Record<number, number>;
 	wireBy: Record<number, number>;
+	/** MB_PRESENTATION: the author's own overlay "visible" event, and each other peer's remote-signed overlay "visible". */
+	overlayVisibleAt?: number;
+	overlayBy: Record<number, number>;
 }
 interface RolloverRecord {
 	closing: number;
@@ -198,6 +204,9 @@ it.skipIf(!enabled)(
 		};
 		record(configuration);
 		const network = await nativePlayNetwork(netDelayMs, totalPeers);
+		const mbIssueByKey = new Map<string, IssueRecord>();
+		let mbCpuFrom = 0;
+		let mbCpuTo = 0;
 		const eventLoop = monitorEventLoopDelay({ resolution: 10 });
 		const issues: IssueRecord[] = [];
 		const byKey = new Map<string, IssueRecord>();
@@ -340,7 +349,34 @@ it.skipIf(!enabled)(
 			peerIds: network.peerIds,
 			writers: writers + lateJoins.length,
 			separateStorage,
-			...(lull === "scheduled" ? { sessionOptions: { recoveryPoolScheduledLull: true } } : {}),
+			sessionOptions: (() => {
+				const base: Record<string, unknown> = lull === "scheduled" ? { recoveryPoolScheduledLull: true } : {};
+				if (!mbPresentation) return base as never;
+				// Peers open one at a time in index order: the getter hands each its own observer.
+				let opened = 0;
+				return Object.defineProperty(base, "presentation", {
+					enumerable: true,
+					get: () => {
+						const receiver = opened++;
+						return {
+							onPresentationEvent: (event: {
+								kind: string;
+								at: number;
+								entry: { source: string; operation: Readonly<Record<string, unknown>> };
+							}) => {
+								if (event.kind !== "visible") return;
+								const at = performance.now();
+								const operation = event.entry.operation as { action?: string; id?: string; x?: number };
+								if (operation.action !== "placeBlock") return;
+								const issue = mbIssueByKey.get(`${operation.id}:${operation.x}`);
+								if (issue === undefined) return;
+								if (issue.peer === receiver && event.entry.source === "local") issue.overlayVisibleAt ??= at;
+								else if (issue.peer !== receiver) issue.overlayBy[receiver] ??= at;
+							},
+						};
+					},
+				}) as never;
+			})(),
 			onSign: (index) => bump(index === 0 ? "sign.creator" : "sign.member"),
 			onAccepted: (receiver, _digest, author, vertex) => {
 				acceptedVertexCount++;
@@ -642,7 +678,9 @@ it.skipIf(!enabled)(
 				epochAtOffer: epochOf[peer] ?? 0,
 				acceptedBy: {},
 				wireBy: {},
+				overlayBy: {},
 			};
+			mbIssueByKey.set(issue.key, issue);
 			issues.push(issue);
 			byKey.set(issue.key, issue);
 			required(busySlots[peer]).add(slot);
@@ -809,6 +847,7 @@ it.skipIf(!enabled)(
 				}, cpuProfileAtSeconds * 1000);
 			}
 			measuredFrom = performance.now();
+			mbCpuFrom = (process.cpuUsage().user + process.cpuUsage().system) / 1000;
 			durableStart = measuredFrom;
 			durableStop = measuredFrom + maxSeconds * 1000;
 			const completedRollovers = () => rollovers.filter((r) => r.publishEnd !== undefined).length;
@@ -893,6 +932,7 @@ it.skipIf(!enabled)(
 			await Promise.all(joining);
 			durableStop = performance.now();
 			measuredTo = durableStop;
+			mbCpuTo = (process.cpuUsage().user + process.cpuUsage().system) / 1000;
 			record({ kind: "offering-stopped", atMs: measuredTo - t0, offered: issues.length });
 			// Drain: every offered move completes (bounded), then every peer reaches the creator's epoch and
 			// the exact last value of every slot no refusal touched.
@@ -1102,6 +1142,63 @@ it.skipIf(!enabled)(
 			visibleToAllPeersMs: span(peerVisibleAll),
 			acceptedNeverSeenByAllPeers: neverSeenByAll,
 			acceptedBatchVertices: batchedVertices,
+			moveBaseline: (() => {
+				const segment = (
+					list: readonly IssueRecord[],
+					pairs: (issue: IssueRecord) => readonly (readonly [number | undefined, number | undefined])[]
+				) =>
+					percentiles(
+						list.flatMap((issue) =>
+							pairs(issue).flatMap(([a, b]) => (a === undefined || b === undefined ? [] : [b - a]))
+						)
+					);
+				const others = (issue: IssueRecord) =>
+					Array.from({ length: peersCount }, (_, index) => index).filter((index) => index !== issue.peer);
+				const member = acceptedIssues.filter((issue) => issue.peer !== 0);
+				const thirdParties = (issue: IssueRecord) => others(issue).filter((index) => index !== 0);
+				return {
+					presentation: mbPresentation,
+					processCpuMsPerAcceptedMove: (mbCpuTo - mbCpuFrom) / Math.max(1, acceptedIssues.length),
+					processCpuShareOfWall: (mbCpuTo - mbCpuFrom) / Math.max(1e-9, measuredTo - measuredFrom),
+					allMoves: {
+						offerToLocalAccept: segment(acceptedIssues, (i) => [[i.offeredAt, i.completedAt]]),
+						offerToOwnOverlayVisible: segment(acceptedIssues, (i) => [[i.offeredAt, i.overlayVisibleAt]]),
+						offerToPeerOverlayVisible: segment(acceptedIssues, (i) =>
+							others(i).map((index) => [i.offeredAt, i.overlayBy[index]] as const)
+						),
+						offerToPeerAccepted: segment(acceptedIssues, (i) =>
+							others(i).map((index) => [i.offeredAt, i.acceptedBy[index]] as const)
+						),
+						wireToPeerAccepted: segment(acceptedIssues, (i) =>
+							others(i).map((index) => [i.wireBy[index], i.acceptedBy[index]] as const)
+						),
+					},
+					memberMoves: {
+						offerToLocalAccept: segment(member, (i) => [[i.offeredAt, i.completedAt]]),
+						offerToOwnOverlayVisible: segment(member, (i) => [[i.offeredAt, i.overlayVisibleAt]]),
+						offerToCreatorAdmitted: segment(member, (i) => [[i.offeredAt, i.creatorAdmittedAt]]),
+						localAcceptToCreatorAdmitted: segment(member, (i) => [[i.completedAt, i.creatorAdmittedAt]]),
+						wireAtCreatorToCreatorAdmitted: segment(member, (i) => [[i.wireBy[0], i.creatorAdmittedAt]]),
+						creatorAdmittedToThirdPartyAccepted: segment(member, (i) =>
+							thirdParties(i).map((index) => [i.creatorAdmittedAt, i.acceptedBy[index]] as const)
+						),
+						offerToThirdPartyAccepted: segment(member, (i) =>
+							thirdParties(i).map((index) => [i.offeredAt, i.acceptedBy[index]] as const)
+						),
+						offerToThirdPartyOverlayVisible: segment(member, (i) =>
+							thirdParties(i).map((index) => [i.offeredAt, i.overlayBy[index]] as const)
+						),
+						thirdPartyAcceptedBeforeCreatorAdmitted: member.filter((i) =>
+							thirdParties(i).some(
+								(index) =>
+									i.acceptedBy[index] !== undefined &&
+									i.creatorAdmittedAt !== undefined &&
+									(i.acceptedBy[index] as number) < i.creatorAdmittedAt
+							)
+						).length,
+					},
+				};
+			})(),
 			rolloverPhases,
 			counts: (() => {
 				const byPhase = Object.fromEntries([...counts].map(([name, row]) => [name, row]));
@@ -1266,6 +1363,9 @@ it.skipIf(!enabled)(
 						creatorAdmittedAt: issue.creatorAdmittedAt === undefined ? null : issue.creatorAdmittedAt - t0,
 						acceptedBy: Object.fromEntries(Object.entries(issue.acceptedBy).map(([k, v]) => [k, v - t0])),
 						inWindow: issue.completedAt === undefined ? null : inWindow(issue),
+						wireBy: Object.fromEntries(Object.entries(issue.wireBy).map(([k, v]) => [k, v - t0])),
+						overlayVisibleAt: issue.overlayVisibleAt === undefined ? null : issue.overlayVisibleAt - t0,
+						overlayBy: Object.fromEntries(Object.entries(issue.overlayBy).map(([k, v]) => [k, v - t0])),
 					})
 				)
 				.join("\n") + "\n"
