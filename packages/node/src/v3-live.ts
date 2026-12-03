@@ -3275,6 +3275,9 @@ interface V3PlaneRegistration {
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
 	 * Bounded (FINAL_INGRESS_VERDICT_LIMIT, oldest first out); released with the plane. */
 	finalIngressVerdicts?: Map<string, ExtractAdmittedReceivedVertexFailureReason>;
+	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
+	 * recordRetainedCheckpoint). Bound to the index they were read from. */
+	retainedCheckpoints?: RetainedCheckpoints;
 	snapshotReadiness?: Readonly<{
 		readonly owner: SnapshotQuarantineStore<SnapshotVerificationReceipt>;
 		read(): Promise<SnapshotRecoveryOwnerStatus>;
@@ -8696,6 +8699,7 @@ async function handleV3IngressWithSource(
 			return false;
 		}
 		registration.epochBytes = updatedEpochBytes;
+		recordRetainedCheckpoint(registration);
 	} catch {
 		if (reservation !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("graph-rejected");
@@ -17738,6 +17742,7 @@ async function finishCommittedLocalVertex(
 		const outcome = registration.index.append(authenticated.digest, authenticated.vertex, authenticated.byteCharge);
 		if (outcome !== undefined) return committedFailure("graph-rejected", "v3 local issue graph is at capacity");
 		registration.epochBytes = updatedEpochBytes;
+		recordRetainedCheckpoint(registration);
 	} catch {
 		return committedFailure("graph-rejected", "v3 local issue graph append failed");
 	}
@@ -27139,8 +27144,9 @@ export function republishV3RetainedTo(
 /**
  * Track 51 (f): what a peer's live plane holds, sent with its retained-history request so the answer
  * re-offers only rows it can still admit. `anchor` is the plane's anchor digest: every row of another
- * anchor is refused there for good. `heads` is the plane's frontier: its admitted rows are exactly the
- * heads and their ancestors, because a row is admitted only after its dependencies.
+ * anchor is refused there for good. `heads` are rows the plane admitted: its current frontier first, then
+ * the frontiers it had earlier (its checkpoints). The plane holds every head and its ancestors, because a
+ * row is admitted only after its dependencies; the current frontier alone resolves to all it holds.
  */
 export interface V3RetainedSummary {
 	readonly anchor: string;
@@ -27151,6 +27157,69 @@ export interface V3RetainedSummary {
 export const V3_RETAINED_SUMMARY_MAX_HEADS = 64;
 
 const LOWER_HEX_DIGEST = /^[0-9a-f]{64}$/u;
+
+interface RetainedCheckpoint {
+	/** The index size (admitted rows, anchor included) when this frontier was current. */
+	readonly count: number;
+	readonly tips: readonly string[];
+}
+
+interface RetainedCheckpoints {
+	readonly index: CausalityIndex;
+	readonly list: readonly RetainedCheckpoint[];
+}
+
+/**
+ * Whether the checkpoint taken at admission `count` is kept once the index holds `size` rows. A count's
+ * lowest set bit is its spacing: kept while younger than twice that. Two checkpoints per spacing (1, 2, 4,
+ * ...) remain, about 2·log2(size) in all, and for any age w at least one is between w and 4w admissions old.
+ * @param count - The checkpoint's admission count (at least 1: the anchor).
+ * @param size - The index size now.
+ * @returns Whether it is kept.
+ */
+function keepRetainedCheckpoint(count: number, size: number): boolean {
+	return size - count < 2 * (count & -count);
+}
+
+/**
+ * Track 51 (f): record the frontier after an admission. A peer that lacks a requester's current frontier
+ * (the requester admitted rows it lacks) cannot resolve it, so the requester's summary also carries
+ * earlier frontiers: one from before the first row the answering peer lacks resolves there, and the
+ * answer re-offers fewer than 4w rows the requester holds, w its admissions since that row, never its
+ * history. Constant work per admission (a filter of about 2·log2(size) entries and the frontier copy).
+ * @param registration - The plane that admitted a row.
+ */
+function recordRetainedCheckpoint(registration: V3PlaneRegistration): void {
+	const index = registration.index;
+	const size = index.size;
+	const previous = registration.retainedCheckpoints;
+	const list =
+		previous?.index === index ? previous.list.filter((checkpoint) => keepRetainedCheckpoint(checkpoint.count, size)) : [];
+	list.push(ObjectFreeze({ count: size, tips: index.tips() }));
+	registration.retainedCheckpoints = { index, list };
+}
+
+/**
+ * The summary heads of a plane: its frontier, then its checkpoints newest first, at most
+ * V3_RETAINED_SUMMARY_MAX_HEADS (a frontier wider than that is not summarized).
+ * @param registration - The plane.
+ * @returns The heads, or undefined.
+ */
+function retainedSummaryHeads(registration: V3PlaneRegistration): readonly string[] | undefined {
+	const tips = registration.index.tips();
+	if (tips.length === 0 || tips.length > V3_RETAINED_SUMMARY_MAX_HEADS) return undefined;
+	const heads = new Set(tips);
+	const checkpoints = registration.retainedCheckpoints;
+	if (checkpoints?.index === registration.index) {
+		for (let position = checkpoints.list.length - 1; position >= 0; position--) {
+			for (const tip of (checkpoints.list[position] as RetainedCheckpoint).tips) {
+				if (heads.size >= V3_RETAINED_SUMMARY_MAX_HEADS) return [...heads];
+				heads.add(tip);
+			}
+		}
+	}
+	return [...heads];
+}
 
 function copiedRetainedSummary(summary: unknown): V3RetainedSummary | undefined {
 	if (summary === undefined || summary === null || typeof summary !== "object") return undefined;
@@ -27174,7 +27243,9 @@ export function readV3RetainedSummary(handle: V3PlaneHandle): V3RetainedSummary 
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed")
 		return undefined;
-	return copiedRetainedSummary({ anchor: registration.payload.provenance.anchorDigest, heads: registration.index.tips() });
+	const heads = retainedSummaryHeads(registration);
+	if (heads === undefined) return undefined;
+	return copiedRetainedSummary({ anchor: registration.payload.provenance.anchorDigest, heads });
 }
 
 /**
@@ -27198,7 +27269,8 @@ export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3Retained
  * to it: a requester on another anchor refuses each for good, so the journal is skipped whole. On the same
  * anchor a row is skipped when the requester admitted it: it is one of the requester's heads known
  * here or an ancestor of one (the index's exact ancestry). A head unknown here covers nothing here
- * (it is asked back). Rows the requester holds only as pending, or dropped, stay in the answer.
+ * (it is asked back); the requester's earlier checkpoints, admitted here, cover what it held then.
+ * Rows the requester holds only as pending, or dropped, stay in the answer.
  * @param registration - The answering plane.
  * @param summary - The requester's summary.
  * @returns The skip rule.
@@ -27215,8 +27287,8 @@ function retainedSummaryCover(
 	const index = registration.index;
 	const known = summary.heads.filter((head) => index.has(head));
 	const tips = index.tips();
-	// The requester's frontier is this plane's own: it holds every row admitted here.
-	const same = known.length === summary.heads.length && tips.length === known.length && tips.every((tip) => known.includes(tip));
+	// Every frontier row of this plane is one the requester holds: it holds every row admitted here.
+	const same = tips.every((tip) => known.includes(tip));
 	return ObjectFreeze({
 		wholeJournal: false,
 		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
