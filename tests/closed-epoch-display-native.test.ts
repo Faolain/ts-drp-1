@@ -11,6 +11,7 @@
 // Model: packages/node/formal/closed-epoch-display.qnt.
 //
 // Genuine SQLite, Ed25519, room owners, floor and creator material server.
+import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
@@ -20,6 +21,16 @@ import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
+});
+
+// Ed25519 checks made by the display path (attributed by stack), computed or answered by the exact-byte memo.
+let displayVerifies = 0;
+observeEd25519Verifications(() => {
+	const limit = Error.stackTraceLimit;
+	Error.stackTraceLimit = 80;
+	const stack = new Error().stack ?? "";
+	Error.stackTraceLimit = limit;
+	if (stack.includes("speculateOnPlane")) displayVerifies += 1;
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -113,4 +124,47 @@ it("[RED] a Writer's move made during the creator's seal and adoption is shown o
 	creator.inject(duringSeal, 1);
 	await sleep(500);
 	expect(remote("visible", sealMove).length, "no second show").toBe(1);
+}, 600_000);
+
+it("[RED] a re-delivered closed-epoch row the creator already shows costs no signature check", async () => {
+	const events: Event[] = [];
+	const fixture = await readinessHoldRoom({ writers: 1 });
+	const creator = await fixture.open(0, { presentation: (event) => events.push(event as Event) });
+	const writer = await fixture.open(1);
+	const moves = async (after: number | null): ReturnType<typeof fixture.publishedAfter> =>
+		(await fixture.publishedAfter(1, after)).filter((row) => !isControl(row));
+	const shown = (): number =>
+		events.filter((event) => event.kind === "visible" && event.entry.source === "remote-signed").length;
+
+	await writer.room.issue({ action: "placeBlock", id: "writer-0", kind: "stone", x: 2, y: 0 });
+	const before = await fixture.publishedAfter(1, null);
+	const last = before.findLastIndex((row) => !isControl(row));
+	await creator.receive(before.slice(0, last + 1), 1);
+	creator.inject(before.slice(last + 1), 1);
+	let cursor = required(before.at(-1)).commit.authorSequence;
+
+	const sealed = await creator.room.sealEpoch();
+	expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
+	await writer.room.issue({ action: "placeBlock", id: "writer-1", kind: "gold", x: 2, y: 1 });
+	const duringSeal = await moves(cursor);
+	expect(duringSeal.length).toBe(1);
+	cursor = required((await fixture.publishedAfter(1, cursor)).at(-1)).commit.authorSequence;
+	const firstCopy = displayVerifies;
+	creator.inject(duringSeal, 1);
+	await sleep(500);
+	expect(shown(), "the seal-time move is shown").toBe(1);
+	expect(displayVerifies - firstCopy, "its first copy is authenticated for display").toBeGreaterThan(0);
+
+	// Re-deliveries during the seal and after the adoption: the overlay already shows the row.
+	const sealCopies = displayVerifies;
+	for (let copy = 0; copy < 4; copy++) creator.inject(duringSeal, 1);
+	await sleep(500);
+	expect(displayVerifies - sealCopies, "re-delivered during the seal: no signature check").toBe(0);
+	await creator.room.adoptCreatorSuccessor();
+	expect(creator.room.authority()?.epoch).toBe(1);
+	const adoptCopies = displayVerifies;
+	for (let copy = 0; copy < 4; copy++) creator.inject(duringSeal, 1);
+	await sleep(500);
+	expect(displayVerifies - adoptCopies, "re-delivered after the adoption: no signature check").toBe(0);
+	expect(shown(), "still shown once").toBe(1);
 }, 600_000);
