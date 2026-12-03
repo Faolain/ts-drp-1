@@ -8768,7 +8768,7 @@ async function handleV3IngressWithSource(
 	let disposition: Awaited<ReturnType<V3AdmittedVertexSink>> = undefined;
 	try {
 		await custody?.check();
-		disposition = await moveTraced(traceLocalPeer(registration), () => [authenticated.digest], "live.ingress.deliver-room", "cpu", undefined, () =>
+		disposition = await moveTraced(traceLocalPeer(registration), () => [authenticated.digest], "live.ingress.deliver-room", "cpu", undefined, async () =>
 			registration.onAdmittedVertex(delivery));
 	} catch {
 		ingressFailureLog("sink-rejected");
