@@ -385,10 +385,11 @@ test("journal syntax owner releases its private encoded plan even when an ended 
 	} finally {await rm(directory, {recursive: true, force: true});}
 });
 
-test("journal source-bound append retains independent complete CAS postwrite and readback captures", async () => {
+test("journal source-bound append derives its CAS postwrite image from the verified rows and reads it back without a scan", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-capture-"));
 	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
 	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+	let closed = false;
 	try {
 		succeed(await store.installGenesis(current.install));
 		const before = must(await store.readRetirementImage(selector));
@@ -403,16 +404,28 @@ test("journal source-bound append retains independent complete CAS postwrite and
 			result = await store.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator", authorSequence: 0,
 				vertexDigest: "a".repeat(64), expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}});
 		} finally { nativeSpy.mockRestore(); }
-		// BOTH tables, on the postwrite and readback captures. The CAS precheck reads no row: the point
-		// read above verified these committed rows, and the connection's currency (data_version,
-		// total_changes(), schema_version) is unchanged since, so its remembered image is current.
-		expect(nativeReads).toBe(4);
+		// No whole-table read. The CAS precheck reads no row: the point read above verified these committed
+		// rows, and the connection's currency (data_version, total_changes(), schema_version) is unchanged
+		// since, so its remembered image is current. The postwrite image is that verified preimage plus the
+		// appended row and its header, each read back by primary key, because the connection's change count
+		// moved by exactly the append's own writes (decision row 128). After COMMIT nothing else changed, so
+		// the readback answers from it. The image itself is compared with a fresh full read below, and
+		// journal-append-postimage.test.ts compares every derivation with a full capture in debug mode.
+		expect(nativeReads).toBe(0);
 		const after = must(await store.readRetirementImage(selector));
 		expect(result.ok).toBe(true);
 		if (!result.ok) throw new Error("source-bound append refused");
 		expect(result.nativeImage).toEqual({imageDigest: after.image.imageDigest, controlBytes: null});
 		expect(after.image.rowCount).toBe(1);
-	} finally { await store.close(); await rm(directory, {recursive: true, force: true}); }
+		// A new connection has no remembered image: it scans and captures every row from scratch.
+		await store.close(); closed = true;
+		const fresh = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
+		try {
+			const recaptured = must(await fresh.readRetirementImage(selector));
+			expect(recaptured.image).toEqual(after.image);
+			expect(recaptured.canonicalRows).toEqual(after.canonicalRows);
+		} finally { await fresh.close(); }
+	} finally { if (!closed) await store.close(); await rm(directory, {recursive: true, force: true}); }
 });
 
 test("journal source-bound append refuses an oversized actual postwrite image before commit and can continue", async () => {

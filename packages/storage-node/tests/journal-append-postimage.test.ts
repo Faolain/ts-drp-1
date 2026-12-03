@@ -122,3 +122,54 @@ describe("source-bound journal append work is independent of the journal's lengt
 		expect(large.append.imageHash).toBeLessThanOrEqual(1);
 	});
 });
+
+describe("a derived append postimage equals a full native capture", () => {
+	test("appends across two scopes (the older scope's row lands before the newer scope's rows) cross-check in full", async () => {
+		const { journalAppendImageCounts } = await import("../src/live-journal.js");
+		const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-append-crosscheck-"));
+		const old = anchorMaterial(0),
+			current = anchorMaterial(1),
+			selector = { objectId: current.scope.objectId };
+		const store = createNodeDurableLiveJournalStore({ primaryFilename: join(directory, "journal.sqlite") });
+		if (!store.readRetirementImage || !store.acquireRetirementControl) throw new Error("journal retirement unavailable");
+		const readImage = store.readRetirementImage.bind(store);
+		const previous = process.env.TS_DRP_DEBUG_RESIDUAL_IMAGE;
+		process.env.TS_DRP_DEBUG_RESIDUAL_IMAGE = "1";
+		try {
+			expect(await store.installGenesis(old.install)).toMatchObject({ ok: true });
+			for (let ordinal = 0; ordinal < 3; ordinal++)
+				expect(await store.appendAccepted({ scope: old.scope, sourceKind: "local-issued", author: "creator",
+					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "0") })).toMatchObject({ ok: true });
+			expect(await store.installEpochAnchor(current.install)).toMatchObject({ ok: true });
+			for (let ordinal = 0; ordinal < 2; ordinal++)
+				expect(await store.appendAccepted({ scope: current.scope, sourceKind: "local-issued", author: "creator",
+					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "1") })).toMatchObject({ ok: true });
+			// The store's retirement control is settled; each append also advances it (outside the image).
+			await must(await store.acquireRetirementControl(selector)).release();
+			const sourceBound = async (scope: typeof current.scope, ordinal: number, digit: string) => {
+				const before = must(await readImage(selector));
+				const appended = await store.appendAccepted({ scope, sourceKind: "local-issued", author: "creator",
+					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, digit),
+					expectedNativeImage: { imageDigest: before.image.imageDigest,
+						controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control) } });
+				return appended;
+			};
+			const start = journalAppendImageCounts();
+			const appendedCurrent = await sourceBound(current.scope, 2, "2");
+			expect(appendedCurrent).toMatchObject({ ok: true });
+			const appendedOld = await sourceBound(old.scope, 3, "3");
+			const counts = journalAppendImageCounts();
+			console.info("cross-checked append derivations", JSON.stringify({ start, counts, oldScopeAppend: appendedOld.ok }));
+			// Every derivation was captured in full and compared (a divergence throws and the append fails).
+			expect(counts.crossChecked - start.crossChecked).toBe(counts.derived - start.derived);
+			expect(counts.derived - start.derived).toBe(appendedOld.ok ? 2 : 1);
+			const final = must(await readImage(selector));
+			expect(final.image.rowCount).toBe(appendedOld.ok ? 7 : 6);
+		} finally {
+			if (previous === undefined) delete process.env.TS_DRP_DEBUG_RESIDUAL_IMAGE;
+			else process.env.TS_DRP_DEBUG_RESIDUAL_IMAGE = previous;
+			await store.close();
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+});

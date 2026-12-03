@@ -3,6 +3,7 @@ import {
 	type JournalRetirementCapturedFrame,
 	type JournalRetirementDrainItem,
 	journalRetirementImageOfCapturedFrames,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalRetirementControl,
 	type LiveJournalRetirementImage,
 	type LiveJournalScope,
@@ -50,6 +51,25 @@ export function journalResidualImageCounts(): JournalResidualImageCounts {
 /** Records one debug-mode cross-check (the caller compared a full capture and validation). */
 export function countResidualCrossCheck(): void {
 	residualWork.crossChecked++;
+}
+
+/** Work counts of source-bound append postimage derivation in this process (decision row 128). Measurement only. */
+export interface JournalAppendImageCounts {
+	/** Postimages derived from the verified preimage plus the append's own two rows. */
+	readonly derived: number;
+	/** Derivations also captured in full and compared (debug mode). */
+	readonly crossChecked: number;
+}
+const appendWork = { derived: 0, crossChecked: 0 };
+
+/** @returns This process's append-postimage derivation counts so far. */
+export function journalAppendImageCounts(): JournalAppendImageCounts {
+	return Object.freeze({ ...appendWork });
+}
+
+/** Records one debug-mode cross-check of a derived append postimage. */
+export function countAppendCrossCheck(): void {
+	appendWork.crossChecked++;
 }
 
 function frameKey(row: JournalImageRowKey): readonly unknown[] | undefined {
@@ -119,6 +139,98 @@ export function deriveResidual(
 	const image = journalRetirementImageOfCapturedFrames(captured);
 	if (image === undefined) return undefined;
 	residualWork.derived++;
+	return Object.freeze({ rows: Object.freeze(rows), frames: Object.freeze(kept), image });
+}
+
+/** One native row as a capture records it: its private key and its exact frame. */
+export type CapturedJournalRow = Readonly<{ row: JournalImageRowKey; frame: Uint8Array }>;
+
+// SQLite's order of the captured rows (ORDER BY epoch, anchor_digest[, journal_sequence]): integers
+// numerically, text by BINARY collation (its UTF-8 bytes). Undefined for any other value.
+const utf8 = new TextEncoder();
+function compareCapturedKeys(left: readonly unknown[], right: readonly unknown[]): number | undefined {
+	for (let index = 0; index < left.length; index++) {
+		const a = left[index],
+			b = right[index];
+		if (typeof a === "number" && typeof b === "number" && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+			if (a !== b) return a < b ? -1 : 1;
+		} else if (typeof a === "string" && typeof b === "string") {
+			const order = compareBytes(utf8.encode(a), utf8.encode(b));
+			if (order !== 0) return order;
+		} else return undefined;
+	}
+	return 0;
+}
+
+/**
+ * The postimage of a source-bound append (decision row 128): the verified preimage entry with its scope
+ * header row replaced by the header's current row and the appended accepted row inserted in capture order.
+ * The caller proves, inside the append's write transaction, that these two rows are the only image rows
+ * that changed since `entry` was verified (see appendAccepted in live-journal.ts).
+ * @param entry - The entry verified for the rows before the append, in the same transaction.
+ * @param header - The appended row's scope header as captured now.
+ * @param appended - The appended accepted row as captured now.
+ * @returns The postimage, or undefined when the rows are not of the capture's exact shape, the header is
+ * not exactly one of the entry's rows, the appended row's key is already present, or the frames would pass
+ * the capture's frame ceiling (the caller then captures in full). Throws retirement-fenced, as a capture
+ * would, when the postimage passes the image's count or byte bound.
+ */
+export function deriveAppended(
+	entry: Readonly<JournalImageEntry>,
+	header: CapturedJournalRow,
+	appended: CapturedJournalRow
+): DerivedResidual | undefined {
+	const frames = entry.frames;
+	if (frames === undefined || frames.length !== entry.rows.length) return undefined;
+	const headerKey = frameKey(header.row),
+		appendedKey = frameKey(appended.row);
+	if (header.row[0] !== "scopes" || appended.row[0] !== "accepted_entries" || headerKey === undefined ||
+		appendedKey === undefined || headerKey.length !== 3 || appendedKey.length !== 4 ||
+		!headerKey.every((value, index) => value === appendedKey[index]))
+		return undefined;
+	const keys = entry.rows.map(frameKey);
+	let headerAt = -1,
+		insertAt = keys.length,
+		frameBytes = header.frame.byteLength + appended.frame.byteLength,
+		inRows = false;
+	for (let index = 0; index < keys.length; index++) {
+		const key = keys[index],
+			table = entry.rows[index]?.[0];
+		if (key === undefined) return undefined;
+		frameBytes += frames[index]!.byteLength;
+		if (table === "scopes") {
+			// Every scope header precedes every accepted row in a capture.
+			if (inRows) return undefined;
+			if (key.length === 3 && key.every((value, at) => value === headerKey[at])) {
+				if (headerAt !== -1) return undefined;
+				headerAt = index;
+			}
+			continue;
+		}
+		if (table !== "accepted_entries") return undefined;
+		inRows = true;
+		const order = compareCapturedKeys(key, appendedKey);
+		if (order === undefined || order === 0) return undefined;
+		if (order > 0 && insertAt === keys.length) insertAt = index;
+	}
+	if (headerAt === -1 || frameBytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) return undefined;
+	const rows: JournalImageRowKey[] = [],
+		kept: Uint8Array[] = [],
+		captured: JournalRetirementCapturedFrame[] = [];
+	const push = (row: JournalImageRowKey, bytes: Uint8Array, key: readonly unknown[]): void => {
+		rows.push(row);
+		kept.push(bytes);
+		captured.push({ table: row[0] as string, key, bytes });
+	};
+	for (let index = 0; index <= keys.length; index++) {
+		if (index === insertAt) push(appended.row, appended.frame, appendedKey);
+		if (index === keys.length) break;
+		if (index === headerAt) push(header.row, header.frame, headerKey);
+		else push(entry.rows[index]!, frames[index]!, keys[index]!);
+	}
+	const image = journalRetirementImageOfCapturedFrames(captured);
+	if (image === undefined) return undefined;
+	appendWork.derived++;
 	return Object.freeze({ rows: Object.freeze(rows), frames: Object.freeze(kept), image });
 }
 
