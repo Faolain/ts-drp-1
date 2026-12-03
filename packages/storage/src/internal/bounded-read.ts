@@ -947,7 +947,8 @@ export function* boundedRecoveryRoleCurrencySteps(
  * also runs the whole read for every proven answer and refuses on divergence.
  */
 export type RoleRevisionProof = Readonly<{
-	proven: (released: () => boolean) => Promise<boolean>;
+	/** Synchronous, so a whole read it does not replace starts exactly where it always did (inside checkCurrency). */
+	proven: (released: () => boolean) => boolean;
 	crossCheck: boolean;
 }>;
 
@@ -1011,13 +1012,15 @@ export function createBoundedRecoveryRoleRead(
 			);
 			const whole = (): Promise<StoreResult<CurrentRole>> =>
 				check(boundedRecoveryRoleCurrencySteps(baseline), () => released);
-			const verdict = async (): Promise<StoreResult<CurrentRole>> => {
-				if (proof === undefined || !(await proof.proven(() => released))) return whole();
-				if (!proof.crossCheck) return { ok: true, value: Object.freeze({ kind: "current" }) };
-				const recaptured = await whole();
-				return recaptured.ok || recaptured.reason !== "READ_STALE_ROLE_VIEW"
-					? recaptured
-					: { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("ROLE_REVISION_PROOF_DIVERGED") };
+			const verdict = (): Promise<StoreResult<CurrentRole>> => {
+				if (proof === undefined || !proof.proven(() => released)) return whole();
+				if (!proof.crossCheck) return Promise.resolve({ ok: true, value: Object.freeze({ kind: "current" }) });
+				// The proof said unchanged; any whole verdict other than current (or a release/close in between) diverges.
+				return whole().then((recaptured) =>
+					recaptured.ok || recaptured.reason === "READ_RELEASED" || recaptured.reason === "STORE_CLOSED"
+						? recaptured
+						: { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("ROLE_REVISION_PROOF_DIVERGED") }
+				);
 			};
 			try {
 				void verdict().then((result) => {

@@ -689,8 +689,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 									Promise.resolve(this.runBoundedSteps(steps, released, { revision: prove }))
 								),
 							{
-								proven: (released) =>
-									afterBackgroundSlice(() => Promise.resolve(this.revisionProven(provenAt, released))),
+								proven: (released) => this.revisionProven(provenAt, released),
 								crossCheck: REVISION_CROSS_CHECK,
 							}
 						),
