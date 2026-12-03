@@ -5185,15 +5185,24 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const presentSignedIngress = (plane: V3PlaneHandle, message: Message): void => {
 		presentationHook((overlay) => {
-			let speculated = speculateV3IngressVertex({ plane, message });
+			// The overlay's memo comes before any signature check: a re-delivered row it already shows or
+			// withdrew is refused as "known" for the cost of one hash.
+			const known = (vertexDigest: string): boolean => overlay.knowsRemote(vertexDigest);
+			let speculated = speculateV3IngressVertex({ plane, message, known });
 			// Decision row 126: a row the active plane will not queue (its seal began, or the row is anchored
 			// to the just-closed epoch) is shown when the sealed creator plane it was signed for authenticates
 			// it and has not admitted it.
 			let closedEpoch = false;
-			if (!speculated.ok && speculated.reason !== "admitted" && speculated.reason !== "not-application") {
+			if (
+				!speculated.ok &&
+				speculated.reason !== "admitted" &&
+				speculated.reason !== "not-application" &&
+				speculated.reason !== "known"
+			) {
 				for (const sealed of [plane, sealedDisplayPlane]) {
 					if (sealed === undefined) continue;
-					const fromSealed = speculateV3SealedIngressVertex({ plane: sealed, message });
+					const fromSealed = speculateV3SealedIngressVertex({ plane: sealed, message, known });
+					if (!fromSealed.ok && fromSealed.reason === "known") break;
 					if (!fromSealed.ok) continue;
 					speculated = fromSealed;
 					closedEpoch = true;

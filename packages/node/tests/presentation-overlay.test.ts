@@ -643,6 +643,7 @@ describe("presentation isolation", () => {
 			"overlay.durableRefused() -> ArrowFunction",
 			"overlay.epochChanged() -> ArrowFunction",
 			"overlay.hasRemoteSigned() -> !speculated.ok ||",
+			"overlay.knowsRemote() -> ArrowFunction",
 			"overlay.settleLocal() -> ArrowFunction",
 			"presentation = createPresentationOverlay<Projection>(",
 			"presentation === undefined",
@@ -742,6 +743,7 @@ describe("presentation isolation", () => {
 			authorization: { kind: "latched-acl" },
 			index: { has: () => false },
 		});
+		let extracted = 0;
 		const bindings = {
 			ObjectFreeze: Object.freeze,
 			v3HandleRegistrations: new Map([["plane", registration]]),
@@ -755,7 +757,11 @@ describe("presentation isolation", () => {
 				encode: () => ({ finish: () => Uint8Array.of(3) }),
 			},
 			sameBytes: () => true,
-			extractAuthorizedV3Vertex: () => ({ ok: true, vertex: admitted }),
+			extractAuthorizedV3Vertex: () => {
+				extracted += 1;
+				return { ok: true, vertex: admitted };
+			},
+			digestReceivedVertexPreimage: () => new Uint8Array(32).fill(7),
 			resolveV3AuthorizedAuthor: () => ({ bytes: new Uint8Array(32), format: "raw" }),
 			lowerHexDigest: () => "07".repeat(32),
 			isControlOperation: () => false,
@@ -770,6 +776,16 @@ describe("presentation isolation", () => {
 		// A real close (not a maintenance boundary) is not speculated, matching the ingress drop rule.
 		const closing = speculate.call(undefined, { plane: "missing", message });
 		expect(closing).toEqual({ ok: false, reason: "inactive" });
+		// A row the overlay's memo names is refused before the signature check (decision row 126); one it
+		// does not name is checked as before.
+		const checks = extracted;
+		expect(speculate({ plane: "plane", message, known: (vertexDigest: string) => vertexDigest === "07".repeat(32) })).toEqual({
+			ok: false,
+			reason: "known",
+		});
+		expect(extracted, "no signature check for a known row").toBe(checks);
+		expect(speculate({ plane: "plane", message, known: () => false })).toMatchObject({ ok: true });
+		expect(extracted).toBe(checks + 1);
 	});
 
 	it("accepts intents only from mapped peers, as display entries that cannot carry a vertex", async () => {
@@ -1006,6 +1022,27 @@ describe("closed-epoch display", () => {
 		const last = h.events.at(-1);
 		expect(last?.kind === "rolled-back" && last.reason).toBe("unconfirmed");
 		expect(show(h, row)).toBe(false);
+	});
+
+	it("the display memo names exactly the rows a verified copy would show nothing new for, by row, never by author", () => {
+		const h = harness("local", 10_000);
+		const row = vertex("peer", 4, op("x", 1), 0);
+		const sibling = vertex("peer", 5, op("y", 2), 0);
+		expect(h.overlay.knowsRemote(row.digest), "never shown: checked").toBe(false);
+		expect(show(h, row)).toBe(true);
+		expect(h.overlay.knowsRemote(row.digest), "shown").toBe(true);
+		expect(show(h, row), "a shown row shows nothing new").toBe(false);
+		expect(h.overlay.knowsRemote(sibling.digest), "another row of the same author is checked").toBe(false);
+		h.seal();
+		const replacement = replacementOf(row, 8, 1);
+		h.admit(
+			[replacement],
+			undefined,
+			new Map([[replacement.digest, { sourceDigest: row.digest, fromIntent: 0, throughIntent: 1 }]])
+		);
+		expect(h.overlay.knowsRemote(row.digest), "withdrawn").toBe(true);
+		expect(show(h, row), "a withdrawn row shows nothing new").toBe(false);
+		expect(show(h, sibling), "the sibling still shows").toBe(true);
 	});
 
 	it("a row shown without closedEpoch still rolls back at the epoch change, and a closed-epoch row two epochs back too", () => {

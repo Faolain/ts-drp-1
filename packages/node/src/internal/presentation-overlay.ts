@@ -177,6 +177,8 @@ export interface PresentationOverlay<Projection> {
 	projection(): Projection;
 	subscribe(listener: (event: V3RoomPresentationEvent) => void): () => void;
 	hasRemoteSigned(vertexDigest: string): boolean;
+	/** Whether a remote signed row with this digest is shown or was withdrawn (shown by a verified copy). */
+	knowsRemote(vertexDigest: string): boolean;
 }
 
 const DEFAULT_MAX_PENDING_ENTRIES = 256;
@@ -774,6 +776,9 @@ export function createPresentationOverlay<Projection>(input: {
 		},
 		hasRemoteSigned(vertexDigest) {
 			return entries.has(`vertex:${vertexDigest}`);
+		},
+		knowsRemote(vertexDigest) {
+			return entries.has(`vertex:${vertexDigest}`) || settledRemote.has(vertexDigest);
 		},
 	};
 	return overlay;
