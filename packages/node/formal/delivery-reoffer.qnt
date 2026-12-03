@@ -85,9 +85,11 @@ module deliveryReoffer {
 
 	// Track 51 (i): an answering plane's boundary for one requester (two peers: one per answering peer). `upTo`:
 	// the journal length at its last summarized answer to it; `owed`: the sequences below `upTo` that answer left
-	// owed; `heads`: the frontier of what the requester's summary covered then. The next answer reuses it only
-	// on the same plane, and only while the new summary still covers those heads (covered rows stay covered:
-	// a cover is closed under ancestry); it then checks the owed sequences and the rows journaled since.
+	// owed; `heads`: the heads the requester's summary listed then (its frontier and the checkpoints it
+	// resolves to here). The next answer reuses it only on the same plane, and only while each of those heads
+	// is still listed by the new summary or covered by it (covered rows stay covered: a cover is closed under
+	// ancestry, and a listed head covers what it covered); it then checks the owed sequences and the rows
+	// journaled since. Only the heads the new summary dropped need a lookup.
 	type Boundary = { set: bool, epoch: int, upTo: int, owed: Set[int], heads: Set[int] }
 	type Delta = { b: int -> Boundary, mismatch: bool, reused: bool, reset: bool }
 	pure val NO_BOUNDARY: Boundary = { set: false, epoch: 0, upTo: 0, owed: ROWS.filter(_ => false), heads: NO_ROWS }
@@ -336,7 +338,8 @@ module deliveryReoffer {
 		// heads; otherwise the full scan.
 		val b = delta.b.get(responder)
 		val usable = b.set and b.epoch == epoch.get(responder) and b.upTo <= responderLog.length()
-		val regressed = not(b.heads.forall(h => covered.contains(h)))
+		val listed = headsOf(q.seen).union(headsOf(prior))
+		val regressed = not(b.heads.forall(h => listed.contains(h) or covered.contains(h)))
 		val reuse = usable and (mode == "staleBoundary" or not(regressed))
 		val since = responderLog.indices().filter(i => i >= b.upTo and mode != "frozenBoundary")
 		val candidates = if (reuse) b.owed.union(since) else responderLog.indices()
@@ -378,7 +381,7 @@ module deliveryReoffer {
 			rangeMismatch' = (rangeMismatch or (ranges and ranged != walk)),
 			delta' = if (ranges) {
 					b: delta.b.set(responder,
-						{ set: true, epoch: epoch.get(responder), upTo: responderLog.length(), owed: deltaIdx, heads: headsOf(covered) }),
+						{ set: true, epoch: epoch.get(responder), upTo: responderLog.length(), owed: deltaIdx, heads: listed }),
 					mismatch: delta.mismatch or deltaIdx != owedIdx,
 					reused: delta.reused or (reuse and b.upTo > 0 and deltaIdx.size() > 0),
 					reset: delta.reset or (usable and regressed),
