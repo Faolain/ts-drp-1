@@ -1420,6 +1420,95 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-consumed-drain.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryConsumedDrain",
+					"step": "step",
+					"tests": [
+						"fixFirstAppendTest",
+						"fixAckThenAppendsTest",
+						"fixAckAloneRefusedTest",
+						"fixRunningDrainRefusedTest",
+						"fixForeignDecisionRefusedTest",
+						"fixForeignShedRefusedTest",
+						"exactRefusesTheFirstAppendTest",
+						"anyControlAcceptsAForeignDecisionTest",
+						"overShedAcceptsAForeignShedTest",
+						"priorShedRefusesTheFirstAppendTest",
+						"incompleteAcceptsADrainThatRanAfterTheCaptureTest",
+						"ackRowsMissesTheLeakedWitnessTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initExact",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyControl",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOverShed",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPriorShed",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIncomplete",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAckRows",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedConsumedQuote"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedAckThenAppend"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-ordinary-backlog.qnt",
 			"modules": [
 				{
