@@ -8534,6 +8534,73 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/signing-image-revision-memo.qnt",
+			"modules": [
+				{
+					"main": "signingImageRevisionMemo",
+					"step": "step",
+					"tests": [
+						"fixAnswersFromMemoTest",
+						"fixReloadsAfterOtherCommitTest",
+						"fixReloadsAfterRollbackTest",
+						"fixReloadsAfterReopenTest",
+						"txnLoadsPerReadTest",
+						"noRevisionAnswersStaleTest",
+						"keepOnReopenAnswersStaleTest",
+						"writeTxnAnswersRolledBackTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"loadsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"loadsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnReopen",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initWriteTxn",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"loadsBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/revision-proven-read-memo.qnt",
 			"modules": [
 				{
