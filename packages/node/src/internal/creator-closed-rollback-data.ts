@@ -18013,9 +18013,11 @@ function composeProspectiveCreatorMaintenanceComposition(
 				closure: liveRefs,
 				state: "Adopted",
 			};
+		// The future body's rows (the reader's frozen rows, the superseded current copy and the new Q and L)
+		// are never assigned into; frozen, each is measured once per composition (row 125).
 		const bodyRows: readonly unknown[] = preclose
 			? currentRows
-			: [...currentRows.map((row) => (row === current ? { ...row, state: "Superseded" } : row)), q, l];
+			: freezeMaintenanceSizing([...currentRows.map((row) => (row === current ? { ...row, state: "Superseded" } : row)), q, l]);
 		// Correlate a fresh ordinary source with its original native Q/P advance,
 		// rather than treating CURRENT authentication material as timeless debt.
 		const futureRoles = captureCreatorSnapshotRecoveryRoles(cut.recoveryRoles);
@@ -19949,13 +19951,13 @@ function composeProspectiveCreatorMaintenanceComposition(
 					add(evidencePlan);
 					for (let batch = 0; batch <= Math.ceil(evidenceEntries.length / SIGNING_DETAIL_RETIREMENT_BATCH_ROWS); batch++) {
 						const cursor = Math.min(evidenceEntries.length, batch * SIGNING_DETAIL_RETIREMENT_BATCH_ROWS);
-						signingCompleted = signingRetirementDrainFields(
+						signingCompleted = freezeMaintenanceSizing(signingRetirementDrainFields(
 							{ ...signingCompleted, revision: Number(signingCompleted.revision) },
 							evidencePlan,
 							cursor,
 							batch,
 							digest
-						);
+						));
 						signingControls(signingCompleted, true);
 					}
 					maintenanceParticipants[3] = signingCompleted;
@@ -20052,13 +20054,13 @@ function composeProspectiveCreatorMaintenanceComposition(
 							batch++
 						) {
 							const cursor = Math.min(selectedEntries.length, batch * SIGNING_DETAIL_RETIREMENT_BATCH_ROWS);
-							summaryProgress = signingRetirementDrainFields(
+							summaryProgress = freezeMaintenanceSizing(signingRetirementDrainFields(
 								{ ...summaryProgress, revision: Number(summaryProgress.revision) },
 								summaryPlan,
 								cursor,
 								batch,
 								digest
-							);
+							));
 							signingControls(summaryProgress, true);
 						}
 						maintenanceParticipants[3] = summaryProgress;
@@ -20330,6 +20332,7 @@ function composeProspectiveCreatorMaintenanceComposition(
 							domains: generationDomains,
 							generationSource: source,
 						});
+						freezeMaintenanceSizing(normalized);
 						const sourceCarrier = maintenanceCanonicalWidth(
 							// Original install sourceBytes uses closedGenerationPostRows;
 							// the full BEFORE census remains in sourcePhysicalWidths/partition.
