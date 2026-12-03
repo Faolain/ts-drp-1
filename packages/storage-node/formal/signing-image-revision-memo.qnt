@@ -117,7 +117,7 @@ module signingImageRevisionMemo {
       memoValue' = if (remember) visible else memoValue,
       memoAt' = if (remember) revision else memoAt,
       answer' = value,
-      answerCommitted' = writing or (value == committed),
+      answerCommitted' = (writing or (value == committed)),
       mode' = mode, committed' = committed, visible' = visible, writing' = writing, revision' = revision,
       changes' = changes,
     },
