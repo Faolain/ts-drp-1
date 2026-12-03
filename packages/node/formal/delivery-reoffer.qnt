@@ -30,7 +30,8 @@
 // to any peer); capabilityKept (capability survives a reconnect to a downgraded peer); rangeOffByOne (the
 // owed rows' range read starts one sequence late); staleBoundary (an answer reuses its boundary for a requester
 // without checking that the requester's summary still covers what it covered); frozenBoundary (the boundary is
-// not extended by the rows journaled since it was kept); today (full answer, blind push, signature check first); finalOnAnyDrop (a
+// not extended by the rows journaled since it was kept); sameIgnoresTips (an answer treats the requester as holding
+// every row here when its heads are known here, instead of when it holds every frontier row here); today (full answer, blind push, signature check first); finalOnAnyDrop (a
 // transient drop recorded in the memo); contentMsgId (the network drops a re-send as a duplicate of an earlier
 // copy by content id); anchorIgnored (the answer ignores the summary's epoch); noAskBack (no blind push and no
 // ask-back); noCheckpoints (the summary is the current frontier only); verifyFirst (sender fixed, receiver
@@ -158,6 +159,7 @@ module deliveryReoffer {
 	action initRangeOffByOne = initMode("rangeOffByOne")
 	action initStaleBoundary = initMode("staleBoundary")
 	action initFrozenBoundary = initMode("frozenBoundary")
+	action initSameIgnoresTips = initMode("sameIgnoresTips")
 
 	// Whether p's next request carries its summary.
 	def summarizes(p: int): bool = version.get(p) == "new" and (mode == "summaryToOld" or capable.get(p))
@@ -338,7 +340,15 @@ module deliveryReoffer {
 		val reuse = usable and (mode == "staleBoundary" or not(regressed))
 		val since = responderLog.indices().filter(i => i >= b.upTo and mode != "frozenBoundary")
 		val candidates = if (reuse) b.owed.union(since) else responderLog.indices()
-		val deltaIdx = candidates.filter(i => not(covered.contains(responderLog[i])))
+		// A requester whose frontier holds every frontier row of this plane holds every row it admitted: the
+		// owed sequences are the journal rows not admitted here (none in this model), whatever its boundary.
+		// sameIgnoresTips: decided from the requester's heads being known here instead.
+		val sameFrontier =
+			if (mode == "sameIgnoresTips") headsOf(q.seen).forall(h => journal.contains(h))
+			else headsOf(journal).forall(h => headsOf(q.seen).contains(h))
+		val deltaIdx =
+			if (sameFrontier) responderLog.indices().filter(i => not(journal.contains(responderLog[i])))
+			else candidates.filter(i => not(covered.contains(responderLog[i])))
 		val ranged = rangeRows(responderLog, deltaIdx, if (mode == "rangeOffByOne") 1 else 0)
 		val picks =
 			if (dropped) NO_ROWS
