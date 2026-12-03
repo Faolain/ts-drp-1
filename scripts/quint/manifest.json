@@ -8151,7 +8151,9 @@
 						"fixRefusesLostTest",
 						"fixClosesIdleTest",
 						"freshOpensPerAcquisitionTest",
-						"noIdentityReservesOldFileTest"
+						"noIdentityReservesOldFileTest",
+						"fixSurfacesIdleCloseFailureTest",
+						"swallowLosesIdleCloseFailureTest"
 					],
 					"checks": [
 						{
@@ -8174,6 +8176,13 @@
 							"init": "initNoIdentity",
 							"invariants": [
 								"exclusionOnNamedFile"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSwallowAtClose",
+							"invariants": [
+								"noLostCloseFailure"
 							]
 						},
 						{

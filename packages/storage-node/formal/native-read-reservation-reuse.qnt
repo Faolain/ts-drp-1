@@ -17,12 +17,23 @@
 //   noIdentity - broken control: reuses the idle connection without the identity check. After a
 //                replacement it holds exclusion on the old file (violates exclusionOnNamedFile); after
 //                a loss it "reserves" a store that no longer exists instead of refusing.
+//   swallowAtClose - broken control: the fix's reuse, but the owner's close drops a native close
+//                failure of the idle connection (violates noLostCloseFailure).
+//
+// Close failures (owner decision 2026-12-03, decision row 121): an owner that keeps its connection idle
+// closes nothing at a release, so a native close failure can no longer be a release's rejection. It must
+// still surface: the idle connection is closed by the owner's close (or by the acquisition that finds the
+// path names another file), and that close's failure is that operation's rejection. The pre-fix rule
+// closes at every release and surfaces the failure there; a release or a held reservation joined by the
+// owner's close surfaces it the same way, so only the owner's close of the idle connection is at stake.
 //
 // Invariants:
 //   exclusionOnNamedFile - a held reservation excludes writers on exactly the file the path named
 //                          when it was acquired (a lost store is refused, never reserved);
 //   noIdleAfterClose     - no connection outlives the owner's close;
-//   opensBounded         - fresh opens never exceed one plus the path changes (cost: reuse).
+//   opensBounded         - fresh opens never exceed one plus the path changes (cost: reuse);
+//   noLostCloseFailure   - every native close failure surfaces as the rejection of the operation that
+//                          closed the connection (none is dropped).
 module nativeReadReservationReuse {
   pure val MAX_FILES = 3      // replacements are bounded so the state space is finite
   pure val MAX_ACQUIRES = 6
@@ -37,19 +48,23 @@ module nativeReadReservationReuse {
   var opens: int      // fresh opens
   var acquires: int   // acquisition attempts
   var closed: bool
+  var lostFailures: int  // native close failures no operation surfaced
 
   action initWith(m: str): bool = all {
     mode' = m, path' = 1, nextFile' = 2, changes' = 0, idle' = 0, held' = 0, heldPath' = 0, opens' = 0,
-    acquires' = 0, closed' = false,
+    acquires' = 0, closed' = false, lostFailures' = 0,
   }
   action init = initWith("fix")
   action initFresh = initWith("fresh")
   action initNoIdentity = initWith("noIdentity")
+  action initSwallowAtClose = initWith("swallowAtClose")
+  // The fix's reuse rule; the swallow control differs only at the owner's close.
+  pure def keepsIdentity(m: str): bool = m == "fix" or m == "swallowAtClose"
 
   // One acquisition. A fresh open of a lost store (path 0) fails: nothing is held.
   action acquire = all {
     not(closed), held == 0, acquires < MAX_ACQUIRES,
-    val reuse = idle != 0 and (mode == "noIdentity" or (mode == "fix" and idle == path))
+    val reuse = idle != 0 and (mode == "noIdentity" or (keepsIdentity(mode) and idle == path))
     val target = if (reuse) idle else path
     all {
       held' = target, heldPath' = path,
@@ -57,6 +72,7 @@ module nativeReadReservationReuse {
       idle' = 0,
       acquires' = acquires + 1,
       mode' = mode, path' = path, nextFile' = nextFile, changes' = changes, closed' = closed,
+      lostFailures' = lostFailures,
     },
   }
 
@@ -66,7 +82,7 @@ module nativeReadReservationReuse {
     idle' = if (mode == "fresh" or closed or idle != 0) idle else held,
     held' = 0, heldPath' = 0,
     mode' = mode, path' = path, nextFile' = nextFile, changes' = changes, opens' = opens, acquires' = acquires,
-    closed' = closed,
+    closed' = closed, lostFailures' = lostFailures,
   }
 
   // The path names a fresh file (the old one survives elsewhere).
@@ -74,7 +90,7 @@ module nativeReadReservationReuse {
     nextFile <= MAX_FILES,
     path' = nextFile, nextFile' = nextFile + 1, changes' = changes + 1,
     mode' = mode, idle' = idle, held' = held, heldPath' = heldPath, opens' = opens, acquires' = acquires,
-    closed' = closed,
+    closed' = closed, lostFailures' = lostFailures,
   }
 
   // The store is lost: the path names no file.
@@ -82,19 +98,22 @@ module nativeReadReservationReuse {
     path != 0, changes < MAX_FILES,
     path' = 0, changes' = changes + 1,
     mode' = mode, nextFile' = nextFile, idle' = idle, held' = held, heldPath' = heldPath, opens' = opens,
-    acquires' = acquires, closed' = closed,
+    acquires' = acquires, closed' = closed, lostFailures' = lostFailures,
   }
 
-  // close(): revoke, close the idle connection (the fix), then release any held reservation.
-  action close = all {
+  // close(): revoke, close the idle connection (the fix), then release any held reservation. A native
+  // close of the idle connection may fail; the fix rejects close() with it, the swallow control drops it.
+  action closeWith(fails: bool): bool = all {
     not(closed),
     closed' = true, idle' = 0, held' = 0, heldPath' = 0,
+    lostFailures' = if (idle != 0 and fails and mode == "swallowAtClose") lostFailures + 1 else lostFailures,
     mode' = mode, path' = path, nextFile' = nextFile, changes' = changes, opens' = opens, acquires' = acquires,
   }
+  action close = { nondet fails = Set(false, true).oneOf() closeWith(fails) }
 
   action stutter = all {
     mode' = mode, path' = path, nextFile' = nextFile, changes' = changes, idle' = idle, held' = held,
-    heldPath' = heldPath, opens' = opens, acquires' = acquires, closed' = closed,
+    heldPath' = heldPath, opens' = opens, acquires' = acquires, closed' = closed, lostFailures' = lostFailures,
   }
 
   action step = any { acquire, release, replace, lose, close, stutter }
@@ -102,7 +121,8 @@ module nativeReadReservationReuse {
   val exclusionOnNamedFile = held != 0 implies held == heldPath
   val noIdleAfterClose = closed implies idle == 0
   val opensBounded = opens <= 1 + changes
-  val safety = exclusionOnNamedFile and noIdleAfterClose
+  val noLostCloseFailure = lostFailures == 0
+  val safety = exclusionOnNamedFile and noIdleAfterClose and noLostCloseFailure
 
   // Witnesses (tests): the fix reuses across acquisitions, reopens after a replacement, refuses a loss;
   // the pre-fix rule opens per acquisition; the broken control reserves the old file.
@@ -113,6 +133,10 @@ module nativeReadReservationReuse {
   run fixRefusesLostTest = init.then(acquire).then(release).then(lose).then(acquire)
     .expect(held == 0 and idle == 0 and opens == 1 and safety)
   run fixClosesIdleTest = init.then(acquire).then(release).then(close).expect(idle == 0 and safety)
+  run fixSurfacesIdleCloseFailureTest = init.then(acquire).then(release).then(closeWith(true))
+    .expect(idle == 0 and safety)
+  run swallowLosesIdleCloseFailureTest = initSwallowAtClose.then(acquire).then(release).then(closeWith(true))
+    .expect(not(noLostCloseFailure))
   run freshOpensPerAcquisitionTest = initFresh.then(acquire).then(release).then(acquire)
     .expect(opens == 2 and not(opensBounded) and safety)
   run noIdentityReservesOldFileTest = initNoIdentity.then(acquire).then(release).then(replace).then(acquire)
