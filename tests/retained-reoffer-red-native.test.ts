@@ -293,9 +293,11 @@ describe("track 51 (g) sender: an answer reads only the rows the requester lacks
 });
 
 /**
- * A room whose Writer journaled `history` rows, then missed one creator row and asked (the creator's first
- * answer to it), then missed another and asked again: the cover lookups of the answers to the second request.
- * @param history - The Writer's journal rows before the first missed row.
+ * A room whose Writer journaled `history` rows; then two exchanges, each with a lost row both ways (the
+ * Writer misses a creator row, the creator misses a Writer row) and one Writer request: the creator
+ * answers and asks back, the Writer replies. The first exchange is each side's first answer after the
+ * history; the cover lookups of the second exchange's answers are returned.
+ * @param history - The Writer's journal rows before the first exchange.
  * @returns Cover lookups on the second exchange's answers.
  */
 async function secondAnswerLookups(history: number) {
@@ -304,24 +306,33 @@ async function secondAnswerLookups(history: number) {
 	await place(required(writer), "journal", history);
 	await place(required(creator), "creator", 2, 6);
 	await fixture.network.idle();
-	const exchange = async (id: string, row: number) => {
+	const lost = (from: OpenedPeer, to: OpenedPeer, id: string) => {
 		let held = true;
 		fixture.network.lose(
-			({ from, to, message }) =>
-				held &&
-				from === required(creator).peerId &&
-				to === required(writer).peerId &&
-				operationId(message) === `${id}-0`
+			(delivery) =>
+				held && delivery.from === from.peerId && delivery.to === to.peerId && operationId(delivery.message) === id
 		);
-		await place(required(creator), id, 1, row);
+		return () => {
+			held = false;
+		};
+	};
+	const digestOf = (from: OpenedPeer, id: string) =>
+		required(fixture.sentBy(from.peerId).find(({ message }) => operationId(message) === id)).digest;
+	const exchange = async (id: string, row: number) => {
+		const releaseMissed = lost(required(creator), required(writer), `${id}-missed-0`);
+		const releaseUnseen = lost(required(writer), required(creator), `${id}-unseen-0`);
+		await place(required(creator), `${id}-missed`, 1, row);
+		await place(required(writer), `${id}-unseen`, 1, row + 2);
 		await fixture.network.idle();
-		const missed = required(
-			fixture.sentBy(required(creator).peerId).find(({ message }) => operationId(message) === `${id}-0`)
-		).digest;
+		const missed = digestOf(required(creator), `${id}-missed-0`);
+		const unseen = digestOf(required(writer), `${id}-unseen-0`);
 		expect(required(writer).accepted.has(missed)).toBe(false);
-		held = false;
+		expect(required(creator).accepted.has(unseen)).toBe(false);
+		releaseMissed();
+		releaseUnseen();
 		required(fixture.ports.get(1)).requestMissingRetainedHistory();
-		expect(await eventually(() => required(writer).accepted.has(missed), 20_000), `the ${id} row`).toBe(true);
+		expect(await eventually(() => required(writer).accepted.has(missed), 20_000), `the ${id} creator row`).toBe(true);
+		expect(await eventually(() => required(creator).accepted.has(unseen), 20_000), `the ${id} Writer row`).toBe(true);
 		await sleep(1_500);
 		await fixture.network.idle();
 	};
