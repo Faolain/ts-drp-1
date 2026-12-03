@@ -1,9 +1,10 @@
 // Pinned fixture: packages/node/src/room-network.ts exactly as of 898539009 (the room transport before
-// track 51 (f)), so mixed-version tests run a genuine old peer. Only the relative type import is re-pointed.
+// track 51 (f)), so mixed-version tests run a genuine old peer. Only imports are re-pointed (below).
 // Do not edit: it stands for the wire behaviour builds before the summarized history request shipped with.
+// The tests workspace does not resolve @noble/hashes: sha256, bytesToHex and concatBytes are the same
+// functions over node:crypto (identical bytes, so the control ids match this build's).
 /* eslint-disable */
-import { sha256 } from "@noble/hashes/sha2";
-import { bytesToHex, concatBytes } from "@noble/hashes/utils";
+import { createHash } from "node:crypto";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
@@ -11,6 +12,10 @@ import { isDirectMessageProtocol } from "@ts-drp/network";
 import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 
 import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "../../../packages/node/src/ephemeral.js";
+
+const sha256 = (bytes: Uint8Array): Uint8Array => new Uint8Array(createHash("sha256").update(bytes).digest());
+const bytesToHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+const concatBytes = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
 
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
