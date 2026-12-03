@@ -8706,7 +8706,8 @@
 							"witnesses": [
 								"someHanded",
 								"someRefusedAtBound",
-								"keptAtFold"
+								"keptAtFold",
+								"someReofferedAdmitted"
 							],
 							"samples": 1000,
 							"maxSteps": 40
@@ -8743,6 +8744,15 @@
 							"init": "initUnbounded",
 							"invariants": [
 								"keepBounded"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initReofferAtEpochChange",
+							"invariants": [
+								"epochExact"
 							],
 							"samples": 500,
 							"maxSteps": 40

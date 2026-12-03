@@ -14,10 +14,18 @@
 // successor does with those rows (carry-in, S2) is outside this model: here they are handed over
 // exactly once and accounted for.
 //
+// The hand-over has two outcomes. A same-epoch recovery (the close failed and the plane is
+// recovered at the same epoch and anchor) re-offers the kept rows through ordinary ingress, where
+// they are admitted at their own epoch. An epoch change releases them: no plane admits a row outside
+// its anchor's epoch (epochExact), and the author re-offers the move in the successor epoch. So S1
+// changes nothing a member sees at an epoch change; in epoch-handoff-starvation.qnt it is the "today"
+// mode (no transition of that model changes).
+//
 // Modes: "s1" is the rule; "today" is the code before it (violates noSilentDrop). Mutants:
 // "keepInPending" keeps the rows as the plane's pending ingress (violates pendingEmptyAtFold),
 // "handTwice" hands the FIFO without emptying it (violates handedOnce), "unbounded" keeps past the
-// bound (violates keepBounded).
+// bound (violates keepBounded), "reofferAtEpochChange" admits the kept rows into the successor
+// epoch (violates epochExact).
 module creatorSealIngressKeep {
 	pure val CAP = 3
 	pure val EMAX = 3
@@ -31,6 +39,9 @@ module creatorSealIngressKeep {
 	var arrived: Set[int]
 	// Rows the open plane admitted, and rows it holds as pending ingress (waiting for parents).
 	var admitted: Set[int]
+	// The epoch each row is anchored to (the epoch it was signed at) and the epoch it was admitted in.
+	var anchorOf: int -> int
+	var admittedIn: int -> int
 	var pending: Set[int]
 	// Pending rows the fold released (their authors re-offer them in the successor epoch).
 	var released: Set[int]
@@ -53,6 +64,8 @@ module creatorSealIngressKeep {
 		nextId' = 0,
 		arrived' = Set(),
 		admitted' = Set(),
+		anchorOf' = Map(),
+		admittedIn' = Map(),
 		pending' = Set(),
 		released' = Set(),
 		keep' = List(),
@@ -67,6 +80,7 @@ module creatorSealIngressKeep {
 	action initKeepInPending = initMode("keepInPending")
 	action initHandTwice = initMode("handTwice")
 	action initUnbounded = initMode("unbounded")
+	action initReofferAtEpochChange = initMode("reofferAtEpochChange")
 
 	action unchangedSeal = all {
 		mode' = mode, epoch' = epoch, phase' = phase, released' = released, handed' = handed,
@@ -79,26 +93,28 @@ module creatorSealIngressKeep {
 		all {
 			nextId' = r + 1,
 			arrived' = arrived.union(Set(r)),
+			anchorOf' = anchorOf.put(r, epoch),
 			unchangedSeal,
 			if (phase == "open") {
 				nondet asPending = oneOf(Set(true, false))
 				all {
 					admitted' = if (asPending) admitted else admitted.union(Set(r)),
+					admittedIn' = if (asPending) admittedIn else admittedIn.put(r, epoch),
 					pending' = if (asPending) pending.union(Set(r)) else pending,
 					keep' = keep, refusedNamed' = refusedNamed, silentDrop' = silentDrop,
 					everKept' = everKept, everRefused' = everRefused,
 				}
 			} else if (mode == "today") all {
-				admitted' = admitted, pending' = pending, keep' = keep, refusedNamed' = refusedNamed,
+				admitted' = admitted, admittedIn' = admittedIn, pending' = pending, keep' = keep, refusedNamed' = refusedNamed,
 				silentDrop' = silentDrop.union(Set(r)), everKept' = everKept, everRefused' = everRefused,
 			} else if (mode == "keepInPending") all {
-				admitted' = admitted, pending' = pending.union(Set(r)), keep' = keep,
+				admitted' = admitted, admittedIn' = admittedIn, pending' = pending.union(Set(r)), keep' = keep,
 				refusedNamed' = refusedNamed, silentDrop' = silentDrop, everKept' = true, everRefused' = everRefused,
 			} else if (keep.length() < CAP or mode == "unbounded") all {
-				admitted' = admitted, pending' = pending, keep' = keep.append(r), refusedNamed' = refusedNamed,
+				admitted' = admitted, admittedIn' = admittedIn, pending' = pending, keep' = keep.append(r), refusedNamed' = refusedNamed,
 				silentDrop' = silentDrop, everKept' = true, everRefused' = everRefused,
 			} else all {
-				admitted' = admitted, pending' = pending, keep' = keep, refusedNamed' = refusedNamed.union(Set(r)),
+				admitted' = admitted, admittedIn' = admittedIn, pending' = pending, keep' = keep, refusedNamed' = refusedNamed.union(Set(r)),
 				silentDrop' = silentDrop, everKept' = everKept, everRefused' = true,
 			},
 		}
@@ -112,6 +128,7 @@ module creatorSealIngressKeep {
 		all {
 			admitted' = admitted.union(Set(r)),
 			pending' = pending.exclude(Set(r)),
+			admittedIn' = admittedIn.put(r, epoch), anchorOf' = anchorOf,
 			mode' = mode, epoch' = epoch, phase' = phase, nextId' = nextId, arrived' = arrived,
 			released' = released, keep' = keep, handed' = handed, refusedNamed' = refusedNamed,
 			silentDrop' = silentDrop, everKept' = everKept, everRefused' = everRefused,
@@ -122,6 +139,7 @@ module creatorSealIngressKeep {
 		phase == "open",
 		epoch < EMAX,
 		phase' = "closing",
+		anchorOf' = anchorOf, admittedIn' = admittedIn,
 		mode' = mode, epoch' = epoch, nextId' = nextId, arrived' = arrived, admitted' = admitted,
 		pending' = pending, released' = released, keep' = keep, handed' = handed,
 		refusedNamed' = refusedNamed, silentDrop' = silentDrop, everKept' = everKept, everRefused' = everRefused,
@@ -131,6 +149,7 @@ module creatorSealIngressKeep {
 	action foldPlane = all {
 		phase == "closing",
 		phase' = "folded",
+		anchorOf' = anchorOf, admittedIn' = admittedIn,
 		released' = released.union(pending),
 		pending' = if (mode == "keepInPending") pending else Set(),
 		mode' = mode, epoch' = epoch, nextId' = nextId, arrived' = arrived, admitted' = admitted,
@@ -138,26 +157,51 @@ module creatorSealIngressKeep {
 		everKept' = everKept, everRefused' = everRefused,
 	}
 
-	// The successor becomes the live plane and takes the FIFO once; the next epoch opens.
+	// The successor of the next epoch becomes the live plane and takes the FIFO once: the rows are
+	// released (the mutant admits them in the successor epoch).
 	action handoff = all {
 		phase == "folded",
 		phase' = "open",
 		epoch' = epoch + 1,
 		handed' = handed.concat(keep),
 		keep' = if (mode == "handTwice") keep else List(),
+		admitted' = if (mode == "reofferAtEpochChange") admitted.union(listSet(keep)) else admitted,
+		admittedIn' = if (mode == "reofferAtEpochChange") listSet(keep).fold(admittedIn, (m, r) => m.put(r, epoch + 1))
+			else admittedIn,
+		anchorOf' = anchorOf,
 		pending' = if (mode == "keepInPending") Set() else pending,
 		released' = if (mode == "keepInPending") released.union(pending) else released,
-		mode' = mode, nextId' = nextId, arrived' = arrived, admitted' = admitted,
+		mode' = mode, nextId' = nextId, arrived' = arrived,
+		refusedNamed' = refusedNamed, silentDrop' = silentDrop, everKept' = everKept, everRefused' = everRefused,
+	}
+
+	// The close failed: the plane is recovered at the same epoch and anchor and takes the FIFO once,
+	// re-offering each row through ordinary ingress (admitted at its own epoch, deduplicated).
+	action recoverSameEpoch = all {
+		phase == "closing" or phase == "folded",
+		phase' = "open",
+		epoch' = epoch,
+		handed' = handed.concat(keep),
+		keep' = if (mode == "handTwice") keep else List(),
+		admitted' = admitted.union(listSet(keep)),
+		admittedIn' = listSet(keep).fold(admittedIn, (m, r) => m.put(r, epoch)),
+		anchorOf' = anchorOf,
+		// The recovery's own pending carry (plane-recovery-pending-carry.qnt) re-offers the plane's
+		// pending rows; here they stay pending on the recovered plane.
+		pending' = pending,
+		released' = released,
+		mode' = mode, nextId' = nextId, arrived' = arrived,
 		refusedNamed' = refusedNamed, silentDrop' = silentDrop, everKept' = everKept, everRefused' = everRefused,
 	}
 
 	action stutter = all {
+		anchorOf' = anchorOf, admittedIn' = admittedIn,
 		mode' = mode, epoch' = epoch, phase' = phase, nextId' = nextId, arrived' = arrived,
 		admitted' = admitted, pending' = pending, released' = released, keep' = keep, handed' = handed,
 		refusedNamed' = refusedNamed, silentDrop' = silentDrop, everKept' = everKept, everRefused' = everRefused,
 	}
 
-	action step = any { arrive, admitPending, seal, foldPlane, handoff, stutter }
+	action step = any { arrive, admitPending, seal, foldPlane, handoff, recoverSameEpoch, stutter }
 
 	// No row that reaches a sealing creator vanishes without a trace.
 	val noSilentDrop = silentDrop == Set()
@@ -173,11 +217,16 @@ module creatorSealIngressKeep {
 	val fifo = increasing(handed) and increasing(keep)
 	// Kept rows never enter the closing plane's admission.
 	val keptOutsidePlane = listSet(keep).intersect(admitted.union(pending)) == Set()
-	val all_ = noSilentDrop and accounted and pendingEmptyAtFold and keepBounded and handedOnce and fifo and
+	// No row is admitted outside the epoch it is anchored to.
+	val epochExact = admittedIn.keys().forall(r => admittedIn.get(r) == anchorOf.get(r))
+	// Once handed over, the FIFO is empty while the plane admits again.
+	val emptyWhileOpen = phase == "open" implies keep.length() == 0
+	val all_ = epochExact and emptyWhileOpen and noSilentDrop and accounted and pendingEmptyAtFold and keepBounded and handedOnce and fifo and
 		keptOutsidePlane
 
 	// Witnesses (a trace reaches each).
 	val someHanded = handed.length() > 0
 	val someRefusedAtBound = everRefused
 	val keptAtFold = phase == "folded" and keep.length() > 0
+	val someReofferedAdmitted = handed.length() > 0 and listSet(handed).exists(r => admitted.contains(r))
 }
