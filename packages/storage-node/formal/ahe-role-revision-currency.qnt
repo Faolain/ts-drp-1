@@ -34,8 +34,9 @@
 //   acquireSound - every acquisition lends the committed image of its own key;
 //   checkSound   - a check that answers current saw the committed image equal to the acquisition's and every
 //                  borrowed carrier intact;
-//   readsBounded - whole native reads (loading acquisitions and whole-read checks) never exceed two plus twice the
-//                  changes (one first load per key; each change costs at most one refused check and one reload).
+//   readsBounded - whole native reads (loading acquisitions and whole-read checks) never exceed two plus three times
+//                  the changes (one first load per key; each change costs at most one whole check of the held read
+//                  and one reload per key).
 module aheRoleRevisionCurrency {
   pure val MAX_CHANGES = 3
   pure val MAX_OPS = 8
@@ -150,7 +151,7 @@ module aheRoleRevisionCurrency {
 
   val acquireSound = acquiredOk
   val checkSound = sound
-  val readsBounded = reads <= 2 + 2 * changes
+  val readsBounded = reads <= 2 + 3 * changes
   val safety = acquireSound and checkSound
 
   run fixQuotesWithoutReadingTest = init.then(acquireKey(0)).then(check).then(check).then(release)
