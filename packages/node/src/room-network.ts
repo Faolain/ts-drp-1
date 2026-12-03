@@ -3,7 +3,7 @@ import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
-import { isDirectMessageProtocol } from "@ts-drp/network";
+import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
 import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 
 import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "./ephemeral.js";
@@ -325,6 +325,13 @@ export class NodeRoomNetworkAdapter {
 	readonly #pendingSelections = new Map<string, PendingSelectionRequest>();
 	#selectionTasks = 0;
 	#selectionBytes = 0;
+	/**
+	 * Track 51 (h): peers that sent this node a summarized history request on the live connection (only
+	 * a build that understands one sends one). Cleared on disconnect; kept only when the network reports
+	 * disconnects.
+	 */
+	readonly #summaryPeers = new Set<string>();
+	readonly #summaryPeersScoped: boolean;
 
 	/**
 	 * Create one room-network owner for one node.
@@ -334,6 +341,30 @@ export class NodeRoomNetworkAdapter {
 	constructor(networkNode: DRPNetworkNode, ephemeral: NodeEphemeralAdapter) {
 		this.#networkNode = networkNode;
 		this.#ephemeral = ephemeral;
+		let scoped = false;
+		try {
+			scoped = typeof networkNode.subscribeToPeerDisconnects?.((peerId) => this.#summaryPeers.delete(peerId)) === "function";
+		} catch {
+			scoped = false;
+		}
+		this.#summaryPeersScoped = scoped;
+	}
+
+	/**
+	 * Track 51 (h): whether a peer is known, on the live connection, to understand a summarized history
+	 * request. A build before track 51 (f) drops one (its route matches the plain request bytes only), so
+	 * every other peer gets today's plain request and blind push. Known from the peer's identify
+	 * (DRP_ROOM_HISTORY_SUMMARY_PROTOCOL), or from a summarized request it sent on this connection.
+	 * @param peerId - The peer.
+	 * @returns Whether a summary may be sent to it.
+	 */
+	#summaryCapable(peerId: string): boolean {
+		try {
+			if (this.#networkNode.peerAdvertisesProtocol?.(peerId, DRP_ROOM_HISTORY_SUMMARY_PROTOCOL) === true) return true;
+		} catch {
+			// Unknown: not capable.
+		}
+		return this.#summaryPeers.has(peerId);
 	}
 
 	/**
@@ -685,6 +716,7 @@ export class NodeRoomNetworkAdapter {
 			return true;
 		}
 		if (gossipTopic !== undefined || !this.#networkNode.getAllPeers().includes(message.sender)) return true;
+		if (request.summary !== undefined && this.#summaryPeersScoped) this.#summaryPeers.add(message.sender);
 		void registration.publisher(message.sender, request.summary).catch(() => undefined);
 		if (request.summary !== undefined && request.kind === "ask") this.#askBack(registration, message.sender, request.summary);
 		return true;
@@ -1287,7 +1319,7 @@ export class NodeRoomNetworkAdapter {
 		let attempt: Promise<boolean>;
 		try {
 			attempt = this.#networkNode
-				.sendMessage(peerId, this.#historyRequest(registration, "ask"), { signal: controller.signal })
+				.sendMessage(peerId, this.#historyRequest(registration, "ask", peerId), { signal: controller.signal })
 				.then(
 					() => true,
 					() => false
@@ -1392,7 +1424,7 @@ export class NodeRoomNetworkAdapter {
 			if (provider.held(summary)) return;
 			registration.askBacks.add(peerId);
 			void this.#networkNode
-				.sendMessage(peerId, this.#historyRequest(registration, "reply"), {
+				.sendMessage(peerId, this.#historyRequest(registration, "reply", peerId), {
 					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 				})
 				.catch(() => undefined)
@@ -1403,14 +1435,18 @@ export class NodeRoomNetworkAdapter {
 	}
 
 	/**
-	 * The room's retained-history request: summarized when the room's plane has a summary.
+	 * The room's retained-history request to one peer: summarized when the room's plane has a summary and
+	 * the peer understands one (#summaryCapable; a "reply" answers a summarized request, so its peer does).
+	 * Otherwise the plain request, which every build answers in full.
 	 * @param registration - The room.
 	 * @param kind - "ask" (answer, and ask back for rows the answering peer lacks) or "reply".
+	 * @param peerId - The peer it goes to.
 	 * @returns The request message.
 	 */
-	#historyRequest(registration: RoomRegistration, kind: "ask" | "reply"): Message {
+	#historyRequest(registration: RoomRegistration, kind: "ask" | "reply", peerId: string): Message {
+		const summarized = kind === "reply" || this.#summaryCapable(peerId);
 		return Message.create({
-			data: historyRequestData(roomSummary(registration), kind),
+			data: historyRequestData(summarized ? roomSummary(registration) : undefined, kind),
 			objectId: registration.controlId,
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
@@ -1491,14 +1527,15 @@ export class NodeRoomNetworkAdapter {
 		if (registration.closed) return;
 		await registration.connect().catch(() => undefined);
 		if (registration.closed) return;
-		const message = this.#historyRequest(registration, "ask");
 		const creatorPeerId = registration.creatorPeerId;
 		if (creatorPeerId === undefined || creatorPeerId === this.#networkNode.peerId) {
 			await registration.publisher().catch(() => undefined);
 			return;
 		}
+		const message = this.#historyRequest(registration, "ask", creatorPeerId);
 		// A summarized request pushes nothing blind: the creator asks back for exactly the rows this
-		// room holds that it lacks (track 51 f). Without a summary the full push stays.
+		// room holds that it lacks (track 51 f). Without a summary (a creator not known to understand one,
+		// track 51 h) the full push stays.
 		const summarized = message.data.byteLength > HISTORY_REQUEST.byteLength;
 		await Promise.allSettled([
 			...(summarized ? [] : [registration.publisher(creatorPeerId)]),

@@ -1,7 +1,11 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Transparent fixture inference preserves the existing native capability signatures. */
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { DRP_MESSAGE_PROTOCOL, DRPNetworkNode as GenuineNetworkNode } from "@ts-drp/network";
+import {
+	DRP_MESSAGE_PROTOCOL,
+	DRP_ROOM_HISTORY_SUMMARY_PROTOCOL,
+	DRPNetworkNode as GenuineNetworkNode,
+} from "@ts-drp/network";
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,7 +110,10 @@ type Evidence = Readonly<{
  * @returns The network: `node` registers one peer, `idle` joins every delivery in flight.
  */
 export function memoryNetwork(options: MemoryNetworkOptions = {}) {
-	const nodes = new Map<string, Readonly<{ network: DRPNetworkNode; adapter: NodeRoomNetworkAdapter }>>();
+	const nodes = new Map<
+		string,
+		Readonly<{ network: DRPNetworkNode; adapter: NodeRoomNetworkAdapter; protocols: ReadonlySet<string> }>
+	>();
 	const gossip = new WeakSet<Message>();
 	const evidence = new WeakMap<Message, Evidence>();
 	const inFlight = new Set<Promise<void>>();
@@ -205,6 +212,9 @@ export function memoryNetwork(options: MemoryNetworkOptions = {}) {
 				return Promise.resolve();
 			},
 			gossipTopicFor: (message: Message) => (gossip.has(message) ? message.objectId : undefined),
+			// Identify on this network: what the peer's build advertises (this build: the room history
+			// summary marker; a `roomTransport` peer, an older build: nothing).
+			peerAdvertisesProtocol: (target: string, protocol: string) => nodes.get(target)?.protocols.has(protocol) === true,
 			claimIngressEvidence: (message: Message) => {
 				const value = evidence.get(message);
 				evidence.delete(message);
@@ -212,9 +222,10 @@ export function memoryNetwork(options: MemoryNetworkOptions = {}) {
 			},
 		});
 		const ephemeral = new NodeEphemeralAdapter(network, null);
-		const adapter = (options.roomTransport?.(peerId, network, ephemeral) ??
-			new NodeRoomNetworkAdapter(network, ephemeral)) as NodeRoomNetworkAdapter;
-		nodes.set(peerId, Object.freeze({ network, adapter }));
+		const legacy = options.roomTransport?.(peerId, network, ephemeral);
+		const adapter = (legacy ?? new NodeRoomNetworkAdapter(network, ephemeral)) as NodeRoomNetworkAdapter;
+		const protocols: ReadonlySet<string> = new Set(legacy === undefined ? [DRP_ROOM_HISTORY_SUMMARY_PROTOCOL] : []);
+		nodes.set(peerId, Object.freeze({ network, adapter, protocols }));
 		return Object.freeze({ network, adapter });
 	};
 	return {
