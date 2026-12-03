@@ -241,9 +241,11 @@ const ANSWER_SITE =
 
 /**
  * A room whose Writer journaled `history` rows and then missed one creator row: the statements the
- * retained answers to its one request cost (both sides: the creator's answer and the Writer's ask-back reply).
+ * retained answers to its one request cost (both sides: the creator's answer and the Writer's ask-back reply),
+ * and how many summarized answers there were (a request the schedule repeats before the row lands is answered
+ * again, so the count varies with timing).
  * @param history - The Writer's journal rows before the missed row.
- * @returns Statements on the answer path.
+ * @returns Statements on the answer path and the summarized answers they belong to.
  */
 async function answerStatements(history: number) {
 	const fixture = await creatorDeliveryRoom({ profile: "settlement" });
@@ -264,9 +266,13 @@ async function answerStatements(history: number) {
 	expect(required(writer).accepted.has(missed)).toBe(false);
 	held = false;
 	let statements = 0;
+	let answers = 0;
 	let counting = true;
 	const restore = await installSqliteCountSeams(() => {
 		if (counting && ANSWER_SITE.test(callSite(40))) statements++;
+	});
+	observeV3RetainedCoverLookups(() => {
+		if (counting) answers++;
 	});
 	try {
 		required(fixture.ports.get(1)).requestMissingRetainedHistory();
@@ -275,10 +281,11 @@ async function answerStatements(history: number) {
 		await fixture.network.idle();
 	} finally {
 		counting = false;
+		observeV3RetainedCoverLookups(undefined);
 		restore();
 	}
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
-	return statements;
+	return { statements, answers };
 }
 
 describe("track 51 (g) sender: an answer reads only the rows the requester lacks", () => {
@@ -286,9 +293,14 @@ describe("track 51 (g) sender: an answer reads only the rows the requester lacks
 		const small = await answerStatements(6);
 		const large = await answerStatements(36);
 		console.info(`TRACK_51G_ANSWER_STATEMENTS ${JSON.stringify({ small, large })}`);
-		expect(small).toBeGreaterThan(0);
-		// 30 more journal rows: a prefix walk reads each of them again (about eight statements a row).
-		expect(large, `statements for a 6-row journal: ${small}`).toBeLessThanOrEqual(small + 10);
+		expect(small.answers).toBeGreaterThan(0);
+		expect(large.answers).toBeGreaterThan(0);
+		const perAnswer = ({ statements, answers }: { statements: number; answers: number }) => statements / answers;
+		// 30 more journal rows: a prefix walk reads each of them again in every answer (about eight statements a
+		// row). How many answers fall in the window varies with timing; what one answer costs must not grow.
+		expect(perAnswer(large), `per answer for a 6-row journal: ${perAnswer(small)}`).toBeLessThanOrEqual(
+			perAnswer(small) + 5
+		);
 	}, 300_000);
 });
 
