@@ -175,3 +175,33 @@ it("[RED] a re-delivered closed-epoch row the creator already shows costs no sig
 	expect(displayVerifies - adoptCopies, "re-delivered after the adoption: no signature check").toBe(0);
 	expect(shown(), "still shown once").toBe(1);
 }, 600_000);
+
+it("[RED] a re-delivered row the creator already admitted durably costs no display signature check", async () => {
+	const events: Event[] = [];
+	const fixture = await readinessHoldRoom({ writers: 1 });
+	const creator = await fixture.open(0, { presentation: (event) => events.push(event as Event) });
+	const writer = await fixture.open(1);
+	const digest = (row: { commit: { envelope: { digest: Uint8Array } } }): string =>
+		Buffer.from(row.commit.envelope.digest).toString("hex");
+
+	await writer.room.issue({ action: "placeBlock", id: "writer-0", kind: "stone", x: 2, y: 0 });
+	const rows = await fixture.publishedAfter(1, null);
+	const last = rows.findLastIndex((row) => !isControl(row));
+	await creator.receive(rows.slice(0, last + 1), 1);
+	const admitted = required(rows[last]);
+	const admittedDigest = digest(admitted);
+	expect(
+		events.filter((event) => event.entry.source === "remote-signed" && event.entry.vertexDigest === admittedDigest),
+		"admitted durably, never shown by the overlay"
+	).toEqual([]);
+
+	// Copies of the admitted row: the active plane's index already holds it.
+	const before = displayVerifies;
+	for (let copy = 0; copy < 4; copy++) creator.inject([admitted], 1);
+	await sleep(500);
+	expect(displayVerifies - before, "re-delivered admitted row: no display signature check").toBe(0);
+	expect(
+		events.filter((event) => event.kind === "visible" && event.entry.vertexDigest === admittedDigest),
+		"never shown beside its durable row"
+	).toEqual([]);
+}, 600_000);
