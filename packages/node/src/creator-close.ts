@@ -3784,6 +3784,9 @@ export async function bindCreatorLiveClose(
 					await checkpoint();
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 				};
+				// Diagnostics only (the __warmProofEvent observer): which path sized this quote, and its wall time.
+				const quoteStart = performance.now();
+				let quotePath: "incremental" | "warm" | "cold" = "cold";
 				try {
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 					const ordinaryDomain = planEffect === undefined && input.archive === undefined &&
@@ -3824,6 +3827,7 @@ export async function bindCreatorLiveClose(
 							}
 							report({kind: quote === undefined ? "ordinary-incremental-fallback" : "ordinary-incremental-hit",
 								received: receivedReceipt !== undefined});
+							if (quote !== undefined) quotePath = "incremental";
 						}
 					}
 					if (quote === undefined && suffix !== undefined)
@@ -3834,8 +3838,10 @@ export async function bindCreatorLiveClose(
 						const warm = await prepareCreatorOrdinaryIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt);
 						if (warm !== undefined) {
 							quote = warm;
-							if (await chargeCreatorOrdinaryIssuanceMaintenanceQuote(warm, unsignedBytes))
+							if (await chargeCreatorOrdinaryIssuanceMaintenanceQuote(warm, unsignedBytes)) {
+								quotePath = "warm";
 								report({kind: "ordinary-finishing-warm-hit", received: receivedReceipt !== undefined});
+							}
 							else {
 								await warm.proof.release(); quote = undefined;
 								report({kind: "ordinary-finishing-warm-fallback", reason: "template-or-original-book-fit"});
@@ -3882,6 +3888,8 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-finishing-template-compile", ok: compiled});
 						}
 					}
+					report({kind: "creator-issuance-quote", path: quotePath, planEffect: planEffect?.kind ?? null,
+						received: receivedReceipt !== undefined, ms: performance.now() - quoteStart});
 					if ("archiveCapacity" in quote && quote.archiveCapacity !== undefined) {
 						const archive = quote.archiveCapacity;
 						await archive.check();
@@ -5451,11 +5459,19 @@ export async function bindCreatorLiveClose(
 									}
 								});
 							// Same cold readiness capture the original boundary uses after maintenance.
-							const captureReadiness = async (): Promise<void> => {
+							const captureReadiness = async (step: "between" | "last"): Promise<void> => {
+								const captureStart = performance.now();
 								await registration.prepareOrdinaryNativeMetadataForReadiness();
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								// Diagnostics only (the __warmProofEvent observer): which capture, and its wall time.
+								try {
+									const observer = Reflect.get(globalThis, "__warmProofEvent");
+									if (typeof observer === "function") observer({kind: "recovery-pool-lull-capture", epoch: registration.currentTrust.currentEpoch,
+										step, ok: source !== undefined, prepared: source !== undefined && creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound),
+										ms: performance.now() - captureStart});
+								} catch { /* Observation cannot alter maintenance. */ }
 								ordinaryProofSource = source; detached = false;
 								ordinaryTemplateReady = source !== undefined &&
 									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
@@ -5482,7 +5498,7 @@ export async function bindCreatorLiveClose(
 									return;
 								}
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								await captureReadiness();
+								await captureReadiness("last");
 							});
 							// Decision row 122: a step that continues ends with the same capture, so the
 							// moves queued behind it are quoted from a prepared source (the incremental
@@ -5494,7 +5510,7 @@ export async function bindCreatorLiveClose(
 							const afterStep = (): Promise<void> => runInBackgroundLane(async () => {
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
 								if (yieldTo?.() === true) return;
-								await captureReadiness();
+								await captureReadiness("between");
 							});
 							const snapshots = input.snapshotStore as SnapshotRecoveryStore<SnapshotVerificationReceipt>;
 							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});

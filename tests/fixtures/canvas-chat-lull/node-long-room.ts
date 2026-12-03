@@ -155,6 +155,8 @@ async function installEnvironment(
 	const previousObserver = Reflect.get(globalThis, "__warmProofEvent");
 	Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => {
 		if (event !== null && typeof event === "object") observe(roleContext.getStore(), event);
+		// A test's own observer installed before the room still sees every event.
+		if (typeof previousObserver === "function") (previousObserver as (event: unknown) => void)(event);
 	});
 	const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 	if (host !== "node")

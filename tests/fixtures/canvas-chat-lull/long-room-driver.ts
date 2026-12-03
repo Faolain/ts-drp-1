@@ -50,6 +50,13 @@ export interface LongRoomOptions {
 	 * rows were admitted, as a player who answers the other's moves (the endurance driver's order).
 	 */
 	readonly lullLocalAfter?: "delivery" | "remote";
+	/**
+	 * Observation only (`lullMoves` > 0): the delivery (and the local move issued with it) waits this
+	 * long after the lull's retirement selection, the epoch's entry `epoch % length`, so the moves
+	 * arrive at different points of the lull (in a step, between steps, in a readiness capture).
+	 * Default: delivered at the selection.
+	 */
+	readonly lullDeliveryDelaysMs?: readonly number[];
 }
 
 /** A seal requested while the creator's lull runs (`lullRacesSeal`). Observation only. */
@@ -154,6 +161,12 @@ export interface LullIngress {
 	readonly localIssueMs: number;
 	/** The recipient's wall time to accept the creator's lull move, after both lulls. */
 	readonly localDeliveryMs: number | null;
+	/** Per `order` entry: the creator's acceptance time of that move after the delivery (ms). */
+	readonly acceptedMs?: readonly number[];
+	/** The delivery's delay after the lull's retirement selection (`lullDeliveryDelaysMs`). */
+	readonly deliveryDelayMs?: number;
+	/** The creator's process CPU time over the lull with its moves (null where unreadable). */
+	readonly lullCpuMs?: number | null;
 }
 
 export interface EpochRecord {
@@ -229,6 +242,15 @@ export interface LullWithIngressResult {
 	readonly lullStepsAfterDelivery: number;
 	/** Hex digests this role accepted during the step, in acceptance order. */
 	readonly accepted: readonly string[];
+	/** Per `accepted` entry: its acceptance time after the delivery (ms). Observation only. */
+	readonly acceptedAfterDeliveryMs?: readonly number[];
+	/** The delay applied after the retirement selection (`lullDeliveryDelaysMs`). */
+	readonly deliveryDelayMs?: number;
+	/**
+	 * The process CPU time (user + system, ms) from the lull's start until the lull and both
+	 * moves settled, where the host can read it (null otherwise). Observation only.
+	 */
+	readonly cpuMs?: number | null;
 }
 
 export interface RoleEndpoint {
@@ -461,6 +483,13 @@ export async function driveLongRoom(
 						if (index >= 0) return [`r${index}`];
 						return digest === localDigest ? ["l"] : [];
 					}),
+					acceptedMs: step.accepted.flatMap((digest, index) =>
+						rows.some((row) => row.digest === digest) || digest === localDigest
+							? [step.acceptedAfterDeliveryMs?.[index] ?? Number.NaN]
+							: []
+					),
+					...(step.deliveryDelayMs === undefined ? {} : { deliveryDelayMs: step.deliveryDelayMs }),
+					lullCpuMs: step.cpuMs ?? null,
 					remoteIssueMs,
 					remoteAdmitMs: step.remote?.ms ?? null,
 					localIssueMs: step.local.ms,
