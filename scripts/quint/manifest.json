@@ -8807,6 +8807,91 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-quote-state.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryQuoteState",
+					"step": "step",
+					"tests": [
+						"fixOwnMovesCostNoReadTest",
+						"fixForeignCommitRereadsTest",
+						"fixForeignBetweenWriteAndCommitDropsTest",
+						"fixRollbackRereadsTest",
+						"fixSchemaChangeRereadsTest",
+						"fixReopenRereadsTest",
+						"fullReadsEveryQuoteTest",
+						"missedOwnDeltaAnswersStaleTest",
+						"ignoreForeignAnswersStaleTest",
+						"advanceBeforeCommitAnswersRolledBackTest",
+						"noSchemaAnswersStaleTest",
+						"revisionAcrossConnectionsAnswersStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedOwnDelta",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnoreForeign",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAdvanceBeforeCommit",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSchema",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRevisionAcrossConnections",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/ahe-role-revision-currency.qnt",
 			"modules": [
 				{
