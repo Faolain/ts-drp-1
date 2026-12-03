@@ -8689,6 +8689,67 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/creator-seal-ingress-keep.qnt",
+			"modules": [
+				{
+					"main": "creatorSealIngressKeep",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someHanded",
+								"someRefusedAtBound",
+								"keptAtFold"
+							],
+							"samples": 1000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"noSilentDrop"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepInPending",
+							"invariants": [
+								"pendingEmptyAtFold"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initHandTwice",
+							"invariants": [
+								"handedOnce"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initUnbounded",
+							"invariants": [
+								"keepBounded"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						}
+					]
+				}
+			]
 		}
 	]
 }
