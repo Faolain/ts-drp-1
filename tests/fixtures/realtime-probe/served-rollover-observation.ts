@@ -33,8 +33,10 @@ const ROLLOVER_ANCHORS: readonly Anchor[] = [
 	},
 	{
 		name: "creator-adopt",
-		pattern: /await selected\.adoptCreatorSuccessor\(\);/gu,
-		replace: () => 'await __tsDrpObservation.stage("creator-adopt", () => selected.adoptCreatorSuccessor());',
+		// The adoption carries its options (row 117's onServing); only its callee is rewritten, so the
+		// original argument text and closing parenthesis are kept exactly.
+		pattern: /await selected\.adoptCreatorSuccessor\(/gu,
+		replace: () => 'await __tsDrpStageCall("creator-adopt", selected, "adoptCreatorSuccessor", ',
 	},
 	{
 		name: "creator-export",

@@ -236,6 +236,7 @@ import {
 	assertEmptyReceiveOnlyIssuance,
 	type CreatorSuccessorGenerationMaterial,
 	type CreatorSuccessorLiveMaterial,
+	type CreatorSuccessorLiveOptions,
 	type CreatorSuccessorRuntimeBindings,
 	installCreatorSuccessorHandleAlias,
 	installCreatorSuccessorLive,
@@ -3318,6 +3319,12 @@ interface V3PlaneRegistration {
 	 * (holdV3IngressForReadiness): every arrival waits behind the whole
 	 * preparation, outside this FIFO and outside pending ingress. */
 	readinessIngressHold?: Promise<void>;
+	/**
+	 * Decision row 117: the creator adoption's hold, taken at activation (holdV3IngressThroughAdoption)
+	 * and held through the adoption tail; while it is the readinessIngressHold, readiness nests in it.
+	 * Deactivation releases it after revoking the plane.
+	 */
+	adoptionIngressHold?: Readonly<{ readonly hold: Promise<void>; release(): void }>;
 	blueprintFolded: boolean;
 	receivedTransition?: boolean;
 	blueprintMachine?: BlueprintStateMachine;
@@ -7668,6 +7675,9 @@ function deactivateRegistration(registration: V3PlaneRegistration): boolean {
 	registration.releaseTerminalBarrier?.();
 	registration.releaseTerminalBarrier = undefined;
 	registration.terminalBarrier = undefined;
+	// Decision row 117: a revoked plane ends its adoption's ingress hold (a failed tail, a close);
+	// waiting rows then meet the revoked plane and are refused to delivery repair, never admitted.
+	registration.adoptionIngressHold?.release();
 	registration.pendingIngress.clear();
 	registration.pendingIngressBytes = 0;
 	closePendingIngressCarriesTo(registration);
@@ -9631,24 +9641,31 @@ export function releaseV3CarriedPendingIngress(carried: V3CarriedPendingIngress)
  * takes a FIFO reservation, so no FIFO task awaits it. The release is
  * idempotent; the caller releases on every path. */
 async function holdV3IngressForReadiness(registration: V3PlaneRegistration): Promise<(successful: boolean) => void> {
-	if (!currentRegistration(registration) || registration.readinessIngressHold !== undefined)
+	// Decision row 117: readiness inside a creator's adoption tail nests in the adoption's hold
+	// (taken at activation, holdV3IngressThroughAdoption). It takes no hold of its own, and its
+	// release leaves the adoption's hold in place; the adoption releases it on every path.
+	const enclosing = registration.adoptionIngressHold;
+	const nested = enclosing !== undefined && registration.readinessIngressHold === enclosing.hold;
+	if (!currentRegistration(registration) || (registration.readinessIngressHold !== undefined && !nested))
 		throw new TypeError("creator readiness ingress hold is unavailable");
 	// An adoption may already own the same negative read phase. Its nested
 	// readiness job cannot restore or finish that parent transition.
 	const finishReads =
 		registration.retainedReplayReadPhase?.kind === "closing" ? undefined : beginRetainedReplayTransition(registration);
 	let resolveHold!: () => void;
-	const hold = new Promise<void>((resolve) => {
-		resolveHold = resolve;
-	});
-	registration.readinessIngressHold = hold;
+	const hold = nested
+		? undefined
+		: new Promise<void>((resolve) => {
+				resolveHold = resolve;
+			});
+	if (hold !== undefined) registration.readinessIngressHold = hold;
 	let released = false;
 	const release = (successful: boolean): void => {
 		if (released) return;
 		released = true;
-		if (registration.readinessIngressHold === hold) registration.readinessIngressHold = undefined;
+		if (hold !== undefined && registration.readinessIngressHold === hold) registration.readinessIngressHold = undefined;
 		finishReads?.(successful ? "restore" : "unavailable");
-		resolveHold();
+		if (hold !== undefined) resolveHold();
 	};
 	try {
 		await enqueueRegistrationTask(registration, () => () => Promise.resolve());
@@ -9657,6 +9674,62 @@ async function holdV3IngressForReadiness(registration: V3PlaneRegistration): Pro
 		throw error;
 	}
 	return release;
+}
+
+/**
+ * Decision row 117 (lag loop T3, option A): the creator's adoption holds its successor plane's
+ * ingress from activation through the adoption tail (publication, the settlement drain and its
+ * fence, readiness), so the successor can be served at activation while no received row reaches
+ * the plane before the fence quotes its census. It is the row-51 mechanism: an arrival is captured
+ * and charged to the bounded input pool and waits on the hold outside this FIFO and outside pending
+ * ingress; after the release it enters the FIFO in arrival order through the full admission path.
+ * Taken synchronously in the same turn as the registration's activation (no arrival can reach the
+ * plane in between). Readiness nests in it. The release is idempotent: the adoption releases it
+ * after readiness, and deactivation releases it after revoking the plane (a failed tail or a
+ * close), so a waiting row then meets a revoked plane and is refused to delivery repair.
+ * @param registration - The successor plane's registration, activated in this turn.
+ * @returns Whether the hold was taken (false when the registration is not current or a hold exists).
+ */
+function holdV3IngressThroughAdoption(registration: V3PlaneRegistration): boolean {
+	if (!currentRegistration(registration) || registration.readinessIngressHold !== undefined) return false;
+	let resolveHold!: () => void;
+	const hold = new Promise<void>((resolve) => {
+		resolveHold = resolve;
+	});
+	let released = false;
+	const owner = ObjectFreeze({
+		hold,
+		release: (): void => {
+			if (released) return;
+			released = true;
+			if (registration.readinessIngressHold === hold) registration.readinessIngressHold = undefined;
+			if (registration.adoptionIngressHold === owner) registration.adoptionIngressHold = undefined;
+			resolveHold();
+		},
+	});
+	registration.readinessIngressHold = hold;
+	registration.adoptionIngressHold = owner;
+	return true;
+}
+
+/**
+ * Decision row 117: whether the creator adoption's ingress hold, taken at activation, still holds
+ * this plane's ingress.
+ * @param handle - The activated successor plane (its original handle or registered alias).
+ * @returns True while the hold is held.
+ */
+export function v3AdoptionIngressHeld(handle: object): boolean {
+	const registration = v3HandleRegistrations.get(handle as V3PlaneHandle);
+	return registration?.adoptionIngressHold !== undefined && currentRegistration(registration);
+}
+
+/**
+ * Decision row 117: releases the creator adoption's ingress hold once its tail (readiness
+ * included) has completed. Waiting rows then enter the plane's FIFO in arrival order.
+ * @param handle - The activated successor plane (its original handle or registered alias).
+ */
+export function releaseV3AdoptionIngressHold(handle: object): void {
+	v3HandleRegistrations.get(handle as V3PlaneHandle)?.adoptionIngressHold?.release();
 }
 
 interface SnapshottedOutboxRow {
@@ -26430,7 +26503,8 @@ async function cleanupCreatorSettlementSuccessor(
 
 async function activateCreatorSuccessorLive(
 	material: CreatorSuccessorLiveMaterial,
-	bindings: CreatorSuccessorRuntimeBindings
+	bindings: CreatorSuccessorRuntimeBindings,
+	options?: CreatorSuccessorLiveOptions
 ): Promise<
 	Readonly<
 		| { readonly handle: object; readonly ok: true }
@@ -26853,6 +26927,10 @@ async function activateCreatorSuccessorLive(
 		// actual activation and this gate on the SAME private registration.
 		if (!bindSnapshotReadinessOwner(activatedRegistration, material.snapshotStore))
 			return await rejectReplacement("recovery-rejected", "creator successor snapshot readiness owner is unavailable");
+		// Decision row 117: the creator adoption's ingress hold, in this same synchronous turn as the
+		// activation, so no arrival reaches the successor plane before it.
+		if (options?.holdIngressThroughAdoption === true && !holdV3IngressThroughAdoption(activatedRegistration))
+			return await rejectReplacement("internal-invariant", "creator successor adoption ingress hold is unavailable");
 		if (interruptedClose) activatedRegistration.creatorInterruptedClose = true;
 		const resumeCheckpoint =
 			(retirementControl?.active !== null && retirementControl?.active !== undefined) ||

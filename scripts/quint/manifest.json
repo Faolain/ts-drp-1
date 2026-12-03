@@ -5435,6 +5435,103 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/successor-serving-tail-hold.qnt",
+			"modules": [
+				{
+					"main": "successorServingTailHold",
+					"step": "step",
+					"tests": [
+						"fixServesDuringTailTest",
+						"todayServesAfterTailTest",
+						"todayLateServingViolatesLatencyTest",
+						"noHoldPerturbsFenceTest",
+						"pendingHoldRefusesCreatorMoveTest",
+						"failedTailResumesForwardTest",
+						"heldRequestEndedAndRetriedTest",
+						"answerReplacedViolatesTest",
+						"todayHeldRequestServedAtSettleTest",
+						"failedTailRetriesHeldRequestTest",
+						"stopReturnsPooledRowsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"servingOpenWhileTailRuns"
+							],
+							"witnesses": [
+								"neverAdmittedAfterRelease",
+								"neverServedDuringTail",
+								"neverInstalledDuringTail",
+								"neverPooled",
+								"neverResumed",
+								"neverLocalDuringTail",
+								"neverReturned",
+								"neverRequestServed",
+								"neverRequestRetried"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverAdmittedAfterRelease"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"servingOpenWhileTailRuns"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoHold",
+							"invariants": [
+								"fenceCensusUnperturbed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAnswerReplaced",
+							"invariants": [
+								"noAnswerFromReplaced"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPendingHold",
+							"invariants": [
+								"creatorOwnMovesAccepted"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"servingOpenWhileTailRuns"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/protocol-v2/formal/ahe-v2-signed-envelope-variables.qnt",
 			"typecheckOnly": "no step and no run declarations"
 		},

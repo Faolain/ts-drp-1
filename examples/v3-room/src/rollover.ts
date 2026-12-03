@@ -724,9 +724,18 @@ export function createV3RoomRolloverPolicy(
 		if (selected === undefined || closed || role !== "creator") return Promise.resolve();
 		const started = performance.now();
 		const closing = { epoch: currentEpoch(), moves: most(moves), weight: most(weights) };
+		// Decision row 117: the room serves the successor once its adoption has activated it, while the
+		// adoption's tail runs behind an ingress hold, and hands this policy the offer then (onServing).
+		// The offer is published at once; a room that hands none is exported after the adoption.
+		let served!: (offer: V3RoomSuccessorOffer) => void;
+		const serving = new Promise<V3RoomSuccessorOffer>((resolve) => {
+			served = resolve;
+		});
+		let sealedCut: Awaited<ReturnType<RolloverRoom["sealEpoch"]>> | undefined;
 		const cut = (async () => {
 			const sealed = await selected.sealEpoch();
-			await selected.adoptCreatorSuccessor();
+			sealedCut = sealed;
+			await selected.adoptCreatorSuccessor({ onServing: served });
 			return sealed;
 		})();
 		const cutDone = cut.then(
@@ -737,9 +746,30 @@ export function createV3RoomRolloverPolicy(
 		void cutDone.then(() => {
 			if (cutting === cutDone) cutting = undefined;
 		});
-		const task = (async (): Promise<void> => {
-			const sealed = await cut;
+		const announce = async (
+			offer: V3RoomSuccessorOffer,
+			sealed: Awaited<ReturnType<RolloverRoom["sealEpoch"]>>
+		): Promise<void> => {
+			try {
+				await hooks.publishSuccessor?.(offer, sealed.successorEpoch);
+			} catch (error) {
+				hooks.onError?.(error);
+			}
+		};
+		const exportAdopted = async (): Promise<V3RoomSuccessorOffer> => {
 			const offer = await selected.exportCreatorSuccessor();
+			return offer;
+		};
+		const task = (async (): Promise<void> => {
+			const early = await Promise.race([serving, cutDone.then(() => undefined)]);
+			let announced: Promise<void> | undefined;
+			// The room hands the offer only after this seal returned.
+			if (early !== undefined && sealedCut !== undefined) {
+				published = Math.max(published, sealedCut.successorEpoch);
+				announced = announce(early, sealedCut);
+			}
+			const sealed = await cut;
+			const offer = early ?? (await exportAdopted());
 			rollovers++;
 			failures = 0;
 			retryAt = 0;
@@ -755,11 +785,7 @@ export function createV3RoomRolloverPolicy(
 					ms: performance.now() - started,
 				})
 			);
-			try {
-				await hooks.publishSuccessor?.(offer, sealed.successorEpoch);
-			} catch (error) {
-				hooks.onError?.(error);
-			}
+			await (announced ?? announce(offer, sealed));
 		})();
 		rolling = task
 			.then(
