@@ -236,3 +236,35 @@ it("a disconnected member's session is released at once (unchanged)", async () =
 	connected = connected.filter((peer) => peer !== members[2]!.peer);
 	expect((await fetchAs(server, 4)).outcome).toBe("received");
 });
+
+// Decision row 150 (fix/gate-bounds-manifest-after-adoption): "served" is the snapshot owner's report
+// that it wrote a chunk and closed the stream, not that the member received it. A member whose last
+// chunk read fails asks for that chunk again within the same pull (SNAPSHOT_PULL_MAX_ATTEMPTS), and a
+// peer may ask for the manifest again (tests/track-x-successor-serving-gate-bounds.test.ts case 1).
+// A completed session therefore keeps authorizing its member; it only stops holding a place: a new
+// requester meeting a full table takes a completed session's place at once.
+it("a completed session keeps authorizing its member, and a new requester takes a completed session's place at once", async () => {
+	const now = 7_000_000;
+	const server = serverFor({ clock: () => now });
+	for (let index = 0; index < SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS; index++) {
+		expect((await fetchAs(server, index)).outcome).toBe("received");
+		served(server, index, [0, 1, 2]);
+		expect(authorized(server, index), "a member whose every chunk was served may ask again").toBe(members[index]!.author);
+	}
+	// Four completed sessions, none idle (the clock never moves): the fifth is admitted at its first attempt.
+	const fifth = await fetchAs(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS, 600);
+	expect(fifth.outcome, "a completed session holds no place against a new requester").toBe("received");
+	expect(fifth.attempts).toBe(1);
+	const released = [0, 1, 2, 3].filter((index) => authorized(server, index) === undefined);
+	expect(released.length, "exactly one completed session made room").toBe(1);
+	// A partially served session outranks a completed one: with one partial and three completed
+	// sessions, the next requester evicts a completed one, never the partial.
+	expect(authorized(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS), "the fifth member's session").toBe(
+		members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS]!.author
+	);
+	served(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS, [0]);
+	expect((await fetchAs(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS + 1, 600)).outcome).toBe("received");
+	expect(authorized(server, SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS), "the partial session is never evicted while active").toBe(
+		members[SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS]!.author
+	);
+});
