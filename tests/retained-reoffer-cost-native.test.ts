@@ -33,7 +33,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { nativePlayNetwork } from "./fixtures/active-endurance/native-network.js";
-import { callSite, countingCanonical, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
+import { callSite, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
 import { creatorDeliveryRoom, envelopeDigest, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
@@ -71,11 +71,13 @@ const role = () => {
 };
 const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
 
-vi.mock("@ts-drp/canonical", (importOriginal) =>
-	countingCanonical(importOriginal, (key) => {
+// The factory runs while the first importer of the codec loads, before this file's own imports: import lazily.
+vi.mock("@ts-drp/canonical", async (importOriginal) => {
+	const { countingCanonical } = await import("./fixtures/perf-counts/counts.js");
+	return countingCanonical(importOriginal, (key) => {
 		if (state.counting) bump(`${role()}.${key}`);
-	})
-);
+	});
+});
 
 type Verdict = "admitted" | "needed" | "early-dup" | "never";
 interface Copy {
