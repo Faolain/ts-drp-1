@@ -2180,6 +2180,7 @@ test("AHE admission image observes absent control without native birth", async (
 	const filename = join(directory, "store.sqlite");
 	let store = createSqliteAheDurableStore({ filename });
 	let held: NativeReadReservation | undefined;
+	const closeFailure = new Error("controlled native reservation close failure");
 	const raw = new DatabaseSync(filename);
 	const native = (): readonly unknown[] =>
 		[
@@ -2302,31 +2303,41 @@ test("AHE admission image observes absent control without native birth", async (
 			raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(bytes, digest);
 			held = await acquire.call(store, {objectId});
 			expect((await measured()).rawReads).toBeGreaterThan(0);
-			// Joined native close uncertainty stays a rejection, and the adapter
-			// revokes reuse before that failing join. Cleanup the deliberately held
-			// native handle only after observing the original failure.
-			const closeFailure = new Error("controlled native reservation close failure");
+			// Owner decision 2026-12-03 (decision row 121): release keeps the private connection idle, so it
+			// closes nothing and cannot fail on a close; the adapter still revokes reuse of the admitted image at
+			// release. Native close uncertainty stays a rejection, now the store close's: the idle connection
+			// closes there (below). Cleanup the deliberately held native handle only after observing the failure.
+			await held.release(); await held.release();
+			await expect(held.check()).rejects.toThrow("RELEASED"); held = undefined;
+			expect((await measured()).rawReads).toBeGreaterThan(0); // No lease means no reuse.
+			const reservations: DatabaseSync[] = [];
+			const originalExec = DatabaseSync.prototype.exec;
+			const exec = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+				if (sql === "BEGIN IMMEDIATE") reservations.push(this);
+				return Reflect.apply(originalExec, this, [sql]);
+			});
+			try {held = await acquire.call(store, {objectId});}
+			finally {exec.mockRestore();}
+			expect(reservations).toHaveLength(1);
+			expect((await measured()).rawReads).toBeGreaterThan(0);
+			await held.release(); held = undefined;
 			const failed = {native: undefined as DatabaseSync | undefined};
-			const close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(function (this: DatabaseSync) {
+			const originalClose = DatabaseSync.prototype.close;
+			const close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (this: DatabaseSync) {
+				if (this !== reservations[0]) return Reflect.apply(originalClose, this, []);
 				failed.native = this; throw closeFailure;
 			});
 			try {
-				await expect(held.release()).rejects.toBe(closeFailure);
-				await expect(held.release()).rejects.toBe(closeFailure);
-				await expect(held.check()).rejects.toThrow("RELEASED");
-			} finally {close.mockRestore(); failed.native?.close(); held = undefined;}
-			expect((await measured()).rawReads).toBeGreaterThan(0); // No lease means no reuse.
-			held = await acquire.call(store, {objectId});
-			expect((await measured()).rawReads).toBeGreaterThan(0);
-			await store.close(); await expect(held.check()).rejects.toThrow("RELEASED");
-			await held.release(); held = undefined;
+				await expect(store.close()).rejects.toBe(closeFailure);
+				await expect(store.close()).rejects.toBe(closeFailure);
+			} finally {close.mockRestore(); failed.native?.close();}
+			expect(failed.native).toBe(reservations[0]);
 		} finally {prepare.mockRestore();}
-		await store.close();
 		expect(await reopened.call(store, objectId)).toEqual({ ok: false, reason: "STORE_CLOSED" });
 	} finally {
 		await held?.release();
 		raw.close();
-		await store.close();
+		await store.close().catch((cause: unknown) => {if (cause !== closeFailure) throw cause;});
 		await rm(directory, { recursive: true, force: true });
 	}
 });

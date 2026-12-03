@@ -6823,8 +6823,10 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			// Do not pay then refund an old lifetime's encoding. Defer ONLY its
 			// original OBS-only carrier until the fresh replacement is complete;
 			// an unsupported replacement below pays the original charge instead.
+			// The byte comparison runs before the scope comparison: the scope does not change across this
+			// loop and comparing it encodes both sides, so it is paid only for an entry whose bytes match.
 			if (census !== undefined && census.identity === seed.identity &&
-				closedRetirementEqual(census.scope, currentScope) && compareBytes(bytes, census.bytes) === 0 &&
+				compareBytes(bytes, census.bytes) === 0 && closedRetirementEqual(census.scope, currentScope) &&
 				!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
 				!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) {
 				deferredRuntimeCensusObservation = bytes;
@@ -6836,7 +6838,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			// The FULL fresh wrapper below still carries every old PRE/drain source.
 			// This is neither a refund nor filtering generic observational bytes.
 			if (replaceable !== undefined && replaceable.identity === seed.identity &&
-				closedRetirementEqual(replaceable.scope, currentScope) && compareBytes(bytes, replaceable.bytes) === 0 &&
+				compareBytes(bytes, replaceable.bytes) === 0 && closedRetirementEqual(replaceable.scope, currentScope) &&
 				!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
 				!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) continue;
 			// Complete source/ref/scope/native correspondence above re-enrolls the

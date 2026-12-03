@@ -90,7 +90,10 @@ const BUDGET = Object.freeze({
 	transactions: Number(env.PERMOVE_BUDGET_TX ?? (TARGETS ? 17 : 75)),
 	rolledBackWrites: Number(env.PERMOVE_BUDGET_ROLLBACK ?? 4),
 	prepares: Number(env.PERMOVE_BUDGET_PREPARE ?? (TARGETS ? 10 : 16)),
-	encodes: Number(env.PERMOVE_BUDGET_ENCODE ?? (TARGETS ? 296 : 1_200)),
+	// Regression ceiling 825 (was 1_200): perf/per-move-work measured 837 encodes per move on 96b226ed, 90 of them
+	// the creator maintenance proof re-encoding two loop-invariant scopes once per known material entry; with
+	// each scope comparison encoded once per proof the count is about 750, plus ~10%.
+	encodes: Number(env.PERMOVE_BUDGET_ENCODE ?? (TARGETS ? 296 : 825)),
 	encodedBytes: Number(env.PERMOVE_BUDGET_ENCODED_BYTES ?? (TARGETS ? 70_244 : 320_000)),
 	decodedBytes: Number(env.PERMOVE_BUDGET_DECODED_BYTES ?? (TARGETS ? 9_367 : 30_000)),
 	rows: Number(env.PERMOVE_BUDGET_ROWS ?? (TARGETS ? 219 : 730)),
@@ -106,7 +109,7 @@ const BUDGET = Object.freeze({
 // PERMOVE_TARGETS=1 requires O(1).
 const DEEP_CEILING: Partial<Record<"select" | "encodes" | "encodedBytes" | "hashedBytes" | "rows", number>> = TARGETS
 	? {}
-	: { encodes: 1_550, encodedBytes: 645_000, hashedBytes: 120_000, rows: 1_215 };
+	: { encodes: 1_180, encodedBytes: 645_000, hashedBytes: 120_000, rows: 1_215 }; // encodes: 1157 on 96b226ed, less the 88 above, +~10%
 const deepCap = (key: "select" | "encodes" | "encodedBytes" | "hashedBytes" | "rows", early: number): number =>
 	DEEP_CEILING[key] ?? Math.max(BUDGET[key], early * BUDGET.growth);
 
