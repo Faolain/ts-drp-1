@@ -18,6 +18,9 @@
 // is checked (a re-delivery costs O(1), not a verify). The memo holds only rows a verified copy put there,
 // keyed by the row itself, so a skipped copy is one that verify-every-delivery would show nothing for:
 // the two paths show the same rows (memoEquivalent). A copy may be forged (same row, bad signature).
+// Index first: a copy of a row the sealed plane's admitted index holds (a row in the cut, admitted on its first
+// copy) is refused as "admitted" before its signature check too. The index is keyed by the exact preimage
+// digest, which binds the anchor, so a verified copy of an indexed row could only be refused "admitted".
 //
 // One display replica (the creator) and rows of two moves each. A row in the cut is admitted before
 // the seal (durable); a row outside the cut arrives after the seal, possibly in several copies, and is
@@ -33,7 +36,9 @@
 // replacement's own signed copy is shown beside the original) violates noDoubleShow, "noTimeout" violates
 // refusedNeverStays, "withdrawWholeOnChunk" and "rollbackAtEpochChange" violate shownUntilDurable,
 // "memoUnverified" (a forged copy enters the memo before any verify) violates shownUntilDurable, "memoByAuthor"
-// (the memo keyed by author, not by row) violates memoEquivalent. "verifyEach" (every copy verified) holds all.
+// (the memo keyed by author, not by row) violates memoEquivalent, "indexByAuthor" (the index check skips a row
+// the index does not hold because its author has an indexed row) violates memoEquivalent. "verifyEach" (every
+// copy verified) and "memoOnly" (memo first, index after the verify) hold all.
 module closedEpochDisplay {
 	pure val ROWS = Set(0, 1, 2)
 	pure val MOVES = Set(0, 1)
@@ -65,6 +70,8 @@ module closedEpochDisplay {
 	var verifies: int -> int
 	// Some copy the memo skipped would have been shown by verify-every-delivery.
 	var skippedShow: bool
+	// Copies the admitted index skipped (the memo did not).
+	var indexSkips: int
 
 	action initMode(m: str): bool = all {
 		mode' = m,
@@ -85,7 +92,11 @@ module closedEpochDisplay {
 		displayArrivals' = ROWS.mapBy(_ => 0),
 		verifies' = ROWS.mapBy(_ => 0),
 		skippedShow' = false,
+		indexSkips' = 0,
 	}
+	// The sealed plane's admitted index holds row q: a row in the cut, admitted on its first copy.
+	def indexed(q: int): bool = inCut.get(q) and durable.get(q) == MOVES
+
 	action init = initMode("s5")
 	action initToday = initMode("today")
 	action initNoReplacementWithdraw = initMode("noReplacementWithdraw")
@@ -99,6 +110,8 @@ module closedEpochDisplay {
 	action initVerifyEach = initMode("verifyEach")
 	action initMemoUnverified = initMode("memoUnverified")
 	action initMemoByAuthor = initMode("memoByAuthor")
+	action initMemoOnly = initMode("memoOnly")
+	action initIndexByAuthor = initMode("indexByAuthor")
 
 	// A copy of row r reaches the display replica.
 	action arrive(r: int, genuine: bool): bool = all {
@@ -121,11 +134,19 @@ module closedEpochDisplay {
 			else if (mode == "memoByAuthor")
 				ROWS.exists(q => author(q) == author(r) and (shown.get(q) != Set() or withdrawn.get(q)))
 			else shown.get(r) != Set() or withdrawn.get(r))
-		val displayable = not(memoHit) and genuine and verifiedShowable
+		// The sealed plane's admitted index, consulted before the signature check (not in the modes that have no
+		// admitted check or no index-first step).
+		val indexHit = displayPath and (
+			if (mode == "today" or mode == "verifyEach" or mode == "noMemory" or mode == "memoOnly" or mode == "showInCutCopy") false
+			else if (mode == "indexByAuthor") ROWS.exists(q => author(q) == author(r) and indexed(q))
+			else indexed(r))
+		val skip = memoHit or indexHit
+		val displayable = not(skip) and genuine and verifiedShowable
 		all {
 			displayArrivals' = if (displayPath) displayArrivals.setBy(r, v => v + 1) else displayArrivals,
-			verifies' = if (displayPath and not(memoHit)) verifies.setBy(r, v => v + 1) else verifies,
-			skippedShow' = (skippedShow or (memoHit and genuine and verifiedShowable)),
+			verifies' = if (displayPath and not(skip)) verifies.setBy(r, v => v + 1) else verifies,
+			indexSkips' = if (indexHit and not(memoHit)) indexSkips + 1 else indexSkips,
+			skippedShow' = (skippedShow or (skip and genuine and verifiedShowable)),
 			// A row in the cut is admitted durably on arrival (any shown copy is confirmed atomically).
 			durable' = if (firstInCut) durable.set(r, MOVES) else durable,
 			shown' = if (firstInCut) shown.set(r, Set())
@@ -143,7 +164,7 @@ module closedEpochDisplay {
 		phase' = "sealed",
 		mode' = mode, inCut' = inCut, copies' = copies, shown' = shown, durable' = durable, withdrawn' = withdrawn,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced, replaced' = replaced, shownRepl' = shownRepl,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	// The successor becomes live: the overlay's epoch change keeps the closed epoch's display entries.
@@ -157,7 +178,7 @@ module closedEpochDisplay {
 		},
 		mode' = mode, inCut' = inCut, copies' = copies, durable' = durable, replaced' = replaced, shownRepl' = shownRepl,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	// One chunk of row r's replacement becomes durable in the successor epoch, carrying its next move.
@@ -181,7 +202,7 @@ module closedEpochDisplay {
 		everReplaced' = true,
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, declined' = declined,
 		timedOut' = timedOut, age' = age,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	// The replacement's signed copy (re-issued, no settlement source) reaches the display replica and is
@@ -202,7 +223,7 @@ module closedEpochDisplay {
 		},
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, durable' = durable,
 		declined' = declined, timedOut' = timedOut, age' = age, everReplaced' = everReplaced,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	// The author's replacement is refused or declined: no chunk will land.
@@ -212,7 +233,7 @@ module closedEpochDisplay {
 		declined' = declined.set(r, true),
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, shown' = shown, durable' = durable,
 		withdrawn' = withdrawn, timedOut' = timedOut, age' = age, everReplaced' = everReplaced, replaced' = replaced, shownRepl' = shownRepl,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	// Time passes; an entry past the overlay's deadline is rolled back and remembered.
@@ -226,7 +247,7 @@ module closedEpochDisplay {
 		},
 		mode' = mode, phase' = phase, inCut' = inCut, copies' = copies, durable' = durable, replaced' = replaced, shownRepl' = shownRepl,
 		declined' = declined, everReplaced' = everReplaced,
-		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow,
+		gcopies' = gcopies, displayArrivals' = displayArrivals, verifies' = verifies, skippedShow' = skippedShow, indexSkips' = indexSkips,
 	}
 
 	action step = any {
@@ -257,5 +278,6 @@ module closedEpochDisplay {
 	val someWithdrawnBySignedCopy = ROWS.exists(r => withdrawn.get(r) and shownRepl.get(r) != Set())
 	// A re-delivered known row skipped its signature check; a forged copy was refused.
 	val someVerifySaved = ROWS.exists(r => verifies.get(r) < displayArrivals.get(r))
+	val someIndexSkip = indexSkips > 0
 	val someForgedRefused = ROWS.exists(r => copies.get(r) > gcopies.get(r) and phase != "open")
 }

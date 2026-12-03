@@ -8781,7 +8781,8 @@
 								"someTimedOut",
 								"someWithdrawnBySignedCopy",
 								"someVerifySaved",
-								"someForgedRefused"
+								"someForgedRefused",
+								"someIndexSkip"
 							],
 							"samples": 2000,
 							"maxSteps": 30
@@ -8888,6 +8889,24 @@
 						{
 							"kind": "violate",
 							"init": "initMemoByAuthor",
+							"invariants": [
+								"memoEquivalent"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "hold",
+							"init": "initMemoOnly",
+							"invariants": [
+								"all_"
+							],
+							"samples": 1000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initIndexByAuthor",
 							"invariants": [
 								"memoEquivalent"
 							],
