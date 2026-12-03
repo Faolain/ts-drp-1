@@ -39,7 +39,7 @@ it("[RED] a Writer's move made during the creator's seal and adoption is shown o
 	const writer = await fixture.open(1);
 	const digest = (row: { commit: { envelope: { digest: Uint8Array } } }): string =>
 		Buffer.from(row.commit.envelope.digest).toString("hex");
-	const moves = async (after: number | null) =>
+	const moves = async (after: number | null): ReturnType<typeof fixture.publishedAfter> =>
 		(await fixture.publishedAfter(1, after)).filter((row) => !isControl(row));
 	const remote = (kind: string, vertexDigest: string): Event[] =>
 		events.filter(

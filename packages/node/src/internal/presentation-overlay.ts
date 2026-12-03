@@ -479,10 +479,11 @@ export function createPresentationOverlay<Projection>(input: {
 			});
 			if (left.length === entry.rows.length) continue;
 			changed = true;
-			if (left.length === 0) confirm(entry, identity, stage);
+			const [first] = left;
+			if (first === undefined) confirm(entry, identity, stage);
 			else {
 				entry.rows = Object.freeze(left);
-				entry.operation = left[0]!.operation;
+				entry.operation = first.operation;
 			}
 		}
 		return changed;
@@ -577,7 +578,8 @@ export function createPresentationOverlay<Projection>(input: {
 					}
 				})
 			);
-			if (rows.length === 0) return false;
+			const [first] = rows;
+			if (first === undefined) return false;
 			const retired = retireClosedEpochRows(rows, vertex.vertexDigest, "signed");
 			const superseded = supersedeIntents(rows, "signed") || retired;
 			if (entries.size >= maxEntries) {
@@ -591,7 +593,7 @@ export function createPresentationOverlay<Projection>(input: {
 				source: "remote-signed",
 				author: vertex.author,
 				logicalTime: vertex.logicalTime,
-				operation: rows[0]!.operation,
+				operation: first.operation,
 				operationKey: "",
 				rows,
 				since,
@@ -675,10 +677,11 @@ export function createPresentationOverlay<Projection>(input: {
 					const source = entries.get(`vertex:${replaces.sourceDigest}`);
 					if (source !== undefined) {
 						const left = source.rows.filter((row) => row.operationIndex >= through);
-						if (left.length === 0) confirm(source, identity, "durable");
+						const [first] = left;
+						if (first === undefined) confirm(source, identity, "durable");
 						else {
 							source.rows = Object.freeze(left);
-							source.operation = left[0]!.operation;
+							source.operation = first.operation;
 						}
 					}
 				}
