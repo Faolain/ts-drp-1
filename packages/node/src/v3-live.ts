@@ -21738,12 +21738,13 @@ function speculateOnPlane(
 		const preimage = copyDetachedBytes(decoded.canonicalPreimage);
 		const signature = copyDetachedBytes(decoded.signature);
 		if (preimage === undefined || signature === undefined) return refuse("malformed");
-		// A re-delivered row the overlay already shows or withdrew costs one hash, not a signature check:
-		// the digest is the one the check would bind (exact preimage bytes), so nothing new is shown.
-		if (known !== undefined) {
-			const memoDigest = lowerHexDigest(digestReceivedVertexPreimage(preimage));
-			if (memoDigest !== undefined && known(memoDigest)) return refuse("known");
-		}
+		// A re-delivered row costs one hash, not a signature check, when the overlay already shows or withdrew
+		// it, or this plane already admitted it: the digest is the one the check would bind (exact preimage
+		// bytes, anchor included), so a verified copy would show nothing new either.
+		const preimageDigest = lowerHexDigest(digestReceivedVertexPreimage(preimage));
+		if (preimageDigest === undefined) return refuse("malformed");
+		if (known?.(preimageDigest) === true) return refuse("known");
+		if (registration.index.has(preimageDigest)) return refuse("admitted");
 		const extracted = extractAuthorizedV3Vertex(registration.payload, preimage, signature, (author) =>
 			resolveV3AuthorizedAuthor(registration.authorization, author)
 		);
@@ -21751,8 +21752,7 @@ function speculateOnPlane(
 		if (!extracted.ok) return refuse("unauthorized");
 		const vertex = extracted.vertex;
 		const vertexDigest = lowerHexDigest(vertex.digest);
-		if (vertexDigest === undefined) return refuse("malformed");
-		if (registration.index.has(vertexDigest)) return refuse("admitted");
+		if (vertexDigest === undefined || vertexDigest !== preimageDigest) return refuse("malformed");
 		const profileId = registration.payload.trust.trust.profileId;
 		if (
 			vertex.settlementSource !== undefined ||
