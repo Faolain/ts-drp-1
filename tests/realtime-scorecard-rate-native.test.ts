@@ -205,6 +205,7 @@ it.skipIf(!enabled)(
 		record(configuration);
 		const network = await nativePlayNetwork(netDelayMs, totalPeers);
 		const mbIssueByKey = new Map<string, IssueRecord>();
+		const mbPresentationEvents: Record<string, number> = {};
 		let mbCpuFrom = 0;
 		let mbCpuTo = 0;
 		const eventLoop = monitorEventLoopDelay({ resolution: 10 });
@@ -364,6 +365,8 @@ it.skipIf(!enabled)(
 								at: number;
 								entry: { source: string; operation: Readonly<Record<string, unknown>> };
 							}) => {
+								const tally = `${event.kind}:${event.entry.source}:${receiver}`;
+								mbPresentationEvents[tally] = (mbPresentationEvents[tally] ?? 0) + 1;
 								if (event.kind !== "visible") return;
 								const at = performance.now();
 								const operation = event.entry.operation as { action?: string; id?: string; x?: number };
@@ -1158,6 +1161,7 @@ it.skipIf(!enabled)(
 				const thirdParties = (issue: IssueRecord) => others(issue).filter((index) => index !== 0);
 				return {
 					presentation: mbPresentation,
+					presentationEvents: mbPresentationEvents,
 					processCpuMsPerAcceptedMove: (mbCpuTo - mbCpuFrom) / Math.max(1, acceptedIssues.length),
 					processCpuShareOfWall: (mbCpuTo - mbCpuFrom) / Math.max(1e-9, measuredTo - measuredFrom),
 					allMoves: {
