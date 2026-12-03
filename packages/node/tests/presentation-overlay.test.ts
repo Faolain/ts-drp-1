@@ -135,7 +135,11 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 			}
 		},
 		/** Durable admission of `added` in the given authoritative order position (index into durable order). */
-		admit(added: readonly Vertex[], at?: number): void {
+		admit(
+			added: readonly Vertex[],
+			at?: number,
+			replaces?: ReadonlyMap<string, { sourceDigest: string; fromIntent: number; throughIntent: number }>
+		): void {
 			const ordered = [...durable];
 			ordered.splice(at ?? ordered.length, 0, ...added);
 			const result = containedFold(base, ordered);
@@ -143,7 +147,12 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 			overlay.durableRefused(result.refused.filter((row) => added.includes(row)).map((row) => row.digest));
 			projection = result.state;
 			overlay.durableCommitted(
-				added.filter((row) => result.accepted.includes(row)).map((row) => ({ identity: row.digest, rows: row.rows }))
+				added
+					.filter((row) => result.accepted.includes(row))
+					.map((row) => {
+						const source = replaces?.get(row.digest);
+						return { identity: row.digest, rows: row.rows, ...(source === undefined ? {} : { replaces: source }) };
+					})
 			);
 		},
 		seal(): void {
@@ -836,5 +845,133 @@ describe("presentation isolation", () => {
 		);
 		detach();
 		expect(deliver).toBeUndefined();
+	});
+});
+
+// Decision row 126 (track 51, slice S5): a just-closed epoch's remote row (closedEpoch) is kept across
+// the epoch change, withdrawn atomically when its author's replacement is durable (a partial chunk
+// trims the moves it carries), rolled back at its deadline, and never shown twice or again.
+// Model: packages/node/formal/closed-epoch-display.qnt.
+describe("closed-epoch display", () => {
+	const twoMoves = (author: string, logicalTime: number, epoch: number): Vertex => {
+		const digest = (++digestCounter).toString(16).padStart(64, "0");
+		const rows = [op("a", 1), op("b", 2)].map((operation, operationIndex) =>
+			Object.freeze({
+				author,
+				authorSequence: 5,
+				logicalTime,
+				operation,
+				operationCount: 2,
+				operationIndex,
+				vertexDigest: digest,
+			})
+		);
+		return Object.freeze({ digest, author, epoch, logicalTime, rows: Object.freeze(rows) });
+	};
+	const show = (h: ReturnType<typeof harness>, row: Vertex, closedEpoch = true): boolean =>
+		h.overlay.addRemoteVertex({
+			author: row.author,
+			epoch: row.epoch,
+			logicalTime: row.logicalTime,
+			vertexDigest: row.digest,
+			rows: row.rows,
+			...(closedEpoch ? { closedEpoch: true as const } : {}),
+		});
+	const replacementOf = (source: Vertex, logicalTime: number, epoch: number): Vertex =>
+		vertex(source.author, logicalTime, source.rows[0]!.operation, epoch, 9);
+
+	it("[RED] keeps a closed-epoch row across the epoch change and confirms it by its replacement, never counting it twice", () => {
+		const kept = harness("local", 10_000);
+		const row = vertex("peer", 4, op("x", 1), 0);
+		expect(show(kept, row)).toBe(true);
+		kept.seal(); // epoch 1: the just-closed epoch is 0
+		expect(
+			kept.overlay.pending().map((entry) => entry.vertexDigest),
+			"kept across the epoch change"
+		).toEqual([row.digest]);
+		expect(kept.overlay.projection().count).toBe(1);
+		const replacement = replacementOf(row, 8, 1);
+		kept.admit(
+			[replacement],
+			undefined,
+			new Map([[replacement.digest, { sourceDigest: row.digest, fromIntent: 0, throughIntent: 1 }]])
+		);
+		expect(kept.overlay.pending(), "withdrawn with the durable replacement").toEqual([]);
+		expect(
+			kept.views.every((view) => view.count <= 1),
+			"never counted twice"
+		).toBe(true);
+		const end = kept.events.filter(
+			(event) => event.kind !== "pending" && event.kind !== "visible" && event.entry.vertexDigest === row.digest
+		);
+		expect(end.map((event) => event.kind)).toEqual(["confirmed"]);
+		expect(end[0]?.kind === "confirmed" && end[0].vertexDigest).toBe(replacement.digest);
+		expect(show(kept, row), "a late copy of a withdrawn row is never shown again").toBe(false);
+	});
+
+	it("[RED] a partial replacement chunk trims the moves it carries; the last chunk withdraws the row", () => {
+		const h = harness("local", 10_000);
+		const row = twoMoves("peer", 4, 0);
+		expect(show(h, row)).toBe(true);
+		h.seal();
+		const first = vertex("peer", 8, op("a", 1), 1, 9);
+		h.admit(
+			[first],
+			undefined,
+			new Map([[first.digest, { sourceDigest: row.digest, fromIntent: 0, throughIntent: 1 }]])
+		);
+		expect(h.overlay.pending().map((entry) => entry.vertexDigest)).toEqual([row.digest]);
+		expect(h.overlay.projection().count, "move a shown once (durable), move b still pending").toBe(2);
+		const second = vertex("peer", 10, op("b", 2), 1, 10);
+		h.admit(
+			[second],
+			undefined,
+			new Map([[second.digest, { sourceDigest: row.digest, fromIntent: 1, throughIntent: 2 }]])
+		);
+		expect(h.overlay.pending()).toEqual([]);
+		expect(
+			h.views.every((view) => view.count <= 2),
+			"no move counted twice"
+		).toBe(true);
+	});
+
+	it("[RED] a replacement that lands before the row's first copy is remembered: the copy is not shown", () => {
+		const h = harness("local", 10_000);
+		h.seal();
+		const row = vertex("peer", 4, op("x", 1), 0);
+		const replacement = replacementOf(row, 8, 1);
+		h.admit(
+			[replacement],
+			undefined,
+			new Map([[replacement.digest, { sourceDigest: row.digest, fromIntent: 0, throughIntent: 1 }]])
+		);
+		expect(show(h, row)).toBe(false);
+		expect(h.overlay.projection().count).toBe(1);
+	});
+
+	it("[RED] a closed-epoch row that is never replaced rolls back at its deadline and is not shown again", () => {
+		const h = harness("local", 1_000);
+		const row = vertex("peer", 4, op("x", 1), 0);
+		expect(show(h, row)).toBe(true);
+		h.seal();
+		h.advance(1_000);
+		expect(h.overlay.pending()).toEqual([]);
+		const last = h.events.at(-1);
+		expect(last?.kind === "rolled-back" && last.reason).toBe("unconfirmed");
+		expect(show(h, row)).toBe(false);
+	});
+
+	it("a row shown without closedEpoch still rolls back at the epoch change, and a closed-epoch row two epochs back too", () => {
+		const h = harness("local", 10_000);
+		const plain = vertex("peer", 4, op("x", 1), 0);
+		expect(show(h, plain, false)).toBe(true);
+		h.seal();
+		expect(h.overlay.pending()).toEqual([]);
+		const closed = vertex("peer", 6, op("y", 1), 1);
+		expect(show(h, closed)).toBe(true);
+		h.seal();
+		expect(h.overlay.pending().map((entry) => entry.vertexDigest)).toEqual([closed.digest]);
+		h.seal();
+		expect(h.overlay.pending()).toEqual([]);
 	});
 });

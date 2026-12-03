@@ -163,6 +163,8 @@ export async function readinessHoldRoom(
 		index: number,
 		openOptions: Readonly<{
 			reopen?: boolean;
+			/** Turns on this peer's presentation overlay; each overlay event goes to this observer. */
+			presentation?: (event: unknown) => void;
 			floor?: FloorHooks;
 			/** Observes each projection the room reports (it may deliver rows; it changes nothing). */
 			onProjection?: (peer: HookPeer) => void;
@@ -273,6 +275,9 @@ export async function readinessHoldRoom(
 				? {}
 				: { createOperationAdmissionPolicy: options.createOperationAdmissionPolicy }),
 			...(options.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
+			...(openOptions.presentation === undefined
+				? {}
+				: { presentation: { onPresentationEvent: openOptions.presentation } }),
 			databaseName: name,
 			issuanceDatabaseName: name,
 			migrationDatabaseNamespace: name,
