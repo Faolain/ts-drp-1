@@ -38,7 +38,7 @@ module creatorOrdinaryConsumedDrainMemo {
   var mode: str
   var journal: int -> int     // each source's current journal bytes
   var gen: int -> int         // each source's object generation (a replacement is a new object)
-  var field: int -> int       // each source's journal field identity (a reassignment is a new identity)
+  var fieldId: int -> int     // each source's journal field identity (a reassignment is a new identity)
   var keptGen: int -> int     // per memo slot: generation (-1: nothing)
   var keptField: int -> int   // per memo slot: field identity
   var kept: int -> int        // per memo slot: candidates
@@ -51,7 +51,7 @@ module creatorOrdinaryConsumedDrainMemo {
   pure def slot(m: str, s: int): int = if (m == "keyByObject") 0 else s
 
   action initWith(m: str): bool = all {
-    mode' = m, journal' = Map(0 -> 0, 1 -> 1), gen' = Map(0 -> 0, 1 -> 0), field' = Map(0 -> 0, 1 -> 0),
+    mode' = m, journal' = Map(0 -> 0, 1 -> 1), gen' = Map(0 -> 0, 1 -> 0), fieldId' = Map(0 -> 0, 1 -> 0),
     keptGen' = Map(0 -> -1, 1 -> -1), keptField' = Map(0 -> 0, 1 -> 0), kept' = Map(0 -> 0, 1 -> 0),
     changes' = 0, moves' = 0, derivations' = 0, last' = 0, matches' = true,
   }
@@ -65,7 +65,7 @@ module creatorOrdinaryConsumedDrainMemo {
   action replaceTo(s: int, v: int): bool = all {
     changes < MAX_CHANGES,
     journal' = journal.set(s, v), gen' = gen.set(s, gen.get(s) + 1), changes' = changes + 1,
-    mode' = mode, field' = field, keptGen' = keptGen, keptField' = keptField, kept' = kept, moves' = moves,
+    mode' = mode, fieldId' = fieldId, keptGen' = keptGen, keptField' = keptField, kept' = kept, moves' = moves,
     derivations' = derivations, last' = last, matches' = matches,
   }
   action replace = { nondet s = SOURCES.oneOf() nondet v = VALUES.oneOf() replaceTo(s, v) }
@@ -73,7 +73,7 @@ module creatorOrdinaryConsumedDrainMemo {
   // The same source object's journal fields reassigned (new control, carriers or rows objects).
   action reassignTo(s: int, v: int): bool = all {
     changes < MAX_CHANGES,
-    journal' = journal.set(s, v), field' = field.set(s, field.get(s) + 1), changes' = changes + 1,
+    journal' = journal.set(s, v), fieldId' = fieldId.set(s, fieldId.get(s) + 1), changes' = changes + 1,
     mode' = mode, gen' = gen, keptGen' = keptGen, keptField' = keptField, kept' = kept, moves' = moves,
     derivations' = derivations, last' = last, matches' = matches,
   }
@@ -85,17 +85,17 @@ module creatorOrdinaryConsumedDrainMemo {
     val k = slot(mode, s)
     val hit = (mode != "derive") and (keptGen.get(k) != -1) and
       (if (mode == "keyByObject") true else ((keptGen.get(k) == gen.get(s)) and
-        ((mode == "noFieldCheck") or (keptField.get(k) == field.get(s)))))
+        ((mode == "noFieldCheck") or (keptField.get(k) == fieldId.get(s)))))
     val value = if (hit) kept.get(k) else journal.get(s)
     all {
       moves' = moves + 1,
       derivations' = if (hit) derivations else derivations + 1,
       keptGen' = if (hit or (mode == "derive")) keptGen else keptGen.set(k, gen.get(s)),
-      keptField' = if (hit or (mode == "derive")) keptField else keptField.set(k, field.get(s)),
+      keptField' = if (hit or (mode == "derive")) keptField else keptField.set(k, fieldId.get(s)),
       kept' = if (hit or (mode == "derive")) kept else kept.set(k, value),
       last' = value,
       matches' = (matches and (value == journal.get(s))),
-      mode' = mode, journal' = journal, gen' = gen, field' = field, changes' = changes,
+      mode' = mode, journal' = journal, gen' = gen, fieldId' = fieldId, changes' = changes,
     },
   }
   action move = { nondet s = SOURCES.oneOf() consume(s) }
@@ -104,13 +104,13 @@ module creatorOrdinaryConsumedDrainMemo {
   action tamperOn(s: int): bool = all {
     moves > 0,
     kept' = if (mode == "aliased") kept.set(slot(mode, s), TAMPERED) else kept,
-    mode' = mode, journal' = journal, gen' = gen, field' = field, keptGen' = keptGen, keptField' = keptField,
+    mode' = mode, journal' = journal, gen' = gen, fieldId' = fieldId, keptGen' = keptGen, keptField' = keptField,
     changes' = changes, moves' = moves, derivations' = derivations, last' = last, matches' = matches,
   }
   action tamper = { nondet s = SOURCES.oneOf() tamperOn(s) }
 
   action stutter = all {
-    mode' = mode, journal' = journal, gen' = gen, field' = field, keptGen' = keptGen, keptField' = keptField,
+    mode' = mode, journal' = journal, gen' = gen, fieldId' = fieldId, keptGen' = keptGen, keptField' = keptField,
     kept' = kept, changes' = changes, moves' = moves, derivations' = derivations, last' = last, matches' = matches,
   }
 
