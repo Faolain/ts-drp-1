@@ -449,6 +449,44 @@ export function createPresentationOverlay<Projection>(input: {
 		}
 		return changed;
 	};
+	// Decision row 126: a closed-epoch row is not admitted as it is; its author re-offers its moves in a
+	// later row, which may carry no settlement source (a re-issued move). A signed or durable row of the
+	// same author with the same operation therefore carries that move: the closed-epoch entry stops
+	// showing it (withdrawn when nothing is left), atomically with the new row's own show or commit.
+	const retireClosedEpochRows = (
+		rows: readonly PresentationRow[],
+		identity: string,
+		stage: "durable" | "signed"
+	): boolean => {
+		const carried = new Set<string>();
+		for (const row of rows) {
+			try {
+				carried.add(`${row.author}\u0000${operationKey(row.operation)}`);
+			} catch {
+				// An operation without a canonical key carries nothing here.
+			}
+		}
+		if (carried.size === 0) return false;
+		let changed = false;
+		for (const entry of ordered()) {
+			if (!entry.closedEpoch || entry.vertexDigest === identity) continue;
+			const left = entry.rows.filter((row) => {
+				try {
+					return !carried.has(`${row.author}\u0000${operationKey(row.operation)}`);
+				} catch {
+					return true;
+				}
+			});
+			if (left.length === entry.rows.length) continue;
+			changed = true;
+			if (left.length === 0) confirm(entry, identity, stage);
+			else {
+				entry.rows = Object.freeze(left);
+				entry.operation = left[0]!.operation;
+			}
+		}
+		return changed;
+	};
 	const add = (entry: Entry): void => {
 		entries.set(entry.id, entry);
 		emit(Object.freeze({ kind: "pending", at: entry.since, entry: view(entry) }));
@@ -527,10 +565,21 @@ export function createPresentationOverlay<Projection>(input: {
 			if (settledRemote.has(vertex.vertexDigest)) return false;
 			if (vertex.rows.length === 0 || !vertex.rows.every((row) => speculate(row.operation))) return false;
 			const carried = replacedThrough.get(vertex.vertexDigest) ?? 0;
-			const rows =
-				carried === 0 ? vertex.rows : Object.freeze(vertex.rows.filter((row) => row.operationIndex >= carried));
+			// A closed-epoch row shows only the moves no signed or durable row of its author already carries.
+			const rows = Object.freeze(
+				vertex.rows.filter((row) => {
+					if (row.operationIndex < carried) return false;
+					if (vertex.closedEpoch !== true) return true;
+					try {
+						return !settledIntentMoves.has(`${row.author}\u0000${operationKey(row.operation)}`);
+					} catch {
+						return false;
+					}
+				})
+			);
 			if (rows.length === 0) return false;
-			const superseded = supersedeIntents(rows, "signed");
+			const retired = retireClosedEpochRows(rows, vertex.vertexDigest, "signed");
+			const superseded = supersedeIntents(rows, "signed") || retired;
 			if (entries.size >= maxEntries) {
 				if (superseded) notify();
 				return false;
@@ -614,6 +663,7 @@ export function createPresentationOverlay<Projection>(input: {
 			for (const { identity, rows, replaces } of additions) {
 				const signed = entries.get(`vertex:${identity}`);
 				if (signed !== undefined) confirm(signed, identity, "durable");
+				retireClosedEpochRows(rows, identity, "durable");
 				// Decision row 126: atomically with the durable projection that now holds the replacement,
 				// the replaced source row stops showing the moves it carries (all of them: withdrawn).
 				if (replaces !== undefined) {
