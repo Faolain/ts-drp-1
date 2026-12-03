@@ -3283,6 +3283,12 @@ interface V3PlaneRegistration {
 	 * journaled since (readRetainedUncoveredRows). Bound to the index (one journal scope per index).
 	 */
 	retainedJournalDigests?: Readonly<{ index: CausalityIndex; digests: string[] }>;
+	/**
+	 * Track 51 (i): per requester, where this plane's last summarized answer to it left off
+	 * (readRetainedUncoveredRows). Bounded (RETAINED_ANSWER_BOUNDARY_LIMIT, oldest out); bound to the index
+	 * and to the kept digests.
+	 */
+	retainedAnswerBoundaries?: Map<string, RetainedAnswerBoundary>;
 	snapshotReadiness?: Readonly<{
 		readonly owner: SnapshotQuarantineStore<SnapshotVerificationReceipt>;
 		read(): Promise<SnapshotRecoveryOwnerStatus>;
@@ -20720,6 +20726,23 @@ function retainedReplayRowBytes(row: SnapshottedJournalRow): number {
 /** Journal rows per native page read (the native page bound is 1-128). */
 const RETAINED_JOURNAL_PAGE = 128;
 
+/**
+ * Track 51 (i): one requester's boundary. `upTo` is the journal length at the last summarized answer to it,
+ * `owed` the sequences below `upTo` that answer left owed (ascending), `known` the summary heads known here
+ * then. Rows a cover covers stay covered under a later cover that covers `known` (a cover is closed under
+ * the index's ancestry), so the next answer checks only `owed` and the rows journaled since.
+ */
+interface RetainedAnswerBoundary {
+	readonly index: CausalityIndex;
+	readonly digests: readonly string[];
+	readonly upTo: number;
+	readonly owed: readonly number[];
+	readonly known: readonly string[];
+}
+
+/** Requesters whose boundary a plane keeps (each entry: two counts, a few heads and its owed sequences). */
+const RETAINED_ANSWER_BOUNDARY_LIMIT = 64;
+
 type RetainedCoverLookupObserver = (lookups: number) => void;
 let retainedCoverLookupObserver: RetainedCoverLookupObserver | undefined;
 
@@ -20733,23 +20756,52 @@ export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObser
 }
 
 /**
- * The sequences a summarized answer owes: every kept digest the requester's cover does not cover.
- * @param _registration - The answering plane.
+ * Track 51 (i): the sequences a summarized answer owes, from the requester's boundary when it still holds:
+ * the boundary is this index's and these digests', and the new cover covers every head the last one knew
+ * (a requester never un-admits a row; one that lost its storage covers less, and is scanned in full).
+ * Otherwise every kept digest is checked. The boundary is then moved to the journal's end.
+ * @param registration - The answering plane.
  * @param cover - The requester's summary cover.
- * @param _targetPeerId - The requester.
- * @param digests - The journal's row digests by sequence.
+ * @param targetPeerId - The requester.
+ * @param digests - The journal's row digests by sequence (the kept array).
  * @returns The owed sequences, ascending.
  */
 function retainedOwedSequences(
-	_registration: V3PlaneRegistration,
+	registration: V3PlaneRegistration,
 	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[] }>,
-	_targetPeerId: string,
+	targetPeerId: string,
 	digests: readonly string[]
 ): number[] {
+	const index = registration.index;
+	let lookups = 0;
+	const covered = (digest: string): boolean => {
+		lookups++;
+		return cover.covered(digest);
+	};
+	const boundaries = (registration.retainedAnswerBoundaries ??= new IntrinsicMap<string, RetainedAnswerBoundary>());
+	const previous = boundaries.get(targetPeerId);
+	const reuse =
+		previous !== undefined &&
+		previous.index === index &&
+		previous.digests === digests &&
+		previous.upTo <= digests.length &&
+		previous.known.every((head) => covered(head));
 	const sequences: number[] = [];
-	for (let sequence = 0; sequence < digests.length; sequence++)
-		if (!cover.covered(digests[sequence] as string)) sequences.push(sequence);
-	retainedCoverLookupObserver?.(digests.length);
+	if (reuse) {
+		for (const sequence of previous.owed) if (!covered(digests[sequence] as string)) sequences.push(sequence);
+	}
+	for (let sequence = reuse ? previous.upTo : 0; sequence < digests.length; sequence++)
+		if (!covered(digests[sequence] as string)) sequences.push(sequence);
+	boundaries.delete(targetPeerId);
+	if (boundaries.size >= RETAINED_ANSWER_BOUNDARY_LIMIT) {
+		const oldest = boundaries.keys().next();
+		if (oldest.done !== true) boundaries.delete(oldest.value);
+	}
+	boundaries.set(
+		targetPeerId,
+		ObjectFreeze({ index, digests, upTo: digests.length, owed: ObjectFreeze(sequences.slice()), known: cover.known })
+	);
+	retainedCoverLookupObserver?.(lookups);
 	return sequences;
 }
 
@@ -20758,9 +20810,11 @@ function retainedOwedSequences(
  * sequence are kept (bound to the index) and extended by the rows journaled since the last answer; a row is
  * owed when the requester's summary does not cover it. Only those rows are read, run by run (a run of
  * consecutive sequences is one page from `afterSequence: start - 1`), each checked against its kept digest.
- * The answer's native reads scale with the rows journaled since and the rows owed, not the journal.
+ * The answer's native reads scale with the rows journaled since and the rows owed, not the journal; so do its
+ * cover lookups (retainedOwedSequences: the requester's boundary).
  * @param registration - The answering plane.
  * @param cover - The requester's summary cover.
+ * @param targetPeerId - The requester (its boundary).
  * @returns A cursor holding exactly the owed rows (at their sequences) and those sequences in order, or
  * undefined when unsure (a failed, changed or oversized read): the caller walks the journal instead.
  */
