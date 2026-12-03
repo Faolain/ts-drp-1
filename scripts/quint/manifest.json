@@ -3196,6 +3196,93 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/maintenance-fold-memo.qnt",
+			"modules": [
+				{
+					"main": "maintenanceFoldMemo",
+					"step": "step",
+					"tests": [
+						"boundFallsBackTest",
+						"frozenHitTest",
+						"memoMutableServesStaleTest",
+						"mutableIsRefoldedTest",
+						"noMemoRefoldsTest",
+						"outliveServesTransferredTest",
+						"sharePrimitiveServesOtherWidthTest",
+						"skipBoundServesRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedHit",
+								"reachedBoundFallback"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMemoMutable",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipBound",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initSharePrimitive",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initOutlive",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initNoMemo",
+							"invariants": [
+								"noFrozenRefold"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/member-received-close-pending-release.qnt",
 			"modules": [
 				{
