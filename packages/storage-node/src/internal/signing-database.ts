@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./local-session-lifetime.js";
-import { connectionRevision } from "./sqlite-revision.js";
+import { connectionRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SigningTable = "signerState" | "sealEvidence" | "voteSlots" | "voteOutbox";
@@ -91,6 +91,11 @@ export class SqliteSigningDatabase {
 	#currencyAt: string | undefined;
 	// A transaction pins one snapshot: its revision is read once, and again after an own write.
 	#transactionRevision: string | undefined;
+	// Whole signing images read by this connection, valid for one exact revision
+	// (signing-image-revision-memo.qnt). Every creator quote borrows the signing dependencies, and each
+	// borrow reads the whole image; an unchanged database answers the image loaded at the same revision.
+	// Remembered only in read transactions; a new connection starts with none (G11).
+	readonly #images = new RevisionReadMemo(8, 4 * 1024 * 1024);
 
 	get hasNativeReads(): boolean {
 		return this.#readGroup !== undefined;
@@ -439,6 +444,26 @@ export class SqliteSigningDatabase {
 	}
 
 	/**
+	 * A whole-image read inside this connection's read transaction, answered from the result this
+	 * connection remembered at the same exact revision when there is one (a private copy), else loaded
+	 * and remembered. Inside a write transaction it always loads: an own write before the read could
+	 * roll back without moving the revision back.
+	 * @param key - Exact identity of the pure read.
+	 * @param load - The original read, run inside the same transaction.
+	 * @returns The read result.
+	 */
+	readImageMemoized<T>(key: string, load: () => T): T {
+		this.#within();
+		if (this.#writing) return load();
+		this.#images.begin(this.#database);
+		try {
+			return this.#images.load(key, load);
+		} finally {
+			this.#images.end();
+		}
+	}
+
+	/**
 	 * Whole addressed payload admission precedes native key/value loading. Frames remain separately charged.
 	 * @param objectId
 	 */
@@ -558,6 +583,7 @@ export class SqliteSigningDatabase {
 	 */
 	close(): Promise<void> {
 		this.#closed = true;
+		this.#images.clear();
 		this.#reads.revoke();
 		return (this.#closing ??= this.#reads.close().finally(() => this.#database.close()));
 	}

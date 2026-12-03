@@ -114,6 +114,31 @@ export function readSqliteSigningImage(
 	objectId: string,
 	allowAbsent = false
 ): SqliteSigningImage {
+	// Answered from this connection's image at the same exact revision when unchanged (OQ1,
+	// signing-image-revision-memo.qnt); the syntax capture below is still this read's own.
+	const image = database.readImageMemoized(`signing-image:${allowAbsent ? "absent" : "present"}:${objectId}`, () =>
+		loadSqliteSigningImage(database, objectId, allowAbsent)
+	);
+	const data = captureSigningRetirementDataImage(image.frames, objectId);
+	return Object.freeze({
+		control: image.control,
+		get frames() {return data.readExactCanonicalRows();},
+		logicalBytes: image.logicalBytes,
+		controlBytes: image.controlBytes,
+		pendingEpochs: Object.freeze(image.pendingEpochs),
+		digest: image.digest,
+		dataDigest: data.digest(),
+		data,
+	});
+}
+
+/** The whole addressed image as plain data: control, exact frames in image order, widths and digest. */
+function loadSqliteSigningImage(
+	database: SqliteSigningDatabase,
+	objectId: string,
+	allowAbsent: boolean
+): Readonly<{ control: SigningRetirementControl; frames: readonly Uint8Array[]; logicalBytes: number; controlBytes: number;
+	pendingEpochs: readonly number[]; digest: string }> {
 	const control = readSqliteSigningControl(database, objectId);
 	database.assertImagePayloadBound(objectId);
 	const frames: Uint8Array[] = [],
@@ -159,18 +184,7 @@ export function readSqliteSigningImage(
 		}
 	if (!present && !allowAbsent) throw new Error("SIGNING_ADDRESS_ABSENT");
 	const digest = Buffer.from(hashDomain("ts-drp/signing-native-image/v1", ...frames)).toString("hex");
-	const data = captureSigningRetirementDataImage(frames, objectId);
-	frames.length = 0;
-	return Object.freeze({
-		control,
-		get frames() {return data.readExactCanonicalRows();},
-		logicalBytes,
-		controlBytes,
-		pendingEpochs: Object.freeze(pendingEpochs),
-		digest,
-		dataDigest: data.digest(),
-		data,
-	});
+	return { control, frames, logicalBytes, controlBytes, pendingEpochs, digest };
 }
 
 /** Owns native custody and joined signing lifetimes, never protocol authentication. */
