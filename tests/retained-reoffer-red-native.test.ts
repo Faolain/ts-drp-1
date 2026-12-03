@@ -268,11 +268,20 @@ async function answerStatements(history: number) {
 	let statements = 0;
 	let answers = 0;
 	let counting = true;
+	// Statements by the answer function that made them, in answer order (a new entry per summarized answer).
+	const sites: Record<string, number>[] = [{}];
 	const restore = await installSqliteCountSeams(() => {
-		if (counting && ANSWER_SITE.test(callSite(40))) statements++;
+		if (!counting) return;
+		const site = ANSWER_SITE.exec(callSite(40))?.[0];
+		if (site === undefined) return;
+		statements++;
+		const slot = sites[sites.length - 1] as Record<string, number>;
+		slot[site] = (slot[site] ?? 0) + 1;
 	});
 	observeV3RetainedCoverLookups(() => {
-		if (counting) answers++;
+		if (!counting) return;
+		answers++;
+		sites.push({});
 	});
 	try {
 		required(fixture.ports.get(1)).requestMissingRetainedHistory();
@@ -285,7 +294,7 @@ async function answerStatements(history: number) {
 		restore();
 	}
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
-	return { statements, answers };
+	return { statements, answers, sites };
 }
 
 describe("track 51 (g) sender: an answer reads only the rows the requester lacks", () => {
