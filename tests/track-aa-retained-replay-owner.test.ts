@@ -35,6 +35,30 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	};
 });
 
+// Reproduction knob (off by default): a synchronous wait after every write COMMIT, as a host whose durable
+// commits are slow. The event loop is blocked for it, so timers (network deliveries, the room network's
+// retained schedule) land later relative to issue.
+const COMMIT_DELAY_MS = Number(process.env.TRACK_AA_REPLAY_COMMIT_DELAY_MS ?? 0);
+if (COMMIT_DELAY_MS > 0) {
+	const wait = (ms: number) => {
+		const until = performance.now() + ms;
+		while (performance.now() < until);
+	};
+	const committed = (sql: string) => /^\s*(COMMIT|END)\b/iu.test(sql);
+	const exec = DatabaseSync.prototype.exec;
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		const result = exec.call(this, sql);
+		if (committed(sql)) wait(COMMIT_DELAY_MS);
+		return result;
+	};
+	const run = StatementSync.prototype.run;
+	StatementSync.prototype.run = function (this: StatementSync, ...args: Parameters<typeof run>) {
+		const result = run.apply(this, args);
+		if (committed(this.sourceSQL)) wait(COMMIT_DELAY_MS);
+		return result;
+	};
+}
+
 afterEach(async () => {
 	planes.clear();
 	expect(await closeFixtures()).toEqual([]);
