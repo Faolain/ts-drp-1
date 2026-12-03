@@ -485,11 +485,10 @@ export interface V3CreatorCloseRegistration {
 	/** Explicit queued quiescent boundary, never a presign maintenance grant.
 	 * `deferrable` reports an unavailable boundary before entry instead of halting. A deferrable
 	 * consumer may end the boundary after one joined step ("continue", reported "continued"; no
-	 * `after`): the caller then requests the next step's boundary (decision row 118). Such a step
-	 * runs `afterStep` instead, in the same queue slot (decision row 122). */
+	 * `after`): the caller then requests the next step's boundary (decision row 118). */
 	runOrdinaryReadinessMaintenance(snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 		consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete" | "continue">,
-		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
+		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(receivedReceipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */
@@ -5398,9 +5397,6 @@ export async function bindCreatorLiveClose(
 							const step = (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean): Promise<"complete" | "continue"> =>
 								runInBackgroundLane(async (): Promise<"complete" | "continue"> => {
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-									// A step may run passes: the hint captured after the previous step is
-									// dropped before any of them, as at the lull's start (decision row 122).
-									ordinaryProofSource = undefined; ordinaryTemplateReady = false; detached = true;
 									if (joined === undefined) {
 										// A later step: another close-owner job that started between the steps
 										// (no arrival's job outlives its queue slot) owns the consumer. The lull
@@ -5450,16 +5446,6 @@ export async function bindCreatorLiveClose(
 										if (splitSteps && !requireClosedWorkflowCompletion) return "continue";
 									}
 								});
-							// Same cold readiness capture the original boundary uses after maintenance.
-							const captureReadiness = async (): Promise<void> => {
-								await registration.prepareOrdinaryNativeMetadataForReadiness();
-								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
-								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								ordinaryProofSource = source; detached = false;
-								ordinaryTemplateReady = source !== undefined &&
-									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
-							};
 							const after = (): Promise<void> => runInBackgroundLane(async () => {
 								// Runs in the boundary's queue slot after it released, before
 								// queued arrivals: they cannot change the census mid-capture.
@@ -5482,22 +5468,17 @@ export async function bindCreatorLiveClose(
 									return;
 								}
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								await captureReadiness();
-							});
-							// Decision row 122: a step that continues ends with the same capture, so the
-							// moves queued behind it are quoted from a prepared source (the incremental
-							// finishing program) instead of the exact cold forecast. The source is only a
-							// hint: each quote acquires a fresh proof whose native reads must equal it byte
-							// for byte inside the held reservation (G10, G11), and the next step drops it
-							// before running a pass. Skipped while a close waits: that close's adoption
-							// prepares the successor's source, and the lull stops at its next boundary.
-							const afterStep = (): Promise<void> => runInBackgroundLane(async () => {
+								// Same cold readiness capture the original boundary uses after maintenance.
+								await registration.prepareOrdinaryNativeMetadataForReadiness();
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								if (yieldTo?.() === true) return;
-								await captureReadiness();
+								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								ordinaryProofSource = source; detached = false;
+								ordinaryTemplateReady = source !== undefined &&
+									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
 							});
 							const snapshots = input.snapshotStore as SnapshotRecoveryStore<SnapshotVerificationReceipt>;
-							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});
+							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
 							if (outcome === "deferred") {
 								// No hold, freeze or native work occurred: restore the joined hint,
 								// which every ordinary call still checks for fresh currency.
@@ -5507,8 +5488,8 @@ export async function bindCreatorLiveClose(
 								return busy;
 							}
 							// Between steps: the job and every boundary are released, so the moves queued
-							// behind the step are admitted now, ahead of the next step's boundary, quoted
-							// from the source the step's capture prepared (afterStep; decision row 122).
+							// behind the step are admitted now, ahead of the next step's boundary. The hint
+							// stays detached (passes may have run); an arrival takes the exact path.
 							while (outcome === "continued") {
 								releaseJob();
 								// The session's local moves queued behind the step are issued from here until the
@@ -5535,7 +5516,7 @@ export async function bindCreatorLiveClose(
 									await options?.holdLocalIssues?.();
 									// A move's issuance job releases its slot after the move settles: the step finds the consumer free.
 									await Promise.allSettled([...maintenanceJobs]);
-									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});
+									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
 									if (outcome !== "deferred") break;
 									options?.admitLocalIssues?.();
 									if (yieldTo?.() === true && await closeClean()) { stopped = true; break; }
