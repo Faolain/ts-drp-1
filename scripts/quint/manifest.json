@@ -8529,6 +8529,72 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/projection-order-delta.qnt",
+			"modules": [
+				{
+					"main": "projectionOrderDelta",
+					"step": "step",
+					"tests": [
+						"afterLastDependencyTest",
+						"invalidVertexRefusedTest",
+						"middleInsertTest",
+						"nextIsBrokenTest",
+						"relatedDependenciesRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"witnesses": [
+								"reachedMiddleInsert",
+								"reachedRefusal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"appendIsKahn"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"nextIsKahn"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"uncheckedIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"unvalidatedIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						}
+					]
+				}
+			]
 		}
 	]
 }
