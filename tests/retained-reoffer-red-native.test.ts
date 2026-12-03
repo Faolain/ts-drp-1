@@ -97,11 +97,17 @@ describe("track 51 (f) receiver: a copy whose verdict the plane reached costs no
 		async () => {
 			const fixture = await creatorDeliveryRoom({ profile: "settlement" });
 			const [creator, writer] = (await openAll(fixture)).map(required);
-			// The creator never receives the genuine row until the test sends it.
+			// The creator never receives the genuine row until the test sends it (the forged copies, whose
+			// signature is 64 bytes of 7, pass).
 			let held = true;
+			const forgedSignature = (message: Message) => V3Envelope.decode(message.data).signature.every((byte) => byte === 7);
 			fixture.network.lose(
 				({ from, to, message }) =>
-					held && from === required(writer).peerId && to === required(creator).peerId && operationId(message) === "held-0"
+					held &&
+					from === required(writer).peerId &&
+					to === required(creator).peerId &&
+					operationId(message) === "held-0" &&
+					!forgedSignature(message)
 			);
 			await place(required(writer), "held", 1);
 			await fixture.network.idle();
