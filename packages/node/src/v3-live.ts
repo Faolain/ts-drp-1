@@ -3278,6 +3278,9 @@ interface V3PlaneRegistration {
 	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
 	 * recordRetainedCheckpoint). Bound to the index they were read from. */
 	retainedCheckpoints?: RetainedCheckpoints;
+	/** Track 51 (f): the journal prefix (rows by sequence) found in this index, so a later check reads only
+	 * the rows journaled since (retainedJournalIndexed). Bound to the index. */
+	retainedJournalIndexed?: Readonly<{ index: CausalityIndex; rows: number }>;
 	snapshotReadiness?: Readonly<{
 		readonly owner: SnapshotQuarantineStore<SnapshotVerificationReceipt>;
 		read(): Promise<SnapshotRecoveryOwnerStatus>;
@@ -20712,19 +20715,53 @@ function retainedReplayRowBytes(row: SnapshottedJournalRow): number {
 	);
 }
 
+/** Journal rows read per page by retainedJournalIndexed (the native page bound is 1-128). */
+const RETAINED_JOURNAL_CHECK_PAGE = 128;
+
 /**
- * Track 51 (f): whether every row of the live journal is in the plane's index (each was admitted after it
- * was journaled, recordRetainedCheckpoint). False when unsure: a row journaled but not yet admitted, rows
- * the index held at install, or a failed read.
+ * Track 51 (f): whether every row of the live journal is in the plane's index. A row is journaled before
+ * it is admitted, so a row journaled but not yet admitted (or refused by the index) makes this false. The
+ * prefix found in the index is kept: a check reads only the rows journaled since the last one, in pages.
+ * False when unsure (a failed or changed read).
  * @param registration - The plane.
  * @returns Whether the journal holds no row outside the index.
  */
 async function retainedJournalIndexed(registration: V3PlaneRegistration): Promise<boolean> {
-	const checkpoints = registration.retainedCheckpoints;
-	if (checkpoints?.index !== registration.index || !currentRegistration(registration)) return false;
+	if (!currentRegistration(registration)) return false;
+	const index = registration.index;
+	const scope = liveJournalScope(registration.payload);
 	try {
-		const readiness = await registration.liveJournalStore.readiness({ scope: liveJournalScope(registration.payload) });
-		return readiness.ok && readiness.ready && readiness.rowCount === checkpoints.journaled;
+		const readiness = await registration.liveJournalStore.readiness({ scope });
+		if (!readiness.ok || !readiness.ready || !sameLiveJournalScope(readiness.scope, scope)) return false;
+		const previous = registration.retainedJournalIndexed;
+		let checked = previous?.index === index && previous.rows <= readiness.rowCount ? previous.rows : 0;
+		while (checked < readiness.rowCount) {
+			const page = await registration.liveJournalStore.readPage({
+				afterSequence: checked === 0 ? null : checked - 1,
+				limit: RETAINED_JOURNAL_CHECK_PAGE,
+				scope,
+				snapshot: readiness.snapshot,
+			});
+			if (
+				!currentRegistration(registration) ||
+				registration.index !== index ||
+				!page.ok ||
+				page.snapshot.snapshotDigest !== readiness.snapshot.snapshotDigest ||
+				page.rows.length === 0
+			)
+				return false;
+			for (const value of page.rows) {
+				const row = journalRowSnapshot(value, scope, checked);
+				if (row === undefined || !index.has(row.vertexDigest)) {
+					registration.retainedJournalIndexed = ObjectFreeze({ index, rows: checked });
+					return false;
+				}
+				checked++;
+				if (checked >= readiness.rowCount) break;
+			}
+		}
+		registration.retainedJournalIndexed = ObjectFreeze({ index, rows: checked });
+		return true;
 	} catch {
 		return false;
 	}
@@ -21033,7 +21070,8 @@ async function republishRetained(
 		return egressSuccess("published");
 	};
 	// A requester holding every row of this index is owed no journal row once every journal row is in the
-	// index: the journal is not read (one readiness read instead of a read per journal row).
+	// index: the journal is not read (a readiness read and the rows journaled since the last check, instead
+	// of a read per journal row).
 	const skipJournal =
 		cover?.wholeJournal === true || (cover?.complete === true && (await read(() => retainedJournalIndexed(registration))));
 	const prepared = skipJournal ? undefined : await read(() => prepareRetainedReplay(registration));
@@ -27189,9 +27227,6 @@ interface RetainedCheckpoint {
 interface RetainedCheckpoints {
 	readonly index: CausalityIndex;
 	readonly list: readonly RetainedCheckpoint[];
-	/** Journal rows this index admitted (each journaled first): equal to the journal's row count only when
-	 * every journal row is in the index. Rows the index held at install are not counted. */
-	readonly journaled: number;
 }
 
 /**
@@ -27212,7 +27247,7 @@ function keepRetainedCheckpoint(count: number, size: number): boolean {
  * earlier frontiers: one from before the first row the answering peer lacks resolves there, and the
  * answer re-offers fewer than 4w rows the requester holds, w its admissions since that row, never its
  * history. Constant work per admission (a filter of about 2·log2(size) entries and the frontier copy).
- * @param registration - The plane that admitted a row (journaled before it was admitted).
+ * @param registration - The plane that admitted a row.
  */
 function recordRetainedCheckpoint(registration: V3PlaneRegistration): void {
 	const index = registration.index;
@@ -27221,7 +27256,7 @@ function recordRetainedCheckpoint(registration: V3PlaneRegistration): void {
 	const current = previous?.index === index ? previous : undefined;
 	const list = current?.list.filter((checkpoint) => keepRetainedCheckpoint(checkpoint.count, size)) ?? [];
 	list.push(ObjectFreeze({ count: size, tips: index.tips() }));
-	registration.retainedCheckpoints = { index, list, journaled: (current?.journaled ?? 0) + 1 };
+	registration.retainedCheckpoints = { index, list };
 }
 
 /**
