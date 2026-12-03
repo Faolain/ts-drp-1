@@ -38,7 +38,12 @@ import { expect, it, vi } from "vitest";
 
 import { nativePlayNetwork } from "./fixtures/active-endurance/native-network.js";
 import { callSite, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
-import { creatorDeliveryRoom, envelopeDigest, envelopeVertex, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
+import {
+	creatorDeliveryRoom,
+	envelopeDigest,
+	envelopeVertex,
+	sleep,
+} from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { GRID_ROLLOVER_BUDGET } from "../examples/grid/src/rollover.js";
 import { createV3RoomRolloverPolicy, type V3RoomRolloverPolicy } from "../examples/v3-room/src/rollover.js";
@@ -203,7 +208,12 @@ async function measuredRoom(withRollover: boolean) {
 		epochRows: peers.map((_, index) => epochRows.get(`${index}:${epochOf(index)}`) ?? 0),
 		epochs: peers.map((_, index) => epochOf(index)),
 	});
-	const summarize = (name: string, before: ReturnType<typeof snapshot>, after: ReturnType<typeof snapshot>, durationMs: number) => {
+	const summarize = (
+		name: string,
+		before: ReturnType<typeof snapshot>,
+		after: ReturnType<typeof snapshot>,
+		durationMs: number
+	) => {
 		const own = copies.filter((copy) => copy.window === name);
 		const byVerdict: Record<string, { copies: number; bytes: number }> = {};
 		for (const copy of own) {
@@ -283,137 +293,161 @@ async function measured<T>(room: Awaited<ReturnType<typeof measuredRoom>>, name:
 	return { before, after, durationMs };
 }
 
-it.runIf(ENABLED)("retained repair: copies by verdict, bytes and work per re-send, against epoch history", async () => {
-	const restoreSql = await installSqliteCountSeams((key) => {
-		if (state.counting) bump(`${role()}.${key}`);
-	});
-	observeEd25519Verifications((outcome) => {
-		if (state.counting) bump(`${role()}.verify.${outcome}`);
-	});
-	observeV3RetainedCoverLookups((lookups) => {
-		if (!state.counting) return;
-		counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
-		bump("send.coverAnswers");
-	});
-	const room = await measuredRoom(false);
-	let failure: unknown;
-	try {
-		state.counting = true;
-		const windows: { name: string; before: ReturnType<typeof room.snapshot>; after: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
-		windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
-		let issued = 0;
-		for (const size of HISTORY) {
-			windows.push({
-				name: `issue-${size}`,
-				...(await measured(room, `issue-${size}`, async () => {
-					const accepted = (peer: number) => room.fixture.accepted.get(peer)!.size;
-					const base = room.peers.map((_, peer) => accepted(peer));
-					let mine = 0;
-					while (room.creatorEpochRows() < size && mine < 4 * size) {
-						const index = issued % 3;
-						await room.peers[index]!.room.issue({
-							action: "placeBlock",
-							id: `h${index}-${issued % 8}`,
-							kind: "stone",
-							x: issued % 16,
-							y: index,
-						});
-						issued++;
-						mine++;
-						const deadline = performance.now() + 10_000;
-						while (performance.now() < deadline && room.peers.some((_, peer) => accepted(peer) - base[peer]! < mine)) await sleep(10);
-					}
-				})),
-			});
-			windows.push({ name: `quiet-${size}`, ...(await measured(room, `quiet-${size}`, () => sleep(QUIET_MS))) });
-			windows.push({
-				name: `reconnect-${size}`,
-				...(await measured(room, `reconnect-${size}`, async () => {
-					await room.peers[1]!.room.requestRetainedRepair({});
-					await sleep(RECONNECT_MS);
-				})),
-			});
+it.runIf(ENABLED)(
+	"retained repair: copies by verdict, bytes and work per re-send, against epoch history",
+	async () => {
+		const restoreSql = await installSqliteCountSeams((key) => {
+			if (state.counting) bump(`${role()}.${key}`);
+		});
+		observeEd25519Verifications((outcome) => {
+			if (state.counting) bump(`${role()}.verify.${outcome}`);
+		});
+		observeV3RetainedCoverLookups((lookups) => {
+			if (!state.counting) return;
+			counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+			bump("send.coverAnswers");
+		});
+		const room = await measuredRoom(false);
+		let failure: unknown;
+		try {
+			state.counting = true;
+			const windows: {
+				name: string;
+				before: ReturnType<typeof room.snapshot>;
+				after: ReturnType<typeof room.snapshot>;
+				durationMs: number;
+			}[] = [];
+			windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
+			let issued = 0;
+			for (const size of HISTORY) {
+				windows.push({
+					name: `issue-${size}`,
+					...(await measured(room, `issue-${size}`, async () => {
+						const accepted = (peer: number) => room.fixture.accepted.get(peer)!.size;
+						const base = room.peers.map((_, peer) => accepted(peer));
+						let mine = 0;
+						while (room.creatorEpochRows() < size && mine < 4 * size) {
+							const index = issued % 3;
+							await room.peers[index]!.room.issue({
+								action: "placeBlock",
+								id: `h${index}-${issued % 8}`,
+								kind: "stone",
+								x: issued % 16,
+								y: index,
+							});
+							issued++;
+							mine++;
+							const deadline = performance.now() + 10_000;
+							while (performance.now() < deadline && room.peers.some((_, peer) => accepted(peer) - base[peer]! < mine))
+								await sleep(10);
+						}
+					})),
+				});
+				windows.push({ name: `quiet-${size}`, ...(await measured(room, `quiet-${size}`, () => sleep(QUIET_MS))) });
+				windows.push({
+					name: `reconnect-${size}`,
+					...(await measured(room, `reconnect-${size}`, async () => {
+						await room.peers[1]!.room.requestRetainedRepair({});
+						await sleep(RECONNECT_MS);
+					})),
+				});
+			}
+			state.counting = false;
+			room.settle();
+			const summaries = windows.map(({ name, before, after, durationMs }) =>
+				room.summarize(name, before, after, durationMs)
+			);
+			results.push({ scenario: "history", summaries });
+			for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER ${JSON.stringify(summary)}\n`);
+			write();
+			expect(summaries.length).toBeGreaterThan(0);
+		} catch (error) {
+			failure = error;
+			throw error;
+		} finally {
+			state.counting = false;
+			observeEd25519Verifications(undefined);
+			observeV3RetainedCoverLookups(undefined);
+			restoreSql();
+			const cleanup = await room.close();
+			if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 		}
-		state.counting = false;
-		room.settle();
-		const summaries = windows.map(({ name, before, after, durationMs }) => room.summarize(name, before, after, durationMs));
-		results.push({ scenario: "history", summaries });
-		for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER ${JSON.stringify(summary)}\n`);
-		write();
-		expect(summaries.length).toBeGreaterThan(0);
-	} catch (error) {
-		failure = error;
-		throw error;
-	} finally {
-		state.counting = false;
-		observeEd25519Verifications(undefined);
-		observeV3RetainedCoverLookups(undefined);
-		restoreSql();
-		const cleanup = await room.close();
-		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
-	}
-}, 600_000);
+	},
+	600_000
+);
 
-it.runIf(ENABLED)("retained repair across rollovers: every copy of the run by verdict", async () => {
-	const restoreSql = await installSqliteCountSeams((key) => {
-		if (state.counting) bump(`${role()}.${key}`);
-	});
-	observeEd25519Verifications((outcome) => {
-		if (state.counting) bump(`${role()}.verify.${outcome}`);
-	});
-	observeV3RetainedCoverLookups((lookups) => {
-		if (!state.counting) return;
-		counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
-		bump("send.coverAnswers");
-	});
-	const room = await measuredRoom(true);
-	let failure: unknown;
-	try {
-		state.counting = true;
-		const windows: { name: string; before: ReturnType<typeof room.snapshot>; after: ReturnType<typeof room.snapshot>; durationMs: number }[] = [];
-		windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
-		let move = 0;
-		for (let round = 0; round < ROLLOVERS; round++) {
-			const from = room.epochOf(0);
-			windows.push({
-				name: `epoch-${from}`,
-				...(await measured(room, `epoch-${from}`, async () => {
-					while (room.epochOf(0) === from && move < 200) {
-						const index = move % 3;
-						await required(room.policies[index]).issue({
-							action: "placeBlock",
-							id: `r${index}-${move % 8}`,
-							kind: "stone",
-							x: move % 16,
-							y: index,
-						});
-						move++;
-						await sleep(50);
-					}
-					await required(room.policies[0]).settled();
-					const target = room.epochOf(0);
-					const deadline = performance.now() + 90_000;
-					while (performance.now() < deadline && room.peers.some((_, index) => room.epochOf(index) < target)) await sleep(100);
-				})),
-			});
+it.runIf(ENABLED)(
+	"retained repair across rollovers: every copy of the run by verdict",
+	async () => {
+		const restoreSql = await installSqliteCountSeams((key) => {
+			if (state.counting) bump(`${role()}.${key}`);
+		});
+		observeEd25519Verifications((outcome) => {
+			if (state.counting) bump(`${role()}.verify.${outcome}`);
+		});
+		observeV3RetainedCoverLookups((lookups) => {
+			if (!state.counting) return;
+			counts.set("send.coverLookups", (counts.get("send.coverLookups") ?? 0) + lookups);
+			bump("send.coverAnswers");
+		});
+		const room = await measuredRoom(true);
+		let failure: unknown;
+		try {
+			state.counting = true;
+			const windows: {
+				name: string;
+				before: ReturnType<typeof room.snapshot>;
+				after: ReturnType<typeof room.snapshot>;
+				durationMs: number;
+			}[] = [];
+			windows.push({ name: "join", ...(await measured(room, "join", () => sleep(16_000))) });
+			let move = 0;
+			for (let round = 0; round < ROLLOVERS; round++) {
+				const from = room.epochOf(0);
+				windows.push({
+					name: `epoch-${from}`,
+					...(await measured(room, `epoch-${from}`, async () => {
+						while (room.epochOf(0) === from && move < 200) {
+							const index = move % 3;
+							await required(room.policies[index]).issue({
+								action: "placeBlock",
+								id: `r${index}-${move % 8}`,
+								kind: "stone",
+								x: move % 16,
+								y: index,
+							});
+							move++;
+							await sleep(50);
+						}
+						await required(room.policies[0]).settled();
+						const target = room.epochOf(0);
+						const deadline = performance.now() + 90_000;
+						while (performance.now() < deadline && room.peers.some((_, index) => room.epochOf(index) < target))
+							await sleep(100);
+					})),
+				});
+			}
+			windows.push({ name: "tail", ...(await measured(room, "tail", () => sleep(QUIET_MS))) });
+			state.counting = false;
+			room.settle();
+			const summaries = windows.map(({ name, before, after, durationMs }) =>
+				room.summarize(name, before, after, durationMs)
+			);
+			results.push({ scenario: "rollover", summaries, epochs: room.peers.map((_, index) => room.epochOf(index)) });
+			for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER_ROLLOVER ${JSON.stringify(summary)}\n`);
+			write();
+			expect(room.epochOf(0)).toBeGreaterThanOrEqual(ROLLOVERS);
+		} catch (error) {
+			failure = error;
+			throw error;
+		} finally {
+			state.counting = false;
+			observeEd25519Verifications(undefined);
+			observeV3RetainedCoverLookups(undefined);
+			restoreSql();
+			const cleanup = await room.close();
+			if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 		}
-		windows.push({ name: "tail", ...(await measured(room, "tail", () => sleep(QUIET_MS))) });
-		state.counting = false;
-		room.settle();
-		const summaries = windows.map(({ name, before, after, durationMs }) => room.summarize(name, before, after, durationMs));
-		results.push({ scenario: "rollover", summaries, epochs: room.peers.map((_, index) => room.epochOf(index)) });
-		for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER_ROLLOVER ${JSON.stringify(summary)}\n`);
-		write();
-		expect(room.epochOf(0)).toBeGreaterThanOrEqual(ROLLOVERS);
-	} catch (error) {
-		failure = error;
-		throw error;
-	} finally {
-		state.counting = false;
-		observeEd25519Verifications(undefined);
-		observeV3RetainedCoverLookups(undefined);
-		restoreSql();
-		const cleanup = await room.close();
-		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
-	}
-}, 900_000);
+	},
+	900_000
+);

@@ -70,7 +70,8 @@ function directCopies(fixture: Awaited<ReturnType<typeof creatorDeliveryRoom>>) 
 		const digest = envelopeDigest(message);
 		if (kind === "direct" && digest !== undefined) copies.push({ from, to, digest });
 	});
-	return (from: OpenedPeer, to: OpenedPeer) => copies.filter((copy) => copy.from === from.peerId && copy.to === to.peerId);
+	return (from: OpenedPeer, to: OpenedPeer) =>
+		copies.filter((copy) => copy.from === from.peerId && copy.to === to.peerId);
 }
 
 describe("track 51 (f) receiver: a copy whose verdict the plane reached costs no signature check", () => {
@@ -106,7 +107,8 @@ describe("track 51 (f) receiver: a copy whose verdict the plane reached costs no
 			// The creator never receives the genuine row until the test sends it (the forged copies, whose
 			// signature is 64 bytes of 7, pass).
 			let held = true;
-			const forgedSignature = (message: Message) => V3Envelope.decode(message.data).signature.every((byte) => byte === 7);
+			const forgedSignature = (message: Message) =>
+				V3Envelope.decode(message.data).signature.every((byte) => byte === 7);
 			fixture.network.lose(
 				({ from, to, message }) =>
 					held &&
@@ -117,7 +119,9 @@ describe("track 51 (f) receiver: a copy whose verdict the plane reached costs no
 			);
 			await place(required(writer), "held", 1);
 			await fixture.network.idle();
-			const row = required(fixture.sentBy(required(writer).peerId).find(({ message }) => operationId(message) === "held-0"));
+			const row = required(
+				fixture.sentBy(required(writer).peerId).find(({ message }) => operationId(message) === "held-0")
+			);
 			const envelope = V3Envelope.decode(row.message.data);
 			const forgedData = V3Envelope.encode({
 				canonicalPreimage: envelope.canonicalPreimage,
@@ -165,7 +169,10 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 			let held = true;
 			fixture.network.lose(
 				({ from, to, message }) =>
-					held && from === required(creator).peerId && to === required(writer).peerId && operationId(message) === "missed-0"
+					held &&
+					from === required(creator).peerId &&
+					to === required(writer).peerId &&
+					operationId(message) === "missed-0"
 			);
 			await place(required(creator), "missed", 1, 4);
 			await fixture.network.idle();
@@ -180,7 +187,10 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 			await sleep(1_500);
 			await fixture.network.idle();
 			const toWriter = copies(required(creator), required(writer));
-			expect(toWriter.filter((copy) => copy.digest !== missed), "rows the Writer holds, re-sent").toEqual([]);
+			expect(
+				toWriter.filter((copy) => copy.digest !== missed),
+				"rows the Writer holds, re-sent"
+			).toEqual([]);
 			expect(toWriter.filter((copy) => copy.digest === missed).length).toBeGreaterThanOrEqual(1);
 			expect(copies(required(writer), required(creator)), "the Writer's blind push").toEqual([]);
 		},
@@ -197,7 +207,10 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 			let held = true;
 			fixture.network.lose(
 				({ from, to, message }) =>
-					held && from === required(writer).peerId && to === required(creator).peerId && operationId(message) === "unseen-0"
+					held &&
+					from === required(writer).peerId &&
+					to === required(creator).peerId &&
+					operationId(message) === "unseen-0"
 			);
 			await place(required(writer), "unseen", 1, 4);
 			await fixture.network.idle();
@@ -212,7 +225,10 @@ describe("track 51 (f) sender: a retained answer re-offers only what the request
 			await sleep(1_500);
 			await fixture.network.idle();
 			const toCreator = copies(required(writer), required(creator));
-			expect(toCreator.filter((copy) => copy.digest !== unseen), "rows the creator holds, re-sent").toEqual([]);
+			expect(
+				toCreator.filter((copy) => copy.digest !== unseen),
+				"rows the creator holds, re-sent"
+			).toEqual([]);
 			expect(copies(required(creator), required(writer)), "rows the Writer holds, re-sent").toEqual([]);
 		},
 		TEST_TIMEOUT
@@ -292,7 +308,10 @@ async function secondAnswerLookups(history: number) {
 		let held = true;
 		fixture.network.lose(
 			({ from, to, message }) =>
-				held && from === required(creator).peerId && to === required(writer).peerId && operationId(message) === `${id}-0`
+				held &&
+				from === required(creator).peerId &&
+				to === required(writer).peerId &&
+				operationId(message) === `${id}-0`
 		);
 		await place(required(creator), id, 1, row);
 		await fixture.network.idle();
