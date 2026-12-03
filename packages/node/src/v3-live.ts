@@ -3281,8 +3281,10 @@ interface V3PlaneRegistration {
 	/**
 	 * Track 51 (g): the live journal's row digests by sequence, read once and then extended by the rows
 	 * journaled since (readRetainedUncoveredRows). Bound to the index (one journal scope per index).
+	 * `unindexed` (track 51 i): the sequences of journal rows not in the index when last checked; each row is
+	 * checked once as it is read, and an unindexed one again at each answer until the index holds it.
 	 */
-	retainedJournalDigests?: Readonly<{ index: CausalityIndex; digests: string[] }>;
+	retainedJournalDigests?: Readonly<{ index: CausalityIndex; digests: string[]; unindexed: Set<number> }>;
 	/**
 	 * Track 51 (i): per requester, where this plane's last summarized answer to it left off
 	 * (readRetainedUncoveredRows). Bounded (RETAINED_ANSWER_BOUNDARY_LIMIT, oldest out); bound to the index
@@ -20759,21 +20761,27 @@ export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObser
  * Track 51 (i): the sequences a summarized answer owes, from the requester's boundary when it still holds:
  * the boundary is this index's and these digests', and the new cover covers every head the last one knew
  * (a requester never un-admits a row; one that lost its storage covers less, and is scanned in full).
- * Otherwise every kept digest is checked. The boundary is then moved to the journal's end.
+ * Otherwise every kept digest is checked. A requester holding every frontier row here (`same`) is owed only
+ * the journal rows the index does not hold, whatever its boundary. The boundary is then moved to the
+ * journal's end.
  * @param registration - The answering plane.
  * @param cover - The requester's summary cover.
  * @param targetPeerId - The requester.
  * @param digests - The journal's row digests by sequence (the kept array).
+ * @param unindexed - The kept sequences of journal rows not in the index (pruned here).
+ * @param readLookups - Index lookups already made for the rows read since the last answer.
  * @returns The owed sequences, ascending.
  */
 function retainedOwedSequences(
 	registration: V3PlaneRegistration,
-	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[] }>,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
 	targetPeerId: string,
-	digests: readonly string[]
+	digests: readonly string[],
+	unindexed: Set<number>,
+	readLookups: number
 ): number[] {
 	const index = registration.index;
-	let lookups = 0;
+	let lookups = readLookups;
 	const covered = (digest: string): boolean => {
 		lookups++;
 		return cover.covered(digest);
@@ -20781,17 +20789,29 @@ function retainedOwedSequences(
 	const boundaries = (registration.retainedAnswerBoundaries ??= new IntrinsicMap<string, RetainedAnswerBoundary>());
 	const previous = boundaries.get(targetPeerId);
 	const reuse =
+		!cover.same &&
 		previous !== undefined &&
 		previous.index === index &&
 		previous.digests === digests &&
 		previous.upTo <= digests.length &&
 		previous.known.every((head) => covered(head));
 	const sequences: number[] = [];
-	if (reuse) {
-		for (const sequence of previous.owed) if (!covered(digests[sequence] as string)) sequences.push(sequence);
+	if (cover.same) {
+		// The requester holds every frontier row here, so every row admitted here: it is owed exactly the
+		// journal rows the index does not hold (kept per plane, not per requester).
+		for (const sequence of unindexed) {
+			lookups++;
+			if (index.has(digests[sequence] as string)) unindexed.delete(sequence);
+			else sequences.push(sequence);
+		}
+		sequences.sort((left, right) => left - right);
+	} else {
+		if (reuse) {
+			for (const sequence of previous.owed) if (!covered(digests[sequence] as string)) sequences.push(sequence);
+		}
+		for (let sequence = reuse ? previous.upTo : 0; sequence < digests.length; sequence++)
+			if (!covered(digests[sequence] as string)) sequences.push(sequence);
 	}
-	for (let sequence = reuse ? previous.upTo : 0; sequence < digests.length; sequence++)
-		if (!covered(digests[sequence] as string)) sequences.push(sequence);
 	boundaries.delete(targetPeerId);
 	if (boundaries.size >= RETAINED_ANSWER_BOUNDARY_LIMIT) {
 		const oldest = boundaries.keys().next();
@@ -20820,7 +20840,7 @@ function retainedOwedSequences(
  */
 async function readRetainedUncoveredRows(
 	registration: V3PlaneRegistration,
-	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[] }>,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
 	targetPeerId: string
 ): Promise<Readonly<{ cursor: RetainedReplayCursor; sequences: readonly number[] }> | undefined> {
 	if (!currentRegistration(registration)) return undefined;
@@ -20840,8 +20860,11 @@ async function readRetainedUncoveredRows(
 		const rowCount = readiness.rowCount;
 		const snapshot = readiness.snapshot;
 		const previous = registration.retainedJournalDigests;
-		const digests = previous?.index === index && previous.digests.length <= rowCount ? previous.digests : [];
-		registration.retainedJournalDigests = ObjectFreeze({ index, digests });
+		const kept = previous?.index === index && previous.digests.length <= rowCount ? previous : undefined;
+		const digests = kept?.digests ?? [];
+		const unindexed = kept?.unindexed ?? new IntrinsicSet<number>();
+		registration.retainedJournalDigests = ObjectFreeze({ index, digests, unindexed });
+		let indexLookups = 0;
 		while (digests.length < rowCount) {
 			const page = await registration.liveJournalStore.readPage({
 				afterSequence: digests.length === 0 ? null : digests.length - 1,
@@ -20861,10 +20884,12 @@ async function readRetainedUncoveredRows(
 				if (digests.length >= rowCount) break;
 				const row = journalRowSnapshot(value, scope, digests.length);
 				if (row === undefined) return undefined;
+				indexLookups++;
+				if (!index.has(row.vertexDigest)) unindexed.add(digests.length);
 				digests.push(row.vertexDigest);
 			}
 		}
-		const sequences = retainedOwedSequences(registration, cover, targetPeerId, digests);
+		const sequences = retainedOwedSequences(registration, cover, targetPeerId, digests, unindexed, indexLookups);
 		const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
 		const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
 		const rows: SnapshottedJournalRow[] = [];
@@ -27490,12 +27515,12 @@ export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3Retained
 function retainedSummaryCover(
 	registration: V3PlaneRegistration,
 	summary: V3RetainedSummary
-): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[] }> {
+): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[]; same: boolean }> {
 	// wholeJournal: every journal row is skipped (the journal is not read at all). The retained sources
 	// (a bounded set of this author's unpublished original pairs, issued under earlier anchors) are
 	// still offered as before.
 	if (summary.anchor !== registration.payload.provenance.anchorDigest)
-		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]) });
+		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]), same: false });
 	const index = registration.index;
 	const known = ObjectFreeze(summary.heads.filter((head) => index.has(head)));
 	const tips = index.tips();
@@ -27504,6 +27529,7 @@ function retainedSummaryCover(
 	return ObjectFreeze({
 		wholeJournal: false,
 		known,
+		same,
 		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
 		// plane's index is always re-offered).
 		covered: (digest: string): boolean =>
