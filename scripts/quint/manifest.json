@@ -8091,6 +8091,82 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/journal-own-append-image.qnt",
+			"modules": [
+				{
+					"main": "journalOwnAppendImage",
+					"step": "step",
+					"tests": [
+						"fixOwnAppendsCostNoScanTest",
+						"fixForeignCommitScansTest",
+						"fixRollbackScansTest",
+						"fixExtraOwnWriteScansTest",
+						"fixSchemaChangeScansTest",
+						"fullScansEveryReadbackTest",
+						"appendAtEndMisordersTest",
+						"staleHeaderAnswersOldHeaderTest",
+						"noCountCheckLosesOwnExtraTest",
+						"installBeforeCommitKeepsRolledBackTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAppendAtEnd",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleHeader",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCountCheck",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initInstallBeforeCommit",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 9,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/received-quarantine-supersede.qnt",
 			"modules": [
 				{
