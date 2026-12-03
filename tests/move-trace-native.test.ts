@@ -25,6 +25,7 @@
 // <label>-counts.json. Count seams cost time: use them in a separate run from a timing run.
 // MOVE_TRACE_CPU_PROFILE=<file> writes a V8 CPU profile of the whole scenario.
 // MOVE_TRACE_LABEL names the run (default "trace").
+import { decodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import { createHash } from "node:crypto";
@@ -62,6 +63,8 @@ interface Issued {
 	issueMs?: number;
 	error?: string;
 	visibleAt?: number | null;
+	/** The row that carried the move to the other peer when its own row never got there (a replacement). */
+	replacedBy?: string;
 }
 
 it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at steady state and at the worst moments", async () => {
@@ -155,12 +158,19 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 		const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
 		let epoch = 0;
 		const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-		// Delivers every row `from` published since the last delivery to the other peer (arrival only).
-		const deliver = async (from: Role): Promise<string[]> => {
-			const rows = await endpoint(from).published(cursor[from]);
+		// Delivers every row `from` published since the last delivery to the other peer (arrival only). With
+		// `again`, every published row the other peer has not accepted (the fixture's transport has no retained
+		// history repair: a row dropped at a closing gate is otherwise never sent again).
+		const deliver = async (from: Role, again = false): Promise<string[]> => {
+			let rows = await endpoint(from).published(again ? null : cursor[from]);
 			const last = rows.at(-1);
 			if (last === undefined) return [];
-			cursor[from] = last.authorSequence;
+			cursor[from] = Math.max(cursor[from] ?? -1, last.authorSequence);
+			if (again) {
+				const accepted = (await other(from).acceptedAt?.(rows.map((row) => row.digest))) ?? [];
+				rows = rows.filter((_row, index) => accepted[index] === null || accepted[index] === undefined);
+				if (rows.length === 0) return [];
+			}
 			const at = performance.now();
 			await other(from).inject(rows);
 			for (const row of rows)
@@ -169,7 +179,7 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 					moves: [row.digest],
 					name: "net.deliver",
 					kind: "wait",
-					on: "harness-delivery",
+					on: again ? "harness-redelivery" : "harness-delivery",
 					start: at,
 					end: performance.now(),
 				});
@@ -256,16 +266,19 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			await stage(`${prefix}.held-moves`, async () => held);
 			if (installed === undefined) break;
 			phase = `e${epoch}.catch-up`;
-			await deliver("creator");
-			await deliver("writer");
+			await deliver("creator", true);
+			await deliver("writer", true);
 		}
 		await steady(`e${epoch}`);
 		phase = "drain";
 		// Late rows (held moves, re-offers) and visibility on the other peer, bounded.
 		const deadline = performance.now() + VISIBLE_MS;
+		let lastAgain = performance.now();
 		for (;;) {
-			await deliver("creator");
-			await deliver("writer");
+			const again = performance.now() - lastAgain > 1_000;
+			if (again) lastAgain = performance.now();
+			await deliver("creator", again);
+			await deliver("writer", again);
 			const pending = issued.filter((record) => record.error === undefined && record.visibleAt === undefined);
 			for (const record of pending) {
 				const digest = record.digest ?? undefined;
@@ -278,6 +291,40 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 			if (performance.now() > deadline || pending.every((record) => record.visibleAt !== undefined && record.digest !== undefined))
 				break;
 			await sleep(50);
+		}
+		// A move whose own row never became visible on the other peer (displaced at a seal, dropped at an install)
+		// may have reached it as another row with the same operation (a replacement or a re-offer).
+		const normalized = (value: unknown): string =>
+			JSON.stringify(value, (_key, item: unknown) =>
+				item !== null && typeof item === "object" && !Array.isArray(item) && !(item instanceof Uint8Array)
+					? Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)))
+					: item
+			);
+		for (const role of ["creator", "writer"] as const) {
+			const rows = await endpoint(role).published(null);
+			const operationOf = new Map<string, { author: string; operation: string }>();
+			for (const row of rows) {
+				const preimage = decodeCanonical(Buffer.from(row.preimage, "base64")) as { author: string; operation: unknown };
+				operationOf.set(row.digest, { author: preimage.author, operation: normalized(preimage.operation) });
+			}
+			const accepted = (await (
+				other(role) as unknown as { acceptedVertices(): Promise<{ digest: string; author: string; operation: string }[]> }
+			).acceptedVertices()) ?? [];
+			for (const record of issued) {
+				if (record.role !== role || record.digest === undefined || record.visibleAt !== undefined) continue;
+				const own = operationOf.get(record.digest);
+				if (own === undefined) continue;
+				const carrier = accepted.find(
+					(vertex) =>
+						vertex.digest !== record.digest &&
+						vertex.author === own.author &&
+						normalized(JSON.parse(vertex.operation) as unknown) === own.operation
+				);
+				if (carrier === undefined) continue;
+				record.replacedBy = carrier.digest;
+				const [at] = (await other(role).acceptedAt?.([carrier.digest])) ?? [null];
+				if (at !== null && at !== undefined) record.visibleAt = at - performance.timeOrigin;
+			}
 		}
 		if (session !== undefined) {
 			const result = (await post("Profiler.stop")) as Profiler.StopReturnType;
@@ -351,30 +398,67 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 				"issue->resolved ms",
 				"issue->visible(peer) ms",
 				"peer outcome",
-				"waits by target (ms, issuer+peer)",
-				"cpu spans ms",
+				"self time by target (ms, issuer+peer; top 5)",
+				"process cpu ms: issuer plane issue / peer ingress",
 			].join(" | ")
 		);
 		for (const record of issued) {
 			const id = record.digest ?? (record as { key?: string }).key;
-			const list = (id === undefined ? [] : (byMove.get(id) ?? [])).slice().sort((a, b) => a.start - b.start);
+			const list = [
+				...(id === undefined ? [] : (byMove.get(id) ?? [])),
+				...(record.replacedBy === undefined ? [] : (byMove.get(record.replacedBy) ?? []).map((span) => ({ ...span, name: `[carrier] ${span.name}` }))),
+			].sort((a, b) => a.start - b.start);
 			const origin = list.find((span) => span.name === "room.issue")?.start ?? record.at;
 			const issuePeer = (record as { peer?: string }).peer;
 			const resolved = list.find((span) => span.name === "room.issue")?.end;
-			const visible = list.find((span) => span.name === "room.commit-visible" && span.peer !== issuePeer)?.end;
+			const visible = list.find(
+				(span) => (span.name === "room.commit-visible" || span.name === "[carrier] room.commit-visible") && span.peer !== issuePeer
+			)?.end;
 			const ingress = list.filter((span) => span.name === "live.ingress");
-			const outcome = ingress.map((span) => String(span.args?.outcome ?? "?")).join(",") || "-";
+			const outcome =
+				(ingress.map((span) => String(span.args?.outcome ?? "?")).join(",") || "-") +
+				(record.replacedBy === undefined ? "" : ` [carried by ${record.replacedBy.slice(0, 8)}: ${list.filter((span) => span.name === "[carrier] live.ingress").map((span) => String(span.args?.outcome ?? "?")).join(",")}]`);
+			// Self time: a span's duration minus its direct children's (spans of the same peer it contains), so the
+			// per-target totals below never count nested time twice. A container's self time is time no inner span
+			// claims ("unattributed").
+			const self = new Map<MoveTraceSpan, number>();
+			for (const span of list) {
+				const inside = list.filter(
+					(other) => other !== span && other.peer === span.peer && other.start >= span.start && other.end <= span.end &&
+						!(other.start === span.start && other.end === span.end && list.indexOf(other) < list.indexOf(span))
+				);
+				const direct = inside.filter(
+					(child) => !inside.some((outer) => outer !== child && outer.start <= child.start && outer.end >= child.end &&
+						!(outer.start === child.start && outer.end === child.end && list.indexOf(outer) > list.indexOf(child)))
+				);
+				let covered = 0;
+				let reach = span.start;
+				for (const child of direct.sort((a, b) => a.start - b.start)) {
+					const from = Math.max(child.start, reach);
+					if (child.end > from) covered += child.end - from;
+					reach = Math.max(reach, child.end);
+				}
+				self.set(span, Math.max(0, span.end - span.start - covered));
+			}
+			(record as { self?: Map<MoveTraceSpan, number> }).self = self;
 			const waits = new Map<string, number>();
 			let cpu = 0;
+			let issuerCpu = 0;
+			let peerCpu = 0;
 			for (const span of list) {
-				if (span.name === "room.issue" || span.name === "live.ingress" || span.name === "live.issueLocal") continue;
-				if (span.kind === "wait" && span.on !== undefined && span.on !== "live-plane")
-					waits.set(span.on, (waits.get(span.on) ?? 0) + (span.end - span.start));
-				if (span.kind === "cpu") cpu += span.end - span.start;
+				const base = span.name.replace("[carrier] ", "");
+				const own = self.get(span) ?? 0;
+				if (base === "live.issueLocal" && span.peer === issuePeer) issuerCpu += span.cpuMs ?? 0;
+				if (base === "live.ingress" && span.peer !== issuePeer) peerCpu += span.cpuMs ?? 0;
+				const container = ["room.issue", "live.ingress", "live.issueLocal", "room.issueLocal"].includes(base);
+				const target = container ? "(unattributed)" : span.kind === "wait" ? (span.on ?? span.name) : undefined;
+				if (target !== undefined) waits.set(target, (waits.get(target) ?? 0) + own);
+				if (span.kind === "cpu" && !container) cpu += own;
 			}
+			waits.set(`cpu-spans`, cpu);
 			const topWaits = [...waits.entries()]
 				.sort((a, b) => b[1] - a[1])
-				.slice(0, 4)
+				.slice(0, 5)
 				.map(([on, ms]) => `${on} ${fmt(ms)}`)
 				.join(", ");
 			summary.push(
@@ -385,14 +469,16 @@ it.skipIf(!ENABLED)("per-move trace: each stage of a move, work vs waiting, at s
 					visible === undefined ? "not visible" : fmt(visible - origin),
 					outcome,
 					topWaits || "-",
-					fmt(cpu),
+					`${fmt(issuerCpu)} / ${fmt(peerCpu)}`,
 				].join(" | ")
 			);
-			lines.push(`\n## ${record.label} (${record.role}) ${id ?? "?"}${record.error === undefined ? "" : ` ERROR ${record.error}`}`);
-			lines.push("     +start      dur   cpuMs  peer     kind  stage                              on / args");
+			lines.push(
+				`\n## ${record.label} (${record.role}) ${id ?? "?"}${record.replacedBy === undefined ? "" : ` carried by ${record.replacedBy}`}${record.error === undefined ? "" : ` ERROR ${record.error}`}`
+			);
+			lines.push("     +start      dur     self   cpuMs  peer     kind  stage                              on / args");
 			for (const span of list)
 				lines.push(
-					`${fmt(span.start - origin).padStart(10)} ${fmt(span.end - span.start).padStart(8)} ${(span.cpuMs === undefined ? "" : fmt(span.cpuMs)).padStart(7)}  ${roleOf(span.peer).padEnd(8)} ${span.kind.padEnd(5)} ${span.name.padEnd(34)} ${span.on ?? ""}${span.args === undefined ? "" : ` ${JSON.stringify(span.args)}`}`
+					`${fmt(span.start - origin).padStart(10)} ${fmt(span.end - span.start).padStart(8)} ${fmt(self.get(span) ?? 0).padStart(8)} ${(span.cpuMs === undefined ? "" : fmt(span.cpuMs)).padStart(7)}  ${roleOf(span.peer).padEnd(8)} ${span.kind.padEnd(5)} ${span.name.padEnd(34)} ${span.on ?? ""}${span.args === undefined ? "" : ` ${JSON.stringify(span.args)}`}`
 				);
 		}
 		const stageLines = stages.map(

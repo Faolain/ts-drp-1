@@ -8412,16 +8412,24 @@ async function handleV3Ingress(
 		if (floor === undefined) return false;
 		let custody: LocalReplacementCustody | undefined;
 		try {
-			const image = await floor.readRetirementImage({scope: {objectId: registration.payload.provenance.objectId,
-				pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest}});
+			const image = await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.floor-read", "wait", "external-floor-read", () =>
+				floor.readRetirementImage({scope: {objectId: registration.payload.provenance.objectId,
+					pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest}}));
 			if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, registration.payload.trust.trust))
 				throw new TypeError("received append whole-floor is stale");
-			custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
-			return await handleV3IngressWithSource(registration, evidence, false, custody, signedAdmission);
+			custody = await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.custody", "wait", "replacement-custody", () =>
+				acquireLocalReplacementCustody(registration, encodeCanonical(image)));
+			const heldCustody = custody;
+			return await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.with-source", "cpu", undefined, () =>
+				handleV3IngressWithSource(registration, evidence, false, heldCustody, signedAdmission));
 		} catch {
 			ingressFailureLog("admission-rejected", "received-maintenance-custody");
 			return false;
-		} finally { await custody?.release(); }
+		} finally {
+			const heldCustody = custody;
+			if (heldCustody !== undefined)
+				await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.custody-release", "wait", "replacement-custody", () => heldCustody.release());
+		}
 	}
 	if (registration.index.has(evidence.authenticated.digest))
 		return handleV3IngressWithSource(registration, evidence, true);
@@ -8594,9 +8602,12 @@ async function handleV3IngressWithSource(
 			graphVersion: registration.graphVersion, index: registration.index});
 		let maintenancePhase = "capture";
 		try {
+			const traceMaintenance = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 			maintenanceAdmission = await consumer({kind: "received-append", receipt});
 			maintenancePhase = "begin-write";
 			await maintenanceAdmission.beginWrite();
+			if (traceMaintenance !== undefined)
+				moveTraceClose(traceMaintenance, traceLocalPeer(registration), [authenticated.digest], "live.ingress.maintenance-admission", "wait", "creator-maintenance");
 		} catch (error) {
 			await maintenanceAdmission?.release();
 			releaseOperationReservation(reservation);
@@ -8653,6 +8664,7 @@ async function handleV3IngressWithSource(
 			);
 			return false;
 		}
+		const traceAppend = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 		appended = await registration.liveJournalStore.appendAccepted({
 			detachedSignature: new Uint8ArrayConstructor(evidence.signature),
 			exactCanonicalPreimageBytes: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
@@ -8661,6 +8673,8 @@ async function handleV3IngressWithSource(
 			vertexDigest: authenticated.digest,
 			...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
 		});
+		if (traceAppend !== undefined)
+			moveTraceClose(traceAppend, traceLocalPeer(registration), [authenticated.digest], "live.ingress.journal-append", "wait", "journal-txn");
 		if (custody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
 				throw new TypeError("remote replacement native readback is unavailable");
@@ -8754,7 +8768,8 @@ async function handleV3IngressWithSource(
 	let disposition: Awaited<ReturnType<V3AdmittedVertexSink>> = undefined;
 	try {
 		await custody?.check();
-		disposition = await registration.onAdmittedVertex(delivery);
+		disposition = await moveTraced(traceLocalPeer(registration), () => [authenticated.digest], "live.ingress.deliver-room", "cpu", undefined, () =>
+			registration.onAdmittedVertex(delivery));
 	} catch {
 		ingressFailureLog("sink-rejected");
 	}
@@ -17191,6 +17206,7 @@ async function issueOneVertex(
 														throw new TypeError("native replacement bytes differ from owned candidate");
 													return sign();
 												};
+									const traceBound = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 									if (!hasGraphCapacity(registration, selectedScope.author, bytes.byteLength)) {
 										capacityRejected = true;
 										throw new TypeError("v3 local issue graph is at capacity");
@@ -17199,6 +17215,8 @@ async function issueOneVertex(
 										stateLimitRejected = true;
 										throw new TypeError("v3 local operation would pass the room's application state limit");
 									}
+									if (traceBound !== undefined)
+										moveTraceClose(traceBound, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.capacity-state-bound", "cpu");
 									if (registration.creatorMaintenanceBound) {
 										const consumer = registration.creatorMaintenanceAdmission;
 										if (consumer === undefined || maintenanceAdmission !== undefined)
@@ -17220,16 +17238,18 @@ async function issueOneVertex(
 												))
 										)
 											throw new TypeError("replacement/maintenance native currency differs");
-										return nativeSignAdmission(bytes, sourceSign, maintenanceAdmission.context);
+										const maintenanceContext = maintenanceAdmission.context;
+										return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission",
+											() => nativeSignAdmission(bytes, sourceSign, maintenanceContext));
 									}
-									return nativeSignAdmission(
+									return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission", () => nativeSignAdmission(
 										bytes,
 										sourceSign,
 										replacementContext ??
 											(settlementReplacementReserve === undefined
 												? planEffect === undefined ? undefined : { planEffect }
 												: ObjectFreeze({ ...(planEffect === undefined ? {} : { planEffect }), settlementReplacementReserve }))
-									);
+									));
 								};
 					const builtCommit = await moveTraced(
 						traceLocalPeer(registration),
@@ -17239,6 +17259,7 @@ async function issueOneVertex(
 						undefined,
 						() => buildAndSign(authorSequence, admittedSign)
 					);
+					const tracePost = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 					const candidateCommit = planEffect === undefined ? builtCommit : ObjectFreeze({ ...builtCommit, planEffect });
 					const candidateRow = outboxRowSnapshot(
 						ObjectFreeze({ commit: candidateCommit, publishState: "pending" as const }),
@@ -17255,6 +17276,8 @@ async function issueOneVertex(
 						stateLimitRejected = true;
 						throw new TypeError("v3 local operation would pass the room's application state limit");
 					}
+					if (tracePost !== undefined)
+						moveTraceClose(tracePost, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.post-build-checks", "cpu");
 					return candidateCommit;
 				};
 				if (requireTerminalAuthorization) {
@@ -17462,6 +17485,7 @@ async function admitCommittedLocalVertex(
 			? internalLocalIssueFailure(kind, detail, "outcome-unknown")
 			: localIssueFailure(kind, detail);
 	};
+	const tracePrepare = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 	const prepared = prepareCommittedLocalVertex(
 		registration,
 		input,
@@ -17471,6 +17495,8 @@ async function admitCommittedLocalVertex(
 		requireTerminalAuthorization,
 		committedFailure
 	);
+	if (tracePrepare !== undefined)
+		moveTraceClose(tracePrepare, traceLocalPeer(registration), traceLocalMoves(registration, input.operations), "live.issue.admit.prepare", "cpu");
 	if ("ok" in prepared) return prepared;
 	const { row, authenticated } = prepared;
 	let appended;
@@ -17481,14 +17507,16 @@ async function admitCommittedLocalVertex(
 				!sameBytes(encodeCanonical(custodyImage.controlBytes), encodeCanonical(maintenanceImage.controlBytes))))
 			throw new TypeError("local journal contexts disagree");
 		const expectedNativeImage = custodyImage ?? maintenanceImage;
-		appended = await registration.liveJournalStore.appendAccepted({
-			author: scope.author,
-			authorSequence: row.authorSequence,
-			scope: liveJournalScope(registration.payload),
-			sourceKind: "local-issued",
-			vertexDigest: authenticated.digest,
-			...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
-		});
+		appended = await moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.journal-append", "wait", "journal-txn", () =>
+			registration.liveJournalStore.appendAccepted({
+				author: scope.author,
+				authorSequence: row.authorSequence,
+				scope: liveJournalScope(registration.payload),
+				sourceKind: "local-issued",
+				vertexDigest: authenticated.digest,
+				...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
+			})
+		);
 		if (input.settlementCustody !== undefined) {
 			if (!appended.ok || appended.nativeImage === undefined)
 				throw new TypeError("replacement journal source-bound readback is unavailable");
@@ -17508,16 +17536,19 @@ async function admitCommittedLocalVertex(
 	) {
 		return committedFailure("journal-rejected", "v3 local issue journal append was rejected");
 	}
-	return finishCommittedLocalVertex(
-		registration,
-		input,
-		scope,
-		prepared,
-		appended,
-		controlOperation,
-		reservation,
-		maintenanceAdmission,
-		committedFailure
+	const finishAppended = appended;
+	return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.admit.finish", "cpu", undefined, () =>
+		finishCommittedLocalVertex(
+			registration,
+			input,
+			scope,
+			prepared,
+			finishAppended,
+			controlOperation,
+			reservation,
+			maintenanceAdmission,
+			committedFailure
+		)
 	);
 }
 
