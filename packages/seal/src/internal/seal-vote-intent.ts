@@ -631,7 +631,13 @@ export function resolveCapturedSigningRetirementDataImage(value: unknown, rows: 
 }
 
 type SigningDataFrame = Readonly<{ bytes: Uint8Array; address?: Uint8Array; addressKey?: string }>;
-type SigningDataSelection = Readonly<{ index: number; byteLength: number; store: string; epoch?: number | undefined; addressKey?: string }>;
+type SigningDataSelection = Readonly<{
+	index: number;
+	byteLength: number;
+	store: string;
+	epoch?: number | undefined;
+	addressKey?: string;
+}>;
 /** One parse of exact rows: never mutated after it is built, and only copies of its bytes escape. */
 type SigningDataParse = Readonly<{
 	distinct: ReadonlyMap<string, { address: Uint8Array; frame: Uint8Array }>;
@@ -689,11 +695,15 @@ const KEPT_SIGNING_DATA_PARSES = 8;
 function retainedSigningDataParse(rows: readonly Uint8Array[], objectId: string): SigningDataParse {
 	const list = [...rows];
 	const kept = keptSigningDataParses.get(objectId);
-	if (kept !== undefined && list.length === kept.frames.length &&
+	if (
+		kept !== undefined &&
+		list.length === kept.frames.length &&
 		kept.frames.every((row, index) => {
 			const source = list[index];
 			return source instanceof Uint8Array && compareBytes(source, row.bytes) === 0;
-		})) return kept;
+		})
+	)
+		return kept;
 	const parsed = parseSigningRetirementData(list, objectId, true);
 	keptSigningDataParses.delete(objectId);
 	if (keptSigningDataParses.size >= KEPT_SIGNING_DATA_PARSES)

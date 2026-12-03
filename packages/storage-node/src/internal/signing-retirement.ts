@@ -122,7 +122,9 @@ export function readSqliteSigningImage(
 	const data = captureSigningRetirementDataImage(image.frames, objectId);
 	return Object.freeze({
 		control: image.control,
-		get frames() {return data.readExactCanonicalRows();},
+		get frames() {
+			return data.readExactCanonicalRows();
+		},
 		logicalBytes: image.logicalBytes,
 		controlBytes: image.controlBytes,
 		pendingEpochs: Object.freeze(image.pendingEpochs),
@@ -132,13 +134,25 @@ export function readSqliteSigningImage(
 	});
 }
 
-/** The whole addressed image as plain data: control, exact frames in image order, widths and digest. */
+/**
+ * The whole addressed image as plain data: control, exact frames in image order, widths and digest.
+ * @param database - Owning signing connection, inside its transaction.
+ * @param objectId - Exact room object.
+ * @param allowAbsent - Whether an absent control reads as the empty image.
+ * @returns The image (plain values and bytes only, so a revision memo can keep a private copy).
+ */
 function loadSqliteSigningImage(
 	database: SqliteSigningDatabase,
 	objectId: string,
 	allowAbsent: boolean
-): Readonly<{ control: SigningRetirementControl; frames: readonly Uint8Array[]; logicalBytes: number; controlBytes: number;
-	pendingEpochs: readonly number[]; digest: string }> {
+): Readonly<{
+	control: SigningRetirementControl;
+	frames: readonly Uint8Array[];
+	logicalBytes: number;
+	controlBytes: number;
+	pendingEpochs: readonly number[];
+	digest: string;
+}> {
 	const control = readSqliteSigningControl(database, objectId);
 	database.assertImagePayloadBound(objectId);
 	const frames: Uint8Array[] = [],

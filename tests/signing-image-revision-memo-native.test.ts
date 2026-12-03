@@ -29,8 +29,11 @@ afterEach(async () => {
 });
 
 const OBJECT = "room";
-const key = (signer: string) => Object.freeze([OBJECT, 1, signer]) as never;
-const state = (signer: string, enteredRound: number) => ({
+const key = (signer: string): never => Object.freeze([OBJECT, 1, signer]) as never;
+const state = (
+	signer: string,
+	enteredRound: number
+): { objectId: string; epoch: number; signerId: string; revision: number; enteredRound: number } => ({
 	objectId: OBJECT,
 	epoch: 1,
 	signerId: signer,
@@ -50,9 +53,9 @@ function open(): { database: SqliteSigningDatabase; file: string } {
 	return { database, file };
 }
 
-const image = (database: SqliteSigningDatabase) =>
+const image = (database: SqliteSigningDatabase): ReturnType<typeof readSqliteSigningImage> =>
 	database.transact(false, () => readSqliteSigningImage(database, OBJECT));
-const rounds = (frames: readonly Uint8Array[]) => frames.map((bytes) => Array.from(bytes).join(","));
+const rounds = (frames: readonly Uint8Array[]): string[] => frames.map((bytes) => Array.from(bytes).join(","));
 
 it("an unchanged signing database answers the whole image without loading a row", () => {
 	const { database } = open();
@@ -67,7 +70,10 @@ it("an unchanged signing database answers the whole image without loading a row"
 		expect(again.dataDigest).toBe(first.dataDigest);
 		expect(again.control).toEqual(first.control);
 	}
-	console.info("SIGNING_IMAGE_MEMO", JSON.stringify({ firstLoad: loaded, laterLoads: rows.mock.calls.length - loaded }));
+	console.info(
+		"SIGNING_IMAGE_MEMO",
+		JSON.stringify({ firstLoad: loaded, laterLoads: rows.mock.calls.length - loaded })
+	);
 	expect(rows.mock.calls.length - loaded).toBe(0);
 	// Every answer is a private copy: altering one never reaches the next.
 	const delivered = image(database).frames;
@@ -82,10 +88,9 @@ it("any change loads again and the answer is the committed image", () => {
 	// Another connection commits.
 	const raw = new DatabaseSync(file);
 	try {
-		raw.prepare("UPDATE signing_rows SET value=? WHERE family='signerState' AND row_key=?").run(
-			encodeCanonical(state("b", 3)),
-			encodeCanonical([OBJECT, 1, "b"])
-		);
+		raw
+			.prepare("UPDATE signing_rows SET value=? WHERE family='signerState' AND row_key=?")
+			.run(encodeCanonical(state("b", 3)), encodeCanonical([OBJECT, 1, "b"]));
 	} finally {
 		raw.close();
 	}
@@ -116,7 +121,7 @@ it("an unchanged signing image is answered and captured without a canonical deco
 	const { database } = open();
 	const first = image(database);
 	const counts = { decode: 0, encode: 0 };
-	const observe = (kind: string) => {
+	const observe = (kind: string): void => {
 		if (kind === "decode" || kind === "encode") counts[kind]++;
 	};
 	// Both canonical instances: the aliased source and the dist build the dist packages resolve.
