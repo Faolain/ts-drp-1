@@ -1,4 +1,5 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+import { settlementEntryNamesRow } from "@ts-drp/issuance-store";
 import fc from "fast-check";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -143,6 +144,8 @@ function chunkFixture(rows: number, options: { seed?: number; imageDigest?: stri
 		durableIssuancePruningMaintenanceForStore: (store: unknown) => (store === nativeStore ? maintenance : undefined),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 1024, maxBytes: 1 << 20 },
 		encodeIssuanceRetirementControl: (control: Record<string, unknown>) => encodeCanonical(control),
+		// The plan key of decision row 119 (room and sequence): the production helper the derivation calls.
+		settlementEntryNamesRow,
 		// The source derivation (ACL, source authorization, permitted operations): refused for one row on demand.
 		deriveOwnedReplacement: (_registration: unknown, selected: { row: SourceRow }) => {
 			if (selected.row.authorSequence === state.derivationRefused)
