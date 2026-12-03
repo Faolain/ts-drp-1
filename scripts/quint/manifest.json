@@ -7880,6 +7880,63 @@
 			]
 		},
 		{
+			"file": "packages/live-journal/formal/retirement-frame-prefix.qnt",
+			"modules": [
+				{
+					"main": "retirementFramePrefix",
+					"step": "step",
+					"tests": [
+						"identityMemoBrokenTest",
+						"keylessMemoBrokenTest",
+						"mutatedFrameRefusedTest",
+						"noMemoReencodesTest",
+						"otherKeyEncodesTest",
+						"recheckIsFreeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedMemoHit",
+								"reachedMutatedRefusal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"identityIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"keylessIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noneRecheckFree"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/received-quarantine-supersede.qnt",
 			"modules": [
 				{
