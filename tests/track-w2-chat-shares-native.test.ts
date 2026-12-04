@@ -160,7 +160,7 @@ function totals(census: StoreCensus) {
 async function runNativeRoom(): Promise<NativeRun> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis", "late", "late"],
-		format: "shares",
+		format: "shared",
 		genesisStateBytes: createShippingChatSharesGenesisStateBytes,
 	});
 	const authors = f.identities.map(({ author }) => author);

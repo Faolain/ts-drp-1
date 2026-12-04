@@ -341,11 +341,18 @@ async function applicationFor(
 		return { application, genesis, admission: undefined, catalog: canvas.catalog };
 	}
 	// Track W: "window" measures the rolling-window format (v4); "lifetime" the version-3 format
-	// rooms created before it keep. Track W2: "shares" measures the membership-aware format (v5)
-	// the shipped Chat now signs into new rooms.
+	// rooms created before it keep. Track W2: "shares" measures the membership-aware format (v5).
+	// Row 183: "shared" measures v6, the v5 rules under the shared-state runtime profile, which the
+	// shipped Chat now signs into new rooms.
 	const catalogs = openShippingChatCatalogs();
 	const { catalog, blueprintDigest } =
-		chatFormat === "lifetime" ? catalogs.lifetime : chatFormat === "shares" ? catalogs.shares : catalogs.window;
+		chatFormat === "lifetime"
+			? catalogs.lifetime
+			: chatFormat === "shared"
+			? catalogs.shared
+			: chatFormat === "shares"
+			? catalogs.shares
+			: catalogs.window;
 	const chat = await createShippingV3ChatApplication({
 		catalog,
 		blueprintDigest,
@@ -359,7 +366,7 @@ async function applicationFor(
 		genesis:
 			chatFormat === "lifetime"
 				? createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes })
-				: chatFormat === "shares"
+				: chatFormat === "shares" || chatFormat === "shared"
 				? createShippingChatSharesGenesisStateBytes({ exactCanonicalLatchedAclBytes })
 				: createShippingChatWindowGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
 		admission: chat.createOperationAdmissionPolicy,
@@ -456,7 +463,10 @@ function appRolloverPolicy(
 			? CANVAS_ROLLOVER_BUDGET
 			: app === "grid"
 			? GRID_ROLLOVER_BUDGET
-			: shippingChatRolloverBudget({ objectId: context.objectId, shares: context.chatFormat === "shares" });
+			: shippingChatRolloverBudget({
+					objectId: context.objectId,
+					shares: context.chatFormat === "shares" || context.chatFormat === "shared",
+			  });
 	return createV3RoomRolloverPolicy({
 		role,
 		budget: context.override ?? shipped,

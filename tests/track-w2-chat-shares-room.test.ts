@@ -67,7 +67,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a share update that misses its checkpoint expires, and the admin that issued it carries on", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis-admin", "late"],
-			format: "shares",
+			format: "shared",
 			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
 		});
 		const creator = await f.open(0);
@@ -108,7 +108,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a late joiner granted Writer speaks from the checkpoint after the share update", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["late"],
-			format: "shares",
+			format: "shared",
 			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
 		});
 		const creator = await f.open(0);
@@ -163,7 +163,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a revoked member's messages stay until the window needs their space, then leave first, oldest first", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
-			format: "shares",
+			format: "shared",
 			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
 		});
 		const creator = await f.open(0);

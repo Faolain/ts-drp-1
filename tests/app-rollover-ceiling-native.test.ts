@@ -75,7 +75,7 @@ it.skipIf(!enabled).each(cases)(
 				creatorLull: false,
 				epochs: 1,
 				moves: 1,
-				chatFormat: "shares" as const,
+				chatFormat: "shared" as const,
 			};
 			const host = nodeHostFor("node", directory);
 			const env = {

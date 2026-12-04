@@ -12,7 +12,7 @@ export type RecipientMode = "receive-only" | "writer";
  * Chat only. Track W: "window" = the rolling-window format (v4), "lifetime" = version 3. Track W2:
  * "shares" = the membership-aware format (v5) the shipped Chat signs into new rooms.
  */
-export type ChatFormat = "window" | "lifetime" | "shares";
+export type ChatFormat = "window" | "lifetime" | "shares" | "shared";
 
 export interface LongRoomOptions {
 	readonly app: AppKind;

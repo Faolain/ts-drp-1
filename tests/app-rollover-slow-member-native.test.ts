@@ -77,7 +77,7 @@ async function openPair(directory: string, member: MemberHooks = {}) {
 		creatorLull: false,
 		epochs: 1,
 		moves: 1,
-		chatFormat: "shares" as const,
+		chatFormat: "shared" as const,
 		rollover: "app" as const,
 	};
 	const env = {
