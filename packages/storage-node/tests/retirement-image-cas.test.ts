@@ -2335,19 +2335,18 @@ test("AHE admission image observes absent control without native birth", async (
 			held = await acquire.call(store, {objectId});
 			const restored = await measured();
 			expect(restored.rawReads).toBeGreaterThan(0);
-			// Joined native close uncertainty stays a rejection, and the adapter
-			// revokes reuse before that failing join. Cleanup the deliberately held
-			// native handle only after observing the original failure.
-			const closeFailure = new Error("controlled native reservation close failure");
-			const failed = {native: undefined as DatabaseSync | undefined};
-			const close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(function (this: DatabaseSync) {
-				failed.native = this; throw closeFailure;
-			});
+			// Delta C1: the AHE store's reservation owner keeps a cleanly released connection idle (keepIdle), so a
+			// release closes nothing and has no native close to fail. The close, and a failure of it, move to the
+			// owner's close: the idle connection's close failure is the store close's rejection (the test after this
+			// one). The release-time close failure stays pinned for an owner that does not opt in
+			// (native-read-reservation-reuse.test.ts). A release still ends the lease.
+			const closes = vi.spyOn(DatabaseSync.prototype, "close");
 			try {
-				await expect(held.release()).rejects.toBe(closeFailure);
-				await expect(held.release()).rejects.toBe(closeFailure);
+				await held.release();
+				await held.release();
 				await expect(held.check()).rejects.toThrow("RELEASED");
-			} finally {close.mockRestore(); failed.native?.close(); held = undefined;}
+				expect(closes).not.toHaveBeenCalled();
+			} finally {closes.mockRestore(); held = undefined;}
 			// No lease means no reuse of the held image: the read after the failure goes through the connection's
 			// revision memo (it reads the revision), not the held-image path. The reservation's failed close was on
 			// another connection; nothing changed in the file, so the G11 revision bracket of the AHE connection
@@ -2378,6 +2377,49 @@ test("AHE admission image observes absent control without native birth", async (
 		await held?.release();
 		raw.close();
 		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+// Delta C1 (keepIdle): the AHE store's idle reservation connection closes with the store, and a native close failure
+// of it is the store close's rejection, as a failing release's close was before the connection was kept idle.
+test("AHE idle read reservation connection: its native close failure is the store close's rejection", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-ahe-idle-reservation-close-"));
+	const filename = join(directory, "store.sqlite");
+	const store = createSqliteAheDurableStore({ filename });
+	const objectId = must(parseStorageObjectId(`idle-reservation:${"e".repeat(32)}`));
+	const acquire = Reflect.get(store, "acquireNativeReadReservation") as
+		(input: {objectId: string}) => Promise<NativeReadReservation>;
+	const originalPrepare = DatabaseSync.prototype.prepare, originalClose = DatabaseSync.prototype.close;
+	const reservationConnections = new Set<DatabaseSync>();
+	const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") reservationConnections.add(this);
+		return Reflect.apply(originalPrepare, this, [sql]);
+	});
+	const closeFailure = new Error("controlled native reservation close failure");
+	const failed = {native: undefined as DatabaseSync | undefined};
+	let close: ReturnType<typeof vi.spyOn> | undefined;
+	try {
+		const first = await acquire.call(store, { objectId });
+		await first.release();
+		const second = await acquire.call(store, { objectId });
+		await second.release();
+		expect(reservationConnections.size, "the second lease reuses the idle connection").toBe(1);
+		const [idle] = reservationConnections;
+		close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (this: DatabaseSync) {
+			if (this !== idle) return Reflect.apply(originalClose, this, []);
+			failed.native = this;
+			throw closeFailure;
+		});
+		await expect(store.close()).rejects.toBe(closeFailure);
+		expect(failed.native, "the store close closed the idle reservation connection").toBe(idle);
+		await expect(store.close()).rejects.toBe(closeFailure);
+		await expect(acquire.call(store, { objectId })).rejects.toThrow("STORE_CLOSED");
+	} finally {
+		close?.mockRestore();
+		prepare.mockRestore();
+		failed.native?.close();
+		await store.close().catch(() => undefined);
 		await rm(directory, { recursive: true, force: true });
 	}
 });

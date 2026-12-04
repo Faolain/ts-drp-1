@@ -158,6 +158,38 @@ describe("native read reservation: an owner reuses its idle private connection",
 		expect(writerFree(filename)).toBe(true);
 	});
 
+	it("an idle connection the path no longer names is closed by the next acquisition; its close failure is that acquisition's rejection", async () => {
+		const filename = await store();
+		const reservations = owner(filename);
+		await (await reservations.acquire()).release();
+		// A reopen or a replaced file: the path now names another file (the old one survives under another name).
+		await rename(filename, `${filename}.old`);
+		await rm(`${filename}-wal`, { force: true });
+		await rm(`${filename}-shm`, { force: true });
+		create(filename);
+		const failure = new Error("controlled native close failure");
+		const original = DatabaseSync.prototype.close;
+		let failed: DatabaseSync | undefined;
+		DatabaseSync.prototype.close = function (this: DatabaseSync): void {
+			DatabaseSync.prototype.close = original;
+			failed = this;
+			throw failure;
+		};
+		try {
+			await expect(reservations.acquire()).rejects.toBe(failure);
+		} finally {
+			DatabaseSync.prototype.close = original;
+			if (failed !== undefined && sqliteIsOpen(failed)) failed.close();
+		}
+		expect(failed, "the acquisition closed the idle connection").toBeDefined();
+		expect(writerFree(`${filename}.old`), "the failed acquisition holds nothing on the old file").toBe(true);
+		expect(writerFree(filename), "the failed acquisition holds nothing on the new file").toBe(true);
+		// The idle connection is gone either way: the next acquisition opens the file the path names.
+		const held = await reservations.acquire();
+		expect(writerFree(filename), "the file the path names now is excluded").toBe(false);
+		await held.release();
+	});
+
 	it("a lost store is refused exactly as by a fresh open", async () => {
 		const filename = await store();
 		const reservations = owner(filename);
