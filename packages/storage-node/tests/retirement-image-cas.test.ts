@@ -22,7 +22,7 @@ import { writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, test, vi } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
@@ -52,6 +52,7 @@ import {
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 } from "../../live-journal/src/index.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
+import { journalOwnAppendImageCounts } from "../src/internal/journal-own-append-image.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import type { LiveJournalRetirementImageReader } from "@ts-drp/live-journal";
 
@@ -385,34 +386,108 @@ test("journal syntax owner releases its private encoded plan even when an ended 
 	} finally {await rm(directory, {recursive: true, force: true});}
 });
 
-test("journal source-bound append retains independent complete CAS postwrite and readback captures", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-capture-"));
-	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
+test("journal source-bound append derives its post-image from its own delta; a foreign write, a reopen and a rollback capture in full", async () => {
+	// Delta program Q1 (D-Q, held for the owner's ruling; formal/journal-own-append-image.qnt). Before Q1 this test
+	// pinned two complete image captures per append, `expect(nativeReads).toBe(4)`: "BOTH tables, on the postwrite and
+	// readback captures". The append now applies its own exact delta to the image verified in the same transaction and
+	// adopts it only after COMMIT; every path that is not exactly that delta captures in full.
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-own-append-image-"));
+	const filename = join(directory, "journal.sqlite");
+	let store = createRetirementStore({primaryFilename: filename});
+	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+	// Image scans, counted where they run (each complete capture reads both tables once).
+	const pattern = /FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u;
+	let scans = 0;
+	const spies = (["all", "iterate", "get"] as const).map((method) => {
+		const original = StatementSync.prototype[method] as (...args: unknown[]) => unknown;
+		return vi.spyOn(StatementSync.prototype, method).mockImplementation(function (this: StatementSync, ...args: unknown[]) {
+			if (pattern.test(this.sourceSQL)) scans++;
+			return original.apply(this, args) as never;
+		} as never);
+	});
+	// The exact image and frames, rebuilt from the committed rows on an independent connection.
+	const independent = () => {
+		const scopes = raw.prepare("SELECT * FROM scopes ORDER BY epoch,anchor_digest").all().map(canonicalScopeRow);
+		const rows = raw.prepare("SELECT * FROM accepted_entries ORDER BY epoch,anchor_digest,journal_sequence").all();
+		return {image: journalRetirementImage(scopes, rows), canonicalRows: [
+			...scopes.map((row) => journalRetirementCanonicalRow("scopes", [row.object_id, row.epoch, row.anchor_digest], row)),
+			...rows.map((row) => journalRetirementCanonicalRow("accepted_entries",
+				[row.object_id, row.epoch, row.anchor_digest, row.journal_sequence], row)),
+		]};
+	};
+	const append = (authorSequence: number, imageDigest: string) => store.appendAccepted({scope: current.scope,
+		sourceKind: "local-issued", author: "creator", authorSequence, vertexDigest: authorSequence.toString(16).repeat(64).slice(0, 64),
+		expectedNativeImage: {imageDigest, controlBytes: null}});
+	// The post-commit readback answers from the adopted image: no scan, and byte for byte the independent capture.
+	const readback = async (scansBefore: number) => {
+		const read = must(await store.readRetirementImage(selector));
+		expect(scans, "post-commit readback scans").toBe(scansBefore);
+		expect({image: read.image, canonicalRows: [...read.canonicalRows]}).toEqual(independent());
+		return read;
+	};
 	try {
 		succeed(await store.installGenesis(current.install));
 		const before = must(await store.readRetirementImage(selector));
-		const prepare = DatabaseSync.prototype.prepare;
-		let nativeReads = 0;
-		const nativeSpy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
-			if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) nativeReads++;
-			return prepare.call(this, sql);
-		});
-		let result;
+		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
+
+		// Our own append: no image scan, and the result is exactly the full capture.
+		scans = 0;
+		const first = await append(0, before.image.imageDigest);
+		expect(first).toMatchObject({ok: true, idempotent: false});
+		if (!first.ok || first.nativeImage === undefined) throw new Error("source-bound append refused");
+		expect(scans, "image scans on our own append").toBe(0);
+		let image = await readback(0);
+		expect(first.nativeImage).toEqual({imageDigest: image.image.imageDigest, controlBytes: null});
+
+		// Debug mode runs the full capture beside the derivation and finds it equal.
+		const checked = journalOwnAppendImageCounts().crossChecked;
+		process.env.TS_DRP_DEBUG_QUOTE_STATE = "1";
 		try {
-			result = await store.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator", authorSequence: 0,
-				vertexDigest: "a".repeat(64), expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}});
-		} finally { nativeSpy.mockRestore(); }
-		// BOTH tables, on the postwrite and readback captures. The CAS precheck reads no row: the point
-		// read above verified these committed rows, and the connection's currency (data_version,
-		// total_changes(), schema_version) is unchanged since, so its remembered image is current.
-		expect(nativeReads).toBe(4);
-		const after = must(await store.readRetirementImage(selector));
-		expect(result.ok).toBe(true);
-		if (!result.ok) throw new Error("source-bound append refused");
-		expect(result.nativeImage).toEqual({imageDigest: after.image.imageDigest, controlBytes: null});
-		expect(after.image.rowCount).toBe(1);
-	} finally { await store.close(); await rm(directory, {recursive: true, force: true}); }
+			scans = 0;
+			const second = await append(1, image.image.imageDigest);
+			expect(second).toMatchObject({ok: true, idempotent: false});
+			expect(scans, "the debug full capture reads both tables").toBe(2);
+			expect(journalOwnAppendImageCounts().crossChecked).toBe(checked + 1);
+		} finally { delete process.env.TS_DRP_DEBUG_QUOTE_STATE; }
+		image = await readback(2);
+
+		// A foreign commit between our appends (data_version moves): the next append verifies its pre-image in full.
+		raw.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence WHERE object_id=?").run(selector.objectId);
+		scans = 0;
+		expect(await append(2, image.image.imageDigest)).toMatchObject({ok: true, idempotent: false});
+		expect(scans, "pre-image capture after a foreign commit").toBe(2);
+		image = await readback(2);
+
+		// A reopen keeps nothing: the reopened store's first append captures its pre-image in full.
+		await store.close();
+		store = createRetirementStore({primaryFilename: filename});
+		scans = 0;
+		expect(await append(3, image.image.imageDigest)).toMatchObject({ok: true, idempotent: false});
+		expect(scans, "pre-image capture after a reopen").toBe(2);
+		image = await readback(2);
+
+		// A failed COMMIT rolls the append back: the image derived inside it is never adopted, and the next read
+		// captures the committed rows in full.
+		const exec = DatabaseSync.prototype.exec;
+		let failCommit = true;
+		const commitSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+			if (failCommit && sql === "COMMIT") { failCommit = false; throw new Error("injected COMMIT failure"); }
+			return exec.call(this, sql);
+		});
+		let failed;
+		try { failed = await append(4, image.image.imageDigest); } finally { commitSpy.mockRestore(); }
+		expect(failCommit, "the injected COMMIT failure ran").toBe(false);
+		expect(failed?.ok).toBe(false);
+		scans = 0;
+		const afterRollback = must(await store.readRetirementImage(selector));
+		expect(scans, "full capture after a rolled-back append").toBeGreaterThan(0);
+		expect(afterRollback).toEqual(image);
+		expect({image: afterRollback.image, canonicalRows: [...afterRollback.canonicalRows]}).toEqual(independent());
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+		raw.close(); await store.close(); await rm(directory, {recursive: true, force: true});
+	}
 });
 
 test("journal source-bound append refuses an oversized actual postwrite image before commit and can continue", async () => {
