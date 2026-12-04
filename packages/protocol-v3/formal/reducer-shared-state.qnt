@@ -101,7 +101,7 @@ module reducerSharedState {
       retained' = if (behaviour == "retain" and not(shOver))
                     (if (mode == "keepReducerNode") "held" else "reducer")
                   else retained,
-      unstableKept' = behaviour == "unstable" and mode == "trustUnbranded" and not(shOver),
+      unstableKept' = (behaviour == "unstable" and mode == "trustUnbranded" and not(shOver)),
       unstableV' = v,
       work' = work + copied,
       budget' = budget + (if (fellBack) 2 else 1),
