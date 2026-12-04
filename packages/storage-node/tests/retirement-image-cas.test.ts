@@ -122,6 +122,11 @@ test("journal invocation capture enforces original whole-image byte ceiling afte
 	expect(() => capture.finish()).toThrow("retirement-released");
 });
 
+// Rewritten for delta Q2/Q5 (coordinator-approved 2026-12-04). The old contract counted one reservation statement per
+// check (`expect(nativeChecks - checks).toBe(2);`). A held reservation now proves its hold with a statement only at its
+// first check (inside the acquisition); every later check proves it natively by reading the lease connection's
+// transaction state (`isTransaction`, no statement). A native proof is either; each check makes exactly one
+// `isTransaction` read on the lease's connection, plus the statement only with TS_DRP_DEBUG_QUOTE_STATE=1.
 test("journal held current probe uses exact producer custody and fresh native checks without image recapture", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-"));
 	const filename = join(directory, "journal.sqlite");
@@ -130,12 +135,34 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
 	let lease: NativeReadReservation | undefined;
 	const originalPrepare = DatabaseSync.prototype.prepare;
-	let imageReads = 0, nativeChecks = 0;
+	let imageReads = 0, nativeChecks = 0, nativeStateReads = 0;
+	const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
 		if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) imageReads++;
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 		return originalPrepare.call(this, sql);
 	});
+	// The lease's private connection: the last one to run BEGIN IMMEDIATE before an acquisition returns.
+	let lastImmediate: DatabaseSync | undefined, leaseConnection: DatabaseSync | undefined;
+	const originalExec = DatabaseSync.prototype.exec;
+	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
+		return originalExec.call(this, sql);
+	});
+	const stateDescriptor = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "isTransaction");
+	expect(typeof stateDescriptor?.get, "node:sqlite exposes isTransaction as a prototype getter").toBe("function");
+	Object.defineProperty(DatabaseSync.prototype, "isTransaction", {
+		...stateDescriptor,
+		get(this: DatabaseSync) {
+			if (this === leaseConnection) nativeStateReads++;
+			return stateDescriptor!.get!.call(this) as boolean;
+		},
+	});
+	const acquireLease = async (): Promise<NativeReadReservation> => {
+		const acquired = await store.acquireNativeReadReservation(selector);
+		leaseConnection = lastImmediate;
+		return acquired;
+	};
 	try {
 		expect(await store.installGenesis(current.install)).toMatchObject({ok: true});
 		const read = store.readRetirementImage;
@@ -143,7 +170,7 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		expect(typeof read.captureCurrentProbe).toBe("function");
 		const unheld = must(await read(selector));
 		expect(read.captureCurrentProbe?.call(read, unheld)).toBeUndefined();
-		lease = await store.acquireNativeReadReservation(selector);
+		lease = await acquireLease();
 		const before = imageReads;
 		const captured = must(await read(selector));
 		expect(captured).toEqual(unheld);
@@ -154,31 +181,51 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const probe = read.captureCurrentProbe?.call(read, captured);
 		expect(probe).toBeDefined();
 		expect(read.captureCurrentProbe?.call(read, captured)).toBeUndefined();
-		const reads = imageReads, checks = nativeChecks;
+		const reads = imageReads, checks = nativeChecks, states = nativeStateReads;
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(imageReads).toBe(reads);
-		expect(nativeChecks - checks).toBe(2);
+		// Exactly one fresh native proof of the held lease per check; a statement only in debug mode.
+		expect(nativeStateReads - states).toBe(2);
+		expect(nativeChecks - checks).toBe(debug ? 2 : 0);
 		expect(must(await read(selector))).toEqual(unheld);
 		expect(imageReads).toBe(reads);
 		raw.exec("PRAGMA busy_timeout=1");
 		expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
 		const other = {objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64)};
 		expect(await read(other)).toEqual({ok: false, kind: "not-installed"});
-		const afterEvictionChecks = nativeChecks;
+		const afterEvictionChecks = nativeChecks, afterEvictionStates = nativeStateReads;
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-stale"});
-		expect(nativeChecks).toBe(afterEvictionChecks + 1);
+		expect(nativeStateReads).toBe(afterEvictionStates + 1);
+		expect(nativeChecks).toBe(afterEvictionChecks + (debug ? 1 : 0));
 		const beforeReplacement = imageReads;
 		const release = lease.release();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
 		await release; lease = undefined;
-		lease = await store.acquireNativeReadReservation(selector);
+		lease = await acquireLease();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
-		must(await read(selector));
+		const replaced = must(await read(selector));
 		// The replacement lease's capture: rows unchanged since they were verified (same currency).
 		expect(imageReads).toBe(beforeReplacement);
+		// A transaction that ends without the owner (forced here on the lease's private connection) is refused by the
+		// next check: the native state shows it closed (a statement alone succeeds in autocommit mode).
+		const replacementProbe = read.captureCurrentProbe?.call(read, replaced);
+		expect(replacementProbe).toBeDefined();
+		expect(await replacementProbe!.checkCurrent()).toEqual({ok: true, value: null});
+		originalExec.call(leaseConnection!, "ROLLBACK");
+		let refused: boolean;
+		try {
+			refused = (await replacementProbe!.checkCurrent()).ok === false;
+		} catch {
+			refused = true;
+		}
+		expect(refused, "check after a lost lease transaction").toBe(true);
+		await lease.release().catch(() => undefined);
+		lease = undefined;
 	} finally {
 		spy.mockRestore();
+		execSpy.mockRestore();
+		if (stateDescriptor !== undefined) Object.defineProperty(DatabaseSync.prototype, "isTransaction", stateDescriptor);
 		await lease?.release(); raw.close(); await store.close();
 		await rm(directory, {recursive: true, force: true});
 	}
