@@ -239,6 +239,9 @@ module heldExclusionCurrency {
   }
 
   action step = any { acquire, release, lose, foreignCommit, ownWrite, check, beginTxn, endTxn, storeRead, stutter }
+  // The oldTxnProves counterexample needs a read transaction that began before a foreign commit and the hold; the
+  // violate check samples this narrower step (the same actions, without those that cannot help reach it).
+  action oldTxnStep = any { acquire, foreignCommit, check, beginTxn, endTxn, storeRead }
 
   val acceptsOnlyCurrent = accepted implies acceptedCurrent
   // A dropped proof (own write) costs one more proving check: bounded by the commits as well.

@@ -8920,7 +8920,10 @@
 							"init": "initOldTxnProves",
 							"invariants": [
 								"storeReadsCurrent"
-							]
+							],
+							"step": "oldTxnStep",
+							"samples": 20000,
+							"maxSteps": 10
 						},
 						{
 							"kind": "verify",
