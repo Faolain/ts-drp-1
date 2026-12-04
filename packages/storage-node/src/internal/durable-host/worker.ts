@@ -240,15 +240,20 @@ function start(): void {
 	// for each delivered observation) and a control read's exact rows (captured at delivery; after
 	// each call on that read, `alive` reports whether they are still readable).
 	const kinds = new Map<Function, "readImage" | "acquireControl">();
-	// The journal's writers in FIFO order, and a delivered control read's members that always write
-	// (every member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
-	const writers = new JournalWriterQueue();
-	if (process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1")
+	// Each journal store's writers in FIFO order (one queue per store: a hold excludes writers of its own file
+	// only), the queue of each facade member, and a delivered control read's members that always write (every
+	// member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
+	const queues: JournalWriterQueue[] = [];
+	const memberQueues = new WeakMap<Function, JournalWriterQueue>();
+	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
+	const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1";
+	if (debugWaits)
 		setInterval(() => {
-			const waiting = writers.stuck(3000);
-			if (waiting.length > 0) port.postMessage({ t: "stuck", s: session, holder: writers.holder, waiting } satisfies WorkerMessage);
+			for (const writers of queues) {
+				const waiting = writers.stuck(3000);
+				if (waiting.length > 0) port.postMessage({ t: "stuck", s: session, holder: writers.holder, waiting } satisfies WorkerMessage);
+			}
 		}, 1000).unref();
-	const controlWriters = new WeakSet<Function>();
 	const rowViews = new WeakSet<object>();
 	const methodNames = new Map<Function, string>();
 
@@ -373,7 +378,8 @@ function start(): void {
 		return fault.point;
 	};
 
-	const openJournal = (id: number, args: Image): void =>
+	const openJournal = (id: number, args: Image): void => {
+		const writers = new JournalWriterQueue();
 		settle(
 			id,
 			() => {
@@ -382,10 +388,12 @@ function start(): void {
 			},
 			(value) => {
 				const facade = value as JournalFacade;
+				if (debugWaits) queues.push(writers); // diagnostics only: kept for the process's life
 				const turnMembers: Function[] = [];
 				for (const [name, member] of Object.entries(facade)) {
 					if (typeof member !== "function") continue;
 					methodNames.set(member, name);
+					memberQueues.set(member, writers);
 					if (TURN_METHODS.has(name)) turnMembers.push(member);
 				}
 				if (facade.readRetirementImage !== undefined) kinds.set(facade.readRetirementImage, "readImage");
@@ -402,6 +410,7 @@ function start(): void {
 			},
 			undefined
 		);
+	};
 
 	const call = (id: number, entry: Entry, self: boolean, args: Image): void => {
 		const receiver = self ? entry.home : undefined;
@@ -410,9 +419,10 @@ function start(): void {
 		const view = receiver !== undefined && rowViews.has(receiver) ? (receiver as RowsView) : undefined;
 		JournalWriterQueue.dispatching = id;
 		const invoke = (): unknown => entry.fn.apply(receiver, decode(args) as unknown[]);
+		const writers = controlWriters.get(entry.fn);
 		settle(
 			id,
-			controlWriters.has(entry.fn) ? () => writers.write(invoke) : invoke,
+			writers !== undefined ? () => writers.write(invoke) : invoke,
 			(value) => {
 				let alive: boolean | undefined;
 				if (view !== undefined)
@@ -437,8 +447,10 @@ function start(): void {
 				if (delivered !== undefined && kind === "acquireControl") {
 					const read = delivered as RowsView;
 					rowViews.add(read);
-					for (const member of Object.values(read))
-						if (typeof member === "function" && member !== read.readExactCanonicalRows) controlWriters.add(member as Function);
+					const owner = memberQueues.get(entry.fn);
+					if (owner !== undefined)
+						for (const member of Object.values(read))
+							if (typeof member === "function" && member !== read.readExactCanonicalRows) controlWriters.set(member as Function, owner);
 					let rows: readonly Uint8Array[] | null;
 					try {
 						rows = read.readExactCanonicalRows.call(read);
