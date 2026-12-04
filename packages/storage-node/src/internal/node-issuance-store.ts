@@ -926,7 +926,8 @@ function reserveUnsignedIntent(
 	scope: DurableIssueScope,
 	captured: ReturnType<typeof captureIssuanceNativeSignInput>,
 	context: Parameters<NonNullable<Parameters<DurableBuildAndSign>[1]>>[2],
-	ordinaryRows?: IssuanceRetirementRows
+	ordinaryRows?: IssuanceRetirementRows,
+	provedRows?: IssuanceRetirementRows
 ): NativeLineage {
 	const current = readNativeLineage(database, scope, "writer");
 	if (!current || current.exhausted || current.next !== captured.sequence)
@@ -972,7 +973,9 @@ function reserveUnsignedIntent(
 	)
 		throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 	const pending = old ?? requested;
-	const priorRows = ordinaryRows ?? retirementRows(database, scope.objectId);
+	// provedRows: the complete rows this transaction's quote proof read, with no row changed since (the caller's
+	// bracket held just before this call).
+	const priorRows = ordinaryRows ?? provedRows ?? retirementRows(database, scope.objectId);
 	const normalized = {
 		...scope,
 		next: current.next,
@@ -1028,6 +1031,36 @@ function reserveUnsignedIntent(
 	return { ...current, present: true, pendingUnsigned: pending };
 }
 
+/**
+ * The issuance retirement rows with this author's lineage replaced by its own phase (delta program Q1, under D-Q;
+ * packages/storage-node/formal/issuance-own-phase-rows.qnt). The sign admission's own reserve and entered writes
+ * change only that lineage row (its pending marker) and the retirement control, which is not one of these rows.
+ * @param rows - Rows proved in the same transaction, or carried from that proof under its bracket.
+ * @param scope - The issuing author's scope.
+ * @param lineage - The lineage as the own phase wrote it.
+ * @returns The rows after the phase, or undefined when the author had no lineage row (the caller then reads in full).
+ */
+function ownLineageRows(
+	rows: IssuanceRetirementRows,
+	scope: DurableIssueScope,
+	lineage: NativeLineage
+): IssuanceRetirementRows | undefined {
+	let found = false;
+	const lineages = rows.lineages.map((row) => {
+		if (row.author !== scope.author || row.objectId !== scope.objectId) return row;
+		found = true;
+		return {
+			author: row.author,
+			objectId: row.objectId,
+			next: lineage.next,
+			exhausted: lineage.exhausted,
+			prunedThroughAuthorSequence: lineage.prunedThroughAuthorSequence,
+			...(lineage.pendingUnsigned === undefined ? {} : { pendingUnsigned: lineage.pendingUnsigned }),
+		};
+	});
+	return found ? { ...rows, lineages } : undefined;
+}
+
 function bumpRetirement(database: DatabaseSync, objectId: string): void {
 	const current = readRetirementControl(database, objectId);
 	if (current)
@@ -1039,6 +1072,7 @@ function bumpRetirement(database: DatabaseSync, objectId: string): void {
 
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows } from "./local-session-lifetime.js";
+import { ownWriteImageDebug } from "./journal-own-append-image.js";
 
 // Recovery census work counts (diagnostics): every census read, and those that read and classified
 // the rows (the others were proven unchanged by the connection's exact revision).
@@ -2139,8 +2173,11 @@ class NodeIssuanceImplementation {
 								controlBytes: capturedContext.expectedIssuanceControlBytes ?? null,
 							};
 				let ordinaryRows: IssuanceRetirementRows | undefined;
-				let ordinaryDataVersion: number | undefined;
-				let ordinaryTotalChanges: number | undefined;
+				// With settlement plans (or a plan effect) the rows the quote proof read, carried across this
+				// writer's own phases with only its own lineage applied (issuance-own-phase-rows.qnt).
+				let provedRows: IssuanceRetirementRows | undefined;
+				let bracketDataVersion: number | undefined;
+				let bracketTotalChanges: number | undefined;
 				const dataVersion = (): number => {
 					const row = configuredStatement(database as DatabaseSync, "PRAGMA main.data_version").get();
 					if (typeof row?.data_version !== "number" || !Number.isSafeInteger(row.data_version) || row.data_version < 0)
@@ -2156,10 +2193,15 @@ class NodeIssuanceImplementation {
 				const readQuoteCurrency = (): NonNullable<typeof quoteCurrency> => {
 					const rows = retirementRows(database as DatabaseSync, detached.objectId);
 					const image = issuanceRetirementImage(rows, detached.objectId);
-					if (capturedContext?.planEffect === undefined && rows.plans.length === 0) {
-						ordinaryRows = rows;
-						ordinaryDataVersion = dataVersion();
-						ordinaryTotalChanges = totalChanges();
+					// The first complete read in this transaction proves the quote. Every later phase is answered by
+					// this connection's bracket (data_version, total_changes) plus its own exact changes, settlement
+					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
+					// width sizing below stays on the plan-free ("ordinary") rows.
+					if (bracketDataVersion === undefined) {
+						if (capturedContext?.planEffect === undefined && rows.plans.length === 0) ordinaryRows = rows;
+						else provedRows = rows;
+						bracketDataVersion = dataVersion();
+						bracketTotalChanges = totalChanges();
 					}
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
 					return {
@@ -2167,14 +2209,22 @@ class NodeIssuanceImplementation {
 						controlBytes: control === null ? null : control.bytes,
 					};
 				};
+				// TS_DRP_DEBUG_QUOTE_STATE=1: every use of the carried rows is also read in full and compared.
+				const crossCheckProvedRows = (): void => {
+					if (provedRows === undefined || !ownWriteImageDebug()) return;
+					const fresh = retirementRows(database as DatabaseSync, detached.objectId);
+					if (issuanceRetirementImage(fresh, detached.objectId).imageDigest !==
+						issuanceRetirementImage(provedRows, detached.objectId).imageDigest)
+						throw issuanceRetirementRefusal("native issuance carried rows diverged from a full read");
+				};
 				const checkQuoteCurrency = (): void => {
 					if (quoteCurrency === undefined) return;
 					// Compare only this writer connection's values. SQLite changes
 					// data_version for commits by ANY other connection, not for this
 					// connection's own commits. Each point is under BEGIN IMMEDIATE;
 					// no callback can mutate this private connection between phases.
-					if (ordinaryDataVersion !== undefined) {
-						if (dataVersion() !== ordinaryDataVersion || totalChanges() !== ordinaryTotalChanges)
+					if (bracketDataVersion !== undefined) {
+						if (dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges)
 							throw issuanceRetirementRefusal("native issuance quote currency changed");
 						const bytes = readRetirementControlRecord(database as DatabaseSync, detached.objectId)?.bytes ?? null;
 						if (bytes === null ? quoteCurrency.controlBytes !== null : quoteCurrency.controlBytes === null ||
@@ -2193,12 +2243,20 @@ class NodeIssuanceImplementation {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 				};
 				const retainOwnQuotePostimage = (ownChanges: number): void => {
-					if (quoteCurrency === undefined) return;
-					if (ordinaryDataVersion === undefined) { quoteCurrency = readQuoteCurrency(); return; }
-					if (dataVersion() !== ordinaryDataVersion || ordinaryTotalChanges === undefined ||
-						!Number.isSafeInteger(ordinaryTotalChanges + ownChanges) || totalChanges() !== ordinaryTotalChanges + ownChanges)
+					if (quoteCurrency === undefined) {
+						// No quote, no currency to keep: an unaccounted change only drops the carried rows (the charge
+						// then reads in full).
+						if (bracketTotalChanges !== undefined && dataVersion() === bracketDataVersion &&
+							Number.isSafeInteger(bracketTotalChanges + ownChanges) && totalChanges() === bracketTotalChanges + ownChanges)
+							bracketTotalChanges += ownChanges;
+						else provedRows = undefined;
+						return;
+					}
+					if (bracketDataVersion === undefined) { quoteCurrency = readQuoteCurrency(); return; }
+					if (dataVersion() !== bracketDataVersion || bracketTotalChanges === undefined ||
+						!Number.isSafeInteger(bracketTotalChanges + ownChanges) || totalChanges() !== bracketTotalChanges + ownChanges)
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
-					ordinaryTotalChanges += ownChanges;
+					bracketTotalChanges += ownChanges;
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
 					quoteCurrency = {...quoteCurrency, controlBytes: control === null ? null : control.bytes};
 				};
@@ -2207,6 +2265,13 @@ class NodeIssuanceImplementation {
 					throw issuanceRetirementRefusal("native sign lineage changed");
 				// Quote currency is checked above, not persisted as unsigned identity.
 				const reservedChanges = Number(quoteCurrency?.controlBytes === null) + (current.pendingUnsigned === undefined ? 2 : 0);
+				if (quoteCurrency === undefined) {
+					// Unquoted: the reserve's own complete read starts the bracket (issuance-own-phase-rows.qnt).
+					provedRows = retirementRows(database, detached.objectId);
+					bracketDataVersion = dataVersion();
+					bracketTotalChanges = totalChanges();
+				}
+				crossCheckProvedRows();
 				prior = reserveUnsignedIntent(
 					database,
 					detached,
@@ -2219,9 +2284,11 @@ class NodeIssuanceImplementation {
 									? {}
 									: { settlementReplacementReserve: capturedContext.settlementReplacementReserve }),
 							},
-					ordinaryRows
+					ordinaryRows,
+					provedRows
 				);
 				ownedPending = prior.pendingUnsigned;
+				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, prior);
 				// Carry only this writer's exact own postimage across each COMMIT/BEGIN
 				// gap. A foreign author/control change cannot inherit the old quote.
 				retainOwnQuotePostimage(reservedChanges);
@@ -2258,6 +2325,7 @@ class NodeIssuanceImplementation {
 					);
 					bumpRetirement(database, detached.objectId);
 				}
+				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, { ...prior, pendingUnsigned: ownedPending });
 				retainOwnQuotePostimage(enteringChanges);
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
@@ -2271,8 +2339,12 @@ class NodeIssuanceImplementation {
 					readRetirementControl(database, detached.objectId)?.incarnation !== ownedPending.incarnation
 				)
 					throw issuanceRetirementRefusal("native unsigned entered source changed");
-				if (ordinaryRows === undefined)
-					issuanceUnsignedPostimageCharge(retirementRows(database, detached.objectId), detached, ownedPending);
+				if (ordinaryRows === undefined) {
+					if (provedRows !== undefined && (dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges))
+						provedRows = undefined;
+					crossCheckProvedRows();
+					issuanceUnsignedPostimageCharge(provedRows ?? retirementRows(database, detached.objectId), detached, ownedPending);
+				}
 				// The ordinary bound was proved from the complete entry image before
 				// reserve. Fresh version/control and exact own-lineage checks above
 				// establish that only the already-sized phases have occurred.
