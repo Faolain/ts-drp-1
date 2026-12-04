@@ -3661,8 +3661,11 @@ function acceptedOperationsForVertex(
 	return Object.freeze(accepted);
 }
 
-/** Debug mode (TS_DRP_DEBUG_PROJECTION_FOLD=1): every projection fold step is also projected in full and compared
- * by canonical state bytes; a divergence refuses. */
+/**
+ * Debug mode (TS_DRP_DEBUG_PROJECTION_FOLD=1): every projection fold step is also projected in full and compared
+ * by canonical state bytes; a divergence refuses.
+ * @returns Whether the debug cross-check is on.
+ */
 function projectionFoldDebug(): boolean {
 	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 	return env?.TS_DRP_DEBUG_PROJECTION_FOLD === "1";
@@ -4985,6 +4988,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * change and a throwing step all return undefined: the caller projects in full, and its contained re-projection
 	 * keeps deciding which operation is dropped. Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1): the full projection is also
 	 * computed, and a different state, or a refusal on one side only, throws (not a TypeError, so nothing is dropped).
+	 * @param candidate - The staged accepted vertices.
+	 * @param additions - How many vertices the stage adds.
+	 * @param base - The authenticated base the stage projects over.
+	 * @param recoveryOrder - The stage's recovery order, if any.
+	 * @param project - The stage's full projection (the debug cross-check).
+	 * @returns The folded projection and the rows it covers, or undefined.
 	 */
 	const foldStaged = (
 		candidate: ReadonlyMap<string, V3RoomAcceptedVertex>,
@@ -5101,7 +5110,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		};
 		const folded = foldStaged(candidate, additions.length, base, recoveryOrder, project);
 		if (folded !== undefined)
-			return Object.freeze({ additions: Object.freeze(additions), projection: folded.projection, rows: folded.rows, base });
+			return Object.freeze({
+				additions: Object.freeze(additions),
+				projection: folded.projection,
+				rows: folded.rows,
+				base,
+			});
 		try {
 			const projected = project(candidate);
 			return Object.freeze({ additions: Object.freeze(additions), projection: projected, rows: projectedRows, base });

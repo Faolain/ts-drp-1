@@ -36,7 +36,11 @@ const deepFreeze = <Value>(value: Value): Value => {
 };
 
 let sequence = 0;
-function accepted(author: string, operation: Readonly<Record<string, unknown>>, digest?: string): V3RoomAcceptedOperation {
+function accepted(
+	author: string,
+	operation: Readonly<Record<string, unknown>>,
+	digest?: string
+): V3RoomAcceptedOperation {
 	sequence++;
 	return deepFreeze({
 		author,
@@ -125,8 +129,10 @@ function baseOf(application: AnyApplication, projection: object, epoch: number):
 }
 
 describe("Grid zone", () => {
-	const make = async (): Promise<AnyApplication> =>
-		createV3ZoneApplication([{ author: A, peerId: "peer:creator", order: 0 }], "peer:creator", A) as AnyApplication;
+	const make = (): Promise<AnyApplication> =>
+		Promise.resolve(
+			createV3ZoneApplication([{ author: A, peerId: "peer:creator", order: 0 }], "peer:creator", A) as AnyApplication
+		);
 	const place = (n: number, x = n): V3RoomAcceptedOperation =>
 		accepted(A, { action: "placeBlock", id: `b-${n % 4}`, kind: "stone", x, y: 1 });
 	it("satisfies the fold law, with and without a base, through a refused operation", async () => {
@@ -144,7 +150,8 @@ describe("Grid zone", () => {
 });
 
 describe("Canvas", () => {
-	const make = async (): Promise<AnyApplication> => createV3CanvasApplication(4, 4) as unknown as AnyApplication;
+	const make = (): Promise<AnyApplication> =>
+		Promise.resolve(createV3CanvasApplication(4, 4) as unknown as AnyApplication);
 	const paint = (n: number, digest?: string): V3RoomAcceptedOperation =>
 		accepted(
 			n % 2 === 0 ? A : B,
@@ -176,7 +183,10 @@ describe("Canvas", () => {
 	it("refuses to fold a projection it did not produce", async () => {
 		const application = await make();
 		const foreign = Object.freeze({
-			...(application.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] }) as object),
+			...(application.projectAcceptedOperations({
+				authenticatedBase: undefined,
+				currentEpochOperations: [],
+			}) as object),
 		});
 		expect(() => fold(application)({ projection: foreign, operations: [paint(1)] })).toThrow(TypeError);
 	});

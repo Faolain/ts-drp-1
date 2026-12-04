@@ -36,7 +36,7 @@ type Zone = Parameters<NonNullable<Parameters<typeof readinessHoldRoom>[0]>["wra
  * @returns The wrapper the fixture applies to every peer's application.
  */
 function counting(counter: () => Calls, corrupt = false): (zone: Zone) => Zone {
-	return (zone) => {
+	return (zone): Zone => {
 		const fold = Reflect.get(zone, "foldAcceptedOperations") as
 			| ((input: { projection: unknown; operations: readonly unknown[] }) => unknown)
 			| undefined;

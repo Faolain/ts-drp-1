@@ -1661,7 +1661,11 @@ export function createV3ZoneApplication(
 	});
 }
 
-/** A fold record for a projection with no kept fold: its own state and accepted digests, never continuable. */
+/**
+ * A fold record for a projection with no kept fold: its own state and accepted digests, never continuable.
+ * @param projection - The projection to continue.
+ * @returns Its fold record.
+ */
 function carriedFold(projection: ZoneProjection): ZoneFold {
 	return Object.freeze({
 		baseBytes: undefined,
