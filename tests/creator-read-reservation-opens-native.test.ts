@@ -1,10 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 
 // Delta program C1 (packages/storage-node/formal/native-read-reservation-session-reuse.qnt; coordinator 2026-12-03:
-// "the connection opened per move (0.55 ms, flat) in acquireNativeReadReservation"). A session-bound native read
-// reservation owner (the live journal, the issuance store, the room head) opened a fresh private connection for every
-// acquisition and closed it on release: SQLite open, PRAGMAs, custody enforcement and statement preparation again on
-// every move.
+// "the connection opened per move (0.55 ms, flat) in acquireNativeReadReservation"). The native read reservation
+// owners of the live journal, the AHE store, the native issuance store and the room head (constructed without a
+// disposable session on the golden path) opened a fresh private connection for every acquisition and closed it on
+// release: SQLite open, PRAGMAs, custody enforcement and statement preparation again on every move.
 //
 // Counted (node:sqlite seams, forwarding unchanged): reservation acquisitions (the reservation's own check statement,
 // `SELECT name FROM sqlite_schema LIMIT 1`, run inside its BEGIN IMMEDIATE) and how many of them ran on a connection
@@ -102,7 +102,7 @@ afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
 }, 300_000);
 
-it("a session-bound read reservation reuses its idle connection: no fresh open per move", async () => {
+it("a read reservation owner reuses its idle connection: no fresh open per move", async () => {
 	await installSeams();
 	const run = await runLongRoom(
 		{
