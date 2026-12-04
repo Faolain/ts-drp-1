@@ -11491,6 +11491,40 @@
 			]
 		},
 		{
+			"file": "packages/protocol-v3/formal/successor-blueprint-digest.qnt",
+			"modules": [
+				{
+					"main": "successorBlueprintDigest",
+					"step": "step",
+					"tests": [
+						"fixHonestTest",
+						"fixHostileTest",
+						"noCheckTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"honestAdopted",
+								"hostileRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCheck",
+							"invariants": [
+								"digestKept"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/projection-fold.qnt",
 			"modules": [
 				{
