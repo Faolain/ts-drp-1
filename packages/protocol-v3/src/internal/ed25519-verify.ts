@@ -1,19 +1,23 @@
 import { type Ed25519VerifyPath, verifyEd25519StrictTraced } from "./ed25519-strict-native.js";
 
-/** Acceptance profile ts-drp-ed25519-acceptance-v2 (docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md):
+/**
+ * Acceptance profile ts-drp-ed25519-acceptance-v2 (docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md):
  * the accepted set is exactly noble 2.2.0 `ed25519.verify(signature, message, publicKey, { zip215: false })`, computed
  * by ./ed25519-strict-native.ts (a byte pre-check, the Node/OpenSSL fast path for accepts, and noble for every other
  * answer). Strict (non-ZIP-215) verification is a pure function of its exact bytes.
  * Authentication layers re-verify the same immutable signed records many times
  * per transition; this bounded exact-byte memo returns the identical boolean.
- * It carries no authority: callers still bind every byte they verify. */
+ * It carries no authority: callers still bind every byte they verify.
+ */
 const MEMO_LIMIT = 2048;
 const MEMO_MAX_MESSAGE_BYTES = 256;
 const memo = new Map<string, boolean>();
 
-/** Measurement seam (count-based cost tests): told of every verification, and whether it was
+/**
+ * Measurement seam (count-based cost tests): told of every verification, and whether it was
  * computed or answered by the exact-byte memo; a computed one also names the branch that answered it
- * (a byte pre-refusal, the native fast path, or noble). Undefined unless a test installs one; never authority. */
+ * (a byte pre-refusal, the native fast path, or noble). Undefined unless a test installs one; never authority.
+ */
 export type Ed25519VerifyObserver = (outcome: "computed" | "memo", path?: Ed25519VerifyPath) => void;
 export type { Ed25519VerifyPath };
 let verifyObserver: Ed25519VerifyObserver | undefined;
@@ -33,7 +37,13 @@ function bytesKey(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Ar
 	return key;
 }
 
-/** One computed verification, reported to the observer (also when noble throws on a malformed input). */
+/**
+ * One computed verification, reported to the observer (also when noble throws on a malformed input).
+ * @param signature - Exact signature bytes.
+ * @param message - Exact signed message bytes.
+ * @param publicKey - Exact public key bytes.
+ * @returns noble zip215:false's answer.
+ */
 function computed(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
 	let path: Ed25519VerifyPath = "noble";
 	try {

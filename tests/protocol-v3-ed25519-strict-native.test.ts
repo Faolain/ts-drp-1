@@ -1,9 +1,10 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { type Ed25519VerifyPath, observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
-import { createPrivateKey, createPublicKey, randomBytes, sign as nodeSign } from "node:crypto";
+import { createPrivateKey, createPublicKey, sign as nodeSign, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type * as StrictNative from "../packages/protocol-v3/src/internal/ed25519-strict-native.js";
 import { verifyEd25519 } from "../packages/protocol-v3/src/internal/ed25519-verify.js";
 
 // Acceptance profile ts-drp-ed25519-acceptance-v2 (docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md):
@@ -21,7 +22,7 @@ type Corpus = {
 	edgeCases(): Case[];
 	malleations(count?: number): Case[];
 };
-type Strict = typeof import("../packages/protocol-v3/src/internal/ed25519-strict-native.js");
+type Strict = typeof StrictNative;
 
 const PRODUCT = "../packages/protocol-v3/src/internal/ed25519-strict-native.js";
 const corpus = (await import(join(import.meta.dirname, "fixtures/ed25519-differential/corpus.mjs"))) as Corpus;
@@ -67,7 +68,11 @@ async function freshStrict(getBuiltinModule: (id: string) => unknown): Promise<S
 
 const realCrypto = process.getBuiltinModule("node:crypto");
 
-/** node:crypto that answers its self-test truly, then behaves as `after` for every later verify. */
+/**
+ * node:crypto that answers its self-test truly, then behaves as `after` for every later verify.
+ * @param after - The verify every call after the two self-test calls makes.
+ * @returns The stand-in engine.
+ */
 function engineAfterSelfTest(after: (...args: Parameters<typeof realCrypto.verify>) => boolean): typeof realCrypto {
 	let calls = 0;
 	return {
@@ -94,15 +99,17 @@ describe("ts-drp-ed25519-acceptance-v2 strict native verify", () => {
 	});
 
 	it("keeps the memo's answers and noble's throws for malformed widths and types", () => {
-		const [c] = honest(1);
+		const [{ sig: validSig, msg: validMsg, pub: validPub }] = honest(1) as [Case];
 		const cases: [unknown, unknown, unknown][] = [
-			[c!.sig.subarray(0, 63), c!.msg, c!.pub],
-			[c!.sig, c!.msg, c!.pub.subarray(0, 31)],
-			[Array.from(c!.sig), c!.msg, c!.pub],
-			[c!.sig, "message", c!.pub],
+			[validSig.subarray(0, 63), validMsg, validPub],
+			[validSig, validMsg, validPub.subarray(0, 31)],
+			[Array.from(validSig), validMsg, validPub],
+			[validSig, "message", validPub],
 		];
 		for (const [sig, msg, pub] of cases) {
-			const reference = outcome(() => ed25519.verify(sig as Uint8Array, msg as Uint8Array, pub as Uint8Array, { zip215: false }));
+			const reference = outcome(() =>
+				ed25519.verify(sig as Uint8Array, msg as Uint8Array, pub as Uint8Array, { zip215: false })
+			);
 			expect(reference).toBe("throw");
 			expect(outcome(() => verifyEd25519(sig as Uint8Array, msg as Uint8Array, pub as Uint8Array))).toBe(reference);
 		}
@@ -117,7 +124,7 @@ describe("ts-drp-ed25519-acceptance-v2 strict native verify", () => {
 			for (let index = 0; index < 32; index++, value >>= BigInt(8)) out[index] = Number(value & BigInt(255));
 			return out;
 		};
-		const valid = honest(1)[0]!;
+		const [valid] = honest(1) as [Case];
 		const withS = (s: bigint): Uint8Array => Uint8Array.of(...valid.sig.subarray(0, 32), ...leBytes(s));
 		const L = Point.Fn.ORDER;
 		const P = Point.Fp.ORDER;
@@ -126,7 +133,7 @@ describe("ts-drp-ed25519-acceptance-v2 strict native verify", () => {
 		expect(strict.ed25519StrictByteRefusal(withS(BigInt(2) ** BigInt(256) - BigInt(1)), valid.pub)).toBe(true);
 		const withR = (y: bigint, sign: number): Uint8Array => {
 			const r = leBytes(y);
-			r[31]! |= sign << 7;
+			r[31] = (r[31] ?? 0) | (sign << 7);
 			return Uint8Array.of(...r, ...valid.sig.subarray(32));
 		};
 		// y < p is canonical, y >= p is not; x = 0 (y = 1 or p - 1) refuses only with the sign bit.
@@ -147,31 +154,37 @@ describe("ts-drp-ed25519-acceptance-v2 strict native verify", () => {
 	});
 
 	const failures: [string, (id: string) => unknown][] = [
-		["the host has no node:crypto (getBuiltinModule answers undefined)", () => undefined],
+		["the host has no node:crypto (getBuiltinModule answers undefined)", (): undefined => undefined],
 		[
 			"getBuiltinModule throws",
-			() => {
+			(): never => {
 				throw new Error("no builtins");
 			},
 		],
 		[
 			"the engine has no Ed25519 keys (createPublicKey throws)",
-			() => ({
+			(): typeof realCrypto => ({
 				...realCrypto,
-				createPublicKey: () => {
+				createPublicKey: (): never => {
 					throw new Error("Unsupported key type");
 				},
 			}),
 		],
 		[
 			"the engine passes its self-test, then every verify throws",
-			() =>
-				engineAfterSelfTest(() => {
+			(): typeof realCrypto =>
+				engineAfterSelfTest((): never => {
 					throw new Error("native failure");
 				}),
 		],
-		["the engine passes its self-test, then refuses everything", () => engineAfterSelfTest(() => false)],
-		["the engine fails its self-test by accepting everything", () => ({ ...realCrypto, verify: () => true })],
+		[
+			"the engine passes its self-test, then refuses everything",
+			(): typeof realCrypto => engineAfterSelfTest((): boolean => false),
+		],
+		[
+			"the engine fails its self-test by accepting everything",
+			(): typeof realCrypto => ({ ...realCrypto, verify: ((): boolean => true) as typeof realCrypto.verify }),
+		],
 	];
 	for (const [name, getBuiltinModule] of failures)
 		it(`answers with noble when ${name}`, async () => {

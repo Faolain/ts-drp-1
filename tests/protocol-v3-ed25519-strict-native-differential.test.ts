@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
@@ -57,14 +58,19 @@ const summary = (t: Tally): Record<string, unknown> => ({
 
 it("ts-drp-ed25519-acceptance-v2: the product wrapper answers what noble zip215:false answers; claims (i) and (ii) hold on every case", async () => {
 	// The reference is the exact noble the product depends on, resolved from the product's own package.
-	const nobleUrl = pathToFileURL(createRequire(PRODUCT).resolve("@noble/curves/ed25519.js")).href;
-	const noblePackage = createRequire(PRODUCT)("@noble/curves/package.json") as { version: string };
+	const noblePath = createRequire(PRODUCT).resolve("@noble/curves/ed25519.js");
+	const nobleUrl = pathToFileURL(noblePath).href;
+	const noblePackage = JSON.parse(readFileSync(join(dirname(noblePath), "package.json"), "utf8")) as {
+		name: string;
+		version: string;
+	};
+	expect(noblePackage.name).toBe("@noble/curves");
 	expect(noblePackage.version).toBe("2.2.0");
 	// RFC 8032 section 7.1 TEST 1-3 are also the first three sign.input lines.
 	const input = corpus.signInput();
 	for (const [index, vector] of corpus.RFC8032.entries()) {
-		expect(hex(input[index]!.pub)).toBe(hex(vector.pub));
-		expect(hex(input[index]!.sig)).toBe(hex(vector.sig));
+		expect(hex(input[index]?.pub ?? new Uint8Array())).toBe(hex(vector.pub));
+		expect(hex(input[index]?.sig ?? new Uint8Array())).toBe(hex(vector.sig));
 	}
 	const workers = Math.max(1, Math.min(availableParallelism(), 8));
 	const per = Math.ceil(FUZZ / workers);
@@ -91,7 +97,10 @@ it("ts-drp-ed25519-acceptance-v2: the product wrapper answers what noble zip215:
 		)
 	);
 	const all = parts.reduce((into, part) => checks.merge(into, part.tally), checks.newTally());
-	console.info("ED25519_V2_DIFFERENTIAL", JSON.stringify({ fuzz: FUZZ, malleationKeys: MALLEATION_KEYS, workers, ...summary(all) }));
+	console.info(
+		"ED25519_V2_DIFFERENTIAL",
+		JSON.stringify({ fuzz: FUZZ, malleationKeys: MALLEATION_KEYS, workers, ...summary(all) })
+	);
 	console.info(
 		"ED25519_V2_DETAIL",
 		JSON.stringify({
@@ -107,12 +116,15 @@ it("ts-drp-ed25519-acceptance-v2: the product wrapper answers what noble zip215:
 		.filter(([name]) => name.startsWith("fuzz:"))
 		.reduce((n, [, g]) => n + g.cases, 0);
 	expect(fuzzCases).toBe(FUZZ);
-	expect(all.groups["fuzz:valid"]?.paths).toEqual(FUZZ >= 10 ? { native: all.groups["fuzz:valid"]!.cases } : undefined);
+	const validFuzz = all.groups["fuzz:valid"];
+	expect(validFuzz?.paths, "every valid fuzz signature takes the native fast path").toEqual({ native: validFuzz?.cases });
 	expect(all.groups["sign.input"]?.paths).toEqual({ native: 1024 });
 	expect(all.cofactoredOnly.cases, "valid-cofactored, invalid-cofactorless cases exercised").toBeGreaterThan(0);
 	expect(all.wycheproofExpectedVsNoble, "Wycheproof valid/invalid expectations against noble").toBe(0);
 	expect(all.claimI, "claim (i): a native accept after the pre-check is a noble accept").toEqual([]);
 	expect(all.claimII, "claim (ii): the pre-check refuses exactly noble's byte-level refusals").toEqual([]);
-	expect(all.cofactoredOnly.violations, "cofactored-only cases take the noble fallback and get noble's answer").toEqual([]);
+	expect(all.cofactoredOnly.violations, "cofactored-only cases take the noble fallback and get noble's answer").toEqual(
+		[]
+	);
 	expect(all.disagreements, "noble zip215:false vs the product wrapper").toEqual([]);
 }, 3_600_000);

@@ -181,12 +181,21 @@ function sourceFiles(directory) {
 	return out;
 }
 
-/** Source text without comments (block and line), so a documented noble call is not mistaken for a call site. */
+/**
+ * Source text without comments (block and line), so a documented noble call is not mistaken for a call site.
+ * @param source - Source text.
+ * @returns The text with comments removed.
+ */
 function code(source) {
 	return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:"'`])\/\/.*$/gmu, "$1");
 }
 
-/** The adapter routes through the pinned wrapper, and no other protocol-v3 source verifies with noble directly. */
+/**
+ * The adapter routes through the pinned wrapper, and no other protocol-v3 source verifies with noble directly.
+ * @param read - Reads a repository path's bytes (working tree or revision).
+ * @param label - Names the tree in failures.
+ * @param scanSources - Also scans every protocol-v3 source in the working tree.
+ */
 function validateAdapter(read, label, scanSources) {
 	const adapter = read(adapterPath)?.toString("utf8");
 	if (adapter === undefined) fail(`${label} adapter is absent: ${adapterPath}`);
@@ -206,7 +215,8 @@ function validateAdapter(read, label, scanSources) {
 
 function validateBundle(read, label, runningCheckerBytes, scanSources) {
 	validatePredecessor(read, label);
-	for (const path of protectedArtifacts) if (read(path) === undefined) fail(`${label} successor closure is incomplete: ${path}`);
+	for (const path of protectedArtifacts)
+		if (read(path) === undefined) fail(`${label} successor closure is incomplete: ${path}`);
 	const policyBytes = read(policyPath);
 	const policy = parseJson(policyBytes, `${label} ${policyPath}`);
 	const amendment = parseJson(read(amendmentPath), `${label} ${amendmentPath}`);
@@ -218,7 +228,10 @@ function validateBundle(read, label, runningCheckerBytes, scanSources) {
 	}
 	if (!isDeepStrictEqual(policy.predecessor, predecessor)) fail(`${label} policy predecessor binding differs`);
 	if (!isDeepStrictEqual(policy.protectedArtifacts, protectedArtifacts)) fail(`${label} protectedArtifacts differs`);
-	if (!isRecord(policy.artifactSha256) || !isDeepStrictEqual(Object.keys(policy.artifactSha256).sort(), [...hashPinnedArtifacts].sort())) {
+	if (
+		!isRecord(policy.artifactSha256) ||
+		!isDeepStrictEqual(Object.keys(policy.artifactSha256).sort(), [...hashPinnedArtifacts].sort())
+	) {
 		fail(`${label} artifactSha256 must pin exactly the non-policy successor artifacts`);
 	}
 	for (const path of hashPinnedArtifacts) {
@@ -264,7 +277,10 @@ function git(args) {
 
 function readRevisionFile(revision, path) {
 	try {
-		return execFileSync("git", ["show", `${revision}:${path}`], { cwd: repositoryRoot, stdio: ["ignore", "pipe", "ignore"] });
+		return execFileSync("git", ["show", `${revision}:${path}`], {
+			cwd: repositoryRoot,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
 	} catch {
 		return undefined;
 	}
@@ -285,7 +301,9 @@ function isTracked(path) {
 }
 
 const digestMap = (read) =>
-	Object.fromEntries(protectedArtifacts.map((path) => [path, read(path) === undefined ? undefined : sha256(read(path))]));
+	Object.fromEntries(
+		protectedArtifacts.map((path) => [path, read(path) === undefined ? undefined : sha256(read(path))])
+	);
 
 function runCli() {
 	const baseReference =
@@ -296,7 +314,8 @@ function runCli() {
 	const readBase = (path) => readRevisionFile(mergeBase, path);
 	const basePresence = protectedArtifacts.filter((path) => readBase(path) !== undefined);
 	const runningCheckerBytes = readFileSync(fileURLToPath(import.meta.url));
-	for (const path of protectedArtifacts) if (!isTracked(path)) fail(`protected successor artifact is untracked: ${path}`);
+	for (const path of protectedArtifacts)
+		if (!isTracked(path)) fail(`protected successor artifact is untracked: ${path}`);
 
 	if (basePresence.length === 0) {
 		validateBundle(readWorkingFile, "bootstrap current", runningCheckerBytes, true);

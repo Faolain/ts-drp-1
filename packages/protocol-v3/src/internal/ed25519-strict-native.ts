@@ -55,7 +55,8 @@ const SPKI_PREFIX = Uint8Array.of(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65
 
 function latin1OfHex(hex: string): string {
 	let out = "";
-	for (let index = 0; index < hex.length; index += 2) out += String.fromCharCode(parseInt(hex.slice(index, index + 2), 16));
+	for (let index = 0; index < hex.length; index += 2)
+		out += String.fromCharCode(parseInt(hex.slice(index, index + 2), 16));
 	return out;
 }
 
@@ -65,7 +66,14 @@ function latin1(bytes: Uint8Array, start: number, end: number): string {
 	return out;
 }
 
-/** -1, 0 or 1 as the little-endian value bytes[start, start + 32) (top byte masked) compares to `limit`. */
+/**
+ * -1, 0 or 1 as the little-endian value bytes[start, start + 32) (top byte masked) compares to `limit`.
+ * @param bytes - The bytes holding the value.
+ * @param start - Offset of the value's first (least significant) byte.
+ * @param limit - The 32 little-endian bytes compared against.
+ * @param topMask - Mask applied to the value's most significant byte.
+ * @returns The comparison's sign.
+ */
 function compareLe(bytes: Uint8Array, start: number, limit: readonly number[], topMask: number): number {
 	for (let index = 31; index >= 0; index--) {
 		const value = index === 31 ? bytes[start + 31]! & topMask : bytes[start + index]!;
@@ -74,7 +82,12 @@ function compareLe(bytes: Uint8Array, start: number, limit: readonly number[], t
 	return 0;
 }
 
-/** noble's strict point-decoding refusals that need no square root: y >= p, or x = 0 (y = 1 or p - 1) with sign 1. */
+/**
+ * noble's strict point-decoding refusals that need no square root: y >= p, or x = 0 (y = 1 or p - 1) with sign 1.
+ * @param bytes - The bytes holding the encoding.
+ * @param start - Offset of the 32-byte point encoding.
+ * @returns Whether noble refuses the encoding without decoding it.
+ */
 function pointEncodingRefused(bytes: Uint8Array, start: number): boolean {
 	if (compareLe(bytes, start, P_LE, 0x7f) >= 0) return true;
 	if ((bytes[start + 31]! & 0x80) === 0) return false;
@@ -211,7 +224,8 @@ export function verifyEd25519StrictTraced(
 	if (engine !== null) {
 		try {
 			const key = nativeKey(engine, publicKey);
-			if (key !== null && engine.verify(null, message, key, signature) === true) return { answer: true, path: "native" };
+			if (key !== null && engine.verify(null, message, key, signature) === true)
+				return { answer: true, path: "native" };
 		} catch {
 			// A native error is a refusal of the fast path only: noble answers below.
 		}

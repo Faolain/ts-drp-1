@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type, jsdoc/require-jsdoc, jsdoc/require-param, jsdoc/require-returns -- plain Node ESM evidence fixture (no TypeScript syntax); its shapes are checked by the differential test */
 // Differential checks of acceptance profile ts-drp-ed25519-acceptance-v2: one case through noble zip215:false (the
 // executable definition), the product wrapper (packages/protocol-v3/src/internal/ed25519-strict-native.ts) and the two
 // claims its construction rests on; and a tally that merges across workers.
@@ -13,7 +14,9 @@ const le = (bytes, start, end) => {
 	return value;
 };
 
-/** "accept", "refuse" or "throw": the tri-state answer of a verify call. */
+/**
+ * "accept", "refuse" or "throw": the tri-state answer of a verify call.
+ */
 const outcome = (run) => {
 	try {
 		return run() ? "accept" : "refuse";
@@ -22,7 +25,9 @@ const outcome = (run) => {
 	}
 };
 
-/** Raw node:crypto with no pre-check (informative: where OpenSSL alone differs from noble). */
+/**
+ * Raw node:crypto with no pre-check (informative: where OpenSSL alone differs from noble).
+ */
 export function verifyNodeRaw(sig, msg, pub) {
 	try {
 		const key = createPublicKey({ key: Buffer.concat([SPKI_PREFIX, pub]), format: "der", type: "spki" });
@@ -85,7 +90,17 @@ export function check(tally, c, ed25519, product) {
 	}
 	const wrapped = traced.answer === undefined ? "throw" : traced.answer ? "accept" : "refuse";
 	const raw = sized(c) ? verifyNodeRaw(c.sig, c.msg, c.pub) : false;
-	const dump = () => ({ group: c.group, id: c.id, noble, wrapped, path: traced.path, raw, sig: hex(c.sig), msg: hex(c.msg), pub: hex(c.pub) });
+	const dump = () => ({
+		group: c.group,
+		id: c.id,
+		noble,
+		wrapped,
+		path: traced.path,
+		raw,
+		sig: hex(c.sig),
+		msg: hex(c.msg),
+		pub: hex(c.pub),
+	});
 	tally.cases++;
 	if (noble === "accept") tally.nobleAccepted++;
 	if (noble === "throw") tally.nobleThrew++;
