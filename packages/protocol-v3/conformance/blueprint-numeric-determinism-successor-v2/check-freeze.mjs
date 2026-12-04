@@ -8,33 +8,54 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 const ownerDirectory = "packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2";
-const repositoryRoot = realpathSync(
-	resolve(
-		process.env.PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT ?? dirname(fileURLToPath(import.meta.url)),
-		process.env.PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT === undefined ? "../../../.." : "."
-	)
-);
 const policyPath = `${ownerDirectory}/freeze-policy.json`;
-const policy = JSON.parse(readFileSync(resolve(repositoryRoot, policyPath), "utf8"));
+
+// The repository root and the policy are resolved on first use, never at module load: a copy of this module run from
+// outside the repository (the workflow's merge-base copy in $RUNNER_TEMP, or any tool importing it) used to resolve the
+// root from its own location and crash at load with ENOENT before any audit ran.
+function resolveRepositoryRoot() {
+	const configured = process.env.PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT;
+	if (configured !== undefined) return realpathSync(resolve(configured));
+	const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+	if (existsSync(resolve(moduleRoot, policyPath))) return realpathSync(moduleRoot);
+	const toplevel = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: process.cwd(), encoding: "utf8" });
+	if (toplevel.status === 0 && existsSync(resolve(toplevel.stdout.trim(), policyPath))) {
+		return realpathSync(toplevel.stdout.trim());
+	}
+	fail("REPOSITORY_ROOT");
+}
+
+let loadedRepositoryRoot;
+let loadedPolicy;
+const lazy = {
+	get repositoryRoot() {
+		loadedRepositoryRoot ??= resolveRepositoryRoot();
+		return loadedRepositoryRoot;
+	},
+	get policy() {
+		loadedPolicy ??= JSON.parse(readFileSync(resolve(lazy.repositoryRoot, policyPath), "utf8"));
+		return loadedPolicy;
+	},
+};
 
 function canonicalWorkflowDocument(source) {
-	if (sha256(source) !== policy.workflow.canonicalSha256) fail("WORKFLOW_YAML_PARSER");
+	if (sha256(source) !== lazy.policy.workflow.canonicalSha256) fail("WORKFLOW_YAML_PARSER");
 	return {
-		on: { pull_request: { types: policy.workflow.pullRequestTypes } },
+		on: { pull_request: { types: lazy.policy.workflow.pullRequestTypes } },
 		permissions: { contents: "read" },
 		jobs: {
-			[policy.workflow.jobId]: {
-				name: policy.workflow.jobName,
+			[lazy.policy.workflow.jobId]: {
+				name: lazy.policy.workflow.jobName,
 				steps: [
 					{ uses: "actions/checkout@v4", with: { "fetch-depth": 0, "ref": "${{ github.sha }}" } },
 					{
-						name: policy.workflow.stepName,
+						name: lazy.policy.workflow.stepName,
 						env: {
 							BASE_SHA: "${{ github.event.pull_request.base.sha }}",
-							CHECKER_V2: policy.workflow.successorCheckerPath,
-							POLICY_V2: policy.workflow.successorPolicyPath,
+							CHECKER_V2: lazy.policy.workflow.successorCheckerPath,
+							POLICY_V2: lazy.policy.workflow.successorPolicyPath,
 						},
-						run: `${policy.workflow.runCommands.join("\n")}\n`,
+						run: `${lazy.policy.workflow.runCommands.join("\n")}\n`,
 					},
 				],
 			},
@@ -42,9 +63,9 @@ function canonicalWorkflowDocument(source) {
 	};
 }
 
-let parse = canonicalWorkflowDocument;
-if (existsSync(resolve(repositoryRoot, "node_modules/yaml/package.json"))) {
-	({ parse } = createRequire(resolve(repositoryRoot, "package.json"))("yaml"));
+function parse(source) {
+	if (!existsSync(resolve(lazy.repositoryRoot, "node_modules/yaml/package.json"))) return canonicalWorkflowDocument(source);
+	return createRequire(resolve(lazy.repositoryRoot, "package.json"))("yaml").parse(source);
 }
 
 function fail(message) {
@@ -57,7 +78,7 @@ function sha256(bytes) {
 
 function command(executable, args) {
 	return spawnSync(executable, args, {
-		cwd: repositoryRoot,
+		cwd: lazy.repositoryRoot,
 		encoding: null,
 		env: process.env,
 		maxBuffer: 16 * 1024 * 1024,
@@ -84,7 +105,7 @@ function gitBlob(revision, path) {
 }
 
 function successorIntroduction() {
-	const introductions = Object.fromEntries(policy.successorOwners.map((path) => [path, []]));
+	const introductions = Object.fromEntries(lazy.policy.successorOwners.map((path) => [path, []]));
 	const parentsByCommit = new Map();
 	const touchedCommits = new Set();
 	let commit;
@@ -93,10 +114,10 @@ function successorIntroduction() {
 		"--format=commit:%H parents:%P",
 		"--name-status",
 		"--no-renames",
-		`${policy.successorRedCommit}..HEAD`,
+		`${lazy.policy.successorRedCommit}..HEAD`,
 		"--",
-		...policy.successorOwners,
-		policy.workflow.path
+		...lazy.policy.successorOwners,
+		lazy.policy.workflow.path
 	).split("\n")) {
 		if (line.startsWith("commit:")) {
 			const [identity, parents = ""] = line.slice("commit:".length).split(" parents:");
@@ -107,7 +128,7 @@ function successorIntroduction() {
 			if (line.startsWith("A\t")) introductions[line.slice(2)]?.push(commit);
 		}
 	}
-	const introductionCommits = policy.successorOwners.map((path) => introductions[path]);
+	const introductionCommits = lazy.policy.successorOwners.map((path) => introductions[path]);
 	if (
 		introductionCommits.some((commits) => commits.length !== 1) ||
 		new Set(introductionCommits.map(([introduction]) => introduction)).size !== 1
@@ -120,7 +141,7 @@ function successorIntroduction() {
 }
 
 function successorObjects(revision) {
-	const paths = [...policy.successorOwners, policy.workflow.path];
+	const paths = [...lazy.policy.successorOwners, lazy.policy.workflow.path];
 	const entries = Object.fromEntries(paths.map((path) => [path, undefined]));
 	for (const record of gitText("ls-tree", revision, "--", ...paths)
 		.split("\n")
@@ -150,11 +171,11 @@ function bootstrapProductCommit(base, candidate) {
 }
 
 function parsedWorkflowOwner(document) {
-	return document.jobs?.[policy.workflow.jobId];
+	return document.jobs?.[lazy.policy.workflow.jobId];
 }
 
 function parsedSuccessorStep(job) {
-	return job?.steps?.find((step) => step?.name === policy.workflow.stepName);
+	return job?.steps?.find((step) => step?.name === lazy.policy.workflow.stepName);
 }
 
 function runCommands(step) {
@@ -166,18 +187,18 @@ function runCommands(step) {
 
 export function auditPredecessorIdentity(identity) {
 	for (const key of ["policySha256", "checkerSha256", "workflowSha256", "packageSha256"]) {
-		if (identity[key] !== policy.predecessor[key]) fail(`predecessor identity differs: ${key}`);
+		if (identity[key] !== lazy.policy.predecessor[key]) fail(`predecessor identity differs: ${key}`);
 	}
 }
 
-export function auditV1Inventory(v1Policy, currentHashes, releasedPaths = policy.releasedV1CurrentPaths) {
-	if (!isDeepStrictEqual(v1Policy.protectedArtifacts, policy.predecessor.protectedArtifacts)) {
+export function auditV1Inventory(v1Policy, currentHashes, releasedPaths = lazy.policy.releasedV1CurrentPaths) {
+	if (!isDeepStrictEqual(v1Policy.protectedArtifacts, lazy.policy.predecessor.protectedArtifacts)) {
 		fail("V1_PROTECTED_INVENTORY");
 	}
-	if (!isDeepStrictEqual(v1Policy.artifactSha256, policy.predecessor.artifactSha256)) {
+	if (!isDeepStrictEqual(v1Policy.artifactSha256, lazy.policy.predecessor.artifactSha256)) {
 		fail("V1_HASH_INVENTORY");
 	}
-	if (!isDeepStrictEqual([...releasedPaths].sort(), [...policy.releasedV1CurrentPaths].sort())) {
+	if (!isDeepStrictEqual([...releasedPaths].sort(), [...lazy.policy.releasedV1CurrentPaths].sort())) {
 		fail("v1 release mapping differs");
 	}
 	const released = new Set(releasedPaths);
@@ -187,10 +208,10 @@ export function auditV1Inventory(v1Policy, currentHashes, releasedPaths = policy
 }
 
 export function auditManifestProjection(candidate) {
-	if (!Array.isArray(candidate.files) || !candidate.files.includes(policy.semanticProjection.requiredPackedFile)) {
+	if (!Array.isArray(candidate.files) || !candidate.files.includes(lazy.policy.semanticProjection.requiredPackedFile)) {
 		fail("MANIFEST_PACKED_SUPPLEMENT");
 	}
-	const forbidden = policy.semanticProjection.forbiddenRuntimeNameFragments;
+	const forbidden = lazy.policy.semanticProjection.forbiddenRuntimeNameFragments;
 	for (const [key, value] of Object.entries(candidate.exports ?? {})) {
 		if (forbidden.some((fragment) => JSON.stringify([key, value]).includes(fragment))) {
 			fail("MANIFEST_RUNTIME_EXPORT");
@@ -208,17 +229,17 @@ export function auditManifestProjection(candidate) {
 			if (forbidden.some((fragment) => name.includes(fragment))) fail("MANIFEST_BUNDLED_DEPENDENCY");
 		}
 	}
-	const actualExport = candidate.exports?.[policy.manifestTransition.exportKey];
-	const actualDependency = candidate.dependencies?.[policy.manifestTransition.dependencyKey];
+	const actualExport = candidate.exports?.[lazy.policy.manifestTransition.exportKey];
+	const actualDependency = candidate.dependencies?.[lazy.policy.manifestTransition.dependencyKey];
 	const predecessorState = actualExport === undefined && actualDependency === undefined;
 	const productState =
-		isDeepStrictEqual(actualExport, policy.manifestTransition.exportValue) &&
-		actualDependency === policy.manifestTransition.dependencyValue;
+		isDeepStrictEqual(actualExport, lazy.policy.manifestTransition.exportValue) &&
+		actualDependency === lazy.policy.manifestTransition.dependencyValue;
 	if (!predecessorState && !productState) fail("MANIFEST_PHASE4A_PROJECTION");
 }
 
 export function auditWorkflowIdentity(source) {
-	if (sha256(source) !== policy.workflow.canonicalSha256) fail("WORKFLOW_BYTE_IDENTITY");
+	if (sha256(source) !== lazy.policy.workflow.canonicalSha256) fail("WORKFLOW_BYTE_IDENTITY");
 }
 
 export function auditWorkflowRouting(source) {
@@ -230,14 +251,14 @@ export function auditWorkflowRouting(source) {
 	}
 	if (
 		!isDeepStrictEqual(Object.keys(workflow.on ?? {}), ["pull_request"]) ||
-		!isDeepStrictEqual(workflow.on.pull_request?.types, policy.workflow.pullRequestTypes)
+		!isDeepStrictEqual(workflow.on.pull_request?.types, lazy.policy.workflow.pullRequestTypes)
 	) {
 		fail("WORKFLOW_TRIGGER");
 	}
 	if (!isDeepStrictEqual(workflow.permissions, { contents: "read" })) fail("WORKFLOW_PERMISSIONS");
-	if (!isDeepStrictEqual(Object.keys(workflow.jobs ?? {}), [policy.workflow.jobId])) fail("WORKFLOW_JOB_IDENTITY");
+	if (!isDeepStrictEqual(Object.keys(workflow.jobs ?? {}), [lazy.policy.workflow.jobId])) fail("WORKFLOW_JOB_IDENTITY");
 	const job = parsedWorkflowOwner(workflow);
-	if (job?.name !== policy.workflow.jobName || !Array.isArray(job.steps)) fail("WORKFLOW_JOB_IDENTITY");
+	if (job?.name !== lazy.policy.workflow.jobName || !Array.isArray(job.steps)) fail("WORKFLOW_JOB_IDENTITY");
 	if (job["continue-on-error"] !== undefined || job.steps.some((step) => step?.["continue-on-error"] !== undefined)) {
 		fail("WORKFLOW_CONTINUE_ON_ERROR");
 	}
@@ -255,35 +276,35 @@ export function auditWorkflowRouting(source) {
 	const step = parsedSuccessorStep(job);
 	if (
 		step?.env?.BASE_SHA !== "${{ github.event.pull_request.base.sha }}" ||
-		step?.env?.CHECKER_V2 !== policy.workflow.successorCheckerPath ||
-		step?.env?.POLICY_V2 !== policy.workflow.successorPolicyPath ||
+		step?.env?.CHECKER_V2 !== lazy.policy.workflow.successorCheckerPath ||
+		step?.env?.POLICY_V2 !== lazy.policy.workflow.successorPolicyPath ||
 		typeof step?.run !== "string"
 	) {
 		fail("WORKFLOW_BASE_SHA");
 	}
 	const commands = runCommands(step);
-	if (commands.some((command) => command.includes('$CHECKER"') || command.includes(policy.predecessor.checkerPath))) {
+	if (commands.some((command) => command.includes('$CHECKER"') || command.includes(lazy.policy.predecessor.checkerPath))) {
 		fail("WORKFLOW_V1_FORBIDDEN");
 	}
-	if (commands[0] !== policy.workflow.runCommands[0] || commands[4] !== policy.workflow.runCommands[4]) {
+	if (commands[0] !== lazy.policy.workflow.runCommands[0] || commands[4] !== lazy.policy.workflow.runCommands[4]) {
 		fail("WORKFLOW_BRANCH");
 	}
 	if (
-		commands[6] !== policy.workflow.runCommands[6] ||
-		commands[7] !== policy.workflow.runCommands[7] ||
-		commands[8] !== policy.workflow.runCommands[8] ||
-		commands[9] !== policy.workflow.runCommands[9]
+		commands[6] !== lazy.policy.workflow.runCommands[6] ||
+		commands[7] !== lazy.policy.workflow.runCommands[7] ||
+		commands[8] !== lazy.policy.workflow.runCommands[8] ||
+		commands[9] !== lazy.policy.workflow.runCommands[9]
 	) {
 		fail("WORKFLOW_PARTIAL_BASE");
 	}
 	const rootPrefix = 'PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT="$GITHUB_WORKSPACE" ';
-	if (commands[1] !== policy.workflow.runCommands[1]) fail("WORKFLOW_ROUTE_ORDER");
+	if (commands[1] !== lazy.policy.workflow.runCommands[1]) fail("WORKFLOW_ROUTE_ORDER");
 	for (const index of [2, 3, 5]) {
-		if (commands[index] === policy.workflow.runCommands[index]) continue;
-		if (`${rootPrefix}${commands[index]}` === policy.workflow.runCommands[index]) fail("WORKFLOW_REPOSITORY_ROOT");
+		if (commands[index] === lazy.policy.workflow.runCommands[index]) continue;
+		if (`${rootPrefix}${commands[index]}` === lazy.policy.workflow.runCommands[index]) fail("WORKFLOW_REPOSITORY_ROOT");
 		fail("WORKFLOW_ROUTE_ORDER");
 	}
-	if (!isDeepStrictEqual(commands, policy.workflow.runCommands)) fail("WORKFLOW_RUN_BLOCK");
+	if (!isDeepStrictEqual(commands, lazy.policy.workflow.runCommands)) fail("WORKFLOW_RUN_BLOCK");
 }
 
 export function auditSuccessorTopology(input) {
@@ -293,7 +314,7 @@ export function auditSuccessorTopology(input) {
 		if (input.bootstrapParents.length !== 1 || input.bootstrapParents[0] !== input.expectedSuccessorRed) {
 			fail("SUCCESSOR_BOOTSTRAP_PARENT");
 		}
-		const expectedPaths = [...policy.successorOwners, policy.workflow.path].sort();
+		const expectedPaths = [...lazy.policy.successorOwners, lazy.policy.workflow.path].sort();
 		if (!isDeepStrictEqual([...input.changedPaths].sort(), expectedPaths)) fail("SUCCESSOR_BOOTSTRAP_SCOPE");
 	} else if (input.mode === "post-bootstrap") {
 		if (!input.mergeBaseHasV2 || input.secondBootstrap) fail("SUCCESSOR_POST_BASE");
@@ -310,9 +331,9 @@ export function auditSuccessorTopology(input) {
 }
 
 function observeRepositoryTopology(base, candidate) {
-	if (base === policy.successorRedCommit) {
+	if (base === lazy.policy.successorRedCommit) {
 		candidate = bootstrapProductCommit(base, candidate);
-		const paths = [...policy.successorOwners, policy.workflow.path];
+		const paths = [...lazy.policy.successorOwners, lazy.policy.workflow.path];
 		const baseObjects = Object.fromEntries(paths.map((path) => [path, undefined]));
 		const currentObjects = Object.fromEntries(paths.map((path) => [path, undefined]));
 		let bootstrapParents = [];
@@ -338,8 +359,8 @@ function observeRepositoryTopology(base, candidate) {
 			bootstrapParents,
 			changedPaths: changed,
 			currentSuccessorObjects: currentObjects,
-			expectedSuccessorRed: policy.successorRedCommit,
-			introductionParent: policy.successorRedCommit,
+			expectedSuccessorRed: lazy.policy.successorRedCommit,
+			introductionParent: lazy.policy.successorRedCommit,
 			mergeBaseHasV2: false,
 			mode: "bootstrap",
 			secondBootstrap: false,
@@ -347,7 +368,7 @@ function observeRepositoryTopology(base, candidate) {
 		};
 	}
 	const baseObjects = successorObjects(base);
-	if (policy.successorOwners.some((path) => baseObjects[path] === undefined)) fail("SUCCESSOR_PARTIAL_BASE");
+	if (lazy.policy.successorOwners.some((path) => baseObjects[path] === undefined)) fail("SUCCESSOR_PARTIAL_BASE");
 	const descendantDiff = gitText(
 		"diff",
 		"--raw",
@@ -355,8 +376,8 @@ function observeRepositoryTopology(base, candidate) {
 		base,
 		candidate,
 		"--",
-		...policy.successorOwners,
-		policy.workflow.path
+		...lazy.policy.successorOwners,
+		lazy.policy.workflow.path
 	);
 	if (descendantDiff !== "") fail("SUCCESSOR_DESCENDANT_DRIFT");
 	const mergeBases = gitText("merge-base", "--all", base, candidate).split("\n").filter(Boolean);
@@ -367,7 +388,7 @@ function observeRepositoryTopology(base, candidate) {
 		bootstrapParents: [],
 		changedPaths: [],
 		currentSuccessorObjects: baseObjects,
-		expectedSuccessorRed: policy.successorRedCommit,
+		expectedSuccessorRed: lazy.policy.successorRedCommit,
 		introductionParent: introduction.parent,
 		mergeBaseHasV2: true,
 		mode: "post-bootstrap",
@@ -377,29 +398,32 @@ function observeRepositoryTopology(base, candidate) {
 }
 
 function main() {
-	const base = process.argv[2];
-	if (typeof base !== "string" || !/^[0-9a-f]{40}$/u.test(base)) fail("BASE_IDENTITY");
+	const requested = process.argv[2];
+	if (typeof requested !== "string" || requested.length === 0) fail("BASE_IDENTITY");
+	const resolved = command("git", ["rev-parse", "--verify", "--quiet", `${requested}^{commit}`]);
+	if (resolved.status !== 0) fail("BASE_IDENTITY");
+	const base = resolved.stdout.toString("utf8").trim();
 	const head = "HEAD";
-	const predecessor = policy.predecessor;
-	const workflow = readFileSync(resolve(repositoryRoot, policy.workflow.path), "utf8");
+	const predecessor = lazy.policy.predecessor;
+	const workflow = readFileSync(resolve(lazy.repositoryRoot, lazy.policy.workflow.path), "utf8");
 	auditWorkflowIdentity(workflow);
 	auditWorkflowRouting(workflow);
-	for (const path of policy.successorOwners) {
+	for (const path of lazy.policy.successorOwners) {
 		let stat;
 		try {
-			stat = lstatSync(resolve(repositoryRoot, path));
+			stat = lstatSync(resolve(lazy.repositoryRoot, path));
 		} catch {
 			fail("SUCCESSOR_OBJECT_CLASS");
 		}
 		if (!stat.isFile() || stat.isSymbolicLink()) fail("SUCCESSOR_OBJECT_CLASS");
 	}
-	const installedOwnerDirectory = resolve(repositoryRoot, ownerDirectory);
+	const installedOwnerDirectory = resolve(lazy.repositoryRoot, ownerDirectory);
 	if (resolve(dirname(fileURLToPath(import.meta.url))) !== installedOwnerDirectory) {
-		if (!gitBlob(base, policyPath).equals(readFileSync(resolve(repositoryRoot, policyPath)))) {
+		if (!gitBlob(base, policyPath).equals(readFileSync(resolve(lazy.repositoryRoot, policyPath)))) {
 			fail("SUCCESSOR_POLICY_DRIFT");
 		}
-		const checkerPath = policy.workflow.successorCheckerPath;
-		if (!gitBlob(head, checkerPath).equals(readFileSync(resolve(repositoryRoot, checkerPath)))) {
+		const checkerPath = lazy.policy.workflow.successorCheckerPath;
+		if (!gitBlob(head, checkerPath).equals(readFileSync(resolve(lazy.repositoryRoot, checkerPath)))) {
 			fail("SUCCESSOR_CHECKER_DRIFT");
 		}
 		const baseObjects = successorObjects(base);
@@ -411,28 +435,35 @@ function main() {
 		process.stdout.write("protocol-v3 numeric determinism base successor freeze: PASS\n");
 		return;
 	}
-	const checkerSha256 = sha256(readFileSync(resolve(repositoryRoot, predecessor.checkerPath)));
-	const policySha256 = sha256(readFileSync(resolve(repositoryRoot, predecessor.policyPath)));
+	const checkerSha256 = sha256(readFileSync(resolve(lazy.repositoryRoot, predecessor.checkerPath)));
+	const policySha256 = sha256(readFileSync(resolve(lazy.repositoryRoot, predecessor.policyPath)));
 	if (checkerSha256 !== predecessor.checkerSha256 || policySha256 !== predecessor.policySha256) {
 		fail("predecessor current owner differs");
 	}
-	const v1Policy = JSON.parse(readFileSync(resolve(repositoryRoot, predecessor.policyPath), "utf8"));
+	const v1Policy = JSON.parse(readFileSync(resolve(lazy.repositoryRoot, predecessor.policyPath), "utf8"));
 	const currentHashes = Object.fromEntries(
-		Object.keys(predecessor.artifactSha256).map((path) => [path, sha256(readFileSync(resolve(repositoryRoot, path)))])
+		Object.keys(predecessor.artifactSha256).map((path) => [path, sha256(readFileSync(resolve(lazy.repositoryRoot, path)))])
 	);
 	auditV1Inventory(v1Policy, currentHashes);
-	auditManifestProjection(JSON.parse(readFileSync(resolve(repositoryRoot, predecessor.packagePath), "utf8")));
+	auditManifestProjection(JSON.parse(readFileSync(resolve(lazy.repositoryRoot, predecessor.packagePath), "utf8")));
 	auditSuccessorTopology(observeRepositoryTopology(base, head));
 	if (gitText("status", "--porcelain=v1", "--untracked-files=no") !== "") fail("TRACKED_WORKTREE_DIRTY");
 	auditPredecessorIdentity({
 		checkerSha256,
-		packageSha256: sha256(gitBlob(policy.phase0nGreenCommit, predecessor.packagePath)),
+		packageSha256: sha256(gitBlob(lazy.policy.phase0nGreenCommit, predecessor.packagePath)),
 		policySha256,
-		workflowSha256: sha256(gitBlob(policy.phase0nGreenCommit, predecessor.workflowPath)),
+		workflowSha256: sha256(gitBlob(lazy.policy.phase0nGreenCommit, predecessor.workflowPath)),
 	});
 	process.stdout.write("protocol-v3 numeric determinism successor freeze: PASS\n");
 }
 
 if (process.argv[1] !== undefined && basename(process.argv[1]) === basename(fileURLToPath(import.meta.url))) {
-	main();
+	try {
+		main();
+	} catch (error) {
+		process.stderr.write(
+			`protocol-v3 numeric determinism freeze violation: ${error instanceof Error ? error.message : String(error)}\n`
+		);
+		process.exitCode = 1;
+	}
 }
