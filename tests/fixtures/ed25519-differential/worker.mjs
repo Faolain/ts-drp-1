@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type, jsdoc/require-jsdoc, jsdoc/require-param, jsdoc/require-returns -- plain Node ESM evidence fixture (no TypeScript syntax); its shapes are checked by the differential test */
 // One worker of the ts-drp-ed25519-acceptance-v2 differential: its share of the static vectors (index % workers), its
 // share of the generated malleations, and its slice of the fuzz, all checked against the product wrapper, which it
 // imports from source (Node strips the TypeScript types). Posts its tally.

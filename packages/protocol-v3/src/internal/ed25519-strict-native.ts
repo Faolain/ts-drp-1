@@ -62,7 +62,7 @@ function latin1OfHex(hex: string): string {
 
 function latin1(bytes: Uint8Array, start: number, end: number): string {
 	let out = "";
-	for (let index = start; index < end; index++) out += String.fromCharCode(bytes[index]!);
+	for (let index = start; index < end; index++) out += String.fromCharCode(bytes[index] ?? 0);
 	return out;
 }
 
@@ -76,8 +76,9 @@ function latin1(bytes: Uint8Array, start: number, end: number): string {
  */
 function compareLe(bytes: Uint8Array, start: number, limit: readonly number[], topMask: number): number {
 	for (let index = 31; index >= 0; index--) {
-		const value = index === 31 ? bytes[start + 31]! & topMask : bytes[start + index]!;
-		if (value !== limit[index]) return value < limit[index]! ? -1 : 1;
+		const value = index === 31 ? (bytes[start + 31] ?? 0) & topMask : (bytes[start + index] ?? 0);
+		const bound = limit[index] ?? 0;
+		if (value !== bound) return value < bound ? -1 : 1;
 	}
 	return 0;
 }
@@ -90,14 +91,14 @@ function compareLe(bytes: Uint8Array, start: number, limit: readonly number[], t
  */
 function pointEncodingRefused(bytes: Uint8Array, start: number): boolean {
 	if (compareLe(bytes, start, P_LE, 0x7f) >= 0) return true;
-	if ((bytes[start + 31]! & 0x80) === 0) return false;
+	if (((bytes[start + 31] ?? 0) & 0x80) === 0) return false;
 	let yIsOne = bytes[start] === 1;
 	let yIsPMinusOne = bytes[start] === 0xec;
 	for (let index = 1; index < 31 && (yIsOne || yIsPMinusOne); index++) {
 		yIsOne &&= bytes[start + index] === 0;
 		yIsPMinusOne &&= bytes[start + index] === 0xff;
 	}
-	const top = bytes[start + 31]! & 0x7f;
+	const top = (bytes[start + 31] ?? 0) & 0x7f;
 	return (yIsOne && top === 0) || (yIsPMinusOne && top === 0x7f);
 }
 
@@ -153,7 +154,10 @@ function spki(publicKey: Uint8Array): Uint8Array {
 	return der;
 }
 
-/** Node with OpenSSL only; resolved once. Null on every other host and when the self-test fails. */
+/**
+ * Node with OpenSSL only; resolved once.
+ * @returns The engine, or null on every other host and when the self-test fails.
+ */
 function nativeEngine(): NativeEd25519 | null {
 	if (native !== undefined) return native;
 	native = null;
@@ -192,7 +196,10 @@ function nativeKey(engine: NativeEd25519, publicKey: Uint8Array): unknown {
 	} catch {
 		key = null;
 	}
-	if (keys.size >= KEY_LIMIT) keys.delete(keys.keys().next().value!);
+	if (keys.size >= KEY_LIMIT) {
+		const oldest = keys.keys().next();
+		if (oldest.done !== true) keys.delete(oldest.value);
+	}
 	keys.set(id, key);
 	return key;
 }

@@ -117,7 +117,9 @@ it("ts-drp-ed25519-acceptance-v2: the product wrapper answers what noble zip215:
 		.reduce((n, [, g]) => n + g.cases, 0);
 	expect(fuzzCases).toBe(FUZZ);
 	const validFuzz = all.groups["fuzz:valid"];
-	expect(validFuzz?.paths, "every valid fuzz signature takes the native fast path").toEqual({ native: validFuzz?.cases });
+	expect(validFuzz?.paths, "every valid fuzz signature takes the native fast path").toEqual({
+		native: validFuzz?.cases,
+	});
 	expect(all.groups["sign.input"]?.paths).toEqual({ native: 1024 });
 	expect(all.cofactoredOnly.cases, "valid-cofactored, invalid-cofactorless cases exercised").toBeGreaterThan(0);
 	expect(all.wycheproofExpectedVsNoble, "Wycheproof valid/invalid expectations against noble").toBe(0);

@@ -55,13 +55,6 @@ export function key(seed = randomBytes(32)) {
 
 /**
  * A signature with a chosen R point (r known) over chosen public-key bytes; S may be left unreduced.
- * @param root0.a
- * @param root0.pubBytes
- * @param root0.msg
- * @param root0.r
- * @param root0.torsionR
- * @param root0.Rbytes
- * @param root0.sPlus
  */
 export function craft({
 	a,

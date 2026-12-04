@@ -46,7 +46,10 @@ function honest(count: number): Case[] {
 	});
 }
 
-/** A mixed corpus with accepts, refusals, cofactored-only accepts, small-order keys and malformed widths. */
+/**
+ * A mixed corpus with accepts, refusals, cofactored-only accepts, small-order keys and malformed widths.
+ * @returns The cases.
+ */
 function mixedCorpus(): Case[] {
 	const wycheproof = corpus.wycheproof();
 	return [
