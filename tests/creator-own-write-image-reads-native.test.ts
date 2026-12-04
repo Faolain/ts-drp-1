@@ -100,6 +100,26 @@ const count = (database: object | undefined, rows: number, sql = ""): void => {
 	current.sites.set(site, (current.sites.get(site) ?? 0) + rows);
 };
 
+// Probe statements per move in the driver's moves stage (reported, not asserted; coordinator 2026-12-04: count probes
+// per store per move). Each moves stage holds MOVES room moves.
+const MOVES = 2;
+const PROBES: readonly (readonly [string, RegExp])[] = [
+	["revision", /^\s*SELECT\s+total_changes\(\).*data_version.*schema_version/isu],
+	["data_version", /^\s*PRAGMA\s+(?:main\.)?data_version\s*$/iu],
+	["total_changes", /^\s*SELECT\s+total_changes\(\)(?:\s+AS\s+\w+)?\s*$/iu],
+	["schema_version", /^\s*PRAGMA\s+(?:main\.)?schema_version\s*$/iu],
+	["reservation-check", /^\s*SELECT\s+name\s+FROM\s+sqlite_schema\s+LIMIT\s+1\s*$/iu],
+];
+const probes = new Map<number, Map<string, number>>();
+const probe = (sql: string): void => {
+	if (stage !== "moves") return;
+	const kind = PROBES.find(([, pattern]) => pattern.test(sql))?.[0];
+	if (kind === undefined) return;
+	const inEpoch = probes.get(stageEpoch) ?? new Map<string, number>();
+	inEpoch.set(kind, (inEpoch.get(kind) ?? 0) + 1);
+	probes.set(stageEpoch, inEpoch);
+};
+
 const restores: (() => void)[] = [];
 const installSeams = async (): Promise<void> => {
 	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
@@ -179,6 +199,7 @@ const installSeams = async (): Promise<void> => {
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const row = original.apply(this, args);
+				probe(sqlOf(this));
 				count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
 				if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
 				return row;
@@ -300,6 +321,14 @@ it("an own journal append scans no image row in its write, and no more after it 
 		sites: Object.fromEntries(issuanceSites),
 	};
 	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
+	console.info(
+		"PROBES_PER_MOVE",
+		JSON.stringify(
+			[...probes]
+				.sort((x, y) => x[0] - y[0])
+				.map(([epoch, kinds]) => [epoch, Object.fromEntries([...kinds].map(([kind, n]) => [kind, n / MOVES]))])
+		)
+	);
 	// TS_DRP_DEBUG_QUOTE_STATE=1 also reads every derived image and carried row set in full and refuses any divergence:
 	// there the completed run is the check, and the counts (which then include those reads) are reported only.
 	if (process.env.TS_DRP_DEBUG_QUOTE_STATE === "1") return;
