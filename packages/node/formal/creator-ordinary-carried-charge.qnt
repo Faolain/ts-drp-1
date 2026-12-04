@@ -19,7 +19,7 @@
 // Uses: protected, one native reader ref (ref) and one snapshot scope (scope); each use holds the ref or scope or not,
 // and a merge adds what the entry lacks (or). The one-ref/one-scope domain is the book's dedupe law in miniature: a
 // second equal ref or scope adds nothing, exactly as the set union over {ref 0} and {scope 0} did; booleans keep
-// Apalache's encoding small enough for the 12-step verify.
+// Apalache's encoding small.
 //
 // Contents are small integers: 0 and 1 have length 1, 2 and 3 length 2 (equal length is never identity), DETACHED
 // has length 0 (a detached or shrunk buffer). Two carriers, two source blobs; the reader returns the source blobs in
@@ -62,39 +62,46 @@ module creatorOrdinaryCarriedCharge {
 
   pure def len(v: int): int = if (v == DETACHED) 0 else if (v < 2) 1 else 2
 
-  // Folds over the lists themselves (Apalache needs constant range bounds).
-  pure def firstEntry(book: List[Entry], v: int): int =
-    book.foldl({ i: 0, f: NONE }, (acc, e) => { i: acc.i + 1, f: if ((acc.f == NONE) and (e.v == v)) acc.i else acc.f }).f
+  // A book is a fixed-capacity function (2 blobs + control + 2 carriers) with its length: every fold below runs over a
+  // constant range, the encoding Apalache checks at depth 12 (a variable-length List with append/replaceAt did not).
+  pure val CAP = 5
+  pure val EMPTY: Entry = { v: NONE, prot: false, ref: false, scope: false }
+  type Book = { n: int, e: int -> Entry }
+  pure val NO_BOOK: Book = { n: 0, e: range(0, CAP).foldl(Map(), (m, k) => m.put(k, EMPTY)) }
+
+  pure def firstEntry(book: Book, v: int): int =
+    range(0, CAP).foldl(NONE, (f, k) => if ((f == NONE) and (k < book.n) and (book.e.get(k).v == v)) k else f)
   pure def firstInt(values: List[int], v: int): int =
-    values.foldl({ i: 0, f: NONE }, (acc, x) => { i: acc.i + 1, f: if ((acc.f == NONE) and (x == v)) acc.i else acc.f }).f
+    range(0, NC).foldl(NONE, (f, k) => if ((f == NONE) and (values[k] == v)) k else f)
+  pure def push(book: Book, entry: Entry): Book = { n: book.n + 1, e: book.e.set(book.n, entry) }
+  pure def update(book: Book, k: int, entry: Entry): Book = { n: book.n, e: book.e.set(k, entry) }
 
   pure def mergeUse(e: Entry, u: Use): Entry =
     { v: e.v, prot: (e.prot or u.prot), ref: (e.ref or u.ref), scope: (e.scope or u.scope) }
 
   // The book's charge(): an equal entry (equal length AND equal bytes) takes the use; otherwise a new entry.
-  pure def chargeOne(book: List[Entry], v: int, u: Use): List[Entry] =
-    val i = firstEntry(book, v)
-    if (i == NONE) book.append({ v: v, prot: u.prot, ref: u.ref, scope: u.scope })
-    else book.replaceAt(i, mergeUse(book[i], u))
+  pure def chargeOne(book: Book, v: int, u: Use): Book =
+    val k = firstEntry(book, v)
+    if (k == NONE) push(book, { v: v, prot: u.prot, ref: u.ref, scope: u.scope })
+    else update(book, k, mergeUse(book.e.get(k), u))
 
   pure val OBS: Use = { prot: false, ref: false, scope: false }
 
-  // A fresh book: the reader's blobs (protected), then the journal control as an observation.
-  pure def initialBook(blobs: List[int], control: int): List[Entry] =
-    val b = blobs.foldl(List(), (acc, v) => acc.append({ v: v, prot: true, ref: false, scope: false }))
-    if (control == NONE) b else chargeOne(b, control, OBS)
-
   pure val NC = 2   // carriers per source (and blobs per source)
 
-  pure def fullBook(blobs: List[int], control: int, cv: List[int], cu: List[Use]): List[Entry] =
-    range(0, NC).foldl(initialBook(blobs, control), (acc, i) => chargeOne(acc, cv[i], cu[i]))
+  // A fresh book: the reader's blobs (protected), then the journal control as an observation.
+  pure def initialBook(blobs: List[int], control: int): Book =
+    val b = range(0, NC).foldl(NO_BOOK, (acc, k) => push(acc, { v: blobs[k], prot: true, ref: false, scope: false }))
+    if (control == NONE) b else chargeOne(b, control, OBS)
 
-  pure def charged(book: List[Entry]): int = book.foldl(0, (s, e) => s + len(e.v))
+  pure def fullBook(blobs: List[int], control: int, cv: List[int], cu: List[Use]): Book =
+    range(0, NC).foldl(initialBook(blobs, control), (acc, k) => chargeOne(acc, cv[k], cu[k]))
+
+  pure def charged(book: Book): int = range(0, CAP).foldl(0, (t, k) => if (k < book.n) t + len(book.e.get(k).v) else t)
 
   // The plan's dedupe facts, computed once from the carriers it indexes.
   pure def planFirst(pv: List[int]): List[int] = List(NONE, if (pv[1] == pv[0]) 0 else NONE)
-  pure def planBlob(pv: List[int], blobs: List[int]): List[int] =
-    pv.foldl(List(), (acc, v) => acc.append(firstInt(blobs, v)))
+  pure def planBlob(pv: List[int], blobs: List[int]): List[int] = List(firstInt(blobs, pv[0]), firstInt(blobs, pv[1]))
 
   // The first reader blob whose proven source blob has source blob k's bytes.
   pure def readerOf(rb: List[int], sb: List[int], matched: List[int], k: int): int =
@@ -103,24 +110,23 @@ module creatorOrdinaryCarriedCharge {
 
   // One quote's carried enrolment. bv: the bytes the book holds for each carrier (the plan's copies in fix mode).
   pure def carriedBook(m: str, rb: List[int], sb: List[int], control: int, bv: List[int], cu: List[Use],
-      pFirst: List[int], pBlob: List[int], pCtl: List[int]): List[Entry] =
+      pFirst: List[int], pBlob: List[int], pCtl: List[int]): Book =
     val book0 = initialBook(rb, control)
     val ctlIdx = if (control == NONE) NONE else firstEntry(book0, control)
     // sameSourceReader's exact correspondence: reader blob j equals source blob matched[j].
-    val matched = rb.foldl(List(), (acc, v) => acc.append(firstInt(sb, v)))
-    val r = range(0, NC).foldl({ book: book0, at: List() }, (st, i) =>
+    val matched = List(firstInt(sb, rb[0]), firstInt(sb, rb[1]))
+    // at0: the entry carrier 0 landed on (the only earlier carrier a carrier can equal with two carriers).
+    val r = range(0, NC).foldl({ book: book0, at0: NONE }, (st, i) =>
       val tgt =
         if (m == "missedDedupe") NONE
         else if ((pBlob[i] != NONE) and (readerOf(rb, sb, matched, pBlob[i]) != NONE)) readerOf(rb, sb, matched, pBlob[i])
         else if ((ctlIdx != NONE) and (pCtl[i] == control)) ctlIdx
-        else if (pFirst[i] != NONE) st.at[pFirst[i]]
+        else if (pFirst[i] != NONE) st.at0
         else NONE
-      if (tgt == NONE)
-        { book: st.book.append({ v: bv[i], prot: cu[i].prot, ref: cu[i].ref, scope: cu[i].scope }),
-          at: st.at.append(st.book.length()) }
-      else
-        { book: st.book.replaceAt(tgt, if (m == "skippedUses") st.book[tgt] else mergeUse(st.book[tgt], cu[i])),
-          at: st.at.append(tgt) })
+      val landed = if (tgt == NONE) st.book.n else tgt
+      { book: if (tgt == NONE) push(st.book, { v: bv[i], prot: cu[i].prot, ref: cu[i].ref, scope: cu[i].scope })
+          else update(st.book, tgt, if (m == "skippedUses") st.book.e.get(tgt) else mergeUse(st.book.e.get(tgt), cu[i])),
+        at0: if (i == 0) landed else st.at0 })
     r.book
 
   var mode: str
@@ -132,7 +138,7 @@ module creatorOrdinaryCarriedCharge {
   var planCopy: List[int]     // fix: the plan's private copies; mutableCarrier: unused (it reads borrowed)
   var pFirst: List[int]
   var pBlob: List[int]
-  var lastBook: List[Entry]   // staleLength: the previous quote's book on this source
+  var lastBook: Book   // staleLength: the previous quote's book on this source
   var lastValid: bool
   var quotes: int
   var writes: int
@@ -145,7 +151,7 @@ module creatorOrdinaryCarriedCharge {
     uses' = List({ prot: true, ref: false, scope: false }, { prot: false, ref: true, scope: false }),
     sourceBlobs' = List(0, 3), sources' = 1, planCopy' = List(0, 2),
     pFirst' = planFirst(List(0, 2)), pBlob' = planBlob(List(0, 2), List(0, 3)),
-    lastBook' = List(), lastValid' = false, quotes' = 0, writes' = 0,
+    lastBook' = NO_BOOK, lastValid' = false, quotes' = 0, writes' = 0,
     fullRuns' = if (m == "full") 0 else 1, sound' = true, amountOk' = true,
   }
   action init = initWith("fix")
@@ -222,10 +228,10 @@ module creatorOrdinaryCarriedCharge {
   // The initial source: carrier 0 equals source blob 0 (protected), carrier 1 (length 2) is an observation with a
   // native reader ref; source blob 1 has carrier 1's length but different bytes.
   run fixOverlapWithBlobTest = init.then(quoteWith(NONE, false))
-    .expect(quoteSound and amountEqual and (charged(lastBook) == 5) and (lastBook.length() == 3))
+    .expect(quoteSound and amountEqual and (charged(lastBook) == 5) and (lastBook.n == 3))
   run fixReversedReaderTest = init.then(quoteWith(NONE, true)).expect(quoteSound and amountEqual)
   run fixControlEqualsCarrierTest = init.then(quoteWith(2, false))
-    .expect(quoteSound and amountEqual and (lastBook.length() == 3) and lastBook[2].ref)
+    .expect(quoteSound and amountEqual and (lastBook.n == 3) and lastBook.e.get(2).ref)
   run fixControlChangesTest = init.then(quoteWith(1, false)).then(quoteWith(2, true)).then(quoteWith(NONE, false))
     .expect(quoteSound and amountEqual and workBounded)
   run fixWriteDoesNotReachPlanTest = init.then(writeCarrier(1, DETACHED)).then(quoteWith(NONE, false))
