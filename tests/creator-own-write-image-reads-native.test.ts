@@ -122,6 +122,23 @@ const storeFamily = (connection: object | undefined): string => {
 		return "?";
 	}
 };
+// PROBE_SITES=1 also says whether another connection held a BEGIN IMMEDIATE on the probed file at the probe ("held":
+// no connection could commit to it then, the G12 exclusion a per-hold proof rests on) or not ("free").
+const immediateHolders = new Map<string, Set<object>>();
+const fileOf = (connection: object | undefined): string => {
+	try {
+		return String((connection as { location?: () => string | null } | undefined)?.location?.() ?? "?");
+	} catch {
+		return "?";
+	}
+};
+const heldBy = (connection: object | undefined): string => {
+	const holders = immediateHolders.get(fileOf(connection));
+	if (holders === undefined) return "free";
+	for (const holder of holders)
+		if (holder !== connection && (holder as { isTransaction?: boolean }).isTransaction === true) return "held";
+	return "free";
+};
 const probe = (sql: string, connection?: object): void => {
 	if (stage !== "moves") return;
 	const kind = PROBES.find(([, pattern]) => pattern.test(sql))?.[0];
@@ -130,7 +147,7 @@ const probe = (sql: string, connection?: object): void => {
 	inEpoch.set(kind, (inEpoch.get(kind) ?? 0) + 1);
 	probes.set(stageEpoch, inEpoch);
 	if (process.env.PROBE_SITES === "1" && stageEpoch >= MATURE_FROM) {
-		const site = `${kind} | ${storeFamily(connection)} | ${callSite(Number(process.env.PROBE_DEPTH ?? 5))}`;
+		const site = `${kind} | ${storeFamily(connection)} | ${heldBy(connection)} | ${callSite(Number(process.env.PROBE_DEPTH ?? 5))}`;
 		probeSites.set(site, (probeSites.get(site) ?? 0) + 1);
 	}
 };
@@ -171,6 +188,14 @@ const installSeams = async (): Promise<void> => {
 				const sql = String(args[0] ?? "");
 				const selected = state(this);
 				const result = original.apply(this, args);
+				if (process.env.PROBE_SITES === "1") {
+					const file = fileOf(this);
+					if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
+						const holders = immediateHolders.get(file) ?? new Set<object>();
+						holders.add(this);
+						immediateHolders.set(file, holders);
+					} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql)) immediateHolders.get(file)?.delete(this);
+				}
 				const insert = ownInsert.exec(sql);
 				if (insert !== null) {
 					const append: Append = {
