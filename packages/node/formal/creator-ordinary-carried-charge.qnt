@@ -46,8 +46,8 @@
 //   workBounded  - full recomputations never exceed the sources created (one exact dedupe per plan).
 //
 // Depth: newSource is bounded by MAX_SOURCES (2), quote by MAX_QUOTES (4) and write by MAX_WRITES (1), so every behaviour
-// reaches its last state within 7 non-stutter steps (the diameter); the bounded verify's 12 steps cover every reachable
-// state. The nightly hold simulation (5000 x 20) takes ~950 s on a boat box (2026-12-04), so it names its own timeout.
+// reaches its last state within 7 non-stutter steps (the diameter). The verify proves inductiveSafety (below), which
+// holds at every depth; a bounded 12-step unrolling did not finish in 4 h (6 steps: 345-867 s). The nightly hold simulation (5000 x 20) takes ~950 s on a boat box (2026-12-04), so it names its own timeout.
 module creatorOrdinaryCarriedCharge {
   type Use = { prot: bool, ref: bool, scope: bool }
   type Entry = { v: int, prot: bool, ref: bool, scope: bool }
@@ -224,6 +224,23 @@ module creatorOrdinaryCarriedCharge {
   val amountEqual = amountOk
   val workBounded = fullRuns <= sources
   val safety = quoteSound and amountEqual
+
+  // Inductive invariant (fix mode): every state it admits satisfies safety and workBounded, init establishes it and
+  // every step preserves it, so the carried quote equals the full recomputation at EVERY depth (Apalache checks one
+  // step from an arbitrary admitted state; this replaces a bounded unrolling, which did not finish at 12 steps).
+  // The plan's facts are functions of the captured carriers and source blobs; the borrowed carriers are arbitrary.
+  pure def pairIn(values: List[int], domain: Set[int]): bool =
+    (values.length() == 2) and domain.contains(values[0]) and domain.contains(values[1])
+  val inductiveSafety = all {
+    mode == "fix",
+    pairIn(captured, CONTENTS), pairIn(borrowed, CONTENTS.union(Set(DETACHED))), pairIn(sourceBlobs, CONTENTS),
+    uses.length() == 2,
+    planCopy == captured, pFirst == planFirst(captured), pBlob == planBlob(captured, sourceBlobs),
+    1 <= sources, sources <= MAX_SOURCES, fullRuns == sources,
+    0 <= quotes, quotes <= MAX_QUOTES, 0 <= writes, writes <= MAX_WRITES,
+    0 <= lastBook.n, lastBook.n <= CAP, lastBook.e.keys() == range(0, CAP).foldl(Set(), (t, k) => t.union(Set(k))),
+    sound, amountOk,
+  }
 
   // The initial source: carrier 0 equals source blob 0 (protected), carrier 1 (length 2) is an observation with a
   // native reader ref; source blob 1 has carrier 1's length but different bytes.

@@ -1643,12 +1643,14 @@
 						{
 							"kind": "verify",
 							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
 							"invariants": [
 								"safety",
 								"workBounded"
 							],
-							"maxSteps": 12,
-							"expect": "hold"
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
 						}
 					]
 				}
