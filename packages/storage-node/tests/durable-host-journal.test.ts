@@ -129,6 +129,43 @@ describe("the room host's journal commits off the JS thread", () => {
 	});
 });
 
+// Through the worker every journal await is a task boundary, so room flows meet each other's holds (on the
+// JS thread a hold settled inside the caller's job). Model: durable-off-thread.qnt, durableOffThreadInterleave
+// (busy and timedWait violate noRoomBusy and workerNeverSleeps; fifo holds them with G12).
+describe("journal writers are ordered in the worker: no BUSY, no sleeping worker", () => {
+	test("RED: a second flow's reservation and another flow's append wait for a hold, then succeed in arrival order", async () => {
+		const root = await directory("interleave");
+		const journal = await roomJournal(root, "room", "create");
+		const other = await roomJournal(root, "other", "create");
+		must(await journal.installGenesis(material.install));
+		must(await other.installGenesis(material.install));
+		const order: string[] = [];
+		const first = await journal.acquireNativeReadReservation(selector);
+		const second = journal.acquireNativeReadReservation(selector).then((lease) => (order.push("second"), lease));
+		const appended = journal.appendAccepted(append(0)).then((result) => (order.push("append"), result));
+		// Another store on the same worker answers while both wait: the worker thread is not asleep.
+		const otherStarted = performance.now();
+		expect(await other.appendAccepted(append(0))).toMatchObject({ ok: true });
+		const otherMs = performance.now() - otherStarted;
+		// Hold past the 1000 ms busy budget: a bounded wait would have refused by now.
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		expect(order).toEqual([]);
+		order.push("release-first");
+		await first.release();
+		const held = await second;
+		await held.check();
+		expect(order).toEqual(["release-first", "second"]);
+		order.push("release-second");
+		await held.release();
+		expect(await appended).toMatchObject({ ok: true, idempotent: false, journalSequence: 0 });
+		expect(order).toEqual(["release-first", "second", "release-second", "append"]);
+		expect(otherMs).toBeLessThan(500);
+		expect(committedRows(journalFile(root, "room"))).toBe(1);
+		await journal.close();
+		await other.close();
+	}, 20_000);
+});
+
 describe("rule C1: an idle connection's close failure surfaces at store close", () => {
 	test("inline and through the worker, the store's close rejects with the native close failure", async () => {
 		const root = await directory("c1");
