@@ -10974,7 +10974,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let recipientLullResult: CreatorRecoveryPoolResult = Object.freeze({ kind: "not-needed" });
 	let recipientLullRun: Promise<CreatorRecoveryPoolResult> | undefined;
 	// Observation only (the "__warmProofEvent" proof hook): each recipient lull step and its answer.
-	const observeRecipientLullStep = (answer: "start" | "done" | "more" | "deferred" | "thrown"): void => {
+	const observeRecipientLullStep = (answer: "start" | "done" | "more" | "deferred"): void => {
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
 			if (typeof observer === "function")
@@ -10989,16 +10989,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 	};
 	const recipientLullStep = async (): Promise<"done" | "more" | "deferred"> => {
-		let answer: "done" | "more" | "deferred" | "thrown" = "thrown";
 		observeRecipientLullStep("start");
-		try {
-			answer = await recipientLullStepOnce();
-			return answer;
-		} finally {
-			observeRecipientLullStep(answer);
-		}
-	};
-	const recipientLullStepOnce = async (): Promise<"done" | "more" | "deferred"> => {
 		const busy = Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 		// An install is queued or running: it runs the SAME turnover inline (the backstop) unless a
 		// lull settled at its exact boundary, which a lull cut short by it never does. A pass now only
@@ -11049,13 +11040,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (typeof single === "function") Reflect.apply(single, roomTransport, []);
 			else roomTransport.requestRetainedHistory();
 		}
+		observeRecipientLullStep(stepped.step);
 		return stepped.step;
 	};
 	// A deferred lull (its boundary unavailable, nothing ran) is tried again in the same epoch, on whichever
 	// comes first: the plane's wake (left by a boundary deferred only on pending ingress, fired once that
 	// ingress has drained) or the LULL_RETRY_MS backstop. The retried step re-checks its whole boundary.
 	// Model: packages/node/formal/recipient-lull-ingress-wake.qnt.
-	type LullRetry = { timer: ReturnType<typeof setTimeout>; fire(): void };
+	interface LullRetry {
+		timer: ReturnType<typeof setTimeout>;
+		fire(): void;
+	}
 	let lullRetry: LullRetry | undefined;
 	const retryLullLater = (epoch: number | undefined): void => {
 		if (closed) return;

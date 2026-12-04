@@ -25705,36 +25705,50 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 	const availableBesideIngress = (): boolean =>
 		!finished &&
 		currentRegistration(registration) &&
-		registration.mode === "genesis-active" && registration.payload === payload && registration.authorization === authorization &&
-		authorization.kind === "latched-acl" && payload.trust.trust === trust && trust.currentEpoch >= 2 &&
-		registration.payload.input.store === owners[0] && registration.liveJournalStore === owners[1] &&
-		registration.issuanceStore === owners[2] && registration.terminalState === "active" && admissionStateCurrent() &&
-		registration.blueprintClosing === entered && (registration.receivedTransition === true) === entered &&
-		!registration.blueprintFolded && !registration.terminalTransitionQueued && !registration.terminalPublicationEntered &&
-		registration.terminalBarrier === undefined && !registration.retainedBootstrapHold &&
-		registration.displacedSource === displacedSource && registration.currentReplacementCustody === undefined &&
+		registration.mode === "genesis-active" &&
+		registration.payload === payload &&
+		registration.authorization === authorization &&
+		authorization.kind === "latched-acl" &&
+		payload.trust.trust === trust &&
+		trust.currentEpoch >= 2 &&
+		registration.payload.input.store === owners[0] &&
+		registration.liveJournalStore === owners[1] &&
+		registration.issuanceStore === owners[2] &&
+		registration.terminalState === "active" &&
+		admissionStateCurrent() &&
+		registration.blueprintClosing === entered &&
+		(registration.receivedTransition === true) === entered &&
+		!registration.blueprintFolded &&
+		!registration.terminalTransitionQueued &&
+		!registration.terminalPublicationEntered &&
+		registration.terminalBarrier === undefined &&
+		!registration.retainedBootstrapHold &&
+		registration.displacedSource === displacedSource &&
+		registration.currentReplacementCustody === undefined &&
 		!preparedMigrationTargetFloors.has(registration) &&
-		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) && registration.rebaseCursor === undefined &&
-		(enteredGraph === undefined || registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index);
-	const available = (): boolean =>
-		availableBesideIngress() && pendingIngressSettled(registration);
+		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) &&
+		registration.rebaseCursor === undefined &&
+		(enteredGraph === undefined ||
+			(registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index));
+	const available = (): boolean => availableBesideIngress() && pendingIngressSettled(registration);
 	// A deferrable lull deferred on the transient ingress terms alone leaves a wake, registered in this same
 	// synchronous turn, that fires once they clear (an orphan's parent admitted and drained). The room retries
 	// on it or on its backstop timer, whichever comes first; the retried step re-checks this whole boundary.
-	const deferOnBoundary = (): "deferred" => {
+	const noteBoundaryDeferral = (): void => {
+		if (!deferrable) return;
 		if (availableBesideIngress() && !pendingIngressSettled(registration))
 			recipientBoundaryIngressWakes.set(registration, waitPendingIngressSettled(registration));
 		else recipientBoundaryIngressWakes.delete(registration);
-		return "deferred";
 	};
 	if (!available()) {
-		if (deferrable) return deferOnBoundary();
+		noteBoundaryDeferral();
+		if (deferrable) return "deferred";
 		throw new TypeError("creator recipient maintenance boundary is unavailable");
 	}
 	let deferred = false;
 	await enqueueRegistrationTask(registration, () => async () => {
 		if (deferrable && !available()) {
-			deferOnBoundary();
+			noteBoundaryDeferral();
 			finished = true;
 			deferred = true;
 			return;
