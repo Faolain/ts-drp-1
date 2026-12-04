@@ -28,6 +28,8 @@ module installWindowIngressCarry {
   // violates bounded; stepReofferLate (the carry re-offered at readiness, behind later arrivals) violates
   // order; stepReofferTwice (re-offered at activation and again at readiness) violates exactlyOnce;
   // stepSilent (an overflow or a failed install's carry discarded without repair) violates noLoss.
+  // A successor revoked before it admits a re-offered carried row (its FIFO copy meets a revoked plane)
+  // names the row to repair (revoke); stepSilentRevoke (the copy dropped silently there) violates noLoss.
   pure val N = 4
   pure val ROWS = 0.to(N - 1)
   pure val BOUND = 2
@@ -55,6 +57,7 @@ module installWindowIngressCarry {
   var carryCount: int
   var repaired: int -> bool
   var overflowed: int -> bool
+  var revoked: int -> bool   // the row's successor was revoked before admitting it: named to repair
   var repairDue: int -> int
   var earlyAdmit: bool
 
@@ -66,7 +69,7 @@ module installWindowIngressCarry {
     (i < j and admits.get(i) > 0 and admits.get(j) > 0 and not(repaired.get(i)) and not(repaired.get(j))) implies
       firstSeq.get(i) < firstSeq.get(j)))
   val exactlyOnce = ROWS.forall(r => admits.get(r) <= 1)
-  val visibility = ROWS.forall(r => (admits.get(r) > 0 and not(overflowed.get(r))) implies
+  val visibility = ROWS.forall(r => (admits.get(r) > 0 and not(overflowed.get(r)) and not(revoked.get(r))) implies
     admittedAt.get(r) - arrivedAt.get(r) <= VIS_BOUND)
   val safety = bounded and noEarlyAdmit and noLoss and order and exactlyOnce and visibility
 
@@ -74,6 +77,7 @@ module installWindowIngressCarry {
   val carriedAdmitted = ROWS.exists(r => carried.get(r) and admits.get(r) > 0)
   val overflowRepaired = ROWS.exists(r => overflowed.get(r) and admits.get(r) > 0)
   val failedNamedToRepair = phase == "failed" and ROWS.exists(r => carried.get(r) and st.get(r) == "repair")
+  val revokedRepaired = ROWS.exists(r => revoked.get(r) and admits.get(r) > 0)
 
   action init = all {
     phase' = "open", t' = 0, installStart' = NONE, sent' = 0,
@@ -81,7 +85,7 @@ module installWindowIngressCarry {
     carried' = ROWS.mapBy(_ => false), again' = ROWS.mapBy(_ => false), ticket' = ROWS.mapBy(_ => NONE),
     copies' = ROWS.mapBy(_ => 0), admits' = ROWS.mapBy(_ => 0), firstSeq' = ROWS.mapBy(_ => NONE), seq' = 0,
     nextTicket' = 0, carryCount' = 0, repaired' = ROWS.mapBy(_ => false), overflowed' = ROWS.mapBy(_ => false),
-    repairDue' = ROWS.mapBy(_ => NONE), earlyAdmit' = false,
+    repairDue' = ROWS.mapBy(_ => NONE), earlyAdmit' = false, revoked' = ROWS.mapBy(_ => false),
   }
 
   action unchangedQueue = all {
@@ -91,6 +95,7 @@ module installWindowIngressCarry {
 
   action unchangedArrivals = all {
     sent' = sent, arrivedAt' = arrivedAt, carried' = carried, repaired' = repaired, overflowed' = overflowed,
+    revoked' = revoked,
   }
 
   // Time passes. The install ends (activates or fails) within INSTALL_MAX ticks of its start and the
@@ -141,7 +146,7 @@ module installWindowIngressCarry {
       nextTicket' = if (enters) nextTicket + 1 else nextTicket,
     },
     phase' = phase, t' = t, installStart' = installStart, again' = again, repaired' = repaired,
-    admits' = admits, firstSeq' = firstSeq, seq' = seq, earlyAdmit' = earlyAdmit,
+    admits' = admits, firstSeq' = firstSeq, seq' = seq, earlyAdmit' = earlyAdmit, revoked' = revoked,
   }
 
   // The successor registers; the carry is bound to it in the same turn. reoffer: "now" (design: carried rows
@@ -209,6 +214,26 @@ module installWindowIngressCarry {
     repairDue' = repairDue, unchangedArrivals,
   }
 
+  // The successor is revoked (once) while re-offered carried rows still wait unadmitted in its FIFO: each
+  // such copy meets the revoked plane and is refused and named to repair on the topic's next plane
+  // (mode "carry"), or dropped silently (mode "silent", the mutant). The queue then stands for that plane.
+  action revoke(mode: str): bool = all {
+    phase == "activated" or phase == "ready",
+    ROWS.forall(r => not(revoked.get(r))),
+    ROWS.exists(r => carried.get(r) and st.get(r) == "queue" and admits.get(r) == 0),
+    val hit = ROWS.filter(r => carried.get(r) and st.get(r) == "queue" and admits.get(r) == 0)
+    all {
+      st' = ROWS.mapBy(r => if (not(hit.contains(r))) st.get(r) else if (mode == "silent") "lost" else "repair"),
+      copies' = ROWS.mapBy(r => if (hit.contains(r)) 0 else copies.get(r)),
+      repairDue' = ROWS.mapBy(r => if (hit.contains(r)) t + REPAIR else repairDue.get(r)),
+      revoked' = ROWS.mapBy(r => hit.contains(r) or revoked.get(r)),
+    },
+    phase' = phase, t' = t, installStart' = installStart, again' = again, carryCount' = carryCount,
+    ticket' = ticket, admits' = admits, firstSeq' = firstSeq, seq' = seq, nextTicket' = nextTicket,
+    admittedAt' = admittedAt, earlyAdmit' = earlyAdmit,
+    sent' = sent, arrivedAt' = arrivedAt, carried' = carried, repaired' = repaired, overflowed' = overflowed,
+  }
+
   // Delivery repair brings a refused row back to the successor once its repair delay has passed.
   action redeliver = all {
     phase == "activated" or phase == "ready",
@@ -221,12 +246,17 @@ module installWindowIngressCarry {
     phase' = phase, t' = t, installStart' = installStart, again' = again, carryCount' = carryCount,
     repairDue' = repairDue, admits' = admits, firstSeq' = firstSeq, seq' = seq, admittedAt' = admittedAt,
     earlyAdmit' = earlyAdmit, sent' = sent, arrivedAt' = arrivedAt, carried' = carried, overflowed' = overflowed,
+    revoked' = revoked,
   }
 
   // One step of each variant (Quint cannot infer a step action that takes its variant as parameters).
   action step = any {
     tick, idle, beginInstall, arrive("carry"), activate("now"), failInstall("carry"), becomeReady,
-    admit(false), redeliver,
+    admit(false), redeliver, revoke("carry"),
+  }
+  action stepSilentRevoke = any {
+    tick, idle, beginInstall, arrive("carry"), activate("now"), failInstall("carry"), becomeReady,
+    admit(false), redeliver, revoke("silent"),
   }
   action stepDrop = any {
     tick, idle, beginInstall, arrive("drop"), activate("now"), failInstall("drop"), becomeReady,
@@ -273,6 +303,13 @@ module installWindowIngressCarry {
   run overflowNamedToRepairTest =
     init.then(beginInstall).then(arrive("carry")).then(arrive("carry")).then(arrive("carry"))
       .then(all { assert(st.get(2) == "repair" and overflowed.get(2) and carryCount == 2 and safety), tick })
+
+  // A successor revoked before admitting a carried row names it to repair; repair brings it back.
+  run revokedNamedToRepairTest =
+    init.then(beginInstall).then(arrive("carry")).then(tick).then(activate("now")).then(revoke("carry"))
+      .then(all { assert(st.get(0) == "repair" and revoked.get(0) and noLoss and safety), tick })
+      .then(becomeReady).then(tick).then(tick).then(tick).then(tick).then(redeliver).then(admit(false))
+      .then(all { assert(revokedRepaired and safety), tick })
 
   // A failed install names its whole carry to repair; nothing is admitted by the closing plane.
   run failedInstallNamesCarryTest =

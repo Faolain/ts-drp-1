@@ -11979,7 +11979,8 @@
 						"windowMovesCarriedTest",
 						"windowMoveDroppedTest",
 						"overflowNamedToRepairTest",
-						"failedInstallNamesCarryTest"
+						"failedInstallNamesCarryTest",
+						"revokedNamedToRepairTest"
 					],
 					"checks": [
 						{
@@ -11991,7 +11992,8 @@
 							"witnesses": [
 								"carriedAdmitted",
 								"overflowRepaired",
-								"failedNamedToRepair"
+								"failedNamedToRepair",
+								"revokedRepaired"
 							],
 							"maxSteps": 30
 						},
@@ -12049,6 +12051,16 @@
 							"kind": "violate",
 							"init": "init",
 							"step": "stepSilent",
+							"invariants": [
+								"noLoss"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSilentRevoke",
 							"invariants": [
 								"noLoss"
 							],
