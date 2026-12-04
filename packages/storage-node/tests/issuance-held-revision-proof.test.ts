@@ -118,24 +118,28 @@ async function withDebug<T>(run: () => Promise<T>): Promise<T> {
 const debugRun = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 const countBased = debugRun ? it.skip : it;
 
-countBased("a quote's issuance reads inside one hold read the store revision once (count-based)", async () => {
-	const store = await populatedStore();
-	const perHold: number[] = [];
-	for (let index = 0; index < 3; index++) {
-		const hold = await acquire(store);
-		const revisions = revisionCounter();
-		try {
-			await quoteReads(store);
-			await quoteReads(store);
-		} finally {
-			revisions.stop();
-			await hold.release();
+countBased(
+	"a quote's issuance reads inside one hold read the store revision once (count-based)",
+	async () => {
+		const store = await populatedStore();
+		const perHold: number[] = [];
+		for (let index = 0; index < 3; index++) {
+			const hold = await acquire(store);
+			const revisions = revisionCounter();
+			try {
+				await quoteReads(store);
+				await quoteReads(store);
+			} finally {
+				revisions.stop();
+				await hold.release();
+			}
+			perHold.push(revisions.count());
 		}
-		perHold.push(revisions.count());
-	}
-	console.info("ISSUANCE_HELD_REVISION_STATEMENTS", JSON.stringify(perHold));
-	expect(perHold).toEqual([1, 1, 1]);
-}, 60_000);
+		console.info("ISSUANCE_HELD_REVISION_STATEMENTS", JSON.stringify(perHold));
+		expect(perHold).toEqual([1, 1, 1]);
+	},
+	60_000
+);
 
 it("each hold proves again: an issue between holds is read by the next hold", async () => {
 	const store = await populatedStore(2);

@@ -150,12 +150,13 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	const immediates: DatabaseSync[] = [];
 	let leaseConnection: DatabaseSync | undefined;
 	const originalExec = DatabaseSync.prototype.exec;
-	const execSpy = vi
-		.spyOn(DatabaseSync.prototype, "exec")
-		.mockImplementation(function (this: DatabaseSync, sql: string): void {
-			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) immediates.push(this);
-			Reflect.apply(originalExec, this, [sql]);
-		});
+	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+		this: DatabaseSync,
+		sql: string
+	): void {
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) immediates.push(this);
+		Reflect.apply(originalExec, this, [sql]);
+	});
 	const acquireLease = async (): Promise<NativeReadReservation> => {
 		const acquired = await store.acquireNativeReadReservation(selector);
 		leaseConnection = immediates.at(-1);
