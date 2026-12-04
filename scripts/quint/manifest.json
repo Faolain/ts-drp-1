@@ -600,7 +600,13 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safety",
+								"eligibleCellAnswers"
+							],
+							"witnesses": [
+								"keyedSourceReused",
+								"keyedPendingReused",
+								"foreignSourceComplete"
 							]
 						},
 						{
@@ -634,10 +640,51 @@
 							"maxSteps": 30
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOldRule",
+							"invariants": [
+								"eligibleCellAnswers"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepForeignKeyed",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSourceUnkeyed",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPendingIdentityOnly",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safety",
+								"eligibleCellAnswers"
 							],
 							"maxSteps": 12,
 							"expect": "hold",
