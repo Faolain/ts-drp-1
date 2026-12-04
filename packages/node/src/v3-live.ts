@@ -7712,7 +7712,6 @@ function deactivateRegistration(registration: V3PlaneRegistration): boolean {
 	registration.adoptionIngressHold?.release();
 	registration.pendingIngress.clear();
 	registration.pendingIngressBytes = 0;
-	settlePendingIngressWaiters(registration);
 	closePendingIngressCarriesTo(registration);
 	const registrations = v3PlaneRegistrations.get(registration.networkNode);
 	if (registrations?.get(registration.topic) === registration) registrations.delete(registration.topic);
@@ -8286,6 +8285,8 @@ function pendingIngressSettled(registration: V3PlaneRegistration): boolean {
 
 /**
  * Resolves every settle waiter of the plane once its pending ingress is empty and no drain runs.
+ * A revoked plane's waiters are not woken: no lull step runs on it again, and the room's retry
+ * timer (the backstop) still fires and checks the epoch.
  * @param registration - The plane.
  */
 function settlePendingIngressWaiters(registration: V3PlaneRegistration): void {
