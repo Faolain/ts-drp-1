@@ -1,20 +1,28 @@
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
+
 import "fake-indexeddb/auto";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
-import { copyCanonicalForAdmittedView } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
+import { extractAdmittedReceivedVertex, prepareBlueprintAdmission } from "@ts-drp/protocol-v3";
+import { copyCanonicalForAdmittedView } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
 import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-operation-budget-contract.json" with { type: "json" };
+import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
+import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
 // native corruption-and-continuation scenarios remain mandatory.
+// The owner below is v3-live's private declaration transpiled at runtime, so its shape is untyped by
+// construction; the existing tests reach deep into its answers, and no declared type describes them.
+// eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- untyped runtime owner
 function heldFactsFixture(
 	bounds: { maxUnionBytes: number } = AHE_BOUNDED_READ_LIMITS,
 	maximumFacts = 24576,
@@ -26,7 +34,7 @@ function heldFactsFixture(
 ) {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-	const declaration = (name: string) => {
+	const declaration = (name: string): string => {
 		const found = parsed.statements.find(
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 		);
@@ -56,7 +64,7 @@ function heldFactsFixture(
 					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 				}).outputText + "\nreturn vertexFactFingerprint;"
 			)(Math.imul) as (bytes: Uint8Array) => string)
-		: (bytes: Uint8Array) => String(bytes.byteLength);
+		: (bytes: Uint8Array): string => String(bytes.byteLength);
 	const fingerprint = vi.fn(options.fingerprint ?? realFingerprint);
 	const bindings = {
 		IntrinsicMap: Map,
@@ -89,7 +97,7 @@ function heldFactsFixture(
 		copyDetachedBytes: (bytes: Uint8Array) => Uint8Array.from(bytes),
 		isObject: (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value),
 		vertexFactFingerprint: fingerprint,
-		vertexCarryDebug: options.debug ?? (() => false),
+		vertexCarryDebug: options.debug ?? ((): boolean => false),
 		VERTEX_NOT_AUTHENTICATED: Object.freeze({ ok: false, reason: "not-authenticated" }),
 		VERTEX_EXTRACT_INPUT_KEYS: [
 			"domain",
@@ -126,7 +134,7 @@ function heldFactsFixture(
 			},
 		}),
 		signature: new Uint8Array(64).fill(4),
-		resolveAuthorPublicKey: () => ({ bytes: key, format: "raw" }),
+		resolveAuthorPublicKey: (): { bytes: Uint8Array; format: string } => ({ bytes: key, format: "raw" }),
 	};
 	return {
 		facts,
@@ -135,7 +143,7 @@ function heldFactsFixture(
 		extract,
 		verify,
 		fingerprint,
-		setKey: (bytes: Uint8Array) => {
+		setKey: (bytes: Uint8Array): void => {
 			key = bytes;
 		},
 	};
@@ -385,7 +393,7 @@ describe("held census exact syntax and crypto facts", () => {
 	});
 
 	// Decision row 156 (S9b, R3 + owner rule #28): one session carries extraction across its installs.
-	const anchorHex = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
+	const anchorHex = (n: number): string => n.toString(16).padStart(2, "0").repeat(32);
 	const sessionKernel =
 		(key: () => Uint8Array) =>
 		(input: {
@@ -412,7 +420,7 @@ describe("held census exact syntax and crypto facts", () => {
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { kernel: sessionKernel(() => key) as never });
 		const a1 = Object.freeze({ blueprintDigest: "d1" }),
 			a2 = Object.freeze({ blueprintDigest: "d1" });
-		const row = (n: number, admission: unknown) => ({
+		const row = (n: number, admission: unknown): Record<string, unknown> => ({
 			...f.input,
 			preparedBlueprintAdmission: admission,
 			receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: { n } }),
@@ -459,22 +467,26 @@ describe("held census exact syntax and crypto facts", () => {
 			author === "alice" ? { bytes: key, format: "raw" as const } : undefined
 		);
 		const install: { admission: object; anchor: string; acl: object }[] = [];
-		const row = (epoch: number, ordinal: number) =>
+		const row = (epoch: number, ordinal: number): Uint8Array =>
 			encodeCanonical({ author: "alice", anchor: anchorHex(epoch), operation: { epoch, ordinal } });
+		const installAt = (at: number): (typeof install)[number] => {
+			const entry = install[at - 1];
+			if (entry === undefined) throw Error(`NO_INSTALL:${at}`);
+			return entry;
+		};
 		const extract = (
 			owner: typeof f.facts,
-			epoch: number,
 			bytes: Uint8Array,
 			at: number,
-			acl = install[at - 1]!.acl,
+			acl = installAt(at).acl,
 			resolve: (author: string) => unknown = resolver
-		) =>
+		): { ok: boolean; reason?: string } =>
 			owner.extract(
 				{
 					...f.input,
 					receivedCanonicalPreimageBytes: bytes,
 					expectedAnchor: anchorHex(at),
-					preparedBlueprintAdmission: install[at - 1]!.admission,
+					preparedBlueprintAdmission: installAt(at).admission,
 					resolveAuthorPublicKey: resolve,
 				},
 				acl
@@ -498,11 +510,11 @@ describe("held census exact syntax and crypto facts", () => {
 					for (let ordinal = 0; ordinal < NEW; ordinal++) {
 						const bytes = row(back, ordinal);
 						// The classifier tries the current plane first, then the row's own epoch.
-						const current = extract(owner, back, bytes, epoch);
+						const current = extract(owner, bytes, epoch);
 						if (back === epoch) expect(current.ok).toBe(true);
 						else {
 							expect(current).toEqual({ ok: false, reason: "not-authenticated" });
-							expect(extract(owner, back, bytes, back).ok).toBe(true);
+							expect(extract(owner, bytes, back).ok).toBe(true);
 						}
 					}
 			kernel.push(f.extract.mock.calls.length - k0);
@@ -510,7 +522,7 @@ describe("held census exact syntax and crypto facts", () => {
 			if (epoch === 4) {
 				// A key revoked within the epoch is a new ACL snapshot: never carried, always resolved.
 				const revoked = vi.fn((): undefined => undefined);
-				expect(extract(owner, epoch, row(epoch, 0), epoch, Object.freeze({ epoch, revoked: true }), revoked)).toEqual({
+				expect(extract(owner, row(epoch, 0), epoch, Object.freeze({ epoch, revoked: true }), revoked)).toEqual({
 					ok: false,
 					reason: "not-authenticated",
 				});
@@ -563,7 +575,7 @@ describe("held census exact syntax and crypto facts", () => {
 		);
 		const anchors = [1, 2, 3].map(anchorHex);
 		const corpus: { name: string; anchor: string; bytes: Uint8Array; signature: Uint8Array }[] = [];
-		const add = (name: string, anchor: string, fields: Record<string, unknown>, tamper = false) => {
+		const add = (name: string, anchor: string, fields: Record<string, unknown>, tamper = false): void => {
 			const bytes = encodeCanonical({
 				kind: "drp-vertex",
 				protocolMajor: 3,
@@ -578,7 +590,7 @@ describe("held census exact syntax and crypto facts", () => {
 				...fields,
 			});
 			const signature = new Uint8Array(nodeSign(null, Buffer.from(hashDomain(VERTEX_DOMAIN, bytes)), privateKey));
-			if (tamper) signature[0]! ^= 1;
+			if (tamper) signature[0] = (signature[0] ?? 0) ^ 1;
 			corpus.push({ name, anchor, bytes, signature });
 		};
 		for (const [index, anchor] of anchors.entries()) {
@@ -591,7 +603,10 @@ describe("held census exact syntax and crypto facts", () => {
 			add(`foreign-author-${index}`, anchor, { author: "mallory" });
 		}
 		add("non-hex-anchor", "zz", {});
-		const input = (row: (typeof corpus)[number], expectedAnchor: string) => ({
+		const input = (
+			row: (typeof corpus)[number],
+			expectedAnchor: string
+		): Parameters<typeof extractAdmittedReceivedVertex>[0] => ({
 			domain: VERTEX_DOMAIN,
 			expectedAnchor,
 			preparedBlueprintAdmission: admission,
@@ -635,7 +650,7 @@ describe("held census exact syntax and crypto facts", () => {
 		const a1 = Object.freeze({ blueprintDigest: "d1" }),
 			a2 = Object.freeze({ blueprintDigest: "d1" });
 		const acl = Object.freeze({});
-		const row = (n: number, admission: unknown, anchor?: string) => ({
+		const row = (n: number, admission: unknown, anchor?: string): Record<string, unknown> => ({
 			...f.input,
 			preparedBlueprintAdmission: admission,
 			expectedAnchor: anchorHex(1),

@@ -10218,12 +10218,14 @@ interface CreatorCensusVertexFacts {
 	decode(bytes: Uint8Array): unknown;
 	/**
 	 * acl: the caller's genuine opened latched-ACL snapshot when its resolver is exactly
-	 * resolveV3AuthorizedAuthor over that snapshot (decision row 156); otherwise omitted. */
+	 * resolveV3AuthorizedAuthor over that snapshot (decision row 156); otherwise omitted.
+	 */
 	extract(input: AdmitReceivedVertexInput, acl?: object): ReturnType<typeof extractAdmittedReceivedVertex>;
 	verify(input: Parameters<typeof verifyReceivedVertex>[0], acl?: object): ReturnType<typeof verifyReceivedVertex>;
 	/**
 	 * A detached successor owner in the same session (R3, row 156): carries this owner's used
-	 * verification and extraction tuples and its proven admissions, never its lifetime. */
+	 * verification and extraction tuples and its proven admissions, never its lifetime.
+	 */
 	forkVerification(): CreatorCensusVertexFacts;
 	/** Called only after the original private retained-admission matcher succeeds. */
 	retainVerification(fact: RetainedCloseSignedAdmission): void;
@@ -10235,7 +10237,9 @@ interface CreatorCensusVertexFacts {
  * Debug mode (TS_DRP_DEBUG_VERTEX_CARRY=1, decision row 156): every carried vertex answer that
  * the pre-row-156 owner would have computed (an admission matched by blueprint digest, an ACL
  * snapshot key skip, an anchor short-circuit) is also computed by the original kernel and
- * compared byte for byte; a divergence throws. */
+ * compared byte for byte; a divergence throws.
+ * @returns Whether debug mode is on.
+ */
 function vertexCarryDebug(): boolean {
 	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 	return env?.TS_DRP_DEBUG_VERTEX_CARRY === "1";
@@ -10243,7 +10247,10 @@ function vertexCarryDebug(): boolean {
 
 /**
  * Narrows exact-byte lookups to a bucket (FNV-1a over the bytes and their length). It is not a
- * digest and decides nothing: every candidate in the bucket is compared byte for byte. */
+ * digest and decides nothing: every candidate in the bucket is compared byte for byte.
+ * @param bytes - The exact bytes.
+ * @returns The bucket key.
+ */
 function vertexFactFingerprint(bytes: Uint8Array): string {
 	let hash = 0x811c9dc5;
 	const length = bytes.byteLength;
@@ -10276,7 +10283,10 @@ const VERTEX_NOT_AUTHENTICATED = ObjectFreeze({ ok: false as const, reason: "not
  *   frozen snapshot and the author the exact bytes name; any ACL change is a new snapshot).
  * A row whose own anchor differs from the expected anchor fails authentication before any key or
  * signature is consulted; that exact failure is answered from the bytes.
- * A reopen starts a new owner. Saturation falls back to the original functions, never refusal. */
+ * A reopen starts a new owner. Saturation falls back to the original functions, never refusal.
+ * @param seeds - The predecessor's carried tuples (forkVerification), none for a new session.
+ * @returns The owner.
+ */
 function createCreatorCensusVertexFacts(
 	seeds: readonly Readonly<{
 		bytes: Uint8Array;
@@ -14874,7 +14884,8 @@ function authenticatedSettlementSourceRow(
 			domain: V3_VERTEX_DOMAIN,
 			expectedAnchor: anchor,
 			receivedCanonicalPreimageBytes: canonicalPreimageBytes,
-			resolveAuthorPublicKey: (author: string) => resolveV3AuthorizedAuthor(authorization, author),
+			resolveAuthorPublicKey: (author: string): ReturnType<typeof resolveV3AuthorizedAuthor> =>
+				resolveV3AuthorizedAuthor(authorization, author),
 			signature,
 			suiteId,
 		};
