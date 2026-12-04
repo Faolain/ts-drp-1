@@ -11968,6 +11968,111 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-off-thread.qnt",
+			"modules": [
+				{
+					"main": "durableOffThread",
+					"step": "step",
+					"tests": [
+						"appendAckedAfterCommitTest",
+						"issueHeldSessionTest",
+						"appendDuringHeldIssueTest",
+						"workerDeathResumesEnteredTest",
+						"staleReplyDroppedRetryIdempotentTest",
+						"closeFailureSurfacesTest",
+						"closeDiesWithWorkerRejectsTest",
+						"ackBeforeDurableLosesAckTest",
+						"ackBeforeDurableUnboundSignatureTest",
+						"splitTxnLosesAckedMoveTest",
+						"fifoMatchSignsUnboundTest",
+						"swallowCloseLosesFailureTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"publishedWitness",
+								"ackedBothWitness",
+								"resumedAfterCrashWitness",
+								"closeFailureSurfacedWitness"
+							],
+							"maxSteps": 25,
+							"claim": "durable stores on a worker thread: no un-durable commit is acknowledged, published or signed over; no double issue or double apply; close failures surface (C1); crash at any step"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckBeforeDurable",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "the proxy resolves a journal append when it posts it"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckBeforeDurable",
+							"invariants": [
+								"escapedBound"
+							],
+							"maxSteps": 25,
+							"claim": "the proxy resolves the issuance admission when it posts it, so the JS thread signs before the entered intent is durable"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitTxn",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "a journal append split across two worker messages (read next sequence, then write) loses an acknowledged move"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoMatch",
+							"invariants": [
+								"escapedBound"
+							],
+							"maxSteps": 25,
+							"claim": "replies matched to the oldest outstanding operation while stores complete out of order: the JS thread signs on another store's reply"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoMatch",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "replies matched to the oldest outstanding operation: a move is acknowledged on another store's reply"
+						},
+						{
+							"kind": "violate",
+							"init": "initSwallowClose",
+							"invariants": [
+								"noLostCloseFailure"
+							],
+							"maxSteps": 25,
+							"claim": "a native close failure is reported as a clean close"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache bounded proof of the sound proxy and worker"
+						}
+					]
+				}
+			]
 		}
 	]
 }
