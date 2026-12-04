@@ -37,6 +37,10 @@
 //   journalUnique     - no move holds two journal rows (no double apply).
 //   noLostCloseFailure - a native close failure is never reported as a clean close (rule C1).
 //   closeJoins        - a clean close is observed only after every earlier journal operation replied.
+//   reservedExcludes  - (S1, row 190) a read reservation is a worker capability: its native writer lock
+//                       lives on the worker's connection, and a successful check() proves no foreign
+//                       writer committed since acquire. The JS thread holds only a session-scoped id; a
+//                       dead session's capability is poisoned locally and never answers.
 //
 // Mutants, each violating the property in brackets:
 //   ackBeforeDurable  - the proxy resolves an operation when it posts it [ackedDurable, escapedBound].
@@ -45,6 +49,9 @@
 //   fifoMatch         - the proxy matches each reply to its oldest outstanding operation instead of by
 //                       operation id, while stores complete out of order [escapedBound, ackedDurable].
 //   swallowClose      - the proxy reports a failed native close as clean [noLostCloseFailure].
+//   checkCached       - the proxy answers a reservation's check() locally (it holds a capability id)
+//                       instead of posting the native check, so after a worker death released the lock a
+//                       foreign write lands under a "held" reservation [reservedExcludes].
 module durableOffThread {
   pure val MOVES = Set(1, 2)
   pure val BYTES = Set(1, 2)
@@ -56,9 +63,10 @@ module durableOffThread {
   type Op = { id: int, k: str, m: int, q: int }
   type Rep = { id: int, k: str, s: int, m: int, q: int, ok: bool }
   type Durable = { journal: int -> int, nextJ: int, iss: int }
-  type Worker = { qJ: List[Op], qI: List[Op], staged: List[Rep], lockI: int, closed: bool }
-  type Js = { out: List[Op], unknown: Set[Op], issuing: bool, nextOp: int, closing: bool, closeResult: str }
-  type Obs = { acked: Set[int], escaped: Set[int], published: Set[int], closeFailed: bool }
+  type Worker = { qJ: List[Op], qI: List[Op], staged: List[Rep], lockI: int, closed: bool, resv: bool }
+  type Js = { out: List[Op], unknown: Set[Op], issuing: bool, nextOp: int, closing: bool, closeResult: str,
+              resvS: int, resvForeign: bool }
+  type Obs = { acked: Set[int], escaped: Set[int], published: Set[int], closeFailed: bool, torn: bool, checked: bool }
 
   var mode: str
   var d: Durable
@@ -70,12 +78,14 @@ module durableOffThread {
   var crashes: int
 
   pure val NO_LOCK = -1
-  pure val freshWorker: Worker = { qJ: List(), qI: List(), staged: List(), lockI: NO_LOCK, closed: false }
+  pure val freshWorker: Worker = { qJ: List(), qI: List(), staged: List(), lockI: NO_LOCK, closed: false, resv: false }
   pure def freshJs(firstOp: int): Js =
-    { out: List(), unknown: Set(), issuing: false, nextOp: firstOp, closing: false, closeResult: "" }
+    { out: List(), unknown: Set(), issuing: false, nextOp: firstOp, closing: false, closeResult: "", resvS: -1, resvForeign: false }
 
   pure def inJournal(dd: Durable, m: int): bool = 0.to(JSEQ - 1).exists(j => dd.journal.get(j) == m)
   pure def journalKind(k: str): bool = k == "append" or k == "read" or k == "write"
+  pure def reservationKind(k: str): bool = k == "acquire" or k == "check" or k == "release"
+  pure def storeKind(k: str): bool = journalKind(k) or reservationKind(k)
   pure def carries(ops: Set[Op], m: int): bool = ops.exists(o => journalKind(o.k) and o.m == m)
   pure def listToSet(l: List[Op]): Set[Op] = l.foldl(Set(), (s, o) => s.union(Set(o)))
   pure def indexOf(l: List[Op], id: int): int = l.indices().fold(-1, (acc, i) => if (l[i].id == id) i else acc)
@@ -87,7 +97,7 @@ module durableOffThread {
     w' = freshWorker,
     ch' = List(),
     js' = freshJs(0),
-    obs' = { acked: Set(), escaped: Set(), published: Set(), closeFailed: false },
+    obs' = { acked: Set(), escaped: Set(), published: Set(), closeFailed: false, torn: false, checked: false },
     session' = 0,
     crashes' = 0,
   }
@@ -96,6 +106,7 @@ module durableOffThread {
   action initSplitTxn = initWith("splitTxn")
   action initFifoMatch = initWith("fifoMatch")
   action initSwallowClose = initWith("swallowClose")
+  action initCheckCached = initWith("checkCached")
 
   // ---- JS thread -------------------------------------------------------------------------------
 
@@ -131,6 +142,51 @@ module durableOffThread {
     all {
       w' = w.with("qJ", w.qJ.append(op)),
       js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1).with("closing", true),
+    },
+    mode' = mode, d' = d, ch' = ch, obs' = obs, session' = session, crashes' = crashes,
+  }
+
+  // ---- read reservation (S1): a worker capability; the JS thread holds a session-scoped id ----
+  pure def outstanding(l: List[Op], k: str): bool = l.indices().exists(i => l[i].k == k)
+  action jsAcquire: bool = all {
+    not(js.closing), js.nextOp < MAX_OPS, js.resvS == -1, not(outstanding(js.out, "acquire")),
+    val op = { id: js.nextOp, k: "acquire", m: 0, q: 0 }
+    all {
+      w' = w.with("qJ", w.qJ.append(op)),
+      js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1),
+    },
+    mode' = mode, d' = d, ch' = ch, obs' = obs, session' = session, crashes' = crashes,
+  }
+  // check(): a message running today's native check on the worker connection. A dead session's
+  // capability is poisoned: it never answers ok and the room drops it. (Mutant: answered locally.)
+  action jsCheck: bool = all {
+    js.resvS != -1, js.nextOp < MAX_OPS, not(outstanding(js.out, "check")), not(outstanding(js.out, "release")),
+    if (mode == "checkCached") all {
+      // The room's reads under its "held" reservation see the actual durable state.
+      obs' = obs.with("checked", true).with("torn", obs.torn or (inJournal(d, FOREIGN) != js.resvForeign)),
+      w' = w, js' = js,
+    } else if (js.resvS != session) all {
+      js' = js.with("resvS", -1), w' = w, obs' = obs,
+    } else all {
+      val op = { id: js.nextOp, k: "check", m: 0, q: 0 }
+      all {
+        w' = w.with("qJ", w.qJ.append(op)),
+        js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1),
+        obs' = obs,
+      }
+    },
+    mode' = mode, d' = d, ch' = ch, session' = session, crashes' = crashes,
+  }
+  action jsRelease: bool = all {
+    js.resvS != -1, js.nextOp < MAX_OPS, not(outstanding(js.out, "release")),
+    if (js.resvS != session) all {
+      js' = js.with("resvS", -1), w' = w,
+    } else all {
+      val op = { id: js.nextOp, k: "release", m: 0, q: 0 }
+      all {
+        w' = w.with("qJ", w.qJ.append(op)),
+        js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1),
+      }
     },
     mode' = mode, d' = d, ch' = ch, obs' = obs, session' = session, crashes' = crashes,
   }
@@ -172,6 +228,18 @@ module durableOffThread {
       w' = w,
       js' = js.with("out", rest).with("issuing", false),
       obs' = (if (rep.ok) obs.with("published", obs.published.union(Set(op.m))) else obs),
+    } else if (op.k == "acquire") all {
+      w' = w,
+      js' = (if (rep.ok) js.with("out", rest).with("resvS", rep.s).with("resvForeign", rep.q == 1) else js.with("out", rest)),
+      obs' = obs,
+    } else if (op.k == "check") all {
+      w' = w,
+      js' = js.with("out", rest),
+      obs' = (if (rep.ok) obs.with("checked", true).with("torn", obs.torn or ((rep.q == 1) != js.resvForeign)) else obs),
+    } else if (op.k == "release") all {
+      w' = w,
+      js' = js.with("out", rest).with("resvS", -1),
+      obs' = obs,
     } else all {
       // close
       w' = w,
@@ -209,19 +277,28 @@ module durableOffThread {
       (if (op.q < JSEQ)
          (dd.with("journal", dd.journal.set(op.q, op.m)).with("nextJ", if (dd.nextJ > op.q) dd.nextJ else op.q + 1), true, 0)
        else (dd, false, 0))
-    else (dd, true, 0) // close: no row change
+    else (dd, true, 0) // close and reservation operations: no row change
 
   action wRunJWith(closeFails: bool): bool = all {
     w.qJ.length() > 0,
     val op = w.qJ.head()
     val r = journalEffect(d, op, w.closed)
     val isClose = op.k == "close"
-    val ok = if (isClose) not(w.closed) and not(closeFails) else r._2
+    val foreignNow = if (inJournal(d, FOREIGN)) 1 else 0
+    // acquire takes the native writer (BEGIN IMMEDIATE on the worker connection); check runs the native
+    // check (ok only while this worker holds it); release (and close, which joins it) gives it back.
+    val ok = if (isClose) not(w.closed) and not(closeFails)
+             else if (op.k == "acquire") not(w.closed) and not(w.resv)
+             else if (op.k == "check") not(w.closed) and w.resv
+             else if (op.k == "release") true
+             else r._2
+    val resv = if (op.k == "acquire") (w.resv or ok) else if (op.k == "release" or isClose) false else w.resv
     all {
       d' = r._1,
       w' = w.with("qJ", w.qJ.tail())
-            .with("staged", w.staged.append({ id: op.id, k: "done", s: session, m: op.m, q: r._3, ok: ok }))
-            .with("closed", w.closed or isClose),
+            .with("staged", w.staged.append({ id: op.id, k: "done", s: session, m: op.m,
+                                              q: if (reservationKind(op.k)) foreignNow else r._3, ok: ok }))
+            .with("closed", w.closed or isClose).with("resv", resv),
       obs' = (if (isClose and not(w.closed) and closeFails) obs.with("closeFailed", true) else obs),
     },
     mode' = mode, ch' = ch, js' = js, session' = session, crashes' = crashes,
@@ -269,7 +346,7 @@ module durableOffThread {
 
   // Another process commits a journal row; native exclusion: worker operations are atomic steps.
   action foreignAppend: bool = all {
-    not(inJournal(d, FOREIGN)), d.nextJ < JSEQ,
+    not(inJournal(d, FOREIGN)), d.nextJ < JSEQ, not(w.resv),
     d' = d.with("journal", d.journal.set(d.nextJ, FOREIGN)).with("nextJ", d.nextJ + 1),
     mode' = mode, w' = w, ch' = ch, js' = js, obs' = obs, session' = session, crashes' = crashes,
   }
@@ -299,7 +376,7 @@ module durableOffThread {
   action step = any {
     nondet m = MOVES.oneOf() jsAppend(m),
     nondet b = BYTES.oneOf() jsAdmit(b),
-    jsClose, jsResolveUnknown, jsHandle,
+    jsClose, jsResolveUnknown, jsHandle, jsAcquire, jsCheck, jsRelease,
     wRunJ, wRunI, wPost, foreignAppend,
     workerCrash, processCrash,
   }
@@ -313,9 +390,11 @@ module durableOffThread {
   val journalUnique = MOVES.forall(m => 0.to(JSEQ - 1).forall(i => 0.to(JSEQ - 1).forall(j =>
     i == j or d.journal.get(i) != m or d.journal.get(j) != m)))
   val noLostCloseFailure = not(js.closeResult == "ok" and obs.closeFailed)
-  val closeJoins = js.closeResult == "ok" implies js.out.indices().forall(i => not(journalKind(js.out[i].k)))
+  val closeJoins = js.closeResult == "ok" implies js.out.indices().forall(i => not(storeKind(js.out[i].k)))
+  val reservedExcludes = not(obs.torn)
   val safety = and {
     ackedDurable, escapedBound, noDoubleIssue, publishedDurable, journalUnique, noLostCloseFailure, closeJoins,
+    reservedExcludes,
   }
 
   // Witnesses (reachability of the interesting outcomes under the sound proxy).
@@ -323,6 +402,7 @@ module durableOffThread {
   val ackedBothWitness = obs.acked == MOVES
   val resumedAfterCrashWitness = crashes > 0 and obs.published != Set()
   val closeFailureSurfacedWitness = js.closeResult == "failed"
+  val checkedWitness = obs.checked and crashes > 0
 
   // ---- runs ----------------------------------------------------------------------------------------
 
@@ -357,6 +437,18 @@ module durableOffThread {
     .then(jsHandle).then(wRunJWith(false)).expect(obs.acked == Set(1) and not(ackedDurable))
   run fifoMatchSignsUnboundTest = initFifoMatch.then(jsAdmit(1)).then(jsAppend(1)).then(wRunJWith(false)).then(wPost)
     .then(jsHandle).expect(not(escapedBound))
+  // S1: a reservation held in the worker excludes the foreign writer; its check proves it.
+  run reservationCheckedTest = init.then(jsAcquire).then(wRunJWith(false)).then(wPost).then(jsHandle).then(jsCheck)
+    .then(wRunJWith(false)).then(wPost).then(jsHandle)
+    .expect(obs.checked and js.resvS == 0 and w.resv and safety)
+  // The worker dies holding it: teardown releases the lock, the foreign writer lands, and the dead
+  // session's capability is poisoned (never checked ok); a fresh acquire holds the new state.
+  run deadReservationPoisonedTest = init.then(jsAcquire).then(wRunJWith(false)).then(wPost).then(jsHandle)
+    .then(workerCrash).then(foreignAppend).then(jsCheck).then(jsAcquire).then(wRunJWith(false)).then(wPost).then(jsHandle)
+    .then(jsCheck).then(wRunJWith(false)).then(wPost).then(jsHandle)
+    .expect(obs.checked and js.resvS == 1 and js.resvForeign and safety)
+  run checkCachedTornTest = initCheckCached.then(jsAcquire).then(wRunJWith(false)).then(wPost).then(jsHandle)
+    .then(workerCrash).then(foreignAppend).then(jsCheck).expect(not(reservedExcludes))
   run swallowCloseLosesFailureTest = initSwallowClose.then(jsClose).then(wRunJWith(true)).then(wPost).then(jsHandle)
     .expect(not(noLostCloseFailure))
 }

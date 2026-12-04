@@ -92,7 +92,9 @@ class DurableHost {
 	readonly worker: Worker;
 	readonly ready: Promise<string>;
 	dead: DurableHostUnknownOutcomeError | undefined;
-	statistics = { posted: 0, received: 0, crossings: 0, drops: 0 };
+	/** Messages each way, function crossings, and the JS thread's own time posting (image encode plus
+	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 190). */
+	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0 };
 	private nextId = 1;
 	private inFlight = 0;
 	private readonly pending = new Map<number, Pending>();
@@ -189,8 +191,10 @@ class DurableHost {
 			this.pending.set(id, { resolve, reject, rows });
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
 			if (rows !== undefined) rows.inflight++;
+			const sent = performance.now();
 			try {
 				send(id);
+				this.statistics.postMs += performance.now() - sent;
 			} catch (error) {
 				this.pending.delete(id);
 				this.settled(rows);
@@ -231,6 +235,15 @@ class DurableHost {
 	}
 
 	private onReply(message: ReplyMessage): void {
+		const taken = performance.now();
+		try {
+			this.takeReply(message);
+		} finally {
+			this.statistics.replyMs += performance.now() - taken;
+		}
+	}
+
+	private takeReply(message: ReplyMessage): void {
 		this.statistics.received++;
 		const pending = this.pending.get(message.id);
 		if (pending === undefined) return;
@@ -351,7 +364,9 @@ export async function terminateDurableHost(): Promise<void> {
 }
 
 /** Test and measurement seam: message counts of the current host and the module its worker runs. */
-export async function durableHostStatistics(): Promise<Readonly<{ posted: number; received: number; crossings: number; drops: number; workerUrl: string }>> {
+export async function durableHostStatistics(): Promise<
+	Readonly<{ posted: number; received: number; crossings: number; drops: number; postMs: number; replyMs: number; workerUrl: string }>
+> {
 	const target = host();
 	const workerUrl = await target.ready;
 	return Object.freeze({ ...target.statistics, workerUrl });

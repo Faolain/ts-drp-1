@@ -11987,7 +11987,10 @@
 						"ackBeforeDurableUnboundSignatureTest",
 						"splitTxnLosesAckedMoveTest",
 						"fifoMatchSignsUnboundTest",
-						"swallowCloseLosesFailureTest"
+						"swallowCloseLosesFailureTest",
+						"reservationCheckedTest",
+						"deadReservationPoisonedTest",
+						"checkCachedTornTest"
 					],
 					"checks": [
 						{
@@ -12000,7 +12003,8 @@
 								"publishedWitness",
 								"ackedBothWitness",
 								"resumedAfterCrashWitness",
-								"closeFailureSurfacedWitness"
+								"closeFailureSurfacedWitness",
+								"checkedWitness"
 							],
 							"maxSteps": 25,
 							"claim": "durable stores on a worker thread: no un-durable commit is acknowledged, published or signed over; no double issue or double apply; close failures surface (C1); crash at any step"
@@ -12058,6 +12062,15 @@
 							],
 							"maxSteps": 25,
 							"claim": "a native close failure is reported as a clean close"
+						},
+						{
+							"kind": "violate",
+							"init": "initCheckCached",
+							"invariants": [
+								"reservedExcludes"
+							],
+							"maxSteps": 25,
+							"claim": "S1 (row 190): a read reservation's check() answered on the JS thread from its capability id instead of the worker's native check: after a worker death released the lock, a foreign write lands under a held reservation"
 						},
 						{
 							"kind": "verify",
