@@ -154,16 +154,8 @@
 				"allowanceBytes": 1958,
 				"windowBytes": 32000,
 				"allocations": [
-					[
-						"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-						16000,
-						0
-					],
-					[
-						"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-						16000,
-						0
-					]
+					["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 16000, 0],
+					["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 16000, 0]
 				]
 			}
 		},
@@ -189,16 +181,8 @@
 								"allowanceBytes": 1958,
 								"windowBytes": 32000,
 								"allocations": [
-									[
-										"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-										16000,
-										0
-									],
-									[
-										"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-										16000,
-										0
-									]
+									["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 16000, 0],
+									["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 16000, 0]
 								]
 							}
 						}
@@ -254,7 +238,7 @@
 						"version": 1,
 						"entries": [
 							{
-								"logicalTime": 0,
+								"logicalTime": -0,
 								"operation": {
 									"action": "message",
 									"clientOperationId": "batch-0",
@@ -290,16 +274,8 @@
 						"allowanceBytes": 1958,
 						"windowBytes": 32000,
 						"allocations": [
-							[
-								"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-								16000,
-								0
-							],
-							[
-								"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-								16000,
-								0
-							]
+							["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 16000, 0],
+							["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 16000, 0]
 						]
 					}
 				}
