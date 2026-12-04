@@ -16,6 +16,11 @@
 // the book pays the summed length of the pushed carriers. Each fresh book still pays the full amount (G22: the same
 // amount from the carried byte length of an immutable, content-bound carrier; no refund).
 //
+// Uses: protected, one native reader ref (ref) and one snapshot scope (scope); each use holds the ref or scope or not,
+// and a merge adds what the entry lacks (or). The one-ref/one-scope domain is the book's dedupe law in miniature: a
+// second equal ref or scope adds nothing, exactly as the set union over {ref 0} and {scope 0} did; booleans keep
+// Apalache's encoding small enough for the 12-step verify.
+//
 // Contents are small integers: 0 and 1 have length 1, 2 and 3 length 2 (equal length is never identity), DETACHED
 // has length 0 (a detached or shrunk buffer). Two carriers, two source blobs; the reader returns the source blobs in
 // either order (a quote whose reader differs is refused upstream by sameSourceReader in every mode).
@@ -44,8 +49,8 @@
 // reaches its last state within 7 non-stutter steps (the diameter); the bounded verify's 12 steps cover every reachable
 // state. The nightly hold simulation (5000 x 20) takes ~950 s on a boat box (2026-12-04), so it names its own timeout.
 module creatorOrdinaryCarriedCharge {
-  type Use = { prot: bool, refs: Set[int], scopes: Set[int] }
-  type Entry = { v: int, prot: bool, refs: Set[int], scopes: Set[int] }
+  type Use = { prot: bool, ref: bool, scope: bool }
+  type Entry = { v: int, prot: bool, ref: bool, scope: bool }
 
   pure val NONE = -1
   pure val DETACHED = 4
@@ -64,19 +69,19 @@ module creatorOrdinaryCarriedCharge {
     values.foldl({ i: 0, f: NONE }, (acc, x) => { i: acc.i + 1, f: if ((acc.f == NONE) and (x == v)) acc.i else acc.f }).f
 
   pure def mergeUse(e: Entry, u: Use): Entry =
-    { v: e.v, prot: (e.prot or u.prot), refs: e.refs.union(u.refs), scopes: e.scopes.union(u.scopes) }
+    { v: e.v, prot: (e.prot or u.prot), ref: (e.ref or u.ref), scope: (e.scope or u.scope) }
 
   // The book's charge(): an equal entry (equal length AND equal bytes) takes the use; otherwise a new entry.
   pure def chargeOne(book: List[Entry], v: int, u: Use): List[Entry] =
     val i = firstEntry(book, v)
-    if (i == NONE) book.append({ v: v, prot: u.prot, refs: u.refs, scopes: u.scopes })
+    if (i == NONE) book.append({ v: v, prot: u.prot, ref: u.ref, scope: u.scope })
     else book.replaceAt(i, mergeUse(book[i], u))
 
-  pure val OBS: Use = { prot: false, refs: Set(), scopes: Set() }
+  pure val OBS: Use = { prot: false, ref: false, scope: false }
 
   // A fresh book: the reader's blobs (protected), then the journal control as an observation.
   pure def initialBook(blobs: List[int], control: int): List[Entry] =
-    val b = blobs.foldl(List(), (acc, v) => acc.append({ v: v, prot: true, refs: Set(), scopes: Set() }))
+    val b = blobs.foldl(List(), (acc, v) => acc.append({ v: v, prot: true, ref: false, scope: false }))
     if (control == NONE) b else chargeOne(b, control, OBS)
 
   pure val NC = 2   // carriers per source (and blobs per source)
@@ -111,7 +116,7 @@ module creatorOrdinaryCarriedCharge {
         else if (pFirst[i] != NONE) st.at[pFirst[i]]
         else NONE
       if (tgt == NONE)
-        { book: st.book.append({ v: bv[i], prot: cu[i].prot, refs: cu[i].refs, scopes: cu[i].scopes }),
+        { book: st.book.append({ v: bv[i], prot: cu[i].prot, ref: cu[i].ref, scope: cu[i].scope }),
           at: st.at.append(st.book.length()) }
       else
         { book: st.book.replaceAt(tgt, if (m == "skippedUses") st.book[tgt] else mergeUse(st.book[tgt], cu[i])),
@@ -137,7 +142,7 @@ module creatorOrdinaryCarriedCharge {
 
   action initWith(m: str): bool = all {
     mode' = m, captured' = List(0, 2), borrowed' = List(0, 2),
-    uses' = List({ prot: true, refs: Set(), scopes: Set() }, { prot: false, refs: Set(0), scopes: Set() }),
+    uses' = List({ prot: true, ref: false, scope: false }, { prot: false, ref: true, scope: false }),
     sourceBlobs' = List(0, 3), sources' = 1, planCopy' = List(0, 2),
     pFirst' = planFirst(List(0, 2)), pBlob' = planBlob(List(0, 2), List(0, 3)),
     lastBook' = List(), lastValid' = false, quotes' = 0, writes' = 0,
@@ -163,9 +168,9 @@ module creatorOrdinaryCarriedCharge {
     nondet c0 = CONTENTS.oneOf() nondet c1 = CONTENTS.oneOf()
     nondet b0 = CONTENTS.oneOf() nondet b1 = CONTENTS.oneOf()
     nondet p0 = Set(true, false).oneOf() nondet p1 = Set(true, false).oneOf()
-    nondet r0 = Set(Set(), Set(0)).oneOf() nondet r1 = Set(Set(), Set(0)).oneOf()
-    nondet s0 = Set(Set(), Set(0)).oneOf() nondet s1 = Set(Set(), Set(0)).oneOf()
-    newSourceWith(c0, c1, { prot: p0, refs: r0, scopes: s0 }, { prot: p1, refs: r1, scopes: s1 }, b0, b1)
+    nondet r0 = Set(true, false).oneOf() nondet r1 = Set(true, false).oneOf()
+    nondet s0 = Set(true, false).oneOf() nondet s1 = Set(true, false).oneOf()
+    newSourceWith(c0, c1, { prot: p0, ref: r0, scope: s0 }, { prot: p1, ref: r1, scope: s1 }, b0, b1)
   }
 
   // Someone writes one of the source's borrowed carrier objects (a new content, or a detached buffer).
@@ -220,13 +225,13 @@ module creatorOrdinaryCarriedCharge {
     .expect(quoteSound and amountEqual and (charged(lastBook) == 5) and (lastBook.length() == 3))
   run fixReversedReaderTest = init.then(quoteWith(NONE, true)).expect(quoteSound and amountEqual)
   run fixControlEqualsCarrierTest = init.then(quoteWith(2, false))
-    .expect(quoteSound and amountEqual and (lastBook.length() == 3) and lastBook[2].refs.contains(0))
+    .expect(quoteSound and amountEqual and (lastBook.length() == 3) and lastBook[2].ref)
   run fixControlChangesTest = init.then(quoteWith(1, false)).then(quoteWith(2, true)).then(quoteWith(NONE, false))
     .expect(quoteSound and amountEqual and workBounded)
   run fixWriteDoesNotReachPlanTest = init.then(writeCarrier(1, DETACHED)).then(quoteWith(NONE, false))
     .expect(quoteSound and amountEqual)
   run fixDuplicateCarriersTest = init
-    .then(newSourceWith(2, 2, { prot: false, refs: Set(0), scopes: Set() }, { prot: true, refs: Set(), scopes: Set(0) }, 1, 1))
+    .then(newSourceWith(2, 2, { prot: false, ref: true, scope: false }, { prot: true, ref: false, scope: true }, 1, 1))
     .then(quoteWith(2, true))
     .expect(quoteSound and amountEqual and workBounded)
   run fullPaysEveryQuoteTest = initFull.then(quoteWith(NONE, false)).then(quoteWith(1, false))
