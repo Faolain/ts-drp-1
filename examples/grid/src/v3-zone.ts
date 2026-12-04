@@ -13,6 +13,7 @@ import {
 	type V3RoomMigrationActivationReceipt,
 	type V3RoomMigrationProjection,
 	type V3RoomMigrationRehearsalReceipt,
+	type V3RoomProjectionFoldInput,
 	type V3RoomProjectionInput,
 	type V3RoomRolloverHooks,
 	type V3RoomRolloverPolicy,
@@ -1531,6 +1532,7 @@ export function createV3ZoneApplication(
 	// the same base and an exact prefix of the same frozen accepted-operation records continues it
 	// instead of replaying the whole epoch.
 	let lastFold: ZoneFold | undefined;
+	const folds = new WeakMap<ZoneProjection, ZoneFold>();
 	const resolved = material.catalog.resolve(material.blueprintDigest);
 	// Capture this application's exact resolved entry once. Public catalog/package
 	// readouts cannot mutate these private expected carriers between invocations.
@@ -1637,8 +1639,43 @@ export function createV3ZoneApplication(
 				prior !== undefined || baseBytes === undefined ? undefined : decodeZoneState(baseBytes, kernel);
 			const fold = foldZone(input.currentEpochOperations, kernel, base, prior, baseBytes);
 			lastFold = fold;
-			return zoneProjection([...fold.acceptedDigests], fold.state);
+			const projection = zoneProjection([...fold.acceptedDigests], fold.state);
+			folds.set(projection, fold);
+			return projection;
 		},
+		// P1 (docs/realtime-latency/tracks/51-p1-projection-fold): the projection is a left fold of the epoch's
+		// operations, so one step continues the fold that produced `projection` (kept beside it), applying only the new
+		// operations. The continued fold is also the memo a later full projection of the same rows continues
+		// (the presentation overlay's rows). For a projection this instance did not produce, the step continues from the
+		// state and accepted digests the projection itself carries, exactly as a fold from a decoded base does.
+		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<ZoneProjection>) => {
+			const kept = folds.get(input.projection);
+			const prior = kept ?? carriedFold(input.projection);
+			const continued = foldZone([...prior.operations, ...input.operations], kernel, undefined, prior, prior.baseBytes);
+			const fold = prior.continuable ? continued : Object.freeze({ ...continued, continuable: false });
+			if (kept !== undefined) lastFold = fold;
+			const projection = zoneProjection([...fold.acceptedDigests], fold.state);
+			folds.set(projection, fold);
+			return projection;
+		},
+	});
+}
+
+/** A fold record for a projection with no kept fold: its own state and accepted digests, never continuable. */
+function carriedFold(projection: ZoneProjection): ZoneFold {
+	return Object.freeze({
+		baseBytes: undefined,
+		operations: Object.freeze([]),
+		acceptedDigests: new Set(projection.acceptedDigests),
+		state: {
+			version: 2,
+			creatorAuthor: projection.creatorAuthor,
+			creatorPeerId: projection.creatorPeerId,
+			blocks: projection.blocks,
+			outcomes: projection.outcomes,
+			roster: projection.roster,
+		},
+		continuable: false,
 	});
 }
 
