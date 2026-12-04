@@ -3,11 +3,12 @@ import {
 	createJournalRetirementImageCapture,
 	type JournalRetirementCapturedFrame,
 	journalRetirementImageOfCapturedFrames,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	type LiveJournalRetirementImage,
 	type LiveJournalScope,
 } from "@ts-drp/live-journal";
 
 import { type JournalImageEntry, type JournalImageRowKey, journalImageRowKey } from "./journal-image-memo.js";
-import type { DerivedResidual } from "./journal-residual-image.js";
 
 // The live journal's retirement image after our own append (delta program Q1, under D-Q;
 // packages/storage-node/formal/journal-own-append-image.qnt).
@@ -30,6 +31,13 @@ import type { DerivedResidual } from "./journal-residual-image.js";
 //
 // What is carried is G11's form plus row 91's own-write delta, not cached state (golden-path-guarantees.md:90).
 // Debug mode (TS_DRP_DEBUG_QUOTE_STATE=1) also captures every derived image in full and refuses any divergence.
+
+/** The rows, frames (undefined over the frames' ceiling) and image after an own append. */
+export type OwnAppendImage = Readonly<{
+	rows: readonly JournalImageRowKey[];
+	frames: readonly Uint8Array[] | undefined;
+	image: LiveJournalRetirementImage;
+}>;
 
 /** Work counts of own-append image derivation in this process. Measurement only, never authority. */
 export interface JournalOwnAppendImageCounts {
@@ -113,14 +121,16 @@ export function scopeRowHasMembership(
  * @param acceptedRow - The appended accepted row, captured exactly as a scan captures it.
  * @returns The post-append rows, frames and image, or undefined when the entry has no frames, a written scope row is
  * not exactly one of its rows, the accepted row's key is already present, a key cannot be ordered, or a frame is not
- * of the capture's exact shape (the caller then captures in full).
+ * of the capture's exact shape (the caller then captures in full). The frames are kept only while their total is
+ * within the frames' byte ceiling, as a frameless capture keeps them; over it they are undefined (a framed point read
+ * then captures, and refuses, as before).
  */
 export function deriveOwnAppend(
 	entry: Readonly<JournalImageEntry>,
 	scope: LiveJournalScope,
 	scopeRows: readonly Readonly<Record<string, unknown>>[],
 	acceptedRow: Readonly<Record<string, unknown>>
-): DerivedResidual | undefined {
+): OwnAppendImage | undefined {
 	const frames = entry.frames;
 	if (frames === undefined || frames.length !== entry.rows.length) return undefined;
 	const acceptedKey = [scope.objectId, scope.epoch, scope.anchorDigest, acceptedRow.journal_sequence];
@@ -197,5 +207,12 @@ export function deriveOwnAppend(
 	const image = journalRetirementImageOfCapturedFrames(captured);
 	if (image === undefined) return undefined;
 	ownAppendWork.derived++;
-	return Object.freeze({ rows: Object.freeze(rows), frames: Object.freeze(kept), image });
+	// Frames have their own byte ceiling (createJournalRetirementImageCapture): a capture over it keeps none.
+	let frameBytes = 0;
+	for (const bytes of kept) frameBytes += bytes.byteLength;
+	return Object.freeze({
+		rows: Object.freeze(rows),
+		frames: frameBytes <= LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes ? Object.freeze(kept) : undefined,
+		image,
+	});
 }

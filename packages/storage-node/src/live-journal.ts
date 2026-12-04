@@ -725,26 +725,41 @@ function deriveOwnAppendEntry(
 	const derived = deriveOwnAppend(verified, scope, scopeRows, capturedImageRow("accepted_entries", acceptedRow));
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
-		const frames: Uint8Array[] = [];
-		const full = captureRetirementImage(
-			database,
-			scope.objectId,
-			new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
-			undefined,
-			frames,
-			true,
-			undefined
-		);
+		// Exactly the full capture the append would otherwise take (retirementImage's frameless capture): it keeps
+		// the frames, or none when they are over their own ceiling.
+		const full = (frames: Uint8Array[] | undefined): LiveJournalRetirementImage =>
+			captureRetirementImage(
+				database,
+				scope.objectId,
+				new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
+				undefined,
+				frames,
+				false,
+				undefined
+			);
+		let frames: Uint8Array[] | undefined = [],
+			image: LiveJournalRetirementImage;
+		try {
+			image = full(frames);
+		} catch (error) {
+			if (!(error instanceof Error) || error.message !== "retirement-fenced") throw error;
+			frames = undefined;
+			image = full(undefined);
+		}
+		const kept = derived.frames;
 		if (
-			full.imageDigest !== derived.image.imageDigest ||
-			full.scopeCount !== derived.image.scopeCount ||
-			full.rowCount !== derived.image.rowCount ||
-			full.byteCharge !== derived.image.byteCharge ||
-			frames.length !== derived.frames.length ||
-			frames.some((frame, index) => {
-				const kept = derived.frames[index];
-				return kept === undefined || !sameBytes(frame, kept);
-			})
+			image.imageDigest !== derived.image.imageDigest ||
+			image.scopeCount !== derived.image.scopeCount ||
+			image.rowCount !== derived.image.rowCount ||
+			image.byteCharge !== derived.image.byteCharge ||
+			(frames === undefined) !== (kept === undefined) ||
+			(frames !== undefined &&
+				kept !== undefined &&
+				(frames.length !== kept.length ||
+					frames.some((frame, index) => {
+						const other = kept[index];
+						return other === undefined || !sameBytes(frame, other);
+					})))
 		)
 			throw new Error("journal own-append image diverged from a full native capture");
 		countOwnAppendCrossCheck();
