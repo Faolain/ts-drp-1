@@ -40,9 +40,9 @@ async function directory(label: string): Promise<string> {
 	directories.push(created);
 	return created;
 }
-function must<T>(result: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false }>): T {
+function must<R extends Readonly<{ ok: boolean }>>(result: R): R extends Readonly<{ ok: true; value: infer V }> ? V : Extract<R, { ok: true }> {
 	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
-	return result.value;
+	return ("value" in result ? result.value : result) as never;
 }
 const material = anchorMaterial(0);
 type AnchorScope = typeof material.scope;
