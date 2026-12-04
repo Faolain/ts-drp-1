@@ -93,6 +93,7 @@ function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> 
  */
 export class SqliteNativeReadReservationOwner {
 	#held?: NativeReadReservation;
+	#provenNow?: () => object | undefined;
 	#idle?: Readonly<{ database: DatabaseSync; dev: number; ino: number }>;
 	#closed = false;
 	#close?: Promise<void>;
@@ -111,6 +112,22 @@ export class SqliteNativeReadReservationOwner {
 	current(): NativeReadReservation | undefined {
 		this.session?.assertCurrent();
 		return this.#closed ? undefined : this.#held;
+	}
+
+	/**
+	 * The current hold's token when its first check proved it and its native transaction is open now (no statement:
+	 * the connection's transaction state), for per-hold proofs of the store's own reads (HeldRevision, delta Q5).
+	 * Synchronous; the caller uses it before any await.
+	 * @returns The hold token, or undefined (no hold, unproven, released, lost, closed or a stale session).
+	 */
+	heldProof(): object | undefined {
+		if (this.#closed) return undefined;
+		try {
+			this.session?.assertCurrent();
+		} catch {
+			return undefined;
+		}
+		return this.#provenNow?.();
 	}
 
 	/**
@@ -184,6 +201,7 @@ export class SqliteNativeReadReservationOwner {
 					}
 				releaseWriter?.();
 				if (this.#held === held) this.#held = undefined;
+				if (this.#provenNow === provenNow) this.#provenNow = undefined;
 				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
 				if (!failures.length) joined?.();
 				if (failures.length) {
@@ -217,7 +235,12 @@ export class SqliteNativeReadReservationOwner {
 			},
 			release,
 		});
+		// The hold's token for per-hold proofs of the store's own reads: only while this hold's first check proved it,
+		// it is neither released nor lost, and its native transaction is open now (heldProof, HeldRevision).
+		const provenNow = (): object | undefined =>
+			!released && active && proven && nativeTransactionOpen(database) === true ? held : undefined;
 		this.#held = held;
+		this.#provenNow = provenNow;
 		try {
 			if (nativeWriterHeld(this.filename)) {
 				// Another private writer in this thread holds across awaits; BEGIN IMMEDIATE would sleep it out.
