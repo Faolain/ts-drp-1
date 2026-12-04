@@ -68,6 +68,12 @@ const CREATOR_MOVES = Number(env.PERMOVE_CREATOR_MOVES ?? 1);
 const APP = (env.PERMOVE_APP ?? "grid") as AppKind;
 const TIMING = env.PERMOVE_TIMING === "1";
 const ASSERT = !TIMING && (env.PERMOVE_ASSERT ?? "1") === "1";
+// TS_DRP_DEBUG_QUOTE_STATE=1 (row 136's debug mode) deliberately captures every derived journal image and reads
+// every carried issuance row set in full, to cross-check them, so it encodes and hashes far more per move than the
+// shipped path (box 1, ef21705ad: 445,125 bytes encoded per Writer move against 320,000). Only in that mode, and
+// only for the canonical encode and hash volume bounds, the ceilings below are not asserted: they bound the
+// shipped path, not the cross-check. Every other bound, and every bound in normal mode, is unchanged.
+const DEBUG_QUOTE_STATE = env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 
 // Budgets per steady Writer move (writer.issue + creator.admit), early window (moves 8-23). Base
 // 89426d0a, exact and identical across runs: SELECT 779, read transactions 72, write transactions 13
@@ -435,25 +441,30 @@ it("per steady move (rollover off): bounded SQLite statements, transactions, pre
 		.soft(e.rolledBackWrites, "rolled-back write transactions per Writer move")
 		.toBeLessThanOrEqual(BUDGET.rolledBackWrites);
 	expect.soft(e.prepares, "statement prepares per Writer move").toBeLessThanOrEqual(BUDGET.prepares);
-	expect.soft(e.encodes, "canonical encodes per Writer move").toBeLessThanOrEqual(BUDGET.encodes);
-	expect.soft(e.encodedBytes, "canonical bytes encoded per Writer move").toBeLessThanOrEqual(BUDGET.encodedBytes);
+	if (!DEBUG_QUOTE_STATE) {
+		expect.soft(e.encodes, "canonical encodes per Writer move").toBeLessThanOrEqual(BUDGET.encodes);
+		expect.soft(e.encodedBytes, "canonical bytes encoded per Writer move").toBeLessThanOrEqual(BUDGET.encodedBytes);
+	}
 	expect.soft(e.decodedBytes, "canonical bytes decoded per Writer move").toBeLessThanOrEqual(BUDGET.decodedBytes);
 	expect.soft(e.rows, "SQLite rows read per Writer move").toBeLessThanOrEqual(BUDGET.rows);
-	expect.soft(e.hashedBytes, "bytes hashed per Writer move").toBeLessThanOrEqual(BUDGET.hashedBytes);
+	if (!DEBUG_QUOTE_STATE)
+		expect.soft(e.hashedBytes, "bytes hashed per Writer move").toBeLessThanOrEqual(BUDGET.hashedBytes);
 	expect.soft(e.verifies, "Ed25519 verifications computed per Writer move").toBeLessThanOrEqual(BUDGET.verifies);
 	const d = deep.writerMove;
 	expect
 		.soft(d.select, "deep-window SELECT per Writer move (history growth)")
 		.toBeLessThanOrEqual(deepCap("select", e.select));
-	expect
-		.soft(d.encodes, "deep-window canonical encodes per Writer move (history growth)")
-		.toBeLessThanOrEqual(deepCap("encodes", e.encodes));
-	expect
-		.soft(d.encodedBytes, "deep-window canonical bytes encoded per Writer move (history growth)")
-		.toBeLessThanOrEqual(deepCap("encodedBytes", e.encodedBytes));
-	expect
-		.soft(d.hashedBytes, "deep-window bytes hashed per Writer move (history growth)")
-		.toBeLessThanOrEqual(deepCap("hashedBytes", e.hashedBytes));
+	if (!DEBUG_QUOTE_STATE) {
+		expect
+			.soft(d.encodes, "deep-window canonical encodes per Writer move (history growth)")
+			.toBeLessThanOrEqual(deepCap("encodes", e.encodes));
+		expect
+			.soft(d.encodedBytes, "deep-window canonical bytes encoded per Writer move (history growth)")
+			.toBeLessThanOrEqual(deepCap("encodedBytes", e.encodedBytes));
+		expect
+			.soft(d.hashedBytes, "deep-window bytes hashed per Writer move (history growth)")
+			.toBeLessThanOrEqual(deepCap("hashedBytes", e.hashedBytes));
+	}
 	expect
 		.soft(d.rows, "deep-window SQLite rows read per Writer move (history growth)")
 		.toBeLessThanOrEqual(deepCap("rows", e.rows));

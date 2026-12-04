@@ -97,6 +97,10 @@ export const ROLE_CASES = Object.freeze([
 	"corruption-release",
 	"no-certificate",
 	"preserve-certificate",
+	"revision-sqlite-proven",
+	"revision-sqlite-foreign-write",
+	"revision-sqlite-reopen",
+	"revision-sqlite-schema",
 ] as const);
 export type RoleCase = (typeof ROLE_CASES)[number];
 export function supported(name: RoleCase, backend: Environment["backend"]): boolean {
@@ -158,7 +162,11 @@ function isGenerationScan(read: Trace["reads"][number]): boolean {
 		!(typeof read.query === "string" && /^\s*PRAGMA\b/iu.test(read.query))
 	);
 }
+// Whole read, or a revision-proven answer equal to what a whole read returns (delta OQ2b: R2 extended to the AHE
+// role read and currency check, coordinator 2026-12-03). The structural checks below hold either way; only a whole
+// read is held to the native recapture evidence.
 function assertWhole(reader: RoleReader, image: Image, trace: Trace): void {
+	const proven = revisionAnswered(trace);
 	const head = nativeHead(image),
 		all = records(image),
 		selected = all.filter(candidate);
@@ -171,7 +179,7 @@ function assertWhole(reader: RoleReader, image: Image, trace: Trace): void {
 			head,
 			selected,
 			image,
-			trace
+			proven ? undefined : trace
 		);
 	} else {
 		const union = new Map(selected.flatMap((g) => g.closure.map((r) => [r.digest, r] as const)));
@@ -184,7 +192,8 @@ function assertWhole(reader: RoleReader, image: Image, trace: Trace): void {
 			);
 		}
 	}
-	assertRecapture(image, trace);
+	if (proven) readOnly(trace);
+	else assertRecapture(image, trace);
 	check(
 		Object.isFrozen(reader) &&
 			Object.isFrozen(reader.head) &&
@@ -208,6 +217,29 @@ function assertWhole(reader: RoleReader, image: Image, trace: Trace): void {
 		),
 		"frozen refs and authentic borrowed bytes"
 	);
+}
+/**
+ * A SQLite answer proven by the connection's exact revision (total_changes, data_version, schema_version): it reads
+ * no row, only the revision statement, in at most one read transaction (none for a currency check).
+ * @param trace - The observed native evidence.
+ * @returns Whether the answer was proven by the revision alone.
+ */
+function revisionAnswered(trace: Trace): boolean {
+	return (
+		trace.writes === 0 &&
+		trace.modes.length <= 1 &&
+		trace.reads.length > 0 &&
+		trace.reads.every((read) => typeof read.query === "string" && /pragma_data_version/iu.test(read.query))
+	);
+}
+/**
+ * A current or stale currency verdict: the whole recapture, or a revision-proven answer (no row read).
+ * @param image - The native image the verdict is about.
+ * @param trace - The observed native evidence.
+ */
+function assertCurrencyEvidence(image: Image, trace: Trace): void {
+	if (revisionAnswered(trace)) readOnly(trace);
+	else assertRecapture(image, trace);
 }
 function assertRecapture(image: Image, trace: Trace): void {
 	readOnly(trace, 1);
@@ -638,7 +670,7 @@ export async function roleRun(name: RoleCase, env: Environment): Promise<Record<
 						originalDigest,
 						releasedByGetter: !!releaseJoin,
 					});
-					assertRecapture(image, result.evidence);
+					assertCurrencyEvidence(image, result.evidence);
 					check(
 						installed &&
 							terminal &&
@@ -777,6 +809,93 @@ export async function roleRun(name: RoleCase, env: Environment): Promise<Record<
 			const reader = must(acquired.value);
 			readers.add(reader);
 			assertWhole(reader, await env.image(), acquired.evidence);
+			if (name.startsWith("revision-sqlite-")) {
+				// R2 on the AHE role read (delta OQ2b). The first acquisition in this process was a whole read
+				// (asserted above). On an unchanged file the currency check and the next acquisition are proven by
+				// the connection's revision and equal what a whole read returns; a foreign write, a reopen and a
+				// schema change each force the whole read.
+				const image = await env.image();
+				const proven = await observe(() => reader.checkCurrency());
+				check(proven.value.ok && proven.value.value.kind === "current", "unchanged currency current");
+				check(
+					revisionAnswered(proven.evidence) && proven.evidence.modes.length === 0,
+					"unchanged currency proven by the connection revision alone"
+				);
+				const again = await observe(() => acquire());
+				const second = must(again.value);
+				readers.add(second);
+				check(revisionAnswered(again.evidence), "unchanged acquisition answered by the connection revision");
+				assertWhole(second, image, again.evidence);
+				if (name === "revision-sqlite-proven") {
+					const blob = second.blobs[0];
+					check(blob, "proven reader lends a blob");
+					blob.bytes.fill(255);
+					const tampered = await observe(() => second.checkCurrency());
+					reason(tampered.value, "READ_STALE_ROLE_VIEW");
+					check(
+						revisionAnswered(tampered.evidence),
+						"the borrowed-carrier sweep, not a whole read, refuses the overwritten carrier"
+					);
+					check((await store.readHead(OTHER)).ok, "caller carrier corruption never poisons");
+				}
+				if (name === "revision-sqlite-foreign-write") {
+					// A foreign commit outside the role image: the revision moves, the image does not.
+					const stray = payload(99);
+					await env.edit({ kind: "blob", digest: ref(stray).digest, bytes: stray, insert: true });
+					const changed = await env.image();
+					const whole = await observe(() => reader.checkCurrency());
+					check(whole.value.ok && whole.value.value.kind === "current", "foreign write outside the image: current");
+					check(!revisionAnswered(whole.evidence), "a foreign write forces the whole currency read");
+					assertRecapture(changed, whole.evidence);
+					const reacquired = await observe(() => acquire());
+					const third = must(reacquired.value);
+					readers.add(third);
+					check(!revisionAnswered(reacquired.evidence), "a foreign write forces the whole acquisition");
+					assertWhole(third, changed, reacquired.evidence);
+					const reproven = await observe(() => reader.checkCurrency());
+					check(
+						reproven.value.ok && revisionAnswered(reproven.evidence),
+						"the whole read that answered current is the new proven revision"
+					);
+				}
+				if (name === "revision-sqlite-schema") {
+					check(env.schemaChange, "sqlite schema change probe");
+					await env.schemaChange();
+					const whole = await observe(() => reader.checkCurrency());
+					check(whole.value.ok && whole.value.value.kind === "current", "schema change, data unchanged: current");
+					check(!revisionAnswered(whole.evidence), "a schema change forces the whole currency read");
+					assertRecapture(await env.image(), whole.evidence);
+					const reacquired = await observe(() => acquire());
+					const third = must(reacquired.value);
+					readers.add(third);
+					check(!revisionAnswered(reacquired.evidence), "a schema change forces the whole acquisition");
+					assertWhole(third, await env.image(), reacquired.evidence);
+					await env.schemaChange();
+				}
+				if (name === "revision-sqlite-reopen") {
+					await close();
+					const reopened = await env.open();
+					try {
+						const opened: unknown = Reflect.get(reopened, "acquireBoundedRecoveryRoleRead");
+						check(typeof opened === "function", "reopened store role read");
+						const fresh = await observe(() =>
+							Reflect.apply(opened as (v: unknown) => Promise<Result<RoleReader>>, reopened, [input()])
+						);
+						const reread = must(fresh.value);
+						readers.add(reread);
+						check(!revisionAnswered(fresh.evidence), "a reopened store reads the whole image");
+						assertWhole(reread, image, fresh.evidence);
+						const current = await observe(() => reread.checkCurrency());
+						check(
+							current.value.ok && revisionAnswered(current.evidence),
+							"the reopened connection proves its own acquisition"
+						);
+						await reread.release();
+					} finally {
+						await reopened.close();
+					}
+				}
+			}
 			if (name === "whole-view" || name === "no-head-capture") {
 				for (const ancestorCount of [0, 2] as const) {
 					if (name === "no-head-capture" && ancestorCount === 2) continue;
@@ -887,7 +1006,7 @@ export async function roleRun(name: RoleCase, env: Environment): Promise<Record<
 					assertWhole(reader, freshImage, result.evidence);
 				} else {
 					reason(result.value, "READ_STALE_ROLE_VIEW");
-					assertRecapture(freshImage, result.evidence);
+					assertCurrencyEvidence(freshImage, result.evidence);
 					await take();
 					check((await store.readHead(OTHER)).ok, "valid stale nonpoisoning");
 				}
@@ -1094,7 +1213,7 @@ export async function roleRun(name: RoleCase, env: Environment): Promise<Record<
 						}
 					);
 					reason(immediate.value, "READ_RELEASED");
-					assertRecapture(await env.image(), immediate.evidence);
+					assertCurrencyEvidence(await env.image(), immediate.evidence);
 					check(
 						stable(immediate.evidence.terminalKinds) === stable(["COMMIT"]),
 						"immediate real native success terminal"

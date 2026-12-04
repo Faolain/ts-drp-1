@@ -485,10 +485,11 @@ export interface V3CreatorCloseRegistration {
 	/** Explicit queued quiescent boundary, never a presign maintenance grant.
 	 * `deferrable` reports an unavailable boundary before entry instead of halting. A deferrable
 	 * consumer may end the boundary after one joined step ("continue", reported "continued"; no
-	 * `after`): the caller then requests the next step's boundary (decision row 118). */
+	 * `after`): the caller then requests the next step's boundary (decision row 118). Such a step
+	 * runs `afterStep` instead, in the same queue slot (decision row 122). */
 	runOrdinaryReadinessMaintenance(snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 		consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete" | "continue">,
-		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
+		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(receivedReceipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */
@@ -3728,6 +3729,11 @@ export async function bindCreatorLiveClose(
 		// per-operation observations. An unsupported template keeps exact sizing.
 		let ordinaryProofSource: CreatorOrdinaryIssuanceProofSource | undefined;
 		let ordinaryTemplateReady = false;
+		// Decision row 130 (amends row 122): between the steps of a split lull the first ordinary quote
+		// runs the lull's readiness capture once, inside its own admitted job; every later quote in that
+		// step, and one that arrives while the capture runs, shares it. A step that no move follows
+		// captures nothing. Set only between steps; resolves true for the quote that ran it.
+		let lullStepCapture: ((receivedReceipt: object | undefined) => Promise<boolean>) | undefined;
 		const maintenanceJobs = new Set<Promise<void>>();
 		const maintenanceConsumer: CreatorIssuanceMaintenanceConsumer = (candidate) => {
 			const receivedReceipt = candidate.kind === "received-append" ? candidate.receipt : undefined;
@@ -3783,6 +3789,10 @@ export async function bindCreatorLiveClose(
 					await checkpoint();
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 				};
+				// Diagnostics only (the __warmProofEvent observer): which path sized this quote, and its wall time.
+				const quoteStart = performance.now();
+				let quotePath: "incremental" | "warm" | "cold" = "cold";
+				let lullStep: "first" | "shared" | undefined;
 				try {
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 					const ordinaryDomain = planEffect === undefined && input.archive === undefined &&
@@ -3799,6 +3809,10 @@ export async function bindCreatorLiveClose(
 					};
 					if (ordinaryDomain && input.readOrdinaryApplicationResourceBound !== undefined &&
 						(registration.currentTrust.profileId === "creator-trusted-v1" || registration.currentTrust.profileId === "creator-trusted-settlement-v1")) {
+						if (ordinaryProofSource === undefined && lullStepCapture !== undefined) {
+							lullStep = await lullStepCapture(receivedReceipt) ? "first" : "shared";
+							if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
+						}
 						if (ordinaryProofSource === undefined) {
 							ordinaryProofSource = await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt);
 							report({kind: "ordinary-incremental-source-prime", ok: ordinaryProofSource !== undefined});
@@ -3823,6 +3837,7 @@ export async function bindCreatorLiveClose(
 							}
 							report({kind: quote === undefined ? "ordinary-incremental-fallback" : "ordinary-incremental-hit",
 								received: receivedReceipt !== undefined});
+							if (quote !== undefined) quotePath = "incremental";
 						}
 					}
 					if (quote === undefined && suffix !== undefined)
@@ -3833,8 +3848,10 @@ export async function bindCreatorLiveClose(
 						const warm = await prepareCreatorOrdinaryIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt);
 						if (warm !== undefined) {
 							quote = warm;
-							if (await chargeCreatorOrdinaryIssuanceMaintenanceQuote(warm, unsignedBytes))
+							if (await chargeCreatorOrdinaryIssuanceMaintenanceQuote(warm, unsignedBytes)) {
+								quotePath = "warm";
 								report({kind: "ordinary-finishing-warm-hit", received: receivedReceipt !== undefined});
+							}
 							else {
 								await warm.proof.release(); quote = undefined;
 								report({kind: "ordinary-finishing-warm-fallback", reason: "template-or-original-book-fit"});
@@ -3881,6 +3898,8 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-finishing-template-compile", ok: compiled});
 						}
 					}
+					report({kind: "creator-issuance-quote", path: quotePath, planEffect: planEffect?.kind ?? null,
+						received: receivedReceipt !== undefined, ms: performance.now() - quoteStart, ...(lullStep === undefined ? {} : {lullStep})});
 					if ("archiveCapacity" in quote && quote.archiveCapacity !== undefined) {
 						const archive = quote.archiveCapacity;
 						await archive.check();
@@ -5397,6 +5416,9 @@ export async function bindCreatorLiveClose(
 							const step = (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean): Promise<"complete" | "continue"> =>
 								runInBackgroundLane(async (): Promise<"complete" | "continue"> => {
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+									// A step may run passes: the hint captured after the previous step is
+									// dropped before any of them, as at the lull's start (decision row 122).
+									ordinaryProofSource = undefined; ordinaryTemplateReady = false; detached = true;
 									if (joined === undefined) {
 										// A later step: another close-owner job that started between the steps
 										// (no arrival's job outlives its queue slot) owns the consumer. The lull
@@ -5446,6 +5468,24 @@ export async function bindCreatorLiveClose(
 										if (splitSteps && !requireClosedWorkflowCompletion) return "continue";
 									}
 								});
+							// Same cold readiness capture the original boundary uses after maintenance.
+							const captureReadiness = async (): Promise<void> => {
+								const captureStart = performance.now();
+								await registration.prepareOrdinaryNativeMetadataForReadiness();
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
+								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
+								// Diagnostics only (the __warmProofEvent observer): which capture, and its wall time.
+								try {
+									const observer = Reflect.get(globalThis, "__warmProofEvent");
+									if (typeof observer === "function") observer({kind: "recovery-pool-lull-capture", epoch: registration.currentTrust.currentEpoch,
+										step: "last", ok: source !== undefined, prepared: source !== undefined && creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound),
+										ms: performance.now() - captureStart});
+								} catch { /* Observation cannot alter maintenance. */ }
+								ordinaryProofSource = source; detached = false;
+								ordinaryTemplateReady = source !== undefined &&
+									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
+							};
 							const after = (): Promise<void> => runInBackgroundLane(async () => {
 								// Runs in the boundary's queue slot after it released, before
 								// queued arrivals: they cannot change the census mid-capture.
@@ -5468,17 +5508,48 @@ export async function bindCreatorLiveClose(
 									return;
 								}
 								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								// Same cold readiness capture the original boundary uses after maintenance.
-								await registration.prepareOrdinaryNativeMetadataForReadiness();
-								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, undefined, true);
-								if (!available()) throw new TypeError("creator pool maintenance admission was revoked");
-								ordinaryProofSource = source; detached = false;
-								ordinaryTemplateReady = source !== undefined &&
-									creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
+								await captureReadiness();
 							});
+							// Decision row 122, amended by row 130: a step that continues arms the same capture
+							// for the moves queued behind it, so they are quoted from a prepared source (the
+							// incremental finishing program) instead of the exact cold forecast. The first
+							// ordinary quote after the step runs it once, inside its own admitted job; the
+							// step's later quotes, and one that arrives while it runs, share it; a step no move
+							// follows captures nothing. The source is only a hint: each quote acquires a fresh
+							// proof whose native reads must equal it byte for byte inside the held reservation
+							// (G10, G11), and the next step drops it before running a pass.
+							const armStepCapture = (): void => {
+								let capturing: Promise<void> | undefined;
+								const capture = (receivedReceipt: object | undefined): Promise<boolean> => {
+									if (capturing !== undefined) return capturing.then(() => false);
+									capturing = (async (): Promise<void> => {
+										const captureStart = performance.now();
+										await registration.prepareOrdinaryNativeMetadataForReadiness();
+										const source = await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt, true);
+										// A quote's own source refresh may have set a hint meanwhile; keep it.
+										if (ordinaryProofSource === undefined && lullStepCapture === capture) {
+											ordinaryProofSource = source;
+											ordinaryTemplateReady = source !== undefined && creatorOrdinaryIssuanceSourceReadinessPrepared(source, resourceBound);
+										}
+										try {
+											const observer = Reflect.get(globalThis, "__warmProofEvent");
+											if (typeof observer === "function") observer({kind: "recovery-pool-lull-capture", epoch: registration.currentTrust.currentEpoch,
+												step: "between", ok: source !== undefined, prepared: ordinaryTemplateReady && ordinaryProofSource === source,
+												received: receivedReceipt !== undefined, ms: performance.now() - captureStart});
+										} catch { /* Observation cannot alter maintenance. */ }
+									})();
+									return capturing.then(() => true);
+								};
+								lullStepCapture = capture;
+							};
+							// Skipped while a close waits: that close's adoption prepares the successor's
+							// source, and the lull stops at its next boundary.
+							const afterStep = (): Promise<void> => {
+								if (available() && yieldTo?.() !== true) armStepCapture();
+								return Promise.resolve();
+							};
 							const snapshots = input.snapshotStore as SnapshotRecoveryStore<SnapshotVerificationReceipt>;
-							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
+							let outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});
 							if (outcome === "deferred") {
 								// No hold, freeze or native work occurred: restore the joined hint,
 								// which every ordinary call still checks for fresh currency.
@@ -5488,8 +5559,8 @@ export async function bindCreatorLiveClose(
 								return busy;
 							}
 							// Between steps: the job and every boundary are released, so the moves queued
-							// behind the step are admitted now, ahead of the next step's boundary. The hint
-							// stays detached (passes may have run); an arrival takes the exact path.
+							// behind the step are admitted now, ahead of the next step's boundary; the first
+							// ordinary quote runs the step's capture and the rest share it (afterStep; row 130).
 							while (outcome === "continued") {
 								releaseJob();
 								// The session's local moves queued behind the step are issued from here until the
@@ -5516,8 +5587,13 @@ export async function bindCreatorLiveClose(
 									await options?.holdLocalIssues?.();
 									// A move's issuance job releases its slot after the move settles: the step finds the consumer free.
 									await Promise.allSettled([...maintenanceJobs]);
-									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after});
+									// The next step changes what a capture between steps holds.
+									const armed = lullStepCapture !== undefined;
+									lullStepCapture = undefined;
+									outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});
 									if (outcome !== "deferred") break;
+									// A deferred step ran nothing: the moves admitted before the retry share a capture of their own.
+									if (armed) armStepCapture();
 									options?.admitLocalIssues?.();
 									if (yieldTo?.() === true && await closeClean()) { stopped = true; break; }
 									if (performance.now() >= deadline) break;
@@ -5556,6 +5632,7 @@ export async function bindCreatorLiveClose(
 							if (cause instanceof AggregateError) maintenanceReleaseFailure = cause;
 							throw cause;
 						} finally {
+							lullStepCapture = undefined;
 							releaseJob();
 						}
 					},

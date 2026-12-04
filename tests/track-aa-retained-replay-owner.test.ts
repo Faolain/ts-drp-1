@@ -12,7 +12,13 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { creatorDeliveryRoom, envelopeDigest, eventually, sleep } from "./fixtures/track-aa/creator-delivery-room.js";
+import {
+	creatorDeliveryRoom,
+	envelopeDigest,
+	eventually,
+	type RoomOptions,
+	sleep,
+} from "./fixtures/track-aa/creator-delivery-room.js";
 import { place, placedRows } from "./fixtures/track-aa/scenario.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
@@ -35,13 +41,84 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	};
 });
 
+// Reproduction knob (off by default): a synchronous wait after every write COMMIT, as a host whose durable
+// commits are slow. The event loop is blocked for it, so timers (network deliveries, the room network's
+// retained schedule) land later relative to issue.
+const COMMIT_DELAY_MS = Number(process.env.TRACK_AA_REPLAY_COMMIT_DELAY_MS ?? 0);
+if (COMMIT_DELAY_MS > 0) {
+	const wait = (ms: number) => {
+		const until = performance.now() + ms;
+		while (performance.now() < until);
+	};
+	const committed = (sql: string) => /^\s*(COMMIT|END)\b/iu.test(sql);
+	const exec = DatabaseSync.prototype.exec;
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		const result = exec.call(this, sql);
+		if (committed(sql)) wait(COMMIT_DELAY_MS);
+		return result;
+	};
+	const run = StatementSync.prototype.run;
+	StatementSync.prototype.run = function (this: StatementSync, ...args: Parameters<typeof run>) {
+		const result = run.apply(this, args);
+		if (committed(this.sourceSQL)) wait(COMMIT_DELAY_MS);
+		return result;
+	};
+}
+
+/**
+ * Defers the creator room's retained broadcasts (its open-time retained schedule: 0, 0.5, 1.5, 3, 6, 10 and
+ * 15 s after its transport opens) while held, then runs them. A broadcast is a second replay of the whole
+ * journal: one that lands inside a test's window captures rows into the shared prefix the test measures.
+ * Targeted publications (answers to history requests) pass through.
+ * @returns The room option, `hold` (joins broadcasts already running) and `release`.
+ */
+function retainedBroadcastGate() {
+	let held = false;
+	const running = new Set<Promise<void>>();
+	const deferred: (() => void)[] = [];
+	const retainedPublisher: NonNullable<RoomOptions["retainedPublisher"]> = (index, publisher) => (targetPeerId) => {
+		if (index !== 0 || targetPeerId !== undefined) return publisher(targetPeerId);
+		const start = (): Promise<void> => {
+			const job = publisher();
+			running.add(job);
+			void job.then(
+				() => running.delete(job),
+				() => running.delete(job)
+			);
+			return job;
+		};
+		if (!held) return start();
+		return new Promise<void>((resolve, reject) => {
+			deferred.push(() => {
+				void start().then(resolve, reject);
+			});
+		});
+	};
+	return {
+		retainedPublisher,
+		hold: async () => {
+			held = true;
+			await Promise.allSettled([...running]);
+		},
+		release: () => {
+			held = false;
+			for (const run of deferred.splice(0)) run();
+		},
+	};
+}
+
 afterEach(async () => {
 	planes.clear();
 	expect(await closeFixtures()).toEqual([]);
 });
 
-async function retainedSender(count = 1, withRecipient = false, measurePopulation = false) {
-	const fixture = await creatorDeliveryRoom();
+async function retainedSender(
+	count = 1,
+	withRecipient = false,
+	measurePopulation = false,
+	roomOptions: RoomOptions = {}
+) {
+	const fixture = await creatorDeliveryRoom(roomOptions);
 	const creator = await fixture.open(0);
 	const recipient = withRecipient ? await fixture.open(1) : undefined;
 	const receiver = fixture.bare("slow-reader");
@@ -211,6 +288,10 @@ it("a slow target cannot hold another target's ordered replay or grow its captur
 		});
 		await place(sender.creator, "after-healthy-prefix", 1, 1);
 		expect(await eventually(() => healthyDone, 2_000), "healthy target progresses before slow native join").toBe(true);
+		// A direct send resolves when the network takes it; the network delivers it on its own (timer)
+		// step. Join the deliveries the healthy replay handed over before reading what reached the target
+		// (the slow target's send is held before the network, so nothing waits on it).
+		await sender.fixture.network.idle();
 		expect(received).toEqual(expected);
 		expect(sender.census().retainedReplayPeakBufferedRows).toBeLessThanOrEqual(2);
 		expect(sender.census().retainedReplayPeakReadJobs).toBeLessThanOrEqual(2);
@@ -620,7 +701,11 @@ it.each([0, 2048])(
 );
 
 it("a failed suffix capture preserves only the prior validated prefix", async () => {
-	const sender = await retainedSender(1);
+	// The shared prefix this test measures must have one replay capturing into it at a time: the creator's
+	// open-time retained broadcast waits until the test's replays are done.
+	const gate = retainedBroadcastGate();
+	const sender = await retainedSender(1, false, false, { retainedPublisher: gate.retainedPublisher });
+	await gate.hold();
 	const oldDigests = sender.fixture.sentBy(sender.creator.peerId).map(({ digest }) => digest);
 	const slowDigests: string[] = [];
 	const healthyDigests: string[] = [];
@@ -686,6 +771,7 @@ it("a failed suffix capture preserves only the prior validated prefix", async ()
 		foreign?.close();
 		sender.release();
 		await slow;
+		gate.release();
 	}
 }, 30_000);
 

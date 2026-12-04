@@ -55,7 +55,9 @@ import {
 	captureLiveJournalSignedAnchorReadObservation,
 	advanceJournalRetirementMutationControl,
 	acknowledgeJournalRetirementDrainControl,
+	createJournalRetirementControlCodec,
 	journalMutationShedWitnessBytes,
+	journalRetirementMutationShedScopes,
 	journalRetirementOwedSizingControl,
 	journalRetirementOwedSizingMargin,
 	encodeJournalRetirementControl,
@@ -6425,6 +6427,81 @@ function creatorOrdinaryJournalControlAfterShed(prior: LiveJournalRetirementCont
 	return Object.freeze(rest) as LiveJournalRetirementControl;
 }
 
+/** The controls a genuine journal mutation makes of a source's drain that was complete but held at its
+ * capture (decision row 130). A split ordinary lull (row 118) runs a journal drain across its steps and
+ * admits moves between them; a readiness capture between steps sees the drain complete (its cursor at
+ * the end of its plan) and not yet acknowledged. The next genuine mutation consumes it, either directly
+ * (advanceJournalRetirementMutationControl: the drain record and the owed list go, the witnesses of the
+ * drain's prefix scopes and the owed scopes are shed) or after the acknowledgement over the image's own rows
+ * (acknowledgeJournalRetirementDrainControl: the drained prefix scopes and any leaked witnesses become
+ * owed, then the mutation sheds them). Each candidate is live-journal's own transition of the source's
+ * DECODED native control and plan, with the scopes its mutation sheds; only an exact match of one of
+ * them (creator-ordinary-consumed-drain.qnt) replaces the draining equality. A drain still running at
+ * the capture, a present drain, or a control the source's carriers do not decode to yields none.
+ * @param prior - The source's detached journal: its observed control, native control carriers and rows.
+ * @param present - The fresh native control.
+ * @returns The candidate controls with their shed scopes; empty when the source held no completed drain. */
+function creatorOrdinaryJournalConsumedDrain(
+	prior: Pick<LiveJournalRetirementImageObservation, "control" | "exactCanonicalControlCarriers" | "canonicalRows">,
+	present: LiveJournalRetirementControl | null
+): CreatorOrdinaryConsumedDrainCandidates {
+	if (prior.control?.drain == null || present == null || present.drain != null) return [];
+	// Delta OQ3a (creator-ordinary-consumed-drain-memo.qnt): the candidates are a deterministic function of the
+	// source's own detached control carriers and rows (immutable syntax, G10), so each source journal derives them
+	// once; a hit requires the same control, carriers and rows objects, and what is kept is frozen.
+	const kept = consumedDrainCandidates.get(prior);
+	if (
+		kept !== undefined &&
+		kept.control === prior.control &&
+		kept.carriers === prior.exactCanonicalControlCarriers &&
+		kept.rows === prior.canonicalRows
+	)
+		return kept.candidates;
+	const candidates = deriveCreatorOrdinaryJournalConsumedDrain(prior);
+	consumedDrainCandidates.set(
+		prior,
+		Object.freeze({
+			control: prior.control,
+			carriers: prior.exactCanonicalControlCarriers,
+			rows: prior.canonicalRows,
+			candidates,
+		})
+	);
+	return candidates;
+}
+type CreatorOrdinaryConsumedDrainCandidates = readonly Readonly<{
+	control: LiveJournalRetirementControl;
+	shed: readonly LiveJournalScope[];
+}>[];
+/** The consumed-drain candidates each source journal derived, with the objects they were derived from. */
+const consumedDrainCandidates = new WeakMap<
+	object,
+	Readonly<{ control: unknown; carriers: unknown; rows: unknown; candidates: CreatorOrdinaryConsumedDrainCandidates }>
+>();
+function deriveCreatorOrdinaryJournalConsumedDrain(
+	prior: Pick<LiveJournalRetirementImageObservation, "control" | "exactCanonicalControlCarriers" | "canonicalRows">
+): CreatorOrdinaryConsumedDrainCandidates {
+	const codec = createJournalRetirementControlCodec();
+	try {
+		const [controlBytes, planBytes] = prior.exactCanonicalControlCarriers;
+		const actual = codec.decode(controlBytes, planBytes);
+		// The carriers must be the source's own control (its observed form holds the plan by digest).
+		if (actual.drain == null || actual.drain.cursor !== journalRetirementDrainItemCount(actual.drain.plan) ||
+			!closedRetirementEqual(closedJournalObservationControl(actual), prior.control)) return [];
+		// Each mutation sheds what live-journal says it sheds (journalRetirementMutationShedScopes): over a
+		// held drain its prefix scopes and the owed list; after the acknowledgement, the owed list it wrote.
+		const frozenShed = (scopes: readonly LiveJournalScope[]): readonly LiveJournalScope[] =>
+			Object.freeze(scopes.map((scope) => Object.freeze({ ...scope })));
+		const candidates: Readonly<{control: LiveJournalRetirementControl; shed: readonly LiveJournalScope[]}>[] = [
+			Object.freeze({control: advanceJournalRetirementMutationControl(actual), shed: frozenShed(journalRetirementMutationShedScopes(actual))})];
+		const acknowledged = acknowledgeJournalRetirementDrainControl(actual, prior.canonicalRows);
+		candidates.push(Object.freeze({control: advanceJournalRetirementMutationControl(acknowledged),
+			shed: frozenShed(journalRetirementMutationShedScopes(acknowledged))}));
+		return Object.freeze(candidates);
+	} catch { return []; } // An undecodable carrier or an exhausted counter keeps the original refusal.
+	finally { codec.release(); }
+}
+
 /** Fresh original native custody plus exact immutable-source correspondence.
  * No released observation, old reader, old paid book or copied full census is minted. */
 function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetirementImageObservation,
@@ -6773,30 +6850,46 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		// Exact cold frames keep the authenticated closed-role source identity;
 		// current rows are checked through the original replay verifier below.
 		const currentScope = {objectId: input.objectId, epoch: currentTrust.currentEpoch, anchorDigest: currentTrust.currentAnchorDigest};
+		// A source captured while a split lull's drain was complete but held meets, after the next genuine
+		// mutation, that drain consumed: one of the controls live-journal's own transitions make of the
+		// source's decoded control (creatorOrdinaryJournalConsumedDrain), its old headers in that transition's
+		// shed form. The controls of the direct mutation and of the acknowledgement then mutation differ only
+		// by revision, so the old headers decide between them below. Moves are admitted between the lull's
+		// steps (row 118), so an append can follow a held drain; anything else about a drain compares exactly.
+		const consumed = creatorOrdinaryJournalConsumedDrain(seed.journal, journal.value.control)
+			.filter(candidate => sameOrdinaryControl(journal.value.control, candidate.control));
 		// A drain's reconstructed original is the adapter's deterministic function of (control, image,
-		// rows): while one is active, those inputs compare instead (an ordinary append cannot run mid-drain).
-		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null;
+		// rows): while one is present, in the source or now, and not consumed as above, those inputs compare.
+		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null && consumed.length === 0;
 		// The source holds its journal as the charged carrier (a drain plan by its rows' digest,
 		// detachClosedCaptureJournal); the present control compares through the same projection.
 		// The projection only replaces a drain's plan; the owed list it leaves is the control's own.
 		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, journal.value.control);
-		if (!sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
+		const sheds = consumed.length !== 0 ? consumed.map(candidate => candidate.shed) : [shed];
+		if (consumed.length === 0 && !sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
 			creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
 			draining && !(closedRetirementEqual(journal.value.image, seed.journal.image) &&
 				closedJournalRowsEqual(journal.value.canonicalRows, seed.journal.canonicalRows)))
 			throw unavailable;
 		journalProbe = captureCreatorOrdinaryJournalCurrentProbe(readJournal, journal.value);
 		const readinessAtCapture = seed.capacity.readiness;
-		const preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
-			readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
-			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, shed) : undefined;
-		// Exact producer enrollment + genuine append CAS/postimage + complete old
-		// byte correspondence replaces only syntax reconstruction. Every row is
-		// still authenticated against fresh native issuance and graph below.
-		const journalCorrespondence = preparedJournal === undefined
-			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, shed)
-			: Object.freeze({currentRows: preparedJournal.currentRows,
-				get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
+		let preparedJournal: CreatorOrdinaryPreparedJournalGeometry | undefined;
+		let journalCorrespondence: Readonly<{currentRows: readonly LiveJournalAcceptedRow[];
+			nativeFrames: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}> | undefined;
+		for (const candidate of sheds) {
+			preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
+				readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
+				? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, candidate) : undefined;
+			// Exact producer enrollment + genuine append CAS/postimage + complete old
+			// byte correspondence replaces only syntax reconstruction. Every row is
+			// still authenticated against fresh native issuance and graph below.
+			const prepared = preparedJournal;
+			journalCorrespondence = prepared === undefined
+				? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, candidate)
+				: Object.freeze({currentRows: prepared.currentRows,
+					get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
+			if (journalCorrespondence !== undefined) break;
+		}
 		if (journalCorrespondence === undefined) throw unavailable;
 		const accounting = createCreatorClosedRollbackProofAccounting(reader.blobs);
 		// Source-bound native append compares the FULL materialized control, not
@@ -12500,49 +12593,167 @@ function creatorArchiveSigningFramesForSizing(
 		canonicalFrameByteLength:maintenanceWidthSum([row.canonicalFrameByteLength,delta])})));
 }
 
+/** One subtree's fold: its width and the counts the fold's bounds are checked against. */
+interface MaintenanceFoldEntry {
+	readonly width: number;
+	readonly items: number;
+	readonly decodedItems: number;
+	/** Deepest node or atom reach below the subtree's root. */
+	readonly maxDepth: number;
+	/** The subtree holds an expanded atom (the decoded-item bound applies from there on). */
+	readonly expanded: boolean;
+}
+/**
+ * The width memo of ONE synchronous outer prospective maintenance composition (decision row 127). Keyed
+ * by the primitive width rule, then by object identity; it holds only subtrees whose every object is
+ * frozen with plain data properties, so a remembered width cannot go stale while the composition runs
+ * (a Uint8Array's length changes only by a transfer, which no synchronous composition step performs).
+ * It is dropped when the outer composition returns: nothing outlives the quote (G10, G11).
+ */
+interface MaintenanceFoldComposition {
+	readonly memos: Map<unknown, WeakMap<object, MaintenanceFoldEntry>>;
+	/** Debug cross-check: every hit is refolded in full and must agree, or the composition refuses. */
+	readonly check: boolean;
+	/**
+	 * Diagnostic census, present only while a proof-event observer is installed: every object node the
+	 * fold visits, and the distinct objects among them. It counts; it never changes a width or refusal.
+	 */
+	readonly census?: { visits: number; distinct: number; seen: WeakSet<object> };
+}
+
+/**
+ * Freezes a composition-created sizing carrier and the plain objects and arrays below it, so the
+ * composition's width memo may reuse its width. Byte arrays, atoms and class instances are left as
+ * they are. Only private derived sizing data, which no composition step assigns after building it,
+ * is passed here.
+ */
+function freezeMaintenanceSizing<T>(value: T): T {
+	if (value === null || typeof value !== "object" || value instanceof Uint8Array || Object.isFrozen(value)) return value;
+	const prototype = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) return value;
+	for (const child of Object.values(value)) freezeMaintenanceSizing(child);
+	return Object.freeze(value);
+}
+
 /**
  * Measures original canonical containers with private unknown leaves only.
+ *
+ * Inside one outer prospective maintenance composition (decision row 127) the composition's memo,
+ * maintenanceCanonicalWidth.composition, spares refolding a deep-frozen subtree already folded under
+ * the same primitive width rule: its counts are applied when no bound can trip inside it from the
+ * running counts, and it is folded in full otherwise, so every refusal happens at the same node with
+ * the same message. Without a composition every node is folded, exactly as before.
  * @param value - Canonical fields and local opaque complete encoded-width leaves.
+ * @param primitiveWidth - The leaf width rule; the canonical encoding's when omitted.
+ * @param foldKey - The memo's stable key for the leaf width rule (a rule built per call names one).
  * @returns The full encoded width, including every enclosing tag/key/count.
  */
-function maintenanceCanonicalWidth(value: unknown,
-	primitiveWidth: (node: unknown) => number = node => closedRetirementBytes(node).byteLength): number {
-	let items = 0;
-	let decodedItems = 0;
-	let expandedContainer = false;
-	const measure = (node: unknown, depth: number): number => {
-		decodedItems++;
-		if (++items > 65_536 || (expandedContainer && decodedItems > 65_536) || depth > 128)
-			throw new TypeError("creator maintenance carrier nesting is invalid");
-		if (node !== null && typeof node === "object" && maintenanceWidthAtom in node) {
-			const atom = node as MaintenanceWidthAtom;
-			const checked = maintenanceEncodedWidth(atom[maintenanceWidthAtom], atom.expanded, atom.maximumBytes);
-			items += (checked.expanded?.items ?? 1) - 1;
-			decodedItems += (checked.expanded?.items ?? 1) - 1;
-			expandedContainer ||= checked.expanded !== undefined;
-			if (items > 65_536 || (expandedContainer && decodedItems > 65_536) ||
-				depth + (checked.expanded?.maxDepth ?? 0) > 128)
-				throw new TypeError("creator maintenance encoded container nesting is invalid");
-			return checked[maintenanceWidthAtom];
-		}
-		// The same widths in the same order and one sum, without staging copies.
-		if (Array.isArray(node)) {
-			decodedItems += node.length;
-			const widths = [1, maintenanceVarUintWidth(node.length)];
-			for (const child of node.map((child) => measure(child, depth + 1))) widths.push(child);
-			return maintenanceWidthSum(widths);
-		}
-		if (node !== null && typeof node === "object" && !(node instanceof Uint8Array)) {
-			const pairs = Object.entries(node);
-			decodedItems += pairs.length * 2;
-			const widths = [1, maintenanceVarUintWidth(pairs.length)];
-			for (const [key, child] of pairs) widths.push(measure(key, depth + 1), measure(child, depth + 1));
-			return maintenanceWidthSum(widths);
-		}
-		return primitiveWidth(node);
+function maintenanceCanonicalWidth(value: unknown, primitiveWidth?: (node: unknown) => number,
+	foldKey: unknown = primitiveWidth ?? maintenanceCanonicalWidth): number {
+	const leafWidth = primitiveWidth ?? ((node: unknown) => closedRetirementBytes(node).byteLength);
+	const composition: MaintenanceFoldComposition | undefined = maintenanceCanonicalWidth.composition;
+	let compositionMemo = composition?.memos.get(foldKey);
+	if (composition !== undefined && compositionMemo === undefined)
+		composition.memos.set(foldKey, compositionMemo = new WeakMap());
+	const fold = (root: unknown, memo: WeakMap<object, MaintenanceFoldEntry> | undefined,
+		census: MaintenanceFoldComposition["census"]): MaintenanceFoldEntry => {
+		let items = 0;
+		let decodedItems = 0;
+		let expandedContainer = false;
+		// The open subtree's deepest reach (nodes and atoms), whether it met an expanded atom, and whether
+		// every object in it is frozen with plain data properties (only then may it be remembered).
+		let reach = 0, expandedBelow = false, frozenBelow = true;
+		const frozenPlain = (node: object): boolean => {
+			if (!Object.isFrozen(node)) return false;
+			const prototype = Object.getPrototypeOf(node);
+			if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) return false;
+			for (const key of Reflect.ownKeys(node))
+				if (!("value" in Object.getOwnPropertyDescriptor(node, key)!)) return false;
+			return true;
+		};
+		const measure = (node: unknown, depth: number): number => {
+			if (memo === undefined || node === null || typeof node !== "object" || node instanceof Uint8Array)
+				return visit(node, depth);
+			if (maintenanceWidthAtom in node) {
+				if (!Object.isFrozen(node)) frozenBelow = false;
+				return visit(node, depth);
+			}
+			const remembered = memo.get(node);
+			if (remembered !== undefined && items + remembered.items <= 65_536 && depth + remembered.maxDepth <= 128 &&
+				(!(expandedContainer || remembered.expanded) || decodedItems + remembered.decodedItems <= 65_536)) {
+				if (composition!.check) {
+					// Refold without the memo or the census; any difference refuses the composition.
+					const full = fold(node, undefined, undefined);
+					if (full.width !== remembered.width || full.items !== remembered.items ||
+						full.decodedItems !== remembered.decodedItems || full.maxDepth !== remembered.maxDepth ||
+						full.expanded !== remembered.expanded)
+						throw new TypeError("MAINTENANCE_FOLD_MEMO_DIVERGED");
+				}
+				items += remembered.items;
+				decodedItems += remembered.decodedItems;
+				expandedContainer ||= remembered.expanded;
+				reach = Math.max(reach, depth + remembered.maxDepth);
+				expandedBelow ||= remembered.expanded;
+				return remembered.width;
+			}
+			const outer = [reach, expandedBelow, frozenBelow] as const;
+			reach = depth; expandedBelow = false; frozenBelow = true;
+			const itemsBefore = items, decodedBefore = decodedItems;
+			const width = visit(node, depth);
+			const frozen = frozenBelow && frozenPlain(node);
+			if (frozen) memo.set(node, Object.freeze({ width, items: items - itemsBefore,
+				decodedItems: decodedItems - decodedBefore, maxDepth: reach - depth, expanded: expandedBelow }));
+			reach = Math.max(outer[0], reach);
+			expandedBelow = outer[1] || expandedBelow;
+			frozenBelow = outer[2] && frozen;
+			return width;
+		};
+		const visit = (node: unknown, depth: number): number => {
+			if (census !== undefined && node !== null && typeof node === "object" && !(node instanceof Uint8Array) &&
+				!(maintenanceWidthAtom in node)) {
+				census.visits++;
+				if (!census.seen.has(node)) { census.seen.add(node); census.distinct++; }
+			}
+			reach = Math.max(reach, depth);
+			decodedItems++;
+			if (++items > 65_536 || (expandedContainer && decodedItems > 65_536) || depth > 128)
+				throw new TypeError("creator maintenance carrier nesting is invalid");
+			if (node !== null && typeof node === "object" && maintenanceWidthAtom in node) {
+				const atom = node as MaintenanceWidthAtom;
+				const checked = maintenanceEncodedWidth(atom[maintenanceWidthAtom], atom.expanded, atom.maximumBytes);
+				items += (checked.expanded?.items ?? 1) - 1;
+				decodedItems += (checked.expanded?.items ?? 1) - 1;
+				expandedContainer ||= checked.expanded !== undefined;
+				expandedBelow ||= checked.expanded !== undefined;
+				reach = Math.max(reach, depth + (checked.expanded?.maxDepth ?? 0));
+				if (items > 65_536 || (expandedContainer && decodedItems > 65_536) ||
+					depth + (checked.expanded?.maxDepth ?? 0) > 128)
+					throw new TypeError("creator maintenance encoded container nesting is invalid");
+				return checked[maintenanceWidthAtom];
+			}
+			// The same widths in the same order and one sum, without staging copies.
+			if (Array.isArray(node)) {
+				decodedItems += node.length;
+				const widths = [1, maintenanceVarUintWidth(node.length)];
+				for (const child of node.map((child) => measure(child, depth + 1))) widths.push(child);
+				return maintenanceWidthSum(widths);
+			}
+			if (node !== null && typeof node === "object" && !(node instanceof Uint8Array)) {
+				const pairs = Object.entries(node);
+				decodedItems += pairs.length * 2;
+				const widths = [1, maintenanceVarUintWidth(pairs.length)];
+				for (const [key, child] of pairs) widths.push(measure(key, depth + 1), measure(child, depth + 1));
+				return maintenanceWidthSum(widths);
+			}
+			return leafWidth(node);
+		};
+		const width = measure(root, 0);
+		return { width, items, decodedItems, maxDepth: reach, expanded: expandedBelow };
 	};
-	return measure(value, 0);
+	return fold(value, compositionMemo, composition?.census).width;
 }
+/** The open outer composition's memo (decision row 127); only that composition sets and clears it. */
+maintenanceCanonicalWidth.composition = undefined as MaintenanceFoldComposition | undefined;
 
 /** The original decoder charges collection edges as well as decoded nodes.
  * This describes complete direct containers; encoded BYTES remains opaque. */
@@ -12579,7 +12790,7 @@ function maintenanceCheckRuntimeNativeShape(runtime: Readonly<{ items: number; m
 function maintenanceCanonicalCapacityWidth(value: unknown): number {
 	const integerWidth = closedRetirementBytes(Number.MAX_SAFE_INTEGER).byteLength;
 	return maintenanceCanonicalWidth(value, node => typeof node === "number" && Number.isSafeInteger(node)
-		? integerWidth : closedRetirementBytes(node).byteLength);
+		? integerWidth : closedRetirementBytes(node).byteLength, maintenanceCanonicalCapacityWidth);
 }
 
 /** Same synchronous sizing tree only. Primitive values are immutable, so their
@@ -17544,6 +17755,34 @@ function creatorNextEpochAdmissionForecastDelta(input: Readonly<{
 }
 
 /**
+ * Opens the width memo of an outer prospective maintenance composition (decision row 127) and, while a
+ * proof-event observer is installed, its fold census. A nested composition, already inside one, opens
+ * nothing and closes nothing.
+ */
+function openMaintenanceFoldComposition(): Readonly<{ observer: unknown }> | undefined {
+	if (maintenanceCanonicalWidth.composition !== undefined) return undefined;
+	let observer: unknown, check = false;
+	try {
+		observer = Reflect.get(globalThis, "__warmProofEvent");
+		check = Reflect.get(globalThis, "__maintenanceFoldMemoCheck") === true;
+	} catch { observer = undefined; }
+	maintenanceCanonicalWidth.composition = { memos: new Map(), check,
+		...(typeof observer === "function" ? { census: { visits: 0, distinct: 0, seen: new WeakSet<object>() } } : {}) };
+	return { observer };
+}
+/** Drops the outer composition's memo (nothing outlives the quote) and reports its census. */
+function closeMaintenanceFoldComposition(scope: Readonly<{ observer: unknown }> | undefined): void {
+	if (scope === undefined) return;
+	const census = maintenanceCanonicalWidth.composition?.census;
+	maintenanceCanonicalWidth.composition = undefined;
+	if (census !== undefined)
+		try {
+			(scope.observer as (event: Readonly<Record<string, unknown>>) => void)({ kind: "maintenance-composition-folds",
+				objectVisits: census.visits, distinctObjects: census.distinct });
+		} catch { /* Existing diagnostics cannot affect admission or cleanup. */ }
+}
+
+/**
  * Original runtime dimensions have already resolved; private recursion explores complete width alternatives.
  * @param input - Original nominally resolved quote material.
  * @param summaryEpochSchedule - Private whole-epoch lifetime alternative, never caller authority.
@@ -17575,6 +17814,9 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 	  }
 	| { ok: false; reason: string }
 > {
+	// The outermost composition of one synchronous evaluation owns the width memo (row 127); nested
+	// compositions (post-adoption alternatives, conservative and FUTURE recompositions) share it.
+	const maintenanceFoldScope = openMaintenanceFoldComposition();
 	try {
 		// Synchronous alternatives share only parsed syntax, never a planning,
 		// authentication, currency or resource decision. Mutable bytes are
@@ -17929,9 +18171,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				closure: liveRefs,
 				state: "Adopted",
 			};
+		// The future body's rows (the reader's frozen rows, the superseded current copy and the new Q and L)
+		// are never assigned into; frozen, each is measured once per composition (row 127).
 		const bodyRows: readonly unknown[] = preclose
 			? currentRows
-			: [...currentRows.map((row) => (row === current ? { ...row, state: "Superseded" } : row)), q, l];
+			: freezeMaintenanceSizing([...currentRows.map((row) => (row === current ? { ...row, state: "Superseded" } : row)), q, l]);
 		// Correlate a fresh ordinary source with its original native Q/P advance,
 		// rather than treating CURRENT authentication material as timeless debt.
 		const futureRoles = captureCreatorSnapshotRecoveryRoles(cut.recoveryRoles);
@@ -19537,11 +19781,23 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					forward.wholeFloor.pending !== null || capture.currentTrust !== forward.currentTrust)
 					return Object.freeze({ ok: false, reason: "MAINTENANCE_SOURCE_UNAVAILABLE" });
 				const branch = copyProspectiveMaintenanceBranchSeeds(commonBranchSeeds, compiler);
+				// The branch's own copies of the participant controls, preparations, AHE and floor controls
+				// and signing rows are replaced, never assigned into: freeze them so the composition's
+				// width memo measures each once (row 127). The containers the branch appends to stay open.
+				for (const item of branch.preparations) freezeMaintenanceSizing(item);
+				for (const item of branch.maintenanceParticipants) freezeMaintenanceSizing(item);
+				freezeMaintenanceSizing(branch.aheOriginal);
+				freezeMaintenanceSizing(branch.maintenanceFloor);
+				freezeMaintenanceSizing(branch.retainedSigningData);
 				const { postAdoptionCensus, current, turnover } = validatedCommonFacts;
 				const { unknown, immediate, closeAdoptTransitions, nativeObservations, known,
 					preparations, maintenanceParticipants } = branch;
 				const add = widthAppender(unknown), observe = nativeObserver(nativeObservations),
-					aheControls = aheControlsFor(unknown, nativeObservations);
+					measureAheControl = aheControlsFor(unknown, nativeObservations),
+					// The branch's AHE OLD/PREP/COMP controls are built and replaced, never assigned into:
+					// frozen, each is measured once per composition (row 127).
+					aheControls = (control: Readonly<Record<string, unknown>>): void =>
+						measureAheControl(freezeMaintenanceSizing(control));
 				let aheOriginal = branch.aheOriginal, retainedSigningData = branch.retainedSigningData,
 					futureSnapshotTurnoverPending = branch.futureSnapshotTurnoverPending;
 				const serialStart = unknown.length, serialFrames: number[][] = [],
@@ -19580,8 +19836,10 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					}
 					return completed;
 				};
+				// Signing controls and drain progress (with its plan) are built and replaced, never assigned
+				// into: frozen, each is measured once per composition (row 127).
 				const signingControls = (control: Readonly<Record<string, unknown>>, drainReadback = false): void => {
-					add(control);
+					add(freezeMaintenanceSizing(control));
 					const row = signingRetirementStorageMetaRow(objectId, control);
 					// signingNative7625 charges raw controls. Full native control rows are
 					// charged by source3620 and actual drain readState5453/5705, not by
@@ -19639,6 +19897,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 								undefined,
 								undefined
 							);
+							freezeMaintenanceSizing(prepared);
+							freezeMaintenanceSizing(completed);
 							for (const c of [old, prepared, completed]) signingControls(c);
 							maintenanceParticipants[index] = completed;
 						} else {
@@ -19659,6 +19919,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							// A fresh post-generation source already charges this exact RAW
 							// journal control. Its first native acquisition checks whole-control
 							// equality below; restored bases and every later version stay distinct.
+							freezeMaintenanceSizing(prepared);
+							freezeMaintenanceSizing(completed);
 							for (const c of index === 1 && reuseJournalSourceOld ? [prepared, completed] : [old, prepared, completed])
 								if (index === 1) addJournalNativeControl(c); else add(c);
 							if (index === 2)
@@ -19682,6 +19944,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 						active: null,
 						completed: labels,
 					};
+					freezeMaintenanceSizing(preparedFloor);
+					freezeMaintenanceSizing(completedFloor);
 					for (const c of [maintenanceFloor, preparedFloor, completedFloor])
 						add({ version: 1, scope: capture.floorImage.scope, state: floor, control: c });
 					maintenanceFloor = completedFloor;
@@ -19843,19 +20107,20 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 						unknown.push(signingAheStorageMetaWidth(aheOriginal));
 					}
 					let signingCompleted = maintenanceParticipants[3]!;
-					const evidencePlan = { baseControl: signingCompleted, entries: evidenceEntries, sourceDataDigest: digest };
+					const evidencePlan = freezeMaintenanceSizing({ baseControl: signingCompleted, entries: evidenceEntries,
+						sourceDataDigest: digest });
 					const evidenceStartRow = signingRetirementStorageMetaRow(objectId, signingCompleted);
 					add(["storageMeta", evidenceStartRow.key, evidenceStartRow]);
 					add(evidencePlan);
 					for (let batch = 0; batch <= Math.ceil(evidenceEntries.length / SIGNING_DETAIL_RETIREMENT_BATCH_ROWS); batch++) {
 						const cursor = Math.min(evidenceEntries.length, batch * SIGNING_DETAIL_RETIREMENT_BATCH_ROWS);
-						signingCompleted = signingRetirementDrainFields(
+						signingCompleted = freezeMaintenanceSizing(signingRetirementDrainFields(
 							{ ...signingCompleted, revision: Number(signingCompleted.revision) },
 							evidencePlan,
 							cursor,
 							batch,
 							digest
-						);
+						));
 						signingControls(signingCompleted, true);
 					}
 					maintenanceParticipants[3] = signingCompleted;
@@ -19865,8 +20130,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 					if (journalCount !== 0) {
 						const completed = maintenanceParticipants[1]!;
 						reconstructedJournalControlWidth = maintenanceCanonicalWidth(completed);
-						const plan = { baseControl: completed, sourceImage: journalImage, prefixes: journalPrefixes,
-							...(prospectiveJournalHeaders ?? {}) };
+						const plan = freezeMaintenanceSizing({ baseControl: completed, sourceImage: journalImage,
+							prefixes: journalPrefixes, ...(prospectiveJournalHeaders ?? {}) });
 						add(plan);
 						reservedJournalPlan = plan;
 						for (let batch = 0; batch <= Math.ceil(journalCount / LIVE_JOURNAL_RETIREMENT_BATCH_ROWS); batch++) {
@@ -20222,12 +20487,15 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							}),
 							resumeBasisDigest: digest,
 						};
-						const p = {
+						// The candidate's source rides in its preparation and in four AHE controls: frozen,
+						// each is measured once per composition (row 127).
+						const p = freezeMaintenanceSizing({
 							...preparation,
 							generationRecordDigests: sourcePartition.recordDigests,
 							domains: generationDomains,
 							generationSource: source,
-						};
+						});
+						freezeMaintenanceSizing(normalized);
 						const sourceCarrier = maintenanceCanonicalWidth(
 							// Original install sourceBytes uses closedGenerationPostRows;
 							// the full BEFORE census remains in sourcePhysicalWidths/partition.
@@ -20271,7 +20539,9 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 							generationIdentities: postPartition.identities,
 							generationDrain: { source, phase: "complete" },
 						};
-						const reclaimed = boundCompletedFields(completed, reclaimedPayload);
+						const reclaimed = freezeMaintenanceSizing(boundCompletedFields(completed, reclaimedPayload));
+						freezeMaintenanceSizing(prepared);
+						freezeMaintenanceSizing(completed);
 						for (const control of [aheOriginal, prepared, completed, reclaimed]) {
 							const width = maintenanceCanonicalWidth(control);
 							cost.push(width);
@@ -20837,6 +21107,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		return evaluateSchedule(summaryEpochSchedule, generationOnly);
 	} catch (cause) {
 		return Object.freeze({ ok: false, reason: cause instanceof Error ? cause.message : "MAINTENANCE_PREFIX_INVALID" });
+		} finally {
+		closeMaintenanceFoldComposition(maintenanceFoldScope);
 	}
 }
 

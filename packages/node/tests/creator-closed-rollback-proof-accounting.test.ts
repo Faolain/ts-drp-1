@@ -6781,54 +6781,127 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	// source included. The seal, the eligibility and the cell are the actual production text; only the
 	// complete census read, the native reservation and the storage probe are controlled.
 	function activeTurn(rows: number, foreignSource = false, pendingEntries = 0) {
-		const s = turnSeam ??= seam(), cell = cellInputs(), capability = {}, registry = new WeakMap();
+		const s = (turnSeam ??= seam()),
+			cell = cellInputs(),
+			capability = {},
+			registry = new WeakMap();
 		const sealFn = s.fn("sealCreatorRecoveryDependencies");
 		const found = (predicate: (node: ts.Node) => boolean): ts.Node[] => {
-			const nodes: ts.Node[] = []; const visit = (node: ts.Node): void => {if (predicate(node)) nodes.push(node); ts.forEachChild(node, visit);};
-			visit(sealFn); return nodes;
+			const nodes: ts.Node[] = [];
+			const visit = (node: ts.Node): void => {
+				if (predicate(node)) nodes.push(node);
+				ts.forEachChild(node, visit);
+			};
+			visit(sealFn);
+			return nodes;
 		};
 		const declaration = (name: string): string | undefined => {
-			const nodes = found(node => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name);
+			const nodes = found(
+				(node) => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
+			);
 			return nodes.length === 1 ? nodes[0]!.getText(s.file) : undefined;
 		};
-		const eligibility = declaration("censusBytesEligible"), keyedRows = declaration("activeSourceRows");
-		const postSeal = found(node => ts.isIfStatement(node) && node.expression.getText(s.file) === "sealInputs !== undefined");
+		const eligibility = declaration("censusBytesEligible"),
+			keyedRows = declaration("activeSourceRows");
+		const postSeal = found(
+			(node) => ts.isIfStatement(node) && node.expression.getText(s.file) === "sealInputs !== undefined"
+		);
 		if (eligibility === undefined || postSeal.length !== 1) throw Error("ACTIVE_TURN_SEAM_NOT_UNIQUE");
-		const keyFunction = (() => {try {return s.fn("creatorCellKeyedActiveSources").getText(s.file);} catch {return "";}})();
-		const bytes = (seed: number, length: number) => Uint8Array.from({length}, (_, index) => (seed * 31 + index) & 0xff);
-		const sources = Array.from({length: rows}, (_, index) => {
+		const keyFunction = (() => {
+			try {
+				return s.fn("creatorCellKeyedActiveSources").getText(s.file);
+			} catch {
+				return "";
+			}
+		})();
+		const bytes = (seed: number, length: number) =>
+			Uint8Array.from({ length }, (_, index) => (seed * 31 + index) & 0xff);
+		const sources = Array.from({ length: rows }, (_, index) => {
 			const objectId = foreignSource && index === 0 ? "displaced-object" : "room";
-			const row = Object.freeze({scope: Object.freeze({objectId, author: "writer"}), authorSequence: index, publishState: "pending",
-				digest: bytes(index + 1, 32), canonicalPreimageBytes: bytes(index + 101, 24), signature: bytes(index + 201, 64)});
-			return Object.freeze({kind: "current", row, authenticated: Object.freeze({digest: `d${index}`, author: "writer"})});
+			const row = Object.freeze({
+				scope: Object.freeze({ objectId, author: "writer" }),
+				authorSequence: index,
+				publishState: "pending",
+				digest: bytes(index + 1, 32),
+				canonicalPreimageBytes: bytes(index + 101, 24),
+				signature: bytes(index + 201, 64),
+			});
+			return Object.freeze({
+				kind: "current",
+				row,
+				authenticated: Object.freeze({ digest: `d${index}`, author: "writer" }),
+			});
 		});
-		cell.native.rows.issued = sources.map(({row}) => ({author: "writer", objectId: row.scope.objectId, authorSequence: row.authorSequence,
-			digest: Uint8Array.from(row.digest), canonicalPreimageBytes: Uint8Array.from(row.canonicalPreimageBytes),
-			signature: Uint8Array.from(row.signature)})) as never;
-		cell.pages.push({rows: sources.map(({row}) => ({authorSequence: row.authorSequence, digest: Uint8Array.from(row.digest)}))});
+		cell.native.rows.issued = sources.map(({ row }) => ({
+			author: "writer",
+			objectId: row.scope.objectId,
+			authorSequence: row.authorSequence,
+			digest: Uint8Array.from(row.digest),
+			canonicalPreimageBytes: Uint8Array.from(row.canonicalPreimageBytes),
+			signature: Uint8Array.from(row.signature),
+		})) as never;
+		cell.pages.push({
+			rows: sources.map(({ row }) => ({ authorSequence: row.authorSequence, digest: Uint8Array.from(row.digest) })),
+		});
 		// The drain's rebase snapshot: frozen, bound by identity like the hold's live() binds it.
-		cell.registration.rebaseSnapshot = Object.freeze([...sources]); cell.registration.rebaseCursor = undefined;
+		cell.registration.rebaseSnapshot = Object.freeze([...sources]);
+		cell.registration.rebaseCursor = undefined;
 		// Foreign rows the plane holds as pending ingress (retainPendingIngress: frozen entries, keyed by digest),
 		// captured by the turn's runtime exactly as captureCreatorRecoveryRuntime captures them (sorted by digest).
-		const pending = Array.from({length: pendingEntries}, (_, index) => [`p${index}`, Object.freeze({
-			evidence: {authenticated: {digest: `p${index}`, author: "creator"}, exactCanonicalPreimageBytes: bytes(index + 301, 40),
-				signature: bytes(index + 401, 64), transportSender: "creator"},
-			pendingByteCharge: 110 + index})] as const);
+		const pending = Array.from(
+			{ length: pendingEntries },
+			(_, index) =>
+				[
+					`p${index}`,
+					Object.freeze({
+						evidence: {
+							authenticated: { digest: `p${index}`, author: "creator" },
+							exactCanonicalPreimageBytes: bytes(index + 301, 40),
+							signature: bytes(index + 401, 64),
+							transportSender: "creator",
+						},
+						pendingByteCharge: 110 + index,
+					}),
+				] as const
+		);
 		for (const [digest, entry] of pending) cell.registration.pendingIngress.set(digest, entry);
 		cell.registration.pendingIngressBytes = pending.reduce((sum, [, entry]) => sum + entry.pendingByteCharge, 0);
-		const runtime = {...cell.runtime, rebaseSnapshot: cell.registration.rebaseSnapshot, rebaseCursor: undefined,
-			pendingIngress: [...pending], pendingIngressBytes: cell.registration.pendingIngressBytes};
+		const runtime = {
+			...cell.runtime,
+			rebaseSnapshot: cell.registration.rebaseSnapshot,
+			rebaseCursor: undefined,
+			pendingIngress: [...pending],
+			pendingIngressBytes: cell.registration.pendingIngressBytes,
+		};
 		const classifiedAuthorization = cell.registration.authorization;
-		const state = {captures: 0, probes: 0, probeCurrent: true};
-		const probe = Object.freeze({checkCurrent: async () => {state.probes++; return state.probeCurrent;}});
+		const state = { captures: 0, probes: 0, probeCurrent: true };
+		const probe = Object.freeze({
+			checkCurrent: async () => {
+				state.probes++;
+				return state.probeCurrent;
+			},
+		});
 		cell.reads.probe = probe;
-		const original: Reservation = {check: async () => {}, release: async () => {}};
-		const prepare = execute<(...args: unknown[]) => unknown>(`${["captureCreatorOrdinaryPreparedVertex", "creatorOrdinaryPreparedVertexCurrent",
-			"creatorOrdinaryPreparedVerticesCurrent", "prepareCreatorUnchangedHeldCensusRead"].map(name => s.fn(name).getText(s.file)).join("\n")}
-			prepareCreatorUnchangedHeldCensusRead;`, {...cell.bindings, ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor, ArrayIsArray: Array.isArray});
+		const original: Reservation = { check: async () => {}, release: async () => {} };
+		const prepare = execute<(...args: unknown[]) => unknown>(
+			`${[
+				"captureCreatorOrdinaryPreparedVertex",
+				"creatorOrdinaryPreparedVertexCurrent",
+				"creatorOrdinaryPreparedVerticesCurrent",
+				"prepareCreatorUnchangedHeldCensusRead",
+			]
+				.map((name) => s.fn(name).getText(s.file))
+				.join("\n")}
+			prepareCreatorUnchangedHeldCensusRead;`,
+			{ ...cell.bindings, ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor, ArrayIsArray: Array.isArray }
+		);
 		// The seal as sealCreatorRecoveryDependencies runs it: its eligibility, its complete census (refused when
 		// it returns nothing), the hold's own cell, then the turn enrolls its issuance reservation.
-		const open = () => execute<Promise<{facts: {check(): Promise<void>; ownIssuanceReservation(original: Reservation): Reservation}}>>(`(async () => {
+		const open = () =>
+			execute<
+				Promise<{ facts: { check(): Promise<void>; ownIssuanceReservation(original: Reservation): Reservation } }>
+			>(
+				`(async () => {
 			${s.fn("censusReuseDebug").getText(s.file)}
 			${keyFunction}
 			let issuanceRead, unchangedHeldCensus, journalCurrent, unchangedCensusBytes, unchangedCensusInputs;
@@ -6872,66 +6945,95 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		return {open, state, cell, sources, pending};
 	}
 	// The five checks after the seal: the borrow, the turn's checkWhile pair, the preparation's nested pair.
-	const turnChecks = async (facts: {check(): Promise<void>}) => {for (let k = 0; k < 5; k++) await facts.check();};
+	const turnChecks = async (facts: { check(): Promise<void> }) => {
+		for (let k = 0; k < 5; k++) await facts.check();
+	};
 	it("a drain's preparation turn classifies its census once, for N and 2N active sources", async () => {
 		const work: number[] = [];
 		for (const rows of [4, 8]) {
-			const turn = activeTurn(rows), {facts} = await turn.open();
+			const turn = activeTurn(rows),
+				{ facts } = await turn.open();
 			await turnChecks(facts);
-			expect(turn.state.captures, `${rows} active sources: complete census classifications per turn (the seal only)`).toBe(1);
+			expect(
+				turn.state.captures,
+				`${rows} active sources: complete census classifications per turn (the seal only)`
+			).toBe(1);
 			// Each complete classification authenticates every active source again.
 			work.push(turn.state.captures * rows);
 		}
-		expect(work[1]! - work[0]!, "active-source authentications per further row: one, at the seal").toBeLessThanOrEqual(4);
+		expect(work[1]! - work[0]!, "active-source authentications per further row: one, at the seal").toBeLessThanOrEqual(
+			4
+		);
 	});
 	it("a revocation between classification and the preparation turn refuses at the seal; within the turn it forces the complete census, which refuses", async () => {
 		// Between the drain's classification and its preparation turn: the seal is always the complete census.
 		const before = activeTurn(4);
-		before.cell.registration.authorization = {kind: "latched-acl", value: {writers: []}};
+		before.cell.registration.authorization = { kind: "latched-acl", value: { writers: [] } };
 		await expect(before.open(), "the seal re-authenticates every active source").rejects.toThrow("unavailable:seal");
 		expect(before.state.captures).toBe(1);
 		// Between the seal and a later check of the same turn: the cell's bound trust context misses.
-		const within = activeTurn(4), {facts} = await within.open();
-		await facts.check(); await facts.check();
+		const within = activeTurn(4),
+			{ facts } = await within.open();
+		await facts.check();
+		await facts.check();
 		const captures = within.state.captures;
-		within.cell.registration.authorization = {kind: "latched-acl", value: {writers: []}};
+		within.cell.registration.authorization = { kind: "latched-acl", value: { writers: [] } };
 		await expect(facts.check(), "a revoked author's source is refused").rejects.toThrow("stale or unclassified");
 		expect(within.state.captures - captures, "the next check is the complete census").toBe(1);
 	});
 	it("one changed byte in one outbox page between the seal and a later check forces the complete census", async () => {
-		const flip = (turn: ReturnType<typeof activeTurn>) => {((turn.cell.pages[0] as {rows: {digest: Uint8Array}[]}).rows[1]!.digest)[3] ^= 1;};
+		const flip = (turn: ReturnType<typeof activeTurn>) => {
+			(turn.cell.pages[0] as { rows: { digest: Uint8Array }[] }).rows[1]!.digest[3] ^= 1;
+		};
 		// The first check after the seal reads every classified page again and compares it byte for byte.
-		const first = activeTurn(4), opened = await first.open();
+		const first = activeTurn(4),
+			opened = await first.open();
 		flip(first);
-		await expect(opened.facts.check(), "the changed page classifies differently").rejects.toThrow("stale or unclassified");
+		await expect(opened.facts.check(), "the changed page classifies differently").rejects.toThrow(
+			"stale or unclassified"
+		);
 		expect(first.state.captures, "seal, then the complete census").toBe(2);
 		// A later check of the same lease: the page is a write to the held issuance store, which moves the
 		// lease's storage probe.
-		const later = activeTurn(4), {facts} = await later.open();
-		await facts.check(); await facts.check();
+		const later = activeTurn(4),
+			{ facts } = await later.open();
+		await facts.check();
+		await facts.check();
 		const captures = later.state.captures;
-		flip(later); later.state.probeCurrent = false;
+		flip(later);
+		later.state.probeCurrent = false;
 		await expect(facts.check(), "the changed page classifies differently").rejects.toThrow("stale or unclassified");
 		expect(later.state.captures - captures, "the next check is the complete census").toBe(1);
 	});
 	it("an active source's changed row bytes, rebase state or a foreign-object source keep the complete census", async () => {
 		const changes: Record<string, (turn: ReturnType<typeof activeTurn>) => void> = {
-			"active source preimage byte": turn => {turn.sources[2]!.row.canonicalPreimageBytes[0] ^= 1;},
-			"native issued row byte (the held store moved)": turn => {
-				(turn.cell.native.rows.issued[1] as unknown as {signature: Uint8Array}).signature[5] ^= 1; turn.state.probeCurrent = false;},
-			"rebase snapshot identity": turn => {turn.cell.registration.rebaseSnapshot = Object.freeze([...turn.sources]);},
-			"rebase cursor": turn => {turn.cell.registration.rebaseCursor = 1;},
+			"active source preimage byte": (turn) => {
+				turn.sources[2]!.row.canonicalPreimageBytes[0] ^= 1;
+			},
+			"native issued row byte (the held store moved)": (turn) => {
+				(turn.cell.native.rows.issued[1] as unknown as { signature: Uint8Array }).signature[5] ^= 1;
+				turn.state.probeCurrent = false;
+			},
+			"rebase snapshot identity": (turn) => {
+				turn.cell.registration.rebaseSnapshot = Object.freeze([...turn.sources]);
+			},
+			"rebase cursor": (turn) => {
+				turn.cell.registration.rebaseCursor = 1;
+			},
 		};
 		for (const [change, apply] of Object.entries(changes)) {
-			const turn = activeTurn(4), {facts} = await turn.open();
-			await facts.check(); await facts.check();
+			const turn = activeTurn(4),
+				{ facts } = await turn.open();
+			await facts.check();
+			await facts.check();
 			const captures = turn.state.captures;
 			apply(turn);
 			await facts.check().catch(() => undefined);
 			expect(turn.state.captures - captures, `${change}: the next check is the complete census`).toBe(1);
 		}
 		// A source of another object is read through that object's store, outside the compared native census.
-		const foreign = activeTurn(4, true), {facts} = await foreign.open();
+		const foreign = activeTurn(4, true),
+			{ facts } = await foreign.open();
 		await turnChecks(facts);
 		expect(foreign.state.captures, "a foreign-object source: every check is the complete census").toBe(6);
 	});
@@ -6944,28 +7046,45 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 	// cell keys each entry's evidence bytes too, so unchanged pending ingress needs no new classification.
 	it("a drain's preparation turn holding pending ingress classifies its census once, for 1 and 2 pending entries", async () => {
 		for (const entries of [1, 2]) {
-			const turn = activeTurn(4, false, entries), {facts} = await turn.open();
+			const turn = activeTurn(4, false, entries),
+				{ facts } = await turn.open();
 			await turnChecks(facts);
-			expect(turn.state.captures, `${entries} pending: complete census classifications per turn (the seal only)`).toBe(1);
+			expect(turn.state.captures, `${entries} pending: complete census classifications per turn (the seal only)`).toBe(
+				1
+			);
 		}
 	});
 	it("a pending entry changed, replaced, added or removed between the seal and a later check forces the complete census", async () => {
 		type Turn = ReturnType<typeof activeTurn>;
 		const first = (turn: Turn) => turn.pending[0]!;
 		const changes: Record<string, (turn: Turn) => void> = {
-			"pending preimage byte": turn => {first(turn)[1].evidence.exactCanonicalPreimageBytes[2] ^= 1;},
-			"pending signature byte": turn => {first(turn)[1].evidence.signature[7] ^= 1;},
-			"pending entry replaced by an equal copy": turn => {
-				const [digest, entry] = first(turn); turn.cell.registration.pendingIngress.set(digest, Object.freeze({...entry}));},
-			"pending entry added": turn => {
-				turn.cell.registration.pendingIngress.set("p9", first(turn)[1]); turn.cell.registration.pendingIngressBytes += first(turn)[1].pendingByteCharge;},
-			"pending entry removed": turn => {
-				turn.cell.registration.pendingIngress.delete(first(turn)[0]); turn.cell.registration.pendingIngressBytes -= first(turn)[1].pendingByteCharge;},
-			"pending byte total": turn => {turn.cell.registration.pendingIngressBytes += 1;},
+			"pending preimage byte": (turn) => {
+				first(turn)[1].evidence.exactCanonicalPreimageBytes[2] ^= 1;
+			},
+			"pending signature byte": (turn) => {
+				first(turn)[1].evidence.signature[7] ^= 1;
+			},
+			"pending entry replaced by an equal copy": (turn) => {
+				const [digest, entry] = first(turn);
+				turn.cell.registration.pendingIngress.set(digest, Object.freeze({ ...entry }));
+			},
+			"pending entry added": (turn) => {
+				turn.cell.registration.pendingIngress.set("p9", first(turn)[1]);
+				turn.cell.registration.pendingIngressBytes += first(turn)[1].pendingByteCharge;
+			},
+			"pending entry removed": (turn) => {
+				turn.cell.registration.pendingIngress.delete(first(turn)[0]);
+				turn.cell.registration.pendingIngressBytes -= first(turn)[1].pendingByteCharge;
+			},
+			"pending byte total": (turn) => {
+				turn.cell.registration.pendingIngressBytes += 1;
+			},
 		};
 		for (const [change, apply] of Object.entries(changes)) {
-			const turn = activeTurn(4, false, 1), {facts} = await turn.open();
-			await facts.check(); await facts.check();
+			const turn = activeTurn(4, false, 1),
+				{ facts } = await turn.open();
+			await facts.check();
+			await facts.check();
 			const captures = turn.state.captures;
 			apply(turn);
 			await facts.check().catch(() => undefined);
@@ -10213,7 +10332,9 @@ describe("ordinary source prime joined lifecycle without future preparation", ()
 				context: Object.freeze({bytes: Uint8Array.of(94)})});
 			const cold = makeQuote(), initialSource = options.initiallyMissing ? undefined : oldSource;
 			const run = () => execute<Promise<{quote: any; source: unknown; templateReady: boolean}>>([
-				"(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, quote;",
+				// The consumer's own diagnostics locals (which path sized the quote, whether it ran the capture between
+				// lull steps) and the lull's capture between steps, unarmed outside a lull (decision row 130).
+				"(async () => { let ordinaryProofSource = initialSource, ordinaryTemplateReady = initiallyReady, quote, quotePath = \"cold\", lullStep, lullStepCapture;",
 				consumer, "return {quote, source: ordinaryProofSource, templateReady: ordinaryTemplateReady}; })();",
 			].join("\n"), {
 				initialSource, initiallyReady: options.initiallyReady ?? false, ordinaryDomain: true,

@@ -188,7 +188,8 @@ it("a recipient whose history request send never completes asks again for a depe
 					first &&
 					target === creatorPeer &&
 					message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-					new TextDecoder().decode(message.data) === HISTORY_REQUEST;
+					// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
+					new TextDecoder().decode(message.data).split("\u0000")[0] === HISTORY_REQUEST;
 				if (selected) first = false;
 				return selected;
 			});

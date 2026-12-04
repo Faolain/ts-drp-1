@@ -32,7 +32,7 @@ import { SqliteNativeReadReservationOwner } from "./internal/native-read-reserva
 import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { consumeLocalSessionCleanupReceipt, resolveLocalSessionPreparedTerminal } from "./internal/local-session-catalog.js";
-import { connectionRevision } from "./internal/sqlite-revision.js";
+import { connectionRevision, HeldRevision } from "./internal/sqlite-revision.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
 import { resolveOwnedLocalSessionTerminalAdmission } from "@ts-drp/node/v3-room";
 
@@ -206,6 +206,7 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 	}
 	// Every retained replay turn takes this reservation: without a disposable session it reuses one idle
 	// private connection (the reuse rule is the owner's; a session keeps the fresh open).
+	// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
 	const reservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	let closed = false,
 		closing: Promise<void> | undefined, genesisJoined: Promise<void> | undefined;
@@ -266,16 +267,24 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 	// inside readRetirementImage's own read transaction, whose body only reads; write transactions
 	// also clear it explicitly. The memo belongs to this authority's one connection and scope.
 	let retirementMemo: { revision: string; objectId: string; pinned: string; value: unknown } | undefined;
-	const revisionOf = (): string => {
+	// Delta Q5 (held-exclusion-currency.qnt, store reads): while this floor's native read reservation is held no
+	// connection can commit to the floor file, so the revision read once inside the hold answers the memo's checks for
+	// the rest of the hold. `hold` is the reservation's heldProof() taken before the read's transaction began, or at
+	// the read outside any transaction; undefined reads with one statement. Dropped as a write transaction begins.
+	const heldRevision = new HeldRevision(connectionRevision);
+	const revisionOf = (hold?: object): string => {
 		try {
-			return connectionRevision(database);
+			return heldRevision.read(database, hold);
 		} catch {
 			throw new Error("ROOM_HEAD_UNEXPECTED_ROWS");
 		}
 	};
 	function transact<T>(write: boolean, action: () => T): T {
 		ensureOpen();
-		if (write) retirementMemo = undefined;
+		if (write) {
+			retirementMemo = undefined;
+			heldRevision.drop();
+		}
 		database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
 		try {
 			ensureOpen(); // Native admission may have waited behind an independent fence writer.
@@ -379,16 +388,19 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 			const { scope } = inputScope(input, ["scope"]);
 			ensureOpen();
 			const memo = retirementMemo;
+			// Taken now, before any transaction begins (no await between): see revisionOf.
+			const hold =
+				(database as { isTransaction?: boolean }).isTransaction === false ? reservations.heldProof() : undefined;
 			// Same scope and no commit by any connection since the memo's read transaction.
 			if (
 				memo !== undefined &&
 				memo.objectId === scope.objectId &&
 				memo.pinned === scope.pinnedGenesisAnchorDigest &&
-				memo.revision === revisionOf()
+				memo.revision === revisionOf(hold)
 			)
 				return memo.value as never;
 			return transact(false, () => {
-				const revision = revisionOf();
+				const revision = revisionOf(hold);
 				const image = load(scope);
 				if (image === null || !sameRoomHeadValue(image.scope, scope)) throw new Error("ROOM_HEAD_CONTROL_CONFLICT");
 				const value = Object.freeze({

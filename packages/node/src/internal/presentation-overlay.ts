@@ -90,7 +90,23 @@ export interface RemoteSignedVertex {
 	readonly logicalTime: number;
 	readonly vertexDigest: string;
 	readonly rows: readonly PresentationRow[];
+	/**
+	 * Decision row 126: authenticated for display against the sealed creator plane it was signed for,
+	 * which has not admitted it (outside the closed epoch's cut). It is kept across the epoch change
+	 * and withdrawn when its author's replacement lands, at its deadline, or never shown again.
+	 */
+	readonly closedEpoch?: true;
 }
+
+/** The part of a replaced source row a durable replacement carries (its settlement source). */
+export interface PresentationReplacedSource {
+	readonly sourceDigest: string;
+	readonly fromIntent: number;
+	readonly throughIntent: number;
+}
+
+/** Decision row 126: how many closed epochs back a closed-epoch display entry is kept (the just-closed one). */
+const CLOSED_EPOCH_DISPLAY_DEPTH = 1;
 
 export interface DurablePresentationSnapshot<Projection> {
 	readonly projection: Projection;
@@ -105,7 +121,7 @@ interface Entry {
 	readonly source: V3RoomPresentationSource;
 	readonly author: string;
 	logicalTime: number;
-	readonly operation: Readonly<Record<string, unknown>>;
+	operation: Readonly<Record<string, unknown>>;
 	readonly operationKey: string;
 	rows: readonly PresentationRow[];
 	readonly since: number;
@@ -113,6 +129,8 @@ interface Entry {
 	readonly epoch: number | undefined;
 	readonly vertexDigest: string | undefined;
 	readonly intentId: string | undefined;
+	/** A closed-epoch display entry (decision row 126). */
+	readonly closedEpoch: boolean;
 	/** Local logical time chosen by the issue path; the durable row carries it exactly. */
 	bound: number | undefined;
 	visible: boolean;
@@ -141,7 +159,14 @@ export interface PresentationOverlay<Projection> {
 		}>
 	): boolean;
 	withdrawIntent(author: string, intentId: string): void;
-	durableCommitted(additions: readonly Readonly<{ identity: string; rows: readonly PresentationRow[] }>[]): void;
+	durableCommitted(
+		additions: readonly Readonly<{
+			identity: string;
+			rows: readonly PresentationRow[];
+			/** The source row this durable vertex replaces, and the moves of it that it carries. */
+			replaces?: PresentationReplacedSource;
+		}>[]
+	): void;
 	durableChanged(): void;
 	/** Durable admission kept these vertices but projected no row for them. */
 	durableRefused(identities: readonly string[]): void;
@@ -152,6 +177,8 @@ export interface PresentationOverlay<Projection> {
 	projection(): Projection;
 	subscribe(listener: (event: V3RoomPresentationEvent) => void): () => void;
 	hasRemoteSigned(vertexDigest: string): boolean;
+	/** Whether a remote signed row with this digest is shown or was withdrawn (shown by a verified copy). */
+	knowsRemote(vertexDigest: string): boolean;
 }
 
 const DEFAULT_MAX_PENDING_ENTRIES = 256;
@@ -226,6 +253,10 @@ export function createPresentationOverlay<Projection>(input: {
 	// withdrawal. Bounded memories of both keep such late intents from showing.
 	const settledIntentMoves = new Map<string, true>();
 	const withdrawnIntents = new Map<string, true>();
+	// Decision row 126: remote signed rows withdrawn here (confirmed or rolled back) are never shown
+	// again, and the moves of a source row a durable replacement already carries are never shown.
+	const settledRemote = new Map<string, true>();
+	const replacedThrough = new Map<string, number>();
 	const remember = (memory: Map<string, true>, key: string): void => {
 		memory.delete(key);
 		memory.set(key, true);
@@ -363,6 +394,8 @@ export function createPresentationOverlay<Projection>(input: {
 	};
 	const rollBack = (entry: Entry, reason: V3RoomPresentationRollbackReason, error?: unknown): void => {
 		remove(entry);
+		if (entry.source === "remote-signed" && entry.vertexDigest !== undefined)
+			remember(settledRemote, entry.vertexDigest);
 		const removed = view(entry);
 		emit(
 			Object.freeze({
@@ -383,6 +416,8 @@ export function createPresentationOverlay<Projection>(input: {
 		authorSequence?: number
 	): void => {
 		remove(entry);
+		if (entry.source === "remote-signed" && entry.vertexDigest !== undefined)
+			remember(settledRemote, entry.vertexDigest);
 		emit(
 			Object.freeze({
 				kind: "confirmed",
@@ -413,6 +448,45 @@ export function createPresentationOverlay<Projection>(input: {
 			if (match === undefined) continue;
 			confirm(match, row.vertexDigest, stage);
 			changed = true;
+		}
+		return changed;
+	};
+	// Decision row 126: a closed-epoch row is not admitted as it is; its author re-offers its moves in a
+	// later row, which may carry no settlement source (a re-issued move). A signed or durable row of the
+	// same author with the same operation therefore carries that move: the closed-epoch entry stops
+	// showing it (withdrawn when nothing is left), atomically with the new row's own show or commit.
+	const retireClosedEpochRows = (
+		rows: readonly PresentationRow[],
+		identity: string,
+		stage: "durable" | "signed"
+	): boolean => {
+		const carried = new Set<string>();
+		for (const row of rows) {
+			try {
+				carried.add(`${row.author}\u0000${operationKey(row.operation)}`);
+			} catch {
+				// An operation without a canonical key carries nothing here.
+			}
+		}
+		if (carried.size === 0) return false;
+		let changed = false;
+		for (const entry of ordered()) {
+			if (!entry.closedEpoch || entry.vertexDigest === identity) continue;
+			const left = entry.rows.filter((row) => {
+				try {
+					return !carried.has(`${row.author}\u0000${operationKey(row.operation)}`);
+				} catch {
+					return true;
+				}
+			});
+			if (left.length === entry.rows.length) continue;
+			changed = true;
+			const [first] = left;
+			if (first === undefined) confirm(entry, identity, stage);
+			else {
+				entry.rows = Object.freeze(left);
+				entry.operation = first.operation;
+			}
 		}
 		return changed;
 	};
@@ -461,6 +535,7 @@ export function createPresentationOverlay<Projection>(input: {
 				epoch: undefined,
 				vertexDigest: undefined,
 				intentId: undefined,
+				closedEpoch: false,
 				bound: undefined,
 				visible: false,
 				shown: false,
@@ -490,8 +565,25 @@ export function createPresentationOverlay<Projection>(input: {
 		},
 		addRemoteVertex(vertex) {
 			if (closed || entries.has(`vertex:${vertex.vertexDigest}`) || vertex.author === localAuthor) return false;
+			if (settledRemote.has(vertex.vertexDigest)) return false;
 			if (vertex.rows.length === 0 || !vertex.rows.every((row) => speculate(row.operation))) return false;
-			const superseded = supersedeIntents(vertex.rows, "signed");
+			const carried = replacedThrough.get(vertex.vertexDigest) ?? 0;
+			// A closed-epoch row shows only the moves no signed or durable row of its author already carries.
+			const rows = Object.freeze(
+				vertex.rows.filter((row) => {
+					if (row.operationIndex < carried) return false;
+					if (vertex.closedEpoch !== true) return true;
+					try {
+						return !settledIntentMoves.has(`${row.author}\u0000${operationKey(row.operation)}`);
+					} catch {
+						return false;
+					}
+				})
+			);
+			const [first] = rows;
+			if (first === undefined) return false;
+			const retired = retireClosedEpochRows(rows, vertex.vertexDigest, "signed");
+			const superseded = supersedeIntents(rows, "signed") || retired;
 			if (entries.size >= maxEntries) {
 				if (superseded) notify();
 				return false;
@@ -503,14 +595,15 @@ export function createPresentationOverlay<Projection>(input: {
 				source: "remote-signed",
 				author: vertex.author,
 				logicalTime: vertex.logicalTime,
-				operation: vertex.rows[0]!.operation,
+				operation: first.operation,
 				operationKey: "",
-				rows: vertex.rows,
+				rows,
 				since,
 				deadline: since + remoteTimeout,
 				epoch: vertex.epoch,
 				vertexDigest: vertex.vertexDigest,
 				intentId: undefined,
+				closedEpoch: vertex.closedEpoch === true,
 				bound: undefined,
 				visible: false,
 				shown: false,
@@ -550,6 +643,7 @@ export function createPresentationOverlay<Projection>(input: {
 				epoch: undefined,
 				vertexDigest: undefined,
 				intentId,
+				closedEpoch: false,
 				bound: undefined,
 				visible: false,
 				shown: false,
@@ -570,9 +664,29 @@ export function createPresentationOverlay<Projection>(input: {
 		},
 		durableCommitted(additions) {
 			if (closed) return;
-			for (const { identity, rows } of additions) {
+			for (const { identity, rows, replaces } of additions) {
 				const signed = entries.get(`vertex:${identity}`);
 				if (signed !== undefined) confirm(signed, identity, "durable");
+				retireClosedEpochRows(rows, identity, "durable");
+				// Decision row 126: atomically with the durable projection that now holds the replacement,
+				// the replaced source row stops showing the moves it carries (all of them: withdrawn).
+				if (replaces !== undefined) {
+					const through = Math.max(replacedThrough.get(replaces.sourceDigest) ?? 0, replaces.throughIntent);
+					replacedThrough.delete(replaces.sourceDigest);
+					replacedThrough.set(replaces.sourceDigest, through);
+					if (replacedThrough.size > INTENT_MEMORY_LIMIT)
+						replacedThrough.delete(replacedThrough.keys().next().value as string);
+					const source = entries.get(`vertex:${replaces.sourceDigest}`);
+					if (source !== undefined) {
+						const left = source.rows.filter((row) => row.operationIndex >= through);
+						const [first] = left;
+						if (first === undefined) confirm(source, identity, "durable");
+						else {
+							source.rows = Object.freeze(left);
+							source.operation = first.operation;
+						}
+					}
+				}
 				for (const row of rows) {
 					if (row.author !== localAuthor) continue;
 					// The issue path chose this exact logical time; the operation bytes
@@ -615,7 +729,12 @@ export function createPresentationOverlay<Projection>(input: {
 		},
 		epochChanged(epoch) {
 			for (const entry of [...entries.values()])
-				if (entry.source === "remote-signed" && entry.epoch !== undefined && entry.epoch < epoch)
+				if (
+					entry.source === "remote-signed" &&
+					entry.epoch !== undefined &&
+					entry.epoch < epoch &&
+					!(entry.closedEpoch && entry.epoch >= epoch - CLOSED_EPOCH_DISPLAY_DEPTH)
+				)
 					rollBack(entry, "epoch-changed");
 			schedule();
 			notify();
@@ -657,6 +776,9 @@ export function createPresentationOverlay<Projection>(input: {
 		},
 		hasRemoteSigned(vertexDigest) {
 			return entries.has(`vertex:${vertexDigest}`);
+		},
+		knowsRemote(vertexDigest) {
+			return entries.has(`vertex:${vertexDigest}`) || settledRemote.has(vertexDigest);
 		},
 	};
 	return overlay;

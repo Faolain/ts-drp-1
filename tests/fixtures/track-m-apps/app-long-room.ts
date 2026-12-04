@@ -355,7 +355,12 @@ export async function openLongRoom(
 		ingressRoute?: "node";
 	}> = {}
 ): Promise<
-	Readonly<{ creator: RoleEndpoint; recipient: RoleEndpoint; events: Readonly<Record<string, unknown>>[]; restore(): void }>
+	Readonly<{
+		creator: RoleEndpoint;
+		recipient: RoleEndpoint;
+		events: Readonly<Record<string, unknown>>[];
+		restore(): void;
+	}>
 > {
 	const directory = mkdtempSync(join(tmpdir(), "track-m-apps-"));
 	directories.add(directory);
@@ -369,10 +374,19 @@ export async function openLongRoom(
 				initialization: { kind: "create" },
 			});
 		const roleOptions = (index: 0 | 1) => ({
-			...(roles.presentation === undefined ? {} : { presentation: (event: unknown) => roles.presentation?.(index, event) }),
+			...(roles.presentation === undefined
+				? {}
+				: { presentation: (event: unknown) => roles.presentation?.(index, event) }),
 			...(roles.ingressRoute === undefined ? {} : { ingressRoute: roles.ingressRoute }),
 		});
-		const creator = await openRole(options, 0, { host, unique: directory, openFloor, track, events, ...roleOptions(0) });
+		const creator = await openRole(options, 0, {
+			host,
+			unique: directory,
+			openFloor,
+			track,
+			events,
+			...roleOptions(0),
+		});
 		const recipient = await openRole(options, 1, {
 			host,
 			unique: directory,

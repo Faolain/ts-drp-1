@@ -48,7 +48,8 @@ type Reserving = Readonly<{ acquire(): Promise<{ check(): Promise<void>; release
 /** Native closes and first executions of a statement object (the per-move harness's prepare rule). */
 function countNative(): { closes(): number; prepares(): number; restore(): void } {
 	const close = DatabaseSync.prototype.close;
-	let closes = 0, prepares = 0;
+	let closes = 0,
+		prepares = 0;
 	DatabaseSync.prototype.close = function (this: DatabaseSync): void {
 		closes++;
 		Reflect.apply(close, this, []);
@@ -88,7 +89,8 @@ async function steadyCounts(owner: Reserving): Promise<{ closes: number; prepare
 		const warm = await owner.acquire();
 		await warm.check();
 		await warm.release();
-		const closes = counts.closes(), prepares = counts.prepares();
+		const closes = counts.closes(),
+			prepares = counts.prepares();
 		for (let cycle = 0; cycle < 4; cycle++) {
 			const held = await owner.acquire();
 			await held.check();
@@ -118,7 +120,9 @@ it("the issuance store's native read reservation reuses its idle private connect
 	const reserving = store as unknown as {
 		acquireNativeReadReservation(input: { objectId: string }): ReturnType<Reserving["acquire"]>;
 	};
-	const counts = await steadyCounts({ acquire: () => reserving.acquireNativeReadReservation({ objectId: scope.objectId }) });
+	const counts = await steadyCounts({
+		acquire: () => reserving.acquireNativeReadReservation({ objectId: scope.objectId }),
+	});
 	expect(counts, "4 issuance acquisitions after the first").toEqual({ closes: 0, prepares: 0 });
 });
 
@@ -127,7 +131,10 @@ it("the room head's native read reservation reuses its idle private connection (
 	const owner = createNodeRoomHeadAuthority({ filename, initialization: { kind: "create" } });
 	closers.push(() => owner.close());
 	const scope = { objectId: "steady-owner-head", pinnedGenesisAnchorDigest: "0".repeat(64) };
-	await owner.create({ scope, stable: { objectId: scope.objectId, epoch: 0, currentAnchorDigest: scope.pinnedGenesisAnchorDigest } });
+	await owner.create({
+		scope,
+		stable: { objectId: scope.objectId, epoch: 0, currentAnchorDigest: scope.pinnedGenesisAnchorDigest },
+	});
 	const counts = await steadyCounts({ acquire: () => owner.acquireNativeReadReservation({ scope }) });
 	expect(counts, "4 room head acquisitions after the first").toEqual({ closes: 0, prepares: 0 });
 });
@@ -138,7 +145,10 @@ it("each owner's close closes its idle connection: no native connection outlives
 	await (await journal.acquireNativeReadReservation({ objectId: "steady-owner-close" })).release();
 	const head = createNodeRoomHeadAuthority({ filename: join(base, "head.sqlite"), initialization: { kind: "create" } });
 	const scope = { objectId: "steady-owner-close", pinnedGenesisAnchorDigest: "0".repeat(64) };
-	await head.create({ scope, stable: { objectId: scope.objectId, epoch: 0, currentAnchorDigest: scope.pinnedGenesisAnchorDigest } });
+	await head.create({
+		scope,
+		stable: { objectId: scope.objectId, epoch: 0, currentAnchorDigest: scope.pinnedGenesisAnchorDigest },
+	});
 	await (await head.acquireNativeReadReservation({ scope })).release();
 	const counts = countNative();
 	try {
@@ -183,7 +193,9 @@ async function reservationConnection<T>(acquire: () => Promise<T>): Promise<{ he
 
 it("the AHE store's close closes its idle connection, and a native close failure there is the close's rejection", async () => {
 	const store = createSqliteAheDurableStore({ filename: join(await directory(), "ahe.sqlite") });
-	const { held, connection } = await reservationConnection(() => store.acquireNativeReadReservation({ objectId: aheObjectId }));
+	const { held, connection } = await reservationConnection(() =>
+		store.acquireNativeReadReservation({ objectId: aheObjectId })
+	);
 	await held.check();
 	await held.release(); // Kept idle: the release closes nothing, so it cannot fail on a close.
 	await expect(held.check()).rejects.toThrow("RELEASED");

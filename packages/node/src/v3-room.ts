@@ -86,6 +86,7 @@ import {
 	abandonV3UnresolvedAcceptedWork,
 	resumeV3PendingIssuanceIntent,
 	carryV3PendingIngress,
+	handV3SealIngress,
 	reofferV3CarriedPendingIngress,
 	releaseV3CarriedPendingIngress,
 	inspectV3RetainedWorkFrontier,
@@ -98,11 +99,15 @@ import {
 	type V3UnresolvedAcceptedWork,
 	readV3ApplicationProjectionOrder,
 	recoverV3LiveReplica,
+	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
+	type V3RetainedSummary,
+	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
 	speculateV3IngressVertex,
+	speculateV3SealedIngressVertex,
 	ROOM_APPLICATION_STATE_BYTES,
 	V3_SETTLEMENT_OWN_WINDOW_EPOCHS,
 	type V3AdmittedVertexSink,
@@ -182,6 +187,7 @@ import {
 	createPresentationOverlay,
 	type LocalPresentationHooks,
 	type PresentationOverlay,
+	type PresentationReplacedSource,
 	type PresentationRow,
 	type V3RoomPendingOperation,
 	type V3RoomPresentationOptions,
@@ -223,6 +229,25 @@ const CREATOR_INVITE_BYTE_FIELDS = Object.freeze([
 const CREATOR_INVITE_MATERIAL_KEYS = Object.freeze([...CREATOR_INVITE_BYTE_FIELDS, "pinnedGenesisAnchorDigest"]);
 const UNSUPPORTED_LINEAGE_POLICY = "D110C_LINEAGE_POLICY_UNSUPPORTED";
 const SETTLEMENT_MANUAL_REVIEW_MESSAGE = "v3 room settlement plan requires manual review";
+
+/**
+ * Decision row 126: the source row a durable replacement carries, and which of its moves, from the
+ * vertex's authenticated settlement source (absent for an ordinary row).
+ * @param vertex - A durably accepted vertex.
+ * @returns The replaced source, or undefined.
+ */
+function replacedPresentationSource(vertex: V3RoomAcceptedVertex): PresentationReplacedSource | undefined {
+	const source = vertex.settlementSource;
+	if (source === undefined) return undefined;
+	const { sourceDigest, fromIntent, throughIntent } = source as Record<string, unknown>;
+	return typeof sourceDigest === "string" &&
+		typeof fromIntent === "number" &&
+		Number.isSafeInteger(fromIntent) &&
+		typeof throughIntent === "number" &&
+		Number.isSafeInteger(throughIntent)
+		? Object.freeze({ sourceDigest, fromIntent, throughIntent })
+		: undefined;
+}
 // Diagnostics (measurement only): wall time of each successor-install and settlement-drain stage, by
 // role ("creator." / "member."), summed over this process's rooms. Nested stages overlap their parent.
 const v3RoomStageTimes = new Map<string, { ms: number; count: number }>();
@@ -677,7 +702,15 @@ export interface V3RoomTransport {
 		liveHandler: (message: Message) => void,
 		retainedHandler: (message: Message) => void
 	): void;
-	setRetainedPublisher(publisher: (targetPeerId?: string) => Promise<void>): void;
+	setRetainedPublisher(publisher: (targetPeerId?: string, summary?: V3RetainedSummary) => Promise<void>): void;
+	/**
+	 * Optional (track 51 f): this room's retained summary, which the transport sends with each
+	 * retained-history request it makes (`read`), and whether this room already holds every row a
+	 * requesting peer's summary says that peer holds (`held`; false asks that peer back).
+	 */
+	setRetainedSummary?(
+		provider: Readonly<{ read(): V3RetainedSummary | undefined; held(summary: V3RetainedSummary): boolean }>
+	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
 		provider: () =>
@@ -5071,7 +5104,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// move: one synchronous step removes the pending copy and re-bases the rest.
 		presentationHook((overlay) =>
 			overlay.durableCommitted(
-				candidate.additions.map(({ identity, vertex }) => Object.freeze({ identity, rows: expand(vertex) ?? [] }))
+				candidate.additions.map(({ identity, vertex }) => {
+					const replaces = replacedPresentationSource(vertex);
+					return Object.freeze({
+						identity,
+						rows: expand(vertex) ?? [],
+						...(replaces === undefined ? {} : { replaces }),
+					});
+				})
 			)
 		);
 		return true;
@@ -5191,7 +5231,30 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const presentSignedIngress = (plane: V3PlaneHandle, message: Message): void => {
 		presentationHook((overlay) => {
-			const speculated = speculateV3IngressVertex({ plane, message });
+			// The overlay's memo comes before any signature check: a re-delivered row it already shows or
+			// withdrew is refused as "known" for the cost of one hash.
+			const known = (vertexDigest: string): boolean => overlay.knowsRemote(vertexDigest);
+			let speculated = speculateV3IngressVertex({ plane, message, known });
+			// Decision row 126: a row the active plane will not queue (its seal began, or the row is anchored
+			// to the just-closed epoch) is shown when the sealed creator plane it was signed for authenticates
+			// it and has not admitted it.
+			let closedEpoch = false;
+			if (
+				!speculated.ok &&
+				speculated.reason !== "admitted" &&
+				speculated.reason !== "not-application" &&
+				speculated.reason !== "known"
+			) {
+				for (const sealed of [plane, sealedDisplayPlane]) {
+					if (sealed === undefined) continue;
+					const fromSealed = speculateV3SealedIngressVertex({ plane: sealed, message, known });
+					if (!fromSealed.ok && fromSealed.reason === "known") break;
+					if (!fromSealed.ok) continue;
+					speculated = fromSealed;
+					closedEpoch = true;
+					break;
+				}
+			}
 			// Measurement: why a received row was (not) shown on arrival.
 			if (activeMoveTrace !== undefined) {
 				const now = performance.now();
@@ -5209,10 +5272,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					logicalTime: speculated.vertex.logicalTime,
 					vertexDigest: speculated.vertexDigest,
 					rows,
+					...(closedEpoch ? { closedEpoch: true as const } : {}),
 				})
 			);
 		});
 	};
+	// Decision row 126: the creator's just-closed plane, kept for display authentication only until the
+	// next adoption replaces it.
+	let sealedDisplayPlane: V3PlaneHandle | undefined;
 	const presentationIntentBindings = new Set<() => void>();
 	const messageQueueManager = new MessageQueueManager<Message>({ logConfig: { level: "silent" } });
 	let recoverStartupPlane: (() => Promise<void>) | undefined;
@@ -5442,7 +5509,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					successorServingAdopted(serving) ? server.authorization.authorForPeer(peer) : undefined,
 				isAuthorizedAuthor: (author: string): boolean => server.authorization.isAuthorizedAuthor(author),
 			}),
-			// A member's serving session ends once every chunk has been served to it (concurrent bound).
+			// A member's session is complete once every chunk has been served to it: it keeps authorizing
+			// that member, and a new requester may take its place (concurrent bound, decision row 150).
 			onServed: (peerId, indices) => server.served(peerId, indices),
 			control: (stream, bytes) =>
 				server.control(
@@ -6277,7 +6345,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			unbindCreatorSupersession = bindV3CreatorSupersession(openedTransport.networkNode, activeHandle.topic, (vertex) =>
 				onSupersededVertex(vertex)
 			);
-		const republishRetainedHistory = async (targetPeerId: string | undefined): Promise<void> => {
+		const republishRetainedHistory = async (
+			targetPeerId: string | undefined,
+			summary?: V3RetainedSummary
+		): Promise<void> => {
 			assertSessionOpen();
 			if (terminalFailure !== undefined) throw terminalFailure;
 			if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
@@ -6285,7 +6356,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const result =
 				targetPeerId === undefined
 					? await plane.republishRetained()
-					: await republishV3RetainedTo(plane, targetPeerId);
+					: await republishV3RetainedTo(plane, targetPeerId, summary);
 			if (result.ok) return;
 			// An orderly close cancels a retained publication still in flight: it revokes
 			// this transport synchronously, then retires the plane. A send that revocation
@@ -6304,9 +6375,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return;
 			throw new TypeError(`v3 room retained publication failed: ${result.kind}`);
 		};
-		openedTransport.setRetainedPublisher((targetPeerId) => {
+		openedTransport.setRetainedPublisher((targetPeerId, summary) => {
 			const held = startupGossipRepublicationBarrier;
-			if (targetPeerId !== undefined || held === undefined) return republishRetainedHistory(targetPeerId);
+			if (targetPeerId !== undefined || held === undefined) return republishRetainedHistory(targetPeerId, summary);
 			// One gossip republication after the settlement creator's startup barrier answers every
 			// one asked for before it: at most one is held (G21).
 			heldStartupGossipRepublication ??= held.then(() => {
@@ -6314,6 +6385,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return republishRetainedHistory(undefined);
 			});
 			return heldStartupGossipRepublication;
+		});
+		// Track 51 (f): the live plane's anchor and frontier go with this room's retained requests, so an
+		// answer re-offers only rows this room can still admit; a requester holding rows this room lacks is
+		// asked back with this room's summary. Read at each request: the active plane changes per epoch.
+		openedTransport.setRetainedSummary?.({
+			read: () => (closed || activeHandle === undefined ? undefined : readV3RetainedSummary(activeHandle)),
+			held: (summary) => closed || activeHandle === undefined || v3RetainedSummaryHeld(activeHandle, summary),
 		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
@@ -8524,6 +8602,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				creatorCloseUnavailableContinuity = "continuous";
 			}
 			if (carried !== undefined) reofferV3CarriedPendingIngress(activeHandle, carried);
+			// Decision row 125: a seal-time row of the same epoch and anchor is re-offered to the recovered plane.
+			if (predecessor !== undefined) handV3SealIngress(predecessor, activeHandle);
 			if (receivedRetry) terminalFailure = undefined;
 		} catch (error) {
 			terminalFailure = error;
@@ -10781,6 +10861,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			} catch (error) {
 				return await throwAfterReplacementCleanup(error);
 			}
+			// Decision row 125: the rows that reached the sealed plane after its seal began are handed to the
+			// live replacement once (released at this epoch change; their authors re-offer them in the
+			// successor epoch).
+			handV3SealIngress(predecessor, replacement);
+			sealedDisplayPlane = presentation === undefined ? undefined : predecessor;
 			if (closed) {
 				activeHandle = undefined;
 				return await throwAfterReplacementCleanup(new TypeError("v3 room session is closed"));

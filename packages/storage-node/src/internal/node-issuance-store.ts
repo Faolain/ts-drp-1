@@ -110,12 +110,13 @@ import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import { statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import { ownWriteImageDebug } from "./journal-own-append-image.js";
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./native-writer-gate.js";
 import type { NodeNativeReadPort } from "../index.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import { connectionRevision, RevisionReadMemo } from "./sqlite-revision.js";
+import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { configuredStatement, iterationStatement } from "./sqlite-statement-cache.js";
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
@@ -400,7 +401,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 	) {
 		throw unsupported("existing issuance SQLite authority is unsupported");
 	}
-	database.exec("BEGIN IMMEDIATE");
+	beginWriteTransaction(database);
 	try {
 		const lockedCatalog = catalog(database);
 		const lockedVersion = scalar(database, "PRAGMA user_version");
@@ -926,7 +927,8 @@ function reserveUnsignedIntent(
 	scope: DurableIssueScope,
 	captured: ReturnType<typeof captureIssuanceNativeSignInput>,
 	context: Parameters<NonNullable<Parameters<DurableBuildAndSign>[1]>>[2],
-	ordinaryRows?: IssuanceRetirementRows
+	ordinaryRows?: IssuanceRetirementRows,
+	provedRows?: IssuanceRetirementRows
 ): NativeLineage {
 	const current = readNativeLineage(database, scope, "writer");
 	if (!current || current.exhausted || current.next !== captured.sequence)
@@ -972,7 +974,9 @@ function reserveUnsignedIntent(
 	)
 		throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 	const pending = old ?? requested;
-	const priorRows = ordinaryRows ?? retirementRows(database, scope.objectId);
+	// provedRows: the complete rows this transaction's quote proof read, with no row changed since (the caller's
+	// bracket held just before this call).
+	const priorRows = ordinaryRows ?? provedRows ?? retirementRows(database, scope.objectId);
 	const normalized = {
 		...scope,
 		next: current.next,
@@ -1026,6 +1030,36 @@ function reserveUnsignedIntent(
 		bumpRetirement(database, scope.objectId);
 	}
 	return { ...current, present: true, pendingUnsigned: pending };
+}
+
+/**
+ * The issuance retirement rows with this author's lineage replaced by its own phase (delta program Q1, under D-Q;
+ * packages/storage-node/formal/issuance-own-phase-rows.qnt). The sign admission's own reserve and entered writes
+ * change only that lineage row (its pending marker) and the retirement control, which is not one of these rows.
+ * @param rows - Rows proved in the same transaction, or carried from that proof under its bracket.
+ * @param scope - The issuing author's scope.
+ * @param lineage - The lineage as the own phase wrote it.
+ * @returns The rows after the phase, or undefined when the author had no lineage row (the caller then reads in full).
+ */
+function ownLineageRows(
+	rows: IssuanceRetirementRows,
+	scope: DurableIssueScope,
+	lineage: NativeLineage
+): IssuanceRetirementRows | undefined {
+	let found = false;
+	const lineages = rows.lineages.map((row) => {
+		if (row.author !== scope.author || row.objectId !== scope.objectId) return row;
+		found = true;
+		return {
+			author: row.author,
+			objectId: row.objectId,
+			next: lineage.next,
+			exhausted: lineage.exhausted,
+			prunedThroughAuthorSequence: lineage.prunedThroughAuthorSequence,
+			...(lineage.pendingUnsigned === undefined ? {} : { pendingUnsigned: lineage.pendingUnsigned }),
+		};
+	});
+	return found ? { ...rows, lineages } : undefined;
 }
 
 function bumpRetirement(database: DatabaseSync, objectId: string): void {
@@ -1084,7 +1118,14 @@ class NodeIssuanceImplementation {
 	// connection (rolled back too) or another, misses. Every hit is a private deep copy. The memo lives
 	// only while one native read reservation is held: acquiring or releasing a reservation clears it,
 	// so an ended reservation retains no observation and no encoded image.
-	readonly #censusMemo = new RevisionReadMemo(RECOVERY_CENSUS_MEMO_ENTRIES, RECOVERY_CENSUS_MEMO_BYTES);
+	// Delta Q5 (held-exclusion-currency.qnt, store reads): the revision this connection reads once inside a proven,
+	// natively open hold answers the census memo and the census probes for the rest of the hold.
+	readonly #heldRevision = new HeldRevision(connectionRevision);
+	readonly #censusMemo = new RevisionReadMemo(
+		RECOVERY_CENSUS_MEMO_ENTRIES,
+		RECOVERY_CENSUS_MEMO_BYTES,
+		this.#heldRevision
+	);
 	readonly #filename: string;
 	readonly #readReservations: SqliteNativeReadReservationOwner;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the
@@ -1119,6 +1160,7 @@ class NodeIssuanceImplementation {
 		this.#filename = filename;
 		// The steady move path and every retained replay turn take this reservation: without a disposable
 		// session it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
+		// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
 		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	}
 
@@ -1130,7 +1172,8 @@ class NodeIssuanceImplementation {
 	}
 	// One pure read inside the caller's open read transaction: remembered for the connection's exact
 	// revision while a reservation is held, read through otherwise. Every hit is a private deep copy.
-	#memoLoad<T>(kind: IssuanceReadKind, key: string, read: () => T): T {
+	// `hold`: the proven hold token taken before the caller's read transaction began (HeldRevision), or undefined.
+	#memoLoad<T>(kind: IssuanceReadKind, key: string, read: () => T, hold?: object): T {
 		issuanceReadCounts[kind].reads += 1;
 		const full = (): T => {
 			issuanceReadCounts[kind].fullReads += 1;
@@ -1138,7 +1181,7 @@ class NodeIssuanceImplementation {
 		};
 		if (!this.#memoReserved()) return full();
 		const memo = this.#censusMemo;
-		memo.begin(this.#database);
+		memo.begin(this.#database, hold);
 		try {
 			return memo.load(`${kind}\u0000${key}`, full);
 		} finally {
@@ -1153,9 +1196,11 @@ class NodeIssuanceImplementation {
 			issuanceReadCounts[kind].fullReads += 1;
 			return read(false);
 		}
+		// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+		const hold = this.#readReservations.heldProof();
 		this.#database.exec("BEGIN");
 		try {
-			const value = this.#memoLoad(kind, key, () => read(true));
+			const value = this.#memoLoad(kind, key, () => read(true), hold);
 			this.#database.exec("COMMIT");
 			return value;
 		} catch (error) {
@@ -1214,6 +1259,8 @@ class NodeIssuanceImplementation {
 		const captured = captureDurableIssuanceRecoveryCensusInput(input);
 		let began = false;
 		try {
+			// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+			const hold = this.#readReservations.heldProof();
 			this.#database.exec("BEGIN");
 			began = true;
 			recoveryCensusCounts.reads += 1;
@@ -1222,7 +1269,7 @@ class NodeIssuanceImplementation {
 			const holder = this.#censusLease;
 			const reserved = holder !== undefined && !holder.releasing && this.#readReservations.current() === holder.native;
 			// Outside a held reservation every read is full (the memo is not begun: load reads through).
-			if (reserved) memo.begin(this.#database);
+			if (reserved) memo.begin(this.#database, hold);
 			let observation: DurableIssuanceRecoveryCensus;
 			let exactValueBytes: Uint8Array | undefined;
 			try {
@@ -1292,7 +1339,14 @@ class NodeIssuanceImplementation {
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
 		basis.observations.delete(observation);
-		return this.#createCensusCurrentProbe(lease.token, basis.token, connectionRevision(this.#database));
+		return this.#createCensusCurrentProbe(lease.token, basis.token, this.#heldRevisionNow());
+	}
+
+	// The connection's revision now: inside a proven, natively open hold and outside any transaction, the revision
+	// proven in that hold (HeldRevision); otherwise one statement.
+	#heldRevisionNow(): string {
+		const outside = (this.#database as { isTransaction?: boolean }).isTransaction === false;
+		return this.#heldRevision.read(this.#database, outside ? this.#readReservations.heldProof() : undefined);
 	}
 
 	#createCensusCurrentProbe(leaseToken: object, imageToken: object, revision: string): DurableIssuanceRecoveryCensusCurrentProbe {
@@ -1313,7 +1367,7 @@ class NodeIssuanceImplementation {
 		// unchanged database gives the same census, so a later census read of the same lease (its
 		// enrollment replaced) does not make it stale.
 		const currentImage = (): boolean =>
-			this.#censusEnrollment?.token === imageToken || connectionRevision(this.#database) === revision;
+			this.#censusEnrollment?.token === imageToken || this.#heldRevisionNow() === revision;
 		const task = Promise.resolve().then(async () => {
 			this.#assertAvailable();
 			if (lease === undefined || lease.releasing || lease.token !== leaseToken ||
@@ -1403,7 +1457,7 @@ class NodeIssuanceImplementation {
 					}
 					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
 					releaseWriter ??= holdNativeWriter(this.#filename);
-					database.exec("BEGIN IMMEDIATE");
+					beginWriteTransaction(database);
 					began = true;
 					if (scalar(database, "PRAGMA user_version") !== SCHEMA_VERSION || !catalogMatches(catalog(database)))
 						throw unsupported("native sign schema changed");
@@ -1442,7 +1496,7 @@ class NodeIssuanceImplementation {
 			if (contended !== undefined) await contended;
 			let began = false;
 			try {
-				this.#database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(this.#database);
 				began = true;
 				const currentRows = retirementRows(this.#database, objectId);
 				if (
@@ -1500,7 +1554,7 @@ class NodeIssuanceImplementation {
 			let began = false;
 			let primary: unknown;
 			try {
-				this.#database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(this.#database);
 				began = true;
 				const current = readRetirementControl(this.#database, objectId);
 				const rows = retirementRows(this.#database, objectId);
@@ -1692,7 +1746,7 @@ class NodeIssuanceImplementation {
 		let began = false;
 		let committing = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const observation = this.#queryTerminal(captured.scope, captured.authorSequence);
 			const status = this.#publicationStatus(observation, captured);
@@ -1842,7 +1896,7 @@ class NodeIssuanceImplementation {
 		if (contended !== undefined) await contended;
 		let began = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const current = readSettlementPlanRow(this.#database, captured.scope);
 			if (current === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
@@ -2127,7 +2181,7 @@ class NodeIssuanceImplementation {
 					registerRetirementConnection(database);
 				}
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				verifyAuthority(database);
 				const current = readNativeLineage(database, detached, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
@@ -2139,8 +2193,11 @@ class NodeIssuanceImplementation {
 								controlBytes: capturedContext.expectedIssuanceControlBytes ?? null,
 							};
 				let ordinaryRows: IssuanceRetirementRows | undefined;
-				let ordinaryDataVersion: number | undefined;
-				let ordinaryTotalChanges: number | undefined;
+				// With settlement plans (or a plan effect) the rows the quote proof read, carried across this
+				// writer's own phases with only its own lineage applied (issuance-own-phase-rows.qnt).
+				let provedRows: IssuanceRetirementRows | undefined;
+				let bracketDataVersion: number | undefined;
+				let bracketTotalChanges: number | undefined;
 				const dataVersion = (): number => {
 					const row = configuredStatement(database as DatabaseSync, "PRAGMA main.data_version").get();
 					if (typeof row?.data_version !== "number" || !Number.isSafeInteger(row.data_version) || row.data_version < 0)
@@ -2156,10 +2213,16 @@ class NodeIssuanceImplementation {
 				const readQuoteCurrency = (): NonNullable<typeof quoteCurrency> => {
 					const rows = retirementRows(database as DatabaseSync, detached.objectId);
 					const image = issuanceRetirementImage(rows, detached.objectId);
-					if (capturedContext?.planEffect === undefined && rows.plans.length === 0) {
-						ordinaryRows = rows;
-						ordinaryDataVersion = dataVersion();
-						ordinaryTotalChanges = totalChanges();
+					// The first complete read in this transaction proves the quote. Every later phase is answered by
+					// this connection's bracket (data_version, total_changes) plus its own exact changes, settlement
+					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
+					// width sizing below stays on the plan-free ("ordinary") rows.
+					if (bracketDataVersion === undefined) {
+						if (capturedContext?.planEffect === undefined && rows.plans.length === 0)
+							ordinaryRows = rows;
+						else provedRows = rows;
+						bracketDataVersion = dataVersion();
+						bracketTotalChanges = totalChanges();
 					}
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
 					return {
@@ -2167,14 +2230,24 @@ class NodeIssuanceImplementation {
 						controlBytes: control === null ? null : control.bytes,
 					};
 				};
+				// TS_DRP_DEBUG_QUOTE_STATE=1: every use of the carried rows is also read in full and compared.
+				const crossCheckProvedRows = (): void => {
+					if (provedRows === undefined || !ownWriteImageDebug()) return;
+					const fresh = retirementRows(database as DatabaseSync, detached.objectId);
+					if (
+						issuanceRetirementImage(fresh, detached.objectId).imageDigest !==
+						issuanceRetirementImage(provedRows, detached.objectId).imageDigest
+					)
+						throw issuanceRetirementRefusal("native issuance carried rows diverged from a full read");
+				};
 				const checkQuoteCurrency = (): void => {
 					if (quoteCurrency === undefined) return;
 					// Compare only this writer connection's values. SQLite changes
 					// data_version for commits by ANY other connection, not for this
 					// connection's own commits. Each point is under BEGIN IMMEDIATE;
 					// no callback can mutate this private connection between phases.
-					if (ordinaryDataVersion !== undefined) {
-						if (dataVersion() !== ordinaryDataVersion || totalChanges() !== ordinaryTotalChanges)
+					if (bracketDataVersion !== undefined) {
+						if (dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges)
 							throw issuanceRetirementRefusal("native issuance quote currency changed");
 						const bytes = readRetirementControlRecord(database as DatabaseSync, detached.objectId)?.bytes ?? null;
 						if (bytes === null ? quoteCurrency.controlBytes !== null : quoteCurrency.controlBytes === null ||
@@ -2193,12 +2266,31 @@ class NodeIssuanceImplementation {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 				};
 				const retainOwnQuotePostimage = (ownChanges: number): void => {
-					if (quoteCurrency === undefined) return;
-					if (ordinaryDataVersion === undefined) { quoteCurrency = readQuoteCurrency(); return; }
-					if (dataVersion() !== ordinaryDataVersion || ordinaryTotalChanges === undefined ||
-						!Number.isSafeInteger(ordinaryTotalChanges + ownChanges) || totalChanges() !== ordinaryTotalChanges + ownChanges)
+					if (quoteCurrency === undefined) {
+						// No quote, no currency to keep: an unaccounted change only drops the carried rows (the charge
+						// then reads in full).
+						if (
+							bracketTotalChanges !== undefined &&
+							dataVersion() === bracketDataVersion &&
+							Number.isSafeInteger(bracketTotalChanges + ownChanges) &&
+							totalChanges() === bracketTotalChanges + ownChanges
+						)
+							bracketTotalChanges += ownChanges;
+						else provedRows = undefined;
+						return;
+					}
+					if (bracketDataVersion === undefined) {
+						quoteCurrency = readQuoteCurrency();
+						return;
+					}
+					if (
+						dataVersion() !== bracketDataVersion ||
+						bracketTotalChanges === undefined ||
+						!Number.isSafeInteger(bracketTotalChanges + ownChanges) ||
+						totalChanges() !== bracketTotalChanges + ownChanges
+					)
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
-					ordinaryTotalChanges += ownChanges;
+					bracketTotalChanges += ownChanges;
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
 					quoteCurrency = {...quoteCurrency, controlBytes: control === null ? null : control.bytes};
 				};
@@ -2207,6 +2299,13 @@ class NodeIssuanceImplementation {
 					throw issuanceRetirementRefusal("native sign lineage changed");
 				// Quote currency is checked above, not persisted as unsigned identity.
 				const reservedChanges = Number(quoteCurrency?.controlBytes === null) + (current.pendingUnsigned === undefined ? 2 : 0);
+				if (quoteCurrency === undefined) {
+					// Unquoted: the reserve's own complete read starts the bracket (issuance-own-phase-rows.qnt).
+					provedRows = retirementRows(database, detached.objectId);
+					bracketDataVersion = dataVersion();
+					bracketTotalChanges = totalChanges();
+				}
+				crossCheckProvedRows();
 				prior = reserveUnsignedIntent(
 					database,
 					detached,
@@ -2219,9 +2318,11 @@ class NodeIssuanceImplementation {
 									? {}
 									: { settlementReplacementReserve: capturedContext.settlementReplacementReserve }),
 							},
-					ordinaryRows
+					ordinaryRows,
+					provedRows
 				);
 				ownedPending = prior.pendingUnsigned;
+				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, prior);
 				// Carry only this writer's exact own postimage across each COMMIT/BEGIN
 				// gap. A foreign author/control change cannot inherit the old quote.
 				retainOwnQuotePostimage(reservedChanges);
@@ -2231,7 +2332,7 @@ class NodeIssuanceImplementation {
 				releaseWriter?.();
 				database.exec("COMMIT");
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				this.#assertAvailable();
 				const reserved = readNativeLineage(database, detached, "writer");
 				// A foreign SAME-intent retry may enter crypto (or consume this
@@ -2258,11 +2359,13 @@ class NodeIssuanceImplementation {
 					);
 					bumpRetirement(database, detached.objectId);
 				}
+				if (provedRows !== undefined)
+					provedRows = ownLineageRows(provedRows, detached, { ...prior, pendingUnsigned: ownedPending });
 				retainOwnQuotePostimage(enteringChanges);
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				checkQuoteCurrency();
 				const entered = readNativeLineage(database, detached, "writer");
 				if (
@@ -2271,8 +2374,19 @@ class NodeIssuanceImplementation {
 					readRetirementControl(database, detached.objectId)?.incarnation !== ownedPending.incarnation
 				)
 					throw issuanceRetirementRefusal("native unsigned entered source changed");
-				if (ordinaryRows === undefined)
-					issuanceUnsignedPostimageCharge(retirementRows(database, detached.objectId), detached, ownedPending);
+				if (ordinaryRows === undefined) {
+					if (
+						provedRows !== undefined &&
+						(dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges)
+					)
+						provedRows = undefined;
+					crossCheckProvedRows();
+					issuanceUnsignedPostimageCharge(
+						provedRows ?? retirementRows(database, detached.objectId),
+						detached,
+						ownedPending
+					);
+				}
 				// The ordinary bound was proved from the complete entry image before
 				// reserve. Fresh version/control and exact own-lineage checks above
 				// establish that only the already-sized phases have occurred.
@@ -2351,7 +2465,7 @@ class NodeIssuanceImplementation {
 					// marker COMMIT and this writer BEGIN. Local no-entry cannot cancel
 					// an entered marker; only the still-reserved intent is definitive.
 					if (!cryptoEntered && !inheritedEntered && ownedPending?.phase === "reserved") {
-						database.exec("BEGIN IMMEDIATE");
+						beginWriteTransaction(database);
 						const actual = readNativeLineage(database, detached, "writer")?.pendingUnsigned;
 						if (
 							actual !== undefined &&
@@ -2540,7 +2654,7 @@ class NodeIssuanceImplementation {
 				}
 				const writer = database;
 				releaseWriter = holdNativeWriter(this.#filename);
-				writer.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(writer);
 				verifyAuthority(writer);
 				const current = readNativeLineage(writer, scope, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
@@ -2641,7 +2755,7 @@ class NodeIssuanceImplementation {
 				writer.exec("COMMIT"); // the batch's entered marker survives an escaped signature
 				markerCommitted = true;
 				releaseWriter = holdNativeWriter(this.#filename);
-				writer.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(writer);
 				this.#assertAvailable();
 				const entered = readNativeLineage(writer, scope, "writer");
 				if (
@@ -2750,7 +2864,7 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | null = null;
 		try {
-			if (!alreadyBegan) database.exec("BEGIN IMMEDIATE");
+			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
 			const current = readNativeLineage(database, scope, "writer");
 			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
@@ -2953,7 +3067,7 @@ class NodeIssuanceImplementation {
 		if (contended !== undefined) await contended;
 		let began = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const current = readNativeLineage(this.#database, captured.scope, "writer");
 			if (current?.pendingUnsigned !== undefined)
@@ -3125,7 +3239,7 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | undefined;
 		try {
-			if (!alreadyBegan) database.exec("BEGIN IMMEDIATE");
+			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
 			const current = readNativeLineage(database, scope, "writer");
 			assertRetirementRow(

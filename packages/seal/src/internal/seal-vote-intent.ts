@@ -630,10 +630,26 @@ export function resolveCapturedSigningRetirementDataImage(value: unknown, rows: 
 	catch {return undefined;}
 }
 
-function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: string, retain: boolean) {
+type SigningDataFrame = Readonly<{ bytes: Uint8Array; address?: Uint8Array; addressKey?: string }>;
+type SigningDataSelection = Readonly<{
+	index: number;
+	byteLength: number;
+	store: string;
+	epoch?: number | undefined;
+	addressKey?: string;
+}>;
+/** One parse of exact rows: never mutated after it is built, and only copies of its bytes escape. */
+type SigningDataParse = Readonly<{
+	distinct: ReadonlyMap<string, { address: Uint8Array; frame: Uint8Array }>;
+	frames: readonly SigningDataFrame[];
+	selections: readonly SigningDataSelection[];
+	digest: { value?: string };
+}>;
+
+function parseSigningRetirementData(rows: readonly Uint8Array[], objectId: string, retain: boolean): SigningDataParse {
 	const distinct = new Map<string, { address: Uint8Array; frame: Uint8Array }>();
-	const frames: Readonly<{ bytes: Uint8Array; address?: Uint8Array; addressKey?: string }>[] = [];
-	const selections: Readonly<{ index: number; byteLength: number; store: string; epoch?: number | undefined; addressKey?: string }>[] = [];
+	const frames: SigningDataFrame[] = [];
+	const selections: SigningDataSelection[] = [];
 	for (const source of rows) {
 		// Only these detached exact bytes back retained commitments. Returned
 		// frames are copies; exclusion uses this capture's scalar row indices.
@@ -666,27 +682,66 @@ function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: s
 			frames.push({ bytes, address, addressKey: key });
 		}
 	}
+	return Object.freeze({ distinct, frames, selections: Object.freeze(selections), digest: {} });
+}
+
+// The last retained parses, by object (signing-syntax-capture-reuse.qnt). Every creator quote captures the
+// signing image it read; an unchanged image would parse the same exact bytes again. A kept parse is reused
+// only for rows equal to its own private copies byte for byte; it is immutable syntax of exact bytes, never
+// currency or authority (G10), and every capture still delivers its own copies.
+const keptSigningDataParses = new Map<string, SigningDataParse>();
+const KEPT_SIGNING_DATA_PARSES = 8;
+
+function retainedSigningDataParse(rows: readonly Uint8Array[], objectId: string): SigningDataParse {
+	const list = [...rows];
+	const kept = keptSigningDataParses.get(objectId);
+	if (
+		kept !== undefined &&
+		list.length === kept.frames.length &&
+		kept.frames.every((row, index) => {
+			const source = list[index];
+			return source instanceof Uint8Array && compareBytes(source, row.bytes) === 0;
+		})
+	)
+		return kept;
+	const parsed = parseSigningRetirementData(list, objectId, true);
+	keptSigningDataParses.delete(objectId);
+	if (keptSigningDataParses.size >= KEPT_SIGNING_DATA_PARSES)
+		keptSigningDataParses.delete(keptSigningDataParses.keys().next().value as string);
+	keptSigningDataParses.set(objectId, parsed);
+	return parsed;
+}
+
+function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: string, retain: boolean) {
+	const parsed = retain ? retainedSigningDataParse(rows, objectId) : parseSigningRetirementData(rows, objectId, false);
+	const { distinct, frames, selections } = parsed;
 	const digest = (excluded?: ReadonlySet<number>): string => {
+		// The whole data digest is a function of the parse's exact bytes: computed once per parse.
+		if (excluded === undefined && parsed.digest.value !== undefined) return parsed.digest.value;
 		// Exclusion selects this capture's original frames only. Rebuild address
 		// multiplicities without parsing/encoding; identical duplicate addresses
 		// remain present if any original occurrence remains in the residual.
-		const remaining = excluded === undefined ? distinct : new Map<string, { address: Uint8Array; frame: Uint8Array }>();
+		let remaining = distinct;
 		if (excluded !== undefined) {
+			const residual = new Map<string, { address: Uint8Array; frame: Uint8Array }>();
 			for (const [index, row] of frames.entries()) {
 				if (row.address !== undefined && row.addressKey !== undefined && !excluded.has(index))
-					remaining.set(row.addressKey, { address: row.address, frame: row.bytes });
+					residual.set(row.addressKey, { address: row.address, frame: row.bytes });
 			}
+			remaining = residual;
 		}
-		return signingHex(
+		const value = signingHex(
 			hashDomain(
 				"ts-drp/signing-native-data/v1",
 				...[...remaining.values()].sort((left, right) => compareBytes(left.address, right.address)).map((row) => row.frame)
 			)
 		);
+		if (excluded === undefined) parsed.digest.value = value;
+		return value;
 	};
 	// Only frozen scalar selectors and detached byte copies escape, not the
 	// private decoder's mutable full trees, canonical addresses or byte inventory.
-	const capture = Object.freeze({ frames: Object.freeze(selections), digest,
+	const capture = Object.freeze({ frames: selections, digest,
 		readExactCanonicalRows: (): readonly Uint8Array[] => Object.freeze(frames.map(row => new Uint8Array(row.bytes))),
 		readCanonicalAddress: (index: number): Uint8Array | undefined => frames[index]?.address?.slice(),
 		matchesExactRows: (rows: readonly Uint8Array[], addressedObjectId: string): boolean => {

@@ -75,6 +75,8 @@ export interface Environment {
 		) => void
 	): Promise<{ value: T; evidence: Trace }>;
 	control(): Promise<Trace>;
+	/** SQLite only: a schema change by a foreign connection, data unchanged (toggles one probe table). */
+	schemaChange?(): Promise<void>;
 }
 export const CASES = Object.freeze([
 	"active-zero",

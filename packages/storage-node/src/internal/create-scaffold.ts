@@ -74,6 +74,7 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
+import { connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SqliteMutationOperation = Exclude<
@@ -122,6 +123,13 @@ type DatabaseRow = Record<string, unknown>;
 type HeldAheRetirementAdmissionImage = Readonly<{lease: NonNullable<ReturnType<SqliteNativeReadReservationOwner["current"]>>;
 	objectId: StorageObjectId; controlBytes: Uint8Array | null; head: ExpectedHead; imageDigest: string; metadataBytes: number}>;
 
+/** Carries a refused (never remembered) read out of RevisionReadMemo.load. */
+const REVISION_READ_REFUSED = Object.freeze({});
+/**
+ * Debug mode (delta OQ2b, coordinator decision B): every revision-proven answer (a remembered read, a role currency
+ * check proven by the revision) is cross-checked by the whole read it replaces, and refuses on divergence.
+ */
+const REVISION_CROSS_CHECK = process.env.TS_DRP_REVISION_CROSS_CHECK === "1";
 class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	public readonly capabilities = STRICT_CAPABILITIES;
 	private locallyClosed = false;
@@ -138,6 +146,15 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private readonly readReservations: SqliteNativeReadReservationOwner;
 	readonly #filename: string;
 	#heldRetirementImage?: HeldAheRetirementAdmissionImage;
+	// AHE reads answered by this connection's exact revision (ahe-admission-image-revision-memo.qnt): every creator
+	// quote reads the retirement admission image, which changes only when the AHE file does (adoption, retirement,
+	// a control write), never with an ordinary move. Remembered only inside read transactions on this connection;
+	// a new connection (and a poison latch) starts with none (G11). A refused read is never remembered.
+	// Delta Q5 (held-exclusion-currency.qnt, store reads): while this store's native read reservation is held no
+	// connection can commit to the AHE file, so the revision this connection reads once inside the hold answers its
+	// memo and its currency checks for the rest of the hold. Dropped before any write transaction on this connection.
+	readonly #heldRevision = new HeldRevision(connectionRevision);
+	readonly #revisionReads = new RevisionReadMemo(16, 64 * 1024 * 1024, this.#heldRevision);
 
 	public constructor(
 		private readonly connection: DatabaseSync,
@@ -150,6 +167,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		// Every retained replay turn and the steady move path take this reservation. Without a disposable session it
 		// reuses one idle private connection (owner decision 2026-12-03, decision row 121): a native close failure
 		// of that connection is this store's close rejection, not a release's.
+		// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
 		this.readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 		registerNodeAheReclamationMaintenance(this, connection, {
 			isClosed: () => this.closed,
@@ -157,6 +175,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			latchPoison: () => {
 				this.poisoned = true;
 				this.recoveryCertificates.clear();
+				this.#revisionReads.clear();
+				this.#heldRevision.drop();
 			},
 		});
 	}
@@ -260,23 +280,28 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					return this.detachedHeldRetirementImage(prior);
 				}
 			} else this.#heldRetirementImage = undefined;
+			// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+			const hold = lease === undefined ? undefined : this.readReservations.heldProof();
 			this.connection.exec("BEGIN");
 			active = true;
-			const record = this.readControlRecord(objectId),
-				control = record?.control ?? null;
-			if (control === null && !allowAbsent) {
-				this.connection.exec("COMMIT");
-				active = false;
-				return Promise.resolve({ ok: false, reason: "INVALID_ARGUMENT" });
-			}
-			// The held row bytes are the verified canonical encoding of `control`.
-			const bytes = record?.bytes ?? null,
-				head = this.readHeadWithinTransaction(objectId),
-				image = admitNodeRetirementControl(this.connection, objectId, bytes);
+			const read = this.revisionRead(`admission-image:${allowAbsent ? "absent" : "present"}:${objectId}`, hold, () => {
+				const record = this.readControlRecord(objectId),
+					control = record?.control ?? null;
+				if (control === null && !allowAbsent) return { ok: false, reason: "INVALID_ARGUMENT" } as const;
+				// The held row bytes are the verified canonical encoding of `control`.
+				const bytes = record?.bytes ?? null,
+					head = this.readHeadWithinTransaction(objectId),
+					image = admitNodeRetirementControl(this.connection, objectId, bytes);
+				if (!head.ok) return head;
+				if (!image.ok) return image;
+				return { ok: true, value: { control, bytes, head: head.value, imageDigest: image.value.imageDigest } } as const;
+			});
 			this.connection.exec("COMMIT");
 			active = false;
-			if (!head.ok) return Promise.resolve(head);
-			if (!image.ok) return Promise.resolve(image);
+			if (!read.ok) return Promise.resolve(read);
+			const { control, bytes } = read.value,
+				head = { ok: true as const, value: read.value.head },
+				image = { ok: true as const, value: { imageDigest: read.value.imageDigest } };
 			if (lease !== undefined) {
 				await lease.check();
 				if (this.closed) return {ok: false, reason: "STORE_CLOSED"};
@@ -318,6 +343,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		if (this.poisoned) return Promise.resolve({ ok: false, reason: "STORE_POISONED" });
 		let active = false;
 		try {
+			this.#heldRevision.drop();
 			this.connection.exec("BEGIN IMMEDIATE");
 			active = true;
 			const head = this.readHeadWithinTransaction(objectId);
@@ -412,6 +438,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		let active = false;
 		let postimage: string | undefined;
 		try {
+			this.#heldRevision.drop();
 			this.connection.exec("BEGIN IMMEDIATE");
 			active = true;
 			const currentRecord = this.readControlRecord(objectId),
@@ -652,22 +679,92 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	): Promise<StoreResult<AheBoundedRecoveryRoleRead>> {
 		const prepared = prepareBoundedRecoveryRoleRead(input);
 		if (!prepared.ok) return Promise.resolve(prepared);
-		const result = this.runBoundedSteps(boundedRecoveryRoleReadSteps(prepared.value));
+		// R2 extended to the AHE role read and currency check (ahe-role-revision-currency.qnt): the acquisition is
+		// answered from this connection's memo at the same exact revision, and a currency check at the revision of the
+		// acquisition (or of the last whole check that answered current) is proven current without the whole read.
+		let provenAt: string | undefined;
+		const prove = (at: string): void => {
+			provenAt = at;
+		};
+		const result = this.runBoundedSteps(boundedRecoveryRoleReadSteps(prepared.value), undefined, {
+			memoKey: `recovery-role:${JSON.stringify(prepared.value)}`,
+			revision: prove,
+		});
 		return Promise.resolve(
 			!result.ok
 				? result
 				: {
 						ok: true,
-						value: createBoundedRecoveryRoleRead(result.value, (steps, released) =>
-							afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(steps, released)))
+						value: createBoundedRecoveryRoleRead(
+							result.value,
+							(steps, released) =>
+								afterBackgroundSlice(() => Promise.resolve(this.runBoundedSteps(steps, released, { revision: prove }))),
+							{
+								proven: (released) => this.revisionProven(provenAt, released),
+								crossCheck: REVISION_CROSS_CHECK,
+							}
 						),
 					}
 		);
 	}
 
+	/**
+	 * Whether this connection's exact revision still equals `at` (no commit by this or any other connection since).
+	 * One statement, outside any transaction (RevisionReadMemo.probe's rule); never proves across connections.
+	 * @param at - The revision a whole read proved, if any.
+	 * @param released - Whether the reader was released.
+	 * @returns True only when proven unchanged.
+	 */
+	private revisionProven(at: string | undefined, released: () => boolean): boolean {
+		if (at === undefined || this.closed || this.poisoned || released()) return false;
+		if ((this.connection as { isTransaction?: boolean }).isTransaction !== false) return false;
+		try {
+			return this.#heldRevision.read(this.connection, this.readReservations.heldProof()) === at;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * A pure read inside this connection's open read transaction, answered from the result remembered at the same
+	 * exact revision (a private copy) when there is one, else loaded; only a successful result is remembered.
+	 * @param key - Exact identity of the read.
+	 * @param hold - The proven hold token taken before this read transaction began (HeldRevision), or undefined.
+	 * @param load - The original read.
+	 * @returns The read's result.
+	 */
+	private revisionRead<T>(key: string, hold: object | undefined, load: () => StoreResult<T>): StoreResult<T> {
+		this.#revisionReads.begin(this.connection, hold);
+		let refused: StoreResult<T> | undefined;
+		let loaded = false;
+		try {
+			const value = this.#revisionReads.load(key, () => {
+				loaded = true;
+				const result = load();
+				if (!result.ok) {
+					refused = result;
+					throw REVISION_READ_REFUSED;
+				}
+				return result.value;
+			});
+			if (!loaded && REVISION_CROSS_CHECK) {
+				const whole = load();
+				if (!whole.ok || !sameReadResult(whole.value, value))
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("REVISION_READ_DIVERGED") };
+			}
+			return { ok: true, value };
+		} catch (cause) {
+			if (cause === REVISION_READ_REFUSED && refused !== undefined) return refused;
+			throw cause;
+		} finally {
+			this.#revisionReads.end();
+		}
+	}
+
 	private runBoundedSteps<T>(
 		steps: Generator<BoundedReadRequest, StoreResult<T>, unknown>,
-		released?: () => boolean
+		released?: () => boolean,
+		options?: Readonly<{ memoKey?: string; revision?(at: string): void }>
 	): StoreResult<T> {
 		if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
@@ -675,14 +772,23 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		this.boundedReads++;
 		let active = false;
 		try {
+			// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+			const hold = this.readReservations.heldProof();
 			this.connection.exec("BEGIN");
 			active = true;
-			let step = steps.next();
-			while (!step.done) step = steps.next(loadNodeBoundedReadRequest(this.connection, step.value));
+			// The revision this read transaction observes, reported only for a successful result.
+			const at = options?.revision === undefined ? undefined : this.#heldRevision.read(this.connection, hold);
+			const drive = (): StoreResult<T> => {
+				let step = steps.next();
+				while (!step.done) step = steps.next(loadNodeBoundedReadRequest(this.connection, step.value));
+				return step.value;
+			};
+			const result = options?.memoKey === undefined ? drive() : this.revisionRead(options.memoKey, hold, drive);
 			this.connection.exec("COMMIT");
 			active = false;
-			this.latchBoundedFailure(step.value);
-			return step.value;
+			this.latchBoundedFailure(result);
+			if (result.ok && at !== undefined) options?.revision?.(at);
+			return result;
 		} catch (cause) {
 			if (active)
 				try {
@@ -842,6 +948,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		let result: StoreResult<unknown>;
 		try {
 			if (mutation) {
+				this.#heldRevision.drop();
 				this.connection.exec("BEGIN IMMEDIATE");
 				transactionActive = true;
 				if (!("objectId" in prepared.command)) throw new Error("mutation command lacks object scope");
@@ -1061,6 +1168,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private recoverTransaction(objectId: StorageObjectId): StoreResult<ActiveGenerationSnapshot> {
 		let active = false;
 		try {
+			this.#heldRevision.drop();
 			this.connection.exec("BEGIN IMMEDIATE");
 			active = true;
 			const result = this.recoverWithinTransaction(objectId);

@@ -675,7 +675,9 @@ it("grid with a writer: a creator move that commits between the retried adoption
 				},
 			}
 		);
-		process.stdout.write(`FAILED_CLOSE_FENCE_RACE ${JSON.stringify({ injected: fault.injected, heldEpochs, moveOutcome, errors: policy?.errors })}\n`);
+		process.stdout.write(
+			`FAILED_CLOSE_FENCE_RACE ${JSON.stringify({ injected: fault.injected, heldEpochs, moveOutcome, errors: policy?.errors })}\n`
+		);
 		expect(fault.injected, "the fault fired in a close").toHaveLength(1);
 		expect(heldEpochs, "the retried adoption's fence sequence read was held").toHaveLength(1);
 		expect(moveOutcome, "the creator move committed inside the window").toBe("accepted");
