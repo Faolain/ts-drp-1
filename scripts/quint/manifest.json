@@ -8170,6 +8170,7 @@
 								"readsBounded"
 							],
 							"maxSteps": 9,
+							"jvmArgs": "-Xmx12g",
 							"expect": "hold"
 						}
 					]
