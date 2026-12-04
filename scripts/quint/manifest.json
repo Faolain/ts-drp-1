@@ -6200,7 +6200,9 @@
 						"answerReplacedViolatesTest",
 						"todayHeldRequestServedAtSettleTest",
 						"failedTailRetriesHeldRequestTest",
-						"stopReturnsPooledRowsTest"
+						"stopReturnsPooledRowsTest",
+						"releaseAtReadinessAdmitsBeforeStopTest",
+						"failedPredecessorStopReturnsPooledRowsTest"
 					],
 					"checks": [
 						{
@@ -6275,6 +6277,14 @@
 							"maxSteps": 14,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReleaseAtReadiness",
+							"invariants": [
+								"noAdmissionInTail"
+							]
 						}
 					]
 				}
