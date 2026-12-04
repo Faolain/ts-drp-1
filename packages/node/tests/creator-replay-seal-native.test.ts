@@ -19,7 +19,7 @@ import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-opera
 // Stubbed kernels below are not signature/native acceptance evidence; original
 // native corruption-and-continuation scenarios remain mandatory.
 function heldFactsFixture(bounds: { maxUnionBytes: number } = AHE_BOUNDED_READ_LIMITS, maximumFacts = 24576,
-	options: { kernel?: (input: never) => unknown; fingerprint?: (bytes: Uint8Array) => string; debug?: () => boolean } = {}) {
+	options: { kernel?: (input: { receivedCanonicalPreimageBytes: Uint8Array }) => unknown; fingerprint?: (bytes: Uint8Array) => string; debug?: () => boolean } = {}) {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const declaration = (name: string) => {
@@ -28,10 +28,11 @@ function heldFactsFixture(bounds: { maxUnionBytes: number } = AHE_BOUNDED_READ_L
 		if (found === undefined) throw Error(`HELD_CENSUS_FACTS_OWNER_MISSING:${name}`);
 		return found.getText(parsed);
 	};
-	const extract = vi.fn(options.kernel ?? ((input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown => ({
+	const kernel = options.kernel ?? ((input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown => ({
 		ok: true, vertex: { ...copyCanonicalForAdmittedView(decodeCanonical(input.receivedCanonicalPreimageBytes)) as object,
 			digest: new Uint8Array(32).fill(7) },
-	})));
+	}));
+	const extract = vi.fn(kernel);
 	const verify = vi.fn((): {accepted: boolean; digest?: Uint8Array} => ({ accepted: true, digest: new Uint8Array(32).fill(8) }));
 	// The owner's own bucket function (row 156); a pre-row-156 source has none, and these bindings go unused.
 	const hasFingerprint = source.includes("function vertexFactFingerprint(");
