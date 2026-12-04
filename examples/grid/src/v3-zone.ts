@@ -1651,7 +1651,8 @@ export function createV3ZoneApplication(
 		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<ZoneProjection>) => {
 			const kept = folds.get(input.projection);
 			const prior = kept ?? carriedFold(input.projection);
-			const continued = foldZone([...prior.operations, ...input.operations], kernel, undefined, prior, prior.baseBytes);
+			const operations = Object.freeze(prior.operations.concat(input.operations));
+			const continued = foldZone(operations, kernel, undefined, prior, prior.baseBytes);
 			const fold = prior.continuable ? continued : Object.freeze({ ...continued, continuable: false });
 			if (kept !== undefined) lastFold = fold;
 			const projection = zoneProjection([...fold.acceptedDigests], fold.state);
@@ -1763,7 +1764,8 @@ function foldZone(
 	}
 	return Object.freeze({
 		baseBytes: prior !== undefined ? prior.baseBytes : baseBytes === undefined ? undefined : baseBytes.slice(),
-		operations: Object.freeze([...operations]),
+		// A frozen list is already immutable: it is kept as is (no copy per move).
+		operations: Object.isFrozen(operations) ? operations : Object.freeze([...operations]),
 		acceptedDigests,
 		state,
 		continuable,
