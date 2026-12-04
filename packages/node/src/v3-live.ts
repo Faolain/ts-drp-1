@@ -3961,6 +3961,9 @@ interface RecoveryCloseHoldFacts {
 	enrollCurrentJournalObservation?(observation: import("@ts-drp/live-journal").LiveJournalRetirementImageObservation): void;
 	/** Cross-object native exclusions survive target writes until the parent joins. */
 	releaseSourceDependencies?(): Promise<void>;
+	/** A view of the native reservation the hold's source dependencies already hold for `owner`, if any
+	 * (durability E row 190: a nested need borrows the hold, never acquires the same store again). */
+	borrowSourceDependency?(owner: object): Promise<NativeReadReservation | undefined>;
 	check(): Promise<void>;
 	/** Enrolls this hold's actually acquired target issuance exclusion. */
 	ownIssuanceReservation?(reservation: NativeReadReservation): NativeReadReservation;
@@ -4508,7 +4511,7 @@ function resolveRecoveryCloseHold(
 		// authority. Ordinary holds have none: their maintenance owner acquires
 		// independent native reservations and performs the original fresh checks.
 		// Do not reconstruct a complete census merely to discover that absence.
-		...(facts.replacementCustody === undefined ? {} : { borrowCurrentNativeReservation: function (
+		...(facts.replacementCustody === undefined && facts.borrowSourceDependency === undefined ? {} : { borrowCurrentNativeReservation: function (
 			this: CreatorSnapshotRecoveryCloseLifetime,
 			owner: "ahe" | "journal" | "floor"
 		): Promise<NativeReadReservation | undefined> {
@@ -4517,9 +4520,8 @@ function resolveRecoveryCloseHold(
 				await facts.check();
 				if (owner !== "ahe" && owner !== "journal" && owner !== "floor")
 					throw new TypeError("replacement native borrow role is invalid");
-				// Ordinary issuance has no replacement-owned views to borrow. Its
-				// maintenance owner acquires independent native reservations instead.
-				if (facts.replacementCustody === undefined) return undefined;
+				// Ordinary issuance has no replacement-owned views to borrow. Its maintenance owner acquires
+				// independent native reservations, except for a store its source dependencies already hold.
 				const nativeOwner =
 					owner === "ahe"
 						? facts.context.payload.input.store
@@ -4529,7 +4531,9 @@ function resolveRecoveryCloseHold(
 								? facts.context.payload.input.settlementFloor
 								: undefined;
 				if (nativeOwner === undefined) throw new TypeError("replacement native borrow role is unavailable");
-				return facts.replacementCustody.borrow(nativeOwner);
+				// Row 190: a store the hold's source dependencies already hold is borrowed from them; acquiring it
+				// again would wait behind this very hold (the base's owner slot refused it at once).
+				return (await facts.replacementCustody?.borrow(nativeOwner)) ?? (await facts.borrowSourceDependency?.(nativeOwner));
 			});
 		} }),
 		acquireNativeIssuanceReservation: function (
@@ -12155,6 +12159,7 @@ async function acquireCreatorDisplacedSourceDependencies(
 			Readonly<Record<string, unknown>> & Readonly<{ authenticatedJournal: readonly CreatorReplayRow[] }>
 		>;
 		release(): Promise<void>;
+		borrow(owner: object): Promise<NativeReadReservation | undefined>;
 	}>
 > {
 	const issuanceStore = source.issuanceStore,
@@ -12172,6 +12177,8 @@ async function acquireCreatorDisplacedSourceDependencies(
 	if (!parsed.ok) throw new TypeError("migration source object is invalid");
 	const floorScope = ObjectFreeze({ objectId, pinnedGenesisAnchorDigest: source.pinnedGenesisAnchorDigest });
 	const reservations: NativeReadReservation[] = [];
+	// The reservation held for each native owner, which a nested need of the same hold borrows (row 190).
+	const byOwner = new Map<object, NativeReadReservation>();
 	let reader: AheBoundedActiveRead | undefined,
 		released = false;
 	let releaseTask: Promise<void> | undefined;
@@ -12195,14 +12202,16 @@ async function acquireCreatorDisplacedSourceDependencies(
 			if (owner === sharedIssuanceStore) continue;
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("migration source exclusion is unsupported");
-			reservations.push(
+			const held =
 				(await ownedIssueCustody?.borrow(owner)) ??
-					((await ReflectApply(acquire, owner, [{ objectId }])) as NativeReadReservation)
-			);
+				((await ReflectApply(acquire, owner, [{ objectId }])) as NativeReadReservation);
+			reservations.push(held);
+			byOwner.set(owner, held);
 		}
-		reservations.push(
-			(await ownedIssueCustody?.borrow(floor)) ?? (await floor.acquireNativeReadReservation({ scope: floorScope }))
-		);
+		const floorHeld =
+			(await ownedIssueCustody?.borrow(floor)) ?? (await floor.acquireNativeReadReservation({ scope: floorScope }));
+		reservations.push(floorHeld);
+		byOwner.set(floor, floorHeld);
 		const acquired = await source.prepared.input.store.acquireBoundedActiveRead({
 			objectId: parsed.value,
 			ancestorCount: source.prepared.provenance.epoch === 0 ? 0 : 2,
@@ -12274,7 +12283,37 @@ async function acquireCreatorDisplacedSourceDependencies(
 				floor: floorImage,
 			});
 		};
-		return ObjectFreeze({ read, release });
+		// A borrowed view checks the held reservation and refuses once the dependencies are released; its release
+		// joins its own checks and leaves the reservation to this owner's release.
+		const borrow = async (owner: object): Promise<NativeReadReservation | undefined> => {
+			if (released) throw new TypeError("migration source custody is released");
+			const held = byOwner.get(owner);
+			if (held === undefined) return undefined;
+			let revoked = false,
+				joined: Promise<void> | undefined;
+			const work = new Set<Promise<void>>();
+			return ObjectFreeze({
+				check: () => {
+					if (revoked || released) return Promise.reject(new TypeError("migration source borrow is revoked"));
+					const task = held.check();
+					work.add(task);
+					void task.finally(() => work.delete(task)).catch(() => {});
+					return task;
+				},
+				release: () => {
+					if (joined !== undefined) return joined;
+					revoked = true;
+					joined = Promise.resolve().then(async () => {
+						const faults = (await Promise.allSettled([...work])).flatMap((outcome) =>
+							outcome.status === "rejected" ? [outcome.reason] : []
+						);
+						if (faults.length !== 0) throw new AggregateError(faults, "migration source borrow joined checks failed");
+					});
+					return joined;
+				},
+			});
+		};
+		return ObjectFreeze({ read, release, borrow });
 	} catch (error) {
 		try {
 			await release();
@@ -14606,7 +14645,8 @@ async function sealCreatorRecoveryDependencies(
 				: { replacementCustody: ownedIssueCustody ?? registration.currentReplacementCustody }),
 			...(received === undefined ? {} : { completeRetirement: received.completeRetirement }),
 			...(quiescentBoundary === undefined ? {} : {completeRetirement: quiescentBoundary.completeRetirement}),
-			...(sourceDependencies === undefined ? {} : { releaseSourceDependencies: sourceDependencies.release }),
+			...(sourceDependencies === undefined ? {} : { releaseSourceDependencies: sourceDependencies.release,
+				borrowSourceDependency: sourceDependencies.borrow }),
 			releasing: false,
 			check: async (): Promise<void> => {
 				const held = issuanceRead;
