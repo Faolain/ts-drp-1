@@ -11371,6 +11371,87 @@
 			]
 		},
 		{
+			"file": "packages/protocol-v3/formal/reducer-shared-state.qnt",
+			"modules": [
+				{
+					"main": "reducerSharedState",
+					"step": "step",
+					"tests": [
+						"fixPureTest",
+						"fixMutateFallsBackTest",
+						"fixRetainTest",
+						"fixUnstableTest",
+						"fixOversizeTest",
+						"cloneWorkTest",
+						"unfrozenMutatedRefusedTest",
+						"keepReducerNodeTest",
+						"trustUnbrandedTest",
+						"staleSizeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"sharedTwice",
+								"mutateFellBack",
+								"retainedHarmless",
+								"oversizeRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initClone",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozen",
+							"invariants": [
+								"isolation"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepReducerNode",
+							"invariants": [
+								"isolation"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustUnbranded",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleSize",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/projection-fold.qnt",
 			"modules": [
 				{
