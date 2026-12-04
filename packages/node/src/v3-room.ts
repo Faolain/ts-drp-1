@@ -127,6 +127,7 @@ import {
 	bindV3IngressCapacityRefusalListener,
 	bindV3IngressCopyRefusalObserver,
 	releaseV3AdoptionIngressHold,
+	takeCreatorRecipientBoundaryIngressWake,
 	v3AdoptionIngressHeld,
 } from "@ts-drp/node/v3-live";
 import {
@@ -11043,16 +11044,31 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		return stepped.step;
 	};
-	// A deferred lull (its boundary unavailable, nothing ran) is tried again in the same epoch.
-	let lullRetry: ReturnType<typeof setTimeout> | undefined;
+	// A deferred lull (its boundary unavailable, nothing ran) is tried again in the same epoch, on whichever
+	// comes first: the plane's wake (left by a boundary deferred only on pending ingress, fired once that
+	// ingress has drained) or the LULL_RETRY_MS backstop. The retried step re-checks its whole boundary.
+	// Model: packages/node/formal/recipient-lull-ingress-wake.qnt.
+	let lullRetry: { timer: ReturnType<typeof setTimeout>; fire: () => void } | undefined;
 	const retryLullLater = (epoch: number | undefined): void => {
-		if (lullRetry !== undefined || closed) return;
-		lullRetry = setTimeout(() => {
-			lullRetry = undefined;
-			if (closed || epoch === undefined || session.authority()?.epoch !== epoch) return;
-			void session.maintainRecoveryPool().catch(() => undefined);
-		}, LULL_RETRY_MS);
-		(lullRetry as { unref?: () => void }).unref?.();
+		if (closed) return;
+		const plane = activeHandle;
+		const wake = plane === undefined ? undefined : takeCreatorRecipientBoundaryIngressWake(plane);
+		if (lullRetry === undefined) {
+			const retry: { timer?: ReturnType<typeof setTimeout>; fire: () => void } = {
+				fire: () => {
+					if (lullRetry !== retry) return;
+					clearTimeout(retry.timer);
+					lullRetry = undefined;
+					if (closed || epoch === undefined || session.authority()?.epoch !== epoch) return;
+					void session.maintainRecoveryPool().catch(() => undefined);
+				},
+			};
+			retry.timer = setTimeout(retry.fire, LULL_RETRY_MS);
+			(retry.timer as { unref?: () => void }).unref?.();
+			lullRetry = retry as { timer: ReturnType<typeof setTimeout>; fire: () => void };
+		}
+		const armed = lullRetry;
+		if (wake !== undefined) void wake.then(() => armed.fire());
 	};
 	// A durable reopen right after this recipient completed a retirement at its
 	// current epoch (a lull's early turnover, or an install's received turnover)
@@ -11464,7 +11480,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (carryHolds) releaseHeldIssues();
 		autoPoolMaintenance?.stop();
 		heldLulls.cancel();
-		if (lullRetry !== undefined) clearTimeout(lullRetry);
+		if (lullRetry !== undefined) clearTimeout(lullRetry.timer);
 		interruptedCloseRetry?.stop();
 		closePresentation();
 		revokeTransport();

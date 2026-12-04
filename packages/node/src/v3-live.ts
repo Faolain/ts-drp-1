@@ -7712,6 +7712,7 @@ function deactivateRegistration(registration: V3PlaneRegistration): boolean {
 	registration.adoptionIngressHold?.release();
 	registration.pendingIngress.clear();
 	registration.pendingIngressBytes = 0;
+	settlePendingIngressWaiters(registration);
 	closePendingIngressCarriesTo(registration);
 	const registrations = v3PlaneRegistrations.get(registration.networkNode);
 	if (registrations?.get(registration.topic) === registration) registrations.delete(registration.topic);
@@ -8259,6 +8260,58 @@ function releasePendingIngress(registration: V3PlaneRegistration, digest: string
 	if (pending === undefined) return;
 	registration.pendingIngress.delete(digest);
 	registration.pendingIngressBytes -= pending.pendingByteCharge;
+	settlePendingIngressWaiters(registration);
+}
+
+/**
+ * Wakes for a deferrable recipient boundary that found only the transient ingress terms unavailable:
+ * pending ingress held (a row waiting for a missing parent) or its drain running. Each resolves once the
+ * plane holds no pending ingress and runs no drain. Scheduling only: a woken lull step re-checks its
+ * whole boundary and grants nothing. Model: packages/node/formal/recipient-lull-ingress-wake.qnt.
+ */
+const pendingIngressSettleWaiters = new WeakMap<V3PlaneRegistration, (() => void)[]>();
+
+function pendingIngressSettled(registration: V3PlaneRegistration): boolean {
+	return registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 && !registration.drainingPendingIngress;
+}
+
+/** Resolves every settle waiter of the plane once its pending ingress is empty and no drain runs. */
+function settlePendingIngressWaiters(registration: V3PlaneRegistration): void {
+	const waiters = pendingIngressSettleWaiters.get(registration);
+	if (waiters === undefined || !pendingIngressSettled(registration)) return;
+	pendingIngressSettleWaiters.delete(registration);
+	for (const wake of waiters) wake();
+}
+
+/**
+ * Registers a settle waiter in the same synchronous turn as the check that found the ingress terms
+ * unavailable, so a settle that follows cannot be missed (stepLostWake in the model).
+ */
+function waitPendingIngressSettled(registration: V3PlaneRegistration): Promise<void> {
+	if (pendingIngressSettled(registration)) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const waiters = pendingIngressSettleWaiters.get(registration);
+		if (waiters === undefined) pendingIngressSettleWaiters.set(registration, [resolve]);
+		else waiters.push(resolve);
+	});
+}
+
+/** The wake a recipient lull's last deferral left for this plane (taken once by the room's retry). */
+const recipientBoundaryIngressWakes = new WeakMap<V3PlaneRegistration, Promise<void>>();
+
+/**
+ * Takes the wake the plane's last deferred recipient lull boundary left, if that deferral was on the
+ * transient ingress terms alone. The room retries its lull on whichever comes first: this wake or its
+ * backstop timer. Scheduling only: the retried step re-checks the whole boundary.
+ * @param plane - The recipient's live plane.
+ * @returns The wake, or undefined when the deferral was on any other term (or none is left).
+ */
+export function takeCreatorRecipientBoundaryIngressWake(plane: V3PlaneHandle): Promise<void> | undefined {
+	const registration = v3HandleRegistrations.get(plane);
+	if (registration === undefined) return undefined;
+	const wake = recipientBoundaryIngressWakes.get(registration);
+	recipientBoundaryIngressWakes.delete(registration);
+	return wake;
 }
 
 /**
@@ -8393,6 +8446,7 @@ async function drainPendingIngress(registration: V3PlaneRegistration): Promise<v
 		}
 	} finally {
 		registration.drainingPendingIngress = false;
+		settlePendingIngressWaiters(registration);
 	}
 }
 
@@ -22274,6 +22328,7 @@ function stageClosedBlueprintEpoch(
 				// received close; model: member-received-close-pending-release.qnt).
 				registration.pendingIngress.clear();
 				registration.pendingIngressBytes = 0;
+				settlePendingIngressWaiters(registration);
 				return ObjectFreeze({ kind: "adopted" as const, ok: true as const, snapshot });
 			} catch {
 				return blueprintAdoptFailure("adopt-rejected", "v3 blueprint fold adoption was rejected");
@@ -25632,25 +25687,36 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 			registration.operationAdmissionHalted && requestMatches();
 	let entered = false, accepting = false, finished = false;
 	let enteredGraph: Readonly<{version: number; index: V3PlaneRegistration["index"]}> | undefined;
-	const available = (): boolean => !finished && currentRegistration(registration) &&
+	// Every boundary term but the transient ingress ones (pending ingress held, its drain running).
+	const availableBesideIngress = (): boolean => !finished && currentRegistration(registration) &&
 		registration.mode === "genesis-active" && registration.payload === payload && registration.authorization === authorization &&
 		authorization.kind === "latched-acl" && payload.trust.trust === trust && trust.currentEpoch >= 2 &&
 		registration.payload.input.store === owners[0] && registration.liveJournalStore === owners[1] &&
 		registration.issuanceStore === owners[2] && registration.terminalState === "active" && admissionStateCurrent() &&
 		registration.blueprintClosing === entered && (registration.receivedTransition === true) === entered &&
 		!registration.blueprintFolded && !registration.terminalTransitionQueued && !registration.terminalPublicationEntered &&
-		registration.terminalBarrier === undefined && !registration.retainedBootstrapHold && !registration.drainingPendingIngress &&
+		registration.terminalBarrier === undefined && !registration.retainedBootstrapHold &&
 		registration.displacedSource === displacedSource && registration.currentReplacementCustody === undefined &&
-		!preparedMigrationTargetFloors.has(registration) && registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 &&
+		!preparedMigrationTargetFloors.has(registration) &&
 		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) && registration.rebaseCursor === undefined &&
 		(enteredGraph === undefined || registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index);
+	const available = (): boolean => availableBesideIngress() && pendingIngressSettled(registration);
+	// A deferrable lull deferred on the transient ingress terms alone leaves a wake, registered in this same
+	// synchronous turn, that fires once they clear (an orphan's parent admitted and drained). The room retries
+	// on it or on its backstop timer, whichever comes first; the retried step re-checks this whole boundary.
+	const deferOnBoundary = (): "deferred" => {
+		if (availableBesideIngress() && !pendingIngressSettled(registration))
+			recipientBoundaryIngressWakes.set(registration, waitPendingIngressSettled(registration));
+		else recipientBoundaryIngressWakes.delete(registration);
+		return "deferred";
+	};
 	if (!available()) {
-		if (deferrable) return "deferred";
+		if (deferrable) return deferOnBoundary();
 		throw new TypeError("creator recipient maintenance boundary is unavailable");
 	}
 	let deferred = false;
 	await enqueueRegistrationTask(registration, () => async () => {
-		if (deferrable && !available()) { finished = true; deferred = true; return; }
+		if (deferrable && !available()) { deferOnBoundary(); finished = true; deferred = true; return; }
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
 		const pending: Promise<unknown>[] = [];
 		const track = <T>(task: Promise<T>): Promise<T> => {
@@ -25764,6 +25830,7 @@ function creatorCloseRegistration(
 					// member-received-close-pending-release.qnt).
 					registration.pendingIngress.clear();
 					registration.pendingIngressBytes = 0;
+					settlePendingIngressWaiters(registration);
 				}
 				return Promise.resolve(current);
 			});
