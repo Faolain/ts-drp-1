@@ -9,9 +9,11 @@ interface Message {
 	text: string;
 }
 interface State {
-	version: 5;
+	/** 5 (Chat v5) or 6 (Chat v6, whose state also carries the window's charges). */
+	version: 5 | 6;
 	messages: Message[];
 	capacity: { windowBytes: number; allocations: [string, number, number][] };
+	charges?: { total: number; byHolder: number[] };
 }
 const hex = (value: Uint8Array): string => Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const parse = (value: string): State =>
@@ -27,11 +29,12 @@ export class ChatWindowOracle {
 	private readonly bases = new Map<number, State>();
 	/**
 	 *
-	 * @param genesis - Exact signed empty Chat v5 state as hex.
+	 * @param genesis - Exact signed empty Chat v5 or v6 state as hex.
 	 */
 	constructor(genesis: string) {
 		const state = parse(genesis);
-		if (state.version !== 5 || state.messages.length !== 0) throw new Error("ENDURANCE_CHAT_GENESIS");
+		if ((state.version !== 5 && state.version !== 6) || state.messages.length !== 0)
+			throw new Error("ENDURANCE_CHAT_GENESIS");
 		this.bases.set(0, state);
 	}
 	/**
@@ -86,6 +89,9 @@ export class ChatWindowOracle {
 				total -= bytes;
 				charge.set(removed.author, (charge.get(removed.author) ?? 0) - bytes);
 			}
+			// v6 carries the charges in its state: the total and each share row's author's bytes.
+			if (state.version === 6)
+				state.charges = { total, byHolder: state.capacity.allocations.map(([author]) => charge.get(author) ?? 0) };
 		}
 		if ((await peer.state()) !== hex(encodeCanonical(state)))
 			throw new Error(`ENDURANCE_CHAT_WINDOW_DIVERGED:${epoch}`);

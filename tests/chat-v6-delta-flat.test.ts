@@ -1,4 +1,9 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
+import {
+	applyPreparedBlueprintOperation,
+	applyPreparedBlueprintOperationShared,
+} from "@ts-drp/protocol-v3/blueprint-application";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
@@ -6,7 +11,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "../examples/chat/src/chat-catalogs.js";
 import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
-import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
+import type {
+	V3RoomAcceptedOperation,
+	V3RoomApplication,
+	V3RoomProjectionAuthority,
+} from "../packages/node/src/v3-room.js";
 
 // Row 183 amendment (delta, not history): one Chat v6 operation does work that does not grow with the window.
 // - The reducer (examples/chat/shares-v6-blueprint) does not re-check the messages it holds, and it does not recompute
@@ -125,7 +134,7 @@ async function projectionWork(size: number): Promise<{ checks: number; held: num
 		catalog: v6.catalog,
 		blueprintDigest: v6.blueprintDigest,
 		exactCanonicalGenesisLatchedAclBytes: acl,
-	})) as unknown as V3RoomApplication<{ messages: readonly unknown[] }>;
+	})) as unknown as V3RoomApplication<{ messages: readonly unknown[] } & V3RoomProjectionAuthority>;
 	const step = app.foldAcceptedOperations;
 	if (step === undefined) throw new TypeError("v6 declares no fold");
 	const prefix = Array.from({ length: size }, (_, n) => accepted(n % 2 === 0 ? A : B, `p${n}`));
@@ -143,6 +152,7 @@ async function projectionWork(size: number): Promise<{ checks: number; held: num
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	delete process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT;
 });
 
 describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () => {
@@ -162,5 +172,124 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 		expect(large.held, "the window holds every message").toBe(252);
 		expect(small.held).toBe(22);
 		expect(large.checks - small.checks, "row field checks per fold step").toBeLessThanOrEqual(0);
+	});
+
+	it("the carried charges equal their recomputation over messages, retries, share updates and inheritance", async () => {
+		// The compiled v6 artifact on the shared path, with the clone path compared on every step (debug mode).
+		process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT = "1";
+		const resolved = v6.catalog.resolve(v6.blueprintDigest);
+		const runtime = await prepareBlueprintRuntime({
+			preparedBlueprintAdmission: prepareBlueprintAdmission({
+				canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
+				expectedBlueprintDigest: v6.blueprintDigest,
+			}),
+			canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
+			expectedBlueprintDigest: v6.blueprintDigest,
+			exactArtifactBytes: resolved.exactArtifactBytes,
+		});
+		const D = "d".repeat(64);
+		const authoring = JSON.parse(readFileSync(resolve(ROOT, SOURCE, "blueprint.json"), "utf8")) as {
+			conformance: { initialState: { capacity: { basisObjectId: string; allowanceBytes: number } } };
+		};
+		const initial = authoring.conformance.initialState;
+		const allowance = initial.capacity.allowanceBytes;
+		const capacityFor = (authors: readonly string[], windowBytes: number) => ({
+			version: 3,
+			basisObjectId: initial.capacity.basisObjectId,
+			allowanceBytes: allowance,
+			windowBytes,
+			allocations: [...authors]
+				.sort()
+				.map((author) => [author, Math.max(allowance, Math.floor(windowBytes / authors.length)), 0]),
+		});
+		type Held = {
+			messages: readonly { author: string }[];
+			capacity: { allocations: readonly (readonly [string, number, number])[] };
+			charges: { total: number; byHolder: readonly number[] };
+		};
+		const recomputed = (state: Held) => ({
+			total: state.messages.reduce((sum, m) => sum + encodeCanonical(m).byteLength, 0),
+			byHolder: state.capacity.allocations.map(([holder]) =>
+				state.messages.filter((m) => m.author === holder).reduce((sum, m) => sum + encodeCanonical(m).byteLength, 0)
+			),
+		});
+		let seed = 0xc4a7;
+		const next = (bound: number) => {
+			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+			return (seed >>> 8) % bound;
+		};
+		let state: unknown = structuredClone(initial);
+		let accepted = 0;
+		let updates = 0;
+		for (let step = 0; step < 1000; step++) {
+			const kind = next(12);
+			const author = [A, B, C, D][next(4)]!;
+			const operation =
+				kind === 0
+					? {
+							action: "capacityAllocation",
+							capacity: capacityFor(
+								[[A, B], [A, C], [B, C, D], [A], [A, B, C, D]][next(5)]!,
+								[6000, 9000, 12000][next(3)]!
+							),
+							epoch: step,
+							aclDigest: "e".repeat(64),
+						}
+					: {
+							action: "message",
+							clientOperationId: `m${next(50)}`,
+							displayTimeMs: 1 + next(3),
+							text: "t".repeat(1 + next(900)),
+						};
+			let result: { state: unknown };
+			try {
+				result = applyPreparedBlueprintOperationShared({
+					expectedBlueprintDigest: v6.blueprintDigest,
+					preparedBlueprintRuntime: runtime,
+					state,
+					operation,
+					executionContext: { author },
+				});
+			} catch {
+				continue;
+			}
+			accepted++;
+			if (kind === 0) updates++;
+			state = result.state;
+			const held = state as Held;
+			expect(held.charges, `step ${step}`).toEqual(recomputed(held));
+		}
+		expect(accepted).toBeGreaterThan(300);
+		expect(updates).toBeGreaterThan(10);
+		// An inherited state keeps its full check: wrong charges are refused, right ones accepted, on both paths.
+		const empty = structuredClone(initial) as unknown as Held & Record<string, unknown>;
+		const inherited = {
+			...empty,
+			messages: [{ author: A, clientOperationId: "i1", displayTimeMs: 1, text: "inherited" }],
+			charges: { total: 0, byHolder: empty.capacity.allocations.map(() => 0) },
+		};
+		const inherit = (applicationState: unknown) => () =>
+			applyPreparedBlueprintOperation({
+				expectedBlueprintDigest: v6.blueprintDigest,
+				preparedBlueprintRuntime: runtime,
+				state: structuredClone(initial),
+				operation: {
+					action: "migrationRecord",
+					record: {
+						version: 2,
+						kind: "ts-drp-v3-room-migration-record",
+						archivePolicy: "retain-source",
+						authorityKind: "creator-ed25519-registered-vertex-v1",
+						sourceCreatorAuthor: A,
+						targetCreatorAuthor: A,
+						targetEpoch: 0,
+						applicationState,
+					},
+				},
+				executionContext: { author: A },
+			});
+		expect(inherit(inherited)).toThrow();
+		const right = { ...inherited, charges: recomputed(inherited as unknown as Held) };
+		expect((inherit(right)().state as Held).charges).toEqual(recomputed(right as unknown as Held));
 	});
 });

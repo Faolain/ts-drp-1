@@ -63,6 +63,9 @@ const authoring = (directory: string) =>
 	};
 const genesis = (): unknown =>
 	deepCloneCanonical(authoring("examples/chat/shares-v6-blueprint").conformance.initialState);
+/** v5's own initial state (state version 5); v6's is version 6, with charges (row 183 amendment). */
+const genesisV5 = (): unknown =>
+	deepCloneCanonical(authoring("examples/chat/shares-blueprint").conformance.initialState);
 const message = (id: string, text = `hello ${id}`, displayTimeMs = 1_791_662_400_000) => ({
 	action: "message",
 	clientOperationId: id,
@@ -131,7 +134,7 @@ describe("condition 3: a blueprint without the profile runs exactly as before", 
 	it("v5 through the shared entry is the clone entry: same states, same refusals, input untouched, no adoption", async () => {
 		const runtime = await runtimeOf(catalogs.shares);
 		const digest = catalogs.shares.blueprintDigest;
-		let state = genesis();
+		let state = genesisV5();
 		const operations = [
 			[A, message("m1")],
 			[B, message("m2", "x".repeat(600))],

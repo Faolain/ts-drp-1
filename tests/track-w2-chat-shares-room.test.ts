@@ -68,7 +68,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis-admin", "late"],
 			format: "shared",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		const admin = await f.open(1);
@@ -109,7 +109,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 		const f = await chatSharesRoomFixture({
 			members: ["late"],
 			format: "shared",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		// The shipped page opens a joiner outside the ACL receive-only, and it follows the room live.
@@ -164,7 +164,7 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
 			format: "shared",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		const member = await f.open(1);

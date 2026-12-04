@@ -31,6 +31,17 @@ const catalogs = openShippingChatCatalogs();
 /** The catalog new rooms sign: v6 (`shared`) where it exists, else v5 (`shares`). */
 const newRoom: ShippingChatCatalog = (catalogs as { shared?: ShippingChatCatalog }).shared ?? catalogs.shares;
 type AnyApplication = V3RoomApplication<object>;
+interface Message {
+	readonly author: string;
+	readonly clientOperationId: string;
+	readonly displayTimeMs: number;
+	readonly text: string;
+}
+interface Capacity {
+	readonly allowanceBytes: number;
+	readonly windowBytes: number;
+	readonly allocations: readonly (readonly [string, number, number])[];
+}
 const application = async (format: ShippingChatCatalog): Promise<AnyApplication> =>
 	(await createShippingV3ChatApplication({
 		catalog: format.catalog,
@@ -112,36 +123,72 @@ describe("Chat new-room format fold (row 183)", () => {
 		expect(() => step({ projection, operations: [message(A, "d-3", "different")] })).toThrow();
 	});
 
-	it("v6 projects every operation sequence exactly as v5 does", async () => {
-		if (newRoom === catalogs.shares) return; // the base has no v6
-		const v5 = await application(catalogs.shares);
+	it("v6 projects every operation sequence as the full-recompute rule does (carried charges equal recomputed)", async () => {
 		const v6 = await application(newRoom);
+		let p6 = v6.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] }) as {
+			messages: readonly Message[];
+			capacity: Capacity;
+		};
+		// The reference: v5's rule over v6's share record, every charge recomputed from the window on every step.
+		let messages: Message[] = [...p6.messages];
+		const capacity = p6.capacity;
+		const size = (message: Message) => encodeCanonical(message).byteLength;
+		const rowOf = (author: string) => capacity.allocations.findIndex(([holder]) => holder === author);
+		const reference = (author: string, operation: Readonly<Record<string, unknown>>): Message[] => {
+			const message: Message = {
+				author,
+				clientOperationId: operation.clientOperationId as string,
+				displayTimeMs: operation.displayTimeMs as number,
+				text: operation.text as string,
+			};
+			const held = messages.findIndex((m) => m.author === author && m.clientOperationId === message.clientOperationId);
+			if (held >= 0) {
+				const prior = messages[held]!;
+				if (prior.text !== message.text || prior.displayTimeMs !== message.displayTimeMs) throw new Error("conflict");
+				return [...messages.slice(0, held), ...messages.slice(held + 1), prior];
+			}
+			if (rowOf(author) < 0) throw new Error("no share");
+			if (size(message) > capacity.allowanceBytes) throw new Error("over the allowance");
+			const next = [...messages, message];
+			for (;;) {
+				const total = next.reduce((sum, m) => sum + size(m), 0);
+				if (total <= capacity.windowBytes) return next;
+				const charge = (holder: string) => next.filter((m) => m.author === holder).reduce((sum, m) => sum + size(m), 0);
+				let index = next.findIndex((m) => rowOf(m.author) < 0);
+				if (index < 0) index = next.findIndex((m) => charge(m.author) > capacity.allocations[rowOf(m.author)]![1]);
+				next.splice(index, 1);
+			}
+		};
+		const expectedBytes = () => {
+			const byHolder = capacity.allocations.map(([holder]) =>
+				messages.filter((m) => m.author === holder).reduce((sum, m) => sum + size(m), 0)
+			);
+			const total = messages.reduce((sum, m) => sum + size(m), 0);
+			return Buffer.from(encodeCanonical({ version: 6, messages, capacity, charges: { total, byHolder } })).toString(
+				"hex"
+			);
+		};
 		let seed = 7;
 		const next = (n: number): number => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % n;
-		const operations: V3RoomAcceptedOperation[] = [];
 		for (let n = 0; n < 220; n++) {
 			const author = [A, B, C][next(3)]!;
 			const id = `r-${next(60)}`;
-			operations.push(message(author, id, next(4) === 0 ? "x".repeat(1 + next(1900)) : `hello ${id}`));
-		}
-		let p5 = v5.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] });
-		let p6 = v6.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] });
-		for (const operation of operations) {
-			let e5: unknown, e6: unknown;
+			const operation = message(author, id, next(4) === 0 ? "x".repeat(1 + next(1900)) : `hello ${id}`);
+			let expected: Message[] | undefined;
+			let e6: unknown;
 			try {
-				p5 = v5.foldAcceptedOperations!({ projection: p5, operations: [operation] });
-			} catch (error) {
-				e5 = error;
+				expected = reference(operation.author, operation.operation);
+			} catch {
+				expected = undefined;
 			}
 			try {
-				p6 = v6.foldAcceptedOperations!({ projection: p6, operations: [operation] });
+				p6 = v6.foldAcceptedOperations!({ projection: p6, operations: [operation] }) as typeof p6;
 			} catch (error) {
 				e6 = error;
 			}
-			expect(e6 === undefined, "v5 and v6 refuse the same operations").toBe(e5 === undefined);
-			expect(Buffer.from(v6.migration!.canonicalStateBytes(p6)).toString("hex")).toBe(
-				Buffer.from(v5.migration!.canonicalStateBytes(p5)).toString("hex")
-			);
+			expect(e6 === undefined, `step ${n}: v6 refuses what the reference refuses`).toBe(expected !== undefined);
+			if (expected !== undefined) messages = expected;
+			expect(Buffer.from(v6.migration!.canonicalStateBytes(p6)).toString("hex"), `step ${n}`).toBe(expectedBytes());
 		}
 	});
 });

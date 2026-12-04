@@ -146,10 +146,10 @@
 		"corpusVersion": "shipping-chat-shares-v6",
 		"seed": "shipping-chat-shares-v6-2026-12-04",
 		"initialState": {
-			"version": 5,
+			"version": 6,
 			"messages": [],
 			"capacity": {
-				"version": 2,
+				"version": 3,
 				"basisObjectId": "creator:capacity-conformance",
 				"allowanceBytes": 1958,
 				"windowBytes": 32000,
@@ -157,6 +157,10 @@
 					["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 16000, 0],
 					["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 16000, 0]
 				]
+			},
+			"charges": {
+				"total": 0,
+				"byHolder": [0, 0]
 			}
 		},
 		"prCases": [
@@ -173,10 +177,10 @@
 						"targetCreatorAuthor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						"targetEpoch": 0,
 						"applicationState": {
-							"version": 5,
+							"version": 6,
 							"messages": [],
 							"capacity": {
-								"version": 2,
+								"version": 3,
 								"basisObjectId": "creator:capacity-conformance",
 								"allowanceBytes": 1958,
 								"windowBytes": 32000,
@@ -184,6 +188,10 @@
 									["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 16000, 0],
 									["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 16000, 0]
 								]
+							},
+							"charges": {
+								"total": 0,
+								"byHolder": [0, 0]
 							}
 						}
 					}
@@ -269,7 +277,7 @@
 					"epoch": 1,
 					"aclDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 					"capacity": {
-						"version": 2,
+						"version": 3,
 						"basisObjectId": "creator:capacity-conformance",
 						"allowanceBytes": 1958,
 						"windowBytes": 32000,
@@ -341,7 +349,7 @@
 									"epoch": 2,
 									"aclDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
 									"capacity": {
-										"version": 2,
+										"version": 3,
 										"basisObjectId": "creator:capacity-conformance",
 										"allowanceBytes": 1958,
 										"windowBytes": 32000,

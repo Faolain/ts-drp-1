@@ -581,6 +581,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 					blueprintDigest: format.blueprintDigest,
 					exactCanonicalApplicationStateBytes: createShippingChatSharesGenesisStateBytes({
 						exactCanonicalLatchedAclBytes,
+						version: 6,
 					}),
 					exactCanonicalLatchedAclBytes,
 					exactCanonicalParametersCarrierBytes: encodeCanonical({

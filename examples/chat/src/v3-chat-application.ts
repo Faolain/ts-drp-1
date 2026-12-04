@@ -20,6 +20,7 @@ import {
 	SHIPPING_CHAT_SHARED_ARTIFACT_ID,
 	SHIPPING_CHAT_SHARES_ARTIFACT_ID,
 	type ShippingChatShares,
+	type ShippingChatSharesCharges,
 } from "./v3-chat-shares.js";
 import { createShippingChatWindowApplication, SHIPPING_CHAT_WINDOW_ARTIFACT_ID } from "./v3-chat-window.js";
 
@@ -31,6 +32,8 @@ export {
 	SHIPPING_CHAT_SHARED_ARTIFACT_ID,
 	SHIPPING_CHAT_SHARES_ARTIFACT_ID,
 	type ShippingChatShares,
+	type ShippingChatSharesCharges,
+	type ShippingChatSharesStateVersion,
 	shippingChatShareUpdate,
 } from "./v3-chat-shares.js";
 export {
@@ -44,8 +47,10 @@ export {
 export const SHIPPING_CHAT_ARTIFACT_ID = "v3-shipping-chat.v3" as const;
 export interface ShippingChatProjection {
 	readonly messages: readonly ShippingChatMessage[];
-	/** The v3 and v4 formats' allocations, or the v5 format's share rows. */
+	/** The v3 and v4 formats' allocations, or the v5 and v6 formats' share rows. */
 	readonly capacity: ShippingChatCapacity | ShippingChatShares;
+	/** The v6 format only: the window's charges, as its state carries them. */
+	readonly charges?: ShippingChatSharesCharges;
 	readonly transportPeerAuthors: readonly Readonly<{ author: string; peerId: string }>[];
 	readonly writerAuthors: readonly string[];
 	/** Window and shares formats only: the epoch this projection's authenticated base opened (display data). */
