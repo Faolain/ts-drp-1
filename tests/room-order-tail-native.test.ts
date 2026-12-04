@@ -116,8 +116,11 @@ it("in debug mode every carried tail is cross-checked against the full ordering"
 	priorDebug = process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
 	process.env.TS_DRP_DEBUG_PROJECTION_FOLD = "1";
 	const perMove = await play(12);
-	for (const [offset, work] of perMove.slice(WARM).entries())
-		expect(work.crossChecked, `move ${WARM + offset}: ${JSON.stringify(work)}`).toBe(work.tail);
+	for (const [offset, work] of perMove.slice(WARM).entries()) {
+		const label = `move ${WARM + offset}: ${JSON.stringify(work)}`;
+		expect(work.tail, label).toBe(2);
+		expect(work.crossChecked, label).toBe(2);
+	}
 }, 600_000);
 
 it("a received vertex that ranks before the carried last vertex rebuilds the full ordering", async () => {
