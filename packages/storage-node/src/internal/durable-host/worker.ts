@@ -156,12 +156,12 @@ class JournalWriterQueue {
 function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): JournalFacade {
 	const ordered: Record<string, unknown> = { ...store };
 	for (const name of WRITER_METHODS) {
-		const member = (store as Record<string, unknown>)[name];
+		const member = (store as unknown as Record<string, unknown>)[name];
 		if (typeof member === "function") ordered[name] = (...args: unknown[]) => queue.write(() => Reflect.apply(member, store, args));
 	}
 	const acquire = store.acquireNativeReadReservation;
 	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
-	return Object.freeze(ordered) as JournalFacade;
+	return Object.freeze(ordered) as unknown as JournalFacade;
 }
 
 function start(): void {
