@@ -56,8 +56,11 @@ afterEach(() => {
 	delete process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
 });
 
-/** Canonical encode calls and bytes while one message is folded into a window of `size` messages. */
-async function foldWork(size: number): Promise<{ encodes: number; bytes: number }> {
+/**
+ * Canonical encode calls and bytes while one message is folded into a window of `size` messages, and the window's
+ * own canonical size.
+ */
+async function foldWork(size: number): Promise<{ encodes: number; bytes: number; stateBytes: number }> {
 	const application = await windowApplication();
 	const prefix = Array.from({ length: size }, (_, n) => message(n % 2 === 0 ? A : B, `w${size}-${n}`));
 	const projection = application.projectAcceptedOperations({
@@ -75,18 +78,61 @@ async function foldWork(size: number): Promise<{ encodes: number; bytes: number 
 		encodes++;
 		bytes += byteLength;
 	});
-	step({ projection: held, operations: [message(A, `w${size}-next`)] });
+	const next = step({ projection: held, operations: [message(A, `w${size}-next`)] });
 	observeCanonicalCalls(undefined);
-	return { encodes, bytes };
+	return { encodes, bytes, stateBytes: application.migration?.canonicalStateBytes(next).byteLength ?? 0 };
 }
 
 describe("Chat window capture continuation", () => {
-	it("a fold step's canonical encoding does not grow with the window", async () => {
+	it("a fold step encodes the window only for the reducer's own input and output clones", async () => {
 		const small = await foldWork(8);
 		const large = await foldWork(64);
 		console.info(`P2_FOLD_WORK ${JSON.stringify({ small, large })}`);
 		expect(large.encodes - small.encodes, "encode calls per fold step").toBeLessThanOrEqual(0);
-		expect(large.bytes - small.bytes, "bytes encoded per fold step").toBeLessThanOrEqual(0);
+		// The blueprint application clones the reducer's input state and its output state through canonical bytes
+		// (packages/protocol-v3 applyPreparedBlueprintOperation): two whole-window encodes per operation, a separate
+		// item (row 183). Everything else in the step, the window capture included, is per new message.
+		const growth = (large.bytes - small.bytes) / (large.stateBytes - small.stateBytes);
+		expect(growth, "bytes encoded per byte of window").toBeLessThan(2.5);
+	});
+
+	it("continues a capture with work per changed message, not per window message", () => {
+		const work = (size: number): { encodes: number; bytes: number } => {
+			const capacity = genesis().capacity;
+			const rows = Array.from({ length: size }, (_, n) => plain(n % 2 === 0 ? A : B, `c${n}`, `text ${n}`));
+			const prior = windowModule.continueShippingChatWindowCapture(
+				captured({ version: 4, messages: [], capacity }),
+				{ version: 4, messages: rows, capacity }
+			);
+			windowModule.continueShippingChatWindowCapture(prior, {
+				version: 4,
+				messages: [...prior.messages.map((m) => ({ ...m })), plain(C, "warm", "warm")],
+				capacity,
+			});
+			const held = windowModule.continueShippingChatWindowCapture(prior, {
+				version: 4,
+				messages: [...prior.messages.map((m) => ({ ...m })), plain(C, "warm", "warm")],
+				capacity,
+			});
+			let encodes = 0;
+			let bytes = 0;
+			observeCanonicalCalls((kind, byteLength) => {
+				if (kind !== "encode") return;
+				encodes++;
+				bytes += byteLength;
+			});
+			windowModule.continueShippingChatWindowCapture(held, {
+				version: 4,
+				messages: [...held.messages.slice(1).map((m) => ({ ...m })), plain(A, "next", "next")],
+				capacity,
+			});
+			observeCanonicalCalls(undefined);
+			return { encodes, bytes };
+		};
+		const small = work(8);
+		const large = work(64);
+		expect(large).toEqual(small);
+		expect(small.encodes).toBe(2);
 	});
 
 	const genesis = (): windowModule.ShippingChatWindowState =>
