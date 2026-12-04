@@ -39,6 +39,10 @@
 //                  and its charged amount equal the full recomputation over the source's captured carriers;
 //   amountEqual  - the charged amount alone equals the full recomputation's (G22: the same full amount);
 //   workBounded  - full recomputations never exceed the sources created (one exact dedupe per plan).
+//
+// Depth: newSource is bounded by MAX_SOURCES (2), quote by MAX_QUOTES (4) and write by MAX_WRITES (1), so every behaviour
+// reaches its last state within 7 non-stutter steps (the diameter); the bounded verify's 12 steps cover every reachable
+// state. The nightly hold simulation (5000 x 20) takes ~950 s on a boat box (2026-12-04), so it names its own timeout.
 module creatorOrdinaryCarriedCharge {
   type Use = { prot: bool, refs: Set[int], scopes: Set[int] }
   type Entry = { v: int, prot: bool, refs: Set[int], scopes: Set[int] }

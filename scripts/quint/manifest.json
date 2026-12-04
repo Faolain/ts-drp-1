@@ -1602,7 +1602,8 @@
 							"invariants": [
 								"safety",
 								"workBounded"
-							]
+							],
+							"timeoutMs": 1800000
 						},
 						{
 							"kind": "violate",
