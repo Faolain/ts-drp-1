@@ -3,7 +3,7 @@
 	"profileId": "ts-drp-blueprint-artifact-profile-v1",
 	"protocolMajor": 3,
 	"artifactDigestDomain": "ts-drp/blueprint-artifact/v3",
-	"runtimeProfiles": ["ecmascript-2024-sync-v1"],
+	"runtimeProfiles": ["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"],
 	"pureAllowlist": {
 		"identifiers": ["Infinity", "NaN", "undefined"],
 		"mathMembers": [

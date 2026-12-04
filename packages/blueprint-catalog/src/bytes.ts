@@ -5,7 +5,8 @@ import {
 } from "./catalog-validation.js";
 
 export { BlueprintCatalogError } from "./catalog-validation.js";
-export type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "./catalog-validation.js";
+export type { BlueprintRuntimeProfile, ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "./catalog-validation.js";
+export { BLUEPRINT_RUNTIME_PROFILES } from "./catalog-validation.js";
 
 export interface TrustedBlueprintCatalogBytesOptions {
 	readonly catalogBytes: Uint8Array;

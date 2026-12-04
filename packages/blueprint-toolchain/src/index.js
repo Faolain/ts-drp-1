@@ -15,6 +15,14 @@ import { parseDocument } from "yaml";
 /** @typedef {ReturnType<typeof import("@typescript-eslint/parser").parse>} BlueprintProgram */
 /** @typedef {{type:string, name?:string, left?:BindingNode, argument?:BindingNode, elements?:readonly (BindingNode|null)[], properties?:readonly {type:string, argument?:BindingNode, value?:BindingNode}[]}} BindingNode */
 
+/**
+ * The runtime profiles an authoring source may declare (codepoint order). `ecmascript-2024-sync-v1` is the original
+ * profile; `ecmascript-2024-sync-shared-state-v1` (row 183, owner decisions #30 and #32) runs the same module with the
+ * reducer's state input deep-frozen and the state domain limited to plain data, so the library can share unchanged
+ * state between operations. The artifact carries its profile, so a build that does not know a profile refuses it.
+ */
+const RUNTIME_PROFILES = Object.freeze(["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"]);
+
 const AUTHORING_KEYS = [
 	"artifactId",
 	"conformance",
@@ -428,7 +436,8 @@ function parseAuthoring(authoringBytes, text) {
 	if (hasWorkBudget && value.workBudgetProfile !== "blueprint-work-budget-v1") {
 		throw new TypeError("workBudgetProfile is unsupported");
 	}
-	if (value.runtimeProfile !== "ecmascript-2024-sync-v1") throw new TypeError("runtimeProfile is unsupported");
+	if (!RUNTIME_PROFILES.includes(value.runtimeProfile)) throw new TypeError("runtimeProfile is unsupported");
+	const runtimeProfile = value.runtimeProfile;
 	const artifactId = requireNonemptyString(value.artifactId, "artifactId");
 	if (
 		Buffer.byteLength(artifactId) > 128 ||
@@ -556,6 +565,7 @@ function parseAuthoring(authoringBytes, text) {
 	return {
 		artifactId,
 		authoringBytes,
+		runtimeProfile,
 		manifestSchemaVersion: hasWorkBudget ? 2 : 1,
 		conformance: {
 			corpusVersion,
@@ -593,7 +603,7 @@ async function emitArtifact(source, authoring) {
 	);
 	const epilogue =
 		`export const blueprint = {\n  exportSchemaVersion: 1,\n  artifactId: ${escapeEpilogueString(authoring.artifactId)},\n` +
-		`  runtimeProfile: ${escapeEpilogueString("ecmascript-2024-sync-v1")},\n  reducers: { ${pairs.join(", ")} }\n};\n`;
+		`  runtimeProfile: ${escapeEpilogueString(authoring.runtimeProfile)},\n  reducers: { ${pairs.join(", ")} }\n};\n`;
 	const artifact = Buffer.from(`${body}\n${epilogue}`, "utf8");
 	if (artifact.some((byte) => byte > 0x7f) || artifact.includes(0x0d) || artifact.at(-1) !== 0x0a) {
 		throw new TypeError("artifact has invalid bytes");
@@ -605,13 +615,13 @@ async function emitArtifact(source, authoring) {
 	return artifact;
 }
 
-/** @param {Uint8Array} artifact @param {{artifactId:string, manifestSchemaVersion:number, operationDiscriminator:string, operations:readonly {name:string,maxCanonicalOperationBytes?:number,fields:readonly {name:string,required:boolean,type:string}[]}[]}} authoring */
+/** @param {Uint8Array} artifact @param {{artifactId:string, runtimeProfile:string, manifestSchemaVersion:number, operationDiscriminator:string, operations:readonly {name:string,maxCanonicalOperationBytes?:number,fields:readonly {name:string,required:boolean,type:string}[]}[]}} authoring */
 async function preparePackageBinding(artifact, authoring) {
 	const blueprintPackage = {
 		implementation: {
 			artifactDigest: domainHex("ts-drp/blueprint-artifact/v3", artifact),
 			artifactId: authoring.artifactId,
-			runtimeProfile: "ecmascript-2024-sync-v1",
+			runtimeProfile: authoring.runtimeProfile,
 		},
 		kind: "drp-blueprint-admission-package",
 		manifest: {
@@ -890,7 +900,7 @@ function validateChildReceipt(rawReceipt, tier, authoring, artifacts) {
 	const primaryDigest = domainHex("ts-drp/blueprint-artifact/v3", artifacts.primary);
 	if (
 		receipt.receiptSchemaVersion !== 1 ||
-		receipt.runtimeProfile !== "ecmascript-2024-sync-v1" ||
+		receipt.runtimeProfile !== authoring.runtimeProfile ||
 		receipt.artifactDigest !== primaryDigest ||
 		receipt.executionTier !== tier ||
 		!canonicalEqual(receipt.selectedIntrinsicDescriptorTargets, INTRINSIC_TARGETS)
@@ -905,7 +915,7 @@ function validateChildReceipt(rawReceipt, tier, authoring, artifacts) {
 	if (
 		packageBinding.artifactDigest !== primaryDigest ||
 		packageBinding.artifactId !== authoring.artifactId ||
-		packageBinding.runtimeProfile !== "ecmascript-2024-sync-v1"
+		packageBinding.runtimeProfile !== authoring.runtimeProfile
 	) {
 		throw new TypeError("child package binding is invalid");
 	}
@@ -1168,7 +1178,7 @@ function validateChildReceipt(rawReceipt, tier, authoring, artifacts) {
 		catalogEntry.artifactDigest !== primaryDigest ||
 		catalogEntry.corpusVersion !== authoring.conformance.corpusVersion ||
 		catalogEntry.result !== "passed" ||
-		catalogEntry.runtimeProfile !== "ecmascript-2024-sync-v1" ||
+		catalogEntry.runtimeProfile !== authoring.runtimeProfile ||
 		catalogEntry.seed !== authoring.conformance.seed ||
 		catalogEntry.executionTier !== tier ||
 		!canonicalEqual(
@@ -1332,7 +1342,7 @@ async function createConformanceReceipt(authoring, sourceBytes, artifact, packag
 	const contract = {
 		schemaVersion: 1,
 		runner: { relativePath: runnerRelative, receiptSchemaVersion: 1 },
-		runtimeProfile: "ecmascript-2024-sync-v1",
+		runtimeProfile: authoring.runtimeProfile,
 		artifactDigestDomain: "ts-drp/blueprint-artifact/v3",
 		conformance: {
 			digestDomain: "ts-drp/blueprint-conformance/v1",
@@ -1399,7 +1409,7 @@ async function createConformanceReceipt(authoring, sourceBytes, artifact, packag
 			schemaVersion: 1,
 			kind: "ts-drp-blueprint-conformance-receipt",
 			artifactId: authoring.artifactId,
-			runtimeProfile: "ecmascript-2024-sync-v1",
+			runtimeProfile: authoring.runtimeProfile,
 			blueprintDigest: domainHex("ts-drp/blueprint-admission/v3", encodeCanonical(packageTemplate)),
 			artifactDigest: domainHex("ts-drp/blueprint-artifact/v3", artifact),
 			lintEvidenceDigest: domainHex("ts-drp/blueprint-lint-evidence/v1", lintEvidence),
