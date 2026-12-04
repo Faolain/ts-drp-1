@@ -1,16 +1,25 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { type Ed25519VerifyPath, verifyEd25519StrictTraced } from "./ed25519-strict-native.js";
 
-/** Strict (non-ZIP-215) verification is a pure function of its exact bytes.
+/**
+ * Acceptance profile ts-drp-ed25519-acceptance-v2 (docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md):
+ * the accepted set is exactly noble 2.2.0 `ed25519.verify(signature, message, publicKey, { zip215: false })`, computed
+ * by ./ed25519-strict-native.ts (a byte pre-check, the Node/OpenSSL fast path for accepts, and noble for every other
+ * answer). Strict (non-ZIP-215) verification is a pure function of its exact bytes.
  * Authentication layers re-verify the same immutable signed records many times
  * per transition; this bounded exact-byte memo returns the identical boolean.
- * It carries no authority: callers still bind every byte they verify. */
+ * It carries no authority: callers still bind every byte they verify.
+ */
 const MEMO_LIMIT = 2048;
 const MEMO_MAX_MESSAGE_BYTES = 256;
 const memo = new Map<string, boolean>();
 
-/** Measurement seam (count-based cost tests): told of every verification, and whether it was
- * computed or answered by the exact-byte memo. Undefined unless a test installs one; never authority. */
-export type Ed25519VerifyObserver = (outcome: "computed" | "memo") => void;
+/**
+ * Measurement seam (count-based cost tests): told of every verification, and whether it was
+ * computed or answered by the exact-byte memo; a computed one also names the branch that answered it
+ * (a byte pre-refusal, the native fast path, or noble). Undefined unless a test installs one; never authority.
+ */
+export type Ed25519VerifyObserver = (outcome: "computed" | "memo", path?: Ed25519VerifyPath) => void;
+export type { Ed25519VerifyPath };
 let verifyObserver: Ed25519VerifyObserver | undefined;
 
 /**
@@ -29,7 +38,25 @@ function bytesKey(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Ar
 }
 
 /**
- * Verifies an Ed25519 signature with `zip215: false`, memoizing exact inputs.
+ * One computed verification, reported to the observer (also when noble throws on a malformed input).
+ * @param signature - Exact signature bytes.
+ * @param message - Exact signed message bytes.
+ * @param publicKey - Exact public key bytes.
+ * @returns noble zip215:false's answer.
+ */
+function computed(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
+	let path: Ed25519VerifyPath = "noble";
+	try {
+		const traced = verifyEd25519StrictTraced(signature, message, publicKey);
+		path = traced.path;
+		return traced.answer;
+	} finally {
+		if (verifyObserver !== undefined) verifyObserver("computed", path);
+	}
+}
+
+/**
+ * Verifies an Ed25519 signature with noble's `zip215: false` answer, memoizing exact inputs.
  * @param signature - Exact signature bytes.
  * @param message - Exact signed message bytes.
  * @param publicKey - Exact public key bytes.
@@ -38,8 +65,7 @@ function bytesKey(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Ar
 export function verifyEd25519(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
 	if (!(signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array) ||
 		message.byteLength > MEMO_MAX_MESSAGE_BYTES) {
-		if (verifyObserver !== undefined) verifyObserver("computed");
-		return ed25519.verify(signature, message, publicKey, { zip215: false });
+		return computed(signature, message, publicKey);
 	}
 	const key = bytesKey(signature, message, publicKey);
 	const known = memo.get(key);
@@ -47,8 +73,7 @@ export function verifyEd25519(signature: Uint8Array, message: Uint8Array, public
 		if (verifyObserver !== undefined) verifyObserver("memo");
 		return known;
 	}
-	if (verifyObserver !== undefined) verifyObserver("computed");
-	const verified = ed25519.verify(signature, message, publicKey, { zip215: false });
+	const verified = computed(signature, message, publicKey);
 	if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value!);
 	memo.set(key, verified);
 	return verified;

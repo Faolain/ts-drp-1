@@ -1,0 +1,66 @@
+name: Protocol v3 Ed25519 acceptance profile v2
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  schedule:
+    - cron: "41 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-v3-ed25519-profile-v2-freeze:
+    name: Require immutable protocol-v3 Ed25519 profile v2
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run merge-base-pinned Ed25519 profile v2 checker
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECKER: packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs
+          POLICY: packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json
+        run: |
+          if git cat-file -e "$BASE_SHA:$CHECKER"; then
+            git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs"
+            PROTOCOL_V3_ED25519_PROFILE_V2_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \
+              node "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs" "$BASE_SHA"
+            node packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs "$BASE_SHA"
+          elif ! git cat-file -e "$BASE_SHA:$POLICY"; then
+            node packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs "$BASE_SHA"
+          else
+            echo "Ed25519 profile v2 freeze bootstrap is fail-closed and atomic." >&2
+            exit 1
+          fi
+
+  protocol-v3-ed25519-profile-v2-differential:
+    name: Ed25519 profile v2 differential (fast tier on PRs, 1,000,000-case fuzz nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Fast tier (every vector and malleation, 20,000-case fuzz)
+        if: github.event_name == 'pull_request'
+        run: npx vitest run tests/protocol-v3-ed25519-strict-native-differential.test.ts tests/protocol-v3-ed25519-strict-native.test.ts --coverage.enabled=false
+      - name: Nightly tier (1,000,000-case fuzz)
+        if: github.event_name == 'schedule'
+        env:
+          ED25519_DIFFERENTIAL_FUZZ: 1000000
+        run: npx vitest run tests/protocol-v3-ed25519-strict-native-differential.test.ts tests/protocol-v3-ed25519-strict-native.test.ts --coverage.enabled=false
