@@ -38,6 +38,7 @@ module projectionFold {
   // Accepted ops as a total function over KEYS: the value at a key, 0 when no op holds that key. A fixed-domain
   // function keeps the fold straight-line for Apalache (a set of pairs makes it fold over a symbolic set).
   var ops: int -> int
+  var n: int                      // how many keys hold an op (the size of ops' support)
   var s: int
   var lastKey: int
   var applies: int
@@ -46,18 +47,20 @@ module projectionFold {
 
   // Refused when the state is divisible by 5 and the op's value is 2 (any deterministic rule will do).
   pure def refused(st: int, v: int): bool = st % 5 == 0 and v == 2
-  pure def apply(st: int, v: int): int = if (refused(st, v)) st else (st * 3 + v) % MOD
-  pure def applyKeeping(st: int, v: int): int = (st * 3 + v) % MOD
+  // States stay in [0, MOD) and values are at most 2, so st * 3 + v < 3 * MOD and the reduction is two linear
+  // comparisons (the same value as % MOD, without a symbolic modulus for the solver).
+  pure def reduce(x: int): int = if (x >= 2 * MOD) x - 2 * MOD else if (x >= MOD) x - MOD else x
+  pure def applyKeeping(st: int, v: int): int = reduce(st * 3 + v)
+  pure def apply(st: int, v: int): int = if (refused(st, v)) st else applyKeeping(st, v)
   pure def applyAs(keeping: bool, st: int, v: int): int = if (keeping) applyKeeping(st, v) else apply(st, v)
   // Fold in key order over the bounded key range: one straight-line step per key that holds an op.
   pure val NONE: int -> int = KEYS.mapBy(_ => 0)
-  pure def count(os: int -> int): int = KEYS.filter(k => os.get(k) > 0).size()
   pure def foldFrom(b: int, os: int -> int, keeping: bool): int =
     range(1, 5).foldl(b, (st, k) => if (os.get(k) > 0) applyAs(keeping, st, os.get(k)) else st)
   def full: int = foldFrom(base, ops, false)
 
   action initWith(m: str): bool = all {
-    mode' = m, base' = 7, ops' = NONE, s' = 7, lastKey' = 0, applies' = 0, budget' = 0, epoch' = 0,
+    mode' = m, base' = 7, ops' = NONE, n' = 0, s' = 7, lastKey' = 0, applies' = 0, budget' = 0, epoch' = 0,
   }
   action init = initWith("fix")
   action initFull = initWith("full")
@@ -68,9 +71,9 @@ module projectionFold {
   action initCarryAcrossEpoch = initWith("carryAcrossEpoch")
 
   action acceptWith(k: int, v: int): bool = all {
-    count(ops) < MAX_MOVES, ops.get(k) == 0,
+    n < MAX_MOVES, ops.get(k) == 0,
     val nextOps = ops.set(k, v)
-    val nextCount = count(ops) + 1
+    val nextCount = n + 1
     val keeping = mode == "keepRefused"
     val inOrder = k > lastKey
     // The room folds only an in-order op whose step does not refuse; keepRefused never sees the refusal.
@@ -78,6 +81,7 @@ module projectionFold {
     val folds = inOrder and not(stepRefused)
     all {
       ops' = nextOps,
+      n' = nextCount,
       lastKey' = if (k > lastKey) k else lastKey,
       if (mode == "full") all { s' = foldFrom(base, nextOps, false), applies' = applies + nextCount }
       else if (folds) all { s' = applyAs(keeping, s, v), applies' = applies + 1 }
@@ -95,13 +99,13 @@ module projectionFold {
   // An epoch change: a new authenticated base, no current-epoch ops, and the carry cleared.
   action newEpochWith(b: int): bool = all {
     epoch < 1,
-    base' = b, ops' = NONE, lastKey' = 0, epoch' = epoch + 1,
+    base' = b, ops' = NONE, n' = 0, lastKey' = 0, epoch' = epoch + 1,
     s' = if (mode == "carryAcrossEpoch") s else b,
     applies' = applies, budget' = budget, mode' = mode,
   }
   action newEpoch = { nondet b = BASES.oneOf() newEpochWith(b) }
   action stutter = all {
-    mode' = mode, base' = base, ops' = ops, s' = s, lastKey' = lastKey, applies' = applies, budget' = budget,
+    mode' = mode, base' = base, ops' = ops, n' = n, s' = s, lastKey' = lastKey, applies' = applies, budget' = budget,
     epoch' = epoch,
   }
   action step = any { accept, newEpoch, stutter }
@@ -111,10 +115,10 @@ module projectionFold {
   val safety = incEqualsFull and applyBounded
 
   // Witnesses (each must be reachable in fix mode): a fold step, a late replay, a refused step, an epoch change.
-  val foldedThree = count(ops) >= 3 and applies == count(ops)
-  val lateReplayed = KEYS.exists(k => ops.get(k) > 0 and k < lastKey) and applies > count(ops)
+  val foldedThree = n >= 3 and applies == n
+  val lateReplayed = KEYS.exists(k => ops.get(k) > 0 and k < lastKey) and applies > n
   val refusedDropped = KEYS.exists(k => ops.get(k) == 2) and s == full and foldFrom(base, ops, true) != full
-  val epochChanged = epoch == 1 and base != 7 and count(ops) >= 1
+  val epochChanged = epoch == 1 and base != 7 and n >= 1
 
   run fixInOrderTest = init.then(acceptWith(1, 1)).then(acceptWith(2, 2)).then(acceptWith(3, 1))
     .expect(incEqualsFull and applies == 3 and applyBounded)
