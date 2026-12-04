@@ -8839,6 +8839,72 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/held-exclusion-currency.qnt",
+			"modules": [
+				{
+					"main": "heldExclusionCurrency",
+					"step": "step",
+					"tests": [
+						"fixOneProofPerHoldTest",
+						"fixReprovesEachHoldTest",
+						"fixLostTransactionRefusedTest",
+						"fullPaysPerCheckTest",
+						"keepAcrossHoldsAcceptsStaleTest",
+						"jsFlagOnlyAcceptsAfterLossTest",
+						"noExclusionShowsWhyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"probesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"probesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepAcrossHolds",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initJsFlagOnly",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoExclusion",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"probesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/seal/formal/signing-syntax-capture-reuse.qnt",
 			"modules": [
 				{
