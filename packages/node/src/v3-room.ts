@@ -10924,6 +10924,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await yieldToHost();
 				assertSessionOpen();
 				await timedStage("adopt.readiness", () => prepareCurrentCreatorOrdinaryReadiness());
+				// The tail is complete: rows that waited enter the plane in arrival order. A failure
+				// above leaves the hold to the plane's shutdown (it releases it after revoking the plane).
+				releaseV3AdoptionIngressHold(replacement);
 			} catch (error) {
 				startupReplay = undefined;
 				terminalFailure = error;
@@ -10943,12 +10946,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				terminalFailure = error;
 				throw error;
 			}
-			// Decision row 117: the tail ends with the predecessor's stop (it releases the predecessor
-			// close's custody of its sources). Rows that waited enter the plane in arrival order only now,
-			// as before row 117, when no received row reached the successor before this stop. A failure
-			// above leaves the hold to the plane's deactivation (shutdown or close), which releases it after
-			// revoking the plane, so a waiting row is refused to delivery repair and never admitted.
-			releaseV3AdoptionIngressHold(replacement);
 			successorReady = true;
 		} finally {
 			successorReadPause?.finish(successorReady ? "restored" : "unavailable");
