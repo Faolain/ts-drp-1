@@ -32,7 +32,7 @@ function load(tree: ts.SourceFile, names: string[], bindings: Record<string, unk
 			compilerOptions: { target: ts.ScriptTarget.ES2022 },
 		}
 	).outputText;
-	bindings = {yieldToHost, ...bindings};
+	bindings = { yieldToHost, ...bindings };
 	return new Function("__bindings", `const {${Object.keys(bindings).join(",")}}=__bindings;${js}`)(bindings) as Record<
 		string,
 		unknown
@@ -491,10 +491,12 @@ describe("readiness ingress hold: no FIFO task can await it", () => {
 	}
 
 	it("only the shared ingress entry reads the hold, as its input-admission barrier, captured before the barrier", () => {
+		// Decision row 117: the creator adoption's hold (taken at activation) is the same barrier.
 		expect(holders(liveTree, "readinessIngressHold")).toEqual([
 			"V3PlaneRegistration",
 			"enqueueCapturedV3Ingress",
 			"holdV3IngressForReadiness",
+			"holdV3IngressThroughAdoption",
 		]);
 		// Network input reaches the shared entry only through enqueueV3Ingress.
 		expect(declaration(liveTree, "enqueueV3Ingress")).toContain(
@@ -523,6 +525,24 @@ describe("readiness ingress hold: no FIFO task can await it", () => {
 			"prepareCreatorOrdinaryReadiness",
 			"runtimeReleaseOwners",
 		]);
+	});
+
+	it("only the creator successor's activation takes the adoption hold, and only deactivation and the adoption release it (decision row 117)", () => {
+		expect(holders(liveTree, "holdV3IngressThroughAdoption")).toEqual([
+			"activateCreatorSuccessorLive",
+			"holdV3IngressThroughAdoption",
+		]);
+		expect(holders(liveTree, "adoptionIngressHold")).toEqual([
+			"V3PlaneRegistration",
+			"deactivateRegistration",
+			"holdV3IngressForReadiness",
+			"holdV3IngressThroughAdoption",
+			"releaseV3AdoptionIngressHold",
+			"v3AdoptionIngressHeld",
+		]);
+		const take = declaration(liveTree, "holdV3IngressThroughAdoption");
+		expect(take).toContain("registration.readinessIngressHold = hold;");
+		expect(take).toContain("registration.readinessIngressHold !== undefined) return false;");
 	});
 
 	it("held arrivals are awaited only outside the FIFO: the gossip queue, a void retained route and joined deactivation", () => {

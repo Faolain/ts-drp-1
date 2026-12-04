@@ -147,7 +147,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		private readonly session?: LocalSessionLifetime
 	) {
 		this.#filename = filename;
-		this.readReservations = new SqliteNativeReadReservationOwner(filename, session);
+		// Every retained replay turn and the steady move path take this reservation. Without a disposable session it
+		// reuses one idle private connection (owner decision 2026-12-03, decision row 121): a native close failure
+		// of that connection is this store's close rejection, not a release's.
+		this.readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 		registerNodeAheReclamationMaintenance(this, connection, {
 			isClosed: () => this.closed,
 			isPoisoned: () => this.poisoned,

@@ -77,6 +77,7 @@ import {
 	authorizeV3NewLocalOperation,
 	bindV3BlueprintLivePlane,
 	bindV3CreatorSupersession,
+	bindV3IngressPresentation,
 	bindV3MissingDependencyRequest,
 	deactivateV3LivePlaneJoined,
 	prepareV3LiveGeneration,
@@ -125,6 +126,8 @@ import {
 	withV3TerminalMigrationTargetFloor,
 	bindV3IngressCapacityRefusalListener,
 	bindV3IngressCopyRefusalObserver,
+	releaseV3AdoptionIngressHold,
+	v3AdoptionIngressHeld,
 } from "@ts-drp/node/v3-live";
 import {
 	type AdmittedReceivedVertexView,
@@ -171,6 +174,7 @@ import {
 } from "./internal/recovery-pool-auto.js";
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
+import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
 import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
 import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import {
@@ -894,6 +898,12 @@ export interface V3RoomIssueReceipt {
  */
 export type V3RoomCreatorAdoption = Readonly<{ epoch: number; source: "retry" }>;
 
+/** Options of one `adoptCreatorSuccessor` call (decision row 117). */
+export type V3RoomAdoptionOptions = Readonly<{
+	/** Called once with the successor's offer when the adoption opens its serving at activation. */
+	onServing?(offer: CreatorSuccessorOffer): void;
+}>;
+
 export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> {
 	/** Ordinary close retains custody; explicit retirement permanently abandons this local incarnation only. */
 	readonly localSession?: Readonly<{ selector: V3RoomLocalSessionSelector; retire(): Promise<void> }>;
@@ -901,7 +911,15 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	readonly objectId: string;
 	readonly roomId: string;
 	readonly trustStatus: "Creator-trusted; not Byzantine-fault-tolerant.";
-	adoptCreatorSuccessor(): Promise<void>;
+	/**
+	 * Adopts the creator's sealed successor. Decision row 117: once the Adopted successor is active
+	 * and its projection committed, the room serves its material while the adoption's tail
+	 * (publication, settlement drain, readiness) runs behind an ingress hold, and hands the offer of
+	 * the serving its seal installed to `onServing` (a host announces it then). The promise settles
+	 * after the tail. With no such serving, `onServing` is not called and the host exports after the
+	 * adoption.
+	 */
+	adoptCreatorSuccessor(options?: V3RoomAdoptionOptions): Promise<void>;
 	authorizeSettlementSourceSelection(request: V3SettlementSourceSelectionRequest): Promise<Uint8Array>;
 	exportCreatorSuccessor(): Promise<CreatorSuccessorOffer>;
 	/**
@@ -5011,6 +5029,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		vertices: readonly V3RoomAcceptedVertex[],
 		recoveryOrder?: V3ApplicationProjectionOrder
 	): Promise<boolean> => {
+		const traceStart = activeMoveTrace === undefined ? undefined : performance.now();
 		for (const vertex of vertices) {
 			const expanded = expand(vertex);
 			const latestChild = expanded?.at(-1)?.logicalTime ?? vertex.logicalTime;
@@ -5025,6 +5044,22 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (candidate.additions.length === 0) return false;
 		for (const { vertex } of candidate.additions) await input.onAcceptedVertex(vertex);
 		input.onProjection(candidate.projection);
+		if (traceStart !== undefined && activeMoveTrace !== undefined) {
+			// The rows are in the projection the application renders from: the move is visible here.
+			try {
+				activeMoveTrace.span({
+					peer: input.author.slice(0, 8),
+					moves: candidate.additions.map(({ identity }) => identity),
+					name: "room.commit-visible",
+					kind: "cpu",
+					start: traceStart,
+					end: performance.now(),
+					args: { vertices: vertices.length, additions: candidate.additions.length },
+				});
+			} catch {
+				// Measurement never affects the traced work.
+			}
+		}
 		for (const { identity, vertex } of candidate.additions) {
 			acceptedVertices.set(identity, vertex);
 			logicalTime = Math.max(logicalTime, vertex.logicalTime + 2);
@@ -5157,6 +5192,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const presentSignedIngress = (plane: V3PlaneHandle, message: Message): void => {
 		presentationHook((overlay) => {
 			const speculated = speculateV3IngressVertex({ plane, message });
+			// Measurement: why a received row was (not) shown on arrival.
+			if (activeMoveTrace !== undefined) {
+				const now = performance.now();
+				activeMoveTrace.span({ peer: input.author.slice(0, 8), moves: [speculated.ok ? speculated.vertexDigest : "~present"],
+					name: "room.present.speculate", kind: "cpu", start: now, end: now,
+					args: { outcome: speculated.ok ? "ok" : speculated.reason } });
+			}
 			if (!speculated.ok || overlay.hasRemoteSigned(speculated.vertexDigest)) return;
 			const rows = acceptedOperationsForVertex(input.application, speculated.vertex, currentMigrationRecordAuthority());
 			if (rows === undefined) return;
@@ -5218,6 +5260,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// never fails an install by itself. A held response belongs to one serving generation: a room
 	// close or a serving replacement cancels it before the old port joins its handlers, and a newly
 	// admitted request releases the held requests of peers that are no longer connected.
+	// Decision row 117 amends row 61: the creator's own adoption opens serving once it has activated
+	// the Adopted successor and committed its projection, while the successor plane's ingress is held
+	// (holdV3IngressThroughAdoption) until the adoption tail (publication, settlement drain, readiness)
+	// completes. activatedServingEpoch is the latest successor epoch whose serving an adoption opened
+	// that way; a successor whose adoption took no hold is served only after the adoption settles.
+	let activatedServingEpoch = 0;
 	let startupServingReady = false;
 	let successorServingGeneration = 0;
 	const successorServingHolds = new Map<string, (recheck: boolean) => void>();
@@ -5237,7 +5285,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		!closed &&
 		terminalFailure === undefined &&
 		startupServingReady &&
-		creatorSuccessorAdoptionTask === undefined &&
+		(creatorSuccessorAdoptionTask === undefined || activatedServingEpoch > closedEpoch) &&
 		successorProjectionAuthority !== null &&
 		successorProjectionAuthority.epoch > closedEpoch;
 	const holdUntilSuccessorAdopted = async (
@@ -5299,11 +5347,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): Promise<CreatorSuccessorDepartedCarrier | undefined> => {
 		const held = departedCarriers.get(`${scope.epoch}:${scope.anchorDigest}`);
 		// Only a close whose successor this creator adopted: never a carrier it may still abandon.
-		const adopted = (): boolean => creatorDepartedCloseAdopted(scope.epoch, {
-			serving: !closed && terminalFailure === undefined && startupServingReady,
-			projectionEpoch: successorProjectionAuthority?.epoch ?? null,
-			adopting: creatorSuccessorAdoptionTask !== undefined,
-		});
+		const adopted = (): boolean =>
+			creatorDepartedCloseAdopted(scope.epoch, {
+				serving: !closed && terminalFailure === undefined && startupServingReady,
+				projectionEpoch: successorProjectionAuthority?.epoch ?? null,
+				// An adoption that opened serving at activation (row 117) no longer abandons this close.
+				adopting: creatorSuccessorAdoptionTask !== undefined && !(activatedServingEpoch > scope.epoch),
+			});
 		let served = held !== undefined && adopted() ? held.carrier : undefined;
 		let outcome = served !== undefined ? "served" : held === undefined ? "not-held" : "not-adopted";
 		// The rebuilt carrier passes the same adoption check (its native generation may already be
@@ -5432,6 +5482,35 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (!(error instanceof CreatorSuccessorExportUnavailable)) throw error;
 		}
 	};
+	// Decision row 117: the creator's adoption opens serving at activation (its projection committed,
+	// the successor plane's ingress held). The successor is exported again from the Adopted generation
+	// (durable by then), as the export after the adoption did before row 117: that material carries the
+	// reattachment checkpoint a member's recovery install asks for, which the serving its seal installed
+	// cannot. Held material responses are then released and the offer is announced (onServing). If the
+	// export fails, the seal's serving stays, nothing is announced, and the host exports after the
+	// adoption as before.
+	const openActivatedServing = async (
+		successorEpoch: number,
+		onServing?: (offer: CreatorSuccessorOffer) => void
+	): Promise<void> => {
+		let offer: CreatorSuccessorOffer | undefined;
+		if (successorServing?.closedEpoch === successorEpoch - 1) {
+			try {
+				offer = await serveSuccessor();
+			} catch {
+				offer = undefined;
+			}
+			if (successorServing?.closedEpoch !== successorEpoch - 1) offer = undefined;
+		}
+		activatedServingEpoch = Math.max(activatedServingEpoch, successorEpoch);
+		releaseSuccessorServingHolds();
+		if (offer === undefined || onServing === undefined) return;
+		try {
+			onServing(offer);
+		} catch {
+			// The host's announcement is its own; the adoption continues.
+		}
+	};
 	let transport: V3RoomTransport | undefined;
 	const explicitSettlementSourceAuthorization = input.authorizeSettlementSource !== undefined;
 	let authorizeSettlementSource = input.authorizeSettlementSource;
@@ -5521,6 +5600,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const selectionApprovalControllers = new Set<AbortController>();
 	let transportCloseTask: Promise<void> | undefined;
 	let unbindMissingDependencyRequest: (() => void) | undefined;
+	let unbindIngressPresentation: (() => void) | undefined;
 	let unbindCreatorSupersession: (() => void) | undefined;
 	// Track X (decision row 51): a gossip republication of retained history waits for
 	// a subscriber inside the plane's FIFO. On a settlement creator it runs after the startup
@@ -5553,6 +5633,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const controller of selectionApprovalControllers) controller.abort();
 		unbindMissingDependencyRequest?.();
 		unbindMissingDependencyRequest = undefined;
+		unbindIngressPresentation?.();
+		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
 		unbindCreatorSupersession = undefined;
 		if (transportCloseTask !== undefined) return;
@@ -6165,7 +6247,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			(message) => {
 				if (!closed) {
 					localOwner?.assertCurrent();
-					presentRemoteIngress(message);
 					routeV3Ingress(openedTransport.networkNode, message);
 					observeCreatorVertex(message);
 				}
@@ -6178,6 +6259,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 			}
 		);
+		// Track G (row 9): every route that queues a gossiped envelope presents it, including the node's own
+		// gossip dispatch (`routeV3Ingress`), which never reaches this transport's live handler.
+		if (input.presentation !== undefined)
+			unbindIngressPresentation = bindV3IngressPresentation(openedTransport.networkNode, activeHandle.topic, presentRemoteIngress);
 		// The live topic is stable across successors, so one binding serves every epoch.
 		if (
 			typeof openedTransport.requestMissingRetainedHistory === "function" ||
@@ -6373,6 +6458,45 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let pendingIntentResumeDrain: Promise<void> | undefined;
 	const currentEpoch = (): number => successorProjectionAuthority?.epoch ?? 0;
 	const notYetCurrentHoldMs = input.localIssueCurrencyHoldMs ?? V3_ROOM_NOT_YET_CURRENT_HOLD_MS;
+	// Measurement (internal/move-trace.ts): per-move marks by logical time, kept only while a sink is installed.
+	const traceMarks = new Map<number, Record<string, number>>();
+	const traceMark = (logical: number, key: string, last = false): void => {
+		if (activeMoveTrace === undefined) return;
+		const marks = traceMarks.get(logical);
+		if (marks !== undefined && (last || marks[key] === undefined)) marks[key] = performance.now();
+	};
+	// Turns one public issue's marks into spans: each wait names what the move waited behind.
+	const emitIssueTrace = (logical: number, marks: Record<string, number>, poolWaits: number, outcome: string): void => {
+		const sink = activeMoveTrace;
+		if (sink === undefined) return;
+		const peer = input.author.slice(0, 8);
+		const moves = [localMoveKey(input.author, logical)];
+		const span = (name: string, kind: "cpu" | "wait", on: string | undefined, from: number | undefined, to: number | undefined, args?: Record<string, unknown>): void => {
+			if (from === undefined || to === undefined) return;
+			try {
+				sink.span({ peer, moves, name, kind, ...(on === undefined ? {} : { on }), start: from, end: to, ...(args === undefined ? {} : { args }) });
+			} catch {
+				// Measurement never affects the traced work.
+			}
+		};
+		const end = marks.resolved ?? performance.now();
+		span("room.issue", "wait", "whole-issue", marks.enter, end, { outcome, logical });
+		span("room.wait.rebase", "wait", "rebase", marks.enter, marks.rebase);
+		span("room.wait.migration", "wait", "migration-barrier", marks.rebase, marks.migration);
+		span("room.wait.pool", "wait", "pool-maintenance", marks.migration, marks.pool, { waits: poolWaits });
+		span("room.authorize", "cpu", undefined, marks.pool, marks.queued, {
+			pendingAhead: marks.pendingAhead,
+			drainBusy: marks.drainBusy,
+		});
+		span("room.wait.until-current", "wait", "until-current", marks.heldUntilCurrent, marks.releasedCurrent);
+		span("room.wait.install-hold", "wait", "install-hold", marks.held, marks.released, { carried: marks.carried !== undefined });
+		const queuedFrom = Math.max(marks.queued ?? 0, marks.releasedCurrent ?? 0, marks.released ?? 0);
+		span("room.wait.drain-queue", "wait", "issue-drain-queue", queuedFrom > 0 ? queuedFrom : undefined, marks.drain);
+		span("room.wait.batch-ahead", "wait", "issue-batch-ahead", marks.drain, marks.local);
+		span("room.issueLocal", "wait", "live-plane", marks.local, marks.localEnd);
+		span("room.send", "wait", "publish-pending", marks.localEnd, marks.published);
+		span("room.resolve", "wait", "continuation", marks.published ?? marks.localEnd, marks.resolved);
+	};
 	const heldUntilCurrent = new Map<PendingIssue, ReturnType<typeof setTimeout>>();
 	const refuseHeldUntilCurrent = (reason: unknown): void => {
 		for (const [request, timer] of [...heldUntilCurrent]) {
@@ -6383,6 +6507,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 	};
 	const holdUntilCurrent = (request: PendingIssue): void => {
+		traceMark(request.logicalTime, "heldUntilCurrent");
 		heldUntilCurrent.set(
 			request,
 			setTimeout(() => {
@@ -6454,7 +6579,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		localIssueCurrent = true;
 		const released = [...heldUntilCurrent.keys()].sort((left, right) => left.logicalTime - right.logicalTime);
-		for (const request of released) clearTimeout(heldUntilCurrent.get(request));
+		for (const request of released) {
+			clearTimeout(heldUntilCurrent.get(request));
+			traceMark(request.logicalTime, "releasedCurrent");
+		}
 		heldUntilCurrent.clear();
 		pendingIssues = [...released, ...pendingIssues];
 		scheduleDrain();
@@ -6669,6 +6797,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		carryTimer = undefined;
 	};
 	const holdIssue = (request: PendingIssue): void => {
+		traceMark(request.logicalTime, "held");
 		heldIssues.push(request);
 		heldIssueTimers.set(
 			request,
@@ -6689,6 +6818,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const released = heldIssues.sort((left, right) => left.logicalTime - right.logicalTime);
 		heldIssues = [];
 		for (const request of released) {
+			traceMark(request.logicalTime, "released", true);
 			clearTimeout(heldIssueTimers.get(request));
 			heldIssueTimers.delete(request);
 			carriedIssues.delete(request);
@@ -6704,7 +6834,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		releaseHeldIssues();
 		if (carried.length === 0) return;
 		heldIssues = carried;
-		for (const request of carried) carriedIssues.add(request);
+		for (const request of carried) {
+			carriedIssues.add(request);
+			traceMark(request.logicalTime, "carried");
+		}
 		carryHolds = true;
 		v3RoomCarryCounts.carried += carried.length;
 		carryTimer = setTimeout(() => {
@@ -6959,7 +7092,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (;;) {
 			await checkpoint();
 			assertSessionOpen();
-			const published = await activeHandle.publishPending();
+			// One row per task, served from the outbox page cached on the plane where it offers it.
+			const published = await (activeHandle.publishPendingCached ?? activeHandle.publishPending)();
 			if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`);
 			if (published.kind === "empty") return;
 		}
@@ -7031,6 +7165,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return;
 			}
 		}
+		for (const request of owned) traceMark(request.logicalTime, "local");
 		const issued = await activeHandle
 			.issueLocal({
 				operations: Object.freeze(
@@ -7053,6 +7188,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				rejectOwned(owned, error);
 				return undefined;
 			});
+		for (const request of owned) traceMark(request.logicalTime, "localEnd", true);
+		if (activeMoveTrace !== undefined && issued?.ok === true)
+			for (const request of owned) activeMoveTrace.bind(input.author.slice(0, 8), localMoveKey(input.author, request.logicalTime), issued.digest);
 		if (issued === undefined) return;
 		if (!issued.ok && issued.kind === "split-required") {
 			const prefixLength = issued.prefixLength;
@@ -7109,6 +7247,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			void refreshHandBackListing().catch(() => undefined);
 		try {
 			await publishAccepted();
+			for (const request of owned) traceMark(request.logicalTime, "published", true);
 			for (const request of owned) request.resolve(issued.digest);
 		} catch (error) {
 			rejectOwned(owned, error);
@@ -7151,6 +7290,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			draining = true;
 			const snapshot = Object.freeze(pendingIssues);
 			pendingIssues = [];
+			if (activeMoveTrace !== undefined) for (const request of snapshot) traceMark(request.logicalTime, "drain");
 			// Issuing through publication is the host's foreground: co-located
 			// background walks defer their host turns until this drain joins.
 			const releaseForeground = beginForegroundWork();
@@ -8303,9 +8443,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): boolean => {
 		if (plan === null || plan.revision !== prior.revision + 1 || plan.entries.length !== prior.entries.length)
 			return false;
+		// The plane reads a fence's own sequence in the fence's issue slot (issueAuthorFence): own moves queued ahead
+		// of it may commit first, so the lineage position read before the issue (authorSequence) is a lower bound.
 		if (effect.kind === "fence")
 			return (
-				plan.fenceSequence === authorSequence &&
+				plan.fenceSequence !== null &&
+				plan.fenceSequence >= authorSequence &&
 				prior.fenceSequence === null &&
 				plan.entries.every((entry, index) =>
 					sameSettlementEntry(entry, prior.entries[index] as RoomSettlementPlanEntry)
@@ -9029,12 +9172,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (!Number.isSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
 				throw new TypeError("v3 room settlement fence lineage is unavailable");
 			}
+			// Test seam, like __creatorFenceQuoteHold: a hook may run between this lineage read and the fence's
+			// issue (own moves of the session may commit meanwhile). Unset in production.
+			const fenceLineageRead = Reflect.get(globalThis, "__settlementFenceLineageRead");
+			if (typeof fenceLineageRead === "function")
+				await fenceLineageRead(Object.freeze({ epoch: activeHandle?.epoch, creator: input.author === roomCreatorAuthor }));
 			const fenceLogicalTime = logicalTime;
 			logicalTime += 2;
 			await issueSettlement(
 				Object.freeze([
 					Object.freeze({
 						logicalTime: fenceLogicalTime,
+						// The position read here; the plane re-reads the fence's own sequence in its issue slot, after
+						// any own move queued ahead of it (issueAuthorFence).
 						operation: Object.freeze({
 							action: "$drp.author-fence.v1",
 							fenceSequence: lineage.next,
@@ -10451,7 +10601,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	}
 
 	const performCreatorSuccessorAdoption = async (
-		received?: Awaited<ReturnType<typeof receiveCreatorSuccessorAdoption>>
+		received?: Awaited<ReturnType<typeof receiveCreatorSuccessorAdoption>>,
+		onServing?: (offer: CreatorSuccessorOffer) => void
 	): Promise<void> => {
 		if (terminalFailure !== undefined) throw terminalFailure;
 		await refreshRoomHeadState();
@@ -10557,7 +10708,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			startupReplay = [];
 			const activateStarted = performance.now();
+			// Decision row 117: the creator's own adoption holds the successor plane's ingress from its
+			// activation through the tail, so serving can open at the projection commit.
+			const holdIngress = received === undefined && input.receiveOnly !== true;
 			const activated = await activateCreatorSuccessorAdoption({
+				...(holdIngress ? { holdIngressThroughAdoption: true } : {}),
 				createOperationAdmissionPolicy: successorAdmissionFactory,
 				...(classifyTerminalVertex === undefined ? {} : { classifyTerminalVertex }),
 				capability: published.capability,
@@ -10670,6 +10825,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				// The native floor and exposed authority now name the same successor.
 				await yieldToHost();
 				assertSessionOpen();
+				// Decision row 117: the Adopted generation is durable (published, room head committed)
+				// and its projection is committed. While the ingress hold taken at activation is held,
+				// serving opens here and the offer is announced; the tail runs behind the hold.
+				if (holdIngress && v3AdoptionIngressHeld(replacement)) {
+					await timedStage("adopt.serve", () => openActivatedServing(authority.epoch, onServing));
+					assertSessionOpen();
+				}
 				if (!input.receiveOnly && settlementProfile === "v1") {
 					await timedStage("adopt.publishAccepted", () => publishAccepted());
 					await timedStage("adopt.drain", () => drainRebaseOutbox());
@@ -10677,6 +10839,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await yieldToHost();
 				assertSessionOpen();
 				await timedStage("adopt.readiness", () => prepareCurrentCreatorOrdinaryReadiness());
+				// The tail is complete: rows that waited enter the plane in arrival order. A failure
+				// above leaves the hold to the plane's shutdown (it releases it after revoking the plane).
+				releaseV3AdoptionIngressHold(replacement);
 			} catch (error) {
 				startupReplay = undefined;
 				terminalFailure = error;
@@ -10724,25 +10889,29 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			releaseForeground();
 		}
 	};
-	const adoptCreatorSuccessor = (): Promise<void> => {
+	const adoptCreatorSuccessor = (options?: V3RoomAdoptionOptions): Promise<void> => {
 		if (creatorSuccessorAdoptionTask !== undefined) return creatorSuccessorAdoptionTask;
+		const onServing = options?.onServing;
 		// Adoption signs the successor anchor: a creator restore currency check decides first.
-		const attempt = afterCreatorRestoreDecision(() => enqueueLifetimeTransition(async () => {
-			if (redirectPromise !== undefined) await redirectPromise;
-			assertSessionOpen();
-			if (redirectedSession !== undefined) {
-				return redirectedSession.adoptCreatorSuccessor();
-			}
-			await asHostForeground(() => performCreatorSuccessorAdoption());
-			scheduleHeldLull();
-		}));
+		const attempt = afterCreatorRestoreDecision(() =>
+			enqueueLifetimeTransition(async () => {
+				if (redirectPromise !== undefined) await redirectPromise;
+				assertSessionOpen();
+				if (redirectedSession !== undefined) {
+					return redirectedSession.adoptCreatorSuccessor(options);
+				}
+				await asHostForeground(() => performCreatorSuccessorAdoption(undefined, onServing));
+				scheduleHeldLull();
+			})
+		);
 		const shared = attempt.finally(() => {
 			if (creatorSuccessorAdoptionTask === shared) creatorSuccessorAdoptionTask = undefined;
 			releaseHeldIssues();
 		});
 		creatorSuccessorAdoptionTask = shared;
 		// Held successor requests re-check once the adoption, its tail included, has settled as its
-		// callers see it (decision row 61).
+		// callers see it (decision row 61); an adoption that opened serving at activation (row 117)
+		// released them then.
 		void shared.then(releaseSuccessorServingHolds, releaseSuccessorServingHolds);
 		return shared;
 	};
@@ -11426,13 +11595,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				},
 			});
 		},
-		adoptCreatorSuccessor(): Promise<void> {
+		adoptCreatorSuccessor(options?: V3RoomAdoptionOptions): Promise<void> {
 			const joined = joinedRetryAdoption;
 			if (joined !== undefined) {
 				joinedRetryAdoption = undefined;
 				return joined;
 			}
-			return adoptCreatorSuccessor();
+			return adoptCreatorSuccessor(options);
 		},
 		installCreatorSuccessor,
 		exportCreatorSuccessor: () =>
@@ -11695,6 +11864,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				presentationHook((overlay) => {
 					presented = overlay.addLocal(captured, logicalTime, receiptHooks);
 				});
+				const traced: Record<string, number> | undefined =
+					activeMoveTrace === undefined ? undefined : { enter: performance.now() };
+				let tracedPoolWaits = 0;
+				let tracedLogical: number | undefined;
 				const priorMigrationBarrier = migrationBarrier;
 				const priorMigrationCompletion = migrationCompletionBarrier;
 				const joinsMigration = priorMigrationBarrier !== undefined && migrationAcceptingFollowers;
@@ -11707,9 +11880,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (follower !== undefined) migrationFollowers.add(follower);
 				try {
 					await rebasePromise;
+					if (traced !== undefined) traced.rebase = performance.now();
 					assertSettlementUnheld();
 					await (joinsMigration ? priorMigrationBarrier : priorMigrationCompletion);
-					while (poolMaintenanceBarrier !== undefined) await poolMaintenanceBarrier;
+					if (traced !== undefined) traced.migration = performance.now();
+					while (poolMaintenanceBarrier !== undefined) {
+						tracedPoolWaits += 1;
+						await poolMaintenanceBarrier;
+					}
+					if (traced !== undefined) traced.pool = performance.now();
 					if (terminalFailure !== undefined) throw terminalFailure;
 					if (closed) throw new TypeError("v3 room session is closed");
 					if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
@@ -11724,6 +11903,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					}
 					const current = logicalTime;
 					logicalTime += 2;
+					if (traced !== undefined) {
+						tracedLogical = current;
+						traceMarks.set(current, traced);
+					}
 					if (presented !== undefined) {
 						const id = presented;
 						presentationHook((overlay) => overlay.bindLocal(id, current));
@@ -11744,6 +11927,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						});
 						// Not yet current: held until current (sync before sending). Current, during a
 						// member's install: held for that install.
+						if (traced !== undefined) {
+							traced.queued = performance.now();
+							traced.pendingAhead = pendingIssues.length;
+							traced.drainBusy = draining ? 1 : 0;
+						}
 						if (!localIssueCurrent) holdUntilCurrent(request);
 						else if (held) holdIssue(request);
 						else pendingIssues.push(request);
@@ -11751,6 +11939,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					});
 					if (!held) scheduleDrain();
 					const row = await promise;
+					if (traced !== undefined) {
+						traced.resolved = performance.now();
+						traceMarks.delete(current);
+						emitIssueTrace(current, traced, tracedPoolWaits, "ok");
+					}
 					issued = true;
 					settleBacklogCount(true, row);
 					settleFollower?.(Object.freeze({ ok: true }));
@@ -11759,6 +11952,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						presentationHook((overlay) => overlay.settleLocal(id, Object.freeze({ ok: true })));
 					}
 				} catch (error) {
+					if (traced !== undefined && tracedLogical !== undefined) {
+						traced.resolved = performance.now();
+						traceMarks.delete(tracedLogical);
+						emitIssueTrace(tracedLogical, traced, tracedPoolWaits, "rejected");
+					}
 					settleFollower?.(Object.freeze({ ok: false, reason: error }));
 					if (presented !== undefined) {
 						const id = presented;
@@ -11967,15 +12165,27 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						let barrier = new Promise<void>((resolve) => { open = resolve; });
 						poolMaintenanceBarrier = barrier;
 						let held = true;
+						// Measurement: the lull, and each interval it held the creator's new local moves.
+						const traceBarrier = activeMoveTrace === undefined ? undefined : performance.now();
+						let traceHeldFrom = traceBarrier;
+						let traceKind = "thrown";
+						const traceHold = (): void => {
+							if (traceHeldFrom !== undefined)
+								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull.local-hold",
+									kind: "wait", on: "pool-maintenance", start: traceHeldFrom, end: performance.now(), args: { scheduled } });
+							traceHeldFrom = undefined;
+						};
 						const admitLocalIssues = (): void => {
 							if (!held) return;
 							held = false;
+							traceHold();
 							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
 							open();
 						};
 						const holdLocalIssues = async (): Promise<void> => {
 							if (!held) {
 								held = true;
+								if (traceBarrier !== undefined) traceHeldFrom = performance.now();
 								barrier = new Promise<void>((resolve) => { open = resolve; });
 								poolMaintenanceBarrier = barrier;
 							}
@@ -11991,11 +12201,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								admitLocalIssues,
 								holdLocalIssues,
 							});
+							traceKind = result.kind;
 							// A waiting close preempted it: the rest runs right after that rollover.
 							if (result.kind === "maintained" && result.preempted === true) creatorLullOwed = true;
 							return result;
 						} finally {
 							admitLocalIssues();
+							if (traceBarrier !== undefined)
+								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull",
+									kind: "cpu", start: traceBarrier, end: performance.now(), args: { scheduled, result: traceKind } });
 						}
 					};
 					// One lull per epoch when scheduled: a settled epoch answers with its result.

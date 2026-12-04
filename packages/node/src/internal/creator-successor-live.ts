@@ -98,6 +98,15 @@ export interface CreatorSuccessorRuntimeBindings {
 	onAdmittedVertex(input: Readonly<Record<string, unknown>>): Promise<void> | void;
 }
 
+/** Per-activation options, never a binding and never wire input. */
+export interface CreatorSuccessorLiveOptions {
+	/**
+	 * Decision row 117: the creator's own adoption holds the successor plane's ingress from activation
+	 * through its tail (publication, settlement drain, readiness); see holdV3IngressThroughAdoption.
+	 */
+	readonly holdIngressThroughAdoption?: true;
+}
+
 export type CreatorSuccessorLiveResult =
 	| Readonly<{ readonly handle: object; readonly ok: true }>
 	| Readonly<{ readonly cause?: unknown; readonly detail: string; readonly kind: string; readonly ok: false }>;
@@ -133,7 +142,8 @@ export function pauseCreatorSuccessorRetainedReads(plane: object): Promise<Creat
 
 type CreatorSuccessorLiveKernel = (
 	material: CreatorSuccessorLiveMaterial,
-	bindings: CreatorSuccessorRuntimeBindings
+	bindings: CreatorSuccessorRuntimeBindings,
+	options?: CreatorSuccessorLiveOptions
 ) => Promise<CreatorSuccessorLiveResult>;
 
 type CreatorSuccessorHandleAliasKernel = (rawHandle: object, wrapper: object) => boolean;
@@ -210,17 +220,19 @@ export function installCreatorSuccessorLive(owner: CreatorSuccessorLiveKernel): 
  * Activates authenticated successor custody through the installed private owner.
  * @param material - Authenticated successor-live custody.
  * @param bindings - Runtime network and queue bindings.
+ * @param options - Per-activation options (the adoption's ingress hold, row 117).
  * @returns Active handle or a typed fail-closed result.
  */
 export function consumeCreatorSuccessorLive(
 	material: CreatorSuccessorLiveMaterial,
-	bindings: CreatorSuccessorRuntimeBindings
+	bindings: CreatorSuccessorRuntimeBindings,
+	options?: CreatorSuccessorLiveOptions
 ): Promise<CreatorSuccessorLiveResult> {
 	return kernel === undefined
 		? Promise.resolve(
 				Object.freeze({ detail: "creator successor live owner is unavailable", kind: "internal-invariant", ok: false })
 			)
-		: kernel(material, bindings);
+		: kernel(material, bindings, options);
 }
 
 /**

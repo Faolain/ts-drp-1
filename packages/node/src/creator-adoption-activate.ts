@@ -10,6 +10,7 @@ import {
 	consumeCreatorSuccessorLive,
 	consumeCreatorSuccessorReopen,
 	type CreatorSuccessorLiveMaterial,
+	type CreatorSuccessorLiveOptions,
 	type CreatorSuccessorRuntimeBindings,
 } from "./internal/creator-successor-live.js";
 import { deriveV3StableTopic } from "./internal/v3-topic.js";
@@ -427,10 +428,11 @@ function success(
 
 async function activateMaterial(
 	material: CreatorSuccessorLiveMaterial,
-	bindings: CreatorSuccessorRuntimeBindings
+	bindings: CreatorSuccessorRuntimeBindings,
+	options?: CreatorSuccessorLiveOptions
 ): Promise<Readonly<Record<string, unknown>>> {
 	const dependencies = material.promotionDependencies;
-	if (dependencies === undefined) return activateMaterialOwned(material, bindings);
+	if (dependencies === undefined) return activateMaterialOwned(material, bindings, options);
 	const topic = deriveV3StableTopic(material.successor.trust.objectId, material.pinnedGenesisAnchorDigest);
 	const originalOwner = ownersFor(material.store).get(topic);
 	let result: Readonly<Record<string, unknown>> | undefined;
@@ -441,7 +443,7 @@ async function activateMaterial(
 		// Live activation checks these snapshots once more and then ends their
 		// custody before its native writes; a released source has nothing left
 		// to check here. Cleanup below still joins (idempotently) on failure.
-		result = await activateMaterialOwned(material, bindings);
+		result = await activateMaterialOwned(material, bindings, options);
 	} catch (error) {
 		failed = true;
 		primary = error;
@@ -469,7 +471,8 @@ async function activateMaterial(
 
 async function activateMaterialOwned(
 	material: CreatorSuccessorLiveMaterial,
-	bindings: CreatorSuccessorRuntimeBindings
+	bindings: CreatorSuccessorRuntimeBindings,
+	options?: CreatorSuccessorLiveOptions
 ): Promise<Readonly<Record<string, unknown>>> {
 	const heads = transitionHeads(material);
 	if (heads === undefined) return failure("chain-invalid", "creator successor authority transition is invalid");
@@ -493,7 +496,7 @@ async function activateMaterialOwned(
 				: failure("chain-invalid", "creator successor predecessor differs from the active owner");
 		}
 		beginReplacement(existing);
-		const activated = await consumeCreatorSuccessorLive(material, bindings);
+		const activated = await consumeCreatorSuccessorLive(material, bindings, options);
 		if (!activated.ok) {
 			const result = failure(activated.kind, activated.detail, activated.cause);
 			if (failureMayFollowTransfer(activated)) {
@@ -537,7 +540,7 @@ async function activateMaterialOwned(
 	const held = await acquireBrowserLock(topic);
 	if (held !== undefined && "ok" in held && held.ok === false) return held;
 	const lock = held as HeldLock | undefined;
-	const activated = await consumeCreatorSuccessorLive(material, bindings);
+	const activated = await consumeCreatorSuccessorLive(material, bindings, options);
 	if (!activated.ok) {
 		return failureAfterCleanup(failure(activated.kind, activated.detail, activated.cause), [
 			(): Promise<void> | undefined => lock?.release(),
@@ -569,7 +572,26 @@ async function activateMaterialOwned(
  * @returns Active successor custody or a typed fail-closed result.
  */
 export async function activateCreatorSuccessorAdoption(input: unknown): Promise<Readonly<Record<string, unknown>>> {
-	const captured = captureRuntimeInput(input, HOT_KEYS);
+	// Decision row 117: the creator's own adoption may ask for its successor plane's ingress hold,
+	// taken at activation and held through its tail. A per-activation option, not a binding.
+	let holdIngressThroughAdoption = false;
+	let runtimeInput = input;
+	if (
+		input !== null &&
+		typeof input === "object" &&
+		Object.getPrototypeOf(input) === Object.prototype &&
+		Object.hasOwn(input, "holdIngressThroughAdoption")
+	) {
+		const descriptor = Object.getOwnPropertyDescriptor(input, "holdIngressThroughAdoption");
+		if (descriptor?.enumerable !== true || !("value" in descriptor) || descriptor.value !== true)
+			return failure("malformed-input", "creator successor activation input is invalid");
+		holdIngressThroughAdoption = true;
+		const rest: Record<string, unknown> = {};
+		for (const key of Reflect.ownKeys(input))
+			if (key !== "holdIngressThroughAdoption") Reflect.set(rest, key, Reflect.get(input, key));
+		runtimeInput = rest;
+	}
+	const captured = captureRuntimeInput(runtimeInput, HOT_KEYS);
 	if (captured === undefined) return failure("malformed-input", "creator successor activation input is invalid");
 	const expectedRoomHead = captureCreatorExpectedRoomHead(captured.expectedRoomHead);
 	if (expectedRoomHead === undefined) return failure("D110C_FLOOR_INVALID", "creator room-head floor is invalid");
@@ -582,7 +604,11 @@ export async function activateCreatorSuccessorAdoption(input: unknown): Promise<
 	if (!sameCreatorRoomHead(expectedRoomHead, prepared.activation.successor.trust)) {
 		return failure("D110C_FLOOR_MISMATCH", "creator successor differs from the authenticated room-head floor");
 	}
-	return activateMaterial(prepared.activation, bindings);
+	return activateMaterial(
+		prepared.activation,
+		bindings,
+		holdIngressThroughAdoption ? { holdIngressThroughAdoption: true } : undefined
+	);
 }
 
 /**

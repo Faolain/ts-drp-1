@@ -571,6 +571,12 @@ async function rebaseDrainCost(count: number) {
 				recoveryCensusReads: after.recoveryCensusReads - before.recoveryCensusReads,
 				nativeCensusReads: censusAfter.reads - censusBefore.reads,
 				fullCensusReads: censusAfter.fullReads - censusBefore.fullReads,
+				preparationTurns: after.preparationTurns - before.preparationTurns,
+				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
+				replacementCustodyChecks: after.replacementCustodyChecks - before.replacementCustodyChecks,
+				publicationOutboxReads: after.publicationOutboxReads - before.publicationOutboxReads,
+				publicationOutboxRows: after.publicationOutboxRows - before.publicationOutboxRows,
+				publicationTasksOverOneRow: after.publicationTasksOverOneRow - before.publicationTasksOverOneRow,
 			};
 			const result = { count, installMs: Math.round(ms), perRowMs: Math.round(ms / count), plan, work };
 			process.stdout.write(`REBASE_DRAIN_COST ${JSON.stringify(result)}\n`);
@@ -599,6 +605,169 @@ it("a drain replacing displaced rows pays its dependency turns once per drain, n
 		[small.work.recoveryCensusReads, large.work.recoveryCensusReads],
 		"complete census reads per drain chunk, 4 rows vs 16"
 	).toSatisfy(([few, many]: number[]) => many! / chunks(16) <= few! / chunks(4) + 2);
+}, 1_500_000);
+
+// cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 1). A drain's batched preparation
+// turn classified its whole recovery census six times: the seal, the borrow check, the turn's own
+// checkWhile pair and a nested checkWhile pair inside the preparation. A turn with active sources was
+// never eligible for the hold's unchanged-census cell, so every check was a complete census: the
+// outbox walk, every row's classification and each active source's issued read and authentication,
+// costing time in proportion to the author's settlement state (rs6 profile, box bx_pn5cx5sd: 30-370 ms
+// per census, 6 per 8-row chunk: the drain's "44-94 ms per row" of preparation). The seal stays the
+// complete census: it authenticates every active source afresh under the current trust. Later checks
+// of the same turn reuse that classification only while every input reads back byte-identical (native
+// census, each active source's exact native row, outbox pages, replay) under the same bound trust
+// context and the same held reservation.
+it("a drain's preparation turn classifies its census once: N and 2N rows per chunk", async () => {
+	const small = await rebaseDrainCost(4);
+	const large = await rebaseDrainCost(8);
+	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
+	expect([small.work.preparationTurns, large.work.preparationTurns], "one preparation turn per chunk").toEqual([1, 1]);
+	// Complete census reads per preparation turn: the seal only (six before), for N and 2N rows.
+	expect(
+		[small.work.preparationTurnCensusReads, large.work.preparationTurnCensusReads],
+		"complete census reads per preparation turn, 4 rows vs 8"
+	).toEqual([small.work.preparationTurns, large.work.preparationTurns]);
+	// Each complete census authenticates every active source again: per further row, one
+	// authentication per preparation turn (six before).
+	const authentications = (work: typeof small.work, rows: number) => work.preparationTurnCensusReads * rows;
+	expect(authentications(large.work, 8) - authentications(small.work, 4), "active-source authentications per further row").toBeLessThanOrEqual(4);
+}, 1_500_000);
+
+// cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 2). A batched drain chunk reads its
+// recovery census once, then derived every row's sign context from it with two native custody checks per
+// row (each check reads the AHE head, every held reservation and the whole-floor image again: about 10 ms
+// on the rs6 profile, box bx_epkwcvqv). The contexts are pure functions of that one census, so one check
+// after the read covers them all. Each row keeps its own checks inside the batched transaction (before
+// its signature) and at its delivery (finishCommittedLocalVertex, twice): those are made outside any
+// snapshot the chunk's check read. Custody checks per further row: three (five before).
+it("a drain chunk checks its custody once for its sign contexts: N and 2N rows per chunk", async () => {
+	const small = await rebaseDrainCost(4);
+	const large = await rebaseDrainCost(8);
+	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
+	expect([small.work.preparationTurns, large.work.preparationTurns], "one chunk").toEqual([1, 1]);
+	const perRow = (large.work.replacementCustodyChecks - small.work.replacementCustodyChecks) / 4;
+	process.stdout.write(`CHUNK_CUSTODY_CHECKS ${JSON.stringify({ small: small.work.replacementCustodyChecks, large: large.work.replacementCustodyChecks, perRow })}\n`);
+	expect(perRow, "replacement custody checks per further row, 4 rows vs 8 (five before)").toBeLessThanOrEqual(3);
+}, 1_500_000);
+
+// cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step R: IDB round trips per install). The
+// pending-publication walk published one row per call: each call read the outbox again from the
+// publication cursor (on a browser store a native page of up to 64 rows behind the filtered issuance
+// store, each row validated against its issued closure: 126 IndexedDB requests per call on the 4x
+// profile, 11 calls per install) and the room's publishAccepted called it once per accepted row plus a
+// final empty read. One walk now publishes the rows of the page it read, in order, each sent before it is
+// marked: outbox page reads per further row fall from one to the page's share.
+// Each pending-publication task still publishes at most one row (2026-11-22): a task holds the plane's
+// one serial gate, and a walk that published a whole page in one task held the member's own issue tasks
+// behind up to a page of sends and marks (Ryzen 1x: worst member issue 3.8 s against 2.1 s, and moves
+// not reaching the host). The page is cached on the registration and served one row per task.
+it("a drain publishes its accepted rows from one outbox page per walk: N and 2N rows", async () => {
+	const small = await rebaseDrainCost(4);
+	const large = await rebaseDrainCost(8);
+	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
+	const perRow = (large.work.publicationOutboxReads - small.work.publicationOutboxReads) / 4;
+	process.stdout.write(`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`);
+	expect(perRow, "publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)").toBeLessThanOrEqual(0.5);
+	expect(
+		[small.work.publicationTasksOverOneRow, large.work.publicationTasksOverOneRow],
+		"pending-publication tasks that published more than one row (each holds the plane's serial gate)"
+	).toEqual([0, 0]);
+}, 1_500_000);
+
+// perf/prepare-pending-keyed-cell (lag loop T2). A member installing behind the creator holds a foreign row as
+// pending ingress while its drain runs: the creator's next-epoch rows reach it before its install (refused on the
+// old plane), and the first one after the install waits for its missing parent. The drain's preparation turn
+// refused its hold's unchanged-census cell whenever pending ingress was non-empty, so every check of the turn was a
+// complete census (diag/c5d-prepdep 5b4191cb, 4x gate loop: all three checks of each such turn took the complete
+// held census, 172 ms each, 0.77 s per affected install). Here the creator's first two rows of the new epoch are
+// made while the Writer is still behind; only the second reaches the Writer, as soon as it has installed, so it
+// waits for its missing parent through the drain (this scripted wire repairs nothing). Two chunks of displaced rows
+// make sure at least one preparation turn seals with it.
+async function pendingDrainCost(count: number) {
+	const restore = await installEnvironment("node", () => undefined);
+	const directory = mkdtempSync(join(tmpdir(), "app-rollover-pending-drain-cost-"));
+	directories.push(directory);
+	try {
+		const { creator, writer } = await openPair(directory);
+		const wire = successorWire(() => [creator, writer] as const);
+		const rows = rowWire(creator, writer);
+		const ordinal = { next: 0 };
+		let epoch = 0;
+		try {
+			while (epoch < 2) {
+				epoch = await rollCreator(creator, rows.toWriter, ordinal);
+				await wire.caughtUp(epoch);
+				await rows.toWriter();
+			}
+			for (let k = 0; k < count; k++) await writer.issue(epoch, k);
+			const before = readV3SettlementWorkCounts();
+			// The Writer stays behind while the creator rolls and makes two rows of its new epoch.
+			await wire.pause();
+			const next = await rollCreator(creator, rows.toWriter, ordinal);
+			await creatorMove(creator, ordinal);
+			await creatorMove(creator, ordinal);
+			const ahead = (await creator.published(null)).filter((row) => rowValue(row).epoch === next);
+			expect(ahead.length, "the creator's rows of its new epoch").toBeGreaterThanOrEqual(2);
+			const orphan = ahead.at(-1)!;
+			epoch = next;
+			wire.resume();
+			// The second row reaches the Writer as soon as it has installed; its parent never does.
+			const deadline = performance.now() + 600_000;
+			while (((await writer.authorityEpoch()) ?? 0) < epoch) {
+				if (performance.now() > deadline) throw new Error("the Writer did not install the creator's epoch");
+				await sleep(1);
+			}
+			await writer.inject([orphan]);
+			await wire.caughtUp(epoch, 1_200_000);
+			const plan = await waitFor(
+				"every displaced row is replaced",
+				async () => (await writer.settlementAudit()).dispositions,
+				(dispositions) => (dispositions.rebase ?? 0) >= count,
+				600_000
+			);
+			const after = readV3SettlementWorkCounts();
+			const work = {
+				preparationTurns: after.preparationTurns - before.preparationTurns,
+				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
+				pendingPreparationTurns: after.pendingPreparationTurns - before.pendingPreparationTurns,
+				pendingPreparationTurnCensusReads: after.pendingPreparationTurnCensusReads - before.pendingPreparationTurnCensusReads,
+			};
+			const result = { count, plan, work };
+			process.stdout.write(`PENDING_DRAIN_COST ${JSON.stringify(result)}\n`);
+			return result;
+		} finally {
+			await wire.stop();
+		}
+	} finally {
+		restore();
+	}
+}
+
+it("a drain's preparation turn holding pending ingress classifies its census once", async () => {
+	const measured = await pendingDrainCost(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
+	expect(measured.plan.rebase, "replaced rows").toBe(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
+	expect(measured.work.pendingPreparationTurns, "preparation turns sealed with pending ingress").toBeGreaterThanOrEqual(1);
+	// Complete census reads per such turn: the seal only (the seal and every check before).
+	expect(measured.work.pendingPreparationTurnCensusReads, "complete census reads by turns holding pending ingress").toBe(
+		measured.work.pendingPreparationTurns
+	);
+	expect(measured.work.preparationTurnCensusReads, "complete census reads per preparation turn").toBe(measured.work.preparationTurns);
+}, 1_500_000);
+
+// Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the
+// drain's reused preparation checks must equal the complete census byte for byte, and the drain still
+// replaces every row.
+it("a drain's reused preparation checks equal the complete census byte for byte (debug cross-check)", async () => {
+	const prior = process.env.TS_DRP_DEBUG_CENSUS_REUSE;
+	process.env.TS_DRP_DEBUG_CENSUS_REUSE = "1";
+	try {
+		const checked = await rebaseDrainCost(8);
+		expect(checked.plan.rebase, "replaced rows under the cross-check").toBe(8);
+	} finally {
+		if (prior === undefined) delete process.env.TS_DRP_DEBUG_CENSUS_REUSE;
+		else process.env.TS_DRP_DEBUG_CENSUS_REUSE = prior;
+	}
 }, 1_500_000);
 
 // A move given back is no longer waiting in the room: the application holds it. Its expired row

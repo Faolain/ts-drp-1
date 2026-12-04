@@ -12,7 +12,6 @@ import { CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v
 import { capturePromotionArray } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 
 import {
-	SNAPSHOT_PULL_INACTIVITY_MS,
 	SNAPSHOT_PULL_MAX_ATTEMPTS,
 	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
 	SNAPSHOT_PULL_TOTAL_MS,
@@ -20,6 +19,10 @@ import {
 } from "../snapshot-transfer.js";
 import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "./creator-close-history.js";
 import { CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES } from "./creator-close-membership.js";
+// Imported from its import-free module, not through snapshot-transfer: this module is inside the import
+// cycle snapshot-transfer -> v3-live -> creator-adoption -> creator-successor-transport and reads the bound
+// at module top (CREATOR_MATERIAL_SESSION_IDLE_MS).
+import { SNAPSHOT_PULL_INACTIVITY_MS } from "./snapshot-pull-inactivity.js";
 
 // One bounded checkpoint plus its compact close membership. Requests keep their
 // original manifest-frame ceiling; a response additionally carries at most one

@@ -339,6 +339,55 @@ export async function runLongRoom(
 	}
 }
 
+/**
+ * Both roles of a long room in this process, opened as runLongRoom opens them, for a measurement that
+ * drives the transitions itself (tests/move-trace-native.test.ts). The caller closes the roles; closeLongRooms
+ * (afterEach) joins every owner they opened.
+ * @param options - The room.
+ * @returns The roles and the environment restore.
+ */
+export async function openLongRoom(
+	options: LongRoomOptions,
+	roles: Readonly<{
+		/** Turns on both rooms' presentation overlays; events arrive with the role index (0 creator). */
+		presentation?: (index: 0 | 1, event: unknown) => void;
+		/** Received rows take the DRPNode gossip route (`routeV3Ingress`), not the room transport's handler. */
+		ingressRoute?: "node";
+	}> = {}
+): Promise<
+	Readonly<{ creator: RoleEndpoint; recipient: RoleEndpoint; events: Readonly<Record<string, unknown>>[]; restore(): void }>
+> {
+	const directory = mkdtempSync(join(tmpdir(), "track-m-apps-"));
+	directories.add(directory);
+	const events: Readonly<Record<string, unknown>>[] = [];
+	const restore = await installEnvironment(options.host, (event) => events.push(event));
+	try {
+		const host = nodeHostFor(options.host, directory);
+		const openFloor = (name: string) =>
+			createNodeRoomHeadAuthority({
+				filename: join(directory, `${name}-external-floor.sqlite`),
+				initialization: { kind: "create" },
+			});
+		const roleOptions = (index: 0 | 1) => ({
+			...(roles.presentation === undefined ? {} : { presentation: (event: unknown) => roles.presentation?.(index, event) }),
+			...(roles.ingressRoute === undefined ? {} : { ingressRoute: roles.ingressRoute }),
+		});
+		const creator = await openRole(options, 0, { host, unique: directory, openFloor, track, events, ...roleOptions(0) });
+		const recipient = await openRole(options, 1, {
+			host,
+			unique: directory,
+			openFloor,
+			track,
+			relay: (request) => creator.dispatch(request),
+			...roleOptions(1),
+		});
+		return { creator, recipient, events, restore };
+	} catch (error) {
+		restore();
+		throw error;
+	}
+}
+
 /** Parses a comma list from the environment, restricted to the allowed values. */
 export function selection<Value extends string>(name: string, allowed: readonly Value[], fallback: readonly Value[]) {
 	const raw = process.env[name];

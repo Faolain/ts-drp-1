@@ -648,6 +648,356 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/prepare-turn-census-checks.qnt",
+			"modules": [
+				{
+					"main": "prepareTurnCensusChecks",
+					"step": "step",
+					"tests": [
+						"fixClassifiesOnceTest",
+						"preFixClassifiesSixTimesTest",
+						"revocationBeforeSealRefusedTest",
+						"revocationAfterSealRefusedTest",
+						"pendingFixClassifiesOnceTest",
+						"pendingPreFixClassifiesFourTimesTest",
+						"pendingEvidenceChangeRefusedTest",
+						"pendingEvidenceChangeAcceptedByIdentityOnlyTest",
+						"pageWriteBeforeDeriveRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedAfterSeal",
+								"neverReused",
+								"neverReusedWithPending",
+								"neverAcceptedWithPending"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepFixWriter",
+							"invariants": [
+								"safety",
+								"noAcceptAfterWriteBeforeDerive",
+								"boundedClassification"
+							],
+							"witnesses": [
+								"neverWriteBeforeDeriveRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPending",
+							"invariants": [
+								"boundedClassification"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIdentityOnly",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePending",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnorePagesWriter",
+							"samples": 20000,
+							"maxSteps": 30,
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepIgnoreTrust",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoOuterEnd",
+							"invariants": [
+								"noAcceptAfterWriteBeforeDerive"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"boundedClassification"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chunk-custody-checks.qnt",
+			"modules": [
+				{
+					"main": "chunkCustodyChecks",
+					"step": "step",
+					"tests": [
+						"fixOneCheckTest",
+						"preFixTwoChecksPerRowTest",
+						"lossBeforeReadRefusedBeforeTest",
+						"lossAfterCheckRefusedInsideTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"witnesses": [
+								"neverAccepted",
+								"neverRefusedBefore",
+								"neverRefusedInside"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"boundedPreTransactionChecks"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepCheckBeforeRead",
+							"invariants": [
+								"noTransactionWithLostCensus"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoRowCheck",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRegain",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"noTransactionWithLostCensus",
+								"boundedPreTransactionChecks"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/publication-page-walk.qnt",
+			"modules": [
+				{
+					"main": "publicationPageWalk",
+					"step": "step",
+					"tests": [
+						"fixCachedTest",
+						"preFixReadPerRowTest",
+						"appendAfterReadTest",
+						"pruneBetweenTasksTest",
+						"failureRetriedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded",
+								"noPrunedServe"
+							],
+							"witnesses": [
+								"neverTwoMarkedFromOneRead",
+								"neverDrained",
+								"neverAppendPublished",
+								"neverQuarantineMarked",
+								"neverPrunedThenPublished"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFix",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWholePage",
+							"invariants": [
+								"oneRowPerTask"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleEmpty",
+							"invariants": [
+								"drained"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnkeyedCache",
+							"invariants": [
+								"noSkip"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMarkBeforeSend",
+							"invariants": [
+								"markAfterSend"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepQuarantineAtRead",
+							"invariants": [
+								"quarantineFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepBlindMark",
+							"invariants": [
+								"exactMark"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPreFixPruneMidTask",
+							"invariants": [
+								"noPrunedServe"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"markAfterSend",
+								"quarantineFresh",
+								"exactMark",
+								"noSkip",
+								"drained",
+								"oneRowPerTask",
+								"readsBounded",
+								"noPrunedServe"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/closed-retirement-resume-classification.qnt",
 			"modules": [
 				{
@@ -5435,6 +5785,103 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/successor-serving-tail-hold.qnt",
+			"modules": [
+				{
+					"main": "successorServingTailHold",
+					"step": "step",
+					"tests": [
+						"fixServesDuringTailTest",
+						"todayServesAfterTailTest",
+						"todayLateServingViolatesLatencyTest",
+						"noHoldPerturbsFenceTest",
+						"pendingHoldRefusesCreatorMoveTest",
+						"failedTailResumesForwardTest",
+						"heldRequestEndedAndRetriedTest",
+						"answerReplacedViolatesTest",
+						"todayHeldRequestServedAtSettleTest",
+						"failedTailRetriesHeldRequestTest",
+						"stopReturnsPooledRowsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"servingOpenWhileTailRuns"
+							],
+							"witnesses": [
+								"neverAdmittedAfterRelease",
+								"neverServedDuringTail",
+								"neverInstalledDuringTail",
+								"neverPooled",
+								"neverResumed",
+								"neverLocalDuringTail",
+								"neverReturned",
+								"neverRequestServed",
+								"neverRequestRetried"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"neverAdmittedAfterRelease"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"servingOpenWhileTailRuns"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoHold",
+							"invariants": [
+								"fenceCensusUnperturbed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAnswerReplaced",
+							"invariants": [
+								"noAnswerFromReplaced"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPendingHold",
+							"invariants": [
+								"creatorOwnMovesAccepted"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"servingOpenWhileTailRuns"
+							],
+							"maxSteps": 14,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/protocol-v2/formal/ahe-v2-signed-envelope-variables.qnt",
 			"typecheckOnly": "no step and no run declarations"
 		},
@@ -8215,7 +8662,9 @@
 						"fixRefusesLostTest",
 						"fixClosesIdleTest",
 						"freshOpensPerAcquisitionTest",
-						"noIdentityReservesOldFileTest"
+						"noIdentityReservesOldFileTest",
+						"fixSurfacesIdleCloseFailureTest",
+						"swallowLosesIdleCloseFailureTest"
 					],
 					"checks": [
 						{
@@ -8238,6 +8687,13 @@
 							"init": "initNoIdentity",
 							"invariants": [
 								"exclusionOnNamedFile"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSwallowAtClose",
+							"invariants": [
+								"noLostCloseFailure"
 							]
 						},
 						{
@@ -8525,6 +8981,331 @@
 							],
 							"maxSteps": 10,
 							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/presentation-remote-ingress-route.qnt",
+			"modules": [
+				{
+					"main": "presentationRemoteIngressRoute",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"witnesses": [
+								"reachedNodeGossipShown",
+								"reachedLiveHandlerShown",
+								"reachedRefused",
+								"reachedAdmittedFirst"
+							],
+							"claim": "decision row 9, amended (the fix): every route that queues a gossiped envelope for durable admission hands it to the room's presenter, so a peer's move is shown on arrival on the DRPNode gossip route too; nothing refused or retained is shown and admission is unchanged"
+						},
+						{
+							"kind": "hold",
+							"init": "initLiveHandlerOnly",
+							"invariants": [
+								"shownOnlyQueued",
+								"durableUntouched"
+							],
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initLiveHandlerOnly",
+							"invariants": [
+								"handedOnArrival"
+							],
+							"maxSteps": 12,
+							"claim": "PREFIX (cand/int7-c6 1cadffa97): the presenter is called from the room transport's live handler only; a DRPNode routes gossip with routeV3Ingress directly, so a queued peer move is never presented"
+						},
+						{
+							"kind": "violate",
+							"init": "initBeforeQueue",
+							"invariants": [
+								"shownOnlyQueued"
+							],
+							"maxSteps": 12,
+							"claim": "mutant: the presenter is handed the envelope before the gossip queue's capacity check, so a refused copy is shown"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/settlement-fence-sequence.qnt",
+			"modules": [
+				{
+					"main": "settlementFenceSequence",
+					"step": "step",
+					"tests": [
+						"fixIssuedTest",
+						"fixMoveAfterReadTest",
+						"preFixMoveAfterReadTest",
+						"preFixQuietTest",
+						"preFixRefusedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"moveAheadOfReadFenceWitness"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"issuedAtOwnSequence"
+							],
+							"claim": "f19e7eae0's native check never lets a fence commit off its own sequence: the defect is the refusal, which fails the adoption"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"fenceAtItsPosition"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"fenceAtItsPosition"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/turnover-pass-exact-bytes.qnt",
+			"modules": [
+				{
+					"main": "turnoverPassExactBytes",
+					"step": "step",
+					"tests": [
+						"byIdStaleTest",
+						"crossPassTest",
+						"fixOnceTest",
+						"fixRewriteInPassTest",
+						"preFixRepeatsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"secondRead",
+								"rewriteInPass"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"onceParsed"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initById",
+							"invariants": [
+								"exactUse"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCrossPass",
+							"invariants": [
+								"passScoped"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage/formal/received-certificate-exactness.qnt",
+			"modules": [
+				{
+					"main": "receivedCertificateExactness",
+					"step": "step",
+					"tests": [
+						"fixBadTest",
+						"fixExactTest",
+						"fixLooseTest",
+						"preFixReencodesTest",
+						"trustParseTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"looseOpened",
+								"exactAccepted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"exactNoReencode"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustParse",
+							"invariants": [
+								"onlyCanonical"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 4,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/turnover-drained-scope-detached.qnt",
+			"modules": [
+				{
+					"main": "turnoverDrainedScopeDetached",
+					"step": "step",
+					"tests": [
+						"emptyDeletesTest",
+						"fixEnvelopeRewriteTest",
+						"fixEnvelopeTest",
+						"fixMissingEntriesTest",
+						"fixReappearTest",
+						"fixSteadyTest",
+						"memoryTest",
+						"noRecheckTest",
+						"preEnvelopeHeldTest",
+						"preFixHeldTest",
+						"trustEnvelopeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"drainedDetached",
+								"reappeared",
+								"staleRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"steadyDetached"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPreEnvelope",
+							"invariants": [
+								"steadyDetached"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustEnvelope",
+							"invariants": [
+								"collectAuthorized"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"collectAuthorized"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMemory",
+							"invariants": [
+								"fromRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initEmptyDeletes",
+							"invariants": [
+								"emptyRetains"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
 						}
 					]
 				}

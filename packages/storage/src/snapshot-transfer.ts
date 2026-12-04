@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
 
@@ -472,7 +473,9 @@ function openReceivedCertificate(incarnation: string, value: unknown): Uint8Arra
 	if (value === null) return null;
 	try {
 		const bytes = exactBytes(value, "native received certificate", SNAPSHOT_RECEIVED_CERTIFICATE_WRAPPER_MAX_BYTES);
-		const decoded = decodeCanonical(bytes, {
+		// The decoder reports canonical form: exact bytes re-encode to themselves, so only a non-exact
+		// input needs the re-encode comparison below.
+		const { value: decoded, exact } = decodeCanonicalExactness(bytes, {
 			maxBytes: SNAPSHOT_RECEIVED_CERTIFICATE_WRAPPER_MAX_BYTES,
 			maxDepth: 2,
 			maxItems: 64,
@@ -494,7 +497,7 @@ function openReceivedCertificate(incarnation: string, value: unknown): Uint8Arra
 			!ownCertificate?.enumerable ||
 			!("value" in ownCertificate) ||
 			ownIncarnation.value !== incarnation ||
-			compareBytes(bytes, encodeCanonical(decoded)) !== 0
+			(!exact && compareBytes(bytes, encodeCanonical(decoded)) !== 0)
 		)
 			throw new TypeError("received certificate incarnation is invalid");
 		return exactBytes(
