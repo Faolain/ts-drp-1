@@ -29,6 +29,7 @@ import { Worker } from "node:worker_threads";
 
 import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { backgroundSliceTurn } from "../host-slice.js";
+import { deepDiagnosticStack } from "../native-read-reservation.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
@@ -190,6 +191,10 @@ class DurableHost {
 			if (message.t === "commit") return takeDurableWorkerCommit();
 			if (message.t === "stuck") {
 				// Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): a journal writer parked behind a hold for long.
+				if (message.grantedMs !== undefined) {
+					console.error(`DURABLE-OVERLAP-GRANTED #${message.waiting[0]} after ${message.grantedMs.toFixed(1)} ms (another flow's hold)`);
+					return;
+				}
 				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
 				console.error(`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`);
 				return;
@@ -254,7 +259,7 @@ class DurableHost {
 		if (this.dead !== undefined) return Promise.reject(this.dead);
 		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
 		const id = this.nextId++;
-		if (debugWaits) debugStacks.set(id, new Error("durable call").stack ?? "");
+		if (debugWaits) debugStacks.set(id, deepDiagnosticStack());
 		return new Promise<unknown>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, rows });
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive

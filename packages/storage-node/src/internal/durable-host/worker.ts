@@ -67,6 +67,8 @@ class JournalWriterQueue {
 	 * queueing, so a nested acquisition cannot hang the run that inventories it.
 	 */
 	static onOverlap: ((id: number, holder: number | undefined) => "queue" | "refuse") | undefined;
+	/** Diagnostics: an overlapped acquisition was granted after `waitedMs` (another flow's hold, not a self-wait). */
+	static onGranted: ((id: number, waitedMs: number) => void) | undefined;
 	holder: number | undefined;
 	/** Test statistics: writers that waited, and the longest wait (ms). */
 	parked = 0;
@@ -102,9 +104,12 @@ class JournalWriterQueue {
 	 */
 	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(acquire: () => Promise<L>): Promise<L> {
 		const id = JournalWriterQueue.dispatching;
-		if (this.#held && JournalWriterQueue.onOverlap?.(id, this.holder) === "refuse")
+		const overlapped = this.#held && JournalWriterQueue.onOverlap !== undefined;
+		if (overlapped && JournalWriterQueue.onOverlap?.(id, this.holder) === "refuse")
 			return Promise.reject(new Error("NATIVE_READ_RESERVATION_BUSY"));
+		const since = performance.now();
 		return this.#enter(true, async () => {
+			if (overlapped) JournalWriterQueue.onGranted?.(id, performance.now() - since);
 			this.#held = true;
 			this.holder = id;
 			let lease: L;
@@ -262,6 +267,9 @@ function start(): void {
 			port.postMessage({ t: "stuck", s: session, holder, waiting: [id], overlap: true } satisfies WorkerMessage);
 			return process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2" ? "refuse" : "queue";
 		};
+	if (debugWaits)
+		JournalWriterQueue.onGranted = (id, waitedMs) =>
+			port.postMessage({ t: "stuck", s: session, holder: undefined, waiting: [id], overlap: true, grantedMs: waitedMs } satisfies WorkerMessage);
 	if (debugWaits)
 		setInterval(() => {
 			for (const writers of queues) {

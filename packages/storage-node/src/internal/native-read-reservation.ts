@@ -63,6 +63,31 @@ export function heldCheckDebug(): boolean {
 	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
 }
 
+/**
+ * Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1 or 2, durability E inventory): whether an acquisition that meets
+ * this owner's open hold reports both JS stacks (the holder's, captured at its acquisition, and the acquirer's).
+ * It never changes an outcome: the acquisition is refused exactly as without it.
+ * @returns Whether overlap reporting is on.
+ */
+function overlapDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DURABLE_DEBUG_WAITS === "1" || env?.TS_DRP_DURABLE_DEBUG_WAITS === "2";
+}
+
+/**
+ * Diagnostics only: a deep stack of the current call (async frames included).
+ * @returns The stack text.
+ */
+export function deepDiagnosticStack(): string {
+	const limit = Error.stackTraceLimit;
+	Error.stackTraceLimit = 60;
+	try {
+		return new Error("native read reservation").stack ?? "";
+	} finally {
+		Error.stackTraceLimit = limit;
+	}
+}
+
 /** The file a path names now (device and inode), or undefined when it names none. */
 function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> | undefined {
 	try {
@@ -93,6 +118,8 @@ function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> 
  */
 export class SqliteNativeReadReservationOwner {
 	#held?: NativeReadReservation;
+	/** Diagnostics only (overlapDebug): the current hold's acquisition stack. */
+	#holderStack?: string;
 	#provenNow?: () => object | undefined;
 	#idle?: Readonly<{ database: DatabaseSync; dev: number; ino: number }>;
 	#closed = false;
@@ -137,7 +164,14 @@ export class SqliteNativeReadReservationOwner {
 	async acquire(custodySession: LocalSessionLifetime | undefined = this.session): Promise<NativeReadReservation> {
 		this.session?.assertCurrent();
 		if (this.#closed) throw new Error("STORE_CLOSED");
-		if (this.#held !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
+		if (this.#held !== undefined) {
+			if (overlapDebug())
+				console.error(
+					`DURABLE-OVERLAP owner ${this.filename}: acquisition during an open hold (refused, as always)\n` +
+						`${deepDiagnosticStack()}\n=== behind hold\n${this.#holderStack ?? "(unrecorded)"}`
+				);
+			throw new Error("NATIVE_READ_RESERVATION_BUSY");
+		}
 		const joined = this.session?.enter();
 		let releaseHandle: (() => void) | undefined;
 		try { releaseHandle = this.session?.reserveNativeHandle(); }
@@ -241,6 +275,7 @@ export class SqliteNativeReadReservationOwner {
 			!released && active && proven && nativeTransactionOpen(database) === true ? held : undefined;
 		this.#held = held;
 		this.#provenNow = provenNow;
+		if (overlapDebug()) this.#holderStack = deepDiagnosticStack();
 		try {
 			if (nativeWriterHeld(this.filename)) {
 				// Another private writer in this thread holds across awaits; BEGIN IMMEDIATE would sleep it out.
