@@ -53,10 +53,11 @@ module creatorOrdinaryCarriedCharge {
 
   pure def len(v: int): int = if (v == DETACHED) 0 else if (v < 2) 1 else 2
 
+  // Folds over the lists themselves (Apalache needs constant range bounds).
   pure def firstEntry(book: List[Entry], v: int): int =
-    range(0, book.length()).foldl(NONE, (acc, i) => if ((acc == NONE) and (book[i].v == v)) i else acc)
+    book.foldl({ i: 0, f: NONE }, (acc, e) => { i: acc.i + 1, f: if ((acc.f == NONE) and (e.v == v)) acc.i else acc.f }).f
   pure def firstInt(values: List[int], v: int): int =
-    range(0, values.length()).foldl(NONE, (acc, i) => if ((acc == NONE) and (values[i] == v)) i else acc)
+    values.foldl({ i: 0, f: NONE }, (acc, x) => { i: acc.i + 1, f: if ((acc.f == NONE) and (x == v)) acc.i else acc.f }).f
 
   pure def mergeUse(e: Entry, u: Use): Entry =
     { v: e.v, prot: (e.prot or u.prot), refs: e.refs.union(u.refs), scopes: e.scopes.union(u.scopes) }
@@ -74,21 +75,21 @@ module creatorOrdinaryCarriedCharge {
     val b = blobs.foldl(List(), (acc, v) => acc.append({ v: v, prot: true, refs: Set(), scopes: Set() }))
     if (control == NONE) b else chargeOne(b, control, OBS)
 
+  pure val NC = 2   // carriers per source (and blobs per source)
+
   pure def fullBook(blobs: List[int], control: int, cv: List[int], cu: List[Use]): List[Entry] =
-    range(0, cv.length()).foldl(initialBook(blobs, control), (acc, i) => chargeOne(acc, cv[i], cu[i]))
+    range(0, NC).foldl(initialBook(blobs, control), (acc, i) => chargeOne(acc, cv[i], cu[i]))
 
   pure def charged(book: List[Entry]): int = book.foldl(0, (s, e) => s + len(e.v))
 
   // The plan's dedupe facts, computed once from the carriers it indexes.
-  pure def planFirst(pv: List[int]): List[int] =
-    range(0, pv.length()).foldl(List(), (acc, i) =>
-      acc.append(range(0, i).foldl(NONE, (f, j) => if ((f == NONE) and (pv[j] == pv[i])) j else f)))
+  pure def planFirst(pv: List[int]): List[int] = List(NONE, if (pv[1] == pv[0]) 0 else NONE)
   pure def planBlob(pv: List[int], blobs: List[int]): List[int] =
     pv.foldl(List(), (acc, v) => acc.append(firstInt(blobs, v)))
 
   // The first reader blob whose proven source blob has source blob k's bytes.
   pure def readerOf(rb: List[int], sb: List[int], matched: List[int], k: int): int =
-    range(0, rb.length()).foldl(NONE, (acc, j) =>
+    range(0, NC).foldl(NONE, (acc, j) =>
       if ((acc == NONE) and (matched[j] != NONE) and (sb[matched[j]] == sb[k])) j else acc)
 
   // One quote's carried enrolment. bv: the bytes the book holds for each carrier (the plan's copies in fix mode).
@@ -98,7 +99,7 @@ module creatorOrdinaryCarriedCharge {
     val ctlIdx = if (control == NONE) NONE else firstEntry(book0, control)
     // sameSourceReader's exact correspondence: reader blob j equals source blob matched[j].
     val matched = rb.foldl(List(), (acc, v) => acc.append(firstInt(sb, v)))
-    val r = range(0, bv.length()).foldl({ book: book0, at: List() }, (st, i) =>
+    val r = range(0, NC).foldl({ book: book0, at: List() }, (st, i) =>
       val tgt =
         if (m == "missedDedupe") NONE
         else if ((pBlob[i] != NONE) and (readerOf(rb, sb, matched, pBlob[i]) != NONE)) readerOf(rb, sb, matched, pBlob[i])
