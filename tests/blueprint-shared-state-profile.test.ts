@@ -299,6 +299,8 @@ describe("a shared-state blueprint answers identically on every path", () => {
 		let shared: unknown = genesis();
 		let cloned: unknown = genesis();
 		let bytes = encodeCanonical(genesis());
+		let priorBom = false;
+		let adoptedSteps = 0;
 		for (let step = 0; step < 400; step++) {
 			const author = [A, B, C][next(3)]!;
 			const id = `r-${next(40)}`;
@@ -345,13 +347,20 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			// it is compared through that decode (they differ in bytes only for a U+FEFF-led string, which decode strips).
 			expect(hex(decodeCanonical(b.exactCanonicalStateBytes))).toBe(hex(c.state));
 			expect(hex(s.output)).toBe(hex(c.output));
-			const bom = /"\uFEFF/u.test(JSON.stringify(s.state)) || /\uFEFF/u.test(Object.keys(s.state as object).join());
-			expect(isAdoptedSharedState(s.state) && Object.isFrozen(s.state), `step ${step}`).toBe(!bom);
+			// A result is held adopted and frozen unless the codec could not round-trip it stably: then the reducer saw or
+			// returned a U+FEFF-led string (this operation's text, or one the prior state still held).
+			const adopted = isAdoptedSharedState(s.state) && Object.isFrozen(s.state);
+			const text = (operation as { text?: unknown }).text;
+			const bomOperation = typeof text === "string" && text.startsWith("\uFEFF\uFEFF");
+			if (!adopted) expect(bomOperation || priorBom, `step ${step}: unadopted without a U+FEFF-led string`).toBe(true);
+			else adoptedSteps++;
+			priorBom = /"\uFEFF/u.test(JSON.stringify(s.state));
 			shared = s.state;
 			cloned = c.state;
 			bytes = b.exactCanonicalStateBytes;
 		}
 		expect((shared as { messages: unknown[] }).messages.length).toBeGreaterThan(5);
+		expect(adoptedSteps).toBeGreaterThan(50);
 	});
 
 	it("debug mode runs both paths on every call and accepts only agreement", async () => {

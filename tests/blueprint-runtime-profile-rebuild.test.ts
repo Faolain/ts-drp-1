@@ -4,6 +4,9 @@ import { join, resolve } from "node:path";
 
 import { afterAll, describe, expect, it } from "vitest";
 
+import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
+
+import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
 
 // Row 183, owner decision #32, "no broken states" condition 1: the blueprint toolchain now takes the runtime profile
@@ -50,13 +53,19 @@ const COMMITTED: Readonly<Record<string, readonly string[]>> = {
 	// of its day (eslint-plugin-ts-drp has changed since; already so before this change), so it is no rebuild pin.
 	"package.bin": ["tests/fixtures/track-p2-e/message-register/package.bin"],
 };
+/**
+ * Pinned packages whose authoring source is in no commit of the repository: only the built outputs were committed
+ * (examples/grid's predecessor zone artifact `v3-zone.v2`, in ea4eb1582). They cannot be rebuilt; instead each must
+ * still open, byte for byte, under both the released catalog validator and this one.
+ */
+const NO_SOURCE = ["examples/grid/src/zone-catalog-predecessor-material.json"] as const;
 const KINDS = ["artifact.mjs", "lint.bin", "package.bin"] as const;
 type Kind = (typeof KINDS)[number];
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 /** Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat). */
 const materialBytes = (value: string): Uint8Array =>
-	/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64");
+	Uint8Array.from(/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64"));
 const scratch = mkdtempSync(join(tmpdir(), "blueprint-runtime-profile-rebuild-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
@@ -108,12 +117,39 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 			}
 		}
 		console.info(`REBUILD_REPORT ${JSON.stringify(report)}`);
-		const unmatched = [...pins.get("package.bin")!].filter(([bytes]) => !matchedPackages.has(bytes));
+		const unmatched = [...pins.get("package.bin")!].filter(
+			([bytes, where]) => !matchedPackages.has(bytes) && !NO_SOURCE.some((path) => where.startsWith(`${path}#`))
+		);
 		expect(
 			unmatched.map(([, where]) => where),
 			"pinned packages that no authoring source rebuilds"
 		).toEqual([]);
 	}, 300_000);
+
+	it("a pinned package without a source still opens under the released and the current catalog validator", () => {
+		for (const path of NO_SOURCE) {
+			const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as {
+				catalogBytes: string;
+				assets: Record<string, string>;
+			};
+			const files = new Map<string, Uint8Array>([
+				["catalog.bin", materialBytes(material.catalogBytes)],
+				...Object.entries(material.assets).map(([name, value]) => [name, materialBytes(value)] as const),
+			]);
+			const released = readReleasedCatalog((name: string) => files.get(name)!);
+			const current = openTrustedBlueprintCatalogBytes({
+				catalogBytes: files.get("catalog.bin")!,
+				assets: Object.fromEntries([...files].filter(([name]) => name !== "catalog.bin")),
+			});
+			expect(current.blueprintDigests).toEqual(released.blueprintDigests);
+			for (const digest of current.blueprintDigests) {
+				expect(current.resolve(digest).runtimeProfile).toBe("ecmascript-2024-sync-v1");
+				expect(hex(current.resolve(digest).canonicalBlueprintPackageBytes)).toBe(
+					hex(released.resolve(digest).canonicalBlueprintPackageBytes)
+				);
+			}
+		}
+	});
 
 	it("builds the shared-state profile only where the source declares it", async () => {
 		const shared = JSON.parse(readFileSync(join(ROOT, "examples/chat/shares-v6-blueprint/blueprint.json"), "utf8"));
