@@ -8174,11 +8174,13 @@
 					"step": "step",
 					"tests": [
 						"fixCleanIssueReadsOnceTest",
+						"fixUnquotedCleanIssueReadsOnceTest",
 						"fixPlansCarriedTest",
 						"fixForeignCommitRefusesTest",
+						"fixUnquotedForeignCommitReadsAgainTest",
 						"fixSchemaChangeRefusesTest",
 						"fixExtraOwnWriteRefusesTest",
-						"fullReadsEveryPhaseTest",
+						"fullReadsEveryUseTest",
 						"noDataVersionCarriesForeignTest",
 						"noCountCheckCarriesOwnExtraTest",
 						"noDeltaChargesStaleLineageTest"
