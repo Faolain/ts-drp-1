@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 
 import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./local-session-lifetime.js";
-import { connectionRevision, RevisionReadMemo } from "./sqlite-revision.js";
+import { HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SigningTable = "signerState" | "sealEvidence" | "voteSlots" | "voteOutbox";
@@ -96,7 +96,13 @@ export class SqliteSigningDatabase {
 	// (signing-image-revision-memo.qnt). Every creator quote borrows the signing dependencies, and each
 	// borrow reads the whole image; an unchanged database answers the image loaded at the same revision.
 	// Remembered only in read transactions; a new connection starts with none (G11).
-	readonly #images = new RevisionReadMemo(8, 4 * 1024 * 1024);
+	// Delta Q5 (held-exclusion-currency.qnt, store reads): while the read group's reservation is held no connection can
+	// commit to this file, so the revision this connection reads once inside the hold answers the transaction
+	// revisions, the image memo and the currency checks for the rest of the hold. Dropped as a write begins.
+	readonly #heldRevision = new HeldRevision();
+	// The hold token taken before the current read transaction began (undefined in a write transaction).
+	#transactionHold: object | undefined;
+	readonly #images = new RevisionReadMemo(8, 4 * 1024 * 1024, this.#heldRevision);
 
 	get hasNativeReads(): boolean {
 		return this.#readGroup !== undefined;
@@ -222,7 +228,7 @@ export class SqliteSigningDatabase {
 		if (this.#transactionRevision !== undefined) return this.#transactionRevision;
 		let value: string;
 		try {
-			value = connectionRevision(this.#database);
+			value = this.#heldRevision.read(this.#database, this.#transactionHold);
 		} catch {
 			throw new Error("STORAGE_LOSS");
 		}
@@ -288,6 +294,9 @@ export class SqliteSigningDatabase {
 		// ownWriteKeeps). It cannot commit while the group's reservation holds the writer lock (BEGIN IMMEDIATE
 		// meets SQLITE_BUSY), but the proof is dropped as the write begins, whether or not it commits.
 		if (write && this.#readGroup !== undefined) this.#readGroup.proven = false;
+		if (write) this.#heldRevision.drop();
+		// Taken before BEGIN (no await between): a read transaction begun inside this proven hold (HeldRevision).
+		this.#transactionHold = write ? undefined : this.#reads.heldProof();
 		this.#database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
 		this.#transaction = true;
 		this.#writing = write;
@@ -318,6 +327,7 @@ export class SqliteSigningDatabase {
 			this.#transaction = false;
 			this.#writing = false;
 			this.#transactionRevision = undefined;
+			this.#transactionHold = undefined;
 		}
 	}
 
@@ -460,7 +470,7 @@ export class SqliteSigningDatabase {
 	readImageMemoized<T>(key: string, load: () => T): T {
 		this.#within();
 		if (this.#writing) return load();
-		this.#images.begin(this.#database);
+		this.#images.begin(this.#database, this.#transactionHold);
 		try {
 			return this.#images.load(key, load);
 		} finally {
@@ -507,7 +517,7 @@ export class SqliteSigningDatabase {
 			this.#identity();
 			let revision: string;
 			try {
-				revision = connectionRevision(this.#database);
+				revision = this.#heldRevision.read(this.#database, this.#reads.heldProof());
 			} catch {
 				throw new Error("STORAGE_LOSS");
 			}
@@ -604,6 +614,7 @@ export class SqliteSigningDatabase {
 	close(): Promise<void> {
 		this.#closed = true;
 		this.#images.clear();
+		this.#heldRevision.drop();
 		this.#reads.revoke();
 		return (this.#closing ??= this.#reads.close().finally(() => this.#database.close()));
 	}
