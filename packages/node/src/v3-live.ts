@@ -212,7 +212,6 @@ import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/c
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
 import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
-import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
 import { encodeReceivedCloseMembership, openReceivedCloseMembership, verifyReceivedClosedJournalAuthority,
@@ -303,6 +302,7 @@ import {
 	moveTraced,
 	type MoveTraceMark,
 } from "./internal/move-trace.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";
 import { consumeRecoveredV3LiveAuthority, installRecoveredV3LiveAuthority } from "./v3-live-recovered-authority.js";
 
@@ -22780,8 +22780,8 @@ export type V3ApplicationProjectionOrderTailResult =
 			readonly continued: boolean;
 			readonly size: number;
 			readonly inserted: readonly string[];
-			readonly rank: (digest: string) => number | undefined;
-			readonly isControl: (digest: string) => boolean;
+			rank(digest: string): number | undefined;
+			isControl(digest: string): boolean;
 	  }>
 	| Readonly<{ readonly ok: false }>;
 
@@ -22821,7 +22821,8 @@ export function readV3ApplicationProjectionOrderTail(
 			continued,
 			size: derived.digests.length,
 			inserted: ObjectFreeze(inserted),
-			rank: (digest: string): number | undefined => ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
+			rank: (digest: string): number | undefined =>
+				ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
 			isControl: (digest: string): boolean => ReflectApply(SetPrototypeHas, controls, [digest]) as boolean,
 		});
 	} catch {

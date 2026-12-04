@@ -182,7 +182,6 @@ import {
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
-import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
 import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
 import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import {
@@ -203,6 +202,7 @@ export type {
 	V3RoomPresentationRollbackReason,
 	V3RoomPresentationSource,
 } from "./internal/presentation-overlay.js";
+import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
 import {
 	captureV3RoomStorageHost,
 	type V3RoomStorageHost,
@@ -4788,16 +4788,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	type StageAddition = Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>;
 	// The plane order lineage the room last validated: the plane's cursor, every order digest validated in that
 	// lineage and its control digests. Inside one lineage the plane's order changes only by insertion.
-	let orderLineage:
-		| {
-				readonly handle: RoomPlaneHandle;
-				readonly epoch: number;
-				readonly anchor: string;
-				cursor: V3ApplicationProjectionOrderCursor;
-				readonly known: Set<string>;
-				readonly controls: ReadonlySet<string>;
-		  }
-		| undefined;
+	type OrderLineage = {
+		readonly handle: RoomPlaneHandle;
+		readonly epoch: number;
+		readonly anchor: string;
+		cursor: V3ApplicationProjectionOrderCursor;
+		readonly known: Set<string>;
+		readonly controls: ReadonlySet<string>;
+	};
+	let orderLineage: OrderLineage | undefined;
 	// P1: the committed projection, the rows it covers (the first rowCount rows of the order log, so identity proves
 	// a prefix) and the authenticated base it was projected over.
 	let projectionCarry:
@@ -5110,10 +5109,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const log = orderLog,
 			lineage = orderLineage,
 			handle = activeHandle;
-		if (log === undefined || lineage === undefined || handle === undefined || lineage.handle !== handle) return undefined;
+		if (log === undefined || lineage === undefined || handle === undefined || lineage.handle !== handle)
+			return undefined;
 		const expectedEpoch = successorProjectionAuthority?.epoch ?? 0;
 		const expectedAnchor = successorProjectionAuthority?.anchorDigest ?? roomDescriptor.anchorDigest;
-		if (lineage.epoch !== expectedEpoch || lineage.anchor !== expectedAnchor || log.vertices.length !== acceptedVertices.size)
+		if (
+			lineage.epoch !== expectedEpoch ||
+			lineage.anchor !== expectedAnchor ||
+			log.vertices.length !== acceptedVertices.size
+		)
 			return undefined;
 		const read = readV3ApplicationProjectionOrderTail({ plane: handle, since: lineage.cursor });
 		if (
@@ -5195,7 +5199,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @param cursor - The plane's tail read taken just before the full ordering.
 	 * @returns The lineage to carry, or undefined.
 	 */
-	const validatedOrderLineage = (cursor: ReturnType<typeof readV3ApplicationProjectionOrderTail> | undefined) => {
+	const validatedOrderLineage = (
+		cursor: ReturnType<typeof readV3ApplicationProjectionOrderTail> | undefined
+	): OrderLineage | undefined => {
 		const validated = lastValidatedProjectionOrder,
 			handle = activeHandle;
 		const expectedEpoch = successorProjectionAuthority?.epoch ?? 0;
@@ -5226,7 +5232,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	type StagedOrder =
 		| Readonly<{ kind: "tail"; log: OrderLog; from: number }>
-		| Readonly<{ kind: "full"; ordered: readonly V3RoomAcceptedVertex[]; lineage: ReturnType<typeof validatedOrderLineage> }>;
+		| Readonly<{
+				kind: "full";
+				ordered: readonly V3RoomAcceptedVertex[];
+				lineage: OrderLineage | undefined;
+		  }>;
 	const stage = (
 		vertices: readonly V3RoomAcceptedVertex[],
 		recoveryOrder?: V3ApplicationProjectionOrder

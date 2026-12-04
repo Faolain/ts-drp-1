@@ -1,12 +1,12 @@
 import { afterEach, expect, it } from "vitest";
 
+import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import {
 	installRoomOrderWorkSink,
 	roomOrderTailFaults,
 	type RoomOrderWorkKind,
 } from "../packages/node/src/internal/room-order-work.js";
-import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 // P3 (docs/realtime-latency/README.md row 184): the room carries its ordered accepted vertices and their rows across
 // moves and takes only the appended tail from the plane, instead of re-ordering, re-validating, re-expanding and
@@ -35,8 +35,7 @@ const zero = (): Work => Object.fromEntries(KINDS.map((kind) => [kind, 0])) as W
 // Every note of the current test, across all moves (a refused move ends play before its row is pushed).
 let totals = zero();
 // The work that scales with the epoch when the room re-orders it (tail, rebuilt and crossChecked are events).
-const orderWork = (work: Work): number =>
-	work.ordered + work.validated + work.copied + work.expanded + work.compared;
+const orderWork = (work: Work): number => work.ordered + work.validated + work.copied + work.expanded + work.compared;
 
 let priorDebug: string | undefined;
 afterEach(async () => {
@@ -72,7 +71,7 @@ async function play(moves: number, concurrent = false): Promise<Work[]> {
 		await required(peers[1 - index]).receive(rows, index);
 		delivered[index] = required(rows.at(-1)).commit.authorSequence;
 	};
-	const issue = (index: number, ordinal: number) =>
+	const issue = (index: number, ordinal: number): Promise<unknown> =>
 		required(peers[index]).room.issue({
 			action: "placeBlock",
 			id: `block-${index}-${ordinal}`,
