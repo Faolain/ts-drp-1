@@ -14,7 +14,9 @@ import { callSite } from "./fixtures/perf-counts/counts.js";
 // accepted_entries ... ORDER BY) on the connection that ran an own INSERT INTO accepted_entries, split into
 //   inWrite - between that INSERT and its transaction's COMMIT (the post-image);
 //   after   - from that COMMIT until the connection's next BEGIN IMMEDIATE (the post-commit readback, custody, the
-//             next quote's reads on the same connection).
+//             next quote's reads on the same connection), while the driver is in its moves stage;
+//   boundary - the same window's scans in the epoch's other stages (seal, adoption, install, lulls, census): epoch
+//             work charged to the epoch's last append on that connection, reported per epoch and stage, not per move.
 // Each own append is attributed to its epoch and source kind from the INSERT itself. The bar, at mature epochs, for
 // both source kinds: no image row is scanned in the write, and the scans after it do not grow with the journal.
 
@@ -22,6 +24,8 @@ const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
 const MATURE_FROM = 4;
 
 type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean; sites: Map<string, number> };
+let stage = "setup";
+const boundary = new Map<string, number>();
 type Connection = { current?: Append; writing: boolean };
 
 const appends: Append[] = [];
@@ -45,6 +49,11 @@ const count = (database: object | undefined, rows: number, sql = ""): void => {
 	const selected = connections.get(database);
 	const current = selected?.current;
 	if (selected === undefined || current === undefined) return;
+	if (current.committed && stage !== "moves") {
+		const key = `${current.epoch} ${stage}`;
+		boundary.set(key, (boundary.get(key) ?? 0) + rows);
+		return;
+	}
 	if (current.committed) current.after += rows;
 	else current.inWrite += rows;
 	// OWN_WRITE_STACKS=1: the site also names the calling code (diagnosis only).
@@ -139,16 +148,23 @@ const mean = (values: readonly number[]): number =>
 
 it("an own journal append scans no image row in its write, and no more after it as the journal grows", async () => {
 	await installSeams();
-	const run = await runLongRoom({
-		app: "chat",
-		host: "node",
-		recipient: "writer",
-		bound: "shipped",
-		epochs: EPOCHS,
-		moves: 2,
-		lullMoves: 2,
-		lullLocalAfter: "delivery",
-	});
+	const run = await runLongRoom(
+		{
+			app: "chat",
+			host: "node",
+			recipient: "writer",
+			bound: "shipped",
+			epochs: EPOCHS,
+			moves: 2,
+			lullMoves: 2,
+			lullLocalAfter: "delivery",
+		},
+		{
+			stage: (name) => {
+				stage = name;
+			},
+		}
+	);
 	expect(run.epochs).toHaveLength(EPOCHS);
 	const report: Record<string, unknown> = {};
 	for (const source of ["received", "local-issued"]) {
@@ -177,6 +193,7 @@ it("an own journal append scans no image row in its write, and no more after it 
 		// Not vacuous: own appends of this kind happen at mature epochs.
 		expect(mature.length, source).toBeGreaterThan(0);
 	}
+	report.boundary = Object.fromEntries(boundary);
 	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
 	for (const source of ["received", "local-issued"]) {
 		const mature = appends.filter((append) => append.source === source && append.epoch >= MATURE_FROM);
