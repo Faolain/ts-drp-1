@@ -25,7 +25,7 @@ import { SqliteSigningDatabase } from "../src/internal/signing-database.js";
  */
 
 const RESERVATION_CHECK = /^\s*SELECT\s+name\s+FROM\s+sqlite_schema\s+LIMIT\s+1\s*$/iu;
-const REVISION = /^\s*SELECT\s+total_changes\(\).*data_version.*schema_version/isu;
+const REVISION = /^\s*SELECT\s+total_changes\(\)[\s\S]*data_version[\s\S]*schema_version/iu;
 
 const directories: string[] = [];
 const closers: (() => Promise<void> | void)[] = [];
