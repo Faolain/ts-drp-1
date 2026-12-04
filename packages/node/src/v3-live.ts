@@ -8922,7 +8922,8 @@ async function authenticateV3Ingress(
 			tracedIngressRefusal = undefined;
 		}
 		if (!currentRegistration(registration) || registration.blueprintClosing) {
-			collectLateIngress(registration, captured.exactWireBytes, captured.sender);
+			if (!keepSealIngress(registration, captured.exactWireBytes, captured.sender))
+				collectLateIngress(registration, captured.exactWireBytes, captured.sender);
 			return;
 		}
 		if (registration.retainedBootstrapHold && captured.transport === "gossip") {
@@ -9319,6 +9320,13 @@ function enqueueCapturedV3Ingress(
 	// behind it through the same barrier as a terminal transition, captured
 	// and charged to the bounded input pool first, outside the FIFO.
 	const hold = registration.readinessIngressHold;
+	// Decision row 125: a sealing creator plane keeps what this gate would drop.
+	if (
+		(!currentRegistration(registration) ||
+			(hold === undefined && registration.blueprintClosing && registration.readinessMaintenanceEntered !== true)) &&
+		keepCapturedSealIngress(registration, capture)
+	)
+		return Promise.resolve();
 	// A closing gate that drops (an install, a halt) instead of queueing behind a readiness boundary.
 	if (currentRegistration(registration) && hold === undefined &&
 		registration.blueprintClosing && registration.readinessMaintenanceEntered !== true) observeIngressCopyRefused(registration);
@@ -9550,6 +9558,133 @@ function collectLateIngress(registration: V3PlaneRegistration, exactWireBytes: U
 	carry.bytes += exactWireBytes.byteLength;
 	carry.rows.push(ObjectFreeze({ exactWireBytes, sender }));
 	return true;
+}
+
+/**
+ * Decision row 125 (track 51, slice S1): the rows that reach a creator plane after its seal stage
+ * starts. The stage shuts application admission (blueprintClosing) and the fold clears the plane's
+ * pending ingress (row 89: the close needs an empty pending ingress), so such a row was dropped
+ * without a trace (at enqueueCapturedV3Ingress's closing gate, or by authenticateV3Ingress for one
+ * queued before the gate shut). It is kept here instead, as exact signed bytes, outside the plane's pending
+ * ingress, within the plane's own maxPendingEntries/maxPendingBytes; a row past the bound is refused
+ * and its author named to delivery repair. The successor takes the keep once, in arrival order
+ * (handV3SealIngress). Model: packages/node/formal/creator-seal-ingress-keep.qnt.
+ */
+interface SealIngressKeep {
+	readonly objectId: string;
+	readonly epoch: number;
+	readonly anchorDigest: string;
+	readonly maxEntries: number;
+	readonly maxBytes: number;
+	readonly rows: CarriedV3Row[];
+	bytes: number;
+	taken: boolean;
+}
+
+const sealIngressKeeps = new WeakMap<V3PlaneRegistration, SealIngressKeep>();
+const sealIngressCounts = { kept: 0, refused: 0, reoffered: 0, released: 0 };
+export type V3SealIngressCounts = Readonly<{ kept: number; refused: number; reoffered: number; released: number }>;
+
+/**
+ * Process-wide counts of the creator's seal-time rows (observation only): kept, refused at the
+ * bound, re-offered to a successor of the same epoch and anchor, and released at an epoch change
+ * (a closed epoch's rows outside its cut are their authors' settlement work).
+ * @returns A frozen copy of the counts.
+ */
+export function v3SealIngressCounts(): V3SealIngressCounts {
+	return ObjectFreeze({ ...sealIngressCounts });
+}
+
+function openSealIngressKeep(registration: V3PlaneRegistration): void {
+	if (registration.receiveOnly || registration.receivedTransition === true || sealIngressKeeps.has(registration))
+		return;
+	const { maxPendingBytes, maxPendingEntries } = registration.payload.parameters;
+	const provenance = registration.payload.provenance;
+	sealIngressKeeps.set(registration, {
+		objectId: provenance.objectId,
+		epoch: provenance.epoch,
+		anchorDigest: provenance.anchorDigest,
+		maxEntries: maxPendingEntries,
+		maxBytes: maxPendingBytes,
+		rows: [],
+		bytes: 0,
+		taken: false,
+	});
+}
+
+function keepSealIngress(registration: V3PlaneRegistration, exactWireBytes: Uint8Array, sender: string): boolean {
+	const keep = sealIngressKeeps.get(registration);
+	if (keep === undefined || keep.taken) return false;
+	if (keep.rows.length >= keep.maxEntries || keep.bytes + exactWireBytes.byteLength > keep.maxBytes) {
+		sealIngressCounts.refused += 1;
+		refuseCarriedRow(registration, sender);
+		return true;
+	}
+	keep.bytes += exactWireBytes.byteLength;
+	keep.rows.push(ObjectFreeze({ exactWireBytes, sender }));
+	sealIngressCounts.kept += 1;
+	return true;
+}
+
+// The capture runs outside the plane's FIFO and input pool: the keep's own bound charges the row.
+function keepCapturedSealIngress(
+	registration: V3PlaneRegistration,
+	capture: (custody: InputCaptureCustody) => CapturedV3Ingress | undefined
+): boolean {
+	const keep = sealIngressKeeps.get(registration);
+	if (keep === undefined || keep.taken) return false;
+	let captured: CapturedV3Ingress | undefined;
+	try {
+		captured = capture({
+			entryLimit: keep.maxEntries,
+			remainingBytes: () => keep.maxBytes - keep.bytes,
+			chargeBytes: () => undefined,
+		});
+	} catch {
+		ingressFailureLog("envelope-rejected");
+		return true;
+	}
+	if (captured !== undefined) keepSealIngress(registration, captured.exactWireBytes, captured.sender);
+	return true;
+}
+
+/**
+ * Hands a sealed creator plane's seal-time rows to its successor, once, in arrival order. A
+ * successor of the same object, epoch and anchor (a same-epoch recovery) re-offers each through
+ * its ordinary ingress, where it is authenticated, deduplicated and admitted like any arrival. At an
+ * epoch change no plane admits a closed epoch's row as it is (epoch-exact anchors): the rows are
+ * released, counted, and their authors re-offer them in the successor epoch (their settlement work).
+ * Rows that reach the predecessor after the hand-over take the late-ingress path as before.
+ * @param predecessor - The sealed plane.
+ * @param successor - The plane that is now live for the same topic.
+ * @returns How many rows were re-offered and released.
+ */
+export function handV3SealIngress(
+	predecessor: V3PlaneHandle,
+	successor: V3PlaneHandle
+): Readonly<{ reoffered: number; released: number }> {
+	const from = v3HandleRegistrations.get(predecessor);
+	const to = v3HandleRegistrations.get(successor);
+	const keep = from === undefined ? undefined : sealIngressKeeps.get(from);
+	if (from === undefined || to === undefined || keep === undefined || keep.taken)
+		return ObjectFreeze({ reoffered: 0, released: 0 });
+	keep.taken = true;
+	const rows = keep.rows.splice(0);
+	keep.bytes = 0;
+	const plane: CarryPlane = { objectId: keep.objectId, epoch: keep.epoch, anchorDigest: keep.anchorDigest };
+	if (!sameCarryPlane(plane, to)) {
+		sealIngressCounts.released += rows.length;
+		return ObjectFreeze({ reoffered: 0, released: rows.length });
+	}
+	attachDeliveryRepair(to);
+	for (const row of rows) {
+		void enqueueCapturedV3Ingress(to, "retained", row.sender, (custody) => {
+			custody.chargeBytes(row.exactWireBytes.byteLength);
+			return ObjectFreeze({ exactWireBytes: row.exactWireBytes, sender: row.sender, transport: "retained" as const });
+		}).catch(() => ingressFailureLog("admission-rejected"));
+	}
+	sealIngressCounts.reoffered += rows.length;
+	return ObjectFreeze({ reoffered: rows.length, released: 0 });
 }
 
 function settleIngressJob(registration: V3PlaneRegistration): void {
@@ -22456,6 +22591,7 @@ function stageBlueprintEpoch(
 	// Close application admission synchronously, then wait behind every task that
 	// already owned the registration gate before copying the fixed epoch graph.
 	registration.blueprintClosing = true;
+	openSealIngressKeep(registration);
 	return enqueueRegistrationTask(
 		registration,
 		() => () => Promise.resolve(stageClosedBlueprintEpoch(registration, resumeSource))

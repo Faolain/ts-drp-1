@@ -10539,6 +10539,237 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/epoch-handoff-starvation.qnt",
+			"modules": [
+				{
+					"main": "epochHandoffStarvation",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someCarried",
+								"multiEpochInstall",
+								"staleHold"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "hold",
+							"init": "initRec10",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someCarried",
+								"multiEpochInstall",
+								"staleHold"
+							],
+							"samples": 300,
+							"maxSteps": 240
+						},
+						{
+							"kind": "hold",
+							"init": "initCarry",
+							"invariants": [
+								"safety",
+								"noStarvation",
+								"waitLinear"
+							],
+							"samples": 300,
+							"maxSteps": 240
+						},
+						{
+							"kind": "hold",
+							"init": "initToday1",
+							"invariants": [
+								"safety",
+								"noStarvation"
+							],
+							"samples": 300,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initToday1",
+							"invariants": [
+								"waitLinear"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initToday4",
+							"invariants": [
+								"noStarvation"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initToday10",
+							"invariants": [
+								"backlogBounded"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initCarry",
+							"invariants": [
+								"holdShort"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initNarrow4",
+							"invariants": [
+								"noStarvation"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initIncr10",
+							"invariants": [
+								"noStarvation"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initAckPaced10",
+							"invariants": [
+								"creatorNotHeld"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initRec10K2",
+							"invariants": [
+								"noStarvation"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initRecEager",
+							"invariants": [
+								"exactlyOnce"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "violate",
+							"init": "initRecDropRetained",
+							"invariants": [
+								"contiguous"
+							],
+							"samples": 500,
+							"maxSteps": 240
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-seal-ingress-keep.qnt",
+			"modules": [
+				{
+					"main": "creatorSealIngressKeep",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someHanded",
+								"someRefusedAtBound",
+								"keptAtFold",
+								"someReofferedAdmitted"
+							],
+							"samples": 1000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initToday",
+							"invariants": [
+								"noSilentDrop"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepInPending",
+							"invariants": [
+								"pendingEmptyAtFold"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initHandTwice",
+							"invariants": [
+								"handedOnce"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initUnbounded",
+							"invariants": [
+								"keepBounded"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initReofferAtEpochChange",
+							"invariants": [
+								"epochExact"
+							],
+							"samples": 500,
+							"maxSteps": 40
+						}
+					]
+				}
+			]
 		}
 	]
 }
