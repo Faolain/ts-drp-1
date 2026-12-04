@@ -336,14 +336,14 @@
 					"step": "step",
 					"tests": [
 						"fixIssueChangeDrainTest",
-						"fixForeignRebuildsTest",
-						"fixReopenRebuildsTest",
-						"fixRollbackKeepsTableTest",
+						"fixForeignContentChangeTest",
+						"fixReopenRederivesTest",
+						"fixUnchangedReusesTest",
 						"fullRecomputesEveryQuoteTest",
 						"staleEntryAfterStatusChangeTest",
+						"lengthKeyedSameSizeChangeTest",
 						"removedRowStillCountedTest",
-						"missedOwnNewRowTest",
-						"ignoredForeignCommitTest"
+						"missedOwnNewRowTest"
 					],
 					"checks": [
 						{
@@ -384,7 +384,7 @@
 						},
 						{
 							"kind": "violate",
-							"init": "initIgnoreForeign",
+							"init": "initLengthKeyed",
 							"invariants": [
 								"quoteSound"
 							]
