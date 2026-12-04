@@ -8851,7 +8851,17 @@
 						"fullPaysPerCheckTest",
 						"keepAcrossHoldsAcceptsStaleTest",
 						"jsFlagOnlyAcceptsAfterLossTest",
-						"noExclusionShowsWhyTest"
+						"noExclusionShowsWhyTest",
+						"fixOwnWriteDuringHoldReprovesTest",
+						"ownWriteKeepsAcceptsStaleTest",
+						"fixStoreOneProofPerHoldTest",
+						"fixStoreReprovesEachHoldTest",
+						"fixStoreOldTxnReprovesTest",
+						"fixStoreOwnWriteReprovesTest",
+						"fixStoreLostHoldReadsTest",
+						"fullStorePaysPerReadTest",
+						"oldTxnProvesAnswersStaleTest",
+						"keepAcrossHoldsStoreStaleTest"
 					],
 					"checks": [
 						{
@@ -8859,7 +8869,8 @@
 							"init": "init",
 							"invariants": [
 								"safety",
-								"probesBounded"
+								"probesBounded",
+								"storeProbesBounded"
 							]
 						},
 						{
@@ -8898,11 +8909,26 @@
 							]
 						},
 						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"storeProbesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOldTxnProves",
+							"invariants": [
+								"storeReadsCurrent"
+							]
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
 								"safety",
-								"probesBounded"
+								"probesBounded",
+								"storeProbesBounded"
 							],
 							"maxSteps": 12,
 							"expect": "hold"
