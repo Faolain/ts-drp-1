@@ -9310,6 +9310,72 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/protocol-v3/formal/ed25519-strict-native.qnt",
+			"modules": [
+				{
+					"main": "ed25519StrictNative",
+					"step": "step",
+					"tests": [
+						"fixHonestFastTest",
+						"fixMalformedThrowsTest",
+						"fixNativeErrorTest",
+						"fixSmallAPreRefusedTest",
+						"fixTorsionFallbackTest",
+						"noPrecheckSplitsTest",
+						"nobleOnlySlowTest",
+						"trustRefusalFlakyTest",
+						"trustRefusalTorsionTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"cofactoredOnlyFallback",
+								"smallAPreRefused",
+								"honestOnFastPath",
+								"malformedThrows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNobleOnly",
+							"invariants": [
+								"honestFast"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoPrecheck",
+							"invariants": [
+								"agree"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustRefusal",
+							"invariants": [
+								"agree"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 3,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

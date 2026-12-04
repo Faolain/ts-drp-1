@@ -1,0 +1,43 @@
+{
+	"schemaVersion": "ts-drp-ed25519-profile-freeze-v2",
+	"profileId": "ts-drp-ed25519-acceptance-v2",
+	"predecessor": {
+		"profileId": "ts-drp-ed25519-acceptance-v1",
+		"policyPath": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+		"policySha256": "d7ad1f6442b04cdfeb993cecd0e96435c27149b175071a019ee60456b27de6e0"
+	},
+	"protectedArtifacts": [
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs",
+		".github/workflows/protocol-v3-ed25519-profile-v2.yml",
+		"packages/protocol-v3/src/internal/ed25519-strict-native.ts",
+		"tests/protocol-v3-ed25519-strict-native-differential.test.ts",
+		"tests/protocol-v3-ed25519-strict-native.test.ts",
+		"tests/fixtures/ed25519-differential/corpus.mjs",
+		"tests/fixtures/ed25519-differential/checks.mjs",
+		"tests/fixtures/ed25519-differential/worker.mjs",
+		"tests/fixtures/ed25519-differential/ed25519_test.json",
+		"tests/fixtures/ed25519-differential/vectors.txt",
+		"tests/fixtures/ed25519-differential/zip215.json",
+		"tests/fixtures/ed25519-differential/edge-cases.json"
+	],
+	"checkerSha256": "88961e316bb900147e3225a97cff0b7e67bfb54dd635f3904352a823eab3d184",
+	"artifactSha256": {
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "57fbd5a889db2b17884304494329ba5bc3ae69d1cd91a6c9c68d8a6b57c2c0be",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "60856057e52c2a1a46abc192c20f88105511e83a58c65be3d8fe2ec4592c9693",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "88961e316bb900147e3225a97cff0b7e67bfb54dd635f3904352a823eab3d184",
+		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "96219df5599060a3feb52d6fbd021fec39c2c65f5267f7c9d0d1642ee540c406",
+		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "07c8f0b219c971bca162743a9dbce5e6800d236c0fbe41c88a21434a17a9d0fb",
+		"tests/protocol-v3-ed25519-strict-native-differential.test.ts": "111d26f67c202d91d3c6ce512fe7eead7a1ecb6ab86b7df980d45d5054401ca9",
+		"tests/protocol-v3-ed25519-strict-native.test.ts": "405e6fc80f5a5e6e416047c4f06a1408ccfb576ccf93f8a30b5ee665094deede",
+		"tests/fixtures/ed25519-differential/corpus.mjs": "2fba1d6d3eba6df77dc6a07b61944a5d5fb31b44552674131cc5fbb30d109a71",
+		"tests/fixtures/ed25519-differential/checks.mjs": "d03e833969b741b532f5b86394f521b91aae98e734ef6969aff5ecae4ae4e67e",
+		"tests/fixtures/ed25519-differential/worker.mjs": "a5a2335cef342a498f6bd98ef926b38841b358071e8614d47c42c226873e35fd",
+		"tests/fixtures/ed25519-differential/ed25519_test.json": "ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3",
+		"tests/fixtures/ed25519-differential/vectors.txt": "8db1fea94f4e78958aac6e839b483cdd79096d1fe478285f15164f9e58361baf",
+		"tests/fixtures/ed25519-differential/zip215.json": "b2716ff6e90fed207942f9d000a6c83cc5c133096a63f3b12104da91b5f771cb",
+		"tests/fixtures/ed25519-differential/edge-cases.json": "edb206629fc6614cb881ecf01f4007240f25aedec3f31e4047d15b8d02aefcad"
+	}
+}

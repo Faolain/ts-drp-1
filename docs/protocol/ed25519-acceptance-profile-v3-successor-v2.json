@@ -1,0 +1,48 @@
+{
+	"schemaVersion": "ts-drp-protocol-v3-additive-amendment-v1",
+	"amendmentId": "protocol-v3-ed25519-acceptance-profile-v2",
+	"status": "normative",
+	"additive": true,
+	"profileId": "ts-drp-ed25519-acceptance-v2",
+	"predecessorProfileId": "ts-drp-ed25519-acceptance-v1",
+	"predecessorAmendmentPath": "docs/protocol/ed25519-acceptance-profile-v3.json",
+	"protocolMajor": 3,
+	"suiteId": "ed25519-sha256-v3",
+	"acceptedSet": "identical-to-ts-drp-ed25519-acceptance-v1",
+	"noblePackage": "@noble/curves",
+	"nobleVersion": "2.2.0",
+	"nobleCall": "ed25519.verify(signature, rawRegisteredDigest, publicKey, { zip215: false })",
+	"computation": [
+		"malformed-width-or-type-answers-with-noble-call",
+		"byte-precheck-refuses-exactly-noble-byte-refusals",
+		"native-accept-is-accept",
+		"every-other-answer-is-noble"
+	],
+	"precheck": [
+		"y >= p for A or R",
+		"x = 0 with the sign bit set for A or R",
+		"S >= L",
+		"A among the 8 small-order points"
+	],
+	"nativeEngines": [
+		"node-openssl"
+	],
+	"nativeSelfTest": "RFC 8032 section 7.1 TEST 2 accepted and a tampered message refused",
+	"fallbackAdmission": "noble-zip215-false",
+	"migration": "identical accepted sets; no wire change and no version gate",
+	"approval": "approved under owner standing rule #28 (2026-12-04)",
+	"addendumPath": "docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md",
+	"addendumSha256": "57fbd5a889db2b17884304494329ba5bc3ae69d1cd91a6c9c68d8a6b57c2c0be",
+	"governancePolicyPath": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+	"wrapperPath": "packages/protocol-v3/src/internal/ed25519-strict-native.ts",
+	"adapterPath": "packages/protocol-v3/src/internal/ed25519-verify.ts",
+	"implementationExport": "verifyEd25519RegisteredDigest",
+	"evidence": {
+		"differentialTest": "tests/protocol-v3-ed25519-strict-native-differential.test.ts",
+		"nativeTest": "tests/protocol-v3-ed25519-strict-native.test.ts",
+		"corpusDirectory": "tests/fixtures/ed25519-differential",
+		"fastTierFuzz": 20000,
+		"nightlyTierFuzz": 1000000,
+		"malleationKeys": 256
+	}
+}
