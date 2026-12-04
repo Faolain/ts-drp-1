@@ -11658,7 +11658,8 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safety",
+								"exactCarried"
 							],
 							"witnesses": [
 								"fastAppended",
@@ -11726,6 +11727,76 @@
 							],
 							"maxSteps": 5,
 							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initTailOnly",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initTailUnsorted",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initIgnoreLineage",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initKeepRefused",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleAfterReopen",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
 							"timeoutMs": 1800000
 						}
 					]
