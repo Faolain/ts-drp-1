@@ -404,6 +404,72 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/issuance-widths-answer-carry.qnt",
+			"modules": [
+				{
+					"main": "issuanceWidthsAnswerCarry",
+					"step": "step",
+					"tests": [
+						"fixUnchangedReturnsRememberedTest",
+						"fixRowChangeRecomputesTest",
+						"fixInputsReorderReopenTest",
+						"fullRunsBodyEveryCallTest",
+						"paramsIgnoredAfterInputChangeTest",
+						"orderIgnoredAfterReorderTest",
+						"presenceKeyedAfterContentChangeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initParamsIgnored",
+							"invariants": [
+								"answerSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOrderIgnored",
+							"invariants": [
+								"answerSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPresenceKeyed",
+							"invariants": [
+								"answerSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/issuance-store/formal/settlement-reserve-width.qnt",
 			"modules": [
 				{
