@@ -34,6 +34,11 @@ import type { ShippingChatResourceBoundBases } from "./v3-chat-window.js";
 // v3-chat-capacity.ts and v3-chat-window.ts unchanged; nothing migrates between formats.
 
 export const SHIPPING_CHAT_SHARES_ARTIFACT_ID = "v3-shipping-chat.v5" as const;
+/**
+ * Row 183: `v3-shipping-chat.v6` (examples/chat/shares-v6-blueprint) keeps v5's rules and state shape under the
+ * shared-state runtime profile, so the library shares the held state between operations. New rooms sign it.
+ */
+export const SHIPPING_CHAT_SHARED_ARTIFACT_ID = "v3-shipping-chat.v6" as const;
 /** The most share holders a room has at once (the owner's N_max); the allowance is sized for it. */
 export const SHIPPING_CHAT_SHARE_HOLDERS = 16;
 
@@ -224,6 +229,25 @@ function captureShares(value: unknown): ShippingChatShares {
 	return expected;
 }
 
+function captureSharesMessage(value: unknown): ShippingChatMessage {
+	const row = record(value, ["author", "clientOperationId", "displayTimeMs", "text"]);
+	if (
+		typeof row.author !== "string" ||
+		!AUTHOR.test(row.author) ||
+		typeof row.clientOperationId !== "string" ||
+		!CLIENT_OPERATION_ID.test(row.clientOperationId) ||
+		typeof row.text !== "string" ||
+		row.text.length === 0
+	)
+		throw new TypeError("Chat shares message is invalid");
+	return Object.freeze({
+		author: row.author,
+		clientOperationId: row.clientOperationId,
+		displayTimeMs: integer(row.displayTimeMs),
+		text: row.text,
+	});
+}
+
 /**
  * Validates a complete version-5 state; no capacity authority is inferred from unverified bytes.
  * Messages of authors without a row (departed members) are allowed, within the budget.
@@ -238,22 +262,7 @@ export function captureShippingChatSharesState(value: unknown): ShippingChatShar
 	const identities = new Set<string>();
 	let total = 0;
 	for (const value of dense(state.messages)) {
-		const row = record(value, ["author", "clientOperationId", "displayTimeMs", "text"]);
-		if (
-			typeof row.author !== "string" ||
-			!AUTHOR.test(row.author) ||
-			typeof row.clientOperationId !== "string" ||
-			!CLIENT_OPERATION_ID.test(row.clientOperationId) ||
-			typeof row.text !== "string" ||
-			row.text.length === 0
-		)
-			throw new TypeError("Chat shares message is invalid");
-		const message = Object.freeze({
-			author: row.author,
-			clientOperationId: row.clientOperationId,
-			displayTimeMs: integer(row.displayTimeMs),
-			text: row.text,
-		});
+		const message = captureSharesMessage(value);
 		const identity = identityOf(message);
 		if (identities.has(identity)) throw new TypeError("Chat shares identities repeat");
 		identities.add(identity);
@@ -265,6 +274,138 @@ export function captureShippingChatSharesState(value: unknown): ShippingChatShar
 	encodeCanonical(result, LIMITS);
 	return result;
 }
+/**
+ * What a shares capture proved about the messages it produced, kept beside that frozen messages array (in memory,
+ * never authority): each message's exact canonical byte length and its index by identity (row 183, as P2's window
+ * memo, v3-chat-window.ts).
+ */
+interface SharesCaptureMemo {
+	readonly sizes: readonly number[];
+	readonly byIdentity: ReadonlyMap<string, number>;
+}
+const sharesCaptureMemos = new WeakMap<readonly ShippingChatMessage[], SharesCaptureMemo>();
+function sharesCaptureMemo(messages: readonly ShippingChatMessage[]): SharesCaptureMemo {
+	const known = sharesCaptureMemos.get(messages);
+	if (known !== undefined) return known;
+	const memo: SharesCaptureMemo = Object.freeze({
+		sizes: Object.freeze(messages.map((message) => recordBytes(message))),
+		byIdentity: new Map(messages.map((message, index) => [identityOf(message), index] as const)),
+	});
+	sharesCaptureMemos.set(messages, memo);
+	return memo;
+}
+/** Whether an untrusted share record equals a captured one field by field; a malformed record is not equal. */
+function sameShares(value: unknown, captured: ShippingChatShares): boolean {
+	let capacity: Readonly<Record<string, unknown>>;
+	let allocations: readonly unknown[];
+	try {
+		capacity = record(value, ["version", "basisObjectId", "allowanceBytes", "windowBytes", "allocations"]);
+		allocations = dense(capacity.allocations);
+	} catch {
+		return false;
+	}
+	if (
+		capacity.version !== captured.version ||
+		capacity.basisObjectId !== captured.basisObjectId ||
+		capacity.allowanceBytes !== captured.allowanceBytes ||
+		capacity.windowBytes !== captured.windowBytes
+	)
+		return false;
+	if (allocations.length !== captured.allocations.length) return false;
+	return allocations.every((value, index) => {
+		if (
+			!Array.isArray(value) ||
+			Object.getPrototypeOf(value) !== Array.prototype ||
+			Reflect.ownKeys(value).length !== value.length + 1
+		)
+			return false;
+		const known = captured.allocations[index]!;
+		return value.length === 3 && value[0] === known[0] && value[1] === known[1] && value[2] === known[2];
+	});
+}
+const emptySharesBytesByCapacity = new WeakMap<ShippingChatShares, number>();
+function emptySharesBytes(capacity: ShippingChatShares): number {
+	const known = emptySharesBytesByCapacity.get(capacity);
+	if (known !== undefined) return known;
+	const bytes = encodeCanonical({ version: 5, messages: [], capacity }, LIMITS).byteLength;
+	emptySharesBytesByCapacity.set(capacity, bytes);
+	return bytes;
+}
+
+/**
+ * Row 183 (P2's continuation, for the shares formats v5 and v6): the shares state's capture continued from a state
+ * this module captured. It returns exactly what `restoreShippingChatSharesState(shippingChatSharesStateBytes(value))`
+ * returns, and throws where that would throw, but encodes only the messages the prior capture did not prove:
+ *   - A message whose four fields equal a prior message with the same identity keeps that frozen message and its
+ *     measured canonical size. Any other message is captured, encoded, decoded, re-captured and checked canonical.
+ *   - Identities and the window total (the sum of the messages' sizes, within windowBytes) are checked over the
+ *     whole window, as the full capture does.
+ *   - The share record must equal the prior's field by field: it then passed the prior capture's equal-split check
+ *     and is reused. Otherwise, or when the state could approach the byte or item limit, the full capture decides.
+ * Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1): the full capture also runs, and a different result throws.
+ * @param prior - A state this module captured (its messages array keys the memo).
+ * @param value - The untrusted next state.
+ * @returns The captured, frozen state.
+ */
+export function continueShippingChatSharesCapture(
+	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>,
+	value: unknown
+): ShippingChatSharesState {
+	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value));
+	const state = record(value, ["version", "messages", "capacity"]);
+	if (state.version !== 5 || !sameShares(state.capacity, prior.capacity)) return full();
+	const rows = dense(state.messages);
+	// Within the limits the full path enforces (the encoder's per-collection item limit, the decoder's cumulative
+	// item count) by a generous margin; otherwise the full capture decides.
+	if (rows.length > LIMITS.maxItems || 64 + 8 * prior.capacity.allocations.length + 24 * rows.length > LIMITS.maxItems)
+		return full();
+	const memo = sharesCaptureMemo(prior.messages);
+	const messages: ShippingChatMessage[] = [];
+	const sizes: number[] = [];
+	const byIdentity = new Map<string, number>();
+	let total = 0;
+	for (const row of rows) {
+		const captured = captureSharesMessage(row);
+		const index = memo.byIdentity.get(identityOf(captured));
+		const known = index === undefined ? undefined : prior.messages[index];
+		let message: ShippingChatMessage;
+		let size: number;
+		if (known !== undefined && known.displayTimeMs === captured.displayTimeMs && known.text === captured.text) {
+			message = known;
+			size = memo.sizes[index!]!;
+		} else {
+			const bytes = encodeCanonical(captured);
+			message = captureSharesMessage(decodeCanonical(bytes));
+			if (compareBytes(encodeCanonical(message), bytes) !== 0)
+				throw new TypeError("Chat shares state is not canonical");
+			size = bytes.byteLength;
+		}
+		const identity = identityOf(message);
+		if (byIdentity.has(identity)) throw new TypeError("Chat shares identities repeat");
+		byIdentity.set(identity, messages.length);
+		messages.push(message);
+		sizes.push(size);
+		total += size;
+	}
+	if (total > prior.capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
+	if (emptySharesBytes(prior.capacity) + 2 + total > LIMITS.maxBytes) return full();
+	const result: ShippingChatSharesState = Object.freeze({
+		version: 5,
+		messages: Object.freeze(messages),
+		capacity: prior.capacity,
+	});
+	sharesCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
+	if (
+		(globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+			?.TS_DRP_DEBUG_PROJECTION_FOLD === "1"
+	) {
+		const expected = full();
+		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+			throw new Error("Chat shares capture continuation diverged from the full capture");
+	}
+	return result;
+}
+
 /**
  * @param value - Untrusted state.
  * @returns Its exact canonical bytes.
@@ -696,7 +837,10 @@ export async function createShippingChatSharesApplication(
 	});
 	const genesis = restoreShippingChatSharesState(genesisBytes);
 	const resolved = catalog.resolve(blueprintDigest);
-	if (resolved.artifactId !== SHIPPING_CHAT_SHARES_ARTIFACT_ID)
+	if (
+		resolved.artifactId !== SHIPPING_CHAT_SHARES_ARTIFACT_ID &&
+		resolved.artifactId !== SHIPPING_CHAT_SHARED_ARTIFACT_ID
+	)
 		throw new TypeError("shipping Chat shares artifact differs");
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
@@ -741,6 +885,19 @@ export async function createShippingChatSharesApplication(
 		restore: restoreShippingChatSharesState,
 		finish: (state, epoch) => {
 			const window = restoreShippingChatSharesState(shippingChatSharesStateBytes(state));
+			return Object.freeze({
+				messages: window.messages,
+				capacity: window.capacity,
+				transportPeerAuthors: Object.freeze([]),
+				writerAuthors: Object.freeze([]),
+				epoch,
+			});
+		},
+		continueFinish: (prior, state, epoch) => {
+			const window = continueShippingChatSharesCapture(
+				{ messages: prior.messages, capacity: prior.capacity as ShippingChatShares },
+				state
+			);
 			return Object.freeze({
 				messages: window.messages,
 				capacity: window.capacity,

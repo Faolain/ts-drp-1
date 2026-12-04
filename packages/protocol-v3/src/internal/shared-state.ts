@@ -90,7 +90,7 @@ function keyBytes(key: string): Uint8Array {
 	const header: number[] = [0x05];
 	let rest = utf8.byteLength;
 	while (rest >= 0x80) {
-		header.push((rest % 0x80) | 0x80);
+		header.push(rest % 0x80 | 0x80);
 		rest = Math.floor(rest / 0x80);
 	}
 	header.push(rest);
@@ -149,13 +149,16 @@ function adoptValue(
 		if (!Number.isFinite(value)) throw new SharedStateRefusal("NaN and Infinity are outside the canonical domain");
 		const normalized = value === 0 ? 0 : value;
 		if (!Number.isInteger(normalized)) return { value: normalized, metrics: FLOAT };
-		if (!Number.isSafeInteger(normalized)) throw new SharedStateRefusal("integer must be within JavaScript's safe range");
+		if (!Number.isSafeInteger(normalized))
+			throw new SharedStateRefusal("integer must be within JavaScript's safe range");
 		const zigZag = normalized >= 0 ? normalized * 2 : -normalized * 2 - 1;
 		return { value: normalized, metrics: { bytes: 1 + varUintWidth(zigZag), items: 1, height: 0 } };
 	}
 	if (typeof value !== "object") throw new SharedStateRefusal(`${typeof value} is outside the canonical domain`);
 	const known = adopted.get(value);
 	if (known !== undefined) {
+		// Its deepest value lies `height` levels below it, where the clone's encoder would check the depth.
+		if (depth + known.height > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
 		if (parent !== undefined) state.kept.push({ parent, key, node: value });
 		return { value, metrics: known };
 	}
@@ -167,9 +170,12 @@ function adoptValue(
 			const length = value.length;
 			if (length > MAX_ITEMS) throw new SharedStateRefusal("array exceeds item limit");
 			const copy: unknown[] = new Array<unknown>(length);
-			let bytes = 1 + varUintWidth(length), items = 1 + length, height = 0;
+			let bytes = 1 + varUintWidth(length),
+				items = 1 + length,
+				height = 0;
 			for (let index = 0; index < length; index++) {
-				if (!Object.hasOwn(value, index)) throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
+				if (!Object.hasOwn(value, index))
+					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
 				const child = adoptValue(value[index], depth + 1, state, copy, index);
 				copy[index] = child.value;
 				bytes += child.metrics.bytes;
@@ -199,7 +205,9 @@ function adoptValue(
 		}
 		entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
 		const copy = Object.create(null) as Record<string, unknown>;
-		let bytes = 1 + varUintWidth(entries.length), items = 1 + 2 * entries.length, height = 0;
+		let bytes = 1 + varUintWidth(entries.length),
+			items = 1 + 2 * entries.length,
+			height = 0;
 		for (const entry of entries) {
 			const child = adoptValue(entry.value, depth + 1, state, copy, entry.key);
 			copy[entry.key] = child.value;
