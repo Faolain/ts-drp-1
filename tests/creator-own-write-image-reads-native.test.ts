@@ -115,7 +115,7 @@ const probes = new Map<number, Map<string, number>>();
 const probeSites = new Map<string, number>();
 const storeFamily = (connection: object | undefined): string => {
 	try {
-		const location = String((connection as { location?: () => string | null } | undefined)?.location?.() ?? "?");
+		const location = String((connection as { location?(): string | null } | undefined)?.location?.() ?? "?");
 		const base = location.split("/").slice(-1)[0] ?? "?";
 		return /drp-([a-z-]+)-v1/u.exec(base)?.[1] ?? base.replace(/^[^-]*-/u, "").replace(/\.sqlite.*$/u, "");
 	} catch {
@@ -127,7 +127,7 @@ const storeFamily = (connection: object | undefined): string => {
 const immediateHolders = new Map<string, Set<object>>();
 const fileOf = (connection: object | undefined): string => {
 	try {
-		return String((connection as { location?: () => string | null } | undefined)?.location?.() ?? "?");
+		return String((connection as { location?(): string | null } | undefined)?.location?.() ?? "?");
 	} catch {
 		return "?";
 	}
@@ -373,9 +373,7 @@ it("an own journal append scans no image row in its write, and no more after it 
 		const matureMoves = MOVES * Math.max(1, [...probes.keys()].filter((epoch) => epoch >= MATURE_FROM).length);
 		console.info(
 			"PROBE_SITES",
-			JSON.stringify(
-				[...probeSites].sort((x, y) => y[1] - x[1]).map(([site, n]) => [site, n / matureMoves])
-			)
+			JSON.stringify([...probeSites].sort((x, y) => y[1] - x[1]).map(([site, n]) => [site, n / matureMoves]))
 		);
 	}
 	// TS_DRP_DEBUG_QUOTE_STATE=1 also reads every derived image and carried row set in full and refuses any divergence:
