@@ -8891,6 +8891,13 @@
 							]
 						},
 						{
+							"kind": "violate",
+							"init": "initOwnWriteKeeps",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [

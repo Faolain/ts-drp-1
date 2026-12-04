@@ -27,6 +27,10 @@
 //                       a foreign commit between the holds is missed: violates acceptsOnlyCurrent.
 //   jsFlagOnly        - broken control: later checks trust the JS flags, not the native transaction state;
 //                       after a lost transaction a foreign commit is accepted: violates acceptsOnlyCurrent.
+//   ownWriteKeeps     - broken control: a write by our own store connection during the hold (impossible in SQLite:
+//                       its BEGIN IMMEDIATE meets the reservation's writer lock and fails SQLITE_BUSY; modelled
+//                       anyway, conservatively) keeps the hold's proof: violates acceptsOnlyCurrent. The fix drops
+//                       the proof when our own write transaction begins, whether or not it commits.
 //   noExclusion       - model control: foreign commits may land while the transaction is open (as if the
 //                       reservation were not a native writer lock). With the fix this violates
 //                       acceptsOnlyCurrent, which shows the reuse rests on native exclusion (G12), not timing.
@@ -34,7 +38,7 @@
 // Invariants:
 //   acceptsOnlyCurrent - an accepted check saw a valid incarnation, the revision it was proven at, and an
 //                        open native transaction, at that moment;
-//   probesBounded      - statements never exceed two per acquisition plus two per refused check.
+//   probesBounded      - statements never exceed two per acquisition, two per refused check and two per commit.
 module heldExclusionCurrency {
   pure val MAX_ACQUIRES = 3
   pure val MAX_CHECKS = 8
@@ -66,6 +70,7 @@ module heldExclusionCurrency {
   action initKeepAcrossHolds = initWith("keepAcrossHolds")
   action initJsFlagOnly = initWith("jsFlagOnly")
   action initNoExclusion = initWith("noExclusion")
+  action initOwnWriteKeeps = initWith("ownWriteKeeps")
 
   action unchangedCounters = all {
     mode' = mode, acquires' = acquires, checks' = checks, commits' = commits, probes' = probes,
@@ -109,6 +114,18 @@ module heldExclusionCurrency {
   }
   action foreignCommit = { nondet v = Set(true, false).oneOf() foreignCommitTo(v) }
 
+  // Our own store connection writes (and commits), allowed even during the hold (see ownWriteKeeps). The fix
+  // treats it as a currency change: the hold's proof is dropped, so the next check proves again.
+  action ownWriteTo(v: bool): bool = all {
+    commits < MAX_COMMITS,
+    revision' = revision + 1, valid' = v, commits' = commits + 1,
+    provenHold' = if (mode == "ownWriteKeeps") provenHold else -1,
+    held' = held, native' = native, hold' = hold, provenAt' = provenAt,
+    mode' = mode, acquires' = acquires, checks' = checks, probes' = probes, refused' = refused,
+    accepted' = accepted, acceptedCurrent' = acceptedCurrent,
+  }
+  action ownWrite = { nondet v = Set(true, false).oneOf() ownWriteTo(v) }
+
   action check = all {
     held, checks < MAX_CHECKS,
     // A later check in a proven hold answers without statements (fix and its broken controls).
@@ -134,10 +151,11 @@ module heldExclusionCurrency {
     provenAt' = provenAt, unchangedCounters,
   }
 
-  action step = any { acquire, release, lose, foreignCommit, check, stutter }
+  action step = any { acquire, release, lose, foreignCommit, ownWrite, check, stutter }
 
   val acceptsOnlyCurrent = accepted implies acceptedCurrent
-  val probesBounded = probes <= 2 * acquires + 2 * refused
+  // A dropped proof (own write) costs one more proving check: bounded by the commits as well.
+  val probesBounded = probes <= 2 * acquires + 2 * refused + 2 * commits
   val safety = acceptsOnlyCurrent
 
   run fixOneProofPerHoldTest = init.then(acquire).then(check).then(check).then(check).then(check)
@@ -154,6 +172,10 @@ module heldExclusionCurrency {
     .expect(accepted and not(acceptsOnlyCurrent))
   run jsFlagOnlyAcceptsAfterLossTest = initJsFlagOnly.then(acquire).then(check).then(lose)
     .then(foreignCommitTo(false)).then(check)
+    .expect(accepted and not(acceptsOnlyCurrent))
+  run fixOwnWriteDuringHoldReprovesTest = init.then(acquire).then(check).then(ownWriteTo(false)).then(check)
+    .expect(probes == 4 and not(accepted) and safety and probesBounded)
+  run ownWriteKeepsAcceptsStaleTest = initOwnWriteKeeps.then(acquire).then(check).then(ownWriteTo(false)).then(check)
     .expect(accepted and not(acceptsOnlyCurrent))
   run noExclusionShowsWhyTest = initNoExclusion.then(acquire).then(check).then(foreignCommitTo(false)).then(check)
     .expect(accepted and not(acceptsOnlyCurrent))
