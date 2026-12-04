@@ -8491,6 +8491,84 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/native-read-reservation-session-reuse.qnt",
+			"modules": [
+				{
+					"main": "nativeReadReservationSessionReuse",
+					"step": "step",
+					"tests": [
+						"fixReusesTest",
+						"fixIdleKeepsHandleTest",
+						"fixCloseReleasesIdleTest",
+						"fixRevokedRefusesTest",
+						"fixRevokedCloseReleasesTest",
+						"fixCustodyLostRefusesTest",
+						"fixReopensAfterReplaceTest",
+						"freshOpensPerAcquisitionTest",
+						"idleFreesHandleTest",
+						"closeLeaksHandleTest",
+						"reuseAfterRevokeTest",
+						"reuseSkipsCustodyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFresh",
+							"invariants": [
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIdleFreesHandle",
+							"invariants": [
+								"handlesAccounted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCloseLeaksHandle",
+							"invariants": [
+								"noHandleAfterClose"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseAfterRevoke",
+							"invariants": [
+								"noAcquireAfterRevoke"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseSkipsCustody",
+							"invariants": [
+								"heldUnderCustody"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							],
+							"maxSteps": 9,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-browser/formal/issuance-entered-fold.qnt",
 			"modules": [
 				{
