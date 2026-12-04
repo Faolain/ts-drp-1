@@ -9310,6 +9310,72 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/recipient-lull-ingress-wake.qnt",
+			"modules": [
+				{
+					"main": "recipientLullIngressWake",
+					"step": "step",
+					"tests": [
+						"orphanAtBoundarySettlesOnSignalTest",
+						"orphanAtBoundaryFixedTimerIdlesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"deferredThenSettled",
+								"wokeBySignal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFixedTimer",
+							"invariants": [
+								"idleBound"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLostWake",
+							"invariants": [
+								"idleBound"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoRecheck",
+							"invariants": [
+								"boundaryExact"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
