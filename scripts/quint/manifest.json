@@ -12084,6 +12084,102 @@
 							"claim": "CI depth 7 steps (about 9 min on a boat large box); the recorded proof is 8 steps (5969 s on box bx_g36j9u7s, design note durable-off-thread.md); reduced to fit the 1800 s nightly budget"
 						}
 					]
+				},
+				{
+					"main": "durableOffThreadInterleave",
+					"step": "step",
+					"tests": [
+						"busySecondFlowRefusedTest",
+						"busyAppendSleepsTest",
+						"timedWaitExpiresTest",
+						"timedWaitAppendSleepsTest",
+						"fifoParksAndGrantsTest",
+						"grantEarlyTwoHoldersTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"witnesses": [
+								"bothFlowsHeldWitness",
+								"appendParkedWitness",
+								"allDoneWitness"
+							],
+							"maxSteps": 30,
+							"claim": "S1 interleaving fix: one in-worker FIFO of journal writers (reservation acquisitions and write operations), granted after the holder's native ROLLBACK: with every journal await a yield point, no room flow is refused BUSY, no write sleeps the worker against its own reservation, G12 exclusion holds and writers are granted in arrival order"
+						},
+						{
+							"kind": "hold",
+							"init": "initInline",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"witnesses": [
+								"allDoneWitness"
+							],
+							"maxSteps": 30,
+							"claim": "the base (stores on the JS thread): each hold and each append runs in one job, so room flows never meet each other's holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initBusy",
+							"invariants": [
+								"noRoomBusy"
+							],
+							"maxSteps": 30,
+							"claim": "the worker as first built: a second room flow's acquisition during a hold is refused NATIVE_READ_RESERVATION_BUSY (the grid-migrated fast-check failure)"
+						},
+						{
+							"kind": "violate",
+							"init": "initBusy",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 30,
+							"claim": "the worker as first built: an ingress append during a hold runs BEGIN IMMEDIATE into the worker's own reservation and sleeps the durable thread for busy_timeout"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"noRoomBusy"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9's bounded wait: the busy budget can expire while the hold is open, and the acquisition is refused BUSY"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9 queues acquisitions only: a journal write during a hold still sleeps the worker"
+						},
+						{
+							"kind": "violate",
+							"init": "initGrantEarly",
+							"invariants": [
+								"singleHolder"
+							],
+							"maxSteps": 30,
+							"claim": "control: the FIFO grants the next acquisition on the release message, before the native ROLLBACK (a JS lock standing in for G12)"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "the FIFO writer queue keeps interleaveSafety to 12 steps"
+						}
+					]
 				}
 			]
 		}

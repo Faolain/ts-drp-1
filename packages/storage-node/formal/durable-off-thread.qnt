@@ -452,3 +452,255 @@ module durableOffThread {
   run swallowCloseLosesFailureTest = initSwallowClose.then(jsClose).then(wRunJWith(true)).then(wPost).then(jsHandle)
     .expect(not(noLostCloseFailure))
 }
+
+// Interleaving (S1 follow-up, coordinator 2026-12-04). On the JS thread every native store call
+// settled before control left the caller's job: a room flow's whole read reservation (acquire, its
+// checks and reads, release) and every journal write ran without another macrotask in between, so
+// room flows never met each other's holds. Through the worker each journal await is a message
+// round trip, a real task boundary: other room work (another reservation flow, maintenance, ingress
+// appends) and a foreign process run between any two of a flow's journal awaits. This module models
+// exactly that: one step per message hop, with every other actor enabled between them.
+//
+// Modelled: reservation flows (a replay turn, maintenance capture) each acquire, check and release
+// the journal's read reservation; ingress posts journal appends; a foreign process commits when no
+// native writer holds the file. The worker handles messages in arrival order. The reservation is
+// BEGIN IMMEDIATE on the journal's private connection; a journal write is a synchronous BEGIN
+// IMMEDIATE ... COMMIT on the store connection, so a write that meets a reservation held on the
+// same (worker) thread runs SQLite's busy handler, which sleeps the thread that alone could release
+// it, and fails SQLITE_BUSY after busy_timeout (the native-writer-gate's reason to exist).
+//
+// Modes:
+//   inline      - the base: each flow's hold and each append is one atomic step (no yield inside).
+//   busy        - the worker as first built (f75c92095..37c139e7d): a second acquisition is refused
+//                 NATIVE_READ_RESERVATION_BUSY by the owner's single slot, and a write runs at once.
+//   timedWait   - af8f6dcb9: acquisitions wait FIFO for the previous hold, each for at most the busy
+//                 budget (an untimed model: the bound may expire at any point of a hold), then try
+//                 the owner, which refuses while the hold is open; writes still run at once.
+//   fifo        - the fix: ONE in-worker FIFO of journal writers (reservation acquisitions and write
+//                 operations); none starts while an earlier one holds the file in this thread, and the
+//                 next is granted only after the holder's native ROLLBACK. No timer, no refusal.
+//   grantEarly  - control: the FIFO grants the next acquisition when the release message arrives,
+//                 before the native ROLLBACK ran (a JS lock standing in for the native one).
+//
+// Properties:
+//   singleHolder      - G12: at most one native writer reservation on the file at a time.
+//   exclusionHolds    - G12: no commit (own or foreign) lands while a reservation is held, so a
+//                       held flow's checks and reads see one state.
+//   noRoomBusy        - no room flow is refused NATIVE_READ_RESERVATION_BUSY and no journal write
+//                       fails SQLITE_BUSY against this thread's own reservation (the base never did).
+//   workerNeverSleeps - the durable thread never runs a native write into its own held reservation.
+//   fifoOrder         - writers are granted in arrival order (no starvation of ingress appends).
+// Assumption (the base's own): no holder awaits a later journal writer before it releases. A nested
+// acquisition on the base was refused at once by the owner's single slot, so no shipped path does it.
+module durableOffThreadInterleave {
+  pure val FLOWS = Set(1, 2)       // reservation flows
+  pure val APPENDS = Set(11, 12)   // ingress appends (writer ids)
+
+  type W = { holders: Set[int], releasing: Set[int], inbox: List[(str, int)], parked: List[int],
+             journal: Set[int], granted: List[int], arrived: List[int] }
+  type Obs = { busy: bool, appendBusy: bool, slept: bool, torn: bool, lost: bool }
+
+  var mode: str
+  var w: W
+  var phase: int -> str          // JS-side state per writer id
+  var reply: int -> str          // posted, not yet handled replies per writer id ("" none)
+  var foreignSince: int -> bool  // a commit landed since this flow's grant
+  var obs: Obs
+
+  pure val IDS = FLOWS.union(APPENDS)
+  pure def isFlow(i: int): bool = FLOWS.contains(i)
+
+  action initWith(m: str): bool = all {
+    mode' = m,
+    w' = { holders: Set(), releasing: Set(), inbox: List(), parked: List(), journal: Set(), granted: List(), arrived: List() },
+    phase' = IDS.mapBy(_ => "idle"),
+    reply' = IDS.mapBy(_ => ""),
+    foreignSince' = FLOWS.mapBy(_ => false),
+    obs' = { busy: false, appendBusy: false, slept: false, torn: false, lost: false },
+  }
+  action init = initWith("fifo")
+  action initInline = initWith("inline")
+  action initBusy = initWith("busy")
+  action initTimedWait = initWith("timedWait")
+  action initGrantEarly = initWith("grantEarly")
+
+  pure def queued(m: str): bool = m == "timedWait" or m == "fifo" or m == "grantEarly"
+  pure def gatedWrites(m: str): bool = m == "fifo" or m == "grantEarly"
+
+  // ---- base: the whole hold, or the whole append, is one job --------------------------------------
+  action inlineHold(f: int): bool = all {
+    mode == "inline", phase.get(f) == "idle", w.holders == Set(),
+    phase' = phase.set(f, "done"),
+    w' = w.with("granted", w.granted.append(f)).with("arrived", w.arrived.append(f)),
+    reply' = reply, foreignSince' = foreignSince, obs' = obs, mode' = mode,
+  }
+  action inlineAppend(a: int): bool = all {
+    mode == "inline", phase.get(a) == "idle", w.holders == Set(),
+    phase' = phase.set(a, "done"),
+    w' = w.with("journal", w.journal.union(Set(a))).with("granted", w.granted.append(a)).with("arrived", w.arrived.append(a)),
+    foreignSince' = FLOWS.mapBy(f => foreignSince.get(f) or w.holders.contains(f)),
+    reply' = reply, obs' = obs, mode' = mode,
+  }
+
+  // ---- JS thread: every journal await is a hop ----------------------------------------------------
+  action post(i: int, k: str, nextPhase: str): bool = all {
+    w' = w.with("inbox", w.inbox.append((k, i))),
+    phase' = phase.set(i, nextPhase),
+    reply' = reply, foreignSince' = foreignSince, obs' = obs, mode' = mode,
+  }
+  action flowStart(f: int): bool = all { mode != "inline", phase.get(f) == "idle", post(f, "acq", "acqWait") }
+  action appendStart(a: int): bool = all { mode != "inline", phase.get(a) == "idle", post(a, "app", "appWait") }
+
+  // The room's continuation after a reply: the next journal await, or the end of the flow.
+  action handle(i: int): bool = all {
+    reply.get(i) != "",
+    val r = reply.get(i)
+    val p = phase.get(i)
+    val rest = reply.set(i, "")
+    if (r == "busy") all {
+      phase' = phase.set(i, "done"), reply' = rest,
+      obs' = if (isFlow(i)) obs.with("busy", true) else obs.with("appendBusy", true),
+      w' = w, foreignSince' = foreignSince, mode' = mode,
+    } else if (p == "acqWait") all {
+      w' = w.with("inbox", w.inbox.append(("chk", i))), phase' = phase.set(i, "chkWait"), reply' = rest,
+      foreignSince' = foreignSince, obs' = obs, mode' = mode,
+    } else if (p == "chkWait") all {
+      w' = w.with("inbox", w.inbox.append(("rel", i))), phase' = phase.set(i, "relWait"), reply' = rest,
+      foreignSince' = foreignSince, obs' = (if (r == "lost") obs.with("lost", true) else obs), mode' = mode,
+    } else all {
+      phase' = phase.set(i, "done"), reply' = rest, w' = w, foreignSince' = foreignSince, obs' = obs, mode' = mode,
+    },
+  }
+
+  // ---- durable worker: messages in arrival order --------------------------------------------------
+  pure def commitApp(ww: W, a: int): W = ww.with("journal", ww.journal.union(Set(a))).with("granted", ww.granted.append(a))
+  pure def grantAcq(ww: W, f: int): W = ww.with("holders", ww.holders.union(Set(f))).with("granted", ww.granted.append(f))
+
+  action wReceive: bool = all {
+    w.inbox.length() > 0,
+    val msg = w.inbox.head()
+    val k = msg._1
+    val i = msg._2
+    val ww = w.with("inbox", w.inbox.tail())
+    val waiting = w.holders != Set() or w.parked.length() > 0
+    if (k == "acq") (
+      if (queued(mode) and waiting) all {
+        w' = ww.with("parked", ww.parked.append(i)).with("arrived", ww.arrived.append(i)),
+        reply' = reply, obs' = obs, foreignSince' = foreignSince,
+      } else if (w.holders != Set()) all {
+        // busy: the owner's single slot refuses at once.
+        w' = ww.with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
+      } else all {
+        w' = grantAcq(ww, i).with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "ok"), obs' = obs,
+        foreignSince' = foreignSince.set(i, false),
+      }
+    ) else if (k == "app") (
+      if (gatedWrites(mode) and waiting) all {
+        w' = ww.with("parked", ww.parked.append(i)).with("arrived", ww.arrived.append(i)),
+        reply' = reply, obs' = obs, foreignSince' = foreignSince,
+      } else if (w.holders != Set()) all {
+        // The store connection's BEGIN IMMEDIATE meets this thread's own reservation: the busy handler
+        // sleeps the worker for busy_timeout (nothing else runs, so the holder cannot release), then fails.
+        w' = ww.with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "busy"),
+        obs' = obs.with("slept", true), foreignSince' = foreignSince,
+      } else all {
+        w' = commitApp(ww, i).with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "ok"), obs' = obs,
+        foreignSince' = foreignSince,
+      }
+    ) else if (k == "chk") all {
+      w' = ww,
+      reply' = reply.set(i, if (w.holders.contains(i) and not(w.releasing.contains(i))) "ok" else "lost"),
+      obs' = (if (w.holders.contains(i) and foreignSince.get(i)) obs.with("torn", true) else obs),
+      foreignSince' = foreignSince,
+    } else all {
+      // rel: the release message; its native ROLLBACK is the next worker step (wRollback).
+      w' = ww.with("releasing", ww.releasing.union(Set(i))),
+      reply' = reply, obs' = obs, foreignSince' = foreignSince,
+    },
+    phase' = phase, mode' = mode,
+  }
+
+  action wRollback(f: int): bool = all {
+    w.releasing.contains(f),
+    w' = w.with("releasing", w.releasing.exclude(Set(f))).with("holders", w.holders.exclude(Set(f))),
+    reply' = reply.set(f, "ok"),
+    phase' = phase, obs' = obs, foreignSince' = foreignSince, mode' = mode,
+  }
+
+  // The next parked writer starts once no reservation is held (grantEarly: once the holder's release
+  // message arrived, before its ROLLBACK).
+  action wGrant: bool = all {
+    queued(mode), w.parked.length() > 0,
+    if (mode == "grantEarly") w.holders.forall(h => w.releasing.contains(h)) else w.holders == Set(),
+    val i = w.parked.head()
+    val ww = w.with("parked", w.parked.tail())
+    if (isFlow(i)) all { w' = grantAcq(ww, i), reply' = reply.set(i, "ok"), foreignSince' = foreignSince.set(i, false) }
+    else all { w' = commitApp(ww, i), reply' = reply.set(i, "ok"), foreignSince' = foreignSince },
+    phase' = phase, obs' = obs, mode' = mode,
+  }
+
+  // timedWait: a parked acquisition's busy-budget timer fires while the hold is still open; it then
+  // tries the owner, whose single slot refuses it.
+  action wTimeout: bool = all {
+    mode == "timedWait", w.parked.length() > 0, w.holders != Set(),
+    val i = w.parked.head()
+    all {
+      isFlow(i),
+      w' = w.with("parked", w.parked.tail()),
+      reply' = reply.set(i, "busy"),
+    },
+    phase' = phase, obs' = obs, foreignSince' = foreignSince, mode' = mode,
+  }
+
+  // Another process commits whenever no native writer holds the file.
+  action foreignCommit: bool = all {
+    w.holders == Set(), not(w.journal.contains(99)),
+    w' = w.with("journal", w.journal.union(Set(99))),
+    foreignSince' = FLOWS.mapBy(f => true),
+    phase' = phase, reply' = reply, obs' = obs, mode' = mode,
+  }
+
+  action step = any {
+    nondet f = FLOWS.oneOf() any { inlineHold(f), flowStart(f), wRollback(f) },
+    nondet a = APPENDS.oneOf() any { inlineAppend(a), appendStart(a) },
+    nondet i = IDS.oneOf() handle(i),
+    wReceive, wGrant, wTimeout, foreignCommit,
+  }
+
+  // ---- properties --------------------------------------------------------------------------------
+  val singleHolder = w.holders.size() <= 1
+  val exclusionHolds = not(obs.torn)
+  val noRoomBusy = not(obs.busy) and not(obs.appendBusy)
+  val workerNeverSleeps = not(obs.slept)
+  // Every granted writer was granted in the order it arrived (no overtaking of a parked writer).
+  pure def prefixOf(a: List[int], b: List[int]): bool = a.length() <= b.length() and a.indices().forall(j => a[j] == b[j])
+  val fifoOrder = not(queued(mode)) or prefixOf(w.granted, w.arrived)
+  val interleaveSafety = and { singleHolder, exclusionHolds, noRoomBusy, workerNeverSleeps, fifoOrder, not(obs.lost) }
+
+  val allDone = IDS.forall(i => phase.get(i) == "done")
+  val bothFlowsHeldWitness = w.granted.length() >= 2 and FLOWS.forall(f => w.granted.indices().exists(j => w.granted[j] == f))
+  val appendParkedWitness = w.parked.indices().exists(j => APPENDS.contains(w.parked[j]))
+  val allDoneWitness = allDone and w.journal.contains(11) and w.journal.contains(12)
+
+  // ---- runs ----------------------------------------------------------------------------------------
+  // Two flows whose holds overlap in time: the first-built worker refuses the second.
+  run busySecondFlowRefusedTest = initBusy.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2))
+    .then(wReceive).then(wReceive).then(handle(2)).expect(not(noRoomBusy) and singleHolder)
+  // An ingress append arrives during a hold: the worker sleeps in the busy handler and the append fails.
+  run busyAppendSleepsTest = initBusy.then(flowStart(1)).then(wReceive).then(appendStart(11)).then(wReceive)
+    .expect(not(workerNeverSleeps))
+  // af8f6dcb9's bounded wait still refuses when the bound expires during the hold, and its writes still sleep.
+  run timedWaitExpiresTest = initTimedWait.then(flowStart(1)).then(wReceive).then(flowStart(2)).then(wReceive)
+    .then(wTimeout).then(handle(2)).expect(not(noRoomBusy))
+  run timedWaitAppendSleepsTest = initTimedWait.then(flowStart(1)).then(wReceive).then(appendStart(11)).then(wReceive)
+    .expect(not(workerNeverSleeps))
+  // The fix: the second flow and the append park behind the hold and run, in arrival order, after its ROLLBACK.
+  run fifoParksAndGrantsTest = init.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2)).then(wReceive)
+    .then(appendStart(11)).then(wReceive).then(wReceive).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
+    .then(wGrant).then(handle(2)).then(wReceive).then(handle(2)).then(wReceive).then(wRollback(2)).then(handle(2))
+    .then(wGrant).then(handle(11))
+    .expect(phase.get(1) == "done" and phase.get(2) == "done" and phase.get(11) == "done" and w.granted == List(1, 2, 11)
+            and interleaveSafety)
+  run grantEarlyTwoHoldersTest = initGrantEarly.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2))
+    .then(wReceive).then(wReceive).then(handle(1)).then(wReceive).then(wGrant).expect(not(singleHolder))
+}
