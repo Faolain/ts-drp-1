@@ -1,0 +1,355 @@
+/**
+ * The durable host, JS-thread side (durability E, decision row 190).
+ *
+ * A store opened through the host lives in the durable worker; the JS thread holds a mirror of its
+ * frozen facade whose methods post one message each and resolve with the worker's reply, so the
+ * JS thread never runs a SQLite statement or an fsync for it. An operation resolves only after the
+ * worker's store resolved it, which for a mutating operation is after its FULL COMMIT returned:
+ * acknowledged means durable, exactly as before (the model's `ackedDurable`).
+ *
+ * Synchronous members the stores expose cannot wait for a reply, so the worker captures them when
+ * it delivers their owner and the JS side answers them locally:
+ * - a control read's `readExactCanonicalRows()` answers the rows captured at delivery while the
+ *   read is unused; from the moment a call on the read is posted until its reply says otherwise it
+ *   refuses ("retirement-released"), so it never answers rows the worker's read would refuse;
+ * - `readRetirementImage.captureCurrentProbe(observation)` answers, once, the probe the worker
+ *   captured for that exact delivered observation, after checking the observation is unchanged;
+ *   otherwise undefined ("unavailable optimisation", never current truth). The probe's own
+ *   `checkCurrent` rechecks the native lease in the worker.
+ *
+ * Worker death (crash, OOM, terminate) rejects every pending operation with
+ * DurableHostUnknownOutcomeError and poisons every store of that worker: its outcome is unknown,
+ * and the room resolves it by operation identity on reopen (a journal append is idempotent by its
+ * vertex digest), never by assuming either outcome.
+ */
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+
+import { backgroundSliceTurn } from "../host-slice.js";
+import { decodeImage, encodeImage, type Image } from "./codec.js";
+import {
+	DURABLE_HOST_PROTOCOL,
+	DURABLE_WORKER_SPECIFIER,
+	type DurableFamily,
+	type DurableFaultPoint,
+	type HostMessage,
+	type WorkerMessage,
+} from "./protocol.js";
+
+/** An operation whose outcome is unknown: the worker died before replying. */
+export class DurableHostUnknownOutcomeError extends Error {
+	readonly code = "DURABLE_HOST_UNKNOWN_OUTCOME";
+	constructor(readonly reason: string) {
+		super(`DURABLE_HOST_UNKNOWN_OUTCOME: ${reason}`);
+		this.name = "DurableHostUnknownOutcomeError";
+	}
+}
+
+/** G21: operations in flight per host. A full queue refuses; it never grows. */
+export const DURABLE_HOST_MAX_IN_FLIGHT = 4096;
+
+type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
+type Pending = {
+	readonly resolve: (value: unknown) => void;
+	readonly reject: (error: unknown) => void;
+	readonly rows: RowsState | undefined;
+};
+type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
+type RowsState = { inflight: number; alive: boolean };
+
+let testControls = false;
+let current: DurableHost | undefined;
+
+/** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
+export function enableDurableHostTestControls(): void {
+	testControls = true;
+}
+
+function workerUrl(): URL {
+	// The package export map, never a path beside this module: a stale compiled worker.js next to
+	// the source cannot be the worker that runs (it must be the built package entry).
+	return pathToFileURL(createRequire(import.meta.url).resolve(DURABLE_WORKER_SPECIFIER));
+}
+
+function sameImage(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (left instanceof Uint8Array && right instanceof Uint8Array)
+		return left.byteLength === right.byteLength && left.every((byte, i) => byte === right[i]);
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+	if (Array.isArray(left) !== Array.isArray(right)) return false;
+	const leftKeys = Object.keys(left),
+		rightKeys = Object.keys(right);
+	return (
+		leftKeys.length === rightKeys.length &&
+		leftKeys.every((key) => sameImage((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]))
+	);
+}
+
+class DurableHost {
+	readonly session = randomUUID();
+	readonly worker: Worker;
+	readonly ready: Promise<string>;
+	dead: DurableHostUnknownOutcomeError | undefined;
+	statistics = { posted: 0, received: 0, crossings: 0, drops: 0 };
+	private nextId = 1;
+	private inFlight = 0;
+	private readonly pending = new Map<number, Pending>();
+	private readonly mirrors = new Map<number, MirrorEntry>();
+	private readonly handleOf = new WeakMap<Function, number>();
+	private readonly turns = new Set<number>();
+	private readonly closes = new Set<number>();
+	private readonly probeCaptures = new Set<number>();
+	private readonly probes = new WeakMap<object, Readonly<{ probe: unknown; snapshot: unknown }>>();
+	private readonly rowsStates = new WeakMap<object, RowsState>();
+	private drops: (readonly [number, number])[] = [];
+	private dropTimer: ReturnType<typeof setTimeout> | undefined;
+	private readonly finalizer = new FinalizationRegistry<Readonly<{ handle: number; entry: MirrorEntry }>>(({ handle, entry }) =>
+		this.report(handle, entry)
+	);
+
+	constructor() {
+		this.worker = new Worker(workerUrl(), { workerData: { session: this.session, testControls } });
+		this.worker.unref();
+		let greet!: (url: string) => void, refuse!: (error: unknown) => void;
+		this.ready = new Promise<string>((resolve, reject) => {
+			greet = resolve;
+			refuse = reject;
+		});
+		this.ready.catch(() => undefined);
+		this.worker.on("message", (message: WorkerMessage) => {
+			if (message.s !== this.session) return; // G4
+			if (message.t === "hello") {
+				if (message.v !== DURABLE_HOST_PROTOCOL) return this.die(`protocol ${message.v} != ${DURABLE_HOST_PROTOCOL}`);
+				return greet(message.url);
+			}
+			if (message.t === "refused") return this.die(`worker refused: ${message.reason}`);
+			this.onReply(message);
+		});
+		this.worker.on("error", (error: unknown) => this.die(error instanceof Error ? error.message : "worker error"));
+		this.worker.on("exit", (code: number) => this.die(`worker exited (${code})`));
+		this.dying = (reason) => refuse(new DurableHostUnknownOutcomeError(reason));
+		this.post({ t: "hello", s: this.session, v: DURABLE_HOST_PROTOCOL });
+	}
+
+	private dying: (reason: string) => void = () => undefined;
+
+	private post(message: HostMessage): void {
+		this.statistics.posted++;
+		this.worker.postMessage(message);
+	}
+
+	die(reason: string): void {
+		if (this.dead !== undefined) return;
+		const error = new DurableHostUnknownOutcomeError(reason);
+		this.dead = error;
+		if (current === this) current = undefined;
+		this.dying(reason);
+		const pending = [...this.pending.values()];
+		this.pending.clear();
+		this.inFlight = 0;
+		for (const entry of pending) entry.reject(error);
+		if (this.dropTimer !== undefined) clearTimeout(this.dropTimer);
+	}
+
+	private report(handle: number, entry: MirrorEntry): void {
+		if (entry.reported) return;
+		entry.reported = true;
+		if (this.mirrors.get(handle) === entry) this.mirrors.delete(handle);
+		this.queueDrop(handle, entry.received);
+	}
+
+	private queueDrop(handle: number, count: number): void {
+		if (count <= 0 || this.dead !== undefined) return;
+		this.drops.push([handle, count]);
+		this.statistics.drops++;
+		// Piggybacked on the next operation; a quiet host flushes them on its own (unref'd) timer.
+		this.dropTimer ??= setTimeout(() => {
+			this.dropTimer = undefined;
+			if (this.drops.length === 0 || this.dead !== undefined) return;
+			const drops = this.takeDrops();
+			if (drops !== undefined) this.post({ t: "drop", s: this.session, drops });
+		}, 1000);
+		this.dropTimer.unref?.();
+	}
+
+	private takeDrops(): (readonly [number, number])[] | undefined {
+		if (this.drops.length === 0) return undefined;
+		const drops = this.drops;
+		this.drops = [];
+		return drops;
+	}
+
+	private begin(rows: RowsState | undefined, send: (id: number) => void): Promise<unknown> {
+		if (this.dead !== undefined) return Promise.reject(this.dead);
+		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
+		const id = this.nextId++;
+		return new Promise<unknown>((resolve, reject) => {
+			this.pending.set(id, { resolve, reject, rows });
+			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
+			if (rows !== undefined) rows.inflight++;
+			try {
+				send(id);
+			} catch (error) {
+				this.pending.delete(id);
+				this.settled(rows);
+				reject(error);
+			}
+		});
+	}
+
+	private settled(rows: RowsState | undefined): void {
+		if (rows !== undefined) rows.inflight--;
+		if (--this.inFlight === 0 && this.dead === undefined) this.worker.unref();
+	}
+
+	open(family: DurableFamily, args: readonly unknown[]): Promise<unknown> {
+		return this.begin(undefined, (id) => {
+			const image = this.encode(args);
+			const drops = this.takeDrops();
+			this.post({ t: "open", s: this.session, id, family, args: image, ...(drops === undefined ? {} : { drops }) });
+		});
+	}
+
+	arm(method: string, point: DurableFaultPoint, ms?: number): Promise<unknown> {
+		return this.begin(undefined, (id) => this.post({ t: "arm", s: this.session, id, method, point, ...(ms === undefined ? {} : { ms }) }));
+	}
+
+	private invoke(handle: number, self: boolean, rows: RowsState | undefined, args: readonly unknown[]): Promise<unknown> {
+		return this.begin(rows, (id) => {
+			const image = this.encode(args);
+			const drops = this.takeDrops();
+			this.post({ t: "call", s: this.session, id, h: handle, self, args: image, ...(drops === undefined ? {} : { drops }) });
+		});
+	}
+
+	private encode(value: unknown): Image {
+		// A mirror passed back crosses as its worker handle; a JS-thread callback cannot cross (-1:
+		// the worker rebuilds it as a function that throws, which the store refuses as bad input).
+		return encodeImage(value, { fn: (fn) => this.handleOf.get(fn) ?? -1 });
+	}
+
+	private onReply(message: ReplyMessage): void {
+		this.statistics.received++;
+		const pending = this.pending.get(message.id);
+		if (pending === undefined) return;
+		this.pending.delete(message.id);
+		this.settled(pending.rows);
+		if (pending.rows !== undefined && message.alive !== undefined) pending.rows.alive = message.alive;
+		if (message.adapt !== undefined) {
+			for (const handle of message.adapt.turns) this.turns.add(handle);
+			if (message.adapt.probeCapture !== undefined) this.probeCaptures.add(message.adapt.probeCapture);
+			if (message.adapt.close !== undefined) this.closes.add(message.adapt.close);
+		}
+		let root: { v?: unknown; p?: unknown };
+		try {
+			root = this.decode(message.image, message.rows) as { v?: unknown; p?: unknown };
+		} catch (error) {
+			return pending.reject(error);
+		}
+		if (!message.ok) return pending.reject(root.v);
+		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
+		if (root.p !== undefined && result?.ok === true && typeof result.value === "object" && result.value !== null)
+			this.probes.set(result.value, Object.freeze({ probe: root.p, snapshot: encodeImage(result.value) }));
+		pending.resolve(root.v);
+	}
+
+	private decode(image: Image, rows: ReplyMessage["rows"]): unknown {
+		const tally = new Map<number, number>();
+		for (const node of image.nodes) if (node.k === "fn" && node.h > 0) tally.set(node.h, (tally.get(node.h) ?? 0) + 1);
+		this.statistics.crossings += tally.size;
+		const value = decodeImage(image, { fn: (handle, home) => this.mirror(handle, home, rows) });
+		for (const [handle, count] of tally) {
+			const entry = this.mirrors.get(handle);
+			if (entry !== undefined && !entry.reported && entry.ref.deref() !== undefined) entry.received += count;
+			else this.queueDrop(handle, count); // crossed inside an already delivered function: not held anew
+		}
+		return value;
+	}
+
+	private mirror(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): Readonly<{ fn: Function; fresh: boolean }> {
+		const known = this.mirrors.get(handle);
+		const alive = known?.ref.deref();
+		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
+		if (known !== undefined) this.report(handle, known);
+		const fn = this.build(handle, home, rows);
+		const entry: MirrorEntry = { ref: new WeakRef(fn), received: 0, reported: false };
+		this.mirrors.set(handle, entry);
+		this.handleOf.set(fn, handle);
+		this.finalizer.register(fn, { handle, entry });
+		return { fn, fresh: true };
+	}
+
+	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): Function {
+		const host = this;
+		if (rows !== undefined && rows.fn === handle) {
+			const exact = rows.rows;
+			const owner = home();
+			const state: RowsState = { inflight: 0, alive: exact !== null };
+			if (owner !== undefined) this.rowsStates.set(owner, state);
+			return function readExactCanonicalRows(this: unknown): readonly Uint8Array[] {
+				if (owner === undefined || this !== owner) throw new TypeError("malformed-input");
+				if (exact === null || !state.alive || state.inflight > 0) throw new TypeError("retirement-released");
+				return Object.freeze(exact.map((bytes) => bytes.slice()));
+			};
+		}
+		if (this.probeCaptures.has(handle))
+			return function captureCurrentProbe(this: unknown, observation: unknown): unknown {
+				if (this !== home() || observation === null || typeof observation !== "object") return undefined;
+				const entry = host.probes.get(observation);
+				if (entry === undefined) return undefined;
+				host.probes.delete(observation);
+				return sameImage(encodeImage(observation), entry.snapshot) ? entry.probe : undefined;
+			};
+		const turn = this.turns.has(handle),
+			close = this.closes.has(handle);
+		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
+			const owner = home();
+			const self = owner !== undefined && this === owner;
+			const rowsState = self ? host.rowsStates.get(owner) : undefined;
+			const send = (): Promise<unknown> => host.invoke(handle, self, rowsState, args);
+			if (close) return send().then(() => undefined, () => undefined); // close never rejects
+			if (turn) {
+				const wait = backgroundSliceTurn();
+				if (wait !== undefined) return wait.then(send);
+			}
+			return send();
+		};
+		return remote;
+	}
+}
+
+function host(): DurableHost {
+	if (current === undefined || current.dead !== undefined) current = new DurableHost();
+	return current;
+}
+
+/**
+ * Opens a live journal in the durable worker.
+ * @param options - The journal factory's options (structured: filename and initialization).
+ * @returns The JS-thread mirror of the worker store's facade.
+ */
+export async function openDurableJournalStore<T>(options: unknown): Promise<T> {
+	return (await host().open("journal", [options])) as T;
+}
+
+/** Test seam: arms one fault for the next call of `method` in the current worker. */
+export async function armDurableHostFault(method: string, point: DurableFaultPoint, ms?: number): Promise<void> {
+	await host().arm(method, point, ms);
+}
+
+/** Test seam: terminates the current worker (V8 termination; an open transaction never commits). */
+export async function terminateDurableHost(): Promise<void> {
+	const target = current;
+	if (target === undefined) return;
+	await target.worker.terminate();
+	target.die("terminated");
+}
+
+/** Test and measurement seam: message counts of the current host and the module its worker runs. */
+export async function durableHostStatistics(): Promise<Readonly<{ posted: number; received: number; crossings: number; drops: number; workerUrl: string }>> {
+	const target = host();
+	const workerUrl = await target.ready;
+	return Object.freeze({ ...target.statistics, workerUrl });
+}

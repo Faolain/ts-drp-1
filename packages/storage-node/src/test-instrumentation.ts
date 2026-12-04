@@ -29,6 +29,16 @@ export type InstrumentedSqliteAheDurableStore = Readonly<{
 export type ExpandedCrashInstrumentation = Readonly<{ crashCheckpoints: "expanded" }>;
 
 export { installNodeAheReclamationCrashObserver };
+// Durability E (row 190): the durable worker's test controls, message counts and death.
+export {
+	armDurableHostFault,
+	DurableHostUnknownOutcomeError,
+	durableHostStatistics,
+	enableDurableHostTestControls,
+	openDurableJournalStore,
+	terminateDurableHost,
+} from "./internal/durable-host/host.js";
+export type { DurableFaultPoint } from "./internal/durable-host/protocol.js";
 export { installNodeAheReclamationCountFault };
 export type { NodeAheReclamationCountFault, NodeAheReclamationCrashObserver };
 

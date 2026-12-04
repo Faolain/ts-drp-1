@@ -1,0 +1,309 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import fc from "fast-check";
+import { afterAll, describe, expect, test } from "vitest";
+
+import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
+import {
+	armDurableHostFault,
+	DurableHostUnknownOutcomeError,
+	durableHostStatistics,
+	enableDurableHostTestControls,
+	openDurableJournalStore,
+	terminateDurableHost,
+} from "../src/test-instrumentation.js";
+import { createNodeV3RoomStorageHost } from "../src/v3-room-host.js";
+
+// Durability E, decision row 190 (approved by the owner 2026-12-04 (durability E; B and D under standing
+// rule #28)). The room host's live journal lives in the durable worker: its synchronous FULL commits, and
+// their fsyncs, run off the JS thread, and an append still resolves only once its COMMIT returned
+// (durable). Model: packages/storage-node/formal/durable-off-thread.qnt (ackedDurable, noDoubleIssue,
+// journalUnique, publishedDurable).
+
+enableDurableHostTestControls();
+
+type Journal = ReturnType<typeof createNodeDurableLiveJournalStore>;
+type Store = Journal & Required<Pick<Journal, "readRetirementImage" | "acquireRetirementControl">>;
+
+const directories: string[] = [];
+afterAll(async () => {
+	for (const directory of directories) await rm(directory, { recursive: true, force: true });
+});
+async function directory(label: string): Promise<string> {
+	const created = await mkdtemp(join(tmpdir(), `ts-drp-durable-host-${label}-`));
+	directories.push(created);
+	return created;
+}
+function must<T>(result: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false }>): T {
+	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
+	return result.value;
+}
+const material = anchorMaterial(0);
+type AnchorScope = typeof material.scope;
+const epochs = [material, anchorMaterial(1), anchorMaterial(2)] as const;
+const selector = { objectId: material.scope.objectId };
+const append = (sequence: number, digestSeed = sequence, scope: AnchorScope = material.scope) => ({
+	scope,
+	sourceKind: "local-issued" as const,
+	author: "creator",
+	authorSequence: sequence,
+	vertexDigest: digestSeed.toString(16).padStart(64, "0"),
+});
+/** The room host's journal file (the host's private filesystem address, sha256 of family and name). */
+function journalFile(root: string, name: string): string {
+	return join(root, `${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite`);
+}
+/** Rows a separate connection sees committed right now. */
+function committedRows(filename: string): number {
+	const raw = new DatabaseSync(filename, { readOnly: true });
+	try {
+		return Number((raw.prepare("SELECT count(*) AS n FROM accepted_entries").get() as { n: number }).n);
+	} finally {
+		raw.close();
+	}
+}
+async function roomJournal(root: string, name: string, initialization: "create" | "reopen"): Promise<Store> {
+	const host = createNodeV3RoomStorageHost({ directory: root, initialization: () => initialization });
+	return (await host.openJournal(name)) as Store;
+}
+
+describe("the room host's journal commits off the JS thread", () => {
+	test("RED: an append's commit is not visible synchronously inside the call; it is once the call resolves", async () => {
+		const root = await directory("visibility");
+		const journal = await roomJournal(root, "room", "create");
+		must(await journal.installGenesis(material.install));
+		const file = journalFile(root, "room");
+		expect(committedRows(file)).toBe(0);
+		const appended = journal.appendAccepted(append(0));
+		// Inline, the store ran BEGIN..COMMIT (and its fsync) inside this very call, on this thread.
+		expect(committedRows(file)).toBe(0);
+		expect(await appended).toMatchObject({ ok: true, idempotent: false, journalSequence: 0 });
+		// Resolved means committed (WAL + synchronous=FULL: a visible commit is a durable commit).
+		expect(committedRows(file)).toBe(1);
+		await journal.close();
+	});
+
+	test("a slow commit never blocks the event loop, and the append resolves only after it", async () => {
+		const root = await directory("slow");
+		const journal = await roomJournal(root, "room", "create");
+		must(await journal.installGenesis(material.install));
+		await armDurableHostFault("appendAccepted", "slowCommit", 400);
+		const gaps: number[] = [];
+		let last = performance.now();
+		const timer = setInterval(() => {
+			const now = performance.now();
+			gaps.push(now - last);
+			last = now;
+		}, 5);
+		const started = performance.now();
+		const appended = journal.appendAccepted(append(0));
+		const callMs = performance.now() - started;
+		const result = await appended;
+		const elapsed = performance.now() - started;
+		clearInterval(timer);
+		expect(result).toMatchObject({ ok: true });
+		expect(elapsed).toBeGreaterThanOrEqual(400); // resolved only after the (slow) COMMIT returned
+		expect(callMs).toBeLessThan(50); // the call itself only posted a message
+		expect(gaps.length).toBeGreaterThanOrEqual(20); // timers kept running through the commit
+		expect(Math.max(...gaps)).toBeLessThan(150);
+		expect(committedRows(journalFile(root, "room"))).toBe(1);
+		await journal.close();
+	});
+
+	test("one append is one message each way", async () => {
+		const root = await directory("messages");
+		const journal = await roomJournal(root, "room", "create");
+		must(await journal.installGenesis(material.install));
+		const before = await durableHostStatistics();
+		for (let sequence = 0; sequence < 20; sequence++) must(await journal.appendAccepted(append(sequence)) as never);
+		const after = await durableHostStatistics();
+		expect(after.posted - before.posted).toBe(20);
+		expect(after.received - before.received).toBe(20);
+		await journal.close();
+	});
+});
+
+describe("worker death resolves by operation identity", () => {
+	for (const point of ["before", "mid", "afterCommit", "terminate"] as const) {
+		test(`killed ${point === "terminate" ? "by terminate during a slow commit" : point}: the acked move survives, the unknown move lands exactly once`, async () => {
+			const root = await directory(`death-${point}`);
+			const journal = await roomJournal(root, "room", "create");
+			must(await journal.installGenesis(material.install));
+			// Move A is acknowledged before the death: it must survive.
+			expect(await journal.appendAccepted(append(0))).toMatchObject({ ok: true, idempotent: false });
+			// Move B's outcome is unknown to the JS thread when the worker dies.
+			let unknown: Promise<unknown>;
+			if (point === "terminate") {
+				await armDurableHostFault("appendAccepted", "slowCommit", 2000);
+				unknown = journal.appendAccepted(append(1));
+				setTimeout(() => void terminateDurableHost(), 100);
+			} else {
+				await armDurableHostFault("appendAccepted", point);
+				unknown = journal.appendAccepted(append(1));
+			}
+			await expect(unknown).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
+			// The dead worker's stores are poisoned: no later call pretends to know.
+			await expect(journal.readRetirementImage(selector)).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
+			await expect(journal.close()).resolves.toBeUndefined(); // close never rejects
+			// Recovery by identity: reopen (a new worker) and re-append B. It lands exactly once: fresh if the
+			// commit never happened, idempotent if it did.
+			const reopened = await roomJournal(root, "room", "reopen");
+			const again = await reopened.appendAccepted(append(1));
+			expect(again).toMatchObject({ ok: true, idempotent: point === "afterCommit", journalSequence: 1 });
+			expect(await reopened.appendAccepted(append(1))).toMatchObject({ ok: true, idempotent: true, journalSequence: 1 });
+			expect(await reopened.appendAccepted(append(0))).toMatchObject({ ok: true, idempotent: true, journalSequence: 0 });
+			const image = must(await reopened.readRetirementImage(selector));
+			expect(image.image.rowCount).toBe(2);
+			expect(committedRows(journalFile(root, "room"))).toBe(2);
+			await reopened.close();
+		});
+	}
+});
+
+describe("the worker is the package's built entry, never a file beside the source", () => {
+	test("a stale compiled worker.js beside worker.ts is never loaded", async () => {
+		const source = join(dirname(fileURLToPath(import.meta.url)), "../src/internal/durable-host");
+		const stale = join(source, "worker.js");
+		await writeFile(stale, 'throw new Error("STALE_WORKER_LOADED");\n', { flag: "wx" });
+		try {
+			await terminateDurableHost(); // the next open spawns a new worker
+			const root = await directory("stale");
+			const journal = await roomJournal(root, "room", "create");
+			must(await journal.installGenesis(material.install));
+			expect(await journal.appendAccepted(append(0))).toMatchObject({ ok: true });
+			const { workerUrl } = await durableHostStatistics();
+			expect(workerUrl).toMatch(/\/packages\/storage-node\/dist\/src\/internal\/durable-host\/worker\.js$/u);
+			expect(fileURLToPath(workerUrl)).not.toBe(stale);
+			const resolved = createRequire(join(source, "host.ts")).resolve("@ts-drp/storage-node/durable-worker");
+			expect(resolved).toMatch(/\/dist\/src\/internal\/durable-host\/worker\.js$/u);
+			await journal.close();
+		} finally {
+			await unlink(stale);
+		}
+	});
+});
+
+describe("synchronous members answer as the store's own", () => {
+	async function pair(label: string, rows: number): Promise<readonly [Store, Store]> {
+		const root = await directory(label);
+		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+		const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, "remote.sqlite") });
+		for (const store of [inline, remote]) {
+			must(await store.installGenesis(material.install));
+			for (const later of epochs.slice(1)) must(await store.installEpochAnchor(later.install));
+			for (let sequence = 0; sequence < rows; sequence++) must(await store.appendAccepted(append(sequence, sequence, epochs[1].scope)) as never);
+		}
+		return [inline, remote];
+	}
+	const preparation = { throughEpoch: 1, protectedScopes: [epochs[1].scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) };
+
+	test("a control read's exact rows: same rows, same receiver check, refused once a change is attempted", async () => {
+		const [inline, remote] = await pair("rows", 3);
+		for (const store of [inline, remote]) {
+			const read = must(await store.acquireRetirementControl(selector));
+			const detached = read.readExactCanonicalRows;
+			expect(() => detached()).toThrow("malformed-input");
+			const rows = read.readExactCanonicalRows();
+			expect(Object.isFrozen(rows)).toBe(true);
+			expect(rows.length).toBe(epochs.length + 3);
+			(store === inline ? inlineRows : remoteRows).push(rows.map((bytes) => Buffer.from(bytes).toString("hex")));
+			const settled = await read.prepareFence({} as never);
+			expect(settled).toEqual({ ok: false, kind: "malformed-input" });
+			// A refused transition is not a native attempt: the rows stay readable (after the reply, remotely).
+			expect(read.readExactCanonicalRows().length).toBe(epochs.length + 3);
+			const changing = read.prepareFence(preparation);
+			expect(() => read.readExactCanonicalRows()).toThrow("retirement-released"); // synchronously, both
+			expect(await changing).toMatchObject({ ok: true });
+			expect(() => read.readExactCanonicalRows()).toThrow("retirement-released");
+			await read.release();
+		}
+		expect(remoteRows).toEqual(inlineRows);
+	});
+	const inlineRows: string[][] = [],
+		remoteRows: string[][] = [];
+
+	test("the probe capture: once, for the exact delivered observation under a held lease, never for a changed one", async () => {
+		const [inline, remote] = await pair("probe", 2);
+		for (const store of [inline, remote]) {
+			const read = store.readRetirementImage;
+			expect(Object.isFrozen(read)).toBe(true);
+			const method = Object.getOwnPropertyDescriptor(read, "captureCurrentProbe");
+			expect(method !== undefined && "value" in method && typeof method.value === "function").toBe(true);
+			const unheld = must(await read(selector));
+			expect(read.captureCurrentProbe?.call(read, unheld)).toBeUndefined();
+			const lease = await store.acquireNativeReadReservation(selector);
+			const held = must(await read(selector));
+			expect(read.captureCurrentProbe?.call(undefined as never, held)).toBeUndefined();
+			const probe = read.captureCurrentProbe?.call(read, held);
+			expect(probe).toBeDefined();
+			expect(read.captureCurrentProbe?.call(read, held)).toBeUndefined();
+			expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
+			const tampered = must(await read(selector));
+			tampered.canonicalRows[0]![0]! ^= 1;
+			expect(read.captureCurrentProbe?.call(read, tampered)).toBeUndefined();
+			const release = lease.release();
+			expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
+			await release;
+			await store.close();
+		}
+	});
+});
+
+describe("the worker store answers exactly as the inline store (differential)", () => {
+	type Operation =
+		| Readonly<{ kind: "append"; sequence: number; digest: number; author: "creator" | "peer" }>
+		| Readonly<{ kind: "malformed"; field: "vertexDigest" | "authorSequence" | "getter" }>
+		| Readonly<{ kind: "image" }>;
+	const operation: fc.Arbitrary<Operation> = fc.oneof(
+		{ weight: 6, arbitrary: fc.record({ kind: fc.constant("append" as const), sequence: fc.integer({ min: 0, max: 5 }), digest: fc.integer({ min: 0, max: 7 }), author: fc.constantFrom("creator" as const, "peer" as const) }) },
+		{ weight: 1, arbitrary: fc.record({ kind: fc.constant("malformed" as const), field: fc.constantFrom("vertexDigest" as const, "authorSequence" as const, "getter" as const) }) },
+		{ weight: 1, arbitrary: fc.constant({ kind: "image" as const }) }
+	);
+	let getterRuns = 0;
+	const input = (op: Operation): unknown => {
+		if (op.kind === "append") return { ...append(op.sequence, op.digest), author: op.author };
+		if (op.kind === "malformed" && op.field === "getter")
+			return Object.defineProperty({ ...append(0) }, "vertexDigest", {
+				enumerable: true,
+				get: () => {
+					getterRuns++;
+					return "0".repeat(64);
+				},
+			});
+		return { ...append(0), [op.kind === "malformed" ? op.field : "x"]: op.kind === "malformed" && op.field === "vertexDigest" ? "not-a-digest" : -1 };
+	};
+
+	test("random appends, duplicates, conflicts and malformed inputs", async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.array(operation, { minLength: 1, maxLength: 12 }), async (operations) => {
+				const root = await directory("differential");
+				const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+				const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, "remote.sqlite") });
+				try {
+					expect(await remote.installGenesis(material.install)).toEqual(await inline.installGenesis(material.install));
+					for (const op of operations) {
+						if (op.kind === "image") {
+							expect(await remote.readRetirementImage(selector)).toEqual(await inline.readRetirementImage(selector));
+							continue;
+						}
+						const expected = await inline.appendAccepted(input(op) as never);
+						const actual = await remote.appendAccepted(input(op) as never);
+						expect(actual).toEqual(expected);
+					}
+					expect(await remote.readRetirementImage(selector)).toEqual(await inline.readRetirementImage(selector));
+					expect(getterRuns).toBe(0); // neither path ran the caller's getter
+				} finally {
+					await inline.close();
+					await remote.close();
+				}
+			}),
+			{ numRuns: 25 }
+		);
+	});
+});
