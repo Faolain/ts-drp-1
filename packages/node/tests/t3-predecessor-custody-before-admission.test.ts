@@ -18,7 +18,12 @@ import { expect, it } from "vitest";
 const source = (path: string): ts.SourceFile =>
 	ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 
-/** The text of the single function (declaration or `const name = async (...) => {}`) with this name. */
+/**
+ * The text of the single function (declaration or `const name = async (...) => {}`) with this name.
+ * @param file - The parsed source file.
+ * @param name - The function's name.
+ * @returns The function's source text.
+ */
 function functionText(file: ts.SourceFile, name: string): string {
 	const found: string[] = [];
 	const visit = (node: ts.Node): void => {
@@ -38,7 +43,12 @@ function functionText(file: ts.SourceFile, name: string): string {
 	return found[0];
 }
 
-/** Position of the one occurrence of `needle` in `text`. */
+/**
+ * Position of the one occurrence of `needle` in `text`.
+ * @param text - The text searched.
+ * @param needle - The exact substring, which must occur exactly once.
+ * @returns Its index in `text`.
+ */
 function at(text: string, needle: string): number {
 	const first = text.indexOf(needle);
 	if (first < 0 || text.indexOf(needle, first + 1) >= 0) throw new Error(`expected one occurrence of ${needle}`);
