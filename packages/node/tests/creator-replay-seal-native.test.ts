@@ -401,8 +401,9 @@ describe("held census exact syntax and crypto facts", () => {
 			}
 		}
 		// Only each install's NEW rows reach the kernel (the first also proves that install's admission);
-		// each resolves its key before and after. Carried rows and other-anchor rows do neither.
-		expect({ kernel, resolutions }).toEqual({ kernel: Array(INSTALLS).fill(NEW), resolutions: Array(INSTALLS).fill(2 * NEW) });
+		// each resolves its key three times (the owner before, the kernel, the owner after). Carried rows and
+		// other-anchor rows do neither.
+		expect({ kernel, resolutions }).toEqual({ kernel: Array(INSTALLS).fill(NEW), resolutions: Array(INSTALLS).fill(3 * NEW) });
 	});
 	it("row 156: a fingerprint narrows candidates only; a forced collision still decides by the exact bytes", () => {
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { fingerprint: () => "collide" });
