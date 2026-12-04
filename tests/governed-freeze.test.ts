@@ -1,4 +1,3 @@
-/* eslint-disable import/no-unresolved */
 // Decision row 187: the governed freeze gate. "No broken states": an unpinned change to a protected file fails, a
 // pinned change whose policy change cites a decision row passes, and the production freeze jobs (artifact profile,
 // numeric determinism v1 + successor v2) run from the head and enforce exactly that.
