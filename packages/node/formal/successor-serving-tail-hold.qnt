@@ -23,6 +23,10 @@ module successorServingTailHold {
   //   "pendingHold"  serve at activation, but hold arrivals as the plane's pending ingress while
   //                  drainingPendingIngress is set. prospectiveCreatorRuntimeCensusOverhead refuses a creator
   //                  local append while drainingPendingIngress is set, so the creator's own moves fail.
+  //   "releaseAtFence"  option A, but the hold ends at the drain's fence instead of when readiness ends (mutant:
+  //                  rows are admitted while readiness runs; every invariant above noAdmissionBeforeReady holds).
+  //   "custodyAtStop"   option A, but the predecessor close keeps its source custody until its stop (mutant: the
+  //                  world the orphan T3 follow-up assumed; the code rules it out, see predCustody).
   //
   // Invariants:
   //   fenceCensusUnperturbed   no received row is admitted to, or retained as pending ingress on, the
@@ -42,6 +46,21 @@ module successorServingTailHold {
   //                            export ends the replaced serving's held responses). Fails on "answerReplaced".
   //   noRequestLost            every material request is held, waiting for the Writer's retry (row 72), served,
   //                            or returned to the Writer when the room stops (G23).
+  //   noAdmissionBeforeReady   no received row is admitted while the tail runs, before readiness ends (active,
+  //                            tail, readiness: the fence census and the row 51 readiness reservations). holdScope
+  //                            is only the converse; without this, a hold released at the fence passed safety.
+  //                            Fails on "releaseAtFence".
+  //   noAdmissionUnderPredecessorCustody  no received row is admitted while the predecessor close still holds its
+  //                            source custody. Fails on "custodyAtStop".
+  //
+  // The predecessor close (t3-release-order analysis, c7 f3cd7a25c; guard test
+  // packages/node/tests/t3-predecessor-custody-before-admission.test.ts): activateCreatorSuccessorLive joins the
+  // predecessor close's source custody (releaseCreatorCloseHeaderCustody) before it activates the successor plane
+  // and takes the hold, and terminalizes the predecessor close (releaseDependencies, lifecycle
+  // "successor-adopted") before it returns; the predecessor plane is deactivated before the hold is released.
+  // predCustody is therefore released in the activate step. performCreatorSuccessorAdoption releases the hold when
+  // readiness ends and only then runs predecessorClose.stop() (predecessorStop below): admitting a held row between
+  // the release and that stop is allowed (row 117), and is not part of the forbidden window.
   //
   // A failed tail resumes forward (G15, G17). Today a tail failure is the room's terminal failure
   // (performCreatorSuccessorAdoption: terminalFailure, shutdown): the hold is released with the plane and
@@ -84,6 +103,11 @@ module successorServingTailHold {
   var servedRequests: int
   var returnedRequests: int
   var answeredFromReplaced: bool
+  // The predecessor close: its source custody, whether its stop has run, and ghost flags for admissions.
+  var predCustody: bool
+  var predStopped: bool
+  var admittedBeforeReady: bool
+  var admittedUnderCustody: bool
 
   pure def tailRunning(p: str): bool = p == "active" or p == "tail" or p == "readiness"
   pure def increasing(l: List[int]): bool = l.indices().forall(i => i == 0 or l[i - 1] < l[i])
@@ -100,8 +124,11 @@ module successorServingTailHold {
   val servingOpenWhileTailRuns = (phase == "tail" or phase == "readiness") implies served
   val noAnswerFromReplaced = not(answeredFromReplaced)
   val noRequestLost = requests == heldRequests + retryingRequests + servedRequests + returnedRequests
+  val noAdmissionBeforeReady = not(admittedBeforeReady)
+  val noAdmissionUnderPredecessorCustody = not(admittedUnderCustody)
   val safety = fenceCensusUnperturbed and creatorOwnMovesAccepted and noLoss and order and poolBounded and holdScope and
-    noRollback and servedIsAdopted and noAnswerFromReplaced and noRequestLost
+    noRollback and servedIsAdopted and noAnswerFromReplaced and noRequestLost and noAdmissionBeforeReady and
+    noAdmissionUnderPredecessorCustody
 
   // Witnesses (expected violated: each path is reachable).
   val neverAdmittedAfterRelease = not(phase == "done" and length(admitted) >= 1)
@@ -113,6 +140,7 @@ module successorServingTailHold {
   val neverReturned = returned == 0
   val neverRequestServed = servedRequests == 0
   val neverRequestRetried = retryingRequests == 0
+  val neverAdmittedBeforePredecessorStop = not(phase == "done" and not(predStopped) and length(admitted) >= 1)
 
   action init = all {
     phase' = "sealed", served' = false, hold' = false, drainFlag' = false, activatedOnce' = false,
@@ -121,6 +149,7 @@ module successorServingTailHold {
     failures' = 0, resumed' = false,
     requests' = 0, heldRequests' = 0, retryingRequests' = 0, servedRequests' = 0, returnedRequests' = 0,
     answeredFromReplaced' = false,
+    predCustody' = true, predStopped' = false, admittedBeforeReady' = false, admittedUnderCustody' = false,
   }
 
   action keepRequests = all {
@@ -128,10 +157,18 @@ module successorServingTailHold {
     servedRequests' = servedRequests, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
   }
 
+  action keepAdmission = all { admittedBeforeReady' = admittedBeforeReady, admittedUnderCustody' = admittedUnderCustody }
+  action keepPred = all { predCustody' = predCustody, predStopped' = predStopped, keepAdmission }
+  // A received row is admitted in this step.
+  action noteAdmission = all {
+    predCustody' = predCustody, predStopped' = predStopped,
+    admittedBeforeReady' = (admittedBeforeReady or tailRunning(phase)),
+    admittedUnderCustody' = (admittedUnderCustody or predCustody),
+  }
   action keepRows = all { sent' = sent, pool' = pool, pendingOnPlane' = pendingOnPlane, admitted' = admitted, returned' = returned }
   action keepFlags = all {
     fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepPred,
   }
 
   // publishStaged: the successor generation is Adopted (durable).
@@ -142,13 +179,19 @@ module successorServingTailHold {
   }
 
   // Activation (with the projection). Option A takes the hold and opens serving in the same step: no
-  // arrival can reach the activated plane between them.
+  // arrival can reach the activated plane between them. The predecessor close's source custody is joined inside
+  // the activation (header custody before the plane activates, terminalizeSource before it returns): released
+  // here, except in the "custodyAtStop" mutant, where it lasts until the predecessor's stop.
   action activate(mode: str): bool = all {
     phase == "staged", phase' = "active", activatedOnce' = true,
     served' = (mode != "today"),
-    hold' = (mode == "fix" or mode == "answerReplaced" or mode == "pendingHold"),
+    hold' = (mode == "fix" or mode == "answerReplaced" or mode == "pendingHold" or mode == "releaseAtFence" or
+      mode == "custodyAtStop"),
     drainFlag' = (mode == "pendingHold"),
-    keepRows, keepFlags,
+    keepRows,
+    fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
+    predCustody' = (predCustody and mode == "custodyAtStop"), predStopped' = predStopped, keepAdmission,
     // Serving at activation exports the successor again: the replaced (seal's) serving's held responses end,
     // and the Writer's install retries them (row 72). "answerReplaced" answers them from the replaced serving.
     // Today the seal's serving keeps holding them until the adoption settles.
@@ -166,16 +209,17 @@ module successorServingTailHold {
     keepRequests,
   }
 
-  // The drain's fence quotes its complete census of the plane.
-  action fence = all {
+  // The drain's fence quotes its complete census of the plane. "releaseAtFence" (mutant) ends the hold here.
+  action fenceWith(mode: str): bool = all {
     phase == "tail", phase' = "readiness", fenceDone' = true,
     served' = served, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
     fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepPred,
     // Today: readiness takes its own hold (holdV3IngressForReadiness) as it starts.
-    hold' = (hold or not(served)),
+    hold' = if (mode == "releaseAtFence") false else (hold or not(served)),
     keepRequests,
   }
+  action fence = fenceWith("fix")
 
   // Readiness completes; the hold is released and serving opens if it was not open.
   action readinessDone = all {
@@ -187,6 +231,16 @@ module successorServingTailHold {
     heldRequests' = 0, servedRequests' = servedRequests + heldRequests, answeredFromReplaced' = answeredFromReplaced,
   }
 
+  // performCreatorSuccessorAdoption runs predecessorClose.stop() after the release: the old epoch's seal actor
+  // stops. A held row may be admitted before it (row 117); the predecessor close owns no plane and, outside
+  // "custodyAtStop", no source custody by then.
+  action predecessorStop = all {
+    phase == "done", not(predStopped), predStopped' = true, predCustody' = false, keepAdmission,
+    phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
+    fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepRequests,
+  }
+
   // A tail step fails: the room's terminal failure. The plane and its hold go; waiting rows go back to the
   // member as undelivered moves (it offers them again after the creator is back).
   action tailFail = all {
@@ -196,20 +250,23 @@ module successorServingTailHold {
     sent' = sent, admitted' = admitted, pool' = List(), pendingOnPlane' = List(),
     returned' = returned + length(pool) + length(pendingOnPlane),
     fenceDone' = false, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled,
+    writerInstalled' = writerInstalled, keepPred,
     // Serving closes with the terminal failure: a held request ends and the Writer's install retries it
     // against the reopened room (row 72).
     requests' = requests, heldRequests' = 0, retryingRequests' = retryingRequests + heldRequests,
     servedRequests' = servedRequests, returnedRequests' = returnedRequests, answeredFromReplaced' = answeredFromReplaced,
   }
   // The room reopens at the Adopted successor (never the predecessor) and runs its startup tail under the
-  // same hold.
+  // same hold. The reopened process has no predecessor close: no custody, nothing left to stop.
   action reopenForward(mode: str): bool = all {
     phase == "failed", phase' = "active", resumed' = true,
-    served' = served, hold' = (mode == "fix" or mode == "pendingHold"), drainFlag' = (mode == "pendingHold"),
+    served' = served,
+    hold' = (mode == "fix" or mode == "pendingHold" or mode == "releaseAtFence" or mode == "custodyAtStop"),
+    drainFlag' = (mode == "pendingHold"),
     activatedOnce' = activatedOnce, keepRows,
     fenceDone' = false, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
     writerInstalled' = writerInstalled, failures' = failures, keepRequests,
+    predCustody' = false, predStopped' = true, keepAdmission,
   }
 
   // The room stops at any point after activation: the hold is released and pooled rows go back to the
@@ -230,7 +287,7 @@ module successorServingTailHold {
     served, not(writerInstalled), phase != "closed", phase != "failed", writerInstalled' = true,
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
     fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, localRefused' = localRefused, localDuringTail' = localDuringTail,
-    failures' = failures, resumed' = resumed, keepRequests,
+    failures' = failures, resumed' = resumed, keepRequests, keepPred,
   }
 
   // A member row reaches the creator's successor plane. Under the hold it waits in the input pool (a full
@@ -242,15 +299,15 @@ module successorServingTailHold {
       writerInstalled, sent < MAXROWS, phase != "closed", phase != "failed",
       if (hold and mode == "pendingHold") all {
         pendingOnPlane' = pendingOnPlane.append(row), pool' = pool, admitted' = admitted,
-        fencePerturbed' = (fencePerturbed or not(fenceDone)),
+        fencePerturbed' = (fencePerturbed or not(fenceDone)), keepPred,
       } else if (hold) all {
         length(pool) < CAP, pool' = pool.append(row), pendingOnPlane' = pendingOnPlane, admitted' = admitted,
-        fencePerturbed' = fencePerturbed,
+        fencePerturbed' = fencePerturbed, keepPred,
       } else all {
         // Rows that waited go first (FIFO): a new row is admitted only when nothing waits.
         length(pool) == 0, length(pendingOnPlane) == 0,
         admitted' = admitted.append(row), pool' = pool, pendingOnPlane' = pendingOnPlane,
-        fencePerturbed' = (fencePerturbed or (tailRunning(phase) and not(fenceDone))),
+        fencePerturbed' = (fencePerturbed or (tailRunning(phase) and not(fenceDone))), noteAdmission,
       },
       sent' = row, returned' = returned,
       phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce,
@@ -270,7 +327,7 @@ module successorServingTailHold {
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce,
     fenceDone' = fenceDone, fencePerturbed' = (fencePerturbed or (tailRunning(phase) and not(fenceDone))),
     localRefused' = localRefused, localDuringTail' = localDuringTail,
-    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepRequests,
+    writerInstalled' = writerInstalled, failures' = failures, resumed' = resumed, keepRequests, noteAdmission,
   }
 
   // The creator's own move while the tail runs: a local append on the activated plane.
@@ -279,7 +336,7 @@ module successorServingTailHold {
     localRefused' = (localRefused or drainFlag), localDuringTail' = true,
     phase' = phase, served' = served, hold' = hold, drainFlag' = drainFlag, activatedOnce' = activatedOnce, keepRows,
     fenceDone' = fenceDone, fencePerturbed' = fencePerturbed, writerInstalled' = writerInstalled,
-    failures' = failures, resumed' = resumed, keepRequests,
+    failures' = failures, resumed' = resumed, keepRequests, keepPred,
   }
 
   // A Writer that has the offer asks the creator for the successor material before the successor is served:
@@ -308,14 +365,17 @@ module successorServingTailHold {
   }
 
   action stepWith(mode: str): bool = any {
-    publishStaged, activate(mode), tailStart, fence, readinessDone, tailFail, reopenForward(mode), stop,
-    writerInstall, writerSend(mode), drainWaiting, creatorLocalMove, writerRequest, writerRetry, finished,
+    publishStaged, activate(mode), tailStart, fenceWith(mode), readinessDone, predecessorStop, tailFail,
+    reopenForward(mode), stop, writerInstall, writerSend(mode), drainWaiting, creatorLocalMove, writerRequest, writerRetry,
+    finished,
   }
   action step = stepWith("fix")
   action stepToday = stepWith("today")
   action stepNoHold = stepWith("noHold")
   action stepPendingHold = stepWith("pendingHold")
   action stepAnswerReplaced = stepWith("answerReplaced")
+  action stepReleaseAtFence = stepWith("releaseAtFence")
+  action stepCustodyAtStop = stepWith("custodyAtStop")
 
   // Deterministic runs.
   run fixServesDuringTailTest =
@@ -354,4 +414,20 @@ module successorServingTailHold {
   run stopReturnsPooledRowsTest =
     init.then(publishStaged).then(activate("fix")).then(writerInstall).then(tailStart).then(writerSend("fix"))
       .then(stop).expect(safety and returned == 1 and not(hold))
+  // Row 117: a held row admitted after the release, before the predecessor close's stop, is safe.
+  run admitBeforePredecessorStopTest =
+    init.then(publishStaged).then(activate("fix")).then(writerInstall).then(tailStart).then(writerSend("fix"))
+      .then(fence).then(readinessDone).then(drainWaiting).then(predecessorStop)
+      .expect(safety and admitted == [1] and predStopped and not(predCustody))
+  // The gap this closes: a hold ended at the fence admits while readiness runs, and every other invariant holds.
+  run releaseAtFenceViolatesTest =
+    init.then(publishStaged).then(activate("releaseAtFence")).then(writerInstall).then(tailStart)
+      .then(writerSend("releaseAtFence")).then(fenceWith("releaseAtFence")).then(drainWaiting)
+      .expect(not(noAdmissionBeforeReady) and fenceCensusUnperturbed and noLoss and order and holdScope and
+        phase == "readiness")
+  // The world the orphan T3 follow-up assumed: custody until the stop makes row 117's release order unsafe.
+  run custodyAtStopViolatesTest =
+    init.then(publishStaged).then(activate("custodyAtStop")).then(writerInstall).then(tailStart)
+      .then(writerSend("custodyAtStop")).then(fence).then(readinessDone).then(drainWaiting)
+      .expect(not(noAdmissionUnderPredecessorCustody) and noAdmissionBeforeReady)
 }
