@@ -35,7 +35,9 @@ module projectionFold {
 
   var mode: str
   var base: int
-  var ops: Set[(int, int)]        // accepted (key, value)
+  // Accepted ops as a total function over KEYS: the value at a key, 0 when no op holds that key. A fixed-domain
+  // function keeps the fold straight-line for Apalache (a set of pairs makes it fold over a symbolic set).
+  var ops: int -> int
   var s: int
   var lastKey: int
   var applies: int
@@ -47,14 +49,15 @@ module projectionFold {
   pure def apply(st: int, v: int): int = if (refused(st, v)) st else (st * 3 + v) % MOD
   pure def applyKeeping(st: int, v: int): int = (st * 3 + v) % MOD
   pure def applyAs(keeping: bool, st: int, v: int): int = if (keeping) applyKeeping(st, v) else apply(st, v)
-  // Fold in key order over the bounded key range (Apalache-encodable). Keys are unique, so each key matches at most
-  // one op and the inner set fold is order-free.
-  pure def foldFrom(b: int, os: Set[(int, int)], keeping: bool): int =
-    range(1, 5).foldl(b, (st, k) => os.fold(st, (acc, o) => if (o._1 == k) applyAs(keeping, acc, o._2) else acc))
+  // Fold in key order over the bounded key range: one straight-line step per key that holds an op.
+  pure val NONE: int -> int = KEYS.mapBy(_ => 0)
+  pure def count(os: int -> int): int = KEYS.filter(k => os.get(k) > 0).size()
+  pure def foldFrom(b: int, os: int -> int, keeping: bool): int =
+    range(1, 5).foldl(b, (st, k) => if (os.get(k) > 0) applyAs(keeping, st, os.get(k)) else st)
   def full: int = foldFrom(base, ops, false)
 
   action initWith(m: str): bool = all {
-    mode' = m, base' = 7, ops' = Set(), s' = 7, lastKey' = 0, applies' = 0, budget' = 0, epoch' = 0,
+    mode' = m, base' = 7, ops' = NONE, s' = 7, lastKey' = 0, applies' = 0, budget' = 0, epoch' = 0,
   }
   action init = initWith("fix")
   action initFull = initWith("full")
@@ -65,8 +68,9 @@ module projectionFold {
   action initCarryAcrossEpoch = initWith("carryAcrossEpoch")
 
   action acceptWith(k: int, v: int): bool = all {
-    ops.size() < MAX_MOVES, not(ops.exists(o => o._1 == k)),
-    val nextOps = ops.union(Set((k, v)))
+    count(ops) < MAX_MOVES, ops.get(k) == 0,
+    val nextOps = ops.set(k, v)
+    val nextCount = count(ops) + 1
     val keeping = mode == "keepRefused"
     val inOrder = k > lastKey
     // The room folds only an in-order op whose step does not refuse; keepRefused never sees the refusal.
@@ -75,14 +79,14 @@ module projectionFold {
     all {
       ops' = nextOps,
       lastKey' = if (k > lastKey) k else lastKey,
-      if (mode == "full") all { s' = foldFrom(base, nextOps, false), applies' = applies + nextOps.size() }
+      if (mode == "full") all { s' = foldFrom(base, nextOps, false), applies' = applies + nextCount }
       else if (folds) all { s' = applyAs(keeping, s, v), applies' = applies + 1 }
-      else if (inOrder) all { s' = foldFrom(base, nextOps, keeping), applies' = applies + 1 + nextOps.size() }
+      else if (inOrder) all { s' = foldFrom(base, nextOps, keeping), applies' = applies + 1 + nextCount }
       else if (mode == "missOp") all { s' = s, applies' = applies }
       else if (mode == "appendLate") all { s' = applyAs(keeping, s, v), applies' = applies + 1 }
-      else if (mode == "baseTwice") all { s' = foldFrom(s, nextOps, keeping), applies' = applies + nextOps.size() }
-      else all { s' = foldFrom(base, nextOps, keeping), applies' = applies + nextOps.size() },
-      budget' = if (folds) budget + 1 else if (inOrder) budget + 1 + nextOps.size() else budget + nextOps.size(),
+      else if (mode == "baseTwice") all { s' = foldFrom(s, nextOps, keeping), applies' = applies + nextCount }
+      else all { s' = foldFrom(base, nextOps, keeping), applies' = applies + nextCount },
+      budget' = if (folds) budget + 1 else if (inOrder) budget + 1 + nextCount else budget + nextCount,
     },
     mode' = mode, base' = base, epoch' = epoch,
   }
@@ -91,7 +95,7 @@ module projectionFold {
   // An epoch change: a new authenticated base, no current-epoch ops, and the carry cleared.
   action newEpochWith(b: int): bool = all {
     epoch < 1,
-    base' = b, ops' = Set(), lastKey' = 0, epoch' = epoch + 1,
+    base' = b, ops' = NONE, lastKey' = 0, epoch' = epoch + 1,
     s' = if (mode == "carryAcrossEpoch") s else b,
     applies' = applies, budget' = budget, mode' = mode,
   }
@@ -107,10 +111,10 @@ module projectionFold {
   val safety = incEqualsFull and applyBounded
 
   // Witnesses (each must be reachable in fix mode): a fold step, a late replay, a refused step, an epoch change.
-  val foldedThree = ops.size() >= 3 and applies == ops.size()
-  val lateReplayed = ops.exists(o => o._1 < lastKey) and applies > ops.size()
-  val refusedDropped = ops.exists(o => o._2 == 2) and s == full and foldFrom(base, ops, true) != full
-  val epochChanged = epoch == 1 and base != 7 and ops.size() >= 1
+  val foldedThree = count(ops) >= 3 and applies == count(ops)
+  val lateReplayed = KEYS.exists(k => ops.get(k) > 0 and k < lastKey) and applies > count(ops)
+  val refusedDropped = KEYS.exists(k => ops.get(k) == 2) and s == full and foldFrom(base, ops, true) != full
+  val epochChanged = epoch == 1 and base != 7 and count(ops) >= 1
 
   run fixInOrderTest = init.then(acceptWith(1, 1)).then(acceptWith(2, 2)).then(acceptWith(3, 1))
     .expect(incEqualsFull and applies == 3 and applyBounded)
