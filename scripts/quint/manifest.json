@@ -648,6 +648,110 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/verified-vertex-carry.qnt",
+			"modules": [
+				{
+					"main": "verifiedVertexCarry",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"noCarry",
+								"noCarryAfterInstall",
+								"noShortCircuit",
+								"noFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoAnchor",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoParams",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoAcl",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyAclEpochLabel",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoCustodyRecheck",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAcrossReopen",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoProvenAdmission",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/prepare-turn-census-checks.qnt",
 			"modules": [
 				{
