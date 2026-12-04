@@ -11,13 +11,13 @@ import {
 import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { DRPError } from "@ts-drp/errors";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "./internal/owned-signing-request.js";
+import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 import {
 	adoptSharedState,
 	assertPlainDataState,
 	deepFreezePlainData,
 	isAdoptedSharedState,
 } from "./internal/shared-state.js";
-import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 import {
@@ -3321,7 +3321,8 @@ export function applyPreparedBlueprintOperationShared(
 	const runtimeState =
 		runtime !== null && typeof runtime === "object" ? preparedBlueprintRuntimes.get(runtime) : undefined;
 	if (runtimeState?.sharedState !== true) return applyPreparedBlueprintOperation(input);
-	if (!sharedBlueprintDebug()) return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
+	if (!sharedBlueprintDebug())
+		return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
 	let shared: PreparedBlueprintOperationResult | undefined, sharedError: unknown;
 	try {
 		shared = applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;

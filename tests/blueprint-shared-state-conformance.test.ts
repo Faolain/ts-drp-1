@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
@@ -9,6 +6,8 @@ import {
 	applyPreparedBlueprintOperationShared,
 	applyPreparedBlueprintOperationToCanonicalState,
 } from "@ts-drp/protocol-v3/blueprint-application";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // Row 183, owner decision #32, "no broken states" condition 4: every artifact the repository ships that declares the
@@ -20,7 +19,11 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const SHARED_STATE = "ecmascript-2024-sync-shared-state-v1";
-/** Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat). */
+/**
+ * Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat).
+ * @param value - Hex or base64 material text.
+ * @returns The bytes.
+ */
 const materialBytes = (value: string): Uint8Array =>
 	Uint8Array.from(/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64"));
 const SKIP = new Set(["node_modules", "dist", ".git", ".logs", ".pnpm-store", "coverage", "_apalache-out"]);

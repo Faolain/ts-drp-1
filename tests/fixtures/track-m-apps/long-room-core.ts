@@ -345,14 +345,12 @@ async function applicationFor(
 	// Row 183: "shared" measures v6, the v5 rules under the shared-state runtime profile, which the
 	// shipped Chat now signs into new rooms.
 	const catalogs = openShippingChatCatalogs();
-	const { catalog, blueprintDigest } =
-		chatFormat === "lifetime"
-			? catalogs.lifetime
-			: chatFormat === "shared"
-			? catalogs.shared
-			: chatFormat === "shares"
-			? catalogs.shares
-			: catalogs.window;
+	const { catalog, blueprintDigest } = {
+		lifetime: catalogs.lifetime,
+		shared: catalogs.shared,
+		shares: catalogs.shares,
+		window: catalogs.window,
+	}[chatFormat];
 	const chat = await createShippingV3ChatApplication({
 		catalog,
 		blueprintDigest,
@@ -458,15 +456,13 @@ function appRolloverPolicy(
 	hooks: V3RoomRolloverHooks
 ): V3RoomRolloverPolicy {
 	const chat = app === "chat";
+	const shares = context.chatFormat === "shares" || context.chatFormat === "shared";
 	const shipped =
 		app === "canvas"
 			? CANVAS_ROLLOVER_BUDGET
 			: app === "grid"
 			? GRID_ROLLOVER_BUDGET
-			: shippingChatRolloverBudget({
-					objectId: context.objectId,
-					shares: context.chatFormat === "shares" || context.chatFormat === "shared",
-			  });
+			: shippingChatRolloverBudget({ objectId: context.objectId, shares });
 	return createV3RoomRolloverPolicy({
 		role,
 		budget: context.override ?? shipped,

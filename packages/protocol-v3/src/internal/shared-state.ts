@@ -84,7 +84,11 @@ const KEY_BYTES = new Map<string, Uint8Array>();
 const KEY_BYTES_LIMIT = 8192;
 const encoder = new TextEncoder();
 
-/** A key's canonical encoding (string tag, LEB128 UTF-8 length, UTF-8), which orders an object's entries. */
+/**
+ * A key's canonical encoding (string tag, LEB128 UTF-8 length, UTF-8), which orders an object's entries.
+ * @param key - An object key.
+ * @returns Its canonical encoding (cached).
+ */
 function keyBytes(key: string): Uint8Array {
 	const cached = KEY_BYTES.get(key);
 	if (cached !== undefined) return cached;
@@ -107,7 +111,9 @@ function keyBytes(key: string): Uint8Array {
 function compareKeyBytes(left: Uint8Array, right: Uint8Array): number {
 	const length = Math.min(left.byteLength, right.byteLength);
 	for (let index = 0; index < length; index++) {
-		if (left[index] !== right[index]) return left[index]! < right[index]! ? -1 : 1;
+		const a = left[index] ?? 0;
+		const b = right[index] ?? 0;
+		if (a !== b) return a < b ? -1 : 1;
 	}
 	return left.byteLength - right.byteLength;
 }
@@ -231,9 +237,14 @@ function brand<T extends object>(node: T, metrics: Metrics, state: Adoption): T 
 	return node;
 }
 
-/** A fresh adopted copy of an adopted subtree (for a second place that holds it). */
+/**
+ * A fresh adopted copy of an adopted subtree (for a second place that holds it).
+ * @param node - An adopted node.
+ * @param state - The adoption in progress.
+ * @returns The adopted copy.
+ */
 function copyAdopted(node: object, state: Adoption): object {
-	const metrics = adopted.get(node)!;
+	const metrics = metricsOf(node);
 	if (Array.isArray(node)) {
 		const copy = node.map((child: unknown) =>
 			child !== null && typeof child === "object" ? copyAdopted(child, state) : child
@@ -248,6 +259,16 @@ function copyAdopted(node: object, state: Adoption): object {
 	return brand(copy, metrics, state);
 }
 
+/**
+ * @param node - A node known to be adopted.
+ * @returns Its adoption metrics.
+ */
+function metricsOf(node: object): Metrics {
+	const metrics = adopted.get(node);
+	if (metrics === undefined) throw new TypeError("shared state node is not adopted");
+	return metrics;
+}
+
 function childrenOf(node: object): unknown[] {
 	return Array.isArray(node) ? node : Object.values(node);
 }
@@ -256,6 +277,7 @@ function childrenOf(node: object): unknown[] {
  * Keeps the adopted result a tree: every kept node after its first place, and every kept node that lies inside another
  * kept node, is replaced by a copy. A kept node can only lie inside a taller one, and every node on the way down to it
  * is taller than it, so the search descends only into children taller than the shortest kept node.
+ * @param state - The adoption in progress.
  */
 function separateKept(state: Adoption): void {
 	if (state.kept.length < 2) return;
@@ -265,7 +287,7 @@ function separateKept(state: Adoption): void {
 	for (const occurrence of state.kept) {
 		if (seen.has(occurrence.node)) replace.add(occurrence);
 		else seen.add(occurrence.node);
-		const height = adopted.get(occurrence.node)!.height;
+		const height = metricsOf(occurrence.node).height;
 		if (height < shortest) shortest = height;
 	}
 	const inside = new Set<object>();
@@ -273,10 +295,10 @@ function separateKept(state: Adoption): void {
 		for (const child of childrenOf(node)) {
 			if (child === null || typeof child !== "object") continue;
 			if (seen.has(child)) inside.add(child);
-			if (adopted.get(child)!.height > shortest) search(child);
+			if (metricsOf(child).height > shortest) search(child);
 		}
 	};
-	for (const node of seen) if (adopted.get(node)!.height > shortest) search(node);
+	for (const node of seen) if (metricsOf(node).height > shortest) search(node);
 	for (const occurrence of state.kept) if (inside.has(occurrence.node)) replace.add(occurrence);
 	for (const occurrence of replace) {
 		(occurrence.parent as Record<string | number, unknown>)[occurrence.key] = copyAdopted(occurrence.node, state);

@@ -294,7 +294,12 @@ function sharesCaptureMemo(messages: readonly ShippingChatMessage[]): SharesCapt
 	sharesCaptureMemos.set(messages, memo);
 	return memo;
 }
-/** Whether an untrusted share record equals a captured one field by field; a malformed record is not equal. */
+/**
+ * Whether an untrusted share record equals a captured one field by field; a malformed record is not equal.
+ * @param value - Untrusted share record.
+ * @param captured - A captured share record.
+ * @returns Whether they are equal.
+ */
 function sameShares(value: unknown, captured: ShippingChatShares): boolean {
 	let capacity: Readonly<Record<string, unknown>>;
 	let allocations: readonly unknown[];
@@ -319,8 +324,14 @@ function sameShares(value: unknown, captured: ShippingChatShares): boolean {
 			Reflect.ownKeys(value).length !== value.length + 1
 		)
 			return false;
-		const known = captured.allocations[index]!;
-		return value.length === 3 && value[0] === known[0] && value[1] === known[1] && value[2] === known[2];
+		const known = captured.allocations[index];
+		return (
+			known !== undefined &&
+			value.length === 3 &&
+			value[0] === known[0] &&
+			value[1] === known[1] &&
+			value[2] === known[2]
+		);
 	});
 }
 const emptySharesBytesByCapacity = new WeakMap<ShippingChatShares, number>();
@@ -368,11 +379,17 @@ export function continueShippingChatSharesCapture(
 		const captured = captureSharesMessage(row);
 		const index = memo.byIdentity.get(identityOf(captured));
 		const known = index === undefined ? undefined : prior.messages[index];
+		const knownSize = index === undefined ? undefined : memo.sizes[index];
 		let message: ShippingChatMessage;
 		let size: number;
-		if (known !== undefined && known.displayTimeMs === captured.displayTimeMs && known.text === captured.text) {
+		if (
+			known !== undefined &&
+			knownSize !== undefined &&
+			known.displayTimeMs === captured.displayTimeMs &&
+			known.text === captured.text
+		) {
 			message = known;
-			size = memo.sizes[index!]!;
+			size = knownSize;
 		} else {
 			const bytes = encodeCanonical(captured);
 			message = captureSharesMessage(decodeCanonical(bytes));

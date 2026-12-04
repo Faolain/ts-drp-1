@@ -1,10 +1,8 @@
+import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-
 import { afterAll, describe, expect, it } from "vitest";
-
-import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 
 import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
@@ -63,7 +61,11 @@ const KINDS = ["artifact.mjs", "lint.bin", "package.bin"] as const;
 type Kind = (typeof KINDS)[number];
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
-/** Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat). */
+/**
+ * Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat).
+ * @param value - Hex or base64 material text.
+ * @returns The bytes.
+ */
 const materialBytes = (value: string): Uint8Array =>
 	Uint8Array.from(/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64"));
 const scratch = mkdtempSync(join(tmpdir(), "blueprint-runtime-profile-rebuild-"));

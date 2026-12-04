@@ -1,8 +1,4 @@
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-
-import { openTrustedBlueprintCatalogBytes, type TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
+import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
@@ -10,16 +6,19 @@ import {
 	applyPreparedBlueprintOperationShared,
 	applyPreparedBlueprintOperationToCanonicalState,
 } from "@ts-drp/protocol-v3/blueprint-application";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "../examples/chat/src/chat-catalogs.js";
 import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
+import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 import {
 	adoptSharedState,
 	assertPlainDataState,
 	isAdoptedSharedState,
 } from "../packages/protocol-v3/src/internal/shared-state.js";
-import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 
 // Row 183 (owner decisions #30, #32; standing rule #28): the shared-state runtime profile.
 //   - An older build meets a v6 artifact only through a catalog, and refuses it there (condition 2).

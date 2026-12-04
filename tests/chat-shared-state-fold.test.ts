@@ -61,6 +61,8 @@ afterEach(() => {
 /**
  * Canonical encode calls and bytes while one message is folded into a window of `size` messages, and the window's
  * own canonical size.
+ * @param size - The window's message count.
+ * @returns Encode calls, bytes encoded, and the window's canonical size.
  */
 async function foldWork(size: number): Promise<{ encodes: number; bytes: number; stateBytes: number }> {
 	const app = await application(newRoom);
