@@ -10,7 +10,8 @@
  * - compared: carried rows compared by identity (the fold's prefix check);
  * - tail: new vertices the carried order appended;
  * - rebuilt: stages that fell back to the full ordering while a carry was held;
- * - crossChecked: debug full orderings compared with the carried one.
+ * - crossChecked: debug full orderings compared with the carried one;
+ * - diverged: debug cross-checks that found a difference (each then throws and refuses the move).
  */
 export type RoomOrderWorkKind =
 	| "ordered"
@@ -20,7 +21,8 @@ export type RoomOrderWorkKind =
 	| "compared"
 	| "tail"
 	| "rebuilt"
-	| "crossChecked";
+	| "crossChecked"
+	| "diverged";
 
 let sink: ((kind: RoomOrderWorkKind, items: number) => void) | undefined;
 

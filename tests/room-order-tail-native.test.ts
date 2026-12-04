@@ -29,8 +29,11 @@ const KINDS: readonly RoomOrderWorkKind[] = [
 	"tail",
 	"rebuilt",
 	"crossChecked",
+	"diverged",
 ];
 const zero = (): Work => Object.fromEntries(KINDS.map((kind) => [kind, 0])) as Work;
+// Every note of the current test, across all moves (a refused move ends play before its row is pushed).
+let totals = zero();
 // The work that scales with the epoch when the room re-orders it (tail, rebuilt and crossChecked are events).
 const orderWork = (work: Work): number =>
 	work.ordered + work.validated + work.copied + work.expanded + work.compared;
@@ -52,10 +55,12 @@ afterEach(async () => {
  * @returns Per-round work.
  */
 async function play(moves: number, concurrent = false): Promise<Work[]> {
+	totals = zero();
 	const perMove: Work[] = [];
 	let current = zero();
 	installRoomOrderWorkSink((kind, items) => {
 		current[kind] += items;
+		totals[kind] += items;
 	});
 	const fixture = await readinessHoldRoom({});
 	const creator = await fixture.open(0);
@@ -108,6 +113,7 @@ it("an in-order move's order work stays flat as the epoch grows", async () => {
 		expect(orderWork(work), label).toBeLessThanOrEqual(12);
 		expect(work.tail, label).toBe(2);
 		expect(work.rebuilt, label).toBe(0);
+		expect(work.diverged, label).toBe(0);
 	}
 	expect(mean(late), `early ${mean(early)} late ${mean(late)}`).toBe(mean(early));
 }, 600_000);
@@ -140,5 +146,8 @@ it("in debug mode a carried order that appends a vertex ranked before its tail r
 	priorDebug = process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
 	process.env.TS_DRP_DEBUG_PROJECTION_FOLD = "1";
 	roomOrderTailFaults.tailOnly = true;
-	await expect(play(6, true)).rejects.toThrow(/order tail diverged/u);
+	// The receiving peer's cross-check throws inside its admitted-vertex sink, so the move is never admitted there and
+	// the delivery fails; the sink's diverged note names why.
+	await expect(play(6, true)).rejects.toThrow();
+	expect(totals.diverged, JSON.stringify(totals)).toBeGreaterThanOrEqual(1);
 }, 600_000);

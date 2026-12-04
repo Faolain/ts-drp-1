@@ -5184,8 +5184,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			full.some((vertex, index) => hex(vertex.digest) !== expected[index]) ||
 			fullRows.length !== expectedRows.length ||
 			fullRows.some((row, index) => row !== expectedRows[index])
-		)
+		) {
+			noteRoomOrderWork("diverged", 1);
 			throw new Error("v3 room order tail diverged from the full ordering");
+		}
 	};
 	/**
 	 * P3: the lineage the room validated with its last full ordering of the active plane, or undefined. Called
