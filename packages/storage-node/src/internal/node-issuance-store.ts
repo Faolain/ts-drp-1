@@ -1117,7 +1117,9 @@ class NodeIssuanceImplementation {
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
 		this.#filename = filename;
-		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session);
+		// Without a disposable session it reuses its idle private connection instead of opening one per move (delta
+		// C1, formal/native-read-reservation-session-reuse.qnt); a session-bound owner opens fresh.
+		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	}
 
 	// True while this store's native read reservation is held: the WAL writer lock excludes every
