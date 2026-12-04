@@ -208,10 +208,10 @@ it("no other connection can commit to the AHE file while the hold is open (the e
 	}
 });
 
-it("a hold whose native transaction is lost proves nothing: the next read reads the revision and sees a foreign commit", async () => {
+it("a hold whose native transaction is lost proves nothing: the next check reads the revision and sees a foreign commit", async () => {
 	const filename = file();
 	const store = open(filename);
-	const head = await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
+	await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
 	let lastImmediate: DatabaseSync | undefined;
 	const originalExec = DatabaseSync.prototype.exec;
 	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
@@ -219,32 +219,29 @@ it("a hold whose native transaction is lost proves nothing: the next read reads 
 		return originalExec.call(this, sql);
 	};
 	let hold: NativeReadReservation | undefined;
+	const raw = new DatabaseSync(filename);
 	try {
 		hold = await store.acquireNativeReadReservation({ objectId: OBJECT });
 		const leaseConnection = lastImmediate;
 		expect(leaseConnection).toBeDefined();
-		const before = await roleRead(store);
-		expect(JSON.parse(JSON.stringify(before.head))).toMatchObject({ generationId: generation("a") });
-		await before.release();
+		const reader = await roleRead(store);
+		expect(must(await reader.checkCurrency())).toEqual({ kind: "current" });
 		originalExec.call(leaseConnection!, "ROLLBACK");
-		const producer = createSqliteAheDurableStore({ filename }) as Store;
-		try {
-			await adopt(producer, generation("b"), head);
-		} finally {
-			await producer.close();
-		}
+		// The writer lock is gone: a foreign connection commits (an unreferenced blob: the role image is unchanged).
+		const stray = new TextEncoder().encode("stray blob");
+		raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(stray)), stray);
 		const revisions = revisionCounter();
-		let after: AheBoundedRecoveryRoleRead;
 		try {
-			after = await roleRead(store);
+			// Without a proven open hold the check reads the revision, finds it moved and takes the whole read.
+			expect(must(await reader.checkCurrency())).toEqual({ kind: "current" });
 		} finally {
 			revisions.stop();
 		}
 		expect(revisions.count()).toBeGreaterThan(0);
-		expect(JSON.parse(JSON.stringify(after.head))).toMatchObject({ generationId: generation("b") });
-		await after.release();
+		await reader.release();
 	} finally {
 		DatabaseSync.prototype.exec = originalExec;
+		raw.close();
 		await hold?.release().catch(() => undefined);
 	}
 });
