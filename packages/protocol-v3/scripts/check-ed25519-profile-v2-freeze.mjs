@@ -277,8 +277,10 @@ function git(args) {
 
 function readRevisionFile(revision, path) {
 	try {
+		// The corpus's sign.input vectors are 2.4 MB: past execFileSync's default 1 MiB buffer.
 		return execFileSync("git", ["show", `${revision}:${path}`], {
 			cwd: repositoryRoot,
+			maxBuffer: 256 * 1024 * 1024,
 			stdio: ["ignore", "pipe", "ignore"],
 		});
 	} catch {
