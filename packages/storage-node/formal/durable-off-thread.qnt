@@ -500,7 +500,7 @@ module durableOffThreadInterleave {
 
   type W = { holders: Set[int], releasing: Set[int], inbox: List[(str, int)], parked: List[int],
              journal: Set[int], granted: List[int], arrived: List[int] }
-  type Obs = { busy: bool, appendBusy: bool, slept: bool, torn: bool, lost: bool, nestedBusy: bool, nestedLate: bool }
+  type Obs = { busy: bool, appendBusy: bool, slept: bool, torn: bool, lost: bool, nestedBusy: bool, nestedLate: bool, borrowed: bool }
 
   var mode: str
   var w: W
@@ -520,17 +520,23 @@ module durableOffThreadInterleave {
     phase' = IDS.mapBy(_ => "idle"),
     reply' = IDS.mapBy(_ => ""),
     foreignSince' = FLOWS.mapBy(_ => false),
-    obs' = { busy: false, appendBusy: false, slept: false, torn: false, lost: false, nestedBusy: false, nestedLate: false },
+    obs' = { busy: false, appendBusy: false, slept: false, torn: false, lost: false, nestedBusy: false, nestedLate: false, borrowed: false },
   }
   action init = initWith("fifoOwned")
   action initFifo = initWith("fifo")
+  action initFifoBorrow = initWith("fifoBorrow")
+  action initFifoBorrowMissed = initWith("fifoBorrowMissed")
   action initInline = initWith("inline")
   action initBusy = initWith("busy")
   action initTimedWait = initWith("timedWait")
   action initGrantEarly = initWith("grantEarly")
 
-  pure def queued(m: str): bool = m == "timedWait" or m == "fifo" or m == "fifoOwned" or m == "grantEarly"
-  pure def gatedWrites(m: str): bool = m == "fifo" or m == "fifoOwned" or m == "grantEarly"
+  pure def strictFifo(m: str): bool = m == "fifo" or m == "fifoOwned" or m == "fifoBorrow" or m == "fifoBorrowMissed"
+  pure def queued(m: str): bool = m == "timedWait" or m == "grantEarly" or strictFifo(m)
+  pure def gatedWrites(m: str): bool = m == "grantEarly" or strictFifo(m)
+  // fifoBorrow: the hold is an explicit handle the holder passes down; a nested need borrows it and never
+  // acquires again (no message, no worker knowledge of flows). fifoBorrowMissed: one path still re-acquires.
+  pure def borrows(m: str, n: int): bool = m == "fifoBorrow" or (m == "fifoBorrowMissed" and n == 21)
 
   // ---- base: the whole hold, or the whole append, is one job --------------------------------------
   // A nested acquisition inside the hold meets the owner's single slot: refused at once (the base's form).
@@ -558,7 +564,14 @@ module durableOffThreadInterleave {
   action appendStart(a: int): bool = all { mode != "inline", phase.get(a) == "idle", post(a, "app", "appWait") }
   // While it holds, a flow acquires the same journal again (creator-close: the seal hold, then the maintenance
   // proof's own journal reservation); it waits for that answer before it releases.
-  action nestedStart(n: int): bool = all { mode != "inline", phase.get(n) == "idle", phase.get(parentOf(n)) == "chkWait", post(n, "acq", "acqWait") }
+  action nestedStart(n: int): bool = all {
+    mode != "inline", phase.get(n) == "idle", phase.get(parentOf(n)) == "chkWait",
+    if (borrows(mode, n)) all {
+      // The borrowed view runs under the parent's native hold; its release leaves that hold to the parent.
+      phase' = phase.set(n, "done"), obs' = obs.with("borrowed", true),
+      w' = w, reply' = reply, foreignSince' = foreignSince, mode' = mode,
+    } else post(n, "acq", "acqWait"),
+  }
 
   // The room's continuation after a reply: the next journal await, or the end of the flow.
   action handle(i: int): bool = all {
@@ -698,6 +711,7 @@ module durableOffThreadInterleave {
   val interleaveSafety = and { singleHolder, exclusionHolds, noRoomBusy, workerNeverSleeps, fifoOrder, noSelfWait, nestedRefusedAtOnce, not(obs.lost) }
 
   val allDone = IDS.forall(i => phase.get(i) == "done")
+  val borrowedWitness = obs.borrowed and allDone
   val bothFlowsHeldWitness = w.granted.length() >= 2 and FLOWS.forall(f => w.granted.indices().exists(j => w.granted[j] == f))
   val appendParkedWitness = w.parked.indices().exists(j => APPENDS.contains(w.parked[j]))
   val allDoneWitness = allDone and w.journal.contains(11) and w.journal.contains(12)
@@ -731,6 +745,12 @@ module durableOffThreadInterleave {
   run fifoOwnedNestedRefusedTest = init.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21)).then(wReceive)
     .then(wReceive).then(handle(21)).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
     .expect(obs.nestedBusy and phase.get(1) == "done" and interleaveSafety)
+  // The fix: the nested need borrows the holder's handle; the one-path-missed mutant still self-waits.
+  run fifoBorrowNestedTest = initFifoBorrow.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21))
+    .then(wReceive).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
+    .expect(obs.borrowed and phase.get(1) == "done" and phase.get(21) == "done" and interleaveSafety)
+  run fifoBorrowMissedSelfWaitTest = initFifoBorrowMissed.then(flowStart(2)).then(wReceive).then(handle(2)).then(nestedStart(22))
+    .then(wReceive).then(wReceive).expect(not(noSelfWait))
   run grantEarlyTwoHoldersTest = initGrantEarly.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2))
     .then(wReceive).then(wReceive).then(handle(1)).then(wReceive).then(wGrant).expect(not(singleHolder))
 }

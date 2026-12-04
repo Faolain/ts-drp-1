@@ -12097,6 +12097,8 @@
 						"fifoNestedSelfWaitTest",
 						"timedWaitNestedLateTest",
 						"fifoOwnedNestedRefusedTest",
+						"fifoBorrowNestedTest",
+						"fifoBorrowMissedSelfWaitTest",
 						"grantEarlyTwoHoldersTest"
 					],
 					"checks": [
@@ -12190,15 +12192,38 @@
 							"claim": "af8f6dcb9's bounded wait refuses the holder's nested acquisition only after the busy budget expired (a 1000 ms stall the base never had)"
 						},
 						{
+							"kind": "hold",
+							"init": "initFifoBorrow",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"witnesses": [
+								"borrowedWitness",
+								"bothFlowsHeldWitness",
+								"appendParkedWitness"
+							],
+							"maxSteps": 30,
+							"claim": "the fix (coordinator ruling 2026-12-04, option C): a per-store strict FIFO of holds and writes in the worker, and the hold as an explicit handle the holder passes down; a nested need borrows it, never acquires again. No oracle, no timer: every interleaving property holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoBorrowMissed",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 30,
+							"claim": "one nested path still re-acquires instead of borrowing: it waits behind its own hold"
+						},
+						{
 							"kind": "verify",
-							"init": "init",
+							"init": "initFifoBorrow",
 							"invariants": [
 								"interleaveSafety"
 							],
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "the fifoOwned oracle keeps interleaveSafety to 12 steps"
+							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps"
 						}
 					]
 				}
