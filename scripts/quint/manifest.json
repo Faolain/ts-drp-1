@@ -8167,6 +8167,74 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/issuance-own-phase-rows.qnt",
+			"modules": [
+				{
+					"main": "issuanceOwnPhaseRows",
+					"step": "step",
+					"tests": [
+						"fixCleanIssueReadsOnceTest",
+						"fixPlansCarriedTest",
+						"fixForeignCommitRefusesTest",
+						"fixSchemaChangeRefusesTest",
+						"fixExtraOwnWriteRefusesTest",
+						"fullReadsEveryPhaseTest",
+						"noDataVersionCarriesForeignTest",
+						"noCountCheckCarriesOwnExtraTest",
+						"noDeltaChargesStaleLineageTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDataVersion",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCountCheck",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDelta",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/received-quarantine-supersede.qnt",
 			"modules": [
 				{
