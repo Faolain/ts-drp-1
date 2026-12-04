@@ -142,25 +142,33 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 		return originalPrepare.call(this, sql);
 	});
-	// The lease's private connection: the last one to run BEGIN IMMEDIATE before an acquisition returns.
+	// The lease's private connection: the last one to run BEGIN IMMEDIATE before an acquisition returns. node:sqlite
+	// defines isTransaction on each connection (an own accessor), so the lease's reads are counted on that connection.
 	let lastImmediate: DatabaseSync | undefined, leaseConnection: DatabaseSync | undefined;
+	const counted = new Map<DatabaseSync, PropertyDescriptor>();
 	const originalExec = DatabaseSync.prototype.exec;
 	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
-		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
+			lastImmediate = this;
+			const own = Object.getOwnPropertyDescriptor(this, "isTransaction");
+			if (!counted.has(this) && typeof own?.get === "function") {
+				const connection = this;
+				counted.set(connection, own);
+				Object.defineProperty(connection, "isTransaction", {
+					...own,
+					get(this: DatabaseSync) {
+						if (this === leaseConnection) nativeStateReads++;
+						return own.get!.call(this) as boolean;
+					},
+				});
+			}
+		}
 		return originalExec.call(this, sql);
-	});
-	const stateDescriptor = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "isTransaction");
-	expect(typeof stateDescriptor?.get, "node:sqlite exposes isTransaction as a prototype getter").toBe("function");
-	Object.defineProperty(DatabaseSync.prototype, "isTransaction", {
-		...stateDescriptor,
-		get(this: DatabaseSync) {
-			if (this === leaseConnection) nativeStateReads++;
-			return stateDescriptor!.get!.call(this) as boolean;
-		},
 	});
 	const acquireLease = async (): Promise<NativeReadReservation> => {
 		const acquired = await store.acquireNativeReadReservation(selector);
 		leaseConnection = lastImmediate;
+		expect(leaseConnection !== undefined && counted.has(leaseConnection), "the lease connection's native state is counted").toBe(true);
 		return acquired;
 	};
 	try {
@@ -225,7 +233,7 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	} finally {
 		spy.mockRestore();
 		execSpy.mockRestore();
-		if (stateDescriptor !== undefined) Object.defineProperty(DatabaseSync.prototype, "isTransaction", stateDescriptor);
+		for (const [connection, own] of counted) Object.defineProperty(connection, "isTransaction", own);
 		await lease?.release(); raw.close(); await store.close();
 		await rm(directory, {recursive: true, force: true});
 	}
