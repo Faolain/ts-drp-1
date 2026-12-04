@@ -52,8 +52,8 @@ import {
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 } from "../../live-journal/src/index.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
-import { nativeReadReservationProofCounts } from "../src/internal/native-read-reservation.js";
 import { journalOwnAppendImageCounts } from "../src/internal/journal-own-append-image.js";
+import { nativeReadReservationProofCounts } from "../src/internal/native-read-reservation.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import type { LiveJournalRetirementImageReader } from "@ts-drp/live-journal";
 
@@ -147,15 +147,18 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	// reservation checks' own count of native state reads (nativeReadReservationProofCounts). The lease's private
 	// connection (the last one to run BEGIN IMMEDIATE before an acquisition returns) takes the forced ROLLBACK below.
 	const nativeStates = (): number => nativeReadReservationProofCounts().nativeStates;
-	let lastImmediate: DatabaseSync | undefined, leaseConnection: DatabaseSync | undefined;
+	const immediates: DatabaseSync[] = [];
+	let leaseConnection: DatabaseSync | undefined;
 	const originalExec = DatabaseSync.prototype.exec;
-	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
-		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
-		return originalExec.call(this, sql);
-	});
+	const execSpy = vi
+		.spyOn(DatabaseSync.prototype, "exec")
+		.mockImplementation(function (this: DatabaseSync, sql: string): void {
+			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) immediates.push(this);
+			Reflect.apply(originalExec, this, [sql]);
+		});
 	const acquireLease = async (): Promise<NativeReadReservation> => {
 		const acquired = await store.acquireNativeReadReservation(selector);
-		leaseConnection = lastImmediate;
+		leaseConnection = immediates.at(-1);
 		expect(leaseConnection).toBeDefined();
 		return acquired;
 	};
@@ -177,7 +180,9 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const probe = read.captureCurrentProbe?.call(read, captured);
 		expect(probe).toBeDefined();
 		expect(read.captureCurrentProbe?.call(read, captured)).toBeUndefined();
-		const reads = imageReads, checks = nativeChecks, states = nativeStates();
+		const reads = imageReads;
+		const checks = nativeChecks;
+		const states = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(imageReads).toBe(reads);
@@ -190,7 +195,8 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
 		const other = {objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64)};
 		expect(await read(other)).toEqual({ok: false, kind: "not-installed"});
-		const afterEvictionChecks = nativeChecks, afterEvictionStates = nativeStates();
+		const afterEvictionChecks = nativeChecks;
+		const afterEvictionStates = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-stale"});
 		expect(nativeStates()).toBe(afterEvictionStates + 1);
 		expect(nativeChecks).toBe(afterEvictionChecks + (debug ? 1 : 0));
@@ -206,12 +212,13 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		// A transaction that ends without the owner (forced here on the lease's private connection) is refused by the
 		// next check: the native state shows it closed (a statement alone succeeds in autocommit mode).
 		const replacementProbe = read.captureCurrentProbe?.call(read, replaced);
-		expect(replacementProbe).toBeDefined();
-		expect(await replacementProbe!.checkCurrent()).toEqual({ok: true, value: null});
-		originalExec.call(leaseConnection!, "ROLLBACK");
+		if (replacementProbe === undefined) throw new Error("no replacement probe");
+		expect(await replacementProbe.checkCurrent()).toEqual({ ok: true, value: null });
+		if (leaseConnection === undefined) throw new Error("lease connection not captured");
+		originalExec.call(leaseConnection, "ROLLBACK");
 		let refused: boolean;
 		try {
-			refused = (await replacementProbe!.checkCurrent()).ok === false;
+			refused = (await replacementProbe.checkCurrent()).ok === false;
 		} catch {
 			refused = true;
 		}

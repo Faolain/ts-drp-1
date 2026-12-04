@@ -35,7 +35,10 @@ async function created(): Promise<{ file: string; owner: NodeRoomHeadAuthority }
 type Method = "all" | "get" | "iterate" | "run";
 const METHODS: readonly Method[] = ["all", "get", "iterate", "run"];
 
-/** Counts executions of the connection revision statement (the one statement that reads pragma_data_version). */
+/**
+ * Counts executions of the connection revision statement (the one statement that reads pragma_data_version).
+ * @returns The count so far and the restore.
+ */
 function revisionCounter(): { count(): number; stop(): void } {
 	const prototype = StatementSync.prototype as unknown as Record<Method, (...args: unknown[]) => unknown>;
 	const originals = new Map<Method, (...args: unknown[]) => unknown>(METHODS.map((name) => [name, prototype[name]]));

@@ -40,7 +40,10 @@ async function populatedStore(epochs = 3): Promise<DurableIssuanceStore> {
 type Method = "all" | "get" | "iterate" | "run";
 const METHODS: readonly Method[] = ["all", "get", "iterate", "run"];
 
-/** Counts executions of the connection revision statement (the one statement that reads pragma_data_version). */
+/**
+ * Counts executions of the connection revision statement (the one statement that reads pragma_data_version).
+ * @returns The count so far and the restore.
+ */
 function revisionCounter(): { count(): number; stop(): void } {
 	const prototype = StatementSync.prototype as unknown as Record<Method, (...args: unknown[]) => unknown>;
 	const originals = new Map<Method, (...args: unknown[]) => unknown>(METHODS.map((name) => [name, prototype[name]]));
@@ -59,7 +62,20 @@ function revisionCounter(): { count(): number; stop(): void } {
 	};
 }
 
-const reader = (store: DurableIssuanceStore) => durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+type CensusReader = NonNullable<
+	NonNullable<ReturnType<typeof durableIssuancePruningMaintenanceForStore>>["readBoundedRecoveryCensus"]
+>;
+
+/**
+ * The store's bounded recovery census reader.
+ * @param store The issuance store.
+ * @returns Its census reader.
+ */
+function reader(store: DurableIssuanceStore): CensusReader {
+	const census = durableIssuancePruningMaintenanceForStore(store)?.readBoundedRecoveryCensus;
+	if (census === undefined) throw new Error("issuance store has no bounded recovery census");
+	return census;
+}
 const input = { objectId: scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS };
 
 async function acquire(store: DurableIssuanceStore): Promise<{ release(): Promise<void> }> {
@@ -70,17 +86,21 @@ async function acquire(store: DurableIssuanceStore): Promise<{ release(): Promis
 	).acquireNativeReadReservation({ objectId: scope.objectId });
 }
 
-/** One quote's issuance reads inside the hold: lineage reads, census reads, a census probe and its checks. */
+/**
+ * One quote's issuance reads inside the hold: lineage reads, census reads, a census probe and its checks.
+ * @param store The issuance store.
+ * @returns The lineage's next issue number.
+ */
 async function quoteReads(store: DurableIssuanceStore): Promise<number> {
 	const census = reader(store);
 	let next = -1;
 	for (let read = 0; read < 3; read++) next = Number((await store.readLineage(scope)).next);
 	const observation = await census(input);
 	const probe = census.captureCurrentProbe?.call(census, input, observation);
-	expect(probe).toBeDefined();
+	if (probe === undefined) throw new Error("no census probe");
 	await census(input);
-	expect(await probe!.checkCurrent()).toBe(true);
-	expect(await probe!.checkCurrent()).toBe(true);
+	expect(await probe.checkCurrent()).toBe(true);
+	expect(await probe.checkCurrent()).toBe(true);
 	return next;
 }
 

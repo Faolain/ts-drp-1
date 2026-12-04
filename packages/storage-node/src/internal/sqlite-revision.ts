@@ -48,18 +48,6 @@ function heldRevisionDebug(): boolean {
 	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
 }
 
-/**
- * One store connection's revision proven inside one native hold (delta Q5, formal/held-exclusion-currency.qnt store
- * reads). While the store's native read reservation is held (BEGIN IMMEDIATE on its private connection) no
- * connection can commit to the file (G12), so the revision this connection reads with one statement inside the hold
- * stays its exact revision until the hold ends: later reads in the same hold answer it with no statement.
- *
- * `hold` is the token the reservation owner's `heldProof()` returned, taken synchronously (no await between) before
- * the read transaction the revision is read in began, or at the read itself outside any transaction; a read in a
- * transaction that began before the hold passes undefined (its snapshot can predate a commit). Undefined reads with
- * one statement and keeps no proof. A different token reads with one statement and proves for that hold.
- * TS_DRP_DEBUG_QUOTE_STATE=1 reads with the statement every time and refuses a proof the statement contradicts.
- */
 // The proof each connection holds (registered when a read proves one), so a write transaction begun on that connection
 // drops it wherever it begins (beginWriteTransaction).
 const heldByConnection = new WeakMap<DatabaseSync, HeldRevision>();
@@ -75,6 +63,18 @@ export function beginWriteTransaction(database: DatabaseSync): void {
 	database.exec("BEGIN IMMEDIATE");
 }
 
+/**
+ * One store connection's revision proven inside one native hold (delta Q5, formal/held-exclusion-currency.qnt store
+ * reads). While the store's native read reservation is held (BEGIN IMMEDIATE on its private connection) no
+ * connection can commit to the file (G12), so the revision this connection reads with one statement inside the hold
+ * stays its exact revision until the hold ends: later reads in the same hold answer it with no statement.
+ *
+ * `hold` is the token the reservation owner's `heldProof()` returned, taken synchronously (no await between) before
+ * the read transaction the revision is read in began, or at the read itself outside any transaction; a read in a
+ * transaction that began before the hold passes undefined (its snapshot can predate a commit). Undefined reads with
+ * one statement and keeps no proof. A different token reads with one statement and proves for that hold.
+ * TS_DRP_DEBUG_QUOTE_STATE=1 reads with the statement every time and refuses a proof the statement contradicts.
+ */
 export class HeldRevision {
 	#hold: object | undefined;
 	#revision: string | undefined;

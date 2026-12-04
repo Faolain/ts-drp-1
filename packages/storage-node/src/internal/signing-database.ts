@@ -552,7 +552,12 @@ export class SqliteSigningDatabase {
 		this.enforceLocalCustody(session);
 		this.#mechanics();
 		if (this.#readGroup?.releasing) throw new Error("NATIVE_READ_RESERVATION_BUSY");
-		const group = (this.#readGroup ??= { ready: this.#reads.acquire(session), children: 0, releasing: false, proven: false });
+		const group = (this.#readGroup ??= {
+			ready: this.#reads.acquire(session),
+			children: 0,
+			releasing: false,
+			proven: false,
+		});
 		group.children++;
 		let held: NativeReadReservation;
 		let released = false;

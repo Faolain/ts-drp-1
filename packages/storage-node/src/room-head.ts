@@ -388,7 +388,8 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 			ensureOpen();
 			const memo = retirementMemo;
 			// Taken now, before any transaction begins (no await between): see revisionOf.
-			const hold = (database as { isTransaction?: boolean }).isTransaction === false ? reservations.heldProof() : undefined;
+			const hold =
+				(database as { isTransaction?: boolean }).isTransaction === false ? reservations.heldProof() : undefined;
 			// Same scope and no commit by any connection since the memo's read transaction.
 			if (
 				memo !== undefined &&

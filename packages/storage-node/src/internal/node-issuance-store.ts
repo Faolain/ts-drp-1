@@ -1121,7 +1121,11 @@ class NodeIssuanceImplementation {
 	// Delta Q5 (held-exclusion-currency.qnt, store reads): the revision this connection reads once inside a proven,
 	// natively open hold answers the census memo and the census probes for the rest of the hold.
 	readonly #heldRevision = new HeldRevision(connectionRevision);
-	readonly #censusMemo = new RevisionReadMemo(RECOVERY_CENSUS_MEMO_ENTRIES, RECOVERY_CENSUS_MEMO_BYTES, this.#heldRevision);
+	readonly #censusMemo = new RevisionReadMemo(
+		RECOVERY_CENSUS_MEMO_ENTRIES,
+		RECOVERY_CENSUS_MEMO_BYTES,
+		this.#heldRevision
+	);
 	readonly #filename: string;
 	readonly #readReservations: SqliteNativeReadReservationOwner;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the

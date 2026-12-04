@@ -199,9 +199,8 @@ it("no other connection can commit to the AHE file while the hold is open (the e
 		raw.exec("PRAGMA busy_timeout=1");
 		expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/iu);
 		const stray = new TextEncoder().encode("stray blob");
-		expect(() => raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(stray)), stray)).toThrow(
-			/locked|busy/iu
-		);
+		const insert = raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)");
+		expect(() => insert.run(must(digestBlob(stray)), stray)).toThrow(/locked|busy/iu);
 	} finally {
 		raw.close();
 		await hold.release();
@@ -212,21 +211,21 @@ it("a hold whose native transaction is lost proves nothing: the next check reads
 	const filename = file();
 	const store = open(filename);
 	await adopt(store, generation("a"), { kind: "none", objectId: OBJECT });
-	let lastImmediate: DatabaseSync | undefined;
+	const immediates: DatabaseSync[] = [];
 	const originalExec = DatabaseSync.prototype.exec;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
-		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
-		return originalExec.call(this, sql);
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) immediates.push(this);
+		Reflect.apply(originalExec, this, [sql]);
 	};
 	let hold: NativeReadReservation | undefined;
 	const raw = new DatabaseSync(filename);
 	try {
 		hold = await store.acquireNativeReadReservation({ objectId: OBJECT });
-		const leaseConnection = lastImmediate;
-		expect(leaseConnection).toBeDefined();
+		const leaseConnection = immediates.at(-1);
+		if (leaseConnection === undefined) throw new Error("reservation connection not captured");
 		const reader = await roleRead(store);
 		expect(must(await reader.checkCurrency())).toEqual({ kind: "current" });
-		originalExec.call(leaseConnection!, "ROLLBACK");
+		originalExec.call(leaseConnection, "ROLLBACK");
 		// The writer lock is gone: a foreign connection commits (an unreferenced blob: the role image is unchanged).
 		const stray = new TextEncoder().encode("stray blob");
 		raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(must(digestBlob(stray)), stray);

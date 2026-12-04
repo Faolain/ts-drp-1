@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
 import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import { SqliteSigningDatabase } from "../src/internal/signing-database.js";
-import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
 
 /**
  * Delta program Q2/Q5 (model packages/storage-node/formal/held-exclusion-currency.qnt). A native read
@@ -49,7 +49,10 @@ function raw(file: string, busyMs = 1000): DatabaseSync {
 	return connection;
 }
 
-/** Counts reservation-check and revision statements (StatementSync.get) until restored. */
+/**
+ * Counts reservation-check and revision statements (StatementSync.get) until restored.
+ * @returns The two counts and the restore.
+ */
 function countStatements(): { reservation(): number; revision(): number; restore(): void } {
 	const original = StatementSync.prototype.get;
 	let reservation = 0,
@@ -63,23 +66,26 @@ function countStatements(): { reservation(): number; revision(): number; restore
 	return {
 		reservation: () => reservation,
 		revision: () => revision,
-		restore: () => {
+		restore: (): void => {
 			StatementSync.prototype.get = original;
 		},
 	};
 }
 
-/** Captures the private connection that runs BEGIN IMMEDIATE next (the reservation's), until restored. */
+/**
+ * Captures the private connection that runs BEGIN IMMEDIATE next (the reservation's), until restored.
+ * @returns The captured connection and the restore.
+ */
 function captureReservationConnection(): { connection(): DatabaseSync | undefined; restore(): void } {
 	const original = DatabaseSync.prototype.exec;
-	let captured: DatabaseSync | undefined;
+	const captured: DatabaseSync[] = [];
 	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
-		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) captured = this;
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) captured.splice(0, captured.length, this);
 		Reflect.apply(original, this, [sql]);
 	};
 	return {
-		connection: () => captured,
-		restore: () => {
+		connection: (): DatabaseSync | undefined => captured[0],
+		restore: (): void => {
 			DatabaseSync.prototype.exec = original;
 		},
 	};
@@ -150,7 +156,9 @@ describe("native read reservation: the hold's first check proves it; later check
 		}
 		await held.check();
 		// The transaction ends without the owner (abstract in the model; forced here on the private connection).
-		capture.connection()!.exec("ROLLBACK");
+		const connection = capture.connection();
+		if (connection === undefined) throw new Error("reservation connection not captured");
+		connection.exec("ROLLBACK");
 		await expect(held.check()).rejects.toThrow("NATIVE_READ_RESERVATION_LOST");
 		await held.release().catch(() => undefined);
 		const again = await owner.acquire();
@@ -276,7 +284,9 @@ describe("signing native read: currency proven once per hold", () => {
 			capture.restore();
 		}
 		await held.check();
-		capture.connection()!.exec("ROLLBACK");
+		const connection = capture.connection();
+		if (connection === undefined) throw new Error("reservation connection not captured");
+		connection.exec("ROLLBACK");
 		await expect(held.check()).rejects.toThrow("NATIVE_READ_RESERVATION_LOST");
 		await held.release().catch(() => undefined);
 	});
