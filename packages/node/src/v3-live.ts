@@ -9477,9 +9477,15 @@ function enqueueCapturedV3Ingress(
 	)
 		return Promise.resolve();
 	// Decision row 158: a member install's window carries, for its successor, what this gate drops.
-	if (registration.installIngressCarry !== undefined && hold === undefined && registration.blueprintClosing &&
-		registration.readinessMaintenanceEntered !== true && currentRegistration(registration) &&
-		carryInstallWindowIngress(registration, registration.installIngressCarry, sender, capture)) return Promise.resolve();
+	if (
+		registration.installIngressCarry !== undefined &&
+		hold === undefined &&
+		registration.blueprintClosing &&
+		registration.readinessMaintenanceEntered !== true &&
+		currentRegistration(registration) &&
+		carryInstallWindowIngress(registration, registration.installIngressCarry, capture)
+	)
+		return Promise.resolve();
 	// A closing gate that drops (an install, a halt) instead of queueing behind a readiness boundary.
 	if (currentRegistration(registration) && hold === undefined &&
 		registration.blueprintClosing && registration.readinessMaintenanceEntered !== true) observeIngressCopyRefused(registration);
@@ -9892,7 +9898,7 @@ const INSTALL_CARRY_MAX_ENTRIES = MAX_ADMITTED_INPUT_JOBS / 2;
 // A bound successor plane -> the closing plane whose carry it re-offers.
 const installCarryPredecessors = new WeakMap<V3PlaneRegistration, V3PlaneRegistration>();
 
-/** Debug mode (TS_DRP_DEBUG_INSTALL_CARRY=1): every carried row's fate is reported exactly once. */
+// Debug mode (TS_DRP_DEBUG_INSTALL_CARRY=1): every carried row's fate is reported exactly once.
 function installCarryDebug(): boolean {
 	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 	return env?.TS_DRP_DEBUG_INSTALL_CARRY === "1";
@@ -9924,8 +9930,17 @@ function reportInstallCarryFate(
 	try {
 		const observer = Reflect.get(globalThis, "__warmProofEvent");
 		if (typeof observer === "function")
-			observer(ObjectFreeze({ kind: "install-carry-row", epoch: carry.epoch, id: row.id, fate, detail,
-				digest: digest ?? carriedRowDigest(row.exactWireBytes), ...(duplicate ? { duplicate: true } : {}) }));
+			observer(
+				ObjectFreeze({
+					kind: "install-carry-row",
+					epoch: carry.epoch,
+					id: row.id,
+					fate,
+					detail,
+					digest: digest ?? carriedRowDigest(row.exactWireBytes),
+					...(duplicate ? { duplicate: true } : {}),
+				})
+			);
 	} catch {
 		/* Diagnostics never alter admission. */
 	}
@@ -9978,7 +9993,6 @@ function joinInstallCarry(
 function carryInstallWindowIngress(
 	registration: V3PlaneRegistration,
 	carry: InstallIngressCarry,
-	sender: string | undefined,
 	capture: (custody: InputCaptureCustody) => CapturedV3Ingress | undefined
 ): boolean {
 	if (carry.state !== "open") return false;
@@ -10094,8 +10108,14 @@ function settleInstallCarryRow(
 	const revoked = !currentRegistration(successor) || successor.blueprintClosing;
 	if (!revoked && !installCarryDebug()) return;
 	const digest = carriedRowDigest(row.exactWireBytes);
-	const held = digest === undefined ? undefined
-		: successor.index.has(digest) ? "indexed" : successor.pendingIngress.has(digest) ? "held" : undefined;
+	const held =
+		digest === undefined
+			? undefined
+			: successor.index.has(digest)
+				? "indexed"
+				: successor.pendingIngress.has(digest)
+					? "held"
+					: undefined;
 	if (held !== undefined) reportInstallCarryFate(carry, row, "admitted", held, digest);
 	else if (revoked) {
 		refuseCarriedRow(predecessor, row.sender, "install-carry-successor-revoked");
@@ -10124,8 +10144,12 @@ function settleIngressJob(registration: V3PlaneRegistration): void {
 	}
 	ingressJobsInFlight.delete(registration);
 	// Decision row 158: a re-offered or ended install carry has nothing left to forward.
-	if (registration.installIngressCarry !== undefined && registration.installIngressCarry.state !== "open" &&
-		registration.installIngressCarry.state !== "bound") registration.installIngressCarry = undefined;
+	if (
+		registration.installIngressCarry !== undefined &&
+		registration.installIngressCarry.state !== "open" &&
+		registration.installIngressCarry.state !== "bound"
+	)
+		registration.installIngressCarry = undefined;
 	const carry = pendingIngressCarries.get(registration);
 	if (carry !== undefined && (carry.successor !== undefined || carry.refusing)) deletePendingIngressCarry(registration);
 }

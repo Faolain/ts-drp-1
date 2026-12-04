@@ -14,6 +14,7 @@
 // after beginReceived and before the successor activates). This fixture's transport answers no
 // repair request, so a refused row comes back only when the test re-delivers it (the "repair" here).
 // Genuine SQLite, Ed25519, room owners, floor and creator material server.
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Transparent fixture inference keeps the native room helpers' types. */
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
@@ -22,7 +23,15 @@ import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/sett
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
 import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
-type CarryEvent = { kind: "install-carry-row"; epoch: number; id: number; fate: string; detail: string; digest?: string; duplicate?: true };
+type CarryEvent = {
+	kind: "install-carry-row";
+	epoch: number;
+	id: number;
+	fate: string;
+	detail: string;
+	digest?: string;
+	duplicate?: true;
+};
 
 const DEBUG = "TS_DRP_DEBUG_INSTALL_CARRY";
 // The carry's entry bound for these parameters (maxPendingEntries 4096): min(4096, 16).
@@ -51,7 +60,7 @@ async function windowRoom() {
 		if (rows.length !== 0) cursor.set(key(from, to), required(rows.at(-1)).commit.authorSequence);
 		return rows;
 	};
-	/** Delivers every unsent published row of one peer to another, in order; waits for the last move. */
+	// Delivers every unsent published row of one peer to another, in order; waits for the last move.
 	const deliver = async (from: number, to: number): Promise<void> => {
 		const rows = await unsent(from, to);
 		const receiver = required(peers[to]);
@@ -63,12 +72,12 @@ async function windowRoom() {
 		}
 	};
 	const state = (peer: ReadinessHoldPeer): string =>
-		Buffer.from(required(fixture.application.migration).canonicalStateBytes(peer.room.projection() as never)).toString("hex");
-	/**
-	 * One round change: both peers move, the creator seals and adopts, publishes `moves` moves in the new
-	 * epoch, and the member installs; every creator row published since the member's last delivery
-	 * reaches the member only inside its install window.
-	 */
+		Buffer.from(required(fixture.application.migration).canonicalStateBytes(peer.room.projection() as never)).toString(
+			"hex"
+		);
+	// One round change: both peers move, the creator seals and adopts, publishes `moves` moves in the new
+	// epoch, and the member installs; every creator row published since the member's last delivery
+	// reaches the member only inside its install window.
 	const roundChange = async (epoch: number, moves: number) => {
 		await creator.room.issue({ action: "placeBlock", id: `creator-${epoch}`, kind: "stone", x: 1, y: epoch });
 		await deliver(0, 1);
@@ -78,7 +87,13 @@ async function windowRoom() {
 		expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
 		await creator.room.adoptCreatorSuccessor();
 		for (let move = 0; move < moves; move++)
-			await creator.room.issue({ action: "placeBlock", id: `creator-${epoch + 1}-${move}`, kind: "gold", x: 5 + move, y: epoch });
+			await creator.room.issue({
+				action: "placeBlock",
+				id: `creator-${epoch + 1}-${move}`,
+				kind: "gold",
+				x: 5 + move,
+				y: epoch,
+			});
 		const window = await unsent(0, 1);
 		const windowMoves = window.filter((row) => !isControl(row));
 		expect(windowMoves.length, "the new epoch's moves are published before the member installs").toBe(moves);
@@ -100,27 +115,35 @@ async function windowRoom() {
 		expect(injectedAt, "the window rows were injected inside the install").toBeDefined();
 		return { window, windowMoves, injectedAt: required(injectedAt), installed, carried };
 	};
-	/** Waits until each digest is accepted by the member, or the deadline; returns digest -> ms after `from`. */
+	// Waits until each digest is accepted by the member, or the deadline; returns digest -> ms after `from`.
 	const visibleWithin = async (digests: readonly string[], from: number, deadline: number) => {
 		while (performance.now() < deadline && !digests.every((digest) => member.accepted.has(digest))) await sleep(10);
-		return new Map(digests.flatMap((digest) => {
-			const at = member.accepted.get(digest);
-			return at === undefined ? [] : [[digest, Math.round(at - from)] as const];
-		}));
+		return new Map(
+			digests.flatMap((digest) => {
+				const at = member.accepted.get(digest);
+				return at === undefined ? [] : [[digest, Math.round(at - from)] as const];
+			})
+		);
 	};
 	return { fixture, creator, member, roundChange, visibleWithin, state };
 }
 
-/** Every window row got exactly one fate, none twice (fates settle with the successor's jobs: allow them a turn). */
-async function expectExactlyOnce(events: readonly CarryEvent[], rows: number) {
+// Every window row got exactly one fate, none twice (fates settle with the successor's jobs: allow them a turn).
+async function expectExactlyOnce(events: readonly CarryEvent[], rows: number): Promise<void> {
 	await sleep(250);
-	expect(events.filter((event) => event.duplicate === true), "no row reports a second fate").toEqual([]);
+	expect(
+		events.filter((event) => event.duplicate === true),
+		"no row reports a second fate"
+	).toEqual([]);
 	const ids = events.map((event) => event.id).sort((a, b) => a - b);
 	expect(ids, "each window row reports exactly one fate").toEqual(Array.from({ length: rows }, (_, id) => id));
 }
 
 it.each([
-	["[RED] creator moves published in the member's install window are visible right after the install, without repair", false],
+	[
+		"[RED] creator moves published in the member's install window are visible right after the install, without repair",
+		false,
+	],
 	["[debug] the same, with every carried row's fate reported exactly once", true],
 ])(
 	"%s",
@@ -132,13 +155,23 @@ it.each([
 			const change = await room.roundChange(epoch, 2);
 			const digests = change.windowMoves.map(digestOf);
 			const visible = await room.visibleWithin(digests, change.injectedAt, change.installed + VISIBLE_AFTER_INSTALL_MS);
-			report.push({ epoch: epoch + 1, window: change.window.length, installMs: Math.round(change.installed - change.injectedAt),
-				injectToVisibleMs: digests.map((digest) => visible.get(digest) ?? null), fates: change.carried.map((e) => `${e.id}:${e.fate}:${e.detail}`) });
-			expect(digests.filter((digest) => !visible.has(digest)), `epoch ${epoch + 1}: window moves visible without repair`).toEqual([]);
+			report.push({
+				epoch: epoch + 1,
+				window: change.window.length,
+				installMs: Math.round(change.installed - change.injectedAt),
+				injectToVisibleMs: digests.map((digest) => visible.get(digest) ?? null),
+				fates: change.carried.map((e) => `${e.id}:${e.fate}:${e.detail}`),
+			});
+			expect(
+				digests.filter((digest) => !visible.has(digest)),
+				`epoch ${epoch + 1}: window moves visible without repair`
+			).toEqual([]);
 			if (debug) {
 				await expectExactlyOnce(change.carried, change.window.length);
 				for (const digest of digests)
-					expect(change.carried.find((event) => event.digest === digest)?.fate, "a window move is admitted").toBe("admitted");
+					expect(change.carried.find((event) => event.digest === digest)?.fate, "a window move is admitted").toBe(
+						"admitted"
+					);
 			}
 			expect(room.state(room.member), "the member's state matches the creator's").toBe(room.state(room.creator));
 		}
@@ -147,33 +180,53 @@ it.each([
 	600_000
 );
 
-it(
-	"[RED] past the carry bound (17+ window rows) the overflow rows are named to repair and nothing is lost",
-	async () => {
-		process.env[DEBUG] = "1";
-		const room = await windowRoom();
-		const change = await room.roundChange(0, CARRY_ENTRIES + 4);
-		const window = change.window;
-		expect(window.length, "more window rows than the carry bound").toBeGreaterThan(CARRY_ENTRIES);
-		const inBound = window.slice(0, CARRY_ENTRIES).filter((row) => !isControl(row)).map(digestOf);
-		const overflow = window.slice(CARRY_ENTRIES);
-		const overflowMoves = overflow.filter((row) => !isControl(row)).map(digestOf);
-		const visible = await room.visibleWithin(inBound, change.injectedAt, change.installed + VISIBLE_AFTER_INSTALL_MS);
-		expect(inBound.filter((digest) => !visible.has(digest)), "the carried window moves are visible without repair").toEqual([]);
-		expect(overflowMoves.filter((digest) => room.member.accepted.has(digest)), "an overflow row is not carried").toEqual([]);
-		await expectExactlyOnce(change.carried, window.length);
-		const fates = change.carried.slice().sort((a, b) => a.id - b.id);
-		expect(fates.slice(CARRY_ENTRIES).map((event) => `${event.fate}:${event.detail}`), "each overflow row is named to repair")
-			.toEqual(overflow.map(() => "repair:overflow"));
-		expect(fates.slice(0, CARRY_ENTRIES).filter((event) => event.fate === "repair"), "no carried row goes to repair").toEqual([]);
-		// Repair: the overflow rows come back as a retained-history answer, and every move lands.
-		const repairedAt = performance.now();
-		room.member.injectRetained(overflow, 0);
-		const repaired = await room.visibleWithin(overflowMoves, repairedAt, repairedAt + 10_000);
-		expect(overflowMoves.filter((digest) => !repaired.has(digest)), "nothing is lost: repaired overflow moves land").toEqual([]);
-		expect(room.state(room.member), "the member's state matches the creator's").toBe(room.state(room.creator));
-		console.log("MEMBER_INSTALL_WINDOW_OVERFLOW", JSON.stringify({ window: window.length, carried: inBound.length,
-			overflowMoves: overflowMoves.length, fates: fates.map((e) => `${e.id}:${e.fate}:${e.detail}`) }));
-	},
-	600_000
-);
+it("[RED] past the carry bound (17+ window rows) the overflow rows are named to repair and nothing is lost", async () => {
+	process.env[DEBUG] = "1";
+	const room = await windowRoom();
+	const change = await room.roundChange(0, CARRY_ENTRIES + 4);
+	const window = change.window;
+	expect(window.length, "more window rows than the carry bound").toBeGreaterThan(CARRY_ENTRIES);
+	const inBound = window
+		.slice(0, CARRY_ENTRIES)
+		.filter((row) => !isControl(row))
+		.map(digestOf);
+	const overflow = window.slice(CARRY_ENTRIES);
+	const overflowMoves = overflow.filter((row) => !isControl(row)).map(digestOf);
+	const visible = await room.visibleWithin(inBound, change.injectedAt, change.installed + VISIBLE_AFTER_INSTALL_MS);
+	expect(
+		inBound.filter((digest) => !visible.has(digest)),
+		"the carried window moves are visible without repair"
+	).toEqual([]);
+	expect(
+		overflowMoves.filter((digest) => room.member.accepted.has(digest)),
+		"an overflow row is not carried"
+	).toEqual([]);
+	await expectExactlyOnce(change.carried, window.length);
+	const fates = change.carried.slice().sort((a, b) => a.id - b.id);
+	expect(
+		fates.slice(CARRY_ENTRIES).map((event) => `${event.fate}:${event.detail}`),
+		"each overflow row is named to repair"
+	).toEqual(overflow.map(() => "repair:overflow"));
+	expect(
+		fates.slice(0, CARRY_ENTRIES).filter((event) => event.fate === "repair"),
+		"no carried row goes to repair"
+	).toEqual([]);
+	// Repair: the overflow rows come back as a retained-history answer, and every move lands.
+	const repairedAt = performance.now();
+	room.member.injectRetained(overflow, 0);
+	const repaired = await room.visibleWithin(overflowMoves, repairedAt, repairedAt + 10_000);
+	expect(
+		overflowMoves.filter((digest) => !repaired.has(digest)),
+		"nothing is lost: repaired overflow moves land"
+	).toEqual([]);
+	expect(room.state(room.member), "the member's state matches the creator's").toBe(room.state(room.creator));
+	console.log(
+		"MEMBER_INSTALL_WINDOW_OVERFLOW",
+		JSON.stringify({
+			window: window.length,
+			carried: inBound.length,
+			overflowMoves: overflowMoves.length,
+			fates: fates.map((e) => `${e.id}:${e.fate}:${e.detail}`),
+		})
+	);
+}, 600_000);
