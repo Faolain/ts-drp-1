@@ -41,6 +41,10 @@ export type HostMessage =
 export type WorkerMessage =
 	| Readonly<{ t: "hello"; s: string; v: number; url: string; testControls: boolean }>
 	| Readonly<{ t: "refused"; s: string; v: number; reason: string }>
+	/** Test controls with a commit watch only: a worker connection's COMMIT returned; the worker waits. */
+	| Readonly<{ t: "commit"; s: string }>
+	/** Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): writers parked behind one hold for long. */
+	| Readonly<{ t: "stuck"; s: string; holder: number | undefined; waiting: readonly number[] }>
 	| Readonly<{
 			t: "reply";
 			s: string;

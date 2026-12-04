@@ -61,6 +61,9 @@ type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported
 type RowsState = { inflight: number; alive: boolean };
 
 let testControls = false;
+// Diagnostics only: the JS stack of every durable call, printed when the worker reports a long-parked writer.
+const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1";
+const debugStacks = new Map<number, string>();
 let inlineForTests = false;
 let current: DurableHost | undefined;
 
@@ -77,6 +80,49 @@ export function runDurableStoresInlineForTests(): void {
 /** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
 export function enableDurableHostTestControls(): void {
 	testControls = true;
+}
+
+/** One COMMIT a durable worker connection returned: the file, the COMMIT and the BEGIN that opened it. */
+export type DurableWorkerCommit = Readonly<{ location: string | null; sql: string; begin: string | undefined }>;
+// [0] commits the worker posted, [1] commits this thread answered, [2] the event's byte length; bytes from 16.
+const COMMIT_EVENT_BYTES = 16_384;
+let commitWatch: ((commit: DurableWorkerCommit) => void) | undefined;
+let commitShared: SharedArrayBuffer | undefined;
+
+/**
+ * Test seam only (test-instrumentation.ts), for crash tests whose kill point is a store commit that now
+ * returns on the durable worker. Later spawned workers pause right after every COMMIT a connection returns
+ * (before the operation settles, before its reply, before any next statement) until `watch` ran on this
+ * thread with that commit. `watch` runs when the worker's notice arrives, or earlier, at
+ * `takeDurableWorkerCommit()`, which a test's own node:sqlite hook calls before this thread runs a
+ * statement, so commits of both threads reach the test in their true order. A `watch` that kills the
+ * process (SIGKILL) kills it at exactly that commit; otherwise the worker resumes.
+ * @param watch - Called once per worker commit, in commit order.
+ */
+export function watchDurableWorkerCommits(watch: (commit: DurableWorkerCommit) => void): void {
+	testControls = true;
+	commitWatch = watch;
+	commitShared ??= new SharedArrayBuffer(16 + COMMIT_EVENT_BYTES);
+}
+
+/** Test seam only: runs the commit watch for a commit the worker is paused at, if any (see above). */
+let takingCommit = false;
+export function takeDurableWorkerCommit(): void {
+	// The watch's own native statements (its hook calls this again) never re-enter it.
+	if (commitShared === undefined || commitWatch === undefined || takingCommit) return;
+	const state = new Int32Array(commitShared, 0, 4);
+	const posted = Atomics.load(state, 0);
+	if (posted === Atomics.load(state, 1)) return;
+	const length = Atomics.load(state, 2);
+	const commit = JSON.parse(new TextDecoder().decode(new Uint8Array(commitShared, 16, length).slice())) as DurableWorkerCommit;
+	takingCommit = true;
+	try {
+		commitWatch(commit);
+	} finally {
+		takingCommit = false;
+		Atomics.store(state, 1, posted);
+		Atomics.notify(state, 1);
+	}
 }
 
 function workerUrl(): URL {
@@ -124,7 +170,9 @@ class DurableHost {
 	);
 
 	constructor() {
-		this.worker = new Worker(workerUrl(), { workerData: { session: this.session, testControls } });
+		this.worker = new Worker(workerUrl(), {
+			workerData: { session: this.session, testControls, ...(testControls && commitShared !== undefined ? { commitShared } : {}) },
+		});
 		this.worker.unref();
 		let greet!: (url: string) => void, refuse!: (error: unknown) => void;
 		this.ready = new Promise<string>((resolve, reject) => {
@@ -139,6 +187,13 @@ class DurableHost {
 				return greet(message.url);
 			}
 			if (message.t === "refused") return this.die(`worker refused: ${message.reason}`);
+			if (message.t === "commit") return takeDurableWorkerCommit();
+			if (message.t === "stuck") {
+				// Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): a journal writer parked behind a hold for long.
+				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
+				console.error(`durable writer queue: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`);
+				return;
+			}
 			this.onReply(message);
 		});
 		this.worker.on("error", (error: unknown) => this.die(error instanceof Error ? error.message : "worker error"));
@@ -199,6 +254,7 @@ class DurableHost {
 		if (this.dead !== undefined) return Promise.reject(this.dead);
 		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
 		const id = this.nextId++;
+		if (debugWaits) debugStacks.set(id, new Error("durable call").stack ?? "");
 		return new Promise<unknown>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, rows });
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive

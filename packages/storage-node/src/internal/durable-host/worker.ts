@@ -58,7 +58,10 @@ const WRITER_METHODS = new Set([
 class JournalWriterQueue {
 	#held = false;
 	#writes = 0;
-	readonly #waiting: { readonly hold: boolean; readonly start: () => void }[] = [];
+	readonly #waiting: { readonly hold: boolean; readonly start: () => void; readonly id: number; readonly since: number; reported?: boolean }[] = [];
+	/** Diagnostics: the message id of the call being dispatched, and of the current hold's acquisition. */
+	static dispatching = 0;
+	holder: number | undefined;
 	/** Test statistics: writers that waited, and the longest wait (ms). */
 	parked = 0;
 	maxWaitMs = 0;
@@ -92,8 +95,10 @@ class JournalWriterQueue {
 	 * @returns The store's lease, whose release also frees the next writer.
 	 */
 	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(acquire: () => Promise<L>): Promise<L> {
+		const id = JournalWriterQueue.dispatching;
 		return this.#enter(true, async () => {
 			this.#held = true;
+			this.holder = id;
 			let lease: L;
 			try {
 				lease = await acquire();
@@ -123,12 +128,26 @@ class JournalWriterQueue {
 		return new Promise<T>((resolve, reject) => {
 			this.#waiting.push({
 				hold,
+				id: JournalWriterQueue.dispatching,
+				since,
 				start: () => {
 					this.maxWaitMs = Math.max(this.maxWaitMs, performance.now() - since);
 					start().then(resolve, reject);
 				},
 			});
 		});
+	}
+
+	/**
+	 * Diagnostics: writers parked longer than `ms`, each reported once.
+	 * @param ms - The report threshold.
+	 * @returns Their call ids (empty when none is new).
+	 */
+	stuck(ms: number): number[] {
+		const now = performance.now();
+		const late = this.#waiting.filter((entry) => !entry.reported && now - entry.since > ms);
+		for (const entry of late) entry.reported = true;
+		return late.map((entry) => entry.id);
 	}
 
 	#may(hold: boolean): boolean {
@@ -167,7 +186,7 @@ function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): J
 function start(): void {
 	if (isMainThread || parentPort === null) throw new Error("DURABLE_WORKER_MAIN_THREAD");
 	const port = parentPort;
-	const data = workerData as Readonly<{ session?: unknown; testControls?: unknown }> | undefined;
+	const data = workerData as Readonly<{ session?: unknown; testControls?: unknown; commitShared?: unknown }> | undefined;
 	const session = typeof data?.session === "string" ? data.session : "";
 	const testControls = data?.testControls === true;
 	let greeted = false;
@@ -224,6 +243,11 @@ function start(): void {
 	// The journal's writers in FIFO order, and a delivered control read's members that always write
 	// (every member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
 	const writers = new JournalWriterQueue();
+	if (process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1")
+		setInterval(() => {
+			const waiting = writers.stuck(3000);
+			if (waiting.length > 0) port.postMessage({ t: "stuck", s: session, holder: writers.holder, waiting } satisfies WorkerMessage);
+		}, 1000).unref();
 	const controlWriters = new WeakSet<Function>();
 	const rowViews = new WeakSet<object>();
 	const methodNames = new Map<Function, string>();
@@ -236,6 +260,23 @@ function start(): void {
 	if (testControls) {
 		const exec = DatabaseSync.prototype.exec,
 			run = StatementSync.prototype.run;
+		// A commit watch (watchDurableWorkerCommits): after each COMMIT returns, publish it and wait until the
+		// JS thread's watch ran (it may kill the process at exactly this commit).
+		const shared = data?.commitShared instanceof SharedArrayBuffer ? data.commitShared : undefined;
+		const opened = new WeakMap<DatabaseSync, string>();
+		let commits = 0;
+		const paused = (database: DatabaseSync, sql: string): void => {
+			if (shared === undefined) return;
+			const state = new Int32Array(shared, 0, 4);
+			const location = (database as unknown as { location(): string | null }).location();
+			const bytes = new TextEncoder().encode(JSON.stringify({ location, sql, begin: opened.get(database) }));
+			new Uint8Array(shared, 16, bytes.length).set(bytes);
+			Atomics.store(state, 2, bytes.length);
+			const sequence = ++commits;
+			Atomics.store(state, 0, sequence);
+			port.postMessage({ t: "commit", s: session } satisfies WorkerMessage);
+			while (Atomics.load(state, 1) !== sequence) Atomics.wait(state, 1, Atomics.load(state, 1));
+		};
 		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
 			const statement = typeof sql === "string" ? sql.trimStart().toUpperCase() : "";
 			if (statement.startsWith("COMMIT") && slowMs > 0) {
@@ -245,8 +286,11 @@ function start(): void {
 				}
 			}
 			const result = exec.call(this, sql);
-			if (statement.startsWith("BEGIN")) inTransaction = true;
-			else if (statement.startsWith("COMMIT") || statement.startsWith("ROLLBACK") || statement.startsWith("END")) inTransaction = false;
+			if (statement.startsWith("BEGIN")) {
+				inTransaction = true;
+				opened.set(this, sql);
+			} else if (statement.startsWith("COMMIT") || statement.startsWith("ROLLBACK") || statement.startsWith("END")) inTransaction = false;
+			if (statement.startsWith("COMMIT") || statement.endsWith("COMMIT")) paused(this, sql);
 			return result;
 		};
 		StatementSync.prototype.run = function (this: StatementSync, ...args: unknown[]) {
@@ -364,6 +408,7 @@ function start(): void {
 		const fault = faultFor(entry.fn);
 		const kind = kinds.get(entry.fn);
 		const view = receiver !== undefined && rowViews.has(receiver) ? (receiver as RowsView) : undefined;
+		JournalWriterQueue.dispatching = id;
 		const invoke = (): unknown => entry.fn.apply(receiver, decode(args) as unknown[]);
 		settle(
 			id,
