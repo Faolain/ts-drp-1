@@ -204,7 +204,8 @@ module creatorOrdinaryCarriedCharge {
       fullRuns' = if (mode == "full") fullRuns + 1 else fullRuns,
       sound' = (sound and (answer == reference) and (charged(answer) == charged(reference))),
       amountOk' = (amountOk and (charged(answer) == charged(reference))),
-      lastBook' = answer, lastValid' = true,
+      // Only staleLength reads a previous book; every other mode keeps none (so fix mode's state is the plan alone).
+      lastBook' = if (mode == "staleLength") answer else lastBook, lastValid' = true,
       mode' = mode, captured' = captured, borrowed' = borrowed, uses' = uses, sourceBlobs' = sourceBlobs,
       sources' = sources, planCopy' = planCopy, pFirst' = pFirst, pBlob' = pBlob, writes' = writes,
     },
@@ -229,26 +230,31 @@ module creatorOrdinaryCarriedCharge {
   // every step preserves it, so the carried quote equals the full recomputation at EVERY depth (Apalache checks one
   // step from an arbitrary admitted state; this replaces a bounded unrolling, which did not finish at 12 steps).
   // The plan's facts are functions of the captured carriers and source blobs; the borrowed carriers are arbitrary.
-  pure def pairIn(values: List[int], domain: Set[int]): bool =
-    (values.length() == 2) and domain.contains(values[0]) and domain.contains(values[1])
+  // In Apalache's assignment form (each variable drawn from a set or equated to a function of drawn ones).
+  pure def pairsOf(domain: Set[int]): Set[List[int]] = tuples(domain, domain).map(t => List(t._1, t._2))
+  pure val USES: Set[Use] = tuples(Bool, Bool, Bool).map(t => { prot: t._1, ref: t._2, scope: t._3 })
   val inductiveSafety = all {
     mode == "fix",
-    pairIn(captured, CONTENTS), pairIn(borrowed, CONTENTS.union(Set(DETACHED))), pairIn(sourceBlobs, CONTENTS),
-    uses.length() == 2,
+    captured.in(pairsOf(CONTENTS)), borrowed.in(pairsOf(CONTENTS.union(Set(DETACHED)))), sourceBlobs.in(pairsOf(CONTENTS)),
+    uses.in(tuples(USES, USES).map(t => List(t._1, t._2))),
     planCopy == captured, pFirst == planFirst(captured), pBlob == planBlob(captured, sourceBlobs),
-    1 <= sources, sources <= MAX_SOURCES, fullRuns == sources,
-    0 <= quotes, quotes <= MAX_QUOTES, 0 <= writes, writes <= MAX_WRITES,
-    0 <= lastBook.n, lastBook.n <= CAP, lastBook.e.keys() == range(0, CAP).foldl(Set(), (t, k) => t.union(Set(k))),
-    sound, amountOk,
+    sources.in(1.to(MAX_SOURCES)), fullRuns == sources, quotes.in(0.to(MAX_QUOTES)), writes.in(0.to(MAX_WRITES)),
+    lastBook == NO_BOOK, lastValid.in(Bool),
+    sound == true, amountOk == true,
   }
+  // The answer a quote with this control and reader order would give from the current state (tests).
+  def answerNow(control: int, reversed: bool): Book =
+    val rb = if (reversed) List(sourceBlobs[1], sourceBlobs[0]) else sourceBlobs
+    val bv = if (mode == "mutableCarrier") borrowed else planCopy
+    carriedBook(mode, rb, sourceBlobs, control, bv, uses, pFirst, pBlob, bv)
 
   // The initial source: carrier 0 equals source blob 0 (protected), carrier 1 (length 2) is an observation with a
   // native reader ref; source blob 1 has carrier 1's length but different bytes.
   run fixOverlapWithBlobTest = init.then(quoteWith(NONE, false))
-    .expect(quoteSound and amountEqual and (charged(lastBook) == 5) and (lastBook.n == 3))
+    .expect(quoteSound and amountEqual and (charged(answerNow(NONE, false)) == 5) and (answerNow(NONE, false).n == 3))
   run fixReversedReaderTest = init.then(quoteWith(NONE, true)).expect(quoteSound and amountEqual)
   run fixControlEqualsCarrierTest = init.then(quoteWith(2, false))
-    .expect(quoteSound and amountEqual and (lastBook.n == 3) and lastBook.e.get(2).ref)
+    .expect(quoteSound and amountEqual and (answerNow(2, false).n == 3) and answerNow(2, false).e.get(2).ref)
   run fixControlChangesTest = init.then(quoteWith(1, false)).then(quoteWith(2, true)).then(quoteWith(NONE, false))
     .expect(quoteSound and amountEqual and workBounded)
   run fixWriteDoesNotReachPlanTest = init.then(writeCarrier(1, DETACHED)).then(quoteWith(NONE, false))
