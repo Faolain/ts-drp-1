@@ -563,6 +563,16 @@ function projectCreatorProofMaterialByteLengths(
 			entry.snapshotScopes.some(scope => !retiredSnapshotScopes.some(retired => closedRetirementEqual(scope, retired)))
 			? entry.bytes.byteLength : 0), 0)});
 }
+/** Delta Q3 (packages/node/formal/creator-ordinary-carried-charge.qnt): the ordinary quote's known-material work.
+ * sources: distinct ordinary sources quoted; plans: carried charge plans built; quotes: known-material stages run;
+ * carriers: the sources' known carriers those stages paid; examined: book entries the stages' charges examined.
+ * Counted by the quote itself, never inside the book or the source factories. */
+const knownMaterialWork = { sources: 0, plans: 0, quotes: 0, carriers: 0, examined: 0 };
+const knownMaterialSources = new WeakSet<object>();
+/** @returns The known-material work counters (tests and diagnostics; no authority). */
+export function creatorKnownMaterialChargeCounts(): Readonly<typeof knownMaterialWork> {
+	return Object.freeze({ ...knownMaterialWork });
+}
 const proofMaterialOwners = new WeakMap<CreatorClosedRollbackProofAccounting, Readonly<{
 	bindOrdinaryJournalCapture(value: Readonly<{runtime: object; nativeImageDigest: string; journalImageDigest?: string; preparedGeometryMatches?: true;
 		rows: readonly LiveJournalAcceptedRow[]; available(): boolean}>): () => void;
@@ -579,6 +589,8 @@ const proofMaterialOwners = new WeakMap<CreatorClosedRollbackProofAccounting, Re
 	chargeObservation(bytes: Uint8Array): boolean;
 	chargeNativeReader(blob: AheBoundedActiveRead["blobs"][number]): boolean;
 	chargeSnapshotTarget(bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean;
+	/** Book entries this owner's charges and lookups have examined (work counter; no authority). */
+	readExamined(): number;
 	projectByteLengths(additionalKnown: readonly Uint8Array[], retiredSnapshotScopes?: readonly SnapshotQuarantineScopeKey[], freshNativeRefs?: readonly GenerationRef[]): Readonly<{ whole: number; protected: number }>;
 }>>();
 
@@ -619,12 +631,18 @@ export function createCreatorClosedRollbackProofAccounting(
 	let ordinaryJournalCapture: Readonly<{runtime: object; nativeImageDigest: string; journalImageDigest?: string; preparedGeometryMatches?: true;
 		rows: readonly LiveJournalAcceptedRow[]; available(): boolean}> | undefined;
 	let ordinaryJournalCaptureBound = false;
+	let examinedEntries = 0;
 	const charge = (exactBytes: Uint8Array, protectedMaterial: boolean, snapshotScope?: SnapshotQuarantineScopeKey, nativeRef?: GenerationRef): boolean => {
 		// Equality requires equal lengths. Do not lexicographically walk common
 		// canonical prefixes of carriers that cannot alias. Read actual lengths
 		// on every call: this book borrows bytes, so no mutable-input index or
 		// cross-lifetime equality/paid-credit fact may replace the exact check.
-		const prior = sequences.find(entry => entry.bytes.byteLength === exactBytes.byteLength && compareBytes(entry.bytes, exactBytes) === 0);
+		let prior: (typeof sequences)[number] | undefined, examined = 0;
+		for (const entry of sequences) {
+			examined++;
+			if (entry.bytes.byteLength === exactBytes.byteLength && compareBytes(entry.bytes, exactBytes) === 0) { prior = entry; break; }
+		}
+		examinedEntries += examined;
 		if (prior !== undefined) {
 			// A native observation may ALSO become authenticated raw material.
 			// Preserve that owner's charge; observation annotation never demotes it.
@@ -698,6 +716,7 @@ export function createCreatorClosedRollbackProofAccounting(
 		},
 		chargeNativeReader: (blob: AheBoundedActiveRead["blobs"][number]): boolean => charge(blob.bytes, false, undefined, blob.ref),
 		chargeSnapshotTarget: (bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean => charge(bytes, false, scope),
+		readExamined: (): number => examinedEntries,
 		projectByteLengths: (additionalKnown: readonly Uint8Array[], retiredSnapshotScopes: readonly SnapshotQuarantineScopeKey[] = [], freshNativeRefs?: readonly GenerationRef[]): Readonly<{ whole: number; protected: number }> => {
 			// Positive projection of this SAME owner's original exact-byte union.
 			// Copy ownership flags only: the live ledger and every unknown occurrence
@@ -6910,6 +6929,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			rows: journalCorrespondence.currentRows, nativeImageDigest: nativeIssuance.image.imageDigest, journalImageDigest: journal.value.image.imageDigest,
 			...(preparedJournal === undefined ? {} : {preparedGeometryMatches: true as const}),
 			available: () => !released && !writeStarted && beginTask === undefined && runtime.readSourceIdentity() === seed.identity});
+		knownMaterialWork.quotes++; knownMaterialWork.carriers += seed.knownMaterial.length;
+		if (!knownMaterialSources.has(seed)) { knownMaterialSources.add(seed); knownMaterialWork.sources++; }
+		const examinedBefore = materialOwner.readExamined();
 		for (const [index, bytes] of seed.knownMaterial.entries()) {
 			const use = seed.knownMaterialUses[index]!;
 			const census = seed.runtimeCensusObservation;
@@ -6942,6 +6964,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			for (const scope of use.snapshotScopes)
 				requireLaw(materialOwner.chargeSnapshotTarget(bytes, scope), "proof-budget-exceeded");
 		}
+		knownMaterialWork.examined += materialOwner.readExamined() - examinedBefore;
 		if (preparedCapacityOnly && preparedJournal === undefined) throw unavailable;
 		if (!await runtime.checkCurrentJournal(accounting, journalCorrespondence.currentRows, preparedCapacityOnly)) throw unavailable;
 		for (const dependency of seed.anchorPreimages) {
