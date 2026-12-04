@@ -35,13 +35,13 @@ export {
 	DurableHostUnknownOutcomeError,
 	durableHostStatistics,
 	enableDurableHostTestControls,
+	observeDurableWorkerSql,
 	openDurableJournalStore,
-	runDurableStoresInlineForTests,
 	takeDurableWorkerCommit,
 	terminateDurableHost,
 	watchDurableWorkerCommits,
 } from "./internal/durable-host/host.js";
-export type { DurableWorkerCommit } from "./internal/durable-host/host.js";
+export type { DurableWorkerCommit, DurableWorkerSqlEvent } from "./internal/durable-host/host.js";
 export type { DurableFaultPoint } from "./internal/durable-host/protocol.js";
 export { installNodeAheReclamationCountFault };
 export type { NodeAheReclamationCountFault, NodeAheReclamationCrashObserver };

@@ -1,13 +1,14 @@
 import { afterEach, expect, it } from "vitest";
 
-import { callSite } from "./fixtures/perf-counts/counts.js";
+import { callSite, withWorkerCallSite } from "./fixtures/perf-counts/counts.js";
+import {
+	type DurableWorkerSqlEvent,
+	observeDurableWorkerSql,
+} from "../packages/storage-node/src/test-instrumentation.js";
 
-import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
-
-// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
-// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
-// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
-runDurableStoresInlineForTests();
+// Durability E (row 190): the live journal runs in the durable worker. Its statements reach the same counters as the
+// JS thread's (the issuance store's) through the worker's statement observer, in the order the worker made them and
+// each before its operation's reply; worker connections are counted as stable per-connection stand-ins.
 
 // Delta program Q1 (packages/storage-node/formal/journal-own-append-image.qnt; coordinator 2026-12-03: "the journal
 // post-image and post-commit readback after our own append ... become the own delta applied inside the write
@@ -159,6 +160,80 @@ const probe = (sql: string, connection?: object): void => {
 	}
 };
 
+// The seams' bodies, shared by the JS thread's node:sqlite seams and the durable worker's statement reports.
+const onExec = (connection: object, sql: string): void => {
+	const selected = state(connection);
+	if (process.env.PROBE_SITES === "1") {
+		const file = fileOf(connection);
+		if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
+			const holders = immediateHolders.get(file) ?? new Set<object>();
+			holders.add(connection);
+			immediateHolders.set(file, holders);
+		} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql)) immediateHolders.get(file)?.delete(connection);
+	}
+	const insert = ownInsert.exec(sql);
+	if (insert !== null) {
+		const append: Append = {
+			epoch: Number(insert[1]),
+			source: insert[2] ?? "",
+			inWrite: 0,
+			after: 0,
+			committed: false,
+			sites: new Map(),
+		};
+		appends.push(append);
+		selected.current = append;
+	} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
+		selected.current = undefined;
+		selected.writing = true;
+	} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql) && selected.writing) {
+		selected.writing = false;
+		if (selected.current !== undefined) selected.current.committed = true;
+	}
+};
+const onAll = (connection: object | undefined, sql: string, rows: number): void => {
+	count(imageScan.test(sql) ? connection : undefined, rows, sql);
+	if (issuanceScan.test(sql)) issuance(connection, 0, rows);
+};
+const onGet = (connection: object | undefined, sql: string, rows: number): void => {
+	probe(sql, connection);
+	count(imageScan.test(sql) ? connection : undefined, rows, sql);
+	if (issuanceCensus.test(sql)) issuance(connection, 1, 0);
+};
+const onRun = (connection: object | undefined, sql: string): void => {
+	if (connection !== undefined && issuedInsert.test(sql)) {
+		const work = issuanceWork.get(connection) ?? { reads: 0, rows: 0 };
+		issues.push({ epoch: stageEpoch, stage, reads: work.reads, rows: work.rows });
+		issuanceWork.delete(connection);
+	}
+};
+const onRow = (connection: object | undefined, sql: string): void => {
+	if (imageScan.test(sql)) count(connection, 1, sql);
+	if (issuanceScan.test(sql)) issuance(connection, 0, 1);
+};
+
+// A worker connection's stand-in: its file, and whether it is in a transaction (as node:sqlite's isTransaction).
+const workerConnections = new Map<number, { location(): string | null; isTransaction: boolean }>();
+const onWorkerSql = (event: DurableWorkerSqlEvent): void => {
+	let connection = workerConnections.get(event.connection);
+	if (connection === undefined) {
+		const location = event.location;
+		connection = { location: (): string | null => location, isTransaction: false };
+		workerConnections.set(event.connection, connection);
+	}
+	const target = connection;
+	withWorkerCallSite(event.stack, () => {
+		if (event.method === "exec") {
+			if (/^\s*BEGIN\b/iu.test(event.sql)) target.isTransaction = true;
+			else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(event.sql)) target.isTransaction = false;
+			onExec(target, event.sql);
+		} else if (event.method === "all") onAll(target, event.sql, event.rows);
+		else if (event.method === "get") onGet(target, event.sql, event.rows);
+		else if (event.method === "run") onRun(target, event.sql);
+		else if (event.method === "row") onRow(target, event.sql);
+	});
+};
+
 const restores: (() => void)[] = [];
 const installSeams = async (): Promise<void> => {
 	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
@@ -192,51 +267,19 @@ const installSeams = async (): Promise<void> => {
 		"exec",
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
-				const sql = String(args[0] ?? "");
-				const selected = state(this);
 				const result = original.apply(this, args);
-				if (process.env.PROBE_SITES === "1") {
-					const file = fileOf(this);
-					if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
-						const holders = immediateHolders.get(file) ?? new Set<object>();
-						holders.add(this);
-						immediateHolders.set(file, holders);
-					} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql)) immediateHolders.get(file)?.delete(this);
-				}
-				const insert = ownInsert.exec(sql);
-				if (insert !== null) {
-					const append: Append = {
-						epoch: Number(insert[1]),
-						source: insert[2] ?? "",
-						inWrite: 0,
-						after: 0,
-						committed: false,
-						sites: new Map(),
-					};
-					appends.push(append);
-					selected.current = append;
-				} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
-					selected.current = undefined;
-					selected.writing = true;
-				} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql) && selected.writing) {
-					selected.writing = false;
-					if (selected.current !== undefined) selected.current.committed = true;
-				}
+				onExec(this, String(args[0] ?? ""));
 				return result;
 			}
 	);
 	const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
-	const scanned = (self: object): object | undefined =>
-		imageScan.test(sqlOf(self)) ? statementConnection.get(self) : undefined;
 	patch(
 		statement,
 		"all",
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const rows = original.apply(this, args);
-				count(scanned(this), Array.isArray(rows) ? rows.length : 0, sqlOf(this));
-				if (issuanceScan.test(sqlOf(this)) && Array.isArray(rows))
-					issuance(statementConnection.get(this), 0, rows.length);
+				onAll(statementConnection.get(this), sqlOf(this), Array.isArray(rows) ? rows.length : 0);
 				return rows;
 			}
 	);
@@ -246,9 +289,7 @@ const installSeams = async (): Promise<void> => {
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const row = original.apply(this, args);
-				probe(sqlOf(this), statementConnection.get(this));
-				count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
-				if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
+				onGet(statementConnection.get(this), sqlOf(this), row === undefined ? 0 : 1);
 				return row;
 			}
 	);
@@ -258,12 +299,7 @@ const installSeams = async (): Promise<void> => {
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const result = original.apply(this, args);
-				const connection = statementConnection.get(this);
-				if (connection !== undefined && issuedInsert.test(sqlOf(this))) {
-					const work = issuanceWork.get(connection) ?? { reads: 0, rows: 0 };
-					issues.push({ epoch: stageEpoch, stage, reads: work.reads, rows: work.rows });
-					issuanceWork.delete(connection);
-				}
+				onRun(statementConnection.get(this), sqlOf(this));
 				return result;
 			}
 	);
@@ -273,22 +309,20 @@ const installSeams = async (): Promise<void> => {
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const iterator = original.apply(this, args) as IterableIterator<unknown>;
-				const connection = scanned(this),
+				const connection = statementConnection.get(this),
 					sql = sqlOf(this);
-				const issuanceConnection = issuanceScan.test(sql) ? statementConnection.get(this) : undefined;
-				if (connection === undefined && issuanceConnection === undefined) return iterator;
+				if (!imageScan.test(sql) && !issuanceScan.test(sql)) return iterator;
 				const next = iterator.next.bind(iterator);
 				iterator.next = (...values: [] | [unknown]): IteratorResult<unknown> => {
 					const step = next(...values);
-					if (step.done !== true) {
-						count(connection, 1, sql);
-						issuance(issuanceConnection, 0, 1);
-					}
+					if (step.done !== true) onRow(connection, sql);
 					return step;
 				};
 				return iterator;
 			}
 	);
+	await observeDurableWorkerSql(onWorkerSql);
+	restores.push(() => void observeDurableWorkerSql(undefined));
 };
 
 const { closeLongRooms, runLongRoom } = await import("./fixtures/canvas-chat-lull/node-long-room.js");

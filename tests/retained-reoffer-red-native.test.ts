@@ -33,12 +33,8 @@ import { ingressWarnings, openAll, type OpenedPeer, place } from "./fixtures/tra
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { observeV3RetainedCoverLookups } from "../packages/node/src/v3-live.js";
 
-import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
-
-// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
-// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
-// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
-runDurableStoresInlineForTests();
+// Durability E (row 190): the live journal runs in the durable worker; installSqliteCountSeams also counts the
+// worker's statements, each attributed (callSite) to the JS stack of the journal call it ran under.
 
 const { warnings } = vi.hoisted(() => {
 	const recorded: unknown[][] = [];

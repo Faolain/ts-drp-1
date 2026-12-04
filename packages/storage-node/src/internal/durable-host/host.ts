@@ -27,7 +27,6 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { backgroundSliceTurn } from "../host-slice.js";
 import { deepDiagnosticStack } from "../native-read-reservation.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
@@ -36,6 +35,7 @@ import {
 	DURABLE_WORKER_SPECIFIER,
 	type DurableFamily,
 	type DurableFaultPoint,
+	type DurableSqlMethod,
 	type HostMessage,
 	type WorkerMessage,
 } from "./protocol.js";
@@ -43,6 +43,9 @@ import {
 /** An operation whose outcome is unknown: the worker died before replying. */
 export class DurableHostUnknownOutcomeError extends Error {
 	readonly code = "DURABLE_HOST_UNKNOWN_OUTCOME";
+	/**
+	 *
+	 */
 	constructor(readonly reason: string) {
 		super(`DURABLE_HOST_UNKNOWN_OUTCOME: ${reason}`);
 		this.name = "DurableHostUnknownOutcomeError";
@@ -65,17 +68,46 @@ let testControls = false;
 // Diagnostics only: the JS stack of every durable call, printed when the worker reports a long-parked writer.
 const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
 const debugStacks = new Map<number, string>();
-let inlineForTests = false;
 let current: DurableHost | undefined;
 
+/** One SQL call on a durable worker connection (observeDurableWorkerSql). */
+export type DurableWorkerSqlEvent = Readonly<{
+	/** The worker connection, stable for its life (0: a statement whose connection was not seen prepared). */
+	connection: number;
+	/** The connection's file (DatabaseSync.location()). */
+	location: string | null;
+	/** "row" is one step of an iterated statement, reported after its "iterate". */
+	method: DurableSqlMethod;
+	sql: string;
+	/** Rows returned: all() its length, get() 0 or 1, row 1, otherwise 0. */
+	rows: number;
+	/** The JS stack of the durable call the statement ran under, recorded when that call was posted. */
+	stack: string | undefined;
+}>;
+let sqlListener: ((event: DurableWorkerSqlEvent) => void) | undefined;
+// The JS stack of each posted call while the statement observer is on (its events carry the call id).
+const sqlCallStacks = new Map<number, string>();
+
 /**
- * Test seam only (test-instrumentation.ts): later journal opens run the store on this thread, exactly as
- * before the durable host. For tests that observe or fault the store's own SQLite calls through
- * node:sqlite seams installed on this thread (row 190); the store code they observe is the same code the
- * worker runs. Never reachable from the package export map.
+ * Test seam only (test-instrumentation.ts): reports every SQL call the durable worker's connections make, in the
+ * order the worker made them, each with the JS stack of the call it ran under, so a test that counted or
+ * attributed a store's statements through node:sqlite seams on this thread keeps that contract now that the store
+ * runs in the worker. A statement's event is delivered before its operation's reply. Requires a worker spawned with
+ * test controls: call enableDurableHostTestControls() (or this) before the first durable store opens.
+ * @param listener - Receives each event; undefined stops observing.
  */
-export function runDurableStoresInlineForTests(): void {
-	inlineForTests = true;
+export async function observeDurableWorkerSql(
+	listener: ((event: DurableWorkerSqlEvent) => void) | undefined
+): Promise<void> {
+	if (listener !== undefined) testControls = true;
+	sqlListener = listener;
+	if (listener === undefined) sqlCallStacks.clear();
+	const target = current;
+	if (target === undefined || target.dead !== undefined) return; // a later worker starts observing at spawn
+	await target.ready;
+	if (!target.testControls)
+		throw new TypeError("DURABLE_HOST_TEST_CONTROLS_DISABLED: the worker was spawned without test controls");
+	target.observe(listener !== undefined);
 }
 
 /** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
@@ -108,6 +140,9 @@ export function watchDurableWorkerCommits(watch: (commit: DurableWorkerCommit) =
 
 /** Test seam only: runs the commit watch for a commit the worker is paused at, if any (see above). */
 let takingCommit = false;
+/**
+ *
+ */
 export function takeDurableWorkerCommit(): void {
 	// The watch's own native statements (its hook calls this again) never re-enter it.
 	if (commitShared === undefined || commitWatch === undefined || takingCommit) return;
@@ -115,7 +150,9 @@ export function takeDurableWorkerCommit(): void {
 	const posted = Atomics.load(state, 0);
 	if (posted === Atomics.load(state, 1)) return;
 	const length = Atomics.load(state, 2);
-	const commit = JSON.parse(new TextDecoder().decode(new Uint8Array(commitShared, 16, length).slice())) as DurableWorkerCommit;
+	const commit = JSON.parse(
+		new TextDecoder().decode(new Uint8Array(commitShared, 16, length).slice())
+	) as DurableWorkerCommit;
 	takingCommit = true;
 	try {
 		commitWatch(commit);
@@ -151,7 +188,10 @@ class DurableHost {
 	readonly worker: Worker;
 	readonly ready: Promise<string>;
 	dead: DurableHostUnknownOutcomeError | undefined;
-	/** Messages each way, function crossings, and the JS thread's own time posting (image encode plus
+	/** Whether the worker reported test controls in its hello. */
+	testControls = false;
+	/**
+	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
 	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 190). */
 	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0 };
 	private nextId = 1;
@@ -166,13 +206,17 @@ class DurableHost {
 	private readonly rowsStates = new WeakMap<object, RowsState>();
 	private drops: (readonly [number, number])[] = [];
 	private dropTimer: ReturnType<typeof setTimeout> | undefined;
-	private readonly finalizer = new FinalizationRegistry<Readonly<{ handle: number; entry: MirrorEntry }>>(({ handle, entry }) =>
-		this.report(handle, entry)
+	private readonly finalizer = new FinalizationRegistry<Readonly<{ handle: number; entry: MirrorEntry }>>(
+		({ handle, entry }) => this.report(handle, entry)
 	);
 
 	constructor() {
 		this.worker = new Worker(workerUrl(), {
-			workerData: { session: this.session, testControls, ...(testControls && commitShared !== undefined ? { commitShared } : {}) },
+			workerData: {
+				session: this.session,
+				testControls,
+				...(testControls && commitShared !== undefined ? { commitShared } : {}),
+			},
 		});
 		this.worker.unref();
 		let greet!: (url: string) => void, refuse!: (error: unknown) => void;
@@ -185,18 +229,28 @@ class DurableHost {
 			if (message.s !== this.session) return; // G4
 			if (message.t === "hello") {
 				if (message.v !== DURABLE_HOST_PROTOCOL) return this.die(`protocol ${message.v} != ${DURABLE_HOST_PROTOCOL}`);
+				this.testControls = message.testControls;
 				return greet(message.url);
 			}
 			if (message.t === "refused") return this.die(`worker refused: ${message.reason}`);
 			if (message.t === "commit") return takeDurableWorkerCommit();
+			if (message.t === "sql") {
+				const { id, c, l, m, q, r } = message.e;
+				sqlListener?.({ connection: c, location: l, method: m, sql: q, rows: r, stack: sqlCallStacks.get(id) });
+				return;
+			}
 			if (message.t === "stuck") {
 				// Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): a journal writer parked behind a hold for long.
 				if (message.grantedMs !== undefined) {
-					console.error(`DURABLE-OVERLAP-GRANTED #${message.waiting[0]} after ${message.grantedMs.toFixed(1)} ms (another flow's hold)`);
+					console.error(
+						`DURABLE-OVERLAP-GRANTED #${message.waiting[0]} after ${message.grantedMs.toFixed(1)} ms (another flow's hold)`
+					);
 					return;
 				}
 				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
-				console.error(`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`);
+				console.error(
+					`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`
+				);
 				return;
 			}
 			this.onReply(message);
@@ -205,6 +259,15 @@ class DurableHost {
 		this.worker.on("exit", (code: number) => this.die(`worker exited (${code})`));
 		this.dying = (reason) => refuse(new DurableHostUnknownOutcomeError(reason));
 		this.post({ t: "hello", s: this.session, v: DURABLE_HOST_PROTOCOL });
+		if (testControls && sqlListener !== undefined) this.observe(true);
+	}
+
+	/**
+	 * Test controls only: start or stop the worker's statement reports.
+	 * @param on
+	 */
+	observe(on: boolean): void {
+		if (this.dead === undefined) this.post({ t: "observe", s: this.session, on });
 	}
 
 	private dying: (reason: string) => void = () => undefined;
@@ -260,6 +323,7 @@ class DurableHost {
 		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
 		const id = this.nextId++;
 		if (debugWaits) debugStacks.set(id, deepDiagnosticStack());
+		if (sqlListener !== undefined) sqlCallStacks.set(id, deepDiagnosticStack());
 		return new Promise<unknown>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, rows });
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
@@ -290,14 +354,29 @@ class DurableHost {
 	}
 
 	arm(method: string, point: DurableFaultPoint, ms?: number): Promise<unknown> {
-		return this.begin(undefined, (id) => this.post({ t: "arm", s: this.session, id, method, point, ...(ms === undefined ? {} : { ms }) }));
+		return this.begin(undefined, (id) =>
+			this.post({ t: "arm", s: this.session, id, method, point, ...(ms === undefined ? {} : { ms }) })
+		);
 	}
 
-	private invoke(handle: number, self: boolean, rows: RowsState | undefined, args: readonly unknown[]): Promise<unknown> {
+	private invoke(
+		handle: number,
+		self: boolean,
+		rows: RowsState | undefined,
+		args: readonly unknown[]
+	): Promise<unknown> {
 		return this.begin(rows, (id) => {
 			const image = this.encode(args);
 			const drops = this.takeDrops();
-			this.post({ t: "call", s: this.session, id, h: handle, self, args: image, ...(drops === undefined ? {} : { drops }) });
+			this.post({
+				t: "call",
+				s: this.session,
+				id,
+				h: handle,
+				self,
+				args: image,
+				...(drops === undefined ? {} : { drops }),
+			});
 		});
 	}
 
@@ -319,6 +398,7 @@ class DurableHost {
 	private takeReply(message: ReplyMessage): void {
 		this.statistics.received++;
 		const pending = this.pending.get(message.id);
+		sqlCallStacks.delete(message.id);
 		if (pending === undefined) return;
 		this.pending.delete(message.id);
 		this.settled(pending.rows);
@@ -354,7 +434,11 @@ class DurableHost {
 		return value;
 	}
 
-	private mirror(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): Readonly<{ fn: Function; fresh: boolean }> {
+	private mirror(
+		handle: number,
+		home: () => object | undefined,
+		rows: ReplyMessage["rows"]
+	): Readonly<{ fn: Function; fresh: boolean }> {
 		const known = this.mirrors.get(handle);
 		const alive = known?.ref.deref();
 		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
@@ -420,11 +504,15 @@ function host(): DurableHost {
  * @returns The JS-thread mirror of the worker store's facade.
  */
 export async function openDurableJournalStore<T>(options: unknown): Promise<T> {
-	if (inlineForTests) return createNodeDurableLiveJournalStore(options as Parameters<typeof createNodeDurableLiveJournalStore>[0]) as T;
 	return (await host().open("journal", [options])) as T;
 }
 
-/** Test seam: arms one fault for the next call of `method` in the current worker. */
+/**
+ * Test seam: arms one fault for the next call of `method` in the current worker.
+ * @param method
+ * @param point
+ * @param ms
+ */
 export async function armDurableHostFault(method: string, point: DurableFaultPoint, ms?: number): Promise<void> {
 	await host().arm(method, point, ms);
 }
@@ -439,7 +527,15 @@ export async function terminateDurableHost(): Promise<void> {
 
 /** Test and measurement seam: message counts of the current host and the module its worker runs. */
 export async function durableHostStatistics(): Promise<
-	Readonly<{ posted: number; received: number; crossings: number; drops: number; postMs: number; replyMs: number; workerUrl: string }>
+	Readonly<{
+		posted: number;
+		received: number;
+		crossings: number;
+		drops: number;
+		postMs: number;
+		replyMs: number;
+		workerUrl: string;
+	}>
 > {
 	const target = host();
 	const workerUrl = await target.ready;

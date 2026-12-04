@@ -11,12 +11,19 @@
  *
  * Loaded only through the package export map ("@ts-drp/storage-node/durable-worker").
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
-import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
-import { DURABLE_HOST_PROTOCOL, type DurableFaultPoint, type HostMessage, type WorkerMessage } from "./protocol.js";
+import {
+	DURABLE_HOST_PROTOCOL,
+	type DurableFaultPoint,
+	type DurableSqlMethod,
+	type HostMessage,
+	type WorkerMessage,
+} from "./protocol.js";
+import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
@@ -25,7 +32,13 @@ type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive">>;
 type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
-const TURN_METHODS = new Set(["readPage", "readClosedMembership", "readRetirementImage", "acquireRetirementControl", "acquireNativeReadReservation"]);
+const TURN_METHODS = new Set([
+	"readPage",
+	"readClosedMembership",
+	"readRetirementImage",
+	"acquireRetirementControl",
+	"acquireNativeReadReservation",
+]);
 
 /** Facade members that always write the journal file (each begins BEGIN IMMEDIATE on the store connection). */
 const WRITER_METHODS = new Set([
@@ -58,7 +71,13 @@ const WRITER_METHODS = new Set([
 class JournalWriterQueue {
 	#held = false;
 	#writes = 0;
-	readonly #waiting: { readonly hold: boolean; readonly start: () => void; readonly id: number; readonly since: number; reported?: boolean }[] = [];
+	readonly #waiting: {
+		readonly hold: boolean;
+		readonly start: () => void;
+		readonly id: number;
+		readonly since: number;
+		reported?: boolean;
+	}[] = [];
 	/** Diagnostics: the message id of the call being dispatched, and of the current hold's acquisition. */
 	static dispatching = 0;
 	/**
@@ -102,7 +121,9 @@ class JournalWriterQueue {
 	 * @param acquire - The store's own acquisition.
 	 * @returns The store's lease, whose release also frees the next writer.
 	 */
-	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(acquire: () => Promise<L>): Promise<L> {
+	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(
+		acquire: () => Promise<L>
+	): Promise<L> {
 		const id = JournalWriterQueue.dispatching;
 		const overlapped = this.#held && JournalWriterQueue.onOverlap !== undefined;
 		if (overlapped && JournalWriterQueue.onOverlap?.(id, this.holder) === "refuse")
@@ -184,12 +205,15 @@ class JournalWriterQueue {
 /**
  * The journal facade with its writers ordered by `queue`: read reservation acquisitions and the
  * always-writing members. Everything else is the store's own frozen facade member.
+ * @param store
+ * @param queue
  */
 function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): JournalFacade {
 	const ordered: Record<string, unknown> = { ...store };
 	for (const name of WRITER_METHODS) {
 		const member = (store as unknown as Record<string, unknown>)[name];
-		if (typeof member === "function") ordered[name] = (...args: unknown[]) => queue.write(() => Reflect.apply(member, store, args));
+		if (typeof member === "function")
+			ordered[name] = (...args: unknown[]) => queue.write(() => Reflect.apply(member, store, args));
 	}
 	const acquire = store.acquireNativeReadReservation;
 	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
@@ -199,7 +223,9 @@ function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): J
 function start(): void {
 	if (isMainThread || parentPort === null) throw new Error("DURABLE_WORKER_MAIN_THREAD");
 	const port = parentPort;
-	const data = workerData as Readonly<{ session?: unknown; testControls?: unknown; commitShared?: unknown }> | undefined;
+	const data = workerData as
+		| Readonly<{ session?: unknown; testControls?: unknown; commitShared?: unknown }>
+		| undefined;
 	const session = typeof data?.session === "string" ? data.session : "";
 	const testControls = data?.testControls === true;
 	let greeted = false;
@@ -269,16 +295,107 @@ function start(): void {
 		};
 	if (debugWaits)
 		JournalWriterQueue.onGranted = (id, waitedMs) =>
-			port.postMessage({ t: "stuck", s: session, holder: undefined, waiting: [id], overlap: true, grantedMs: waitedMs } satisfies WorkerMessage);
+			port.postMessage({
+				t: "stuck",
+				s: session,
+				holder: undefined,
+				waiting: [id],
+				overlap: true,
+				grantedMs: waitedMs,
+			} satisfies WorkerMessage);
 	if (debugWaits)
 		setInterval(() => {
 			for (const writers of queues) {
 				const waiting = writers.stuck(3000);
-				if (waiting.length > 0) port.postMessage({ t: "stuck", s: session, holder: writers.holder, waiting } satisfies WorkerMessage);
+				if (waiting.length > 0)
+					port.postMessage({ t: "stuck", s: session, holder: writers.holder, waiting } satisfies WorkerMessage);
 			}
 		}, 1000).unref();
 	const rowViews = new WeakSet<object>();
 	const methodNames = new Map<Function, string>();
+
+	// Test controls only (observeDurableWorkerSql): every SQL call on this thread's connections is reported to the
+	// JS thread, tagged with the durable call it ran under (an AsyncLocalStorage context entered only with test
+	// controls), so the JS side can count it and attribute it to that call's JS stack exactly as a node:sqlite seam
+	// on the JS thread did before the store moved here. Off until the host asks; production never enables it.
+	const callContext = testControls ? new AsyncLocalStorage<number>() : undefined;
+	let observingSql = false;
+	const installSqlObserver = (): void => {
+		const connections = new WeakMap<object, Readonly<{ id: number; location: string | null }>>();
+		const statements = new WeakMap<object, object>();
+		let nextConnection = 1;
+		const connectionOf = (database: object | undefined): Readonly<{ id: number; location: string | null }> => {
+			if (database === undefined) return { id: 0, location: null };
+			let known = connections.get(database);
+			if (known === undefined) {
+				let location: string | null = null;
+				try {
+					location = (database as unknown as { location(): string | null }).location();
+				} catch {
+					/* a closed connection has no location */
+				}
+				known = { id: nextConnection++, location };
+				connections.set(database, known);
+			}
+			return known;
+		};
+		const report = (database: object | undefined, method: DurableSqlMethod, sql: string, rows: number): void => {
+			if (!observingSql) return;
+			const connection = connectionOf(database);
+			port.postMessage({
+				t: "sql",
+				s: session,
+				e: { id: callContext?.getStore() ?? 0, c: connection.id, l: connection.location, m: method, q: sql, r: rows },
+			} satisfies WorkerMessage);
+		};
+		const database = DatabaseSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+		const statement = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+		const prepare = database.prepare!,
+			exec = database.exec!;
+		database.prepare = function (this: object, ...args: unknown[]) {
+			const prepared = prepare.apply(this, args);
+			if (typeof prepared === "object" && prepared !== null) statements.set(prepared, this);
+			return prepared;
+		};
+		database.exec = function (this: object, ...args: unknown[]) {
+			const result = exec.apply(this, args);
+			report(this, "exec", String(args[0] ?? ""), 0);
+			return result;
+		};
+		const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
+		for (const method of ["run", "get", "all"] as const) {
+			const original = statement[method]!;
+			statement[method] = function (this: object, ...args: unknown[]) {
+				const result = original.apply(this, args);
+				const rows =
+					method === "all"
+						? Array.isArray(result)
+							? result.length
+							: 0
+						: method === "get"
+							? result === undefined
+								? 0
+								: 1
+							: 0;
+				report(statements.get(this), method, sqlOf(this), rows);
+				return result;
+			};
+		}
+		const iterate = statement.iterate!;
+		statement.iterate = function (this: object, ...args: unknown[]) {
+			const iterator = iterate.apply(this, args) as IterableIterator<unknown>;
+			const owner = statements.get(this),
+				sql = sqlOf(this);
+			report(owner, "iterate", sql, 0);
+			const next = iterator.next.bind(iterator);
+			iterator.next = (...values: [] | [unknown]): IteratorResult<unknown> => {
+				const step = next(...values);
+				if (step.done !== true) report(owner, "row", sql, 1);
+				return step;
+			};
+			return iterator;
+		};
+	};
 
 	// Test controls: present only when the host enabled them before spawning this worker.
 	let armed: { method: string; point: DurableFaultPoint; ms: number } | undefined;
@@ -317,7 +434,8 @@ function start(): void {
 			if (statement.startsWith("BEGIN")) {
 				inTransaction = true;
 				opened.set(this, sql);
-			} else if (statement.startsWith("COMMIT") || statement.startsWith("ROLLBACK") || statement.startsWith("END")) inTransaction = false;
+			} else if (statement.startsWith("COMMIT") || statement.startsWith("ROLLBACK") || statement.startsWith("END"))
+				inTransaction = false;
 			if (statement.startsWith("COMMIT") || statement.endsWith("COMMIT")) paused(this, sql);
 			return result;
 		};
@@ -325,11 +443,17 @@ function start(): void {
 			if (midArmed && inTransaction) process.exit(71);
 			return (run as (...a: unknown[]) => ReturnType<StatementSync["run"]>).apply(this, args);
 		} as StatementSync["run"];
+		installSqlObserver();
 	}
 
 	/**
 	 * Posts one reply. The image is encoded first (registering every handle it carries), then `late`
 	 * names the handles the JS side adapts.
+	 * @param id
+	 * @param ok
+	 * @param value
+	 * @param probe
+	 * @param late
 	 */
 	const reply = (id: number, ok: boolean, value: unknown, probe?: unknown, late?: () => Extras): void => {
 		let image: Image;
@@ -338,7 +462,10 @@ function start(): void {
 		} catch (error) {
 			ok = false;
 			late = undefined;
-			image = encodeImage({ v: error instanceof Error ? error : new TypeError("DURABLE_IMAGE_UNENCODABLE") }, { fn: register });
+			image = encodeImage(
+				{ v: error instanceof Error ? error : new TypeError("DURABLE_IMAGE_UNENCODABLE") },
+				{ fn: register }
+			);
 		}
 		let extras: Extras = {};
 		try {
@@ -349,11 +476,17 @@ function start(): void {
 		port.postMessage({ t: "reply", s: session, id, ok, image, ...extras } satisfies WorkerMessage);
 	};
 
-	/** Invokes now; replies when settled. `after` captures adapter state from a fulfilled value. */
+	/**
+	 * Invokes now; replies when settled. `after` captures adapter state from a fulfilled value.
+	 * @param id
+	 * @param operation
+	 * @param after
+	 * @param fault
+	 */
 	const settle = (
 		id: number,
 		operation: () => unknown,
-		after: (value: unknown) => Readonly<{ probe?: unknown; late?: () => Extras }>,
+		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras }>,
 		fault: DurableFaultPoint | undefined
 	): void => {
 		const finish = (ok: boolean, value: unknown): void => {
@@ -371,11 +504,15 @@ function start(): void {
 		};
 		let result: unknown;
 		try {
-			result = operation();
+			result = callContext === undefined ? operation() : callContext.run(id, operation);
 		} catch (error) {
 			return finish(false, error);
 		}
-		if (result !== null && (typeof result === "object" || typeof result === "function") && typeof (result as PromiseLike<unknown>).then === "function")
+		if (
+			result !== null &&
+			(typeof result === "object" || typeof result === "function") &&
+			typeof (result as PromiseLike<unknown>).then === "function"
+		)
 			(result as PromiseLike<unknown>).then(
 				(value) => finish(true, value),
 				(error: unknown) => finish(false, error)
@@ -423,11 +560,19 @@ function start(): void {
 				if (facade.acquireRetirementControl !== undefined) kinds.set(facade.acquireRetirementControl, "acquireControl");
 				return {
 					late: () => {
-						const turns = turnMembers.map((member) => byFn.get(member)).filter((handle): handle is number => handle !== undefined);
+						const turns = turnMembers
+							.map((member) => byFn.get(member))
+							.filter((handle): handle is number => handle !== undefined);
 						const capture = facade.readRetirementImage?.captureCurrentProbe;
 						const probeCapture = capture === undefined ? undefined : byFn.get(capture);
 						const close = byFn.get(facade.close);
-						return { adapt: { turns, ...(probeCapture === undefined ? {} : { probeCapture }), ...(close === undefined ? {} : { close }) } };
+						return {
+							adapt: {
+								turns,
+								...(probeCapture === undefined ? {} : { probeCapture }),
+								...(close === undefined ? {} : { close }),
+							},
+						};
 					},
 				};
 			},
@@ -456,7 +601,8 @@ function start(): void {
 						alive = false;
 					}
 				const result = value as { ok?: unknown; value?: unknown } | null | undefined;
-				const delivered = result?.ok === true && typeof result.value === "object" && result.value !== null ? result.value : undefined;
+				const delivered =
+					result?.ok === true && typeof result.value === "object" && result.value !== null ? result.value : undefined;
 				if (delivered !== undefined && kind === "readImage") {
 					const reader = entry.fn as NonNullable<JournalFacade["readRetirementImage"]>;
 					let probe: unknown;
@@ -473,7 +619,8 @@ function start(): void {
 					const owner = memberQueues.get(entry.fn);
 					if (owner !== undefined)
 						for (const member of Object.values(read))
-							if (typeof member === "function" && member !== read.readExactCanonicalRows) controlWriters.set(member as Function, owner);
+							if (typeof member === "function" && member !== read.readExactCanonicalRows)
+								controlWriters.set(member as Function, owner);
 					let rows: readonly Uint8Array[] | null;
 					try {
 						rows = read.readExactCanonicalRows.call(read);
@@ -497,17 +644,32 @@ function start(): void {
 		if (message.s !== session) return; // G4: never another session's message.
 		if (message.t === "hello") {
 			if (message.v !== DURABLE_HOST_PROTOCOL) {
-				port.postMessage({ t: "refused", s: session, v: DURABLE_HOST_PROTOCOL, reason: "protocol" } satisfies WorkerMessage);
+				port.postMessage({
+					t: "refused",
+					s: session,
+					v: DURABLE_HOST_PROTOCOL,
+					reason: "protocol",
+				} satisfies WorkerMessage);
 				process.exit(73);
 			}
 			greeted = true;
-			port.postMessage({ t: "hello", s: session, v: DURABLE_HOST_PROTOCOL, url: import.meta.url, testControls } satisfies WorkerMessage);
+			port.postMessage({
+				t: "hello",
+				s: session,
+				v: DURABLE_HOST_PROTOCOL,
+				url: import.meta.url,
+				testControls,
+			} satisfies WorkerMessage);
 			return;
 		}
 		if (!greeted) return;
 		switch (message.t) {
 			case "drop":
 				return drop(message.drops);
+			case "observe":
+				// Test controls only; a worker without them ignores it (the host refuses to observe it).
+				if (testControls) observingSql = message.on;
+				return;
 			case "arm":
 				if (!testControls) return reply(message.id, false, new TypeError("DURABLE_HOST_TEST_CONTROLS_DISABLED"));
 				armed = { method: message.method, point: message.point, ms: message.ms ?? 0 };

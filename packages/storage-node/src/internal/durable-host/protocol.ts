@@ -15,7 +15,7 @@
 import type { Image } from "./codec.js";
 
 /** Bumped whenever a message shape or an adapter contract changes. */
-export const DURABLE_HOST_PROTOCOL = 1;
+export const DURABLE_HOST_PROTOCOL = 2;
 
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
@@ -31,11 +31,31 @@ export type DurableFaultPoint =
 	| "slowCommit" // the worker thread spins `ms` before each COMMIT of the operation
 	| "closeFails"; // the operation's first native connection close throws (rule C1's idle-connection close failure)
 
+/** SQL calls the test-only statement observer reports ("row": one step of an iterated statement). */
+export type DurableSqlMethod = "exec" | "run" | "get" | "all" | "iterate" | "row";
+
 export type HostMessage =
 	| Readonly<{ t: "hello"; s: string; v: number }>
-	| Readonly<{ t: "open"; s: string; id: number; family: DurableFamily; args: Image; drops?: readonly (readonly [number, number])[] }>
-	| Readonly<{ t: "call"; s: string; id: number; h: number; self: boolean; args: Image; drops?: readonly (readonly [number, number])[] }>
+	| Readonly<{
+			t: "open";
+			s: string;
+			id: number;
+			family: DurableFamily;
+			args: Image;
+			drops?: readonly (readonly [number, number])[];
+	  }>
+	| Readonly<{
+			t: "call";
+			s: string;
+			id: number;
+			h: number;
+			self: boolean;
+			args: Image;
+			drops?: readonly (readonly [number, number])[];
+	  }>
 	| Readonly<{ t: "drop"; s: string; drops: readonly (readonly [number, number])[] }>
+	/** Test controls only: start or stop reporting this worker's SQL calls (observeDurableWorkerSql). */
+	| Readonly<{ t: "observe"; s: string; on: boolean }>
 	| Readonly<{ t: "arm"; s: string; id: number; method: string; point: DurableFaultPoint; ms?: number }>;
 
 export type WorkerMessage =
@@ -43,8 +63,21 @@ export type WorkerMessage =
 	| Readonly<{ t: "refused"; s: string; v: number; reason: string }>
 	/** Test controls with a commit watch only: a worker connection's COMMIT returned; the worker waits. */
 	| Readonly<{ t: "commit"; s: string }>
+	/** Test controls with the statement observer on: one SQL call on a worker connection, under call `id` (0: none). */
+	| Readonly<{
+			t: "sql";
+			s: string;
+			e: Readonly<{ id: number; c: number; l: string | null; m: DurableSqlMethod; q: string; r: number }>;
+	  }>
 	/** Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): writers parked behind one hold for long. */
-	| Readonly<{ t: "stuck"; s: string; holder: number | undefined; waiting: readonly number[]; overlap?: boolean; grantedMs?: number }>
+	| Readonly<{
+			t: "stuck";
+			s: string;
+			holder: number | undefined;
+			waiting: readonly number[];
+			overlap?: boolean;
+			grantedMs?: number;
+	  }>
 	| Readonly<{
 			t: "reply";
 			s: string;

@@ -18,6 +18,18 @@
 
 import type * as Canonical from "@ts-drp/canonical";
 
+import {
+	type DurableWorkerSqlEvent,
+	enableDurableHostTestControls,
+	observeDurableWorkerSql,
+} from "../../../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 190): the live journal's statements run in the durable worker. A test that counts statements
+// spawns its worker with test controls (here, at import, before any store opens), and the seams below also count
+// the worker's statements, reported by the worker with the JS stack of the call they ran under (callSite reads it).
+enableDurableHostTestControls();
+let workerStack: string | undefined;
+
 export type CountKeyListener = (key: string) => void;
 
 const keyword = (sql: unknown) =>
@@ -73,9 +85,56 @@ export async function installSqliteCountSeams(bump: CountKeyListener): Promise<(
 			const word = keyword(String((self as { sourceSQL?: string }).sourceSQL ?? ""));
 			return ["BEGIN", "ROLLBACK", "COMMIT", "END"].includes(word) ? `sql.stmt.${word}` : `sql.${word}`;
 		});
+	// The durable worker's statements, keyed by the same rules (its connections by their worker id).
+	const workerWriting = new Set<number>();
+	const workerKey = (event: DurableWorkerSqlEvent): string | undefined => {
+		const word = keyword(event.sql);
+		if (event.method === "row") return undefined;
+		if (event.method !== "exec")
+			return ["BEGIN", "ROLLBACK", "COMMIT", "END"].includes(word) ? `sql.stmt.${word}` : `sql.${word}`;
+		if (word === "BEGIN") {
+			if (/IMMEDIATE|EXCLUSIVE/iu.test(event.sql)) {
+				workerWriting.add(event.connection);
+				return "sql.beginWrite";
+			}
+			workerWriting.delete(event.connection);
+			return "sql.beginRead";
+		}
+		if (word === "ROLLBACK" || word === "COMMIT" || word === "END") {
+			const write = workerWriting.delete(event.connection);
+			return `sql.${word === "ROLLBACK" ? "rollback" : "commit"}${write ? "Write" : "Read"}`;
+		}
+		return `sql.${word}`;
+	};
+	await observeDurableWorkerSql((event) => {
+		const key = workerKey(event);
+		if (key === undefined) return;
+		workerStack = event.stack;
+		try {
+			bump(key);
+		} finally {
+			workerStack = undefined;
+		}
+	});
+	restores.push(() => void observeDurableWorkerSql(undefined));
 	return () => {
 		for (const restore of restores.splice(0).reverse()) restore();
 	};
+}
+
+/**
+ * Runs `attribute` with callSite() reading `stack` (a durable worker statement's recorded call stack) instead of
+ * the current one, so worker statements are attributed to the JS code that made the call.
+ * @param stack - The recorded stack.
+ * @param attribute - The attribution, run synchronously.
+ */
+export function withWorkerCallSite(stack: string | undefined, attribute: () => void): void {
+	workerStack = stack;
+	try {
+		attribute();
+	} finally {
+		workerStack = undefined;
+	}
 }
 
 /**
@@ -112,10 +171,17 @@ const relevant = /\/packages\/([^/]+)\/(?:src|dist\/src)\/(.+?)\.(?:ts|js):(\d+)
 export function callSite(depth = 14): string {
 	const limit = Error.stackTraceLimit;
 	Error.stackTraceLimit = 60;
-	const stack = new Error().stack ?? "";
+	// A worker statement's recorded call stack, without the durable host's own posting frames.
+	const stack =
+		workerStack === undefined
+			? (new Error().stack ?? "")
+			: workerStack
+					.split("\n")
+					.filter((line) => !line.includes("/durable-host/") && !line.includes("deepDiagnosticStack"))
+					.join("\n");
 	Error.stackTraceLimit = limit;
 	const frames: string[] = [];
-	for (const line of stack.split("\n").slice(2)) {
+	for (const line of stack.split("\n").slice(workerStack === undefined ? 2 : 1)) {
 		const match = relevant.exec(line);
 		if (match === null) continue;
 		const fn = /at (?:async )?([^\s(]+)/u.exec(line)?.[1] ?? "?";

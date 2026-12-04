@@ -28,13 +28,6 @@ import {
 	requestV3RetainedRepair,
 } from "../packages/node/src/v3-live.js";
 
-import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
-
-// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
-// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
-// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
-runDurableStoresInlineForTests();
-
 const planes = vi.hoisted(() => new Map<string, V3LiveModule.V3PlaneHandle>());
 vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	const real = await importOriginal<typeof V3LiveModule>();
