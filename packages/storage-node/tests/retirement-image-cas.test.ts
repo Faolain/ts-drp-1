@@ -452,8 +452,10 @@ test("journal source-bound append derives its post-image from its own delta; a f
 		} finally { delete process.env.TS_DRP_DEBUG_QUOTE_STATE; }
 		image = await readback(2);
 
-		// A foreign commit between our appends (data_version moves): the next append verifies its pre-image in full.
-		raw.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence WHERE object_id=?").run(selector.objectId);
+		// Foreign commits between our appends (data_version moves; SQLite skips a write that leaves the bytes equal, so
+		// one commit moves the header and a second moves it back): the next append verifies its pre-image in full.
+		raw.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence+1 WHERE object_id=?").run(selector.objectId);
+		raw.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence-1 WHERE object_id=?").run(selector.objectId);
 		scans = 0;
 		expect(await append(2, image.image.imageDigest)).toMatchObject({ok: true, idempotent: false});
 		expect(scans, "pre-image capture after a foreign commit").toBe(2);
