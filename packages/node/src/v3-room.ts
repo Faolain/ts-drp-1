@@ -98,6 +98,8 @@ import {
 	type V3SourceAbandonmentRequest,
 	type V3UnresolvedAcceptedWork,
 	readV3ApplicationProjectionOrder,
+	readV3ApplicationProjectionOrderTail,
+	type V3ApplicationProjectionOrderCursor,
 	recoverV3LiveReplica,
 	readV3RetainedSummary,
 	republishV3RetainedTo,
@@ -180,7 +182,7 @@ import {
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
-import { noteRoomOrderWork } from "./internal/room-order-work.js";
+import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
 import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
 import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import {
@@ -4774,10 +4776,35 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// projection, the exact rows it covers (the frozen `expand` records, so identity proves a prefix) and the
 	// authenticated base it was projected over. In memory for one epoch; never persisted and never authority (G10).
 	const foldAcceptedOperations = input.application.foldAcceptedOperations;
+	// P3 (row 184): the committed ordering, carried across commits for one epoch: the ordered accepted vertices,
+	// their hex identities and their rows (the frozen `expand` records), append-only. In memory, never persisted and
+	// never authority (G10); cleared at every epoch change and absent after a reopen.
+	type OrderLog = Readonly<{
+		vertices: V3RoomAcceptedVertex[];
+		identities: string[];
+		rows: V3RoomAcceptedOperation[];
+	}>;
+	let orderLog: OrderLog | undefined;
+	type StageAddition = Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>;
+	// The plane order lineage the room last validated: the plane's cursor, every order digest validated in that
+	// lineage and its control digests. Inside one lineage the plane's order changes only by insertion.
+	let orderLineage:
+		| {
+				readonly handle: RoomPlaneHandle;
+				readonly epoch: number;
+				readonly anchor: string;
+				cursor: V3ApplicationProjectionOrderCursor;
+				readonly known: Set<string>;
+				readonly controls: ReadonlySet<string>;
+		  }
+		| undefined;
+	// P1: the committed projection, the rows it covers (the first rowCount rows of the order log, so identity proves
+	// a prefix) and the authenticated base it was projected over.
 	let projectionCarry:
 		| Readonly<{
 				projection: Projection;
-				rows: readonly V3RoomAcceptedOperation[];
+				log: OrderLog;
+				rowCount: number;
 				base: V3RoomAuthenticatedProjectionBase | undefined;
 		  }>
 		| undefined;
@@ -5021,10 +5048,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				orderedProjectionVertices(candidate, recoveryOrder).flatMap((vertex) => expand(vertex) ?? [])
 			);
 			noteRoomOrderWork("expanded", rows.length);
-			if (rows.length < carry.rows.length) return undefined;
-			noteRoomOrderWork("compared", carry.rows.length);
-			for (let index = 0; index < carry.rows.length; index++) if (rows[index] !== carry.rows[index]) return undefined;
-			const operations = Object.freeze(rows.slice(carry.rows.length));
+			if (rows.length < carry.rowCount) return undefined;
+			noteRoomOrderWork("compared", carry.rowCount);
+			for (let index = 0; index < carry.rowCount; index++) if (rows[index] !== carry.log.rows[index]) return undefined;
+			const operations = Object.freeze(rows.slice(carry.rowCount));
 			try {
 				folded =
 					operations.length === 0
@@ -5039,50 +5066,176 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		} catch {
 			return undefined;
 		}
-		if (projectionFoldDebug()) {
-			const migration = input.application.migration;
-			let full: Projection | undefined;
-			try {
-				full = project(candidate);
-			} catch {
-				full = undefined;
-			}
-			if (
-				(full === undefined) !== (folded === undefined) ||
-				(full !== undefined &&
-					folded !== undefined &&
-					(migration === undefined ||
-						!sameBytes(migration.canonicalStateBytes(folded), migration.canonicalStateBytes(full))))
-			)
-				throw new Error("v3 room projection fold diverged from the full projection");
-		}
+		if (projectionFoldDebug()) crossCheckFold(folded, () => project(candidate));
 		return folded === undefined ? undefined : Object.freeze({ projection: folded, rows });
 	};
+	/**
+	 * P1 debug cross-check: the full projection is also computed, and a different state, or a refusal on one side
+	 * only, throws (not a TypeError, so nothing is dropped and the move is refused).
+	 * @param folded - The fold step's projection, or undefined when it refused.
+	 * @param full - Computes the full projection.
+	 */
+	const crossCheckFold = (folded: Projection | undefined, full: () => Projection): void => {
+		const migration = input.application.migration;
+		let projected: Projection | undefined;
+		try {
+			projected = full();
+		} catch {
+			projected = undefined;
+		}
+		if (
+			(projected === undefined) !== (folded === undefined) ||
+			(projected !== undefined &&
+				folded !== undefined &&
+				(migration === undefined ||
+					!sameBytes(migration.canonicalStateBytes(folded), migration.canonicalStateBytes(projected))))
+		)
+			throw new Error("v3 room projection fold diverged from the full projection");
+	};
+	/**
+	 * P3 (row 184): the new vertices of a stage as the carried ordering's tail, or undefined for the full ordering.
+	 * It reads only what the plane's order changed since the lineage cursor the room validated: the inserted digests
+	 * (validated as the full validation would: lowercase 256-bit hex, not the anchor, not a control, not already in
+	 * the order) and the ranks of the new vertices. It answers the tail only when the plane's order is the same
+	 * lineage (old digests kept their relative order), the carried log is the committed accepted set, and every new
+	 * vertex is ranked after the carried last vertex; the tail is the new vertices in rank order. Anything else (a
+	 * vertex ranked before the carried last one, a re-derived order, an epoch change, a reopen, a recovery order, an
+	 * unranked vertex) answers undefined, and the caller orders in full and reseeds the carry.
+	 * @param vertices - The stage's vertices.
+	 * @returns The carried log and the tail, or undefined.
+	 */
+	const orderTail = (
+		vertices: readonly V3RoomAcceptedVertex[]
+	): Readonly<{ log: OrderLog; ranked: readonly StageAddition[] }> | undefined => {
+		const log = orderLog,
+			lineage = orderLineage,
+			handle = activeHandle;
+		if (log === undefined || lineage === undefined || handle === undefined || lineage.handle !== handle) return undefined;
+		const expectedEpoch = successorProjectionAuthority?.epoch ?? 0;
+		const expectedAnchor = successorProjectionAuthority?.anchorDigest ?? roomDescriptor.anchorDigest;
+		if (lineage.epoch !== expectedEpoch || lineage.anchor !== expectedAnchor || log.vertices.length !== acceptedVertices.size)
+			return undefined;
+		const read = readV3ApplicationProjectionOrderTail({ plane: handle, since: lineage.cursor });
+		if (
+			!read.ok ||
+			!read.continued ||
+			read.objectId !== input.objectId ||
+			read.epoch !== expectedEpoch ||
+			read.anchorDigest !== expectedAnchor
+		)
+			return undefined;
+		noteRoomOrderWork("validated", read.inserted.length);
+		for (const digest of read.inserted) {
+			if (
+				typeof digest !== "string" ||
+				!LOWER_HEX_256.test(digest) ||
+				digest === expectedAnchor ||
+				lineage.controls.has(digest) ||
+				lineage.known.has(digest)
+			) {
+				orderLineage = undefined;
+				return undefined;
+			}
+			lineage.known.add(digest);
+		}
+		lineage.cursor = read.cursor;
+		const last = log.identities.at(-1);
+		const lastRank = last === undefined ? -1 : read.rank(last);
+		if (lastRank === undefined) return undefined;
+		const fresh = new Map<string, V3RoomAcceptedVertex>();
+		for (const vertex of vertices) {
+			const identity = hex(vertex.digest);
+			if (!acceptedVertices.has(identity)) fresh.set(identity, vertex);
+		}
+		const ranked: { identity: string; vertex: V3RoomAcceptedVertex; rank: number }[] = [];
+		for (const [identity, vertex] of fresh) {
+			if (vertex.objectId !== input.objectId || vertex.epoch !== expectedEpoch) return undefined;
+			if (lineage.controls.has(identity)) continue;
+			const rank = read.rank(identity);
+			if (rank === undefined || (rank <= lastRank && !roomOrderTailFaults.tailOnly)) return undefined;
+			ranked.push({ identity, vertex, rank });
+		}
+		ranked.sort((left, right) => left.rank - right.rank);
+		noteRoomOrderWork("tail", ranked.length);
+		return Object.freeze({
+			log,
+			ranked: Object.freeze(ranked.map(({ identity, vertex }) => Object.freeze({ identity, vertex }))),
+		});
+	};
+	/**
+	 * P3 debug cross-check (TS_DRP_DEBUG_PROJECTION_FOLD=1): the stage is also ordered in full; a different vertex
+	 * order or different rows than the carried log plus its tail throws (not a TypeError: the move is refused).
+	 * @param vertices - The stage's vertices.
+	 * @param tail - The carried log and the tail the stage took.
+	 */
+	const crossCheckOrderTail = (
+		vertices: readonly V3RoomAcceptedVertex[],
+		tail: Readonly<{ log: OrderLog; ranked: readonly StageAddition[] }>
+	): void => {
+		noteRoomOrderWork("crossChecked", 1);
+		const selected = new Map(acceptedVertices);
+		for (const vertex of vertices) selected.set(hex(vertex.digest), vertex);
+		const full = orderedProjectionVertices(selected);
+		const expected = [...tail.log.identities, ...tail.ranked.map(({ identity }) => identity)];
+		const fullRows = full.flatMap((vertex) => expand(vertex) ?? []);
+		const expectedRows = [...tail.log.rows, ...tail.ranked.flatMap(({ vertex }) => expand(vertex) ?? [])];
+		if (
+			full.length !== expected.length ||
+			full.some((vertex, index) => hex(vertex.digest) !== expected[index]) ||
+			fullRows.length !== expectedRows.length ||
+			fullRows.some((row, index) => row !== expectedRows[index])
+		)
+			throw new Error("v3 room order tail diverged from the full ordering");
+	};
+	/**
+	 * P3: the lineage the room validated with its last full ordering of the active plane, or undefined. Called
+	 * synchronously right after that ordering, so the plane's order is the one validated.
+	 * @param cursor - The plane's tail read taken just before the full ordering.
+	 * @returns The lineage to carry, or undefined.
+	 */
+	const validatedOrderLineage = (cursor: ReturnType<typeof readV3ApplicationProjectionOrderTail> | undefined) => {
+		const validated = lastValidatedProjectionOrder,
+			handle = activeHandle;
+		const expectedEpoch = successorProjectionAuthority?.epoch ?? 0;
+		const expectedAnchor = successorProjectionAuthority?.anchorDigest ?? roomDescriptor.anchorDigest;
+		if (
+			cursor === undefined ||
+			!cursor.ok ||
+			handle === undefined ||
+			validated === undefined ||
+			validated.anchor !== expectedAnchor ||
+			cursor.anchorDigest !== expectedAnchor ||
+			cursor.epoch !== expectedEpoch ||
+			cursor.objectId !== input.objectId ||
+			validated.digests.length !== cursor.size ||
+			(cursor.size > 0 &&
+				(cursor.rank(validated.digests[0] as string) !== 0 ||
+					cursor.rank(validated.digests[cursor.size - 1] as string) !== cursor.size - 1))
+		)
+			return undefined;
+		return {
+			handle,
+			epoch: expectedEpoch,
+			anchor: expectedAnchor,
+			cursor: cursor.cursor,
+			known: new Set(validated.digests),
+			controls: validated.controls,
+		};
+	};
+	type StagedOrder =
+		| Readonly<{ kind: "tail"; log: OrderLog; from: number }>
+		| Readonly<{ kind: "full"; ordered: readonly V3RoomAcceptedVertex[]; lineage: ReturnType<typeof validatedOrderLineage> }>;
 	const stage = (
 		vertices: readonly V3RoomAcceptedVertex[],
 		recoveryOrder?: V3ApplicationProjectionOrder
 	): Readonly<{
-		readonly additions: readonly Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>[];
+		readonly additions: readonly StageAddition[];
 		readonly projection: Projection;
-		/** The exact rows the projection covers, and the base it was projected over (the fold carry). */
-		readonly rows: readonly V3RoomAcceptedOperation[];
+		/** The base it was projected over, and how the committed ordering is carried (P1/P3). */
 		readonly base: V3RoomAuthenticatedProjectionBase | undefined;
+		readonly order: StagedOrder;
 	}> => {
-		noteRoomOrderWork("copied", 2 * acceptedVertices.size);
-		const candidate = new Map(acceptedVertices);
-		const additions: Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>[] = [];
-		const selected = new Map(acceptedVertices);
-		for (const vertex of vertices) selected.set(hex(vertex.digest), vertex);
-		for (const vertex of orderedProjectionVertices(selected, recoveryOrder)) {
-			const identity = hex(vertex.digest);
-			if (candidate.has(identity)) continue;
-			const expanded = expand(vertex);
-			if (expanded === undefined) continue;
-			candidate.set(identity, vertex);
-			additions.push(Object.freeze({ identity, vertex }));
-		}
 		const base = authenticatedProjectionBase;
-		let projectedRows: readonly V3RoomAcceptedOperation[] = Object.freeze([]);
 		const project = (selected: ReadonlyMap<string, V3RoomAcceptedVertex>): Projection => {
 			const currentEpochOperations = Object.freeze(
 				orderedProjectionVertices(selected, recoveryOrder).flatMap((vertex) => expand(vertex) ?? [])
@@ -5111,54 +5264,158 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			) {
 				throw new TypeError("v3 room authenticated projection base was mutated");
 			}
-			projectedRows = currentEpochOperations;
 			return projected;
 		};
+		// The full projection of the candidate; on a refusal, the contained re-projection keeps the additions it
+		// can and drops (marks refused) the rest.
+		const projectContained = (
+			candidate: Map<string, V3RoomAcceptedVertex>,
+			additions: readonly StageAddition[]
+		): Readonly<{ additions: readonly StageAddition[]; projection: Projection }> => {
+			try {
+				return Object.freeze({ additions: Object.freeze([...additions]), projection: project(candidate) });
+			} catch {
+				const contained = new Map(acceptedVertices);
+				const acceptedAdditions: Readonly<{
+					readonly identity: string;
+					readonly vertex: V3RoomAcceptedVertex;
+				}>[] = [];
+				let containedProjection: Projection | undefined;
+				for (const addition of additions) {
+					contained.set(addition.identity, addition.vertex);
+					try {
+						containedProjection = project(contained);
+						acceptedAdditions.push(addition);
+					} catch (error) {
+						const action = Reflect.get(addition.vertex.operation, "action");
+						if (
+							Object.getPrototypeOf(error) !== TypeError.prototype ||
+							(action !== "applicationBatch" &&
+								action !== "migrationRecord" &&
+								(typeof action !== "string" || !input.application.batchableOperationActions.includes(action)))
+						) {
+							throw error;
+						}
+						contained.delete(addition.identity);
+						acceptedOperationRows.set(addition.identity, null);
+					}
+				}
+				return Object.freeze({
+					additions: Object.freeze(acceptedAdditions),
+					projection: containedProjection ?? project(contained),
+				});
+			}
+		};
+		const tail = recoveryOrder === undefined ? orderTail(vertices) : undefined;
+		if (tail !== undefined) {
+			if (projectionFoldDebug()) crossCheckOrderTail(vertices, tail);
+			const additions: StageAddition[] = [];
+			const tailRows: V3RoomAcceptedOperation[] = [];
+			for (const addition of tail.ranked) {
+				const expanded = expand(addition.vertex);
+				if (expanded === undefined) continue;
+				additions.push(addition);
+				for (const row of expanded) tailRows.push(row);
+			}
+			noteRoomOrderWork("expanded", tailRows.length);
+			// A stage that adds nothing keeps the full path below (as before).
+			if (additions.length !== 0) {
+				const order: StagedOrder = Object.freeze({ kind: "tail", log: tail.log, from: tail.log.vertices.length });
+				const candidate = (): Map<string, V3RoomAcceptedVertex> => {
+					noteRoomOrderWork("copied", acceptedVertices.size);
+					const selected = new Map(acceptedVertices);
+					for (const { identity, vertex } of additions) selected.set(identity, vertex);
+					return selected;
+				};
+				const carry = projectionCarry;
+				if (
+					foldAcceptedOperations !== undefined &&
+					carry !== undefined &&
+					carry.projection === projection &&
+					carry.base === base &&
+					carry.log === tail.log &&
+					carry.rowCount === tail.log.rows.length
+				) {
+					let folded: Projection | undefined;
+					try {
+						folded = Reflect.apply(foldAcceptedOperations, input.application, [
+							Object.freeze({ projection: carry.projection, operations: Object.freeze(tailRows) }),
+						]) as Projection;
+					} catch {
+						// A refused step: the full projection decides (below).
+						folded = undefined;
+					}
+					if (projectionFoldDebug()) crossCheckFold(folded, () => project(candidate()));
+					if (folded !== undefined)
+						return Object.freeze({ additions: Object.freeze(additions), projection: folded, base, order });
+				}
+				return Object.freeze({ ...projectContained(candidate(), additions), base, order });
+			}
+		} else if (recoveryOrder === undefined && orderLog !== undefined) noteRoomOrderWork("rebuilt", 1);
+		noteRoomOrderWork("copied", 2 * acceptedVertices.size);
+		const candidate = new Map(acceptedVertices);
+		const additions: StageAddition[] = [];
+		const selected = new Map(acceptedVertices);
+		for (const vertex of vertices) selected.set(hex(vertex.digest), vertex);
+		// The plane's cursor, read just before the full ordering reads (and validates) the same order.
+		const cursor =
+			recoveryOrder === undefined && activeHandle !== undefined
+				? readV3ApplicationProjectionOrderTail({ plane: activeHandle, since: undefined })
+				: undefined;
+		const ordered = orderedProjectionVertices(selected, recoveryOrder);
+		const lineage = recoveryOrder === undefined ? validatedOrderLineage(cursor) : undefined;
+		for (const vertex of ordered) {
+			const identity = hex(vertex.digest);
+			if (candidate.has(identity)) continue;
+			const expanded = expand(vertex);
+			if (expanded === undefined) continue;
+			candidate.set(identity, vertex);
+			additions.push(Object.freeze({ identity, vertex }));
+		}
+		const order: StagedOrder = Object.freeze({ kind: "full", ordered, lineage });
 		const folded = foldStaged(candidate, additions.length, base, recoveryOrder, project);
 		if (folded !== undefined)
-			return Object.freeze({
-				additions: Object.freeze(additions),
-				projection: folded.projection,
-				rows: folded.rows,
-				base,
-			});
-		try {
-			const projected = project(candidate);
-			return Object.freeze({ additions: Object.freeze(additions), projection: projected, rows: projectedRows, base });
-		} catch {
-			const contained = new Map(acceptedVertices);
-			const acceptedAdditions: Readonly<{
-				readonly identity: string;
-				readonly vertex: V3RoomAcceptedVertex;
-			}>[] = [];
-			let containedProjection: Projection | undefined;
-			for (const addition of additions) {
-				contained.set(addition.identity, addition.vertex);
-				try {
-					containedProjection = project(contained);
-					acceptedAdditions.push(addition);
-				} catch (error) {
-					const action = Reflect.get(addition.vertex.operation, "action");
-					if (
-						Object.getPrototypeOf(error) !== TypeError.prototype ||
-						(action !== "applicationBatch" &&
-							action !== "migrationRecord" &&
-							(typeof action !== "string" || !input.application.batchableOperationActions.includes(action)))
-					) {
-						throw error;
-					}
-					contained.delete(addition.identity);
-					acceptedOperationRows.set(addition.identity, null);
+			return Object.freeze({ additions: Object.freeze(additions), projection: folded.projection, base, order });
+		return Object.freeze({ ...projectContained(candidate, additions), base, order });
+	};
+	/**
+	 * P1/P3: carries what a stage committed. A carried tail appends to the log it extended (when the log is still
+	 * the committed one); a full ordering reseeds the log from its committed vertices and carries its lineage.
+	 * @param staged - The committed stage.
+	 * @param committed - The projection it committed.
+	 */
+	const carryCommitted = (staged: ReturnType<typeof stage>, committed: Projection): void => {
+		const order = staged.order;
+		if (order.kind === "tail") {
+			const log = order.log;
+			if (orderLog === log && log.vertices.length === order.from)
+				for (const { identity, vertex } of staged.additions) {
+					log.vertices.push(vertex);
+					log.identities.push(identity);
+					for (const row of expand(vertex) ?? []) log.rows.push(row);
 				}
+			else {
+				orderLog = undefined;
+				orderLineage = undefined;
 			}
-			const projected = containedProjection ?? project(contained);
-			return Object.freeze({
-				additions: Object.freeze(acceptedAdditions),
-				projection: projected,
-				rows: projectedRows,
-				base,
-			});
+		} else {
+			const log: OrderLog = Object.freeze({ vertices: [], identities: [], rows: [] });
+			for (const vertex of order.ordered) {
+				const identity = hex(vertex.digest);
+				const accepted = acceptedVertices.get(identity);
+				if (accepted === undefined) continue;
+				log.vertices.push(accepted);
+				log.identities.push(identity);
+				for (const row of expand(accepted) ?? []) log.rows.push(row);
+			}
+			noteRoomOrderWork("expanded", log.rows.length);
+			orderLog = log;
+			orderLineage = order.lineage;
 		}
+		projectionCarry =
+			orderLog === undefined
+				? undefined
+				: Object.freeze({ projection: committed, log: orderLog, rowCount: orderLog.rows.length, base: staged.base });
 	};
 	const installSuccessorProjectionBase = (plane: RoomPlaneHandle, authority: V3RoomSuccessorAuthority): void => {
 		const projectionBaseResult = bindV3BlueprintLivePlane({ plane, purpose: "projection-base" });
@@ -5209,6 +5466,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		creatorReachedOwnSequences.clear();
 		acceptedOperationRows.clear();
 		projectionCarry = undefined;
+		orderLog = undefined;
+		orderLineage = undefined;
 		presentationHook((overlay) => overlay.epochChanged(authority.epoch));
 	};
 	const commit = async (
@@ -5253,7 +5512,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (input.author !== roomCreatorAuthor)
 			for (const { vertex } of candidate.additions) if (vertex.author === roomCreatorAuthor) markCreatorReached(vertex);
 		projection = candidate.projection;
-		projectionCarry = Object.freeze({ projection, rows: candidate.rows, base: candidate.base });
+		carryCommitted(candidate, projection);
 		// Confirmation is atomic with the durable projection that now contains the
 		// move: one synchronous step removes the pending copy and re-bases the rest.
 		presentationHook((overlay) =>
@@ -6194,7 +6453,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		startupReplay = undefined;
 		const restaged = stage(Object.freeze([]));
 		projection = restaged.projection;
-		projectionCarry = Object.freeze({ projection, rows: restaged.rows, base: restaged.base });
+		carryCommitted(restaged, projection);
 		input.onProjection(projection);
 		presentationHook((overlay) => overlay.durableChanged());
 	};
