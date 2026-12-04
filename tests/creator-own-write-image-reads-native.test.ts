@@ -254,6 +254,9 @@ it("an own journal append scans no image row in its write, and no more after it 
 		sites: Object.fromEntries(issuanceSites),
 	};
 	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
+	// TS_DRP_DEBUG_QUOTE_STATE=1 also reads every derived image and carried row set in full and refuses any divergence:
+	// there the completed run is the check, and the counts (which then include those reads) are reported only.
+	if (process.env.TS_DRP_DEBUG_QUOTE_STATE === "1") return;
 	for (const source of ["received", "local-issued"]) {
 		const mature = appends.filter((append) => append.source === source && append.epoch >= MATURE_FROM);
 		const early = appends.filter((append) => append.source === source && append.epoch >= 1 && append.epoch < MATURE_FROM);
