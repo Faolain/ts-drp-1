@@ -284,6 +284,10 @@ export class SqliteSigningDatabase {
 		this.#open();
 		if (this.#transaction) throw new Error("SIGNING_NESTED_TRANSACTION");
 		this.#identity();
+		// Our own write is a currency change for a held read group's proof (model held-exclusion-currency.qnt,
+		// ownWriteKeeps). It cannot commit while the group's reservation holds the writer lock (BEGIN IMMEDIATE
+		// meets SQLITE_BUSY), but the proof is dropped as the write begins, whether or not it commits.
+		if (write && this.#readGroup !== undefined) this.#readGroup.proven = false;
 		this.#database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
 		this.#transaction = true;
 		this.#writing = write;
