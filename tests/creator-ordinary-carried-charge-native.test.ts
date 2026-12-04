@@ -65,4 +65,9 @@ it("an ordinary quote pays its source's known carriers without scanning its book
 	expect(mature.every((quote) => quote.carriers > 0)).toBe(true);
 	expect(over).toEqual([]);
 	expect(totals.plans).toBeLessThanOrEqual(totals.sources);
+	// TS_DRP_DEBUG_QUOTE_STATE=1: every carried stage was recomputed in full and found equal (a divergence refuses).
+	if (process.env.TS_DRP_DEBUG_QUOTE_STATE === "1") {
+		expect(totals.carried).toBeGreaterThan(0);
+		expect(totals.crossChecked).toBe(totals.carried);
+	}
 }, 900_000);

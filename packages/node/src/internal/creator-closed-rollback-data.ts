@@ -563,11 +563,18 @@ function projectCreatorProofMaterialByteLengths(
 			entry.snapshotScopes.some(scope => !retiredSnapshotScopes.some(retired => closedRetirementEqual(scope, retired)))
 			? entry.bytes.byteLength : 0), 0)});
 }
+/** One carried carrier for a fresh book (delta Q3). Its bytes are a carried plan's private copy, never borrowed input.
+ * target: an entry already in the book that holds exactly these bytes ({entry}), the entry an earlier step landed on
+ * ({step}), or null for a carrier no entry holds (pushed and paid by its length). */
+type CreatorCarriedChargeStep = Readonly<{bytes: Uint8Array; use: CreatorProofMaterialUse;
+	target: Readonly<{entry: number}> | Readonly<{step: number}> | null}>;
+
 /** Delta Q3 (packages/node/formal/creator-ordinary-carried-charge.qnt): the ordinary quote's known-material work.
  * sources: distinct ordinary sources quoted; plans: carried charge plans built; quotes: known-material stages run;
- * carriers: the sources' known carriers those stages paid; examined: book entries the stages' charges examined.
- * Counted by the quote itself, never inside the book or the source factories. */
-const knownMaterialWork = { sources: 0, plans: 0, quotes: 0, carriers: 0, examined: 0 };
+ * carriers: the sources' known carriers those stages paid; examined: book entries the stages' charges examined;
+ * carried: stages paid from a carried plan; crossChecked: carried stages the debug cross-check recomputed in full and
+ * found equal. Counted by the quote itself, never inside the book or the source factories. */
+const knownMaterialWork = { sources: 0, plans: 0, quotes: 0, carriers: 0, examined: 0, carried: 0, crossChecked: 0 };
 const knownMaterialSources = new WeakSet<object>();
 /** @returns The known-material work counters (tests and diagnostics; no authority). */
 export function creatorKnownMaterialChargeCounts(): Readonly<typeof knownMaterialWork> {
@@ -589,8 +596,13 @@ const proofMaterialOwners = new WeakMap<CreatorClosedRollbackProofAccounting, Re
 	chargeObservation(bytes: Uint8Array): boolean;
 	chargeNativeReader(blob: AheBoundedActiveRead["blobs"][number]): boolean;
 	chargeSnapshotTarget(bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean;
+	/** The first entry holding exactly these bytes, or -1 (an exact scan, as charge() does). */
+	entryIndex(bytes: Uint8Array): number;
 	/** Book entries this owner's charges and lookups have examined (work counter; no authority). */
 	readExamined(): number;
+	/** Delta Q3: enrols a carried plan's steps exactly as charging each step's bytes and uses in order would. An
+	 * inconsistent target (absent, or of another length) or an exhausted budget changes nothing. */
+	enrolCarried(steps: readonly CreatorCarriedChargeStep[]): "enrolled" | "over-budget" | "inconsistent";
 	projectByteLengths(additionalKnown: readonly Uint8Array[], retiredSnapshotScopes?: readonly SnapshotQuarantineScopeKey[], freshNativeRefs?: readonly GenerationRef[]): Readonly<{ whole: number; protected: number }>;
 }>>();
 
@@ -717,6 +729,50 @@ export function createCreatorClosedRollbackProofAccounting(
 		chargeNativeReader: (blob: AheBoundedActiveRead["blobs"][number]): boolean => charge(blob.bytes, false, undefined, blob.ref),
 		chargeSnapshotTarget: (bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean => charge(bytes, false, scope),
 		readExamined: (): number => examinedEntries,
+		entryIndex: (bytes: Uint8Array): number => {
+			let index = 0;
+			for (const entry of sequences) {
+				examinedEntries++;
+				if (entry.bytes.byteLength === bytes.byteLength && compareBytes(entry.bytes, bytes) === 0) return index;
+				index++;
+			}
+			return -1;
+		},
+		enrolCarried: (steps: readonly CreatorCarriedChargeStep[]): "enrolled" | "over-budget" | "inconsistent" => {
+			// The same book state charge(bytes, use.protected) then one chargeNativeReader per ref and one
+			// chargeSnapshotTarget per scope reach for each step in order (creator-ordinary-carried-charge.qnt): a step
+			// landing on an entry promotes it and adds the refs and scopes it lacks; a pushed step pays its length. The
+			// targets come from the plan's exact facts over its private copies and this quote's exact correspondences;
+			// a target whose length differs refuses the whole enrolment before any state changes. Pushed lengths are
+			// summed first: the sum fits iff every prefix the stepwise charges check fits (no partial book escapes).
+			const at: number[] = [];
+			let pushed = 0, next = sequences.length;
+			for (const step of steps) {
+				const target = step.target === null ? -1 : "entry" in step.target
+					? (Number.isSafeInteger(step.target.entry) && step.target.entry >= 0 && step.target.entry < sequences.length ? step.target.entry : -2)
+					: at[step.target.step] ?? -2;
+				if (target === -2) return "inconsistent";
+				if (target === -1) { at.push(next++); pushed += step.bytes.byteLength; continue; }
+				const length = target < sequences.length ? sequences[target]!.bytes.byteLength : steps[at.indexOf(target)]!.bytes.byteLength;
+				if (length !== step.bytes.byteLength) return "inconsistent";
+				at.push(target);
+			}
+			if (pushed > maxBytes - chargedBytes) return "over-budget";
+			const sameRef = (left: GenerationRef, right: GenerationRef): boolean => left.digest === right.digest && left.byteLength === right.byteLength;
+			for (const [index, step] of steps.entries()) {
+				let entry = sequences[at[index]!];
+				if (entry === undefined) {
+					entry = { bytes: step.bytes, protected: step.use.protected, snapshotScopes: [], nativeReaderRefs: [] };
+					sequences.push(entry);
+				} else entry.protected ||= step.use.protected;
+				for (const ref of step.use.nativeReaderRefs)
+					if (!entry.nativeReaderRefs.some(present => sameRef(present, ref))) entry.nativeReaderRefs.push(ref);
+				for (const scope of step.use.snapshotScopes)
+					if (!entry.snapshotScopes.some(present => closedRetirementEqual(present, scope))) entry.snapshotScopes.push(scope);
+			}
+			chargedBytes += pushed;
+			return "enrolled";
+		},
 		projectByteLengths: (additionalKnown: readonly Uint8Array[], retiredSnapshotScopes: readonly SnapshotQuarantineScopeKey[] = [], freshNativeRefs?: readonly GenerationRef[]): Readonly<{ whole: number; protected: number }> => {
 			// Positive projection of this SAME owner's original exact-byte union.
 			// Copy ownership flags only: the live ledger and every unknown occurrence
@@ -6694,6 +6750,93 @@ function creatorOrdinaryMandatoryFencePlansCorrespond(
 	return creatorOrdinaryNativeIssuedCorresponds(present, prior, context.objectId, verifyCurrent);
 }
 
+/** Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1): carried quote state is also recomputed in full
+ * and a divergence refuses. */
+function quoteStateDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
+/** A source's known carriers as one carried charge plan (delta Q3, creator-ordinary-carried-charge.qnt; owner G22
+ * reading 2026-12-04: a fresh book may pay the full amount computed from the carried byte length of an immutable,
+ * content-bound carrier, provided the amount is identical). Built once per source, from the plan's OWN private copies of
+ * the carriers: no index here is over borrowed or mutable bytes, and no copy leaves the plan except into a book, whose
+ * captures copy again. Every fact is exact (equal length AND equal bytes):
+ * - firstEqual: the first earlier carrier with the same bytes (-1);
+ * - blobEqual: the first of the source's blobs with the carrier's bytes (-1), blobClass the first blob equal to each
+ *   blob (the source's detached blobs, which the quote's sameSourceReader compares against the reader's every move);
+ * - byLength: carriers by length, for this quote's exact compare against its journal control encoding;
+ * - census/replaceable: the carrier is the source's OBS-only runtime census or cold journal observation encoding under
+ *   the loop's own conditions on the source (its per-quote scope and identity conditions stay in the quote). */
+interface CreatorKnownMaterialPlan {
+	readonly carriers: readonly Uint8Array[];
+	readonly firstEqual: readonly number[];
+	readonly blobEqual: readonly number[];
+	readonly blobClass: readonly number[];
+	readonly byLength: ReadonlyMap<number, readonly number[]>;
+	readonly census: readonly boolean[];
+	readonly replaceable: readonly boolean[];
+}
+const knownMaterialPlans = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, CreatorKnownMaterialPlan>();
+function creatorKnownMaterialPlan(seed: CreatorOrdinaryIssuanceSourceFacts): CreatorKnownMaterialPlan {
+	const known = knownMaterialPlans.get(seed);
+	if (known !== undefined) return known;
+	const carriers = Object.freeze(seed.knownMaterial.map(bytes => bytes.slice()));
+	const same = (left: Uint8Array, right: Uint8Array): boolean => left.byteLength === right.byteLength && compareBytes(left, right) === 0;
+	const byLength = new Map<number, number[]>();
+	const firstEqual = carriers.map((bytes, index) => {
+		const bucket = byLength.get(bytes.byteLength);
+		const prior = bucket?.find(other => compareBytes(carriers[other]!, bytes) === 0) ?? -1;
+		if (bucket === undefined) byLength.set(bytes.byteLength, [index]); else bucket.push(index);
+		return prior;
+	});
+	const blobClass = seed.blobs.map(blob => seed.blobs.findIndex(other => same(other.bytes, blob.bytes)));
+	const blobEqual = carriers.map(bytes => seed.blobs.findIndex(blob => same(blob.bytes, bytes)));
+	const observationOnly = (index: number): boolean => {
+		const use = seed.knownMaterialUses[index]!;
+		return !use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0;
+	};
+	const replacedBy = (observation: Uint8Array | undefined): boolean[] => carriers.map((bytes, index) => observation !== undefined &&
+		same(bytes, observation) && observationOnly(index) && !seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0));
+	const plan = Object.freeze({carriers, firstEqual: Object.freeze(firstEqual), blobEqual: Object.freeze(blobEqual),
+		blobClass: Object.freeze(blobClass), byLength, census: Object.freeze(replacedBy(seed.runtimeCensusObservation?.bytes)),
+		replaceable: Object.freeze(replacedBy(seed.replaceableJournalObservation?.bytes))});
+	knownMaterialPlans.set(seed, plan);
+	knownMaterialWork.plans++;
+	return plan;
+}
+
+/** One quote's steps for its fresh book (delta Q3): each carrier the loop would charge, with the entry it lands on. A
+ * carrier equal to a reader blob lands on that blob's entry (matched: reader blob j proven equal to source blob
+ * matched[j] by this quote's sameSourceReader; the book's first entries are the reader's blobs in order); one equal to
+ * this quote's control encoding on the control's entry; one equal to an earlier charged carrier on that carrier's entry;
+ * the rest are pushed. The census and replaceable carriers are left out under the loop's own conditions. */
+function creatorKnownMaterialSteps(plan: CreatorKnownMaterialPlan, uses: readonly CreatorProofMaterialUse[], matched: readonly number[],
+	control: Uint8Array | null, controlEntry: number, censusLive: boolean, replaceableLive: boolean
+): Readonly<{steps: readonly CreatorCarriedChargeStep[]; deferred?: Uint8Array}> {
+	const readerOfClass = new Map<number, number>();
+	for (const [index, blob] of matched.entries()) {
+		const blobClass = plan.blobClass[blob]!;
+		if (!readerOfClass.has(blobClass)) readerOfClass.set(blobClass, index);
+	}
+	const controlEqual = new Set(control === null || controlEntry === -1 ? [] : (plan.byLength.get(control.byteLength) ?? [])
+		.filter(index => compareBytes(plan.carriers[index]!, control) === 0));
+	const steps: CreatorCarriedChargeStep[] = [], groupStep = new Map<number, number>();
+	let deferred: Uint8Array | undefined;
+	for (const [index, bytes] of plan.carriers.entries()) {
+		if (censusLive && plan.census[index]) { deferred = bytes; continue; }
+		if (replaceableLive && plan.replaceable[index]) continue;
+		const group = plan.firstEqual[index] === -1 ? index : plan.firstEqual[index]!;
+		const blob = plan.blobEqual[index] === -1 ? undefined : readerOfClass.get(plan.blobClass[plan.blobEqual[index]!]!);
+		const earlier = groupStep.get(group);
+		const target = blob !== undefined ? {entry: blob} : controlEqual.has(index) ? {entry: controlEntry}
+			: earlier !== undefined ? {step: earlier} : null;
+		if (earlier === undefined) groupStep.set(group, steps.length);
+		steps.push(Object.freeze({bytes, use: uses[index]!, target}));
+	}
+	return deferred === undefined ? {steps} : {steps, deferred};
+}
+
 export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: CreatorClosedRollbackDataInput,
 	hold: CreatorOrdinaryIssuanceRuntimeHold, currentTrust: CurrentAnchorTrust,
 	source: CreatorOrdinaryIssuanceProofSource, preparedCapacityOnly?: true): Promise<CreatorOrdinaryIssuanceMaintenanceProof | undefined> {
@@ -6762,18 +6905,28 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		// native facts) and, as before, is never read unless that read admitted
 		// the exact present source.
 		const sourceRead = <T>(read: () => Promise<T>): Promise<T> => Promise.resolve().then(read);
+		let readerSourceBlobs: Readonly<{blobs: SourceReader["blobs"]; matched: readonly number[]}> | undefined;
 		const sameSourceReader = (candidate: SourceReader): boolean => {
 			if (candidate.head.kind !== "present" || !closedRetirementEqual(candidate.head, seed.head) ||
 				!closedRetirementEqual(candidate.generations, seed.generations) || candidate.blobs.length !== seed.blobs.length) return false;
 			// The original predicate (every blob equals SOME prior in canonical ref
 			// AND exact bytes), encoding each ref once rather than both refs per pair.
-			const priors = new Map<string, Uint8Array[]>();
-			for (const prior of seed.blobs) {
+			const priors = new Map<string, number[]>();
+			for (const [index, prior] of seed.blobs.entries()) {
 				const key = String.fromCharCode(...closedRetirementBytes(prior.ref)), same = priors.get(key);
-				if (same === undefined) priors.set(key, [prior.bytes]); else same.push(prior.bytes);
+				if (same === undefined) priors.set(key, [index]); else same.push(index);
 			}
-			return candidate.blobs.every(blob => priors.get(String.fromCharCode(...closedRetirementBytes(blob.ref)))
-				?.some(bytes => compareBytes(blob.bytes, bytes) === 0) === true);
+			// Each reader blob's exactly equal source blob, for the carried known-material charge (delta Q3).
+			const matched: number[] = [];
+			const blobs = candidate.blobs;
+			const proven = blobs.every(blob => {
+				const index = priors.get(String.fromCharCode(...closedRetirementBytes(blob.ref)))
+					?.find(prior => compareBytes(blob.bytes, seed.blobs[prior]!.bytes) === 0);
+				if (index !== undefined) matched.push(index);
+				return index !== undefined;
+			});
+			if (proven) readerSourceBlobs = Object.freeze({blobs, matched: Object.freeze(matched)});
+			return proven;
 		};
 		const aheSource = sourceRead(async () => {
 			const acquired = currentTrust.currentEpoch >= 2
@@ -6910,7 +7063,8 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			if (journalCorrespondence !== undefined) break;
 		}
 		if (journalCorrespondence === undefined) throw unavailable;
-		const accounting = createCreatorClosedRollbackProofAccounting(reader.blobs);
+		const initialBlobs = reader.blobs;
+		const accounting = createCreatorClosedRollbackProofAccounting(initialBlobs);
 		// Source-bound native append compares the FULL materialized control, not
 		// compact native progress+immutable-plan carriers. Pay its own occurrence
 		// in THIS ordinary book before dimensions/capacity can be captured.
@@ -6929,42 +7083,83 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			rows: journalCorrespondence.currentRows, nativeImageDigest: nativeIssuance.image.imageDigest, journalImageDigest: journal.value.image.imageDigest,
 			...(preparedJournal === undefined ? {} : {preparedGeometryMatches: true as const}),
 			available: () => !released && !writeStarted && beginTask === undefined && runtime.readSourceIdentity() === seed.identity});
+		// The original charge of every known carrier, one at a time with its uses, into the given book: the fallback when no
+		// exact reader correspondence is held, and the debug cross-check's full recomputation.
+		const chargeKnownMaterialFully = (accounting: CreatorClosedRollbackProofAccounting,
+			materialOwner: NonNullable<ReturnType<typeof proofMaterialOwners.get>>): Uint8Array | undefined => {
+			let deferredRuntimeCensusObservation: Uint8Array | undefined;
+			for (const [index, bytes] of seed.knownMaterial.entries()) {
+				const use = seed.knownMaterialUses[index]!;
+				const census = seed.runtimeCensusObservation;
+				// Do not pay then refund an old lifetime's encoding. Defer ONLY its
+				// original OBS-only carrier until the fresh replacement is complete;
+				// an unsupported replacement below pays the original charge instead.
+				if (census !== undefined && census.identity === seed.identity &&
+					closedRetirementEqual(census.scope, currentScope) && compareBytes(bytes, census.bytes) === 0 &&
+					!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
+					!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) {
+					deferredRuntimeCensusObservation = bytes;
+					continue;
+				}
+				// A NEW read lifetime never constructs the obsolete cold wrapper's
+				// encoding. Only its original private OBS-only annotation can omit that
+				// one carrier after complete old-row/header/native correspondence above.
+				// The FULL fresh wrapper below still carries every old PRE/drain source.
+				// This is neither a refund nor filtering generic observational bytes.
+				if (replaceable !== undefined && replaceable.identity === seed.identity &&
+					closedRetirementEqual(replaceable.scope, currentScope) && compareBytes(bytes, replaceable.bytes) === 0 &&
+					!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
+					!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) continue;
+				// Complete source/ref/scope/native correspondence above re-enrolls the
+				// ORIGINAL uses on this NEW book. OBS is not the complement of raw:
+				// native-reader and snapshot-target uses survive independently and may
+				// never be inferred later from a kind, epoch or a sender-owned shape.
+				requireLaw(use.protected ? accounting.charge(bytes) : materialOwner.chargeObservation(bytes), "proof-budget-exceeded");
+				for (const ref of use.nativeReaderRefs)
+					requireLaw(materialOwner.chargeNativeReader({bytes, ref}), "proof-budget-exceeded");
+				for (const scope of use.snapshotScopes)
+					requireLaw(materialOwner.chargeSnapshotTarget(bytes, scope), "proof-budget-exceeded");
+			}
+			return deferredRuntimeCensusObservation;
+		};
 		knownMaterialWork.quotes++; knownMaterialWork.carriers += seed.knownMaterial.length;
 		if (!knownMaterialSources.has(seed)) { knownMaterialSources.add(seed); knownMaterialWork.sources++; }
 		const examinedBefore = materialOwner.readExamined();
-		for (const [index, bytes] of seed.knownMaterial.entries()) {
-			const use = seed.knownMaterialUses[index]!;
-			const census = seed.runtimeCensusObservation;
-			// Do not pay then refund an old lifetime's encoding. Defer ONLY its
-			// original OBS-only carrier until the fresh replacement is complete;
-			// an unsupported replacement below pays the original charge instead.
-			if (census !== undefined && census.identity === seed.identity &&
-				closedRetirementEqual(census.scope, currentScope) && compareBytes(bytes, census.bytes) === 0 &&
-				!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
-				!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) {
-				deferredRuntimeCensusObservation = bytes;
-				continue;
+		try {
+			// Delta Q3 (creator-ordinary-carried-charge.qnt): pay the same full amount, with every original use
+			// re-enrolled, from the source's carried plan (built once per source over its private carrier copies),
+			// through this quote's own exact correspondences: sameSourceReader's reader-to-source blob match above (for
+			// THIS book's initial blobs) and an exact compare of this quote's control encoding.
+			const matched = readerSourceBlobs?.blobs === initialBlobs ? readerSourceBlobs.matched : undefined;
+			if (matched === undefined || matched.length !== initialBlobs.length) deferredRuntimeCensusObservation = chargeKnownMaterialFully(accounting, materialOwner);
+			else {
+				const census = seed.runtimeCensusObservation;
+				const carried = creatorKnownMaterialSteps(creatorKnownMaterialPlan(seed), seed.knownMaterialUses, matched,
+					journalContextControlBytes, journalContextControlBytes === null ? -1 : materialOwner.entryIndex(journalContextControlBytes),
+					census !== undefined && census.identity === seed.identity && closedRetirementEqual(census.scope, currentScope),
+					replaceable !== undefined && replaceable.identity === seed.identity && closedRetirementEqual(replaceable.scope, currentScope));
+				const enrolled = materialOwner.enrolCarried(carried.steps);
+				if (enrolled === "inconsistent") throw unavailable;
+				requireLaw(enrolled === "enrolled", "proof-budget-exceeded");
+				deferredRuntimeCensusObservation = carried.deferred;
+				knownMaterialWork.carried++;
+				if (quoteStateDebug()) {
+					// TS_DRP_DEBUG_QUOTE_STATE=1: the full recomputation into a second fresh book must reach the same
+					// entries, uses, amount and deferred census encoding; any divergence refuses this quote.
+					const crossBook = createCreatorClosedRollbackProofAccounting(initialBlobs), theirs = proofMaterialOwners.get(crossBook)!;
+					requireLaw(journalContextControlBytes === null || chargeProofObservation(crossBook, journalContextControlBytes), "proof-budget-exceeded");
+					const checkDeferred = chargeKnownMaterialFully(crossBook, theirs);
+					const ours = materialOwner;
+					const material = ours.captureKnownMaterial(), expected = theirs.captureKnownMaterial();
+					if (crossBook.chargedBytes !== accounting.chargedBytes || material.length !== expected.length ||
+						material.some((bytes, index) => compareBytes(bytes, expected[index]!) !== 0) ||
+						!closedRetirementEqual(ours.captureKnownMaterialUses(), theirs.captureKnownMaterialUses()) ||
+						(checkDeferred === undefined) !== (carried.deferred === undefined) ||
+						checkDeferred !== undefined && compareBytes(checkDeferred, carried.deferred!) !== 0) throw unavailable;
+					knownMaterialWork.crossChecked++;
+				}
 			}
-			// A NEW read lifetime never constructs the obsolete cold wrapper's
-			// encoding. Only its original private OBS-only annotation can omit that
-			// one carrier after complete old-row/header/native correspondence above.
-			// The FULL fresh wrapper below still carries every old PRE/drain source.
-			// This is neither a refund nor filtering generic observational bytes.
-			if (replaceable !== undefined && replaceable.identity === seed.identity &&
-				closedRetirementEqual(replaceable.scope, currentScope) && compareBytes(bytes, replaceable.bytes) === 0 &&
-				!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
-				!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) continue;
-			// Complete source/ref/scope/native correspondence above re-enrolls the
-			// ORIGINAL uses on this NEW book. OBS is not the complement of raw:
-			// native-reader and snapshot-target uses survive independently and may
-			// never be inferred later from a kind, epoch or a sender-owned shape.
-			requireLaw(use.protected ? accounting.charge(bytes) : materialOwner.chargeObservation(bytes), "proof-budget-exceeded");
-			for (const ref of use.nativeReaderRefs)
-				requireLaw(materialOwner.chargeNativeReader({bytes, ref}), "proof-budget-exceeded");
-			for (const scope of use.snapshotScopes)
-				requireLaw(materialOwner.chargeSnapshotTarget(bytes, scope), "proof-budget-exceeded");
-		}
-		knownMaterialWork.examined += materialOwner.readExamined() - examinedBefore;
+		} finally { knownMaterialWork.examined += materialOwner.readExamined() - examinedBefore; }
 		if (preparedCapacityOnly && preparedJournal === undefined) throw unavailable;
 		if (!await runtime.checkCurrentJournal(accounting, journalCorrespondence.currentRows, preparedCapacityOnly)) throw unavailable;
 		for (const dependency of seed.anchorPreimages) {
