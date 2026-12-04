@@ -752,7 +752,10 @@ it("a recipient lull step deferred on an orphan at its boundary runs once the or
 		const deferred = await recipient.room.maintainRecoveryPool();
 		expect(deferred, "the lull step finds the orphan at its boundary").toEqual({ kind: "deferred", reason: "busy" });
 		const steps = events.filter((event) => event.kind === "recipient-lull-step");
-		expect(steps.map((event) => event.answer), "one step ran and deferred").toEqual(["start", "deferred"]);
+		expect(
+			steps.map((event) => event.answer),
+			"one step ran and deferred"
+		).toEqual(["start", "deferred"]);
 		const from = events.length;
 		await recipient.receive([required(parent)], childDigest);
 		const drained = performance.now();
@@ -766,7 +769,10 @@ it("a recipient lull step deferred on an orphan at its boundary runs once the or
 			`the retried lull step starts within ${LULL_WAKE_BOUND_MS} ms of the orphan draining, not after the retry timer`
 		).toBeLessThan(LULL_WAKE_BOUND_MS);
 		const settle = await until(
-			() => events.slice(from).find((event) => event.kind === "recipient-lull-turnover-settle" && event.epoch === epoch + 1),
+			() =>
+				events
+					.slice(from)
+					.find((event) => event.kind === "recipient-lull-turnover-settle" && event.epoch === epoch + 1),
 			120_000,
 			"SETTLE"
 		);

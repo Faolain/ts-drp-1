@@ -8271,11 +8271,23 @@ function releasePendingIngress(registration: V3PlaneRegistration, digest: string
  */
 const pendingIngressSettleWaiters = new WeakMap<V3PlaneRegistration, (() => void)[]>();
 
+/**
+ * Whether the plane holds no pending ingress and runs no pending-ingress drain.
+ * @param registration - The plane.
+ * @returns True when settled.
+ */
 function pendingIngressSettled(registration: V3PlaneRegistration): boolean {
-	return registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 && !registration.drainingPendingIngress;
+	return (
+		registration.pendingIngress.size === 0 &&
+		registration.pendingIngressBytes === 0 &&
+		!registration.drainingPendingIngress
+	);
 }
 
-/** Resolves every settle waiter of the plane once its pending ingress is empty and no drain runs. */
+/**
+ * Resolves every settle waiter of the plane once its pending ingress is empty and no drain runs.
+ * @param registration - The plane.
+ */
 function settlePendingIngressWaiters(registration: V3PlaneRegistration): void {
 	const waiters = pendingIngressSettleWaiters.get(registration);
 	if (waiters === undefined || !pendingIngressSettled(registration)) return;
@@ -8286,6 +8298,8 @@ function settlePendingIngressWaiters(registration: V3PlaneRegistration): void {
 /**
  * Registers a settle waiter in the same synchronous turn as the check that found the ingress terms
  * unavailable, so a settle that follows cannot be missed (stepLostWake in the model).
+ * @param registration - The plane.
+ * @returns Resolves once the plane's pending ingress is empty and no drain runs.
  */
 function waitPendingIngressSettled(registration: V3PlaneRegistration): Promise<void> {
 	if (pendingIngressSettled(registration)) return Promise.resolve();
@@ -25688,7 +25702,9 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 	let entered = false, accepting = false, finished = false;
 	let enteredGraph: Readonly<{version: number; index: V3PlaneRegistration["index"]}> | undefined;
 	// Every boundary term but the transient ingress ones (pending ingress held, its drain running).
-	const availableBesideIngress = (): boolean => !finished && currentRegistration(registration) &&
+	const availableBesideIngress = (): boolean =>
+		!finished &&
+		currentRegistration(registration) &&
 		registration.mode === "genesis-active" && registration.payload === payload && registration.authorization === authorization &&
 		authorization.kind === "latched-acl" && payload.trust.trust === trust && trust.currentEpoch >= 2 &&
 		registration.payload.input.store === owners[0] && registration.liveJournalStore === owners[1] &&
@@ -25700,7 +25716,8 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 		!preparedMigrationTargetFloors.has(registration) &&
 		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) && registration.rebaseCursor === undefined &&
 		(enteredGraph === undefined || registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index);
-	const available = (): boolean => availableBesideIngress() && pendingIngressSettled(registration);
+	const available = (): boolean =>
+		availableBesideIngress() && pendingIngressSettled(registration);
 	// A deferrable lull deferred on the transient ingress terms alone leaves a wake, registered in this same
 	// synchronous turn, that fires once they clear (an orphan's parent admitted and drained). The room retries
 	// on it or on its backstop timer, whichever comes first; the retried step re-checks this whole boundary.
@@ -25716,7 +25733,12 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 	}
 	let deferred = false;
 	await enqueueRegistrationTask(registration, () => async () => {
-		if (deferrable && !available()) { deferOnBoundary(); finished = true; deferred = true; return; }
+		if (deferrable && !available()) {
+			deferOnBoundary();
+			finished = true;
+			deferred = true;
+			return;
+		}
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
 		const pending: Promise<unknown>[] = [];
 		const track = <T>(task: Promise<T>): Promise<T> => {

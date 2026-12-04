@@ -10978,8 +10978,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
 			if (typeof observer === "function")
-				observer({ kind: "recipient-lull-step", epoch: session.authority()?.epoch ?? null, answer, at: performance.now() });
-		} catch { /* Diagnostics never alter the step. */ }
+				observer({
+					kind: "recipient-lull-step",
+					epoch: session.authority()?.epoch ?? null,
+					answer,
+					at: performance.now(),
+				});
+		} catch {
+			/* Diagnostics never alter the step. */
+		}
 	};
 	const recipientLullStep = async (): Promise<"done" | "more" | "deferred"> => {
 		let answer: "done" | "more" | "deferred" | "thrown" = "thrown";
@@ -11048,14 +11055,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// comes first: the plane's wake (left by a boundary deferred only on pending ingress, fired once that
 	// ingress has drained) or the LULL_RETRY_MS backstop. The retried step re-checks its whole boundary.
 	// Model: packages/node/formal/recipient-lull-ingress-wake.qnt.
-	let lullRetry: { timer: ReturnType<typeof setTimeout>; fire: () => void } | undefined;
+	type LullRetry = { timer: ReturnType<typeof setTimeout>; fire(): void };
+	let lullRetry: LullRetry | undefined;
 	const retryLullLater = (epoch: number | undefined): void => {
 		if (closed) return;
 		const plane = activeHandle;
 		const wake = plane === undefined ? undefined : takeCreatorRecipientBoundaryIngressWake(plane);
 		if (lullRetry === undefined) {
-			const retry: { timer?: ReturnType<typeof setTimeout>; fire: () => void } = {
-				fire: () => {
+			const retry: { timer?: ReturnType<typeof setTimeout>; fire(): void } = {
+				fire(): void {
 					if (lullRetry !== retry) return;
 					clearTimeout(retry.timer);
 					lullRetry = undefined;
@@ -11063,9 +11071,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					void session.maintainRecoveryPool().catch(() => undefined);
 				},
 			};
-			retry.timer = setTimeout(retry.fire, LULL_RETRY_MS);
+			retry.timer = setTimeout(() => retry.fire(), LULL_RETRY_MS);
 			(retry.timer as { unref?: () => void }).unref?.();
-			lullRetry = retry as { timer: ReturnType<typeof setTimeout>; fire: () => void };
+			lullRetry = retry as LullRetry;
 		}
 		const armed = lullRetry;
 		if (wake !== undefined) void wake.then(() => armed.fire());
