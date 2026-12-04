@@ -88,6 +88,18 @@ function openWithDigest(blueprintDigest: string): ReturnType<CreatorCloseCandida
 	const cutBytes = patched(close.exactCanonicalCutValueBytes, { blueprintDigest });
 	const cutDigest = hex(hashDomain(REGISTRY.kinds.cutValue!.domain, cutBytes));
 	const anchorBytes = patched(fixture.exactCanonicalSuccessorAnchorPreimageBytes, { blueprintDigest, cutDigest });
+	const prepare = modules.seal.prepareSealVote({
+		authority: opened.authority,
+		exactCanonicalCutValueBytes: cutBytes,
+		phase: "prepare",
+		round: 0,
+	});
+	if (!prepare.ok) throw new Error(prepare.reason);
+	const prepareQc = modules.seal.verifySealQC({
+		authority: opened.authority,
+		exactCanonicalQcBytes: independentQc(carrier(prepare)).exactCanonicalQcBytes,
+	});
+	if (!prepareQc.ok) throw new Error(prepareQc.reason);
 	const commit = modules.seal.prepareSealVote({
 		authority: opened.authority,
 		exactCanonicalCutValueBytes: cutBytes,
