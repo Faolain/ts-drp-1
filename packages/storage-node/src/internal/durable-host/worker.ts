@@ -16,7 +16,7 @@ import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
-import { DURABLE_HOST_PROTOCOL, DURABLE_RESERVATION_WAIT_MS, type DurableFaultPoint, type HostMessage, type WorkerMessage } from "./protocol.js";
+import { DURABLE_HOST_PROTOCOL, type DurableFaultPoint, type HostMessage, type WorkerMessage } from "./protocol.js";
 
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
@@ -27,38 +27,141 @@ type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
 const TURN_METHODS = new Set(["readPage", "readClosedMembership", "readRetirementImage", "acquireRetirementControl", "acquireNativeReadReservation"]);
 
+/** Facade members that always write the journal file (each begins BEGIN IMMEDIATE on the store connection). */
+const WRITER_METHODS = new Set([
+	"appendAccepted",
+	"appendAcceptedLocalBatch",
+	"installEpochAnchor",
+	"installGenesis",
+	"importHistoricalAnchor",
+	"recordClosedMembership",
+]);
+
 /**
- * The journal facade with its read reservation acquisitions queued in the worker: each waits (at most
- * DURABLE_RESERVATION_WAIT_MS) for the previous acquisition's hold to be released, then runs the store's
- * own acquisition unchanged (which still refuses a hold that is not released). Everything else is the
- * store's own frozen facade member.
+ * One FIFO of journal writers in this thread (model durable-off-thread.qnt, durableOffThreadInterleave,
+ * mode fifo). On the JS thread a room flow's whole read reservation and each journal write settled in the
+ * caller's job, so they never met. Through the worker every journal await is a task boundary, and two
+ * flows' holds, or a hold and another flow's write, can overlap: the owner's single slot then refused the
+ * second acquisition (NATIVE_READ_RESERVATION_BUSY), and a write's BEGIN IMMEDIATE met this thread's own
+ * reservation, whose busy handler sleeps the only thread that could release it.
+ *
+ * Here a read reservation acquisition (a hold, from its BEGIN IMMEDIATE to its ROLLBACK) and a write
+ * operation (from its invocation until it settles) start in arrival order: a write once no hold is held,
+ * a hold once no hold is held and no write is in flight, and never past an earlier waiting writer. The
+ * next writer is granted only after the holder's native ROLLBACK returned. No timer and no refusal: the
+ * exclusion itself is still SQLite's BEGIN IMMEDIATE (G12); this only orders who attempts it.
+ *
+ * Assumption, the base's own: a holder never waits for a later journal writer before it releases. On the
+ * JS thread a nested acquisition was refused at once by the owner's single slot, and a write during the
+ * flow's own hold failed SQLITE_BUSY after busy_timeout, so no successful path does either.
  */
-function serializeReservations(store: JournalFacade): JournalFacade {
-	const acquire = store.acquireNativeReadReservation;
-	let tail: Promise<void> = Promise.resolve();
-	const acquireNativeReadReservation = async (input: Readonly<{ objectId: string }>) => {
-		const previous = tail;
-		let free!: () => void;
-		tail = new Promise<void>((resolve) => (free = resolve));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([previous, new Promise<void>((resolve) => (timer = setTimeout(resolve, DURABLE_RESERVATION_WAIT_MS)))]);
-		clearTimeout(timer);
-		let lease: Awaited<ReturnType<typeof acquire>>;
-		try {
-			lease = await acquire(input);
-		} catch (error) {
-			free();
-			throw error;
-		}
-		return Object.freeze({
-			check: () => lease.check(),
-			release: (): Promise<void> => {
-				free();
-				return lease.release();
-			},
+class JournalWriterQueue {
+	#held = false;
+	#writes = 0;
+	readonly #waiting: { readonly hold: boolean; readonly start: () => void }[] = [];
+	/** Test statistics: writers that waited, and the longest wait (ms). */
+	parked = 0;
+	maxWaitMs = 0;
+
+	/**
+	 * Runs one write operation in FIFO order.
+	 * @param operation - The store's own write, invoked once its turn comes.
+	 * @returns The operation's own result.
+	 */
+	write(operation: () => unknown): Promise<unknown> {
+		return this.#enter(false, () => {
+			this.#writes++;
+			let result: Promise<unknown>;
+			try {
+				result = Promise.resolve(operation());
+			} catch (error) {
+				result = Promise.reject(error as Error);
+			}
+			const done = (): void => {
+				this.#writes--;
+				this.#pump();
+			};
+			result.then(done, done);
+			return result;
 		});
-	};
-	return Object.freeze({ ...store, acquireNativeReadReservation });
+	}
+
+	/**
+	 * Takes one read reservation in FIFO order; its release frees the queue after the native ROLLBACK.
+	 * @param acquire - The store's own acquisition.
+	 * @returns The store's lease, whose release also frees the next writer.
+	 */
+	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(acquire: () => Promise<L>): Promise<L> {
+		return this.#enter(true, async () => {
+			this.#held = true;
+			let lease: L;
+			try {
+				lease = await acquire();
+			} catch (error) {
+				this.#free();
+				throw error;
+			}
+			let released: Promise<void> | undefined;
+			return Object.freeze({
+				check: () => lease.check(),
+				release: (): Promise<void> =>
+					(released ??= (async () => {
+						try {
+							await lease.release();
+						} finally {
+							this.#free();
+						}
+					})()),
+			}) as unknown as L;
+		});
+	}
+
+	#enter<T>(hold: boolean, start: () => Promise<T>): Promise<T> {
+		if (this.#waiting.length === 0 && this.#may(hold)) return start();
+		const since = performance.now();
+		this.parked++;
+		return new Promise<T>((resolve, reject) => {
+			this.#waiting.push({
+				hold,
+				start: () => {
+					this.maxWaitMs = Math.max(this.maxWaitMs, performance.now() - since);
+					start().then(resolve, reject);
+				},
+			});
+		});
+	}
+
+	#may(hold: boolean): boolean {
+		return !this.#held && (!hold || this.#writes === 0);
+	}
+
+	#free(): void {
+		this.#held = false;
+		this.#pump();
+	}
+
+	#pump(): void {
+		while (this.#waiting.length > 0 && this.#may(this.#waiting[0]!.hold)) {
+			const next = this.#waiting.shift()!;
+			next.start();
+			if (next.hold) return;
+		}
+	}
+}
+
+/**
+ * The journal facade with its writers ordered by `queue`: read reservation acquisitions and the
+ * always-writing members. Everything else is the store's own frozen facade member.
+ */
+function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): JournalFacade {
+	const ordered: Record<string, unknown> = { ...store };
+	for (const name of WRITER_METHODS) {
+		const member = (store as Record<string, unknown>)[name];
+		if (typeof member === "function") ordered[name] = (...args: unknown[]) => queue.write(() => Reflect.apply(member, store, args));
+	}
+	const acquire = store.acquireNativeReadReservation;
+	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
+	return Object.freeze(ordered) as JournalFacade;
 }
 
 function start(): void {
@@ -118,6 +221,10 @@ function start(): void {
 	// for each delivered observation) and a control read's exact rows (captured at delivery; after
 	// each call on that read, `alive` reports whether they are still readable).
 	const kinds = new Map<Function, "readImage" | "acquireControl">();
+	// The journal's writers in FIFO order, and a delivered control read's members that always write
+	// (every member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
+	const writers = new JournalWriterQueue();
+	const controlWriters = new WeakSet<Function>();
 	const rowViews = new WeakSet<object>();
 	const methodNames = new Map<Function, string>();
 
@@ -227,7 +334,7 @@ function start(): void {
 			id,
 			() => {
 				const [options] = decode(args) as [Parameters<typeof createNodeDurableLiveJournalStore>[0]];
-				return serializeReservations(createNodeDurableLiveJournalStore(options));
+				return orderJournalWriters(createNodeDurableLiveJournalStore(options), writers);
 			},
 			(value) => {
 				const facade = value as JournalFacade;
@@ -257,9 +364,10 @@ function start(): void {
 		const fault = faultFor(entry.fn);
 		const kind = kinds.get(entry.fn);
 		const view = receiver !== undefined && rowViews.has(receiver) ? (receiver as RowsView) : undefined;
+		const invoke = (): unknown => entry.fn.apply(receiver, decode(args) as unknown[]);
 		settle(
 			id,
-			() => entry.fn.apply(receiver, decode(args) as unknown[]),
+			controlWriters.has(entry.fn) ? () => writers.write(invoke) : invoke,
 			(value) => {
 				let alive: boolean | undefined;
 				if (view !== undefined)
@@ -284,6 +392,8 @@ function start(): void {
 				if (delivered !== undefined && kind === "acquireControl") {
 					const read = delivered as RowsView;
 					rowViews.add(read);
+					for (const member of Object.values(read))
+						if (typeof member === "function" && member !== read.readExactCanonicalRows) controlWriters.add(member as Function);
 					let rows: readonly Uint8Array[] | null;
 					try {
 						rows = read.readExactCanonicalRows.call(read);

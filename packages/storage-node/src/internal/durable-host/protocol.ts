@@ -20,15 +20,6 @@ export const DURABLE_HOST_PROTOCOL = 1;
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
 
-/**
- * G21: how long a journal read reservation acquisition waits, in the worker, for the store's previous
- * reservation to be released before it is attempted (and refused NATIVE_READ_RESERVATION_BUSY, as
- * before). On the JS thread a native call answered in the caller's task, so two room flows' holds never
- * overlapped in practice; through the worker each await is a real task boundary and they can. The same
- * bound as the stores' SQLite busy_timeout (1000 ms). Waiting never releases or weakens a hold.
- */
-export const DURABLE_RESERVATION_WAIT_MS = 1000;
-
 /** Store families the worker can open (row 190: the live journal; later slices add the rest). */
 export type DurableFamily = "journal";
 
