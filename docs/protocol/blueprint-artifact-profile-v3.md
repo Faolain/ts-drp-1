@@ -57,7 +57,7 @@ transcendental and locale-sensitive restrictions.
 
 ## Frozen lineage
 
-The supplement pins checkpoint `907fae437e558145f63614cd6b5de925ea4bd8c2`, base policy
+The supplement pins checkpoint `e5f0aad285d44058a56bc7acb95585d4231e0e01`, base policy
 `packages/protocol-v3/conformance/freeze-policy-v3.json` with SHA-256
 `fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3`, 47 protected base paths,
-and protected-state digest `023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637`.
+and protected-state digest `506dea74ab040b0e2a2c5a073cb989582fc22f25fee7dcc0adb815ec5d9effd0`.
