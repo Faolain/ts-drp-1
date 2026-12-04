@@ -32,7 +32,14 @@ import { callSite } from "./fixtures/perf-counts/counts.js";
 const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
 const MATURE_FROM = 4;
 
-type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean; sites: Map<string, number> };
+type Append = {
+	epoch: number;
+	source: string;
+	inWrite: number;
+	after: number;
+	committed: boolean;
+	sites: Map<string, number>;
+};
 let stage = "setup";
 let stageEpoch = 0;
 const boundary = new Map<string, number>();
@@ -40,7 +47,8 @@ type Issue = { epoch: number; stage: string; reads: number; rows: number };
 const issues: Issue[] = [];
 const issuanceWork = new WeakMap<object, { reads: number; rows: number }>();
 const issuanceCensus = /^\s*SELECT\s+count\(\*\)\s+AS\s+n\s+FROM\s+lineages\s+WHERE\s+object_id=\?\s*$/iu;
-const issuanceScan = /^\s*SELECT\s+\*\s+FROM\s+(?:lineages|issued_records|issuance_outbox|settlement_plans)\s+WHERE\s+object_id=\?\s+ORDER\s+BY\b/iu;
+const issuanceScan =
+	/^\s*SELECT\s+\*\s+FROM\s+(?:lineages|issued_records|issuance_outbox|settlement_plans)\s+WHERE\s+object_id=\?\s+ORDER\s+BY\b/iu;
 const issuedInsert = /^\s*INSERT\s+INTO\s+issued_records\b/iu;
 const issuanceSites = new Map<string, number>();
 const issuance = (database: object | undefined, reads: number, rows: number): void => {
@@ -95,91 +103,123 @@ const count = (database: object | undefined, rows: number, sql = ""): void => {
 const restores: (() => void)[] = [];
 const installSeams = async (): Promise<void> => {
 	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
-	const patch = (target: Record<string, unknown>, method: string, wrap: (original: (...args: unknown[]) => unknown) =>
-		(this: object, ...args: unknown[]) => unknown): void => {
+	const patch = (
+		target: Record<string, unknown>,
+		method: string,
+		wrap: (original: (...args: unknown[]) => unknown) => (this: object, ...args: unknown[]) => unknown
+	): void => {
 		const original = target[method] as (...args: unknown[]) => unknown;
 		target[method] = wrap(original);
 		restores.push(() => {
 			target[method] = original;
 		});
 	};
-	const database = sqlite.DatabaseSync!.prototype,
-		statement = sqlite.StatementSync!.prototype;
-	patch(database, "prepare", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const prepared = original.apply(this, args);
-			if (typeof prepared === "object" && prepared !== null) statementConnection.set(prepared, this);
-			return prepared;
-		}
-	);
-	patch(database, "exec", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const sql = String(args[0] ?? "");
-			const selected = state(this);
-			const result = original.apply(this, args);
-			const insert = ownInsert.exec(sql);
-			if (insert !== null) {
-				const append: Append = { epoch: Number(insert[1]), source: insert[2]!, inWrite: 0, after: 0, committed: false, sites: new Map() };
-				appends.push(append);
-				selected.current = append;
-			} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
-				selected.current = undefined;
-				selected.writing = true;
-			} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql) && selected.writing) {
-				selected.writing = false;
-				if (selected.current !== undefined) selected.current.committed = true;
+	const { DatabaseSync, StatementSync } = sqlite;
+	if (DatabaseSync === undefined || StatementSync === undefined) throw new TypeError("node:sqlite lacks its classes");
+	const database = DatabaseSync.prototype,
+		statement = StatementSync.prototype;
+	patch(
+		database,
+		"prepare",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const prepared = original.apply(this, args);
+				if (typeof prepared === "object" && prepared !== null) statementConnection.set(prepared, this);
+				return prepared;
 			}
-			return result;
-		}
+	);
+	patch(
+		database,
+		"exec",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const sql = String(args[0] ?? "");
+				const selected = state(this);
+				const result = original.apply(this, args);
+				const insert = ownInsert.exec(sql);
+				if (insert !== null) {
+					const append: Append = {
+						epoch: Number(insert[1]),
+						source: insert[2] ?? "",
+						inWrite: 0,
+						after: 0,
+						committed: false,
+						sites: new Map(),
+					};
+					appends.push(append);
+					selected.current = append;
+				} else if (/^\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b/iu.test(sql)) {
+					selected.current = undefined;
+					selected.writing = true;
+				} else if (/^\s*(?:COMMIT|END|ROLLBACK)\b/iu.test(sql) && selected.writing) {
+					selected.writing = false;
+					if (selected.current !== undefined) selected.current.committed = true;
+				}
+				return result;
+			}
 	);
 	const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
-	const scanned = (self: object): object | undefined => (imageScan.test(sqlOf(self)) ? statementConnection.get(self) : undefined);
-	patch(statement, "all", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const rows = original.apply(this, args);
-			count(scanned(this), Array.isArray(rows) ? rows.length : 0, sqlOf(this));
-			if (issuanceScan.test(sqlOf(this)) && Array.isArray(rows)) issuance(statementConnection.get(this), 0, rows.length);
-			return rows;
-		}
-	);
-	patch(statement, "get", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const row = original.apply(this, args);
-			count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
-			if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
-			return row;
-		}
-	);
-	patch(statement, "run", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const result = original.apply(this, args);
-			const connection = statementConnection.get(this);
-			if (connection !== undefined && issuedInsert.test(sqlOf(this))) {
-				const work = issuanceWork.get(connection) ?? { reads: 0, rows: 0 };
-				issues.push({ epoch: stageEpoch, stage, reads: work.reads, rows: work.rows });
-				issuanceWork.delete(connection);
+	const scanned = (self: object): object | undefined =>
+		imageScan.test(sqlOf(self)) ? statementConnection.get(self) : undefined;
+	patch(
+		statement,
+		"all",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const rows = original.apply(this, args);
+				count(scanned(this), Array.isArray(rows) ? rows.length : 0, sqlOf(this));
+				if (issuanceScan.test(sqlOf(this)) && Array.isArray(rows))
+					issuance(statementConnection.get(this), 0, rows.length);
+				return rows;
 			}
-			return result;
-		}
 	);
-	patch(statement, "iterate", (original) =>
-		function (this: object, ...args: unknown[]) {
-			const iterator = original.apply(this, args) as IterableIterator<unknown>;
-			const connection = scanned(this),
-				sql = sqlOf(this);
-			const issuanceConnection = issuanceScan.test(sql) ? statementConnection.get(this) : undefined;
-			if (connection === undefined && issuanceConnection === undefined) return iterator;
-			const next = iterator.next.bind(iterator);
-			iterator.next = (...values: [] | [unknown]) => {
-				const step = next(...values);
-				if (step.done !== true) {
-					count(connection, 1, sql);
-					issuance(issuanceConnection, 0, 1);
+	patch(
+		statement,
+		"get",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const row = original.apply(this, args);
+				count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
+				if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
+				return row;
+			}
+	);
+	patch(
+		statement,
+		"run",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const result = original.apply(this, args);
+				const connection = statementConnection.get(this);
+				if (connection !== undefined && issuedInsert.test(sqlOf(this))) {
+					const work = issuanceWork.get(connection) ?? { reads: 0, rows: 0 };
+					issues.push({ epoch: stageEpoch, stage, reads: work.reads, rows: work.rows });
+					issuanceWork.delete(connection);
 				}
-				return step;
-			};
-			return iterator;
-		}
+				return result;
+			}
+	);
+	patch(
+		statement,
+		"iterate",
+		(original) =>
+			function (this: object, ...args: unknown[]): unknown {
+				const iterator = original.apply(this, args) as IterableIterator<unknown>;
+				const connection = scanned(this),
+					sql = sqlOf(this);
+				const issuanceConnection = issuanceScan.test(sql) ? statementConnection.get(this) : undefined;
+				if (connection === undefined && issuanceConnection === undefined) return iterator;
+				const next = iterator.next.bind(iterator);
+				iterator.next = (...values: [] | [unknown]): IteratorResult<unknown> => {
+					const step = next(...values);
+					if (step.done !== true) {
+						count(connection, 1, sql);
+						issuance(issuanceConnection, 0, 1);
+					}
+					return step;
+				};
+				return iterator;
+			}
 	);
 };
 
@@ -223,13 +263,19 @@ it("an own journal append scans no image row in its write, and no more after it 
 		report[source] = {
 			appends: selected.length,
 			early: { n: early.length, inWrite: mean(early.map((a) => a.inWrite)), after: mean(early.map((a) => a.after)) },
-			mature: { n: mature.length, inWrite: mean(mature.map((a) => a.inWrite)), after: mean(mature.map((a) => a.after)) },
+			mature: {
+				n: mature.length,
+				inWrite: mean(mature.map((a) => a.inWrite)),
+				after: mean(mature.map((a) => a.after)),
+			},
 			// Where the mature scans come from (statement text, rows per append).
 			sites: Object.fromEntries(
-				[...mature.reduce((sum, a) => {
-					for (const [site, rows] of a.sites) sum.set(site, (sum.get(site) ?? 0) + rows);
-					return sum;
-				}, new Map<string, number>())]
+				[
+					...mature.reduce((sum, a) => {
+						for (const [site, rows] of a.sites) sum.set(site, (sum.get(site) ?? 0) + rows);
+						return sum;
+					}, new Map<string, number>()),
+				]
 					.sort((x, y) => y[1] - x[1])
 					.slice(0, process.env.OWN_WRITE_STACKS === "1" ? 14 : 6)
 					.map(([site, rows]) => [site, rows / Math.max(1, mature.length)])
@@ -259,7 +305,9 @@ it("an own journal append scans no image row in its write, and no more after it 
 	if (process.env.TS_DRP_DEBUG_QUOTE_STATE === "1") return;
 	for (const source of ["received", "local-issued"]) {
 		const mature = appends.filter((append) => append.source === source && append.epoch >= MATURE_FROM);
-		const early = appends.filter((append) => append.source === source && append.epoch >= 1 && append.epoch < MATURE_FROM);
+		const early = appends.filter(
+			(append) => append.source === source && append.epoch >= 1 && append.epoch < MATURE_FROM
+		);
 		expect(Math.max(...mature.map((append) => append.inWrite)), `${source} post-image rows`).toBe(0);
 		expect(mean(mature.map((append) => append.after)), `${source} rows after the write`).toBeLessThanOrEqual(
 			1.25 * mean(early.map((append) => append.after)) + 2
@@ -267,5 +315,8 @@ it("an own journal append scans no image row in its write, and no more after it 
 	}
 	const matureIssues = issueMoves.filter((issue) => issue.epoch >= MATURE_FROM);
 	expect(matureIssues.length, "local issues at mature epochs").toBeGreaterThan(0);
-	expect(Math.max(...matureIssues.map((issue) => issue.reads)), "complete issuance reads per issue").toBeLessThanOrEqual(1);
+	expect(
+		Math.max(...matureIssues.map((issue) => issue.reads)),
+		"complete issuance reads per issue"
+	).toBeLessThanOrEqual(1);
 }, 900_000);

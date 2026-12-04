@@ -89,11 +89,15 @@ function compareKeys(left: readonly unknown[], right: readonly unknown[]): numbe
  * @param scope - The scope.
  * @returns Whether that scope's row is present with a membership; undefined when the row is absent.
  */
-export function scopeRowHasMembership(entry: Readonly<JournalImageEntry>, scope: LiveJournalScope): boolean | undefined {
+export function scopeRowHasMembership(
+	entry: Readonly<JournalImageEntry>,
+	scope: LiveJournalScope
+): boolean | undefined {
 	for (const row of entry.rows) {
 		if (row[0] !== "scopes") continue;
 		const key = frameKey(row);
-		if (key === undefined || key[0] !== scope.objectId || key[1] !== scope.epoch || key[2] !== scope.anchorDigest) continue;
+		if (key === undefined || key[0] !== scope.objectId || key[1] !== scope.epoch || key[2] !== scope.anchorDigest)
+			continue;
 		for (let index = 1; index < row.length; index += 2) if (row[index] === "closed_membership_bytes") return true;
 		return false;
 	}
@@ -121,9 +125,13 @@ export function deriveOwnAppend(
 	if (frames === undefined || frames.length !== entry.rows.length) return undefined;
 	const acceptedKey = [scope.objectId, scope.epoch, scope.anchorDigest, acceptedRow.journal_sequence];
 	if (
-		acceptedRow.object_id !== scope.objectId || acceptedRow.epoch !== scope.epoch ||
-		acceptedRow.anchor_digest !== scope.anchorDigest || !Number.isSafeInteger(acceptedRow.journal_sequence) ||
-		!scopeRows.some((row) => row.object_id === scope.objectId && row.epoch === scope.epoch && row.anchor_digest === scope.anchorDigest)
+		acceptedRow.object_id !== scope.objectId ||
+		acceptedRow.epoch !== scope.epoch ||
+		acceptedRow.anchor_digest !== scope.anchorDigest ||
+		!Number.isSafeInteger(acceptedRow.journal_sequence) ||
+		!scopeRows.some(
+			(row) => row.object_id === scope.objectId && row.epoch === scope.epoch && row.anchor_digest === scope.anchorDigest
+		)
 	)
 		return undefined;
 	const acceptedRowKey = journalImageRowKey("accepted_entries", acceptedRow);
@@ -164,7 +172,8 @@ export function deriveOwnAppend(
 			key = row === undefined ? undefined : frameKey(row);
 		if (row === undefined || bytes === undefined || key === undefined || typeof row[0] !== "string") return undefined;
 		if (row[0] === "scopes") {
-			const replacement = key[0] === scope.objectId ? written.find((other) => compareKeys(other.key, key) === 0) : undefined;
+			const replacement =
+				key[0] === scope.objectId ? written.find((other) => compareKeys(other.key, key) === 0) : undefined;
 			if (replacement === undefined) push(row, bytes, key);
 			else {
 				if (replacement.used) return undefined;

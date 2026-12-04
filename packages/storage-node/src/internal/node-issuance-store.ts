@@ -110,6 +110,7 @@ import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import { statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import { ownWriteImageDebug } from "./journal-own-append-image.js";
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./native-writer-gate.js";
 import type { NodeNativeReadPort } from "../index.js";
@@ -1072,7 +1073,6 @@ function bumpRetirement(database: DatabaseSync, objectId: string): void {
 
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows } from "./local-session-lifetime.js";
-import { ownWriteImageDebug } from "./journal-own-append-image.js";
 
 // Recovery census work counts (diagnostics): every census read, and those that read and classified
 // the rows (the others were proven unchanged by the connection's exact revision).
@@ -2198,7 +2198,8 @@ class NodeIssuanceImplementation {
 					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
 					// width sizing below stays on the plan-free ("ordinary") rows.
 					if (bracketDataVersion === undefined) {
-						if (capturedContext?.planEffect === undefined && rows.plans.length === 0) ordinaryRows = rows;
+						if (capturedContext?.planEffect === undefined && rows.plans.length === 0)
+							ordinaryRows = rows;
 						else provedRows = rows;
 						bracketDataVersion = dataVersion();
 						bracketTotalChanges = totalChanges();
@@ -2213,8 +2214,10 @@ class NodeIssuanceImplementation {
 				const crossCheckProvedRows = (): void => {
 					if (provedRows === undefined || !ownWriteImageDebug()) return;
 					const fresh = retirementRows(database as DatabaseSync, detached.objectId);
-					if (issuanceRetirementImage(fresh, detached.objectId).imageDigest !==
-						issuanceRetirementImage(provedRows, detached.objectId).imageDigest)
+					if (
+						issuanceRetirementImage(fresh, detached.objectId).imageDigest !==
+						issuanceRetirementImage(provedRows, detached.objectId).imageDigest
+					)
 						throw issuanceRetirementRefusal("native issuance carried rows diverged from a full read");
 				};
 				const checkQuoteCurrency = (): void => {
@@ -2246,15 +2249,26 @@ class NodeIssuanceImplementation {
 					if (quoteCurrency === undefined) {
 						// No quote, no currency to keep: an unaccounted change only drops the carried rows (the charge
 						// then reads in full).
-						if (bracketTotalChanges !== undefined && dataVersion() === bracketDataVersion &&
-							Number.isSafeInteger(bracketTotalChanges + ownChanges) && totalChanges() === bracketTotalChanges + ownChanges)
+						if (
+							bracketTotalChanges !== undefined &&
+							dataVersion() === bracketDataVersion &&
+							Number.isSafeInteger(bracketTotalChanges + ownChanges) &&
+							totalChanges() === bracketTotalChanges + ownChanges
+						)
 							bracketTotalChanges += ownChanges;
 						else provedRows = undefined;
 						return;
 					}
-					if (bracketDataVersion === undefined) { quoteCurrency = readQuoteCurrency(); return; }
-					if (dataVersion() !== bracketDataVersion || bracketTotalChanges === undefined ||
-						!Number.isSafeInteger(bracketTotalChanges + ownChanges) || totalChanges() !== bracketTotalChanges + ownChanges)
+					if (bracketDataVersion === undefined) {
+						quoteCurrency = readQuoteCurrency();
+						return;
+					}
+					if (
+						dataVersion() !== bracketDataVersion ||
+						bracketTotalChanges === undefined ||
+						!Number.isSafeInteger(bracketTotalChanges + ownChanges) ||
+						totalChanges() !== bracketTotalChanges + ownChanges
+					)
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					bracketTotalChanges += ownChanges;
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
@@ -2325,7 +2339,8 @@ class NodeIssuanceImplementation {
 					);
 					bumpRetirement(database, detached.objectId);
 				}
-				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, { ...prior, pendingUnsigned: ownedPending });
+				if (provedRows !== undefined)
+					provedRows = ownLineageRows(provedRows, detached, { ...prior, pendingUnsigned: ownedPending });
 				retainOwnQuotePostimage(enteringChanges);
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
@@ -2340,10 +2355,17 @@ class NodeIssuanceImplementation {
 				)
 					throw issuanceRetirementRefusal("native unsigned entered source changed");
 				if (ordinaryRows === undefined) {
-					if (provedRows !== undefined && (dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges))
+					if (
+						provedRows !== undefined &&
+						(dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges)
+					)
 						provedRows = undefined;
 					crossCheckProvedRows();
-					issuanceUnsignedPostimageCharge(provedRows ?? retirementRows(database, detached.objectId), detached, ownedPending);
+					issuanceUnsignedPostimageCharge(
+						provedRows ?? retirementRows(database, detached.objectId),
+						detached,
+						ownedPending
+					);
 				}
 				// The ordinary bound was proved from the complete entry image before
 				// reserve. Fresh version/control and exact own-lineage checks above

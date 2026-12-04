@@ -76,14 +76,14 @@ import { randomBytes } from "node:crypto";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import { backgroundSliceTurn } from "./internal/host-slice.js";
-import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
-import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	countOwnAppendCrossCheck,
 	deriveOwnAppend,
 	ownWriteImageDebug,
 	scopeRowHasMembership,
 } from "./internal/journal-own-append-image.js";
+import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	beginJournalTransaction,
 	journalConnectionCurrency,
@@ -461,8 +461,10 @@ function retirementImage(
 }
 /** The image tables' captured columns, each BLOB bounded at extraction (retirementImage's scan and its point reads). */
 const IMAGE_ROW_COLUMNS = {
-	scopes: "object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier,closed_membership_bytes",
-	accepted_entries: "object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence",
+	scopes:
+		"object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier,closed_membership_bytes",
+	accepted_entries:
+		"object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence",
 } as const;
 const IMAGE_ROW_BLOBS = {
 	scopes: ["exact_anchor_preimage", "detached_anchor_signature", "exact_parameters_carrier", "closed_membership_bytes"],
@@ -479,8 +481,16 @@ function imageRowColumns(table: "scopes" | "accepted_entries"): string {
 		)
 		.join(",");
 }
-/** One native image row as the capture takes it: an over-bound or missing required BLOB fences the image. */
-function capturedImageRow(table: "scopes" | "accepted_entries", row: Readonly<Record<string, unknown>>): Record<string, unknown> {
+/**
+ * One native image row as the capture takes it: an over-bound or missing required BLOB fences the image.
+ * @param table - The image table.
+ * @param row - The row as `imageRowColumns` selected it.
+ * @returns The captured row.
+ */
+function capturedImageRow(
+	table: "scopes" | "accepted_entries",
+	row: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
 	const blobs: readonly string[] = IMAGE_ROW_BLOBS[table];
 	if (
 		(table === "scopes" && blobs.filter((k) => k !== "closed_membership_bytes").some((k) => row[k] === null)) ||
@@ -670,6 +680,7 @@ function deriveResidualEntry(
  * post-append entry derived from the entry verified before them, remembered for the rows now visible to this
  * transaction (no currency: the rows are uncommitted). Debug mode also captures the image in full and refuses a
  * divergence.
+ * @param database - The appending connection, inside its write transaction.
  * @param verified - The entry verified for the object's rows in this transaction, before the append.
  * @param scope - The appended scope.
  * @param journalSequence - The appended row's journal sequence.
@@ -715,14 +726,26 @@ function deriveOwnAppendEntry(
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
 		const frames: Uint8Array[] = [];
-		const full = captureRetirementImage(database, scope.objectId, new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
-			undefined, frames, true, undefined);
-		if (full.imageDigest !== derived.image.imageDigest || full.scopeCount !== derived.image.scopeCount ||
-			full.rowCount !== derived.image.rowCount || full.byteCharge !== derived.image.byteCharge ||
-			frames.length !== derived.frames.length || frames.some((frame, index) => {
+		const full = captureRetirementImage(
+			database,
+			scope.objectId,
+			new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
+			undefined,
+			frames,
+			true,
+			undefined
+		);
+		if (
+			full.imageDigest !== derived.image.imageDigest ||
+			full.scopeCount !== derived.image.scopeCount ||
+			full.rowCount !== derived.image.rowCount ||
+			full.byteCharge !== derived.image.byteCharge ||
+			frames.length !== derived.frames.length ||
+			frames.some((frame, index) => {
 				const kept = derived.frames[index];
 				return kept === undefined || !sameBytes(frame, kept);
-			}))
+			})
+		)
 			throw new Error("journal own-append image diverged from a full native capture");
 		countOwnAppendCrossCheck();
 	}
@@ -755,7 +778,8 @@ function adoptCommittedImage(
 	carrierChanges = 1
 ): void {
 	if (verified === undefined || opened === undefined || proved === undefined) return;
-	if (written.schemaVersion !== proved.schemaVersion || written.totalChanges - proved.totalChanges !== carrierChanges) return;
+	if (written.schemaVersion !== proved.schemaVersion || written.totalChanges - proved.totalChanges !== carrierChanges)
+		return;
 	let committed: JournalImageCurrency;
 	try { committed = journalConnectionCurrency(database); } catch { return; }
 	if (committed.dataVersion !== opened.dataVersion || committed.schemaVersion !== opened.schemaVersion ||
@@ -1721,7 +1745,11 @@ export function createNodeDurableLiveJournalStore(
 					else {
 						row = { ...candidate, journalSequence } as StoredRow;
 						if (beforeInsert !== undefined)
-							ownAppend = Object.freeze({ sequence: journalSequence, before: beforeInsert, after: journalConnectionCurrency(database) });
+							ownAppend = Object.freeze({
+								sequence: journalSequence,
+								before: beforeInsert,
+								after: journalConnectionCurrency(database),
+							});
 					}
 				} else rejected = "internal-invariant";
 			}
@@ -1737,13 +1765,17 @@ export function createNodeDurableLiveJournalStore(
 					let derived: ReturnType<typeof deriveOwnAppendEntry>;
 					const pre = verifiedPre;
 					if (
-						ownAppend !== undefined && pre !== undefined && provedPre !== undefined &&
-						beforeAdvance !== undefined && afterAdvance !== undefined &&
+						ownAppend !== undefined &&
+						pre !== undefined &&
+						provedPre !== undefined &&
+						beforeAdvance !== undefined &&
+						afterAdvance !== undefined &&
 						ownAppend.before.totalChanges === provedPre.totalChanges &&
 						ownAppend.after.totalChanges === ownAppend.before.totalChanges + 2 &&
 						beforeAdvance.totalChanges === ownAppend.after.totalChanges &&
 						afterAdvance.totalChanges - beforeAdvance.totalChanges ===
-							(retirement === null ? 0 : 1) + shed.filter((cleared) => scopeRowHasMembership(pre, cleared) === true).length &&
+							(retirement === null ? 0 : 1) +
+								shed.filter((cleared) => scopeRowHasMembership(pre, cleared) === true).length &&
 						afterAdvance.schemaVersion === provedPre.schemaVersion
 					)
 						derived = deriveOwnAppendEntry(database, pre, candidate.scope, ownAppend.sequence, shed);
@@ -1756,7 +1788,8 @@ export function createNodeDurableLiveJournalStore(
 					const written = journalConnectionCurrency(database);
 					database.exec("COMMIT");
 					// Only after the COMMIT: the derived entry answers unchanged-database reads (row 91's adoption).
-					if (derived !== undefined) adoptCommittedImage(database, candidate.scope.objectId, derived.entry, opened, written, written, 0);
+					if (derived !== undefined)
+						adoptCommittedImage(database, candidate.scope.objectId, derived.entry, opened, written, written, 0);
 				} else database.exec("COMMIT");
 			} else database.exec("ROLLBACK");
 		} catch (error) {
