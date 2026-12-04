@@ -8497,17 +8497,17 @@
 					"main": "nativeReadReservationSessionReuse",
 					"step": "step",
 					"tests": [
-						"fixReusesTest",
-						"fixIdleKeepsHandleTest",
-						"fixCloseReleasesIdleTest",
-						"fixRevokedRefusesTest",
-						"fixRevokedCloseReleasesTest",
-						"fixCustodyLostRefusesTest",
-						"fixReopensAfterReplaceTest",
+						"freeReusesTest",
+						"freeIdleHoldsNoHandleTest",
+						"freeCloseClosesIdleTest",
+						"freeCustodyLostRefusesTest",
+						"freeReopensAfterReplaceTest",
+						"boundOpensPerAcquisitionTest",
+						"boundReleaseFreesCapacityTest",
+						"boundRevokedRefusesTest",
 						"freshOpensPerAcquisitionTest",
+						"sessionReuseHoldsCapacityTest",
 						"idleFreesHandleTest",
-						"closeLeaksHandleTest",
-						"reuseAfterRevokeTest",
 						"reuseSkipsCustodyTest"
 					],
 					"checks": [
@@ -8528,23 +8528,16 @@
 						},
 						{
 							"kind": "violate",
+							"init": "initSessionReuse",
+							"invariants": [
+								"capacityOnlyWhileHeld"
+							]
+						},
+						{
+							"kind": "violate",
 							"init": "initIdleFreesHandle",
 							"invariants": [
 								"handlesAccounted"
-							]
-						},
-						{
-							"kind": "violate",
-							"init": "initCloseLeaksHandle",
-							"invariants": [
-								"noHandleAfterClose"
-							]
-						},
-						{
-							"kind": "violate",
-							"init": "initReuseAfterRevoke",
-							"invariants": [
-								"noAcquireAfterRevoke"
 							]
 						},
 						{
