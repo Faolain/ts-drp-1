@@ -59,6 +59,8 @@ afterEach(() => {
 /**
  * Canonical encode calls and bytes while one message is folded into a window of `size` messages, and the window's
  * own canonical size.
+ * @param size - How many messages the window holds before the measured step.
+ * @returns The step's encode calls and encoded bytes, and the resulting window's canonical size.
  */
 async function foldWork(size: number): Promise<{ encodes: number; bytes: number; stateBytes: number }> {
 	const application = await windowApplication();
@@ -100,10 +102,11 @@ describe("Chat window capture continuation", () => {
 		const work = (size: number): { encodes: number; bytes: number } => {
 			const capacity = genesis().capacity;
 			const rows = Array.from({ length: size }, (_, n) => plain(n % 2 === 0 ? A : B, `c${n}`, `text ${n}`));
-			const prior = windowModule.continueShippingChatWindowCapture(
-				captured({ version: 4, messages: [], capacity }),
-				{ version: 4, messages: rows, capacity }
-			);
+			const prior = windowModule.continueShippingChatWindowCapture(captured({ version: 4, messages: [], capacity }), {
+				version: 4,
+				messages: rows,
+				capacity,
+			});
 			windowModule.continueShippingChatWindowCapture(prior, {
 				version: 4,
 				messages: [...prior.messages.map((m) => ({ ...m })), plain(C, "warm", "warm")],
@@ -139,7 +142,8 @@ describe("Chat window capture continuation", () => {
 		windowModule.restoreShippingChatWindowState(
 			windowModule.createShippingChatWindowGenesisStateBytes({ exactCanonicalLatchedAclBytes: acl })
 		);
-	const plain = (author: string, id: string, text: string, displayTimeMs = 1_791_662_400_000) => ({
+	type PlainMessage = { author: string; clientOperationId: string; displayTimeMs: number; text: string };
+	const plain = (author: string, id: string, text: string, displayTimeMs = 1_791_662_400_000): PlainMessage => ({
 		author,
 		clientOperationId: id,
 		displayTimeMs,
@@ -147,7 +151,9 @@ describe("Chat window capture continuation", () => {
 	});
 	const full = (value: unknown): string | false => {
 		try {
-			return hex(encodeCanonical(windowModule.restoreShippingChatWindowState(windowModule.shippingChatWindowStateBytes(value))));
+			return hex(
+				encodeCanonical(windowModule.restoreShippingChatWindowState(windowModule.shippingChatWindowStateBytes(value)))
+			);
 		} catch {
 			return false;
 		}
@@ -176,10 +182,10 @@ describe("Chat window capture continuation", () => {
 		const messages = prior.messages.map((m) => ({ ...m }));
 		const big = "x".repeat(ceiling(A) - 120);
 		const cases: Readonly<Record<string, unknown>> = {
-			unchanged: { version: 4, messages, capacity: base.capacity },
-			appended: { version: 4, messages: [...messages, plain(C, "p4", "new")], capacity: base.capacity },
-			evicted: { version: 4, messages: messages.slice(1), capacity: base.capacity },
-			reordered: { version: 4, messages: [messages[1], messages[0], messages[2]], capacity: base.capacity },
+			"unchanged": { version: 4, messages, capacity: base.capacity },
+			"appended": { version: 4, messages: [...messages, plain(C, "p4", "new")], capacity: base.capacity },
+			"evicted": { version: 4, messages: messages.slice(1), capacity: base.capacity },
+			"reordered": { version: 4, messages: [messages[1], messages[0], messages[2]], capacity: base.capacity },
 			"same identity, new text": {
 				version: 4,
 				messages: [{ ...messages[0], text: "a longer text than before" }, messages[1], messages[2]],
@@ -215,7 +221,11 @@ describe("Chat window capture continuation", () => {
 				],
 				capacity: base.capacity,
 			},
-			"unknown author": { version: 4, messages: [...messages, plain("d".repeat(64), "p8", "who")], capacity: base.capacity },
+			"unknown author": {
+				version: 4,
+				messages: [...messages, plain("d".repeat(64), "p8", "who")],
+				capacity: base.capacity,
+			},
 			"wrong version": { version: 3, messages, capacity: base.capacity },
 			"changed ceiling": {
 				version: 4,
@@ -265,16 +275,22 @@ describe("Chat window capture continuation", () => {
 				const at = next.length === 0 ? 0 : random(next.length);
 				if (kind < 4) next.push(plain(authors[random(3)] as string, `r${random(400)}`, "t".repeat(1 + random(900))));
 				else if (kind < 6 && next.length > 0) next.splice(at, 1);
-				else if (kind === 6 && next.length > 0) next[at] = { ...(next[at] as typeof next[number]), text: `changed ${random(50)}` };
-				else if (kind === 7 && next.length > 0) next.push({ ...(next[at] as typeof next[number]) });
-				else if (kind === 8) next.push(plain(authors[random(4)] as string, `q${random(5)}`, random(5) === 0 ? "" : "q"));
+				else if (kind === 6 && next.length > 0)
+					next[at] = { ...(next[at] as (typeof next)[number]), text: `changed ${random(50)}` };
+				else if (kind === 7 && next.length > 0) next.push({ ...(next[at] as (typeof next)[number]) });
+				else if (kind === 8)
+					next.push(plain(authors[random(4)] as string, `q${random(5)}`, random(5) === 0 ? "" : "q"));
 				else if (next.length > 1) next.reverse();
 			}
 			const capacity =
 				random(40) === 0
 					? {
 							...base.capacity,
-							allocations: base.capacity.allocations.map(([author, bytes, epoch]) => [author, bytes - random(3000), epoch]),
+							allocations: base.capacity.allocations.map(([author, bytes, epoch]) => [
+								author,
+								bytes - random(3000),
+								epoch,
+							]),
 						}
 					: prior.capacity;
 			const value = { version: 4, messages: next, capacity };

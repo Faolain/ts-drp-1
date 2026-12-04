@@ -267,11 +267,7 @@ export function continueShippingChatWindowCapture(
 		const known = index === undefined ? undefined : prior.messages[index];
 		let message: ShippingChatMessage;
 		let size: number;
-		if (
-			known !== undefined &&
-			known.displayTimeMs === captured.displayTimeMs &&
-			known.text === captured.text
-		) {
+		if (known !== undefined && known.displayTimeMs === captured.displayTimeMs && known.text === captured.text) {
 			// Equal fields (the identity covers author and clientOperationId): the prior capture's round trip of
 			// this very message, and its size.
 			message = known;
@@ -302,7 +298,10 @@ export function continueShippingChatWindowCapture(
 		capacity: prior.capacity,
 	});
 	windowCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
-	if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.TS_DRP_DEBUG_PROJECTION_FOLD === "1") {
+	if (
+		(globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+			?.TS_DRP_DEBUG_PROJECTION_FOLD === "1"
+	) {
 		const expected = full();
 		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
 			throw new Error("Chat window capture continuation diverged from the full capture");
