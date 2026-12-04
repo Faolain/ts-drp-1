@@ -1,0 +1,129 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+import { afterAll, describe, expect, it } from "vitest";
+
+import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
+
+// Row 183, owner decision #32, "no broken states" condition 1: the blueprint toolchain now takes the runtime profile
+// from each artifact's authoring source instead of a hardcoded string. Every artifact the repository pins must still
+// build byte for byte through it: the artifact module, the lint evidence and the canonical package (the receipt is a
+// conformance run's record, not a build output). A pinned artifact is any embedded catalog material asset or any
+// committed toolchain output; each authoring source in the tree is rebuilt and matched against them by bytes.
+
+const ROOT = resolve(import.meta.dirname, "..");
+const AUTHORING = [
+	"examples/chat/blueprint",
+	"examples/chat/capacity-blueprint",
+	"examples/chat/window-blueprint",
+	"examples/chat/shares-blueprint",
+	"examples/chat/shares-v6-blueprint",
+	"examples/grid/blueprint",
+	"examples/v3-chat/blueprint",
+	"packages/blueprints/blueprint/canvas",
+	"tests/fixtures/r11-native-games/chess",
+	"tests/fixtures/r11-native-games/fps",
+	"tests/fixtures/track-p2-a/forward-counter",
+	"tests/fixtures/track-p2-e/message-register",
+] as const;
+const MATERIALS = [
+	"examples/chat/src/chat-catalog-material.json",
+	"examples/chat/src/chat-window-catalog-material.json",
+	"examples/chat/src/chat-shares-catalog-material.json",
+	"examples/chat/src/chat-shared-catalog-material.json",
+	"examples/grid/src/zone-catalog-material.json",
+	"examples/grid/src/zone-catalog-predecessor-material.json",
+	"examples/v3-chat/src/catalog-material.json",
+	"packages/node/src/applications/canvas-catalog-material.json",
+] as const;
+/** Committed toolchain outputs outside catalog materials, by kind. */
+const COMMITTED: Readonly<Record<string, readonly string[]>> = {
+	"artifact.mjs": [
+		"examples/grid/src/zone-state-artifact.mjs",
+		"examples/grid/src/zone-state-predecessor-artifact.mjs",
+		"packages/blueprints/src/v3-canvas-artifact.mjs",
+		"tests/fixtures/track-p2-a/forward-counter/artifact.mjs",
+		"tests/fixtures/track-p2-e/message-register/artifact.mjs",
+	],
+	"lint.bin": ["tests/fixtures/track-p2-e/message-register/lint.bin"],
+	"package.bin": ["tests/fixtures/track-p2-e/message-register/package.bin"],
+};
+const KINDS = ["artifact.mjs", "lint.bin", "package.bin"] as const;
+type Kind = (typeof KINDS)[number];
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+const scratch = mkdtempSync(join(tmpdir(), "blueprint-runtime-profile-rebuild-"));
+afterAll(() => rmSync(scratch, { force: true, recursive: true }));
+
+/** Every pinned output, keyed by its kind, mapped to where it is pinned. */
+function pinned(): Map<Kind, Map<string, string>> {
+	const pins = new Map<Kind, Map<string, string>>(KINDS.map((kind) => [kind, new Map()]));
+	for (const path of MATERIALS) {
+		const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as { assets: Record<string, string> };
+		for (const [name, value] of Object.entries(material.assets)) {
+			const kind = KINDS.find((candidate) => name.endsWith(`.${candidate}`));
+			if (kind !== undefined) pins.get(kind)!.set(hex(Buffer.from(value, "base64")), `${path}#${name}`);
+		}
+	}
+	for (const kind of KINDS)
+		for (const path of COMMITTED[kind] ?? []) pins.get(kind)!.set(hex(readFileSync(join(ROOT, path))), path);
+	return pins;
+}
+
+async function rebuild(directory: string): Promise<Record<Kind, Uint8Array>> {
+	// The toolchain reads an authoring directory holding exactly its two sources.
+	const source = join(scratch, `${directory.replaceAll("/", "_")}-src`);
+	mkdirSync(source);
+	for (const name of ["blueprint.json", "blueprint.ts"]) copyFileSync(join(ROOT, directory, name), join(source, name));
+	const out = join(scratch, `${directory.replaceAll("/", "_")}-out`);
+	await buildBlueprint(source, out);
+	return Object.fromEntries(KINDS.map((kind) => [kind, readFileSync(join(out, kind))])) as Record<Kind, Uint8Array>;
+}
+
+describe("the parameterized blueprint toolchain (row 183, owner decision #32)", () => {
+	it("rebuilds every pinned artifact byte for byte, and every pinned package has its source in the tree", async () => {
+		const pins = pinned();
+		const matchedPackages = new Set<string>();
+		const report: Record<string, Record<Kind, string>> = {};
+		for (const directory of AUTHORING) {
+			const built = await rebuild(directory);
+			const where = Object.fromEntries(
+				KINDS.map((kind) => [kind, pins.get(kind)!.get(hex(built[kind])) ?? "UNPINNED"])
+			) as Record<Kind, string>;
+			report[directory] = where;
+			// A source whose package is pinned must reproduce its pinned module and lint evidence too.
+			if (where["package.bin"] !== "UNPINNED") {
+				matchedPackages.add(hex(built["package.bin"]));
+				expect(where["artifact.mjs"], `${directory}: artifact module`).not.toBe("UNPINNED");
+				expect(where["lint.bin"], `${directory}: lint evidence`).not.toBe("UNPINNED");
+			}
+		}
+		console.info(`REBUILD_REPORT ${JSON.stringify(report)}`);
+		const unmatched = [...pins.get("package.bin")!].filter(([bytes]) => !matchedPackages.has(bytes));
+		expect(
+			unmatched.map(([, where]) => where),
+			"pinned packages that no authoring source rebuilds"
+		).toEqual([]);
+	}, 300_000);
+
+	it("builds the shared-state profile only where the source declares it", async () => {
+		const shared = JSON.parse(readFileSync(join(ROOT, "examples/chat/shares-v6-blueprint/blueprint.json"), "utf8"));
+		const plain = JSON.parse(readFileSync(join(ROOT, "examples/chat/shares-blueprint/blueprint.json"), "utf8"));
+		expect(shared.runtimeProfile).toBe("ecmascript-2024-sync-shared-state-v1");
+		expect(plain.runtimeProfile).toBe("ecmascript-2024-sync-v1");
+		const v6 = await rebuild("examples/chat/shares-v6-blueprint");
+		expect(Buffer.from(v6["artifact.mjs"]).toString("utf8")).toContain("ecmascript-2024-sync-shared-state-v1");
+		expect(Buffer.from(v6["package.bin"]).includes(Buffer.from("ecmascript-2024-sync-shared-state-v1"))).toBe(true);
+		// An unknown profile is refused before anything is built.
+		const bogus = join(scratch, "bogus-src");
+		mkdirSync(bogus);
+		copyFileSync(join(ROOT, "examples/chat/shares-blueprint/blueprint.ts"), join(bogus, "blueprint.ts"));
+		const text = readFileSync(join(ROOT, "examples/chat/shares-blueprint/blueprint.json"), "utf8").replace(
+			'"runtimeProfile": "ecmascript-2024-sync-v1"',
+			'"runtimeProfile": "ecmascript-2024-sync-v2"'
+		);
+		writeFileSync(join(bogus, "blueprint.json"), text);
+		await expect(buildBlueprint(bogus, join(scratch, "bogus-out"))).rejects.toThrow(/runtimeProfile/u);
+	}, 120_000);
+});
