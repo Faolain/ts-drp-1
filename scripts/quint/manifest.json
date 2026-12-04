@@ -12065,10 +12065,10 @@
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 8,
+							"maxSteps": 7,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "Apalache bounded proof of the sound proxy and worker"
+							"claim": "CI depth 7 steps (about 9 min on a boat large box); the recorded proof is 8 steps (5969 s on box bx_g36j9u7s, design note durable-off-thread.md); reduced to fit the 1800 s nightly budget"
 						}
 					]
 				}
