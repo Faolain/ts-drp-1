@@ -8600,11 +8600,16 @@
 					"step": "step",
 					"tests": [
 						"deletionPrefixWitnessTest",
+						"deriveAdoptTest",
+						"extraWriteNoDeriveTest",
+						"foreignCommitNoAdoptTest",
+						"foreignDeriveWitnessTest",
 						"hitTest",
 						"otherConnectionAppendTest",
 						"ownWriteRollbackTest",
 						"refusalTest",
-						"rewriteObjectWitnessTest"
+						"rewriteObjectWitnessTest",
+						"uncountedDeriveWitnessTest"
 					],
 					"checks": [
 						{
@@ -8614,11 +8619,88 @@
 								"safety"
 							],
 							"witnesses": [
+								"reachedAdoptedAnswer",
+								"reachedDerive",
 								"reachedHit",
 								"reachedMultiRowHit",
 								"reachedOwnUncommittedRead",
 								"reachedRefusal"
 							]
+						},
+						{
+							"kind": "violate",
+							"init": "initForeignDerive",
+							"invariants": [
+								"derivedIsCurrent"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initUncountedDerive",
+							"invariants": [
+								"derivedIsCurrent"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/live-journal/formal/retirement-frame-prefix.qnt",
+			"modules": [
+				{
+					"main": "retirementFramePrefix",
+					"step": "step",
+					"tests": [
+						"identityMemoBrokenTest",
+						"keylessMemoBrokenTest",
+						"mutatedFrameRefusedTest",
+						"noMemoReencodesTest",
+						"otherKeyEncodesTest",
+						"recheckIsFreeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedMemoHit",
+								"reachedMutatedRefusal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"identityIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"keylessIsFull"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noneRecheckFree"
+							],
+							"samples": 500,
+							"maxSteps": 12
 						}
 					]
 				}

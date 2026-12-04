@@ -673,7 +673,9 @@ function deriveResidualEntry(
 			throw new Error("journal residual image diverged from a full native capture");
 		countResidualCrossCheck();
 	}
-	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames);
+	// The kept frames are this memo's own, the new ones were just encoded here: no copies.
+	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames,
+		undefined, true);
 }
 /**
  * Inside a source-bound append, after its exact own writes (see internal/journal-own-append-image.ts): the
@@ -766,7 +768,10 @@ function deriveOwnAppendEntry(
 	}
 	return Object.freeze({
 		image: derived.image,
-		entry: journalRetirementImageMemo(database).remember(scope.objectId, derived.rows, derived.image, derived.frames),
+		// The kept frames are this memo's own (the verified entry's), the new ones were just encoded here: no copies,
+		// so a retained frame stays the same object and the image codec's prefix check remembers it (row 128's memo).
+		entry: journalRetirementImageMemo(database).remember(scope.objectId, derived.rows, derived.image, derived.frames,
+			undefined, true),
 	});
 }
 /**
