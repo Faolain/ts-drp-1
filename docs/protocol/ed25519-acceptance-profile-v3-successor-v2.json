@@ -32,7 +32,7 @@
 	"migration": "identical accepted sets; no wire change and no version gate",
 	"approval": "approved under owner standing rule #28 (2026-12-04)",
 	"addendumPath": "docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md",
-	"addendumSha256": "57fbd5a889db2b17884304494329ba5bc3ae69d1cd91a6c9c68d8a6b57c2c0be",
+	"addendumSha256": "89af2aaf487d634a4b0f1895c5679022ffba50b580cc02f0cbac7aaec97e0558",
 	"governancePolicyPath": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
 	"wrapperPath": "packages/protocol-v3/src/internal/ed25519-strict-native.ts",
 	"adapterPath": "packages/protocol-v3/src/internal/ed25519-verify.ts",

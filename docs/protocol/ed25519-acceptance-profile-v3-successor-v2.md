@@ -105,10 +105,16 @@ The differential corpus is governed evidence:
   - a host whose native engine is absent, throws, refuses everything, or fails its self-test still gets noble's answer
     on every case;
   - the pre-check's constants equal noble's.
-- Evidence of record (box EPYC, node 22.23.4, OpenSSL 3.5.9, 1,047,777 cases):
+- Evidence of record: the nightly tier on the pinned implementation (box EPYC, node 22.23.4, OpenSSL 3.5.9, 8 workers,
+  182 s, 1,047,773 cases):
   - zero disagreements and zero claim violations;
-  - 25,700 cofactored-only cases, all on the fallback;
-  - raw OpenSSL without the pre-check would accept 2,113 small-order-`A` cases that noble refuses.
+  - 25,598 cofactored-only cases, all on the fallback with noble's answer;
+  - all 500,000 valid fuzz signatures and all 1,024 `sign.input` vectors on the fast path;
+  - raw OpenSSL without the pre-check would accept 2,031 of 18,432 small-order-`A` cases that noble refuses. It also
+    differs from noble on 12 ZIP 215 vectors, 8 Wycheproof "acceptable" cases, 5 edge cases and every
+    cofactored-only case.
+  The fast tier (20,000-case fuzz, 67,773 cases) ran in 9.4 s with the same zero results and 7,322 cofactored-only
+  cases on the fallback.
 
 ## Migration
 

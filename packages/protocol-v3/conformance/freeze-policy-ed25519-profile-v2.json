@@ -25,8 +25,8 @@
 	],
 	"checkerSha256": "4a74edc6ab210149945cc8bb8758cb5de7dd04d7de3fecf6b5e405858fd9f737",
 	"artifactSha256": {
-		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "57fbd5a889db2b17884304494329ba5bc3ae69d1cd91a6c9c68d8a6b57c2c0be",
-		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "60856057e52c2a1a46abc192c20f88105511e83a58c65be3d8fe2ec4592c9693",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "89af2aaf487d634a4b0f1895c5679022ffba50b580cc02f0cbac7aaec97e0558",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "eaebbd4732eb9a714f4954de63d080689ad06224a467da04af894c3fb8ceaab7",
 		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "4a74edc6ab210149945cc8bb8758cb5de7dd04d7de3fecf6b5e405858fd9f737",
 		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "96219df5599060a3feb52d6fbd021fec39c2c65f5267f7c9d0d1642ee540c406",
 		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "ac2d01325abcff6be50c560f6933279de38787f76ca6ceab3fafce4a1268dd87",
