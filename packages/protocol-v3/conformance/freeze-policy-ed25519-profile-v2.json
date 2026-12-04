@@ -23,11 +23,11 @@
 		"tests/fixtures/ed25519-differential/zip215.json",
 		"tests/fixtures/ed25519-differential/edge-cases.json"
 	],
-	"checkerSha256": "88961e316bb900147e3225a97cff0b7e67bfb54dd635f3904352a823eab3d184",
+	"checkerSha256": "4d2c552f93d6f238d53a5b70f24d6e0265cf862ca3195ffc4a832034f6f9ecd3",
 	"artifactSha256": {
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "57fbd5a889db2b17884304494329ba5bc3ae69d1cd91a6c9c68d8a6b57c2c0be",
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "60856057e52c2a1a46abc192c20f88105511e83a58c65be3d8fe2ec4592c9693",
-		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "88961e316bb900147e3225a97cff0b7e67bfb54dd635f3904352a823eab3d184",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "4d2c552f93d6f238d53a5b70f24d6e0265cf862ca3195ffc4a832034f6f9ecd3",
 		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "96219df5599060a3feb52d6fbd021fec39c2c65f5267f7c9d0d1642ee540c406",
 		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "07c8f0b219c971bca162743a9dbce5e6800d236c0fbe41c88a21434a17a9d0fb",
 		"tests/protocol-v3-ed25519-strict-native-differential.test.ts": "111d26f67c202d91d3c6ce512fe7eead7a1ecb6ab86b7df980d45d5054401ca9",

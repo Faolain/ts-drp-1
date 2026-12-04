@@ -181,6 +181,11 @@ function sourceFiles(directory) {
 	return out;
 }
 
+/** Source text without comments (block and line), so a documented noble call is not mistaken for a call site. */
+function code(source) {
+	return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:"'`])\/\/.*$/gmu, "$1");
+}
+
 /** The adapter routes through the pinned wrapper, and no other protocol-v3 source verifies with noble directly. */
 function validateAdapter(read, label, scanSources) {
 	const adapter = read(adapterPath)?.toString("utf8");
@@ -189,11 +194,11 @@ function validateAdapter(read, label, scanSources) {
 		fail(`${label} adapter does not route through the pinned wrapper`);
 	}
 	if (!adapter.includes(profile.id)) fail(`${label} adapter does not name ${profile.id}`);
-	if (/\bed25519\.verify\(/u.test(adapter)) fail(`${label} adapter verifies with noble directly`);
+	if (/\bed25519\.verify\(/u.test(code(adapter))) fail(`${label} adapter verifies with noble directly`);
 	if (!scanSources) return;
 	for (const path of sourceFiles("packages/protocol-v3/src")) {
 		if (path === wrapperPath) continue;
-		if (/\bed25519\.verify\(/u.test(readFileSync(join(repositoryRoot, path), "utf8"))) {
+		if (/\bed25519\.verify\(/u.test(code(readFileSync(join(repositoryRoot, path), "utf8")))) {
 			fail(`${label} ${path} verifies with noble outside the ${profile.id} wrapper`);
 		}
 	}
