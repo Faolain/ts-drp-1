@@ -26,8 +26,8 @@ import { callSite } from "./fixtures/perf-counts/counts.js";
 // plans, so the bracketed ("ordinary") path never applied: 6 to 7 complete reads per issue, each growing with the
 // object's issued records. Counted: complete reads (one per retirement census, its first count statement) and the rows
 // they scan, on the issue's own writer connection up to its candidate INSERT INTO issued_records. The bar, at mature
-// epochs: one complete read per issue (the quote's proof in the write transaction), every later phase answered by
-// that transaction's bracket and its own delta.
+// epochs: one complete read per issue (the quote's proof in the write transaction, or for an unquoted issue the
+// reserve's own read), every later phase answered by that transaction's bracket and its own delta.
 
 const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
 const MATURE_FROM = 4;
@@ -42,8 +42,14 @@ const issuanceWork = new WeakMap<object, { reads: number; rows: number }>();
 const issuanceCensus = /^\s*SELECT\s+count\(\*\)\s+AS\s+n\s+FROM\s+lineages\s+WHERE\s+object_id=\?\s*$/iu;
 const issuanceScan = /^\s*SELECT\s+\*\s+FROM\s+(?:lineages|issued_records|issuance_outbox|settlement_plans)\s+WHERE\s+object_id=\?\s+ORDER\s+BY\b/iu;
 const issuedInsert = /^\s*INSERT\s+INTO\s+issued_records\b/iu;
+const issuanceSites = new Map<string, number>();
 const issuance = (database: object | undefined, reads: number, rows: number): void => {
 	if (database === undefined) return;
+	// OWN_WRITE_STACKS=1: name the code of each complete read in the moves stage (diagnosis only).
+	if (reads > 0 && stage === "moves" && process.env.OWN_WRITE_STACKS === "1") {
+		const site = callSite(6);
+		issuanceSites.set(site, (issuanceSites.get(site) ?? 0) + reads);
+	}
 	const work = issuanceWork.get(database) ?? { reads: 0, rows: 0 };
 	work.reads += reads;
 	work.rows += rows;
@@ -245,6 +251,7 @@ it("an own journal append scans no image row in its write, and no more after it 
 			return [epoch, inEpoch.length, mean(inEpoch.map((i) => i.reads)), mean(inEpoch.map((i) => i.rows))];
 		}),
 		otherStages: issues.filter((issue) => issue.stage !== "moves").map((i) => [i.epoch, i.stage, i.reads, i.rows]),
+		sites: Object.fromEntries(issuanceSites),
 	};
 	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
 	for (const source of ["received", "local-issued"]) {
