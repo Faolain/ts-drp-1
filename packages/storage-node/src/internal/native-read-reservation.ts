@@ -37,6 +37,23 @@ export function captureSqliteReadReservationObject(input: unknown): string {
 	return field.value;
 }
 
+/**
+ * The connection's native transaction state (node's `isTransaction`: not in autocommit mode), read without a
+ * statement.
+ * @param database - The connection.
+ * @returns Whether a transaction is open, or undefined when the runtime does not expose it.
+ */
+export function nativeTransactionOpen(database: DatabaseSync): boolean | undefined {
+	const open = (database as { isTransaction?: unknown }).isTransaction;
+	return typeof open === "boolean" ? open : undefined;
+}
+
+/** @returns Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1): every check runs its statements. */
+export function heldCheckDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
 /** The file a path names now (device and inode), or undefined when it names none. */
 function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> | undefined {
 	try {
@@ -166,6 +183,14 @@ export class SqliteNativeReadReservationOwner {
 				} else { resolveJoin(); resolve(); }
 			}));
 		};
+		// Whether this hold's first check ran its statement inside the open native transaction (delta Q2/Q5,
+		// model held-exclusion-currency.qnt). While that BEGIN IMMEDIATE is open no connection can commit to the
+		// file, and only a statement on this private connection (which runs none but ROLLBACK) could end it. So a
+		// later check of the same hold reads the connection's native transaction state (sqlite3_get_autocommit,
+		// no statement) instead of running the statement again; a transaction found closed is a lost reservation.
+		// A runtime without `isTransaction` keeps the statement on every check, as does
+		// TS_DRP_DEBUG_QUOTE_STATE=1.
+		let proven = false;
 		const held = Object.freeze({
 			// Native check executes synchronously; the port preserves Promise rejection.
 			// eslint-disable-next-line @typescript-eslint/require-await
@@ -173,7 +198,11 @@ export class SqliteNativeReadReservationOwner {
 				this.session?.assertCurrent();
 				if (released || this.#closed) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 				if (!active) throw new Error("NATIVE_READ_RESERVATION_LOST");
+				const open = nativeTransactionOpen(database);
+				if (open === false) throw new Error("NATIVE_READ_RESERVATION_LOST");
+				if (proven && open === true && !heldCheckDebug()) return;
 				cachedStatement(database, "SELECT name FROM sqlite_schema LIMIT 1").get();
+				proven = open === true;
 			},
 			release,
 		});

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
+import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./local-session-lifetime.js";
 import { connectionRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
@@ -79,7 +79,8 @@ export class SqliteSigningDatabase {
 	#transaction = false;
 	#writing = false;
 	#closing?: Promise<void>;
-	#readGroup?: { ready: Promise<NativeReadReservation>; children: number; releasing: boolean };
+	// `proven`: a currency check succeeded while this group's reservation was held (delta Q2/Q5; see acquireNativeRead).
+	#readGroup?: { ready: Promise<NativeReadReservation>; children: number; releasing: boolean; proven: boolean };
 	// Revision memo for the repeated mechanical checks (catalog shape, incarnation currency), keyed
 	// on the connection's exact revision (sqlite-revision.ts: total_changes, data_version,
 	// schema_version on this connection). Equal revisions prove no row and no schema changed:
@@ -537,7 +538,7 @@ export class SqliteSigningDatabase {
 		this.enforceLocalCustody(session);
 		this.#mechanics();
 		if (this.#readGroup?.releasing) throw new Error("NATIVE_READ_RESERVATION_BUSY");
-		const group = (this.#readGroup ??= { ready: this.#reads.acquire(session), children: 0, releasing: false });
+		const group = (this.#readGroup ??= { ready: this.#reads.acquire(session), children: 0, releasing: false, proven: false });
 		group.children++;
 		let held: NativeReadReservation;
 		let released = false;
@@ -555,10 +556,23 @@ export class SqliteSigningDatabase {
 				}
 			})());
 		};
+		// Currency proven once per hold (delta Q2/Q5, model held-exclusion-currency.qnt). The group's reservation is
+		// a BEGIN IMMEDIATE on this file: while it is held no connection can commit, so the revision a currency
+		// check proved inside the hold cannot move until the group releases. A reader joining the hold, and every
+		// later check, proves the reservation natively (its native transaction state) and the file identity, and
+		// reuses that proof; the next hold proves again. TS_DRP_DEBUG_QUOTE_STATE=1 runs the currency check every time.
+		const proveCurrency = async (reservation: NativeReadReservation): Promise<void> => {
+			if (group.proven && !heldCheckDebug()) {
+				await reservation.check();
+				return;
+			}
+			this.#checkCurrency();
+			group.proven = true;
+		};
 		try {
 			held = await group.ready;
 			this.#mechanics();
-			this.#checkCurrency();
+			await proveCurrency(held);
 		} catch (cause) {
 			try {
 				await release();
@@ -572,7 +586,9 @@ export class SqliteSigningDatabase {
 				if (released) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 				this.#mechanics();
 				await held.check();
+				if (group.proven && !heldCheckDebug()) return;
 				this.#checkCurrency();
+				group.proven = true;
 			},
 			release,
 		});
