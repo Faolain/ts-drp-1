@@ -12,13 +12,13 @@ import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { DRPError } from "@ts-drp/errors";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "./internal/owned-signing-request.js";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
+
 import {
 	adoptSharedState,
 	assertPlainDataState,
 	deepFreezePlainData,
 	isAdoptedSharedState,
 } from "./internal/shared-state.js";
-
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 import {
 	type CertifiedSealAuthorityMaterial,

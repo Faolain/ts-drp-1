@@ -457,12 +457,9 @@ function appRolloverPolicy(
 ): V3RoomRolloverPolicy {
 	const chat = app === "chat";
 	const shares = context.chatFormat === "shares" || context.chatFormat === "shared";
-	const shipped =
-		app === "canvas"
-			? CANVAS_ROLLOVER_BUDGET
-			: app === "grid"
-			? GRID_ROLLOVER_BUDGET
-			: shippingChatRolloverBudget({ objectId: context.objectId, shares });
+	const chatBudget = (): ReturnType<typeof shippingChatRolloverBudget> =>
+		shippingChatRolloverBudget({ objectId: context.objectId, shares });
+	const shipped = app === "canvas" ? CANVAS_ROLLOVER_BUDGET : app === "grid" ? GRID_ROLLOVER_BUDGET : chatBudget();
 	return createV3RoomRolloverPolicy({
 		role,
 		budget: context.override ?? shipped,
