@@ -111,13 +111,28 @@ const PROBES: readonly (readonly [string, RegExp])[] = [
 	["reservation-check", /^\s*SELECT\s+name\s+FROM\s+sqlite_schema\s+LIMIT\s+1\s*$/iu],
 ];
 const probes = new Map<number, Map<string, number>>();
-const probe = (sql: string): void => {
+// PROBE_SITES=1 (diagnosis only): also name each mature probe's store file family and calling code.
+const probeSites = new Map<string, number>();
+const storeFamily = (connection: object | undefined): string => {
+	try {
+		const location = String((connection as { location?: () => string | null } | undefined)?.location?.() ?? "?");
+		const base = location.split("/").slice(-1)[0] ?? "?";
+		return /drp-([a-z-]+)-v1/u.exec(base)?.[1] ?? base.replace(/^[^-]*-/u, "").replace(/\.sqlite.*$/u, "");
+	} catch {
+		return "?";
+	}
+};
+const probe = (sql: string, connection?: object): void => {
 	if (stage !== "moves") return;
 	const kind = PROBES.find(([, pattern]) => pattern.test(sql))?.[0];
 	if (kind === undefined) return;
 	const inEpoch = probes.get(stageEpoch) ?? new Map<string, number>();
 	inEpoch.set(kind, (inEpoch.get(kind) ?? 0) + 1);
 	probes.set(stageEpoch, inEpoch);
+	if (process.env.PROBE_SITES === "1" && stageEpoch >= MATURE_FROM) {
+		const site = `${kind} | ${storeFamily(connection)} | ${callSite(Number(process.env.PROBE_DEPTH ?? 5))}`;
+		probeSites.set(site, (probeSites.get(site) ?? 0) + 1);
+	}
 };
 
 const restores: (() => void)[] = [];
@@ -199,7 +214,7 @@ const installSeams = async (): Promise<void> => {
 		(original) =>
 			function (this: object, ...args: unknown[]): unknown {
 				const row = original.apply(this, args);
-				probe(sqlOf(this));
+				probe(sqlOf(this), statementConnection.get(this));
 				count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
 				if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
 				return row;
@@ -329,6 +344,15 @@ it("an own journal append scans no image row in its write, and no more after it 
 				.map(([epoch, kinds]) => [epoch, Object.fromEntries([...kinds].map(([kind, n]) => [kind, n / MOVES]))])
 		)
 	);
+	if (process.env.PROBE_SITES === "1") {
+		const matureMoves = MOVES * Math.max(1, [...probes.keys()].filter((epoch) => epoch >= MATURE_FROM).length);
+		console.info(
+			"PROBE_SITES",
+			JSON.stringify(
+				[...probeSites].sort((x, y) => y[1] - x[1]).map(([site, n]) => [site, n / matureMoves])
+			)
+		);
+	}
 	// TS_DRP_DEBUG_QUOTE_STATE=1 also reads every derived image and carried row set in full and refuses any divergence:
 	// there the completed run is the check, and the counts (which then include those reads) are reported only.
 	if (process.env.TS_DRP_DEBUG_QUOTE_STATE === "1") return;
