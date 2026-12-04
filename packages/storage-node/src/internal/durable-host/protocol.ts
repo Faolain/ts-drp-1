@@ -32,6 +32,18 @@ export type DurableFaultPoint =
 	| "closeFails"; // the operation's first native connection close throws (rule C1's idle-connection close failure)
 
 /** SQL calls the test-only statement observer reports ("row": one step of an iterated statement). */
+/**
+ * Test controls only: a statement fault. A prepared statement's `method` call whose source SQL contains every
+ * `includes` string (and, with `arg`, whose argument at that index equals the value) throws `message` instead of
+ * running, on every match until cleared.
+ */
+export type DurableSqlFaultRule = Readonly<{
+	method: "run" | "get" | "all";
+	includes: readonly string[];
+	arg?: readonly [number, number | string];
+	message: string;
+}>;
+
 export type DurableSqlMethod = "exec" | "run" | "get" | "all" | "iterate" | "row";
 
 export type HostMessage =
@@ -56,6 +68,8 @@ export type HostMessage =
 	| Readonly<{ t: "drop"; s: string; drops: readonly (readonly [number, number])[] }>
 	/** Test controls only: start or stop reporting this worker's SQL calls (observeDurableWorkerSql). */
 	| Readonly<{ t: "observe"; s: string; on: boolean }>
+	/** Test controls only: fail matching SQL statements on worker connections (faultDurableWorkerSql); null clears. */
+	| Readonly<{ t: "sqlFault"; s: string; rule: DurableSqlFaultRule | null }>
 	| Readonly<{ t: "arm"; s: string; id: number; method: string; point: DurableFaultPoint; ms?: number }>;
 
 export type WorkerMessage =
@@ -69,6 +83,8 @@ export type WorkerMessage =
 			s: string;
 			e: Readonly<{ id: number; c: number; l: string | null; m: DurableSqlMethod; q: string; r: number }>;
 	  }>
+	/** Test controls only: a statement matched the armed SQL fault and threw. */
+	| Readonly<{ t: "sqlFaulted"; s: string }>
 	/** Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): writers parked behind one hold for long. */
 	| Readonly<{
 			t: "stuck";

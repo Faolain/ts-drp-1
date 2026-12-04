@@ -35,6 +35,7 @@ export {
 	DurableHostUnknownOutcomeError,
 	durableHostStatistics,
 	enableDurableHostTestControls,
+	faultDurableWorkerSql,
 	observeDurableWorkerSql,
 	openDurableJournalStore,
 	takeDurableWorkerCommit,
@@ -42,7 +43,7 @@ export {
 	watchDurableWorkerCommits,
 } from "./internal/durable-host/host.js";
 export type { DurableWorkerCommit, DurableWorkerSqlEvent } from "./internal/durable-host/host.js";
-export type { DurableFaultPoint } from "./internal/durable-host/protocol.js";
+export type { DurableFaultPoint, DurableSqlFaultRule } from "./internal/durable-host/protocol.js";
 export { installNodeAheReclamationCountFault };
 export type { NodeAheReclamationCountFault, NodeAheReclamationCrashObserver };
 

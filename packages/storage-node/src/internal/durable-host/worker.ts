@@ -19,6 +19,7 @@ import { decodeImage, encodeImage, type Image } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
 	type DurableFaultPoint,
+	type DurableSqlFaultRule,
 	type DurableSqlMethod,
 	type HostMessage,
 	type WorkerMessage,
@@ -320,6 +321,7 @@ function start(): void {
 	// on the JS thread did before the store moved here. Off until the host asks; production never enables it.
 	const callContext = testControls ? new AsyncLocalStorage<number>() : undefined;
 	let observingSql = false;
+	let sqlFault: DurableSqlFaultRule | null = null;
 	const installSqlObserver = (): void => {
 		const connections = new WeakMap<object, Readonly<{ id: number; location: string | null }>>();
 		const statements = new WeakMap<object, object>();
@@ -366,6 +368,16 @@ function start(): void {
 		for (const method of ["run", "get", "all"] as const) {
 			const original = statement[method]!;
 			statement[method] = function (this: object, ...args: unknown[]) {
+				const rule = sqlFault;
+				if (
+					rule !== null &&
+					rule.method === method &&
+					rule.includes.every((part) => sqlOf(this).includes(part)) &&
+					(rule.arg === undefined || args[rule.arg[0]] === rule.arg[1])
+				) {
+					port.postMessage({ t: "sqlFaulted", s: session } satisfies WorkerMessage);
+					throw new Error(rule.message);
+				}
 				const result = original.apply(this, args);
 				const rows =
 					method === "all"
@@ -669,6 +681,9 @@ function start(): void {
 			case "observe":
 				// Test controls only; a worker without them ignores it (the host refuses to observe it).
 				if (testControls) observingSql = message.on;
+				return;
+			case "sqlFault":
+				if (testControls) sqlFault = message.rule;
 				return;
 			case "arm":
 				if (!testControls) return reply(message.id, false, new TypeError("DURABLE_HOST_TEST_CONTROLS_DISABLED"));

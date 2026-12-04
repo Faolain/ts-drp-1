@@ -35,6 +35,7 @@ import {
 	DURABLE_WORKER_SPECIFIER,
 	type DurableFamily,
 	type DurableFaultPoint,
+	type DurableSqlFaultRule,
 	type DurableSqlMethod,
 	type HostMessage,
 	type WorkerMessage,
@@ -108,6 +109,27 @@ export async function observeDurableWorkerSql(
 	if (!target.testControls)
 		throw new TypeError("DURABLE_HOST_TEST_CONTROLS_DISABLED: the worker was spawned without test controls");
 	target.observe(listener !== undefined);
+}
+
+let sqlFaultListener: (() => void) | undefined;
+
+/**
+ * Test seam only (test-instrumentation.ts): the worker-side counterpart of a node:sqlite fault spy on this thread.
+ * While armed, every statement call on a worker connection that matches `rule` throws `rule.message` instead of
+ * running, and `onFault` is called (in order, before the failed operation's reply). Applies to the current worker
+ * only. Requires test controls (enableDurableHostTestControls before the first durable store opens).
+ * @param rule - The statements to fail; undefined clears the fault.
+ * @param onFault - Called for each failed statement.
+ */
+export async function faultDurableWorkerSql(rule: DurableSqlFaultRule | undefined, onFault?: () => void): Promise<void> {
+	const target = current;
+	if (target === undefined || target.dead !== undefined) throw new TypeError("DURABLE_HOST_NOT_RUNNING");
+	await target.ready;
+	if (!target.testControls)
+		throw new TypeError("DURABLE_HOST_TEST_CONTROLS_DISABLED: the worker was spawned without test controls");
+	sqlFaultListener = rule === undefined ? undefined : onFault;
+	// One ordered port: the worker reads the rule before any call posted after this returns.
+	target.faultSql(rule ?? null);
 }
 
 /** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
@@ -234,6 +256,10 @@ class DurableHost {
 			}
 			if (message.t === "refused") return this.die(`worker refused: ${message.reason}`);
 			if (message.t === "commit") return takeDurableWorkerCommit();
+			if (message.t === "sqlFaulted") {
+				sqlFaultListener?.();
+				return;
+			}
 			if (message.t === "sql") {
 				const { id, c, l, m, q, r } = message.e;
 				sqlListener?.({ connection: c, location: l, method: m, sql: q, rows: r, stack: sqlCallStacks.get(id) });
@@ -268,6 +294,14 @@ class DurableHost {
 	 */
 	observe(on: boolean): void {
 		if (this.dead === undefined) this.post({ t: "observe", s: this.session, on });
+	}
+
+	/**
+	 * Test controls only: arm or clear the worker's statement fault.
+	 * @param rule
+	 */
+	faultSql(rule: DurableSqlFaultRule | null): void {
+		if (this.dead === undefined) this.post({ t: "sqlFault", s: this.session, rule });
 	}
 
 	private dying: (reason: string) => void = () => undefined;
