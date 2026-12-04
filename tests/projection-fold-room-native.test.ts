@@ -50,7 +50,7 @@ function counting(counter: () => Calls, corrupt = false): (zone: Zone) => Zone {
 			...(fold === undefined
 				? {}
 				: {
-						foldAcceptedOperations: (input: { projection: unknown; operations: readonly unknown[] }) => {
+						foldAcceptedOperations: (input: { projection: unknown; operations: readonly unknown[] }): unknown => {
 							counter().fold++;
 							counter().foldOperations += input.operations.length;
 							const folded = Reflect.apply(fold, zone, [input]);
