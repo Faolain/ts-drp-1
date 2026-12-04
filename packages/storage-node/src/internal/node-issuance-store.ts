@@ -116,7 +116,7 @@ import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./nat
 import type { NodeNativeReadPort } from "../index.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import { connectionRevision, RevisionReadMemo } from "./sqlite-revision.js";
+import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { configuredStatement, iterationStatement } from "./sqlite-statement-cache.js";
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
@@ -401,7 +401,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 	) {
 		throw unsupported("existing issuance SQLite authority is unsupported");
 	}
-	database.exec("BEGIN IMMEDIATE");
+	beginWriteTransaction(database);
 	try {
 		const lockedCatalog = catalog(database);
 		const lockedVersion = scalar(database, "PRAGMA user_version");
@@ -1118,7 +1118,10 @@ class NodeIssuanceImplementation {
 	// connection (rolled back too) or another, misses. Every hit is a private deep copy. The memo lives
 	// only while one native read reservation is held: acquiring or releasing a reservation clears it,
 	// so an ended reservation retains no observation and no encoded image.
-	readonly #censusMemo = new RevisionReadMemo(RECOVERY_CENSUS_MEMO_ENTRIES, RECOVERY_CENSUS_MEMO_BYTES);
+	// Delta Q5 (held-exclusion-currency.qnt, store reads): the revision this connection reads once inside a proven,
+	// natively open hold answers the census memo and the census probes for the rest of the hold.
+	readonly #heldRevision = new HeldRevision(connectionRevision);
+	readonly #censusMemo = new RevisionReadMemo(RECOVERY_CENSUS_MEMO_ENTRIES, RECOVERY_CENSUS_MEMO_BYTES, this.#heldRevision);
 	readonly #filename: string;
 	readonly #readReservations: SqliteNativeReadReservationOwner;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the
@@ -1164,7 +1167,8 @@ class NodeIssuanceImplementation {
 	}
 	// One pure read inside the caller's open read transaction: remembered for the connection's exact
 	// revision while a reservation is held, read through otherwise. Every hit is a private deep copy.
-	#memoLoad<T>(kind: IssuanceReadKind, key: string, read: () => T): T {
+	// `hold`: the proven hold token taken before the caller's read transaction began (HeldRevision), or undefined.
+	#memoLoad<T>(kind: IssuanceReadKind, key: string, read: () => T, hold?: object): T {
 		issuanceReadCounts[kind].reads += 1;
 		const full = (): T => {
 			issuanceReadCounts[kind].fullReads += 1;
@@ -1172,7 +1176,7 @@ class NodeIssuanceImplementation {
 		};
 		if (!this.#memoReserved()) return full();
 		const memo = this.#censusMemo;
-		memo.begin(this.#database);
+		memo.begin(this.#database, hold);
 		try {
 			return memo.load(`${kind}\u0000${key}`, full);
 		} finally {
@@ -1187,9 +1191,11 @@ class NodeIssuanceImplementation {
 			issuanceReadCounts[kind].fullReads += 1;
 			return read(false);
 		}
+		// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+		const hold = this.#readReservations.heldProof();
 		this.#database.exec("BEGIN");
 		try {
-			const value = this.#memoLoad(kind, key, () => read(true));
+			const value = this.#memoLoad(kind, key, () => read(true), hold);
 			this.#database.exec("COMMIT");
 			return value;
 		} catch (error) {
@@ -1248,6 +1254,8 @@ class NodeIssuanceImplementation {
 		const captured = captureDurableIssuanceRecoveryCensusInput(input);
 		let began = false;
 		try {
+			// Taken before BEGIN (no await between): the read transaction begins inside this proven hold.
+			const hold = this.#readReservations.heldProof();
 			this.#database.exec("BEGIN");
 			began = true;
 			recoveryCensusCounts.reads += 1;
@@ -1256,7 +1264,7 @@ class NodeIssuanceImplementation {
 			const holder = this.#censusLease;
 			const reserved = holder !== undefined && !holder.releasing && this.#readReservations.current() === holder.native;
 			// Outside a held reservation every read is full (the memo is not begun: load reads through).
-			if (reserved) memo.begin(this.#database);
+			if (reserved) memo.begin(this.#database, hold);
 			let observation: DurableIssuanceRecoveryCensus;
 			let exactValueBytes: Uint8Array | undefined;
 			try {
@@ -1326,7 +1334,14 @@ class NodeIssuanceImplementation {
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
 		basis.observations.delete(observation);
-		return this.#createCensusCurrentProbe(lease.token, basis.token, connectionRevision(this.#database));
+		return this.#createCensusCurrentProbe(lease.token, basis.token, this.#heldRevisionNow());
+	}
+
+	// The connection's revision now: inside a proven, natively open hold and outside any transaction, the revision
+	// proven in that hold (HeldRevision); otherwise one statement.
+	#heldRevisionNow(): string {
+		const outside = (this.#database as { isTransaction?: boolean }).isTransaction === false;
+		return this.#heldRevision.read(this.#database, outside ? this.#readReservations.heldProof() : undefined);
 	}
 
 	#createCensusCurrentProbe(leaseToken: object, imageToken: object, revision: string): DurableIssuanceRecoveryCensusCurrentProbe {
@@ -1347,7 +1362,7 @@ class NodeIssuanceImplementation {
 		// unchanged database gives the same census, so a later census read of the same lease (its
 		// enrollment replaced) does not make it stale.
 		const currentImage = (): boolean =>
-			this.#censusEnrollment?.token === imageToken || connectionRevision(this.#database) === revision;
+			this.#censusEnrollment?.token === imageToken || this.#heldRevisionNow() === revision;
 		const task = Promise.resolve().then(async () => {
 			this.#assertAvailable();
 			if (lease === undefined || lease.releasing || lease.token !== leaseToken ||
@@ -1437,7 +1452,7 @@ class NodeIssuanceImplementation {
 					}
 					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
 					releaseWriter ??= holdNativeWriter(this.#filename);
-					database.exec("BEGIN IMMEDIATE");
+					beginWriteTransaction(database);
 					began = true;
 					if (scalar(database, "PRAGMA user_version") !== SCHEMA_VERSION || !catalogMatches(catalog(database)))
 						throw unsupported("native sign schema changed");
@@ -1476,7 +1491,7 @@ class NodeIssuanceImplementation {
 			if (contended !== undefined) await contended;
 			let began = false;
 			try {
-				this.#database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(this.#database);
 				began = true;
 				const currentRows = retirementRows(this.#database, objectId);
 				if (
@@ -1534,7 +1549,7 @@ class NodeIssuanceImplementation {
 			let began = false;
 			let primary: unknown;
 			try {
-				this.#database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(this.#database);
 				began = true;
 				const current = readRetirementControl(this.#database, objectId);
 				const rows = retirementRows(this.#database, objectId);
@@ -1726,7 +1741,7 @@ class NodeIssuanceImplementation {
 		let began = false;
 		let committing = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const observation = this.#queryTerminal(captured.scope, captured.authorSequence);
 			const status = this.#publicationStatus(observation, captured);
@@ -1876,7 +1891,7 @@ class NodeIssuanceImplementation {
 		if (contended !== undefined) await contended;
 		let began = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const current = readSettlementPlanRow(this.#database, captured.scope);
 			if (current === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
@@ -2161,7 +2176,7 @@ class NodeIssuanceImplementation {
 					registerRetirementConnection(database);
 				}
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				verifyAuthority(database);
 				const current = readNativeLineage(database, detached, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
@@ -2312,7 +2327,7 @@ class NodeIssuanceImplementation {
 				releaseWriter?.();
 				database.exec("COMMIT");
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				this.#assertAvailable();
 				const reserved = readNativeLineage(database, detached, "writer");
 				// A foreign SAME-intent retry may enter crypto (or consume this
@@ -2345,7 +2360,7 @@ class NodeIssuanceImplementation {
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
 				releaseWriter = holdNativeWriter(this.#filename);
-				database.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(database);
 				checkQuoteCurrency();
 				const entered = readNativeLineage(database, detached, "writer");
 				if (
@@ -2445,7 +2460,7 @@ class NodeIssuanceImplementation {
 					// marker COMMIT and this writer BEGIN. Local no-entry cannot cancel
 					// an entered marker; only the still-reserved intent is definitive.
 					if (!cryptoEntered && !inheritedEntered && ownedPending?.phase === "reserved") {
-						database.exec("BEGIN IMMEDIATE");
+						beginWriteTransaction(database);
 						const actual = readNativeLineage(database, detached, "writer")?.pendingUnsigned;
 						if (
 							actual !== undefined &&
@@ -2634,7 +2649,7 @@ class NodeIssuanceImplementation {
 				}
 				const writer = database;
 				releaseWriter = holdNativeWriter(this.#filename);
-				writer.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(writer);
 				verifyAuthority(writer);
 				const current = readNativeLineage(writer, scope, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
@@ -2735,7 +2750,7 @@ class NodeIssuanceImplementation {
 				writer.exec("COMMIT"); // the batch's entered marker survives an escaped signature
 				markerCommitted = true;
 				releaseWriter = holdNativeWriter(this.#filename);
-				writer.exec("BEGIN IMMEDIATE");
+				beginWriteTransaction(writer);
 				this.#assertAvailable();
 				const entered = readNativeLineage(writer, scope, "writer");
 				if (
@@ -2844,7 +2859,7 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | null = null;
 		try {
-			if (!alreadyBegan) database.exec("BEGIN IMMEDIATE");
+			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
 			const current = readNativeLineage(database, scope, "writer");
 			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
@@ -3047,7 +3062,7 @@ class NodeIssuanceImplementation {
 		if (contended !== undefined) await contended;
 		let began = false;
 		try {
-			this.#database.exec("BEGIN IMMEDIATE");
+			beginWriteTransaction(this.#database);
 			began = true;
 			const current = readNativeLineage(this.#database, captured.scope, "writer");
 			if (current?.pendingUnsigned !== undefined)
@@ -3219,7 +3234,7 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | undefined;
 		try {
-			if (!alreadyBegan) database.exec("BEGIN IMMEDIATE");
+			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
 			const current = readNativeLineage(database, scope, "writer");
 			assertRetirementRow(

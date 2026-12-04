@@ -60,6 +60,21 @@ function heldRevisionDebug(): boolean {
  * one statement and keeps no proof. A different token reads with one statement and proves for that hold.
  * TS_DRP_DEBUG_QUOTE_STATE=1 reads with the statement every time and refuses a proof the statement contradicts.
  */
+// The proof each connection holds (registered when a read proves one), so a write transaction begun on that connection
+// drops it wherever it begins (beginWriteTransaction).
+const heldByConnection = new WeakMap<DatabaseSync, HeldRevision>();
+
+/**
+ * Begins a write transaction (BEGIN IMMEDIATE) on `database`, first dropping any per-hold revision proof that
+ * connection holds: our own write is a currency change for it (formal/held-exclusion-currency.qnt, ownWriteKeeps),
+ * whether or not it commits. (While the hold is open it cannot: BEGIN IMMEDIATE meets the writer lock.)
+ * @param database - The connection that writes.
+ */
+export function beginWriteTransaction(database: DatabaseSync): void {
+	heldByConnection.get(database)?.drop();
+	database.exec("BEGIN IMMEDIATE");
+}
+
 export class HeldRevision {
 	#hold: object | undefined;
 	#revision: string | undefined;
@@ -88,6 +103,7 @@ export class HeldRevision {
 		const revision = this.reader(database);
 		this.#hold = hold;
 		this.#revision = hold === undefined ? undefined : revision;
+		if (hold !== undefined) heldByConnection.set(database, this);
 		return revision;
 	}
 
