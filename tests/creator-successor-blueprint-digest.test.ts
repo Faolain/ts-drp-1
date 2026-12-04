@@ -48,7 +48,9 @@ beforeAll(async () => {
 function carrier(
 	prepared: Readonly<{ exactCanonicalPreimageBytes: Uint8Array; registeredDigest: Uint8Array; signingRequest: unknown }>
 ): ExactSealCarrier {
-	expect(consumeSealSigningRequest(prepared.signingRequest)).toEqual(prepared.registeredDigest);
+	const consumed = consumeSealSigningRequest(prepared.signingRequest) as unknown;
+	const digest = consumed instanceof Uint8Array ? consumed : (consumed as { digest?: unknown } | undefined)?.digest;
+	expect(digest).toEqual(prepared.registeredDigest);
 	return Object.freeze({
 		exactCanonicalPreimageBytes: Uint8Array.from(prepared.exactCanonicalPreimageBytes),
 		signature: ed25519.sign(prepared.registeredDigest, hexBytes(CREATOR_PRIVATE_KEY_SEED_HEX)),
