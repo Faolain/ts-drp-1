@@ -1389,6 +1389,13 @@ export function issuanceUnsignedOwnMaterialByteLength(
  * retains the complete final-row allowance as well as its full unsigned intent:
  * this positive overlap is intentional, never identity or refund credit.
  */
+/**
+ * Delta Q4a (packages/issuance-store/formal/issuance-row-width-carry.qnt): the ordinary capacity widths' row work.
+ * calls: widths calls; rowsSeen: retained rows those calls sized; rowsDerived: rows whose per-row facts a call derived
+ * itself (encode, classify, shape); imageEncodes: whole rows images encoded. Tests and diagnostics only; no authority.
+ */
+export const issuanceOrdinaryWidthWork = { calls: 0, rowsSeen: 0, rowsDerived: 0, imageEncodes: 0 };
+
 export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 	rows: IssuanceRetirementRows;
 	scope: DurableIssueScope;
@@ -1441,6 +1448,9 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 		...(Object.hasOwn(input, "successorFenceCount") ? ["successorFenceCount"] : []),
 		...(Object.hasOwn(input, "adoptionReserveFenceCount") ? ["adoptionReserveFenceCount"] : [])])) throw invalid();
 	assertDurableIssueScope(input.scope);
+	const retainedRows = input.rows.lineages.length + input.rows.issued.length + input.rows.outbox.length + input.rows.plans.length;
+	issuanceOrdinaryWidthWork.calls++; issuanceOrdinaryWidthWork.rowsSeen += retainedRows;
+	issuanceOrdinaryWidthWork.rowsDerived += retainedRows; issuanceOrdinaryWidthWork.imageEncodes++;
 	issuanceRetirementImage(input.rows, input.scope.objectId);
 	const count = input.maxAdditionalCurrentIssued, preimage = input.maxCanonicalPreimageByteLength;
 	const ordinaryPreimage = input.maxOrdinaryPreimageByteLength ?? preimage;
