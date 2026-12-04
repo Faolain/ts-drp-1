@@ -11968,6 +11968,106 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/install-window-ingress-carry.qnt",
+			"modules": [
+				{
+					"main": "installWindowIngressCarry",
+					"step": "step",
+					"tests": [
+						"windowMovesCarriedTest",
+						"windowMoveDroppedTest",
+						"overflowNamedToRepairTest",
+						"failedInstallNamesCarryTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"carriedAdmitted",
+								"overflowRepaired",
+								"failedNamedToRepair"
+							],
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDrop",
+							"invariants": [
+								"visibility"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAdmitEarly",
+							"invariants": [
+								"noEarlyAdmit"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnbounded",
+							"invariants": [
+								"bounded"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReofferLate",
+							"invariants": [
+								"order"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReofferTwice",
+							"invariants": [
+								"exactlyOnce"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSilent",
+							"invariants": [
+								"noLoss"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
 		}
 	]
 }
