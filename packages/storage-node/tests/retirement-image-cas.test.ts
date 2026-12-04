@@ -52,6 +52,7 @@ import {
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 } from "../../live-journal/src/index.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
+import { nativeReadReservationProofCounts } from "../src/internal/native-read-reservation.js";
 import { journalOwnAppendImageCounts } from "../src/internal/journal-own-append-image.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import type { LiveJournalRetirementImageReader } from "@ts-drp/live-journal";
@@ -135,40 +136,27 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
 	let lease: NativeReadReservation | undefined;
 	const originalPrepare = DatabaseSync.prototype.prepare;
-	let imageReads = 0, nativeChecks = 0, nativeStateReads = 0;
+	let imageReads = 0, nativeChecks = 0;
 	const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
 		if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) imageReads++;
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 		return originalPrepare.call(this, sql);
 	});
-	// The lease's private connection: the last one to run BEGIN IMMEDIATE before an acquisition returns. node:sqlite
-	// defines isTransaction on each connection (an own accessor), so the lease's reads are counted on that connection.
+	// node:sqlite defines isTransaction as a non-configurable own accessor of each connection, so the test reads the
+	// reservation checks' own count of native state reads (nativeReadReservationProofCounts). The lease's private
+	// connection (the last one to run BEGIN IMMEDIATE before an acquisition returns) takes the forced ROLLBACK below.
+	const nativeStates = (): number => nativeReadReservationProofCounts().nativeStates;
 	let lastImmediate: DatabaseSync | undefined, leaseConnection: DatabaseSync | undefined;
-	const counted = new Map<DatabaseSync, PropertyDescriptor>();
 	const originalExec = DatabaseSync.prototype.exec;
 	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
-		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
-			lastImmediate = this;
-			const own = Object.getOwnPropertyDescriptor(this, "isTransaction");
-			if (!counted.has(this) && typeof own?.get === "function") {
-				const connection = this;
-				counted.set(connection, own);
-				Object.defineProperty(connection, "isTransaction", {
-					...own,
-					get(this: DatabaseSync) {
-						if (this === leaseConnection) nativeStateReads++;
-						return own.get!.call(this) as boolean;
-					},
-				});
-			}
-		}
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
 		return originalExec.call(this, sql);
 	});
 	const acquireLease = async (): Promise<NativeReadReservation> => {
 		const acquired = await store.acquireNativeReadReservation(selector);
 		leaseConnection = lastImmediate;
-		expect(leaseConnection !== undefined && counted.has(leaseConnection), "the lease connection's native state is counted").toBe(true);
+		expect(leaseConnection).toBeDefined();
 		return acquired;
 	};
 	try {
@@ -189,12 +177,12 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const probe = read.captureCurrentProbe?.call(read, captured);
 		expect(probe).toBeDefined();
 		expect(read.captureCurrentProbe?.call(read, captured)).toBeUndefined();
-		const reads = imageReads, checks = nativeChecks, states = nativeStateReads;
+		const reads = imageReads, checks = nativeChecks, states = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(imageReads).toBe(reads);
 		// Exactly one fresh native proof of the held lease per check; a statement only in debug mode.
-		expect(nativeStateReads - states).toBe(2);
+		expect(nativeStates() - states).toBe(2);
 		expect(nativeChecks - checks).toBe(debug ? 2 : 0);
 		expect(must(await read(selector))).toEqual(unheld);
 		expect(imageReads).toBe(reads);
@@ -202,9 +190,9 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
 		const other = {objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64)};
 		expect(await read(other)).toEqual({ok: false, kind: "not-installed"});
-		const afterEvictionChecks = nativeChecks, afterEvictionStates = nativeStateReads;
+		const afterEvictionChecks = nativeChecks, afterEvictionStates = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-stale"});
-		expect(nativeStateReads).toBe(afterEvictionStates + 1);
+		expect(nativeStates()).toBe(afterEvictionStates + 1);
 		expect(nativeChecks).toBe(afterEvictionChecks + (debug ? 1 : 0));
 		const beforeReplacement = imageReads;
 		const release = lease.release();
@@ -233,7 +221,6 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	} finally {
 		spy.mockRestore();
 		execSpy.mockRestore();
-		for (const [connection, own] of counted) Object.defineProperty(connection, "isTransaction", own);
 		await lease?.release(); raw.close(); await store.close();
 		await rm(directory, {recursive: true, force: true});
 	}

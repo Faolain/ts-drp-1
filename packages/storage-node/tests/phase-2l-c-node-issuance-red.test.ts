@@ -117,41 +117,33 @@ describe("Node exact-held recovery census producer", () => {
 	// reservation statement per check (`expect(nativeChecks - beforeChecks).toBe(5);`). A held reservation proves its
 	// hold with a statement once (inside acquisition); each later check proves it natively by reading the lease
 	// connection's transaction state (isTransaction, no statement). So each check makes exactly one isTransaction read
-	// on the lease's connection, a statement only with TS_DRP_DEBUG_QUOTE_STATE=1, and a transaction ended without the
+	// (the reservation's count of native state reads), a statement only with TS_DRP_DEBUG_QUOTE_STATE=1, and a transaction ended without the
 	// owner (a ROLLBACK forced on the lease's private connection) is refused by the next check.
 	it("checks genuine current observations freshly without rereading their complete native census", async () => {
 		const filename = primary("census-probe-checks"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
 		const store = nativeStore(createNodeDurableIssuanceStore({primaryFilename: filename}));
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		const original = DatabaseSync.prototype.prepare;
-		let rowReads = 0, nativeChecks = 0, nativeStateReads = 0;
+		let rowReads = 0, nativeChecks = 0;
 		const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
-		// The lease's private connection: the last one to run BEGIN IMMEDIATE before an acquisition returns. node:sqlite
-		// defines isTransaction on each connection (an own accessor), so its reads are counted on that connection.
+		// node:sqlite defines isTransaction as a non-configurable own accessor of each connection, so the test reads the
+		// reservation checks' own count of native state reads, from the module instance the candidate (dist) loads.
+		const {nativeReadReservationProofCounts} = (await import(
+			new URL("../dist/src/internal/native-read-reservation.js", import.meta.url).href
+		)) as {nativeReadReservationProofCounts(): Readonly<{nativeStates: number; statements: number}>};
+		const nativeStates = (): number => nativeReadReservationProofCounts().nativeStates;
+		// The lease's private connection (the last one to run BEGIN IMMEDIATE before an acquisition returns) takes the
+		// forced ROLLBACK below.
 		let lastImmediate: DatabaseSync | undefined, leaseConnection: DatabaseSync | undefined;
-		const counted = new Map<DatabaseSync, PropertyDescriptor>();
 		const originalExec = DatabaseSync.prototype.exec;
 		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
-			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
-				lastImmediate = this;
-				const own = Object.getOwnPropertyDescriptor(this, "isTransaction");
-				if (!counted.has(this) && typeof own?.get === "function") {
-					counted.set(this, own);
-					Object.defineProperty(this, "isTransaction", {
-						...own,
-						get(this: DatabaseSync) {
-							if (this === leaseConnection) nativeStateReads++;
-							return own.get!.call(this) as boolean;
-						},
-					});
-				}
-			}
+			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) lastImmediate = this;
 			return originalExec.call(this, sql);
 		};
 		const acquireLease = async () => {
 			const acquired = await store.acquireNativeReadReservation({objectId: input.objectId});
 			leaseConnection = lastImmediate;
-			expect(leaseConnection !== undefined && counted.has(leaseConnection), "the lease connection's native state is counted").toBe(true);
+			expect(leaseConnection).toBeDefined();
 			return acquired;
 		};
 		try {
@@ -170,10 +162,10 @@ describe("Node exact-held recovery census producer", () => {
 			const probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
 			expect(probe).toBeDefined();
 			expect(reader.captureCurrentProbe!.call(reader, input, observation)).toBeUndefined();
-			const beforeChecks = nativeChecks, beforeStates = nativeStateReads;
+			const beforeChecks = nativeChecks, beforeStates = nativeStates();
 			for (let index = 0; index < 5; index++) expect(await probe.checkCurrent()).toBe(true);
 			// Exactly one fresh native proof of the held lease per check; a statement only in debug mode.
-			expect(nativeStateReads - beforeStates).toBe(5);
+			expect(nativeStates() - beforeStates).toBe(5);
 			expect(nativeChecks - beforeChecks).toBe(debug ? 5 : 0);
 			expect(rowReads).toBe(reads);
 			await expect(probe.checkCurrent.call({...probe})).rejects.toMatchObject({code: "ISSUANCE_INVALID_ARGUMENT"});
@@ -199,7 +191,6 @@ describe("Node exact-held recovery census producer", () => {
 		} finally {
 			DatabaseSync.prototype.prepare = original;
 			DatabaseSync.prototype.exec = originalExec;
-			for (const [connection, own] of counted) Object.defineProperty(connection, "isTransaction", own);
 			await lease?.release(); await store.close();
 		}
 	});

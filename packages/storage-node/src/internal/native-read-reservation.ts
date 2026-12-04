@@ -48,6 +48,15 @@ export function nativeTransactionOpen(database: DatabaseSync): boolean | undefin
 	return typeof open === "boolean" ? open : undefined;
 }
 
+// Native proofs made by reservation checks in this module instance (observation only; never read by the store):
+// each check reads its connection's native transaction state once, and runs its statement only when it must.
+const proofWork = { nativeStates: 0, statements: 0 };
+
+/** @returns The reservation checks' native state reads and statements so far (a frozen copy). */
+export function nativeReadReservationProofCounts(): Readonly<{ nativeStates: number; statements: number }> {
+	return Object.freeze({ ...proofWork });
+}
+
 /** @returns Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1): every check runs its statements. */
 export function heldCheckDebug(): boolean {
 	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
@@ -199,8 +208,10 @@ export class SqliteNativeReadReservationOwner {
 				if (released || this.#closed) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 				if (!active) throw new Error("NATIVE_READ_RESERVATION_LOST");
 				const open = nativeTransactionOpen(database);
+				proofWork.nativeStates++;
 				if (open === false) throw new Error("NATIVE_READ_RESERVATION_LOST");
 				if (proven && open === true && !heldCheckDebug()) return;
+				proofWork.statements++;
 				cachedStatement(database, "SELECT name FROM sqlite_schema LIMIT 1").get();
 				proven = open === true;
 			},
