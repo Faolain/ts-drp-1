@@ -12094,6 +12094,9 @@
 						"timedWaitExpiresTest",
 						"timedWaitAppendSleepsTest",
 						"fifoParksAndGrantsTest",
+						"fifoNestedSelfWaitTest",
+						"timedWaitNestedLateTest",
+						"fifoOwnedNestedRefusedTest",
 						"grantEarlyTwoHoldersTest"
 					],
 					"checks": [
@@ -12109,7 +12112,7 @@
 								"allDoneWitness"
 							],
 							"maxSteps": 30,
-							"claim": "S1 interleaving fix: one in-worker FIFO of journal writers (reservation acquisitions and write operations), granted after the holder's native ROLLBACK: with every journal await a yield point, no room flow is refused BUSY, no write sleeps the worker against its own reservation, G12 exclusion holds and writers are granted in arrival order"
+							"claim": "interleaving oracle (fifoOwned): one FIFO of journal writers per store, granted after the holder's native ROLLBACK, and the holder's own nested acquisition refused at once: with every journal await a yield point, no room flow is refused BUSY, no write sleeps the worker, nothing waits behind its own hold, G12 holds, arrival order. Needs the holder's flow, which the worker does not have (see the fifo violation)"
 						},
 						{
 							"kind": "hold",
@@ -12169,6 +12172,24 @@
 							"claim": "control: the FIFO grants the next acquisition on the release message, before the native ROLLBACK (a JS lock standing in for G12)"
 						},
 						{
+							"kind": "violate",
+							"init": "initFifo",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 30,
+							"claim": "FIFO without the holder's flow (4d961826f..26bc5e147): the shipped creator path's nested journal acquisition (seal hold, then the maintenance proof) parks behind its own hold forever (the grid-migrated hang)"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"nestedRefusedAtOnce"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9's bounded wait refuses the holder's nested acquisition only after the busy budget expired (a 1000 ms stall the base never had)"
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
@@ -12177,7 +12198,7 @@
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "the FIFO writer queue keeps interleaveSafety to 12 steps"
+							"claim": "the fifoOwned oracle keeps interleaveSafety to 12 steps"
 						}
 					]
 				}
