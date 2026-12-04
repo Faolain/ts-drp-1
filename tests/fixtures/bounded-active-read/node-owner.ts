@@ -159,6 +159,15 @@ export function environment(filename: string): Environment {
 			});
 			return Promise.resolve();
 		},
+		schemaChange: (): Promise<void> => {
+			use((db) => {
+				const present = db
+					.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='revision_schema_probe'")
+					.get() as { n: number };
+				db.exec(present.n ? "DROP TABLE revision_schema_probe" : "CREATE TABLE revision_schema_probe(x)");
+			});
+			return Promise.resolve();
+		},
 		control: async (): Promise<Trace> =>
 			(
 				await observe(() =>

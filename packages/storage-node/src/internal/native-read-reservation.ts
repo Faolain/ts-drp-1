@@ -37,6 +37,32 @@ export function captureSqliteReadReservationObject(input: unknown): string {
 	return field.value;
 }
 
+/**
+ * The connection's native transaction state (node's `isTransaction`: not in autocommit mode), read without a
+ * statement.
+ * @param database - The connection.
+ * @returns Whether a transaction is open, or undefined when the runtime does not expose it.
+ */
+export function nativeTransactionOpen(database: DatabaseSync): boolean | undefined {
+	const open = (database as { isTransaction?: unknown }).isTransaction;
+	return typeof open === "boolean" ? open : undefined;
+}
+
+// Native proofs made by reservation checks in this module instance (observation only; never read by the store):
+// each check reads its connection's native transaction state once, and runs its statement only when it must.
+const proofWork = { nativeStates: 0, statements: 0 };
+
+/** @returns The reservation checks' native state reads and statements so far (a frozen copy). */
+export function nativeReadReservationProofCounts(): Readonly<{ nativeStates: number; statements: number }> {
+	return Object.freeze({ ...proofWork });
+}
+
+/** @returns Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1): every check runs its statements. */
+export function heldCheckDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
 /** The file a path names now (device and inode), or undefined when it names none. */
 function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> | undefined {
 	try {
@@ -58,13 +84,16 @@ function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> 
  * is reused only while the path still names the file it opened (device and inode, checked before and
  * after its open, as the signing database does); otherwise it is closed and the original fresh open
  * runs, which refuses a lost store exactly as before. Session-bound owners keep the fresh open per
- * acquisition, so the session's native handle accounting is unchanged. An owner that does not opt in
+ * acquisition: an idle connection is a session native handle, which would hold a slot of the account's
+ * bounded handle capacity while no reservation is held, or else go unaccounted
+ * (formal/native-read-reservation-session-reuse.qnt). An owner that does not opt in
  * keeps the original contract: release closes the private connection, and a native close failure is
  * that release's rejection. For an opted-in owner, the close (and any failure of it) moves to the
  * owner's close() or to the acquisition that finds the path names another file.
  */
 export class SqliteNativeReadReservationOwner {
 	#held?: NativeReadReservation;
+	#provenNow?: () => object | undefined;
 	#idle?: Readonly<{ database: DatabaseSync; dev: number; ino: number }>;
 	#closed = false;
 	#close?: Promise<void>;
@@ -83,6 +112,22 @@ export class SqliteNativeReadReservationOwner {
 	current(): NativeReadReservation | undefined {
 		this.session?.assertCurrent();
 		return this.#closed ? undefined : this.#held;
+	}
+
+	/**
+	 * The current hold's token when its first check proved it and its native transaction is open now (no statement:
+	 * the connection's transaction state), for per-hold proofs of the store's own reads (HeldRevision, delta Q5).
+	 * Synchronous; the caller uses it before any await.
+	 * @returns The hold token, or undefined (no hold, unproven, released, lost, closed or a stale session).
+	 */
+	heldProof(): object | undefined {
+		if (this.#closed) return undefined;
+		try {
+			this.session?.assertCurrent();
+		} catch {
+			return undefined;
+		}
+		return this.#provenNow?.();
 	}
 
 	/**
@@ -156,6 +201,7 @@ export class SqliteNativeReadReservationOwner {
 					}
 				releaseWriter?.();
 				if (this.#held === held) this.#held = undefined;
+				if (this.#provenNow === provenNow) this.#provenNow = undefined;
 				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
 				if (!failures.length) joined?.();
 				if (failures.length) {
@@ -164,6 +210,14 @@ export class SqliteNativeReadReservationOwner {
 				} else { resolveJoin(); resolve(); }
 			}));
 		};
+		// Whether this hold's first check ran its statement inside the open native transaction (delta Q2/Q5,
+		// model held-exclusion-currency.qnt). While that BEGIN IMMEDIATE is open no connection can commit to the
+		// file, and only a statement on this private connection (which runs none but ROLLBACK) could end it. So a
+		// later check of the same hold reads the connection's native transaction state (sqlite3_get_autocommit,
+		// no statement) instead of running the statement again; a transaction found closed is a lost reservation.
+		// A runtime without `isTransaction` keeps the statement on every check, as does
+		// TS_DRP_DEBUG_QUOTE_STATE=1.
+		let proven = false;
 		const held = Object.freeze({
 			// Native check executes synchronously; the port preserves Promise rejection.
 			// eslint-disable-next-line @typescript-eslint/require-await
@@ -171,11 +225,22 @@ export class SqliteNativeReadReservationOwner {
 				this.session?.assertCurrent();
 				if (released || this.#closed) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 				if (!active) throw new Error("NATIVE_READ_RESERVATION_LOST");
+				const open = nativeTransactionOpen(database);
+				proofWork.nativeStates++;
+				if (open === false) throw new Error("NATIVE_READ_RESERVATION_LOST");
+				if (proven && open === true && !heldCheckDebug()) return;
+				proofWork.statements++;
 				cachedStatement(database, "SELECT name FROM sqlite_schema LIMIT 1").get();
+				proven = open === true;
 			},
 			release,
 		});
+		// The hold's token for per-hold proofs of the store's own reads: only while this hold's first check proved it,
+		// it is neither released nor lost, and its native transaction is open now (heldProof, HeldRevision).
+		const provenNow = (): object | undefined =>
+			!released && active && proven && nativeTransactionOpen(database) === true ? held : undefined;
 		this.#held = held;
+		this.#provenNow = provenNow;
 		try {
 			if (nativeWriterHeld(this.filename)) {
 				// Another private writer in this thread holds across awaits; BEGIN IMMEDIATE would sleep it out.

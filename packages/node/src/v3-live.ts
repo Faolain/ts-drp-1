@@ -13551,12 +13551,12 @@ async function prepareCreatorOrdinaryNativeMetadataForReadiness(registration: V3
 async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegistration, closePlane: V3PlaneHandle,
 	snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 	consume: (seal: () => Promise<CreatorSnapshotRecoveryCloseHold>, requireClosedWorkflowCompletion: boolean) => Promise<"complete" | "continue">,
-	options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued"> {
+	options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued"> {
 	// An opt-in pool boundary yields to ordinary work instead of halting it: an
 	// unavailable boundary before entry has minted no hold, frozen no admission
 	// and run no native work, so it is a scheduling miss, not recovery work.
 	// It also keeps the epoch, so ingress arriving meanwhile queues behind it.
-	const deferrable = options?.deferrable === true, after = options?.after;
+	const deferrable = options?.deferrable === true, after = options?.after, afterStep = options?.afterStep;
 	const payload = registration.payload, authorization = registration.authorization, trust = payload.trust.trust,
 		epoch = trust.currentEpoch, anchor = trust.currentAnchorDigest, profile = trust.profileId,
 		genesis = trust.genesisAnchorDigest, sourceBindings = creatorOrdinaryIssuanceRetainedSourceBindings(registration),
@@ -13701,8 +13701,10 @@ async function runCreatorOrdinaryReadinessMaintenance(registration: V3PlaneRegis
 		// Still inside this queue slot: arrivals queued during the boundary keep
 		// waiting, so the caller's post-boundary capture sees a stable census
 		// rather than racing a refused-and-retained arrival. Grants nothing. A
-		// step that continues runs no capture: the lull's last step does.
+		// step that continues runs the caller's per-step capture instead (decision
+		// row 122): the arrivals queued behind this step are quoted from it.
 		if (after !== undefined && stepOutcome === "complete") await after();
+		else if (afterStep !== undefined && stepOutcome === "continue") await afterStep();
 	});
 	return deferred ? "deferred" : stepOutcome === "continue" ? "continued" : "ran";
 }

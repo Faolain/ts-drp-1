@@ -942,9 +942,22 @@ export function* boundedRecoveryRoleCurrencySteps(
 }
 
 /**
+ * A backend's proof that its native image is unchanged since the role read's acquisition (or its last whole
+ * currency read that answered current): the same connection's exact revision (R2, G11). `crossCheck` (debug)
+ * also runs the whole read for every proven answer and refuses on divergence.
+ */
+export type RoleRevisionProof = Readonly<{
+	/** Synchronous, so a whole read it does not replace starts exactly where it always did (inside checkCurrency). */
+	proven(released: () => boolean): boolean;
+	crossCheck: boolean;
+}>;
+
+/**
  * Owns synchronous admission/coalescing, joined release and final borrowed validation.
  * @param observation - Complete acquisition from a genuine native terminal.
  * @param check - Native full recapture using this private baseline.
+ * @param proof - Optional native revision proof: when it proves the image unchanged, a currency check answers
+ * current after the borrowed-carrier sweep without the whole recapture (delta OQ2b).
  * @returns Frozen role-reader structure with borrowed buffers.
  */
 export function createBoundedRecoveryRoleRead(
@@ -952,7 +965,8 @@ export function createBoundedRecoveryRoleRead(
 	check: (
 		steps: Generator<BoundedReadRequest, StoreResult<CurrentRole>, unknown>,
 		released: () => boolean
-	) => Promise<StoreResult<CurrentRole>>
+	) => Promise<StoreResult<CurrentRole>>,
+	proof?: RoleRevisionProof
 ): AheBoundedRecoveryRoleRead {
 	let released = false;
 	let inFlight: Promise<StoreResult<CurrentRole>> | undefined;
@@ -996,8 +1010,25 @@ export function createBoundedRecoveryRoleRead(
 					if (inFlight === job) inFlight = undefined;
 				}
 			);
+			const whole = (): Promise<StoreResult<CurrentRole>> =>
+				check(boundedRecoveryRoleCurrencySteps(baseline), () => released);
+			const verdict = (): Promise<StoreResult<CurrentRole>> => {
+				if (proof === undefined || !proof.proven(() => released)) return whole();
+				if (!proof.crossCheck) return Promise.resolve({ ok: true, value: Object.freeze({ kind: "current" }) });
+				// The proof said the native image is unchanged. A whole verdict other than current diverges unless a
+				// release or close came in between, or the caller's borrowed carriers no longer hold the lent bytes (the
+				// proven path refuses those too, by the final sweep).
+				return whole().then((recaptured) =>
+					recaptured.ok ||
+					recaptured.reason === "READ_RELEASED" ||
+					recaptured.reason === "STORE_CLOSED" ||
+					(recaptured.reason === "READ_STALE_ROLE_VIEW" && !baselineIntact(baseline))
+						? recaptured
+						: { ok: false, reason: "SUBSTRATE_FAILURE", cause: new Error("ROLE_REVISION_PROOF_DIVERGED") }
+				);
+			};
 			try {
-				void check(boundedRecoveryRoleCurrencySteps(baseline), () => released).then((result) => {
+				void verdict().then((result) => {
 					// The native callback has joined its real terminal; no await follows this sweep.
 					resolveJob(
 						!result.ok

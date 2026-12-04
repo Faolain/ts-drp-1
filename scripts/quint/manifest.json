@@ -1770,6 +1770,242 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-consumed-drain.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryConsumedDrain",
+					"step": "step",
+					"tests": [
+						"fixFirstAppendTest",
+						"fixAckThenAppendsTest",
+						"fixAckAloneRefusedTest",
+						"fixRunningDrainRefusedTest",
+						"fixForeignDecisionRefusedTest",
+						"fixForeignShedRefusedTest",
+						"exactRefusesTheFirstAppendTest",
+						"anyControlAcceptsAForeignDecisionTest",
+						"overShedAcceptsAForeignShedTest",
+						"priorShedRefusesTheFirstAppendTest",
+						"incompleteAcceptsADrainThatRanAfterTheCaptureTest",
+						"ackRowsMissesTheLeakedWitnessTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initExact",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyControl",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOverShed",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initPriorShed",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIncomplete",
+							"invariants": [
+								"safety"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAckRows",
+							"invariants": [
+								"ordinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedConsumedQuote"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedAckThenAppend"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-ordinary-consumed-drain-memo.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryConsumedDrainMemo",
+					"step": "step",
+					"tests": [
+						"fixDerivesOncePerSourceTest",
+						"fixSourcesApartTest",
+						"fixReplacedSourceDerivesTest",
+						"fixReassignedFieldsDeriveTest",
+						"fixTamperIsolatedTest",
+						"derivePaysPerMoveTest",
+						"keyByObjectAnswersOtherSourceTest",
+						"noFieldCheckAnswersReassignedTest",
+						"aliasedTamperTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"derivesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDerive",
+							"invariants": [
+								"derivesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyByObject",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoFieldCheck",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
+							"invariants": [
+								"candidatesMatch"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"derivesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-ordinary-backlog.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryBacklog",
+					"step": "step",
+					"tests": [
+						"fixBacklogOfThreeTest",
+						"fixReceivedInBacklogTest",
+						"fixRefusesExactlyLikeFullTest",
+						"fixStaleHoldRefusesTest",
+						"doubleCountsTheAppendTwiceTest",
+						"dropMissesTheBacklogTest",
+						"headerStepIsChargedTest",
+						"staleBacklogAfterForeignCommitTest",
+						"coldTakesFullCompositionTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"backlogOrdinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDouble",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initDrop",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initHeader",
+							"invariants": [
+								"boundExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStale",
+							"invariants": [
+								"commitSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCold",
+							"invariants": [
+								"backlogOrdinary"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedBacklogQuote"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"reachedBacklogCommit"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-pending-intent-resume.qnt",
 			"modules": [
 				{
@@ -8302,6 +8538,163 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/journal-own-append-image.qnt",
+			"modules": [
+				{
+					"main": "journalOwnAppendImage",
+					"step": "step",
+					"tests": [
+						"fixOwnAppendsCostNoScanTest",
+						"fixForeignCommitScansTest",
+						"fixRollbackScansTest",
+						"fixExtraOwnWriteScansTest",
+						"fixSchemaChangeScansTest",
+						"fullScansEveryReadbackTest",
+						"appendAtEndMisordersTest",
+						"staleHeaderAnswersOldHeaderTest",
+						"noCountCheckLosesOwnExtraTest",
+						"installBeforeCommitKeepsRolledBackTest",
+						"fixFramesOverCeilingDroppedTest",
+						"fixUnframedPreImageCapturesTest",
+						"framesOverCeilingAnswersFramedReadTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAppendAtEnd",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleHeader",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCountCheck",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initInstallBeforeCommit",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFramesOverCeiling",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 9,
+							"jvmArgs": "-Xmx12g",
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-own-phase-rows.qnt",
+			"modules": [
+				{
+					"main": "issuanceOwnPhaseRows",
+					"step": "step",
+					"tests": [
+						"fixCleanIssueReadsOnceTest",
+						"fixUnquotedCleanIssueReadsOnceTest",
+						"fixPlansCarriedTest",
+						"fixForeignCommitRefusesTest",
+						"fixUnquotedForeignCommitReadsAgainTest",
+						"fixSchemaChangeRefusesTest",
+						"fixExtraOwnWriteRefusesTest",
+						"fullReadsEveryUseTest",
+						"noDataVersionCarriesForeignTest",
+						"noCountCheckCarriesOwnExtraTest",
+						"noDeltaChargesStaleLineageTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDataVersion",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCountCheck",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDelta",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/received-quarantine-supersede.qnt",
 			"modules": [
 				{
@@ -8711,6 +9104,86 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/native-read-reservation-session-reuse.qnt",
+			"modules": [
+				{
+					"main": "nativeReadReservationSessionReuse",
+					"step": "step",
+					"tests": [
+						"freeReusesTest",
+						"freeIdleHoldsNoHandleTest",
+						"freeCloseClosesIdleTest",
+						"freeCustodyLostRefusesTest",
+						"freeReopensAfterReplaceTest",
+						"boundOpensPerAcquisitionTest",
+						"boundReleaseFreesCapacityTest",
+						"boundRevokedRefusesTest",
+						"freshOpensPerAcquisitionTest",
+						"sessionReuseHoldsCapacityTest",
+						"idleFreesHandleTest",
+						"freeReuseAcrossFenceWriteTest",
+						"reuseSkipsBeginAdmitsFenceTest",
+						"reuseSkipsCustodyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFresh",
+							"invariants": [
+								"opensBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSessionReuse",
+							"invariants": [
+								"capacityOnlyWhileHeld"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIdleFreesHandle",
+							"invariants": [
+								"handlesAccounted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseSkipsCustody",
+							"invariants": [
+								"heldUnderCustody"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseSkipsBegin",
+							"invariants": [
+								"fenceExcluded"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"opensBounded"
+							],
+							"maxSteps": 9,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-browser/formal/issuance-entered-fold.qnt",
 			"modules": [
 				{
@@ -8822,6 +9295,394 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/held-exclusion-currency.qnt",
+			"modules": [
+				{
+					"main": "heldExclusionCurrency",
+					"step": "step",
+					"tests": [
+						"fixOneProofPerHoldTest",
+						"fixReprovesEachHoldTest",
+						"fixLostTransactionRefusedTest",
+						"fullPaysPerCheckTest",
+						"keepAcrossHoldsAcceptsStaleTest",
+						"jsFlagOnlyAcceptsAfterLossTest",
+						"noExclusionShowsWhyTest",
+						"fixOwnWriteDuringHoldReprovesTest",
+						"ownWriteKeepsAcceptsStaleTest",
+						"fixStoreOneProofPerHoldTest",
+						"fixStoreReprovesEachHoldTest",
+						"fixStoreOldTxnReprovesTest",
+						"fixStoreOwnWriteReprovesTest",
+						"fixStoreLostHoldReadsTest",
+						"fullStorePaysPerReadTest",
+						"oldTxnProvesAnswersStaleTest",
+						"keepAcrossHoldsStoreStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"probesBounded",
+								"storeProbesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"probesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepAcrossHolds",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initJsFlagOnly",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoExclusion",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnWriteKeeps",
+							"invariants": [
+								"acceptsOnlyCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"storeProbesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOldTxnProves",
+							"invariants": [
+								"storeReadsCurrent"
+							],
+							"step": "oldTxnStep",
+							"samples": 20000,
+							"maxSteps": 10
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"probesBounded",
+								"storeProbesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/seal/formal/signing-syntax-capture-reuse.qnt",
+			"modules": [
+				{
+					"main": "signingSyntaxCaptureReuse",
+					"step": "step",
+					"tests": [
+						"fixReusesUnchangedTest",
+						"fixReparsesChangedTest",
+						"fixTamperIsolatedTest",
+						"parsePaysPerCaptureTest",
+						"keyByObjectStaleTest",
+						"aliasedTamperTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"parsesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initParse",
+							"invariants": [
+								"parsesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyByObject",
+							"invariants": [
+								"captureMatchesRows"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
+							"invariants": [
+								"captureMatchesRows"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"parsesBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/signing-image-revision-memo.qnt",
+			"modules": [
+				{
+					"main": "signingImageRevisionMemo",
+					"step": "step",
+					"tests": [
+						"fixAnswersFromMemoTest",
+						"fixReloadsAfterOtherCommitTest",
+						"fixReloadsAfterRollbackTest",
+						"fixReloadsAfterReopenTest",
+						"txnLoadsPerReadTest",
+						"noRevisionAnswersStaleTest",
+						"keepOnReopenAnswersStaleTest",
+						"writeTxnAnswersRolledBackTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"loadsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTxn",
+							"invariants": [
+								"loadsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRevision",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnReopen",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initWriteTxn",
+							"invariants": [
+								"answersCommitted"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"loadsBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-ordinary-quote-state.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryQuoteState",
+					"step": "step",
+					"tests": [
+						"fixOwnMovesCostNoReadTest",
+						"fixForeignCommitRereadsTest",
+						"fixForeignBetweenWriteAndCommitDropsTest",
+						"fixRollbackRereadsTest",
+						"fixSchemaChangeRereadsTest",
+						"fixReopenRereadsTest",
+						"fullReadsEveryQuoteTest",
+						"missedOwnDeltaAnswersStaleTest",
+						"ignoreForeignAnswersStaleTest",
+						"advanceBeforeCommitAnswersRolledBackTest",
+						"noSchemaAnswersStaleTest",
+						"revisionAcrossConnectionsAnswersStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedOwnDelta",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnoreForeign",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAdvanceBeforeCommit",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSchema",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRevisionAcrossConnections",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/ahe-role-revision-currency.qnt",
+			"modules": [
+				{
+					"main": "aheRoleRevisionCurrency",
+					"step": "step",
+					"tests": [
+						"fixQuotesWithoutReadingTest",
+						"fixRefusesAfterCommitTest",
+						"fixRefusesTamperTest",
+						"fixReloadsAfterReopenTest",
+						"fixKeysApartTest",
+						"fullReadsEveryTimeTest",
+						"staleCurrencyAcceptsStaleTest",
+						"keepOnReopenAcceptsStaleTest",
+						"revisionOnlyKeyAnswersOtherKeyTest",
+						"skipIntactAcceptsTamperTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCurrency",
+							"invariants": [
+								"checkSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnReopen",
+							"invariants": [
+								"checkSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRevisionOnlyKey",
+							"invariants": [
+								"acquireSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipIntact",
+							"invariants": [
+								"checkSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/revision-proven-read-memo.qnt",
 			"modules": [
 				{
@@ -8830,8 +9691,12 @@
 					"tests": [
 						"fixAnswersFromMemoTest",
 						"fixRereadsAfterCommitTest",
+						"fixRereadsAfterReopenTest",
+						"fixTamperIsolatedTest",
 						"txnPaysPerReadTest",
-						"noRevisionAnswersStaleTest"
+						"noRevisionAnswersStaleTest",
+						"keepOnReopenAnswersStaleTest",
+						"aliasedTamperTest"
 					],
 					"checks": [
 						{
@@ -8852,6 +9717,20 @@
 						{
 							"kind": "violate",
 							"init": "initNoRevision",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOnReopen",
+							"invariants": [
+								"answersCurrent"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAliased",
 							"invariants": [
 								"answersCurrent"
 							]
@@ -9044,6 +9923,121 @@
 							"maxSteps": 8,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/lull-step-readiness.qnt",
+			"modules": [
+				{
+					"main": "lullStepReadiness",
+					"step": "step",
+					"tests": [
+						"fixPreparedAfterStepTest",
+						"fixAppendMidDrainTakesExactTest",
+						"fixWaitingCloseSkipsCaptureTest",
+						"preFixExactAfterStepTest",
+						"lazyFirstQuoteCapturesTest",
+						"lazyIdleStepCapturesNothingTest",
+						"fixIdleStepCapturesTest",
+						"lazyWaitingCloseSkipsCaptureTest",
+						"fixRolloverMeetsStepCaptureTest",
+						"lazyRolloverNeverMeetsCaptureTest",
+						"noRecheckStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"design"
+							],
+							"witnesses": [
+								"neverPrepared",
+								"neverExactAfterAppend",
+								"lullNeverDone"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initPreFix",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"lullNeverDone"
+							],
+							"claim": "before the fix nothing stale is charged: the defect is the exact forecast after every step"
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFix",
+							"invariants": [
+								"preparedAfterStep"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"noStaleSizing"
+							]
+						},
+						{
+							"kind": "hold",
+							"init": "initLazy",
+							"invariants": [
+								"lazyDesign"
+							],
+							"witnesses": [
+								"neverPrepared",
+								"neverExactAfterAppend",
+								"lullNeverDone"
+							],
+							"claim": "decision row 130: a lazy capture prepares the first quote after a step and never runs unused"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"noIdleCapture"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"invariants": [
+								"rolloverNeverMeetsStepCapture"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"design"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initPreFix",
+							"invariants": [
+								"preparedAfterStep"
+							],
+							"maxSteps": 10,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "initLazy",
+							"invariants": [
+								"lazyDesign"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
 						}
 					]
 				}

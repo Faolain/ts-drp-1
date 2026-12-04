@@ -55,7 +55,9 @@ import {
 	captureLiveJournalSignedAnchorReadObservation,
 	advanceJournalRetirementMutationControl,
 	acknowledgeJournalRetirementDrainControl,
+	createJournalRetirementControlCodec,
 	journalMutationShedWitnessBytes,
+	journalRetirementMutationShedScopes,
 	journalRetirementOwedSizingControl,
 	journalRetirementOwedSizingMargin,
 	encodeJournalRetirementControl,
@@ -6425,6 +6427,81 @@ function creatorOrdinaryJournalControlAfterShed(prior: LiveJournalRetirementCont
 	return Object.freeze(rest) as LiveJournalRetirementControl;
 }
 
+/** The controls a genuine journal mutation makes of a source's drain that was complete but held at its
+ * capture (decision row 130). A split ordinary lull (row 118) runs a journal drain across its steps and
+ * admits moves between them; a readiness capture between steps sees the drain complete (its cursor at
+ * the end of its plan) and not yet acknowledged. The next genuine mutation consumes it, either directly
+ * (advanceJournalRetirementMutationControl: the drain record and the owed list go, the witnesses of the
+ * drain's prefix scopes and the owed scopes are shed) or after the acknowledgement over the image's own rows
+ * (acknowledgeJournalRetirementDrainControl: the drained prefix scopes and any leaked witnesses become
+ * owed, then the mutation sheds them). Each candidate is live-journal's own transition of the source's
+ * DECODED native control and plan, with the scopes its mutation sheds; only an exact match of one of
+ * them (creator-ordinary-consumed-drain.qnt) replaces the draining equality. A drain still running at
+ * the capture, a present drain, or a control the source's carriers do not decode to yields none.
+ * @param prior - The source's detached journal: its observed control, native control carriers and rows.
+ * @param present - The fresh native control.
+ * @returns The candidate controls with their shed scopes; empty when the source held no completed drain. */
+function creatorOrdinaryJournalConsumedDrain(
+	prior: Pick<LiveJournalRetirementImageObservation, "control" | "exactCanonicalControlCarriers" | "canonicalRows">,
+	present: LiveJournalRetirementControl | null
+): CreatorOrdinaryConsumedDrainCandidates {
+	if (prior.control?.drain == null || present == null || present.drain != null) return [];
+	// Delta OQ3a (creator-ordinary-consumed-drain-memo.qnt): the candidates are a deterministic function of the
+	// source's own detached control carriers and rows (immutable syntax, G10), so each source journal derives them
+	// once; a hit requires the same control, carriers and rows objects, and what is kept is frozen.
+	const kept = consumedDrainCandidates.get(prior);
+	if (
+		kept !== undefined &&
+		kept.control === prior.control &&
+		kept.carriers === prior.exactCanonicalControlCarriers &&
+		kept.rows === prior.canonicalRows
+	)
+		return kept.candidates;
+	const candidates = deriveCreatorOrdinaryJournalConsumedDrain(prior);
+	consumedDrainCandidates.set(
+		prior,
+		Object.freeze({
+			control: prior.control,
+			carriers: prior.exactCanonicalControlCarriers,
+			rows: prior.canonicalRows,
+			candidates,
+		})
+	);
+	return candidates;
+}
+type CreatorOrdinaryConsumedDrainCandidates = readonly Readonly<{
+	control: LiveJournalRetirementControl;
+	shed: readonly LiveJournalScope[];
+}>[];
+/** The consumed-drain candidates each source journal derived, with the objects they were derived from. */
+const consumedDrainCandidates = new WeakMap<
+	object,
+	Readonly<{ control: unknown; carriers: unknown; rows: unknown; candidates: CreatorOrdinaryConsumedDrainCandidates }>
+>();
+function deriveCreatorOrdinaryJournalConsumedDrain(
+	prior: Pick<LiveJournalRetirementImageObservation, "control" | "exactCanonicalControlCarriers" | "canonicalRows">
+): CreatorOrdinaryConsumedDrainCandidates {
+	const codec = createJournalRetirementControlCodec();
+	try {
+		const [controlBytes, planBytes] = prior.exactCanonicalControlCarriers;
+		const actual = codec.decode(controlBytes, planBytes);
+		// The carriers must be the source's own control (its observed form holds the plan by digest).
+		if (actual.drain == null || actual.drain.cursor !== journalRetirementDrainItemCount(actual.drain.plan) ||
+			!closedRetirementEqual(closedJournalObservationControl(actual), prior.control)) return [];
+		// Each mutation sheds what live-journal says it sheds (journalRetirementMutationShedScopes): over a
+		// held drain its prefix scopes and the owed list; after the acknowledgement, the owed list it wrote.
+		const frozenShed = (scopes: readonly LiveJournalScope[]): readonly LiveJournalScope[] =>
+			Object.freeze(scopes.map((scope) => Object.freeze({ ...scope })));
+		const candidates: Readonly<{control: LiveJournalRetirementControl; shed: readonly LiveJournalScope[]}>[] = [
+			Object.freeze({control: advanceJournalRetirementMutationControl(actual), shed: frozenShed(journalRetirementMutationShedScopes(actual))})];
+		const acknowledged = acknowledgeJournalRetirementDrainControl(actual, prior.canonicalRows);
+		candidates.push(Object.freeze({control: advanceJournalRetirementMutationControl(acknowledged),
+			shed: frozenShed(journalRetirementMutationShedScopes(acknowledged))}));
+		return Object.freeze(candidates);
+	} catch { return []; } // An undecodable carrier or an exhausted counter keeps the original refusal.
+	finally { codec.release(); }
+}
+
 /** Fresh original native custody plus exact immutable-source correspondence.
  * No released observation, old reader, old paid book or copied full census is minted. */
 function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetirementImageObservation,
@@ -6773,30 +6850,46 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		// Exact cold frames keep the authenticated closed-role source identity;
 		// current rows are checked through the original replay verifier below.
 		const currentScope = {objectId: input.objectId, epoch: currentTrust.currentEpoch, anchorDigest: currentTrust.currentAnchorDigest};
+		// A source captured while a split lull's drain was complete but held meets, after the next genuine
+		// mutation, that drain consumed: one of the controls live-journal's own transitions make of the
+		// source's decoded control (creatorOrdinaryJournalConsumedDrain), its old headers in that transition's
+		// shed form. The controls of the direct mutation and of the acknowledgement then mutation differ only
+		// by revision, so the old headers decide between them below. Moves are admitted between the lull's
+		// steps (row 118), so an append can follow a held drain; anything else about a drain compares exactly.
+		const consumed = creatorOrdinaryJournalConsumedDrain(seed.journal, journal.value.control)
+			.filter(candidate => sameOrdinaryControl(journal.value.control, candidate.control));
 		// A drain's reconstructed original is the adapter's deterministic function of (control, image,
-		// rows): while one is active, those inputs compare instead (an ordinary append cannot run mid-drain).
-		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null;
+		// rows): while one is present, in the source or now, and not consumed as above, those inputs compare.
+		const draining = journal.value.control?.drain != null || seed.journal.control?.drain != null && consumed.length === 0;
 		// The source holds its journal as the charged carrier (a drain plan by its rows' digest,
 		// detachClosedCaptureJournal); the present control compares through the same projection.
 		// The projection only replaces a drain's plan; the owed list it leaves is the control's own.
 		const shed = creatorOrdinaryJournalShedScopes(seed.journal.control, journal.value.control);
-		if (!sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
+		const sheds = consumed.length !== 0 ? consumed.map(candidate => candidate.shed) : [shed];
+		if (consumed.length === 0 && !sameOrdinaryControl(closedJournalObservationControl(journal.value.control) as typeof journal.value.control,
 			creatorOrdinaryJournalControlAfterShed(seed.journal.control, shed)) ||
 			draining && !(closedRetirementEqual(journal.value.image, seed.journal.image) &&
 				closedJournalRowsEqual(journal.value.canonicalRows, seed.journal.canonicalRows)))
 			throw unavailable;
 		journalProbe = captureCreatorOrdinaryJournalCurrentProbe(readJournal, journal.value);
 		const readinessAtCapture = seed.capacity.readiness;
-		const preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
-			readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
-			? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, shed) : undefined;
-		// Exact producer enrollment + genuine append CAS/postimage + complete old
-		// byte correspondence replaces only syntax reconstruction. Every row is
-		// still authenticated against fresh native issuance and graph below.
-		const journalCorrespondence = preparedJournal === undefined
-			? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, shed)
-			: Object.freeze({currentRows: preparedJournal.currentRows,
-				get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
+		let preparedJournal: CreatorOrdinaryPreparedJournalGeometry | undefined;
+		let journalCorrespondence: Readonly<{currentRows: readonly LiveJournalAcceptedRow[];
+			nativeFrames: ReturnType<typeof creatorOrdinaryNativeJournalFrames>}> | undefined;
+		for (const candidate of sheds) {
+			preparedJournal = journalProbe !== undefined && readinessAtCapture?.geometry.journal !== undefined &&
+				readinessAtCapture.geometry.graphVersion === runtime.readRuntime().graphVersion
+				? creatorOrdinaryPreparedJournalCurrent(readinessAtCapture.geometry.journal, journal.value, currentScope, candidate) : undefined;
+			// Exact producer enrollment + genuine append CAS/postimage + complete old
+			// byte correspondence replaces only syntax reconstruction. Every row is
+			// still authenticated against fresh native issuance and graph below.
+			const prepared = preparedJournal;
+			journalCorrespondence = prepared === undefined
+				? creatorOrdinaryJournalObservationCorresponds(seed.journal, journal.value, currentScope, candidate)
+				: Object.freeze({currentRows: prepared.currentRows,
+					get nativeFrames() { return creatorOrdinaryNativeJournalFrames(journal.value.canonicalRows); }});
+			if (journalCorrespondence !== undefined) break;
+		}
 		if (journalCorrespondence === undefined) throw unavailable;
 		const accounting = createCreatorClosedRollbackProofAccounting(reader.blobs);
 		// Source-bound native append compares the FULL materialized control, not

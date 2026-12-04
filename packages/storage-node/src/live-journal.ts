@@ -76,6 +76,12 @@ import { randomBytes } from "node:crypto";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import { backgroundSliceTurn } from "./internal/host-slice.js";
+import {
+	countOwnAppendCrossCheck,
+	deriveOwnAppend,
+	ownWriteImageDebug,
+	scopeRowHasMembership,
+} from "./internal/journal-own-append-image.js";
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
@@ -453,6 +459,48 @@ function retirementImage(
 		return captureRetirementImage(database, objectId, memo, currency, undefined, false, membershipWrite);
 	}
 }
+/** The image tables' captured columns, each BLOB bounded at extraction (retirementImage's scan and its point reads). */
+const IMAGE_ROW_COLUMNS = {
+	scopes:
+		"object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier,closed_membership_bytes",
+	accepted_entries:
+		"object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence",
+} as const;
+const IMAGE_ROW_BLOBS = {
+	scopes: ["exact_anchor_preimage", "detached_anchor_signature", "exact_parameters_carrier", "closed_membership_bytes"],
+	accepted_entries: ["received_preimage", "received_signature"],
+} as const;
+function imageRowColumns(table: "scopes" | "accepted_entries"): string {
+	const blobs: readonly string[] = IMAGE_ROW_BLOBS[table];
+	return IMAGE_ROW_COLUMNS[table]
+		.split(",")
+		.map((k) =>
+			blobs.includes(k)
+				? `CASE WHEN ${k} IS NULL OR length(${k})<=${LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes} THEN ${k} ELSE NULL END AS ${k}`
+				: k
+		)
+		.join(",");
+}
+/**
+ * One native image row as the capture takes it: an over-bound or missing required BLOB fences the image.
+ * @param table - The image table.
+ * @param row - The row as `imageRowColumns` selected it.
+ * @returns The captured row.
+ */
+function capturedImageRow(
+	table: "scopes" | "accepted_entries",
+	row: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+	const blobs: readonly string[] = IMAGE_ROW_BLOBS[table];
+	if (
+		(table === "scopes" && blobs.filter((k) => k !== "closed_membership_bytes").some((k) => row[k] === null)) ||
+		(table !== "scopes" && row.source_kind === "received" && blobs.some((k) => row[k] === null))
+	)
+		throw new Error("retirement-fenced");
+	const captured = { ...row };
+	if (table === "scopes" && captured.closed_membership_bytes === null) delete captured.closed_membership_bytes;
+	return captured;
+}
 /**
  * One scan and capture of the object's native rows (see retirementImage).
  * @param frames - Receives the rows' frames, when defined: the caller's, or a private array only the memo keeps.
@@ -503,34 +551,12 @@ function captureRetirementImage(
 	};
 	const collect = (table: "scopes" | "accepted_entries"): void => {
 		// Bound native BLOB extraction, then charge each row before retaining the next.
-		const columns =
-			table === "scopes"
-				? "object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier,closed_membership_bytes"
-				: "object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence";
-		const blobs =
-			table === "scopes"
-				? ["exact_anchor_preimage", "detached_anchor_signature", "exact_parameters_carrier", "closed_membership_bytes"]
-				: ["received_preimage", "received_signature"];
-		const selected = columns
-			.split(",")
-			.map((k) =>
-				blobs.includes(k)
-					? `CASE WHEN ${k} IS NULL OR length(${k})<=${LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes} THEN ${k} ELSE NULL END AS ${k}`
-					: k
-			)
-			.join(",");
 		const query = statement(
 			database,
-			`SELECT ${selected} FROM ${table} WHERE object_id=? ORDER BY epoch,anchor_digest${table === "scopes" ? "" : ",journal_sequence"}`
+			`SELECT ${imageRowColumns(table)} FROM ${table} WHERE object_id=? ORDER BY epoch,anchor_digest${table === "scopes" ? "" : ",journal_sequence"}`
 		);
 		for (const row of iterateSqliteRows(query, objectId)) {
-			if (
-				(table === "scopes" && blobs.filter((k) => k !== "closed_membership_bytes").some((k) => row[k] === null)) ||
-				(table !== "scopes" && row.source_kind === "received" && blobs.some((k) => row[k] === null))
-			)
-				throw new Error("retirement-fenced");
-			const captured = { ...row };
-			if (table === "scopes" && captured.closed_membership_bytes === null) delete captured.closed_membership_bytes;
+			const captured = capturedImageRow(table, row);
 			if (table === "scopes" && membershipWrite !== undefined) {
 				const matches = (scope: LiveJournalScope): boolean =>
 					scope.objectId === captured.object_id &&
@@ -650,6 +676,100 @@ function deriveResidualEntry(
 	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames);
 }
 /**
+ * Inside a source-bound append, after its exact own writes (see internal/journal-own-append-image.ts): the
+ * post-append entry derived from the entry verified before them, remembered for the rows now visible to this
+ * transaction (no currency: the rows are uncommitted). Debug mode also captures the image in full and refuses a
+ * divergence.
+ * @param database - The appending connection, inside its write transaction.
+ * @param verified - The entry verified for the object's rows in this transaction, before the append.
+ * @param scope - The appended scope.
+ * @param journalSequence - The appended row's journal sequence.
+ * @param shed - The scopes whose closed membership the mutation advance cleared (by primary key).
+ * @returns The derived image and its remembered entry (undefined when the memo's bounds refused it), or undefined
+ * when it cannot be derived (the caller captures in full).
+ */
+function deriveOwnAppendEntry(
+	database: DatabaseSync,
+	verified: Readonly<JournalImageEntry>,
+	scope: LiveJournalScope,
+	journalSequence: number,
+	shed: readonly LiveJournalScope[]
+): Readonly<{ image: LiveJournalRetirementImage; entry: Readonly<JournalImageEntry> | undefined }> | undefined {
+	// The rows the append wrote, by key, under the scan's own projection and fences.
+	const scopeRows: Record<string, unknown>[] = [];
+	for (const written of [scope, ...shed]) {
+		if (scopeRows.some((row) => row.epoch === written.epoch && row.anchor_digest === written.anchorDigest)) continue;
+		if (
+			configuredStatement(
+				database,
+				"SELECT 1 AS invalid FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL AND (typeof(closed_membership_bytes)<>'blob' OR length(closed_membership_bytes)=0 OR length(closed_membership_bytes)>?) LIMIT 1"
+			).get(...scopeParameters(written), LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) !== undefined
+		)
+			throw new Error("retirement-fenced");
+		const row = configuredStatement(
+			database,
+			`SELECT ${imageRowColumns("scopes")} FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?`
+		).get(...scopeParameters(written));
+		// A shed scope without a row is unchanged only when the verified rows had none either.
+		if (row === undefined) {
+			if (scopeRowHasMembership(verified, written) !== undefined || written === scope) return undefined;
+			continue;
+		}
+		scopeRows.push(capturedImageRow("scopes", row));
+	}
+	const acceptedRow = configuredStatement(
+		database,
+		`SELECT ${imageRowColumns("accepted_entries")} FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?`
+	).get(...scopeParameters(scope), journalSequence);
+	if (acceptedRow === undefined) return undefined;
+	const derived = deriveOwnAppend(verified, scope, scopeRows, capturedImageRow("accepted_entries", acceptedRow));
+	if (derived === undefined) return undefined;
+	if (ownWriteImageDebug()) {
+		// Exactly the full capture the append would otherwise take (retirementImage's frameless capture): it keeps
+		// the frames, or none when they are over their own ceiling.
+		const full = (frames: Uint8Array[] | undefined): LiveJournalRetirementImage =>
+			captureRetirementImage(
+				database,
+				scope.objectId,
+				new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
+				undefined,
+				frames,
+				false,
+				undefined
+			);
+		let frames: Uint8Array[] | undefined = [],
+			image: LiveJournalRetirementImage;
+		try {
+			image = full(frames);
+		} catch (error) {
+			if (!(error instanceof Error) || error.message !== "retirement-fenced") throw error;
+			frames = undefined;
+			image = full(undefined);
+		}
+		const kept = derived.frames;
+		if (
+			image.imageDigest !== derived.image.imageDigest ||
+			image.scopeCount !== derived.image.scopeCount ||
+			image.rowCount !== derived.image.rowCount ||
+			image.byteCharge !== derived.image.byteCharge ||
+			(frames === undefined) !== (kept === undefined) ||
+			(frames !== undefined &&
+				kept !== undefined &&
+				(frames.length !== kept.length ||
+					frames.some((frame, index) => {
+						const other = kept[index];
+						return other === undefined || !sameBytes(frame, other);
+					})))
+		)
+			throw new Error("journal own-append image diverged from a full native capture");
+		countOwnAppendCrossCheck();
+	}
+	return Object.freeze({
+		image: derived.image,
+		entry: journalRetirementImageMemo(database).remember(scope.objectId, derived.rows, derived.image, derived.frames),
+	});
+}
+/**
  * After the drain CAS commits: the committed rows are exactly the rows `verified` captured, so it answers
  * later unchanged-database reads without a scan (journal-image-memo.ts). That holds when no other
  * connection committed since the transaction began (data_version is unchanged: it moves on every other
@@ -660,6 +780,8 @@ function deriveResidualEntry(
  * @param opened - The currency at the transaction's start.
  * @param proved - The currency when `verified` was last proved for the transaction's rows.
  * @param written - The currency after the carrier write, before COMMIT.
+ * @param carrierChanges - The rows the transaction changed after `proved` that are not image rows (the drain's one
+ * control carrier; none for an own append, whose post-image is proved after its control advance).
  */
 function adoptCommittedImage(
 	database: DatabaseSync,
@@ -667,10 +789,12 @@ function adoptCommittedImage(
 	verified: Readonly<JournalImageEntry> | undefined,
 	opened: JournalImageCurrency | undefined,
 	proved: JournalImageCurrency | undefined,
-	written: JournalImageCurrency
+	written: JournalImageCurrency,
+	carrierChanges = 1
 ): void {
 	if (verified === undefined || opened === undefined || proved === undefined) return;
-	if (written.schemaVersion !== proved.schemaVersion || written.totalChanges - proved.totalChanges !== 1) return;
+	if (written.schemaVersion !== proved.schemaVersion || written.totalChanges - proved.totalChanges !== carrierChanges)
+		return;
 	let committed: JournalImageCurrency;
 	try { committed = journalConnectionCurrency(database); } catch { return; }
 	if (committed.dataVersion !== opened.dataVersion || committed.schemaVersion !== opened.schemaVersion ||
@@ -1312,7 +1436,10 @@ export function createNodeDurableLiveJournalStore(
 	};
 	// The steady move path and every retained replay turn take this reservation: without a disposable session
 	// it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
-	const readReservations = new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session, { keepIdle: true });
+	// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
+	const readReservations = new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session, {
+		keepIdle: true,
+	});
 	// Opaque identities carry no native handle or byte payload. Probes may outlive
 	// release without retaining any ended reservation or image through WeakRef's
 	// same-job keep-alive semantics (SQLite reads can all join synchronously).
@@ -1522,9 +1649,16 @@ export function createNodeDurableLiveJournalStore(
 		let writeVersion: number | undefined;
 		let addressed = false;
 		let nativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined;
+		// Q1 (internal/journal-own-append-image.ts): the pre-image's verified entry and the currencies that prove the
+		// post-image is that entry plus exactly this append's two image rows.
+		let opened: JournalImageCurrency | undefined,
+			verifiedPre: Readonly<JournalImageEntry> | undefined,
+			provedPre: JournalImageCurrency | undefined,
+			ownAppend: Readonly<{ sequence: number; before: JournalImageCurrency; after: JournalImageCurrency }> | undefined;
 		try {
 			beginJournalTransaction(database, "BEGIN IMMEDIATE");
 			if (expectedNativeImage !== undefined) {
+				opened = journalConnectionCurrency(database);
 				const image = retirementImage(database, candidate.scope.objectId),
 					control = readRetirementControl(database, candidate.scope.objectId, retirementCodec);
 				const controlBytes = control === null ? null : encodeJournalRetirementControl(control);
@@ -1535,6 +1669,8 @@ export function createNodeDurableLiveJournalStore(
 					database.exec("ROLLBACK");
 					return failed("retirement-stale");
 				}
+				verifiedPre = verifiedImageEntry(database, candidate.scope.objectId, image);
+				provedPre = journalConnectionCurrency(database);
 			}
 			const retirement = admitJournalMutation(database, candidate.scope);
 			const scope = readScopeWriter(database, candidate.scope);
@@ -1613,6 +1749,7 @@ export function createNodeDurableLiveJournalStore(
 					else idempotent = true;
 				} else if (decision.action === "append") {
 					const journalSequence = scope.nextJournalSequence;
+					const beforeInsert = expectedNativeImage === undefined ? undefined : journalConnectionCurrency(database);
 					database.exec(
 						`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(candidate.scope.objectId)},${candidate.scope.epoch},${sqlText(candidate.scope.anchorDigest)},${journalSequence},${sqlText(candidate.sourceKind)},${sqlText(candidate.vertexDigest)},${candidate.sourceKind === "received" ? sqlBlob(candidate.exactCanonicalPreimageBytes) : "NULL"},${candidate.sourceKind === "received" ? sqlBlob(candidate.detachedSignature) : "NULL"},${candidate.sourceKind === "local-issued" ? sqlText(candidate.author) : "NULL"},${candidate.sourceKind === "local-issued" ? candidate.authorSequence : "NULL"})`
 					);
@@ -1621,20 +1758,55 @@ export function createNodeDurableLiveJournalStore(
 						"UPDATE scopes SET next_journal_sequence=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND next_journal_sequence=?"
 					).run(journalSequence + 1, ...scopeParameters(candidate.scope), journalSequence);
 					if (update.changes !== 1) rejected = "internal-invariant";
-					else row = { ...candidate, journalSequence } as StoredRow;
+					else {
+						row = { ...candidate, journalSequence } as StoredRow;
+						if (beforeInsert !== undefined)
+							ownAppend = Object.freeze({
+								sequence: journalSequence,
+								before: beforeInsert,
+								after: journalConnectionCurrency(database),
+							});
+					}
 				} else rejected = "internal-invariant";
 			}
 			if (rejected === undefined) {
+				// The mutation advance's only image write clears, by primary key, the membership of each scope a
+				// completed drain sheds; with its control upsert it moves total_changes by exactly the rows it changed.
+				const shed = !idempotent && retirement !== null ? journalRetirementMutationShedScopes(retirement) : [];
+				const beforeAdvance = ownAppend === undefined ? undefined : journalConnectionCurrency(database);
 				if (!idempotent) advanceMutation(retirement);
+				const afterAdvance = ownAppend === undefined ? undefined : journalConnectionCurrency(database);
 				if (expectedNativeImage !== undefined) {
-					const image = retirementImage(database, candidate.scope.objectId),
+					// The append's own delta: exactly its two image rows changed since the pre-image was verified.
+					let derived: ReturnType<typeof deriveOwnAppendEntry>;
+					const pre = verifiedPre;
+					if (
+						ownAppend !== undefined &&
+						pre !== undefined &&
+						provedPre !== undefined &&
+						beforeAdvance !== undefined &&
+						afterAdvance !== undefined &&
+						ownAppend.before.totalChanges === provedPre.totalChanges &&
+						ownAppend.after.totalChanges === ownAppend.before.totalChanges + 2 &&
+						beforeAdvance.totalChanges === ownAppend.after.totalChanges &&
+						afterAdvance.totalChanges - beforeAdvance.totalChanges ===
+							(retirement === null ? 0 : 1) +
+								shed.filter((cleared) => scopeRowHasMembership(pre, cleared) === true).length &&
+						afterAdvance.schemaVersion === provedPre.schemaVersion
+					)
+						derived = deriveOwnAppendEntry(database, pre, candidate.scope, ownAppend.sequence, shed);
+					const image = derived?.image ?? retirementImage(database, candidate.scope.objectId),
 						control = readRetirementControl(database, candidate.scope.objectId, retirementCodec);
 					nativeImage = Object.freeze({
 						imageDigest: image.imageDigest,
 						controlBytes: control === null ? null : encodeJournalRetirementControl(control),
 					});
-				}
-				database.exec("COMMIT");
+					const written = journalConnectionCurrency(database);
+					database.exec("COMMIT");
+					// Only after the COMMIT: the derived entry answers unchanged-database reads (row 91's adoption).
+					if (derived !== undefined)
+						adoptCommittedImage(database, candidate.scope.objectId, derived.entry, opened, written, written, 0);
+				} else database.exec("COMMIT");
 			} else database.exec("ROLLBACK");
 		} catch (error) {
 			try {

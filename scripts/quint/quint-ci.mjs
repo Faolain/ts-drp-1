@@ -17,6 +17,8 @@
 //            A `verify` that names an `inductiveInvariant` also passes it as --inductive-invariant:
 //            Apalache then checks that it holds initially, that every step preserves it, and that it
 //            implies the `invariants`, i.e. at every depth rather than up to `maxSteps`.
+//            A `verify` that names `jvmArgs` (e.g. "-Xmx12g") runs with JVM_ARGS set to it, on its own Apalache
+//            endpoint, so the server quint starts for it gets that heap; every other check keeps the default.
 //
 // A run fails when: a .qnt is missing from the manifest (or the manifest names a missing file);
 // a file does not typecheck; a test fails or runs fewer tests than the module declares; a `hold`
@@ -168,8 +170,10 @@ function buildJobs() {
 					const argv = [quint, "verify", join(repo, e.file), "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step",
 						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","),
 						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []), "--apalache-version", apalacheVersion,
-						"--server-endpoint", `localhost:${apalachePort}`];
-					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs });
+						// A check with its own JVM options never reuses the shared endpoint's server (started with the default heap).
+						"--server-endpoint", `localhost:${c.jvmArgs ? apalachePort + 1 : apalachePort}`];
+					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs,
+						...(c.jvmArgs ? { env: { JVM_ARGS: c.jvmArgs } } : {}) });
 				} else {
 					list.push({ kind: c.kind, file: e.file, main: mod.main, check: c, argv: simArgv(e.file, mod, c), timeout: c.timeoutMs ?? timeout });
 				}
@@ -380,7 +384,7 @@ async function lint() {
 }
 
 // ---- commands -----------------------------------------------------------------------------------------
-const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
+const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
 
 async function run() {
 	const t0 = Date.now();
@@ -391,10 +395,10 @@ async function run() {
 	// quint verify talks to one Apalache server (it starts one on the endpoint if none is running), so
 	// verify jobs run one at a time in their own lane, beside the pool.
 	const work = async (j) => {
-		const r = await exec(j.argv, { timeout: j.timeout, cwd: j.cwd });
+		const r = await exec(j.argv, { timeout: j.timeout, cwd: j.cwd, env: j.env });
 		const { pass, why } = judge(j, r);
 		console.log(`${pass ? "PASS" : "FAIL"} ${label(j)} ${why} ${r.ms}ms`);
-		if (!pass) console.log(`     repro: ${j.argv.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a)).join(" ").replaceAll(repo + "/", "")}\n${r.out.trim().split("\n").slice(-12).map((l) => "     | " + l).join("\n")}`);
+		if (!pass) console.log(`     repro: ${Object.entries(j.env ?? {}).map(([k, v]) => `${k}='${v}' `).join("")}${j.argv.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a)).join(" ").replaceAll(repo + "/", "")}\n${r.out.trim().split("\n").slice(-12).map((l) => "     | " + l).join("\n")}`);
 		return { kind: j.kind, file: j.file, main: j.main, init: j.check?.init, step: j.check?.step, pass, why, ms: r.ms };
 	};
 	const verifies = list.filter((j) => j.kind === "verify");

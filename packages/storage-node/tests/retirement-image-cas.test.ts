@@ -22,7 +22,7 @@ import { writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, test, vi } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
@@ -52,6 +52,8 @@ import {
 	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 } from "../../live-journal/src/index.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
+import { journalOwnAppendImageCounts } from "../src/internal/journal-own-append-image.js";
+import { nativeReadReservationProofCounts } from "../src/internal/native-read-reservation.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import type { LiveJournalRetirementImageReader } from "@ts-drp/live-journal";
 
@@ -121,6 +123,11 @@ test("journal invocation capture enforces original whole-image byte ceiling afte
 	expect(() => capture.finish()).toThrow("retirement-released");
 });
 
+// Rewritten for delta Q2/Q5 (coordinator-approved 2026-12-04). The old contract counted one reservation statement per
+// check (`expect(nativeChecks - checks).toBe(2);`). A held reservation now proves its hold with a statement only at its
+// first check (inside the acquisition); every later check proves it natively by reading the lease connection's
+// transaction state (`isTransaction`, no statement). A native proof is either; each check makes exactly one
+// `isTransaction` read on the lease's connection, plus the statement only with TS_DRP_DEBUG_QUOTE_STATE=1.
 test("journal held current probe uses exact producer custody and fresh native checks without image recapture", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-"));
 	const filename = join(directory, "journal.sqlite");
@@ -130,11 +137,32 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	let lease: NativeReadReservation | undefined;
 	const originalPrepare = DatabaseSync.prototype.prepare;
 	let imageReads = 0, nativeChecks = 0;
+	const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
 		if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) imageReads++;
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 		return originalPrepare.call(this, sql);
 	});
+	// node:sqlite defines isTransaction as a non-configurable own accessor of each connection, so the test reads the
+	// reservation checks' own count of native state reads (nativeReadReservationProofCounts). The lease's private
+	// connection (the last one to run BEGIN IMMEDIATE before an acquisition returns) takes the forced ROLLBACK below.
+	const nativeStates = (): number => nativeReadReservationProofCounts().nativeStates;
+	const immediates: DatabaseSync[] = [];
+	let leaseConnection: DatabaseSync | undefined;
+	const originalExec = DatabaseSync.prototype.exec;
+	const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+		this: DatabaseSync,
+		sql: string
+	): void {
+		if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) immediates.push(this);
+		Reflect.apply(originalExec, this, [sql]);
+	});
+	const acquireLease = async (): Promise<NativeReadReservation> => {
+		const acquired = await store.acquireNativeReadReservation(selector);
+		leaseConnection = immediates.at(-1);
+		expect(leaseConnection).toBeDefined();
+		return acquired;
+	};
 	try {
 		expect(await store.installGenesis(current.install)).toMatchObject({ok: true});
 		const read = store.readRetirementImage;
@@ -142,7 +170,7 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		expect(typeof read.captureCurrentProbe).toBe("function");
 		const unheld = must(await read(selector));
 		expect(read.captureCurrentProbe?.call(read, unheld)).toBeUndefined();
-		lease = await store.acquireNativeReadReservation(selector);
+		lease = await acquireLease();
 		const before = imageReads;
 		const captured = must(await read(selector));
 		expect(captured).toEqual(unheld);
@@ -153,11 +181,15 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const probe = read.captureCurrentProbe?.call(read, captured);
 		expect(probe).toBeDefined();
 		expect(read.captureCurrentProbe?.call(read, captured)).toBeUndefined();
-		const reads = imageReads, checks = nativeChecks;
+		const reads = imageReads;
+		const checks = nativeChecks;
+		const states = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
 		expect(imageReads).toBe(reads);
-		expect(nativeChecks - checks).toBe(2);
+		// Exactly one fresh native proof of the held lease per check; a statement only in debug mode.
+		expect(nativeStates() - states).toBe(2);
+		expect(nativeChecks - checks).toBe(debug ? 2 : 0);
 		expect(must(await read(selector))).toEqual(unheld);
 		expect(imageReads).toBe(reads);
 		raw.exec("PRAGMA busy_timeout=1");
@@ -165,19 +197,38 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const other = {objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64)};
 		expect(await read(other)).toEqual({ok: false, kind: "not-installed"});
 		const afterEvictionChecks = nativeChecks;
+		const afterEvictionStates = nativeStates();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-stale"});
-		expect(nativeChecks).toBe(afterEvictionChecks + 1);
+		expect(nativeStates()).toBe(afterEvictionStates + 1);
+		expect(nativeChecks).toBe(afterEvictionChecks + (debug ? 1 : 0));
 		const beforeReplacement = imageReads;
 		const release = lease.release();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
 		await release; lease = undefined;
-		lease = await store.acquireNativeReadReservation(selector);
+		lease = await acquireLease();
 		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
-		must(await read(selector));
+		const replaced = must(await read(selector));
 		// The replacement lease's capture: rows unchanged since they were verified (same currency).
 		expect(imageReads).toBe(beforeReplacement);
+		// A transaction that ends without the owner (forced here on the lease's private connection) is refused by the
+		// next check: the native state shows it closed (a statement alone succeeds in autocommit mode).
+		const replacementProbe = read.captureCurrentProbe?.call(read, replaced);
+		if (replacementProbe === undefined) throw new Error("no replacement probe");
+		expect(await replacementProbe.checkCurrent()).toEqual({ ok: true, value: null });
+		if (leaseConnection === undefined) throw new Error("lease connection not captured");
+		originalExec.call(leaseConnection, "ROLLBACK");
+		let refused: boolean;
+		try {
+			refused = (await replacementProbe.checkCurrent()).ok === false;
+		} catch {
+			refused = true;
+		}
+		expect(refused, "check after a lost lease transaction").toBe(true);
+		await lease.release().catch(() => undefined);
+		lease = undefined;
 	} finally {
 		spy.mockRestore();
+		execSpy.mockRestore();
 		await lease?.release(); raw.close(); await store.close();
 		await rm(directory, {recursive: true, force: true});
 	}
@@ -385,34 +436,154 @@ test("journal syntax owner releases its private encoded plan even when an ended 
 	} finally {await rm(directory, {recursive: true, force: true});}
 });
 
-test("journal source-bound append retains independent complete CAS postwrite and readback captures", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-capture-"));
-	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
-	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+test("journal source-bound append derives its post-image from its own delta; a foreign write, a reopen and a rollback capture in full", async () => {
+	// Delta program Q1 (D-Q, owner approved 2026-12-04; formal/journal-own-append-image.qnt). Before Q1 this test
+	// pinned two complete image captures per append, `expect(nativeReads).toBe(4)`: "BOTH tables, on the postwrite and
+	// readback captures". The append now applies its own exact delta to the image verified in the same transaction and
+	// adopts it only after COMMIT; every path that is not exactly that delta captures in full.
+	// The debug flag is set only where this test asks for it (a run with it set throughout still checks every case).
+	const debugFlag = process.env.TS_DRP_DEBUG_QUOTE_STATE;
+	delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-own-append-image-"));
+	const filename = join(directory, "journal.sqlite");
+	let store = createRetirementStore({ primaryFilename: filename });
+	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
+	const current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
+	// Image scans, counted where they run (each complete capture reads both tables once).
+	const pattern = /FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u;
+	let scans = 0;
+	const spies = (["all", "iterate", "get"] as const).map((method) => {
+		const original = StatementSync.prototype[method] as (...args: unknown[]) => unknown;
+		return vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
+			this: StatementSync,
+			...args: unknown[]
+		) {
+			if (pattern.test(this.sourceSQL)) scans++;
+			return original.apply(this, args) as never;
+		} as never);
+	});
+	// The exact image and frames, rebuilt from the committed rows on an independent connection.
+	const independent = (): { image: unknown; canonicalRows: unknown[] } => {
+		const scopes = raw.prepare("SELECT * FROM scopes ORDER BY epoch,anchor_digest").all().map(canonicalScopeRow);
+		const rows = raw.prepare("SELECT * FROM accepted_entries ORDER BY epoch,anchor_digest,journal_sequence").all();
+		return {
+			image: journalRetirementImage(scopes, rows),
+			canonicalRows: [
+				...scopes.map((row) =>
+					journalRetirementCanonicalRow("scopes", [row.object_id, row.epoch, row.anchor_digest], row)
+				),
+				...rows.map((row) =>
+					journalRetirementCanonicalRow(
+						"accepted_entries",
+						[row.object_id, row.epoch, row.anchor_digest, row.journal_sequence],
+						row
+					)
+				),
+			],
+		};
+	};
+	const append = (authorSequence: number, imageDigest: string): ReturnType<typeof store.appendAccepted> =>
+		store.appendAccepted({
+			scope: current.scope,
+			sourceKind: "local-issued",
+			author: "creator",
+			authorSequence,
+			vertexDigest: authorSequence.toString(16).repeat(64).slice(0, 64),
+			expectedNativeImage: { imageDigest, controlBytes: null },
+		});
+	// The post-commit readback answers from the adopted image: no scan, and byte for byte the independent capture.
+	type Retired = RetiredValue<Awaited<ReturnType<typeof store.readRetirementImage>>>;
+	const readback = async (scansBefore: number): Promise<Retired> => {
+		const read = must(await store.readRetirementImage(selector));
+		expect(scans, "post-commit readback scans").toBe(scansBefore);
+		expect({ image: read.image, canonicalRows: [...read.canonicalRows] }).toEqual(independent());
+		return read;
+	};
 	try {
 		succeed(await store.installGenesis(current.install));
 		const before = must(await store.readRetirementImage(selector));
-		const prepare = DatabaseSync.prototype.prepare;
-		let nativeReads = 0;
-		const nativeSpy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
-			if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) nativeReads++;
-			return prepare.call(this, sql);
-		});
-		let result;
+		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
+
+		// Our own append: no image scan, and the result is exactly the full capture.
+		scans = 0;
+		const first = await append(0, before.image.imageDigest);
+		expect(first).toMatchObject({ ok: true, idempotent: false });
+		if (!first.ok || first.nativeImage === undefined) throw new Error("source-bound append refused");
+		expect(scans, "image scans on our own append").toBe(0);
+		let image = await readback(0);
+		expect(first.nativeImage).toEqual({ imageDigest: image.image.imageDigest, controlBytes: null });
+
+		// Debug mode runs the full capture beside the derivation and finds it equal.
+		const checked = journalOwnAppendImageCounts().crossChecked;
+		process.env.TS_DRP_DEBUG_QUOTE_STATE = "1";
 		try {
-			result = await store.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator", authorSequence: 0,
-				vertexDigest: "a".repeat(64), expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}});
-		} finally { nativeSpy.mockRestore(); }
-		// BOTH tables, on the postwrite and readback captures. The CAS precheck reads no row: the point
-		// read above verified these committed rows, and the connection's currency (data_version,
-		// total_changes(), schema_version) is unchanged since, so its remembered image is current.
-		expect(nativeReads).toBe(4);
-		const after = must(await store.readRetirementImage(selector));
-		expect(result.ok).toBe(true);
-		if (!result.ok) throw new Error("source-bound append refused");
-		expect(result.nativeImage).toEqual({imageDigest: after.image.imageDigest, controlBytes: null});
-		expect(after.image.rowCount).toBe(1);
-	} finally { await store.close(); await rm(directory, {recursive: true, force: true}); }
+			scans = 0;
+			const second = await append(1, image.image.imageDigest);
+			expect(second).toMatchObject({ ok: true, idempotent: false });
+			expect(scans, "the debug full capture reads both tables").toBe(2);
+			expect(journalOwnAppendImageCounts().crossChecked).toBe(checked + 1);
+		} finally {
+			delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
+		}
+		image = await readback(2);
+
+		// Foreign commits between our appends (data_version moves; SQLite skips a write that leaves the bytes equal, so
+		// one commit moves the header and a second moves it back): the next append verifies its pre-image in full.
+		raw
+			.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence+1 WHERE object_id=?")
+			.run(selector.objectId);
+		raw
+			.prepare("UPDATE scopes SET next_journal_sequence=next_journal_sequence-1 WHERE object_id=?")
+			.run(selector.objectId);
+		scans = 0;
+		expect(await append(2, image.image.imageDigest)).toMatchObject({ ok: true, idempotent: false });
+		expect(scans, "pre-image capture after a foreign commit").toBe(2);
+		image = await readback(2);
+
+		// A reopen keeps nothing: the reopened store's first append captures its pre-image in full.
+		await store.close();
+		store = createRetirementStore({ primaryFilename: filename });
+		scans = 0;
+		expect(await append(3, image.image.imageDigest)).toMatchObject({ ok: true, idempotent: false });
+		expect(scans, "pre-image capture after a reopen").toBe(2);
+		image = await readback(2);
+
+		// A failed COMMIT rolls the append back: the image derived inside it is never adopted, and the next read
+		// captures the committed rows in full.
+		const exec = DatabaseSync.prototype.exec;
+		let failCommit = true;
+		const commitSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+			this: DatabaseSync,
+			sql: string
+		) {
+			if (failCommit && sql === "COMMIT") {
+				failCommit = false;
+				throw new Error("injected COMMIT failure");
+			}
+			return exec.call(this, sql);
+		});
+		let failed;
+		try {
+			failed = await append(4, image.image.imageDigest);
+		} finally {
+			commitSpy.mockRestore();
+		}
+		expect(failCommit, "the injected COMMIT failure ran").toBe(false);
+		expect(failed?.ok).toBe(false);
+		scans = 0;
+		const afterRollback = must(await store.readRetirementImage(selector));
+		expect(scans, "full capture after a rolled-back append").toBeGreaterThan(0);
+		expect(afterRollback).toEqual(image);
+		expect({ image: afterRollback.image, canonicalRows: [...afterRollback.canonicalRows] }).toEqual(independent());
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+		if (debugFlag === undefined) delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
+		else process.env.TS_DRP_DEBUG_QUOTE_STATE = debugFlag;
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal source-bound append refuses an oversized actual postwrite image before commit and can continue", async () => {
@@ -556,6 +727,9 @@ test("journal source-bound postwrite admission validates malformed historical na
 			.toMatchObject({ok: true, idempotent: false});
 	} finally { raw.close(); await store.close(); await rm(directory, {recursive: true, force: true}); }
 });
+
+/** The value of a successful store result. */
+type RetiredValue<R> = R extends Readonly<{ ok: true; value: infer T }> ? T : never;
 
 function must<T>(result: StoreResult<T> | Readonly<{ ok: false }> | Readonly<{ ok: true; value: T }>): T {
 	if (!result.ok) throw new TypeError("retirement image fixture failed");
@@ -2258,20 +2432,31 @@ test("AHE admission image observes absent control without native birth", async (
 		const acquire = Reflect.get(store, "acquireNativeReadReservation") as
 			(input: {objectId: string}) => Promise<NativeReadReservation>;
 		const originalPrepare = DatabaseSync.prototype.prepare;
-		let measuring = false, rawReads = 0;
+		let measuring = false, rawReads = 0, revisionReads = 0;
 		const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
 			if (measuring && /\bFROM\s+"?(?:blobs|generations|promotions)\b/iu.test(sql)) rawReads++;
+			// Witness of the path: a read through the connection's revision memo reads the revision; a held-image
+			// answer under a lease (#heldRetirementImage) reads nothing at all.
+			if (measuring && /pragma_data_version/iu.test(sql)) revisionReads++;
 			return Reflect.apply(originalPrepare, this, [sql]);
 		});
 		const measured = async () => {
-			rawReads = 0; measuring = true;
-			try {return {value: await reopened.call(store, objectId), rawReads};}
+			rawReads = 0; revisionReads = 0; measuring = true;
+			try {return {value: await reopened.call(store, objectId), rawReads, revisionReads};}
 			finally {measuring = false;}
 		};
+		// The read before this lease ran on the same connection at the same exact revision (G11: the
+		// connection's total_changes/data_version/schema_version bracket; delta OQ2). Nothing changed since, so the
+		// first read under a fresh lease answers that read's image without a raw read.
+		const preLease = must(await reopened.call(store, objectId));
 		try {
 			held = await acquire.call(store, {objectId});
 			const first = await measured(), repeated = await measured();
-			expect(first.rawReads).toBeGreaterThan(0); expect(repeated.rawReads).toBe(0);
+			expect(first.rawReads).toBe(0); expect(repeated.rawReads).toBe(0);
+			expect(must(first.value)).toEqual(preLease);
+			// The first read under the lease goes through the revision memo; the repeat is the held image.
+			expect(first.revisionReads).toBeGreaterThan(0);
+			expect(repeated.revisionReads).toBe(0);
 			const firstValue = must(first.value), repeatedValue = must(repeated.value);
 			expect(repeatedValue).toEqual(firstValue); expect(repeatedValue.head).not.toBe(firstValue.head);
 			expect(repeatedValue.control).not.toBe(firstValue.control);
@@ -2284,6 +2469,27 @@ test("AHE admission image observes absent control without native birth", async (
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
 			await held.check(); await held.release();
 			await expect(held.check()).rejects.toThrow("RELEASED"); held = undefined;
+			// A FOREIGN connection commits between leases: our connection made no change (total_changes
+			// unchanged) but its data_version moved, so the next lease must take the raw path and see the new image.
+			const own = Reflect.get(store, "connection") as DatabaseSync;
+			const revision = (): Readonly<{ changes: unknown; version: unknown }> => ({
+				changes: own.prepare("SELECT total_changes() AS n").get()?.n,
+				version: own.prepare("PRAGMA data_version").get()?.data_version,
+			});
+			// The foreign write removes the staged closure's blob (an admission image change); it is restored after.
+			const beforeForeign = revision();
+			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
+			const afterForeign = revision();
+			expect(afterForeign.changes).toBe(beforeForeign.changes);
+			expect(afterForeign.version).not.toBe(beforeForeign.version);
+			held = await acquire.call(store, { objectId });
+			const foreign = await measured();
+			expect(foreign.rawReads).toBeGreaterThan(0);
+			expect(must(foreign.value).imageDigest).not.toBe(repeatedValue.imageDigest);
+			expect((await measured()).rawReads).toBe(0);
+			await held.release();
+			held = undefined;
+			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
 			// Release-for-write ends the admitted lease. The next lease must scan
 			// the complete newly changed image, not reuse an old scalar digest.
 			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
@@ -2302,42 +2508,92 @@ test("AHE admission image observes absent control without native birth", async (
 			await held.release(); held = undefined;
 			raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(bytes, digest);
 			held = await acquire.call(store, {objectId});
-			expect((await measured()).rawReads).toBeGreaterThan(0);
-			// Owner decision 2026-12-03 (decision row 121): release keeps the private connection idle, so it
-			// closes nothing and cannot fail on a close; the adapter still revokes reuse of the admitted image at
-			// release. Native close uncertainty stays a rejection, now the store close's: the idle connection
-			// closes there (below). Cleanup the deliberately held native handle only after observing the failure.
-			await held.release(); await held.release();
-			await expect(held.check()).rejects.toThrow("RELEASED"); held = undefined;
-			expect((await measured()).rawReads).toBeGreaterThan(0); // No lease means no reuse.
-			const reservations: DatabaseSync[] = [];
-			const originalExec = DatabaseSync.prototype.exec;
-			const exec = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
-				if (sql === "BEGIN IMMEDIATE") reservations.push(this);
-				return Reflect.apply(originalExec, this, [sql]);
-			});
-			try {held = await acquire.call(store, {objectId});}
-			finally {exec.mockRestore();}
-			expect(reservations).toHaveLength(1);
-			expect((await measured()).rawReads).toBeGreaterThan(0);
-			await held.release(); held = undefined;
-			const failed = {native: undefined as DatabaseSync | undefined};
-			const originalClose = DatabaseSync.prototype.close;
-			const close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (this: DatabaseSync) {
-				if (this !== reservations[0]) return Reflect.apply(originalClose, this, []);
-				failed.native = this; throw closeFailure;
-			});
+			const restored = await measured();
+			expect(restored.rawReads).toBeGreaterThan(0);
+			// Delta C1: the AHE store's reservation owner keeps a cleanly released connection idle (keepIdle), so a
+			// release closes nothing and has no native close to fail. The close, and a failure of it, move to the
+			// owner's close: the idle connection's close failure is the store close's rejection (the test after this
+			// one). The release-time close failure stays pinned for an owner that does not opt in
+			// (native-read-reservation-reuse.test.ts). A release still ends the lease.
+			const closes = vi.spyOn(DatabaseSync.prototype, "close");
 			try {
-				await expect(store.close()).rejects.toBe(closeFailure);
-				await expect(store.close()).rejects.toBe(closeFailure);
-			} finally {close.mockRestore(); failed.native?.close();}
-			expect(failed.native).toBe(reservations[0]);
+				await held.release();
+				await held.release();
+				await expect(held.check()).rejects.toThrow("RELEASED");
+				expect(closes).not.toHaveBeenCalled();
+			} finally {closes.mockRestore(); held = undefined;}
+			// No lease means no reuse of the held image: the read after the failure goes through the connection's
+			// revision memo (it reads the revision), not the held-image path. The reservation's failed close was on
+			// another connection; nothing changed in the file, so the G11 revision bracket of the AHE connection
+			// proves the answer equal to the last read, with no raw read.
+			const afterFailure = await measured();
+			expect(afterFailure.revisionReads).toBeGreaterThan(0);
+			expect(afterFailure.rawReads).toBe(0);
+			expect(afterFailure.value).toEqual(restored.value);
+			held = await acquire.call(store, {objectId});
+			const freshLease = await measured();
+			expect(freshLease.rawReads).toBe(0);
+			expect(freshLease.value).toEqual(restored.value);
+			await held.release();
+			held = undefined;
+			// A foreign raw write after the failed release (the staged closure's blob returns): the next read under a
+			// fresh lease takes the raw path and answers the new image.
+			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
+			held = await acquire.call(store, {objectId});
+			const foreignAfterFailure = await measured();
+			expect(foreignAfterFailure.rawReads).toBeGreaterThan(0);
+			expect(must(foreignAfterFailure.value).imageDigest).not.toBe(must(restored.value).imageDigest);
+			await store.close(); await expect(held.check()).rejects.toThrow("RELEASED");
+			await held.release(); held = undefined;
 		} finally {prepare.mockRestore();}
 		expect(await reopened.call(store, objectId)).toEqual({ ok: false, reason: "STORE_CLOSED" });
 	} finally {
 		await held?.release();
 		raw.close();
 		await store.close().catch((cause: unknown) => {if (cause !== closeFailure) throw cause;});
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+// Delta C1 (keepIdle): the AHE store's idle reservation connection closes with the store, and a native close failure
+// of it is the store close's rejection, as a failing release's close was before the connection was kept idle.
+test("AHE idle read reservation connection: its native close failure is the store close's rejection", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-ahe-idle-reservation-close-"));
+	const filename = join(directory, "store.sqlite");
+	const store = createSqliteAheDurableStore({ filename });
+	const objectId = must(parseStorageObjectId(`idle-reservation:${"e".repeat(32)}`));
+	const acquire = Reflect.get(store, "acquireNativeReadReservation") as
+		(input: {objectId: string}) => Promise<NativeReadReservation>;
+	const originalPrepare = DatabaseSync.prototype.prepare, originalClose = DatabaseSync.prototype.close;
+	const reservationConnections = new Set<DatabaseSync>();
+	const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") reservationConnections.add(this);
+		return Reflect.apply(originalPrepare, this, [sql]);
+	});
+	const closeFailure = new Error("controlled native reservation close failure");
+	const failed = {native: undefined as DatabaseSync | undefined};
+	let close: ReturnType<typeof vi.spyOn> | undefined;
+	try {
+		const first = await acquire.call(store, { objectId });
+		await first.release();
+		const second = await acquire.call(store, { objectId });
+		await second.release();
+		expect(reservationConnections.size, "the second lease reuses the idle connection").toBe(1);
+		const [idle] = reservationConnections;
+		close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (this: DatabaseSync) {
+			if (this !== idle) return Reflect.apply(originalClose, this, []);
+			failed.native = this;
+			throw closeFailure;
+		});
+		await expect(store.close()).rejects.toBe(closeFailure);
+		expect(failed.native, "the store close closed the idle reservation connection").toBe(idle);
+		await expect(store.close()).rejects.toBe(closeFailure);
+		await expect(acquire.call(store, { objectId })).rejects.toThrow("STORE_CLOSED");
+	} finally {
+		close?.mockRestore();
+		prepare.mockRestore();
+		failed.native?.close();
+		await store.close().catch(() => undefined);
 		await rm(directory, { recursive: true, force: true });
 	}
 });

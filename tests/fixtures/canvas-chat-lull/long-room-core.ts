@@ -414,6 +414,8 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	const retainedRequests = { scheduled: 0, single: 0 };
 	const accepted = new Set<string>();
 	const acceptedOrder: string[] = [];
+	// Observation only: each accepted vertex's acceptance time (performance.now()).
+	const acceptedAt = new Map<string, number>();
 	const acknowledged = new Map<string, () => void>();
 	const networkNode = loopbackNetwork(peers[index]);
 	const receiveOnly = index === 1 && !writerRecipient;
@@ -439,7 +441,10 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 		onProjection: () => undefined,
 		onAcceptedVertex: (vertex: Readonly<{ digest: Uint8Array }>) => {
 			const digest = hex(vertex.digest);
-			if (!accepted.has(digest)) acceptedOrder.push(digest);
+			if (!accepted.has(digest)) {
+				acceptedOrder.push(digest);
+				acceptedAt.set(digest, performance.now());
+			}
 			accepted.add(digest);
 			acknowledged.get(digest)?.();
 		},
@@ -696,6 +701,12 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 						if (event.kind === "closed-retirement-selection") resolve(true);
 					}) ?? unsubscribe;
 			});
+			const cpu = (): number | null => {
+				if (typeof process === "undefined" || typeof process.cpuUsage !== "function") return null;
+				const usage = process.cpuUsage();
+				return (usage.user + usage.system) / 1000;
+			};
+			const cpuStarted = cpu();
 			const started = performance.now();
 			const lull = room.maintainRecoveryPool().then((result) => {
 				settledAt = performance.now();
@@ -703,6 +714,20 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			});
 			const selected = await Promise.race([entered, lull.then(() => false)]);
 			unsubscribe();
+			// Observation only: a later delivery within the lull (`lullDeliveryDelaysMs`).
+			const delays = options.lullDeliveryDelaysMs ?? [];
+			const deliveryDelayMs = delays.length === 0 ? undefined : (delays[epoch % delays.length] ?? 0);
+			if (deliveryDelayMs !== undefined && deliveryDelayMs > 0 && settledAt === undefined) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				await Promise.race([
+					new Promise<void>((resolve) => (timer = setTimeout(resolve, deliveryDelayMs))),
+					lull.then(
+						() => undefined,
+						() => undefined
+					),
+				]);
+				if (timer !== undefined) clearTimeout(timer);
+			}
 			const pendingAtDelivery = settledAt === undefined;
 			const deliveredAt = performance.now();
 			// Decision row 118: the lull's maintenance step boundaries ("recovery-pool-lull-step" of a
@@ -744,6 +769,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 			const local =
 				options.lullLocalAfter === "remote" && remote !== undefined ? remote.then(issueLocal) : issueLocal();
 			const [result, remoteResult, localResult] = await Promise.all([lull, remote, local]);
+			const cpuSettled = cpu();
 			const lullEnd = settledAt ?? performance.now();
 			const lullStepsAfterDelivery = steps(deliveredIndex, settledIndex ?? events.length);
 			return {
@@ -762,6 +788,11 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 					lullStepsAfterIssue: steps(localResult.issuedIndex, settledIndex ?? events.length),
 				},
 				accepted: acceptedOrder.slice(mark),
+				acceptedAfterDeliveryMs: acceptedOrder
+					.slice(mark)
+					.map((digest) => (acceptedAt.get(digest) ?? Number.NaN) - deliveredAt),
+				...(deliveryDelayMs === undefined ? {} : { deliveryDelayMs }),
+				cpuMs: cpuStarted === null || cpuSettled === null ? null : cpuSettled - cpuStarted,
 			};
 		},
 		// A rollover that arrives mid-lull. The lull starts; inside its first retirement selection
