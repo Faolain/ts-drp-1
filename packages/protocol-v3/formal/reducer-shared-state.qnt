@@ -1,6 +1,6 @@
 // Row 183 (owner decision #29): an opted-in blueprint reducer takes the library's held state frozen, instead of a
 // whole-state clone, and the library adopts what it returns by copying only the nodes the reducer made
-// (packages/protocol-v3/src/index.ts applyPreparedBlueprintOperationShared; design note
+// (proposed, not built: owner decision pending on the design note's section 5 options; design note
 // .logs/realtime-resume-2026-11-10/delta-program/design/reducer-clone.md).
 //
 // The state is two subtrees, a and b (small integers standing for their canonical values). An operation is applied by
