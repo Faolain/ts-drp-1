@@ -11039,7 +11039,9 @@
 								"someOtherEpochSkip",
 								"someExcused",
 								"someBoundaryReused",
-								"someBoundaryReset"
+								"someBoundaryReset",
+								"someRetired",
+								"someRetiredReuse"
 							],
 							"samples": 10000,
 							"maxSteps": 25
@@ -11150,7 +11152,7 @@
 							"invariants": [
 								"noLostRow"
 							],
-							"samples": 20000,
+							"samples": 40000,
 							"maxSteps": 25
 						},
 						{
@@ -11183,6 +11185,15 @@
 						{
 							"kind": "violate",
 							"init": "initSameIgnoresTips",
+							"invariants": [
+								"noLostRow"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initCompactShift",
 							"invariants": [
 								"noLostRow"
 							],

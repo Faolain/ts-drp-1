@@ -35,7 +35,11 @@
 // transient drop recorded in the memo); contentMsgId (the network drops a re-send as a duplicate of an earlier
 // copy by content id); anchorIgnored (the answer ignores the summary's epoch); noAskBack (no blind push and no
 // ask-back); noCheckpoints (the summary is the current frontier only); verifyFirst (sender fixed, receiver
-// checks signatures first).
+// checks signatures first); compactShift (a retirement compacts the journal's sequences while the plane keeps its
+// boundaries).
+//
+// Retirement (retirePrefix): in process, the retirement drain deletes a prefix of the live plane's journal rows; the
+// scope's sequences stay (gaps), the registration and its boundaries stay, and appends continue after them.
 //
 // Invariants: noLostRow (no admissible copy refused by the memo, no owed row left out of an answer),
 // boundedCopies (no answer re-offers a row of another epoch, or one the requester held before its first row the
@@ -63,6 +67,12 @@ module deliveryReoffer {
 	pure def deps(r: int): Set[int] = if (r == 1) Set(0) else if (r == 3) Set(1) else Set()
 	pure def ancestors(r: int): Set[int] = if (r == 1) Set(0) else if (r == 3) Set(0, 1) else Set()
 	pure def other(p: int): int = 1 - p
+	// A journal entry: a row id, or `-1 - r` once row r's journal row was retired (deleted by the retirement drain).
+	// Retirement keeps the scope's sequences (production: accepted_entries rows are deleted, next_journal_sequence,
+	// the readiness rowCount, never moves back), so a retired row leaves a gap at its sequence.
+	pure def rowAt(v: int): int = if (v < 0) -1 - v else v
+	pure def retiredIn(l: List[int]): Set[int] = l.indices().filter(i => l[i] < 0).map(i => rowAt(l[i]))
+	pure def decoded(l: List[int]): List[int] = l.foldl(List(), (acc, v) => acc.append(rowAt(v)))
 	// A plane's frontier: its rows no row of it depends on.
 	pure def headsOf(rows: Set[int]): Set[int] = rows.filter(r => not(rows.exists(c => ancestors(c).contains(r))))
 	// The rows a frontier resolves to at a plane holding `journal`: its heads held there and their ancestors.
@@ -162,6 +172,9 @@ module deliveryReoffer {
 	action initStaleBoundary = initMode("staleBoundary")
 	action initFrozenBoundary = initMode("frozenBoundary")
 	action initSameIgnoresTips = initMode("sameIgnoresTips")
+	// compactShift: a retirement compacts the journal (later rows move to lower sequences) while the plane keeps
+	// its boundaries: the boundary's positions then name other rows.
+	action initCompactShift = initMode("compactShift")
 
 	// Whether p's next request carries its summary.
 	def summarizes(p: int): bool = version.get(p) == "new" and (mode == "summaryToOld" or capable.get(p))
@@ -260,7 +273,9 @@ module deliveryReoffer {
 
 	// Track 51 (i): p restarts with its storage lost, on the same build, epoch and peer id (a fresh replica): it
 	// holds nothing, so its next summary covers less than its last one. The connection drops (capability is
-	// relearned) and requests in flight on it are gone.
+	// relearned) and requests in flight on it are gone. The restart is a new process, so p's plane registration,
+	// and with it the boundaries it kept as an answering peer (registration.retainedAnswerBoundaries, in memory),
+	// are new: none survives.
 	action wipe(p: int): bool = all {
 		requests < MAX_REQUESTS,
 		requests' = requests + 1,
@@ -269,6 +284,31 @@ module deliveryReoffer {
 		capable' = PEERS.mapBy(_ => false),
 		queue' = queue.filter(r => r.to != p and r.from != p),
 		mode' = mode, version' = version, epoch' = epoch, everSent' = everSent, published' = published, wasted' = wasted,
+		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
+		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip,
+		legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = { ...delta, b: delta.b.set(p, NO_BOUNDARY) },
+	}
+
+	// In process, on the live plane (same registration, same index, its boundaries kept): the retirement drain
+	// deletes the journal rows of a prefix of p's journal. The rows stay admitted (the index); their content is
+	// carried by the retirement image, outside retained repair, so a retired row is not owed by an answer. The
+	// scope's sequences are kept (a gap per retired row); appends continue after the last sequence.
+	// compactShift: the journal is compacted instead (the rows after the prefix move down to sequence 0; the
+	// model keeps the retired entries after them, so it still knows which rows were retired).
+	action retirePrefix(p: int, k: int): bool = all {
+		val l = log.get(p)
+		val gapped = range(0, l.length()).foldl(List(), (acc, i) => acc.append(if (i < k and l[i] >= 0) -1 - l[i] else l[i]))
+		all {
+			// Only the case that matters to retained repair is explored: a plane that already keeps a boundary (it
+			// answered a summarized request), retiring once.
+			delta.b.get(p).set, l.indices().forall(i => l[i] >= 0),
+			k >= 1, k <= l.length(),
+			log' = log.set(p,
+				if (mode == "compactShift") l.slice(k, l.length()).concat(gapped.slice(0, k))
+				else gapped),
+		},
+		mode' = mode, version' = version, capable' = capable, epoch' = epoch, has' = has, memo' = memo, dropped' = dropped,
+		everSent' = everSent, published' = published, queue' = queue, requests' = requests, wasted' = wasted,
 		verifyFinal' = verifyFinal, lost' = lost, unpushed' = unpushed, excused' = excused, memoHits' = memoHits,
 		repaired' = repaired, askedBack' = askedBack, emptyAnswer' = emptyAnswer, otherEpochSkip' = otherEpochSkip,
 		legacyServed' = legacyServed, rangeMismatch' = rangeMismatch, delta' = delta,
@@ -285,15 +325,15 @@ module deliveryReoffer {
 		val lacks = epoch.get(p) == epoch.get(q) and not(has.get(p).subseteq(has.get(q)))
 		val askBack = summarized and version.get(q) == "new" and lacks and mode != "noAskBack"
 		all {
-			queue' = queue.union(Set({ to: q, from: p, epoch: epoch.get(p), seen: has.get(p), log: log.get(p), kind: "ask",
+			queue' = queue.union(Set({ to: q, from: p, epoch: epoch.get(p), seen: has.get(p), log: decoded(log.get(p)), kind: "ask",
 				summarized: summarized })).union(
-				if (askBack) Set({ to: p, from: q, epoch: epoch.get(q), seen: has.get(q), log: log.get(q), kind: "reply",
+				if (askBack) Set({ to: p, from: q, epoch: epoch.get(q), seen: has.get(q), log: decoded(log.get(q)), kind: "reply",
 					summarized: true })
 				else Set()),
 			unpushed' = if (summarized and lacks and mode == "noAskBack") unpushed + 1 else unpushed,
 		},
 		nondet drops = ROWS.powerset().oneOf()
-		if (not(summarizes(p))) commit(arriveAll(current, other(p), has.get(p), drops, true))
+		if (not(summarizes(p))) commit(arriveAll(current, other(p), has.get(p).exclude(retiredIn(log.get(p))), drops, true))
 		else all {
 			has' = has, log' = log, memo' = memo, dropped' = dropped, everSent' = everSent,
 			lost' = lost, verifyFinal' = verifyFinal, memoHits' = memoHits, repaired' = repaired,
@@ -329,9 +369,12 @@ module deliveryReoffer {
 		val covered = resolved(headsOf(q.seen), journal).union(if (mode == "noCheckpoints") NO_ROWS else prior)
 		val dropped = q.summarized and version.get(responder) == "old"
 		val responderLog = log.get(responder)
-		val owedIdx = responderLog.indices().filter(i => not(covered.contains(responderLog[i])))
+		// The journal rows still held (a retired row's journal row is gone; it is not owed by retained repair).
+		val live = journal.exclude(retiredIn(responderLog))
+		// A sequence's kept digest names the row journaled there (production caches it from the first read).
+		val owedIdx = responderLog.indices().filter(i => not(covered.contains(rowAt(responderLog[i]))))
 		// The prefix walk (every journal row, covered ones skipped) and the sequence-range read.
-		val walk = journal.exclude(covered)
+		val walk = live.exclude(covered)
 		val ranges = not(dropped) and q.summarized and mode != "today" and (mode == "anchorIgnored" or sameEpoch)
 		// Track 51 (i): the owed sequences from the boundary kept for this requester: the sequences it left owed
 		// and the rows journaled since, when the boundary is this plane's and the new summary still covers its
@@ -350,18 +393,21 @@ module deliveryReoffer {
 			if (mode == "sameIgnoresTips") headsOf(q.seen).forall(h => journal.contains(h))
 			else headsOf(journal).forall(h => headsOf(q.seen).contains(h))
 		val deltaIdx =
-			if (sameFrontier) responderLog.indices().filter(i => not(journal.contains(responderLog[i])))
-			else candidates.filter(i => not(covered.contains(responderLog[i])))
-		val ranged = rangeRows(responderLog, deltaIdx, if (mode == "rangeOffByOne") 1 else 0)
+			if (sameFrontier) responderLog.indices().filter(i => not(journal.contains(rowAt(responderLog[i]))))
+			else candidates.filter(i => not(covered.contains(rowAt(responderLog[i]))))
+		val read = rangeRows(responderLog, deltaIdx, if (mode == "rangeOffByOne") 1 else 0)
+		// An owed sequence whose row was retired reads short (production: page.rows.length differs, the read is
+		// unsure) and the answer walks the journal instead.
+		val ranged = if (read.exists(v => v < 0)) walk else read
 		val picks =
 			if (dropped) NO_ROWS
-			else if (mode == "today" or not(q.summarized)) journal
+			else if (mode == "today" or not(q.summarized)) live
 			else if (mode == "anchorIgnored" or sameEpoch) ranged
 			else NO_ROWS
 		val unsent =
 			if (dropped) q.seen.filter(r => epochOf(r) == epoch.get(responder) and not(journal.contains(r))) else NO_ROWS
 		val delivered = if (mode == "contentMsgId") picks.exclude(everSent.get(requester)) else picks
-		val owed = journal.filter(r =>
+		val owed = live.filter(r =>
 			sameEpoch and epoch.get(requester) == q.epoch and not(q.seen.contains(r)) and not(has.get(requester).contains(r)))
 		val omitted = owed.exclude(delivered)
 		all {
@@ -407,6 +453,9 @@ module deliveryReoffer {
 		stray(p, r),
 		nondet q = queue.oneOf()
 		answer(q),
+		nondet p = PEERS.oneOf()
+		nondet k = 1.to(3).oneOf()
+		retirePrefix(p, k),
 	}
 
 	val noLostRow = lost == 0
@@ -426,4 +475,7 @@ module deliveryReoffer {
 	val someLegacyServed = legacyServed
 	val someBoundaryReused = delta.reused
 	val someBoundaryReset = delta.reset
+	val someRetired = PEERS.exists(p => retiredIn(log.get(p)).size() > 0)
+	// A plane that retired a prefix while keeping its boundary, and a boundary was reused (the in-process case).
+	val someRetiredReuse = someRetired and delta.reused
 }
