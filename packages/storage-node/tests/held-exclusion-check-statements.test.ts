@@ -297,3 +297,80 @@ describe("signing native read: currency proven once per hold", () => {
 		});
 	});
 });
+
+/**
+ * Delta program Q5 (held-exclusion-currency.qnt, store reads): the signing store's own reads inside the group's hold.
+ * Each read transaction read the store revision again (its transaction revision for the catalog and currency checks,
+ * and the image memo's begin and end): 24 revision statements per room move over 4 holds. While the hold's BEGIN
+ * IMMEDIATE is open no connection can commit to the file, so the revision its acquisition proved answers every later
+ * read of the same hold. A new hold proves again; reads outside a hold are unchanged.
+ */
+describe("signing store reads inside a hold read the revision once (Q5)", () => {
+	const quoteRead = (owner: SqliteSigningDatabase, key: string): unknown =>
+		owner.transact(false, () => owner.readImageMemoized(key, () => owner.getMeta(key) ?? null));
+
+	it("read transactions and image memo reads inside a held signing read run no revision statement (count-based)", async () => {
+		if (disabled()) return;
+		const { owner } = await signing();
+		quoteRead(owner, "probe-key");
+		const held = await owner.acquireNativeRead();
+		const counts = countStatements();
+		try {
+			for (let read = 0; read < 4; read++) {
+				expect(quoteRead(owner, "probe-key")).toBeNull();
+				await held.check();
+			}
+			expect(counts.revision(), "revision statements inside the hold after its acquisition").toBe(0);
+		} finally {
+			counts.restore();
+			await held.release();
+		}
+	});
+
+	it("a foreign write between holds is read by the next hold's reads", async () => {
+		const { file, owner } = await signing();
+		const first = await owner.acquireNativeRead();
+		expect(quoteRead(owner, "probe-key")).toBeNull();
+		await first.release();
+		const foreign = raw(file);
+		foreign
+			.prepare("INSERT INTO signing_meta(key,value) VALUES('probe-key',?)")
+			.run(encodeCanonical({ key: "probe-key", value: 7 }));
+		const second = await owner.acquireNativeRead();
+		try {
+			expect(quoteRead(owner, "probe-key")).toEqual({ key: "probe-key", value: 7 });
+		} finally {
+			await second.release();
+		}
+	});
+
+	it("reads outside a hold read the revision every time (unchanged)", async () => {
+		if (disabled()) return;
+		const { owner } = await signing();
+		quoteRead(owner, "probe-key");
+		const counts = countStatements();
+		try {
+			quoteRead(owner, "probe-key");
+			quoteRead(owner, "probe-key");
+			expect(counts.revision()).toBeGreaterThanOrEqual(2);
+		} finally {
+			counts.restore();
+		}
+	});
+
+	it("with TS_DRP_DEBUG_QUOTE_STATE=1 every read inside the hold reads the revision", async () => {
+		await withDebug(async () => {
+			const { owner } = await signing();
+			const held = await owner.acquireNativeRead();
+			const counts = countStatements();
+			try {
+				quoteRead(owner, "probe-key");
+				quoteRead(owner, "probe-key");
+				expect(counts.revision()).toBeGreaterThanOrEqual(2);
+			} finally {
+				counts.restore();
+				await held.release();
+			}
+		});
+	});
+});
