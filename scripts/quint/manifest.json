@@ -8508,6 +8508,8 @@
 						"freshOpensPerAcquisitionTest",
 						"sessionReuseHoldsCapacityTest",
 						"idleFreesHandleTest",
+						"freeReuseAcrossFenceWriteTest",
+						"reuseSkipsBeginAdmitsFenceTest",
 						"reuseSkipsCustodyTest"
 					],
 					"checks": [
@@ -8545,6 +8547,13 @@
 							"init": "initReuseSkipsCustody",
 							"invariants": [
 								"heldUnderCustody"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseSkipsBegin",
+							"invariants": [
+								"fenceExcluded"
 							]
 						},
 						{
