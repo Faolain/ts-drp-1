@@ -914,7 +914,9 @@ it.skipIf(!enabled)(
 						from === creator.peerId &&
 						to === writer.peerId &&
 						message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-						Buffer.from(message.data).equals(Buffer.from(HISTORY_REQUEST))
+						// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
+						(message.data.length === HISTORY_REQUEST.length || message.data[HISTORY_REQUEST.length] === 0) &&
+						Buffer.from(message.data.subarray(0, HISTORY_REQUEST.length)).equals(Buffer.from(HISTORY_REQUEST))
 					)
 						requests++;
 				});

@@ -178,6 +178,15 @@ export {
 } from "./sync.js";
 export type { GroupPeerChange, GroupPeerChangeHandler } from "@ts-drp/types";
 
+/**
+ * Capability marker (track 51 h): a node on this build understands a summarized room history request
+ * (the plain request bytes, NUL, the requester's summary). It is registered as a protocol, so identify
+ * advertises it on every connection; no stream is ever served on it. A builder that predates it does not
+ * advertise it, and its room transport drops a summarized request, so a requester sends one only to a
+ * peer that advertised this on the live connection (`peerAdvertisesProtocol`).
+ */
+export const DRP_ROOM_HISTORY_SUMMARY_PROTOCOL = "/ts-drp/room-history-summary/1.0.0" as const;
+
 export const BOOTSTRAP_NODES = [
 	"/dns4/bootstrap1.topology.gg/tcp/443/wss/p2p/16Uiu2HAm4MeUv712cWmXpvGEZ1r1741YoWvsCcmptCza43b7opdK",
 	"/dns4/bootstrap2.topology.gg/tcp/443/wss/p2p/16Uiu2HAmGjAVQyzgTCumpB9TuojKT4LZTBC5HRiZyuwGG9VHodLC",
@@ -732,6 +741,8 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	private _groupPeerChangeHandlers = new Set<GroupPeerChangeHandler>();
 	private _peerConnectionHandlers = new Set<PeerConnectionHandler>();
 	private _peerDisconnectHandlers = new Set<PeerDisconnectHandler>();
+	/** Protocols each connected peer advertised in its last identify on the live connection; cleared on disconnect. */
+	private readonly _identifiedProtocols = new Map<string, ReadonlySet<string>>();
 	private readonly _hostFactory: DRPNetworkHostFactory;
 	private readonly _hostPolicy: DRPNetworkHostPolicy;
 	private readonly _authenticatedPeerBehaviorProvider: DRPNetworkNodeDependencies["authenticatedPeerBehaviorProvider"];
@@ -1606,12 +1617,21 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._node.addEventListener("peer:disconnect", (event: CustomEvent<PeerId>) => {
 			const peerId = event.detail.toString();
 			log.info("::start::peer::disconnect", peerId);
+			// A peer that reconnects identifies again (it may have restarted on another build).
+			this._identifiedProtocols.delete(peerId);
 			this.notifyPeerDisconnect(peerId);
 		});
 
 		this._node.addEventListener("peer:discovery", (e) => log.info("::start::peer::discovery", e.detail));
 
-		this._node.addEventListener("peer:identify", (e) => log.info("::start::peer::identify", e.detail));
+		this._node.addEventListener("peer:identify", (e) => {
+			log.info("::start::peer::identify", e.detail);
+			try {
+				this._identifiedProtocols.set(e.detail.peerId.toString(), new Set(e.detail.protocols));
+			} catch {
+				// Advisory: a peer without a recorded identify is treated as advertising nothing.
+			}
+		});
 
 		this._pubsub.addEventListener("subscription-change", (event) => {
 			for (const subscription of event.detail.subscriptions) {
@@ -2312,6 +2332,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		this._webRtcConfiguration = undefined;
 		this._snapshotIncoming.clear();
 		this._sealEvidenceIncoming = undefined;
+		this._identifiedProtocols.clear();
 		this._peerSelector?.stop();
 		this._peerSelector = undefined;
 		this._connectionAdmission?.stop();
@@ -3330,6 +3351,17 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	}
 
 	/**
+	 * Whether a connected peer advertised a protocol in its identify on the live connection. Never
+	 * remembered past a disconnect: a peer may restart on another build under the same peer id.
+	 * @param peerId - The peer.
+	 * @param protocol - The protocol.
+	 * @returns Whether it advertised it.
+	 */
+	peerAdvertisesProtocol(peerId: string, protocol: string): boolean {
+		return this._identifiedProtocols.get(peerId)?.has(protocol) === true;
+	}
+
+	/**
 	 * Subscribe to genuine remote transport connections.
 	 * @param handler - Handler invoked with the connected peer ID
 	 * @returns A function that removes the handler
@@ -3373,6 +3405,14 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				},
 				{ maxInboundStreams: SNAPSHOT_PROTOCOL_MAX_STREAMS, maxOutboundStreams: SNAPSHOT_PROTOCOL_MAX_STREAMS }
 			);
+		// Capability marker only (identify advertises it): no stream is served on it.
+		await this._node?.handle(
+			DRP_ROOM_HISTORY_SUMMARY_PROTOCOL,
+			(stream): void => {
+				stream.abort(new Error("room history summary capability serves no stream"));
+			},
+			{ maxInboundStreams: 1, maxOutboundStreams: 1 }
+		);
 		await this._node?.handle(
 			SEAL_EVIDENCE_PROTOCOL,
 			async (stream, connection): Promise<void> => {

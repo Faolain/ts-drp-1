@@ -685,4 +685,13 @@ export interface DRPNetworkNode {
 	 * @returns A function that removes the handler
 	 */
 	subscribeToPeerDisconnects?(handler: PeerDisconnectHandler): () => void;
+
+	/**
+	 * Whether a connected peer advertised a protocol in its identify on the live connection (cleared on
+	 * disconnect). Optional: without it no peer is known to advertise anything.
+	 * @param peerId - The peer.
+	 * @param protocol - The protocol.
+	 * @returns Whether it advertised it.
+	 */
+	peerAdvertisesProtocol?(peerId: string, protocol: string): boolean;
 }

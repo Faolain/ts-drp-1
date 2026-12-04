@@ -3286,6 +3286,27 @@ type V3RetainedReplayReadPhase =
 
 interface V3PlaneRegistration {
 	readonly receiveOnly: boolean;
+	/** Track 51 (f): the exact copies (preimage digest and signature) whose authentication this plane
+	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
+	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
+	 * Bounded (FINAL_INGRESS_VERDICT_LIMIT, oldest first out); released with the plane. */
+	finalIngressVerdicts?: Map<string, ExtractAdmittedReceivedVertexFailureReason>;
+	/** Track 51 (f): earlier frontiers of this plane's index, for the retained summary (see
+	 * recordRetainedCheckpoint). Bound to the index they were read from. */
+	retainedCheckpoints?: RetainedCheckpoints;
+	/**
+	 * Track 51 (g): the live journal's row digests by sequence, read once and then extended by the rows
+	 * journaled since (readRetainedUncoveredRows). Bound to the index (one journal scope per index).
+	 * `unindexed` (track 51 i): the sequences of journal rows not in the index when last checked; each row is
+	 * checked once as it is read, and an unindexed one again at each answer until the index holds it.
+	 */
+	retainedJournalDigests?: Readonly<{ index: CausalityIndex; digests: string[]; unindexed: Set<number> }>;
+	/**
+	 * Track 51 (i): per requester, where this plane's last summarized answer to it left off
+	 * (readRetainedUncoveredRows). Bounded (RETAINED_ANSWER_BOUNDARY_LIMIT, oldest out); bound to the index
+	 * and to the kept digests.
+	 */
+	retainedAnswerBoundaries?: Map<string, RetainedAnswerBoundary>;
 	snapshotReadiness?: Readonly<{
 		readonly owner: SnapshotQuarantineStore<SnapshotVerificationReceipt>;
 		read(): Promise<SnapshotRecoveryOwnerStatus>;
@@ -8797,6 +8818,7 @@ async function handleV3IngressWithSource(
 			return false;
 		}
 		registration.epochBytes = updatedEpochBytes;
+		recordRetainedCheckpoint(registration);
 	} catch {
 		if (reservation !== undefined) registration.operationAdmissionHalted = true;
 		ingressFailureLog("graph-rejected");
@@ -8899,6 +8921,29 @@ function captureV3Ingress(
 	return ObjectFreeze({ exactWireBytes, sender, transport });
 }
 
+// Track 51 (f): one plane's final-verdict memo. A re-offer of a refused copy costs a map lookup;
+// an entry is two hex digests and a short reason (under 256 bytes), so the memo stays under 256 KiB.
+const FINAL_INGRESS_VERDICT_LIMIT = 1024;
+
+function finalIngressVerdictKey(preimageDigest: string, signature: Uint8Array): string | undefined {
+	const signatureHex = lowerHexDigest(signature);
+	return signatureHex === undefined ? undefined : `${preimageDigest}:${signatureHex}`;
+}
+
+function rememberFinalIngressVerdict(
+	registration: V3PlaneRegistration,
+	key: string | undefined,
+	reason: ExtractAdmittedReceivedVertexFailureReason
+): void {
+	if (key === undefined) return;
+	const verdicts = (registration.finalIngressVerdicts ??= new IntrinsicMap<string, ExtractAdmittedReceivedVertexFailureReason>());
+	if (verdicts.size >= FINAL_INGRESS_VERDICT_LIMIT) {
+		const oldest = verdicts.keys().next();
+		if (oldest.done !== true) verdicts.delete(oldest.value);
+	}
+	verdicts.set(key, reason);
+}
+
 async function authenticateV3Ingress(
 	registration: V3PlaneRegistration,
 	captured: CapturedV3Ingress,
@@ -8955,6 +9000,22 @@ async function authenticateV3Ingress(
 			ingressFailureLog("envelope-rejected");
 			return;
 		}
+		// Track 51 (f): a copy whose verdict this plane already reached costs one hash, never the signature
+		// check, the journal or admission again. The index holds every row the plane admitted, keyed by this
+		// exact preimage digest (which binds the anchor): such a copy can only end as the admitted path ends
+		// it (no state change but releasing a held copy of the row). The memo answers an exact copy whose
+		// authentication this plane refused with the same refusal.
+		const preimageDigest = lowerHexDigest(digestReceivedVertexPreimage(receivedCanonicalPreimageBytes));
+		if (preimageDigest !== undefined && registration.index.has(preimageDigest)) {
+			releasePendingIngress(registration, preimageDigest);
+			return;
+		}
+		const verdictKey = preimageDigest === undefined ? undefined : finalIngressVerdictKey(preimageDigest, signature);
+		const knownVerdict = verdictKey === undefined ? undefined : registration.finalIngressVerdicts?.get(verdictKey);
+		if (knownVerdict !== undefined) {
+			ingressFailureLog(knownVerdict);
+			return;
+		}
 		let extracted;
 		const retained: RetainedCloseSignedAdmissionCapture = {};
 		try {
@@ -8971,6 +9032,7 @@ async function authenticateV3Ingress(
 			return;
 		}
 		if (!extracted.ok) {
+			rememberFinalIngressVerdict(registration, verdictKey, extracted.reason);
 			ingressFailureLog(extracted.reason);
 			return;
 		}
@@ -18052,6 +18114,7 @@ async function finishCommittedLocalVertex(
 		const outcome = registration.index.append(authenticated.digest, authenticated.vertex, authenticated.byteCharge);
 		if (outcome !== undefined) return committedFailure("graph-rejected", "v3 local issue graph is at capacity");
 		registration.epochBytes = updatedEpochBytes;
+		recordRetainedCheckpoint(registration);
 	} catch {
 		return committedFailure("graph-rejected", "v3 local issue graph append failed");
 	}
@@ -21279,6 +21342,222 @@ function retainedReplayRowBytes(row: SnapshottedJournalRow): number {
 	);
 }
 
+/** Journal rows per native page read (the native page bound is 1-128). */
+const RETAINED_JOURNAL_PAGE = 128;
+
+/**
+ * Track 51 (i): one requester's boundary. `upTo` is the journal length at the last summarized answer to it,
+ * `owed` the sequences below `upTo` that answer left owed (ascending), `known` the summary heads known here
+ * then. Rows a cover covers stay covered under a later cover that covers `known` (a cover is closed under
+ * the index's ancestry), so the next answer checks only `owed` and the rows journaled since.
+ */
+interface RetainedAnswerBoundary {
+	readonly index: CausalityIndex;
+	readonly digests: readonly string[];
+	readonly upTo: number;
+	readonly owed: readonly number[];
+	readonly known: readonly string[];
+}
+
+/** Requesters whose boundary a plane keeps (each entry: two counts, a few heads and its owed sequences). */
+const RETAINED_ANSWER_BOUNDARY_LIMIT = 64;
+
+type RetainedCoverLookupObserver = (lookups: number, detail: Readonly<{ reads: number; full: boolean }>) => void;
+let retainedCoverLookupObserver: RetainedCoverLookupObserver | undefined;
+
+/**
+ * Measurement seam for count-based cost tests: the index lookups each summarized answer makes, reported once
+ * per answer, with how many of them were for the rows journaled since the plane's last answer (`reads`: each
+ * row once per plane, whoever asks) and whether the answer checked every kept digest (`full`: no boundary
+ * for this requester, or its summary no longer covers what it covered). Never authority.
+ * @param observer - Receives each answer's lookups; undefined stops observing.
+ */
+export function observeV3RetainedCoverLookups(observer: RetainedCoverLookupObserver | undefined): void {
+	retainedCoverLookupObserver = observer;
+}
+
+/**
+ * Track 51 (i): the sequences a summarized answer owes, from the requester's boundary when it still holds:
+ * the boundary is this index's and these digests', and the new cover covers every head the last one knew
+ * (a requester never un-admits a row; one that lost its storage covers less, and is scanned in full).
+ * Otherwise every kept digest is checked. A requester holding every frontier row here (`same`) is owed only
+ * the journal rows the index does not hold, whatever its boundary. The boundary is then moved to the
+ * journal's end.
+ * @param registration - The answering plane.
+ * @param cover - The requester's summary cover.
+ * @param targetPeerId - The requester.
+ * @param digests - The journal's row digests by sequence (the kept array).
+ * @param unindexed - The kept sequences of journal rows not in the index (pruned here).
+ * @param readLookups - Index lookups already made for the rows read since the last answer.
+ * @returns The owed sequences, ascending.
+ */
+function retainedOwedSequences(
+	registration: V3PlaneRegistration,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
+	targetPeerId: string,
+	digests: readonly string[],
+	unindexed: Set<number>,
+	readLookups: number
+): number[] {
+	const index = registration.index;
+	let lookups = readLookups;
+	const covered = (digest: string): boolean => {
+		lookups++;
+		return cover.covered(digest);
+	};
+	const boundaries = (registration.retainedAnswerBoundaries ??= new IntrinsicMap<string, RetainedAnswerBoundary>());
+	const previous = boundaries.get(targetPeerId);
+	// A head the new summary still lists is covered by it (it is one of its heads): only the heads it dropped
+	// (its frontier moved past them, or a checkpoint rotated out) need an ancestry lookup.
+	const listed = new IntrinsicSet<string>(cover.known);
+	const reuse =
+		!cover.same &&
+		previous !== undefined &&
+		previous.index === index &&
+		previous.digests === digests &&
+		previous.upTo <= digests.length &&
+		previous.known.every((head) => listed.has(head) || covered(head));
+	const sequences: number[] = [];
+	if (cover.same) {
+		// The requester holds every frontier row here, so every row admitted here: it is owed exactly the
+		// journal rows the index does not hold (kept per plane, not per requester).
+		for (const sequence of unindexed) {
+			lookups++;
+			if (index.has(digests[sequence] as string)) unindexed.delete(sequence);
+			else sequences.push(sequence);
+		}
+		sequences.sort((left, right) => left - right);
+	} else {
+		if (reuse) {
+			for (const sequence of previous.owed) if (!covered(digests[sequence] as string)) sequences.push(sequence);
+		}
+		for (let sequence = reuse ? previous.upTo : 0; sequence < digests.length; sequence++)
+			if (!covered(digests[sequence] as string)) sequences.push(sequence);
+	}
+	boundaries.delete(targetPeerId);
+	if (boundaries.size >= RETAINED_ANSWER_BOUNDARY_LIMIT) {
+		const oldest = boundaries.keys().next();
+		if (oldest.done !== true) boundaries.delete(oldest.value);
+	}
+	boundaries.set(
+		targetPeerId,
+		ObjectFreeze({ index, digests, upTo: digests.length, owed: ObjectFreeze(sequences.slice()), known: cover.known })
+	);
+	retainedCoverLookupObserver?.(lookups, { reads: readLookups, full: !cover.same && !reuse });
+	return sequences;
+}
+
+/**
+ * Track 51 (g): the journal rows a summarized answer owes, read by sequence. The journal's digests by
+ * sequence are kept (bound to the index) and extended by the rows journaled since the last answer; a row is
+ * owed when the requester's summary does not cover it. Only those rows are read, run by run (a run of
+ * consecutive sequences is one page from `afterSequence: start - 1`), each checked against its kept digest.
+ * The answer's native reads scale with the rows journaled since and the rows owed, not the journal; so do its
+ * cover lookups (retainedOwedSequences: the requester's boundary).
+ * @param registration - The answering plane.
+ * @param cover - The requester's summary cover.
+ * @param targetPeerId - The requester (its boundary).
+ * @returns A cursor holding exactly the owed rows (at their sequences) and those sequences in order, or
+ * undefined when unsure (a failed, changed or oversized read): the caller walks the journal instead.
+ */
+async function readRetainedUncoveredRows(
+	registration: V3PlaneRegistration,
+	cover: Readonly<{ covered(digest: string): boolean; known: readonly string[]; same: boolean }>,
+	targetPeerId: string
+): Promise<Readonly<{ cursor: RetainedReplayCursor; sequences: readonly number[] }> | undefined> {
+	if (!currentRegistration(registration)) return undefined;
+	const index = registration.index;
+	const scope = liveJournalScope(registration.payload);
+	try {
+		const readiness = await registration.liveJournalStore.readiness({ scope });
+		if (
+			!readiness.ok ||
+			!readiness.ready ||
+			!sameLiveJournalScope(readiness.scope, scope) ||
+			!NumberIsSafeInteger(readiness.rowCount) ||
+			readiness.rowCount < 0 ||
+			readiness.rowCount > registration.payload.parameters.maxEpochVertices
+		)
+			return undefined;
+		const rowCount = readiness.rowCount;
+		const snapshot = readiness.snapshot;
+		const previous = registration.retainedJournalDigests;
+		const kept = previous?.index === index && previous.digests.length <= rowCount ? previous : undefined;
+		const digests = kept?.digests ?? [];
+		const unindexed = kept?.unindexed ?? new IntrinsicSet<number>();
+		registration.retainedJournalDigests = ObjectFreeze({ index, digests, unindexed });
+		let indexLookups = 0;
+		while (digests.length < rowCount) {
+			const page = await registration.liveJournalStore.readPage({
+				afterSequence: digests.length === 0 ? null : digests.length - 1,
+				limit: Math.min(RETAINED_JOURNAL_PAGE, rowCount - digests.length),
+				scope,
+				snapshot,
+			});
+			if (
+				!currentRegistration(registration) ||
+				registration.index !== index ||
+				!page.ok ||
+				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
+				page.rows.length === 0
+			)
+				return undefined;
+			for (const value of page.rows) {
+				if (digests.length >= rowCount) break;
+				const row = journalRowSnapshot(value, scope, digests.length);
+				if (row === undefined) return undefined;
+				indexLookups++;
+				if (!index.has(row.vertexDigest)) unindexed.add(digests.length);
+				digests.push(row.vertexDigest);
+			}
+		}
+		const sequences = retainedOwedSequences(registration, cover, targetPeerId, digests, unindexed, indexLookups);
+		const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
+		const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
+		const rows: SnapshottedJournalRow[] = [];
+		let bytes = 0;
+		for (let position = 0; position < sequences.length; ) {
+			const start = sequences[position] as number;
+			let length = 1;
+			while (
+				position + length < sequences.length &&
+				sequences[position + length] === start + length &&
+				length < RETAINED_JOURNAL_PAGE
+			)
+				length++;
+			position += length;
+			const page = await registration.liveJournalStore.readPage({
+				afterSequence: start === 0 ? null : start - 1,
+				limit: length,
+				scope,
+				snapshot,
+			});
+			if (
+				!currentRegistration(registration) ||
+				!page.ok ||
+				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
+				page.rows.length !== length
+			)
+				return undefined;
+			for (let offset = 0; offset < length; offset++) {
+				const sequence = start + offset;
+				const row = journalRowSnapshot(page.rows[offset], scope, sequence, maxBytes - bytes);
+				if (row === undefined || row.vertexDigest !== digests[sequence]) return undefined;
+				const size = retainedReplayRowBytes(row);
+				if (size > maxBytes - bytes) return undefined;
+				rows[sequence] = row;
+				bytes += size;
+			}
+		}
+		return ObjectFreeze({
+			cursor: { prefix: { scope, snapshot, rows, bytes }, rowCount },
+			sequences: ObjectFreeze(sequences),
+		});
+	} catch {
+		return undefined;
+	}
+}
+
 async function prepareRetainedReplay(
 	registration: V3PlaneRegistration
 ): Promise<Readonly<{ ok: true; cursor: RetainedReplayCursor }> | V3EgressResult> {
@@ -21462,9 +21741,14 @@ async function readRetainedNativeSource(registration: V3PlaneRegistration,
 async function republishRetained(
 	registration: V3PlaneRegistration,
 	targetPeerId: string | undefined,
-	signal: AbortSignal
+	signal: AbortSignal,
+	summary?: V3RetainedSummary
 ): Promise<V3EgressResult> {
 	const egressOwner = egressAdmissionOwner(registration);
+	// Track 51 (f): a targeted answer to a summarized request re-offers only rows the requester can still
+	// admit (same anchor, not among its admitted rows). A skipped row costs no native read, custody,
+	// authentication, encode or send; the per-row cost scales with what the requester lacks.
+	const cover = targetPeerId === undefined || summary === undefined ? undefined : retainedSummaryCover(registration, summary);
 	const telemetry = (registration.retainedReplayTelemetry ??= {
 		bufferedRows: 0,
 		bufferedBytes: 0,
@@ -21576,13 +21860,28 @@ async function republishRetained(
 		if (published !== true) return egressFailure("publish-failed", "v3 retained publication failed");
 		return egressSuccess("published");
 	};
-	const prepared = await read(() => prepareRetainedReplay(registration));
-	if (!("cursor" in prepared)) return prepared;
+	// Track 51 (g): a summarized answer reads only the journal rows the requester's summary does not cover,
+	// by sequence (the journal's digests are kept and extended by the rows journaled since). Unsure (a
+	// failed or changed read): the journal prefix is walked as before, skipping covered rows.
+	const owed =
+		cover === undefined || cover.wholeJournal
+			? undefined
+			: await read(() => readRetainedUncoveredRows(registration, cover, targetPeerId as string));
+	const prepared =
+		cover?.wholeJournal === true || owed !== undefined
+			? undefined
+			: await read(() => prepareRetainedReplay(registration));
+	if (prepared !== undefined && !("cursor" in prepared)) return prepared;
 	// Only one shared immutable row DATA prefix survives a turn. Each stream
 	// authenticates its next row under fresh custody, then releases the FIFO and
 	// all native reservations before awaiting its physical network send.
-	const cursor = prepared.cursor;
-	for (let sequence = 0; sequence < cursor.rowCount; sequence++) {
+	const cursor = owed?.cursor ?? prepared?.cursor;
+	const sequences: Iterable<number> =
+		owed?.sequences ?? (cursor === undefined ? [] : Array.from({ length: cursor.rowCount }, (_, sequence) => sequence));
+	for (const sequence of sequences) {
+		if (cursor === undefined) break;
+		const rowDigest = cursor.prefix.rows[sequence]?.vertexDigest;
+		if (owed === undefined && cover !== undefined && rowDigest !== undefined && cover.covered(rowDigest)) continue;
 		let captured: Awaited<ReturnType<typeof readRetainedReplayMessage>> | undefined = await read(() =>
 			readRetainedReplayMessage(registration, cursor, sequence)
 		);
@@ -21601,6 +21900,7 @@ async function republishRetained(
 		if (source === undefined) continue;
 		const digest = lowerHexDigest(source.digest);
 		if (digest === undefined) return egressFailure("record-rejected", "v3 retained source digest is invalid");
+		if (cover !== undefined && cover.covered(digest)) continue;
 		const sent = transmit({...source, digest});
 		source = undefined;
 		const result = await sent;
@@ -21624,7 +21924,7 @@ async function republishRetained(
 	return read(() =>
 		Promise.resolve(
 			currentRegistration(registration)
-				? egressSuccess(prepared.cursor.rowCount === 0 && !sourcePublished ? "empty" : "published")
+				? egressSuccess((cursor?.rowCount ?? 0) === 0 && !sourcePublished ? "empty" : "published")
 				: egressFailure("not-active", "v3 plane is not active")
 		)
 	);
@@ -21716,7 +22016,11 @@ function enqueueRebaseCompletion(
 	});
 }
 
-function enqueueRetainedPublication(registration: V3PlaneRegistration, targetPeerId?: string): Promise<V3EgressResult> {
+function enqueueRetainedPublication(
+	registration: V3PlaneRegistration,
+	targetPeerId?: string,
+	summary?: V3RetainedSummary
+): Promise<V3EgressResult> {
 	const selector = targetPeerId === undefined ? "retained" : `retained:${targetPeerId}`;
 	const existing = registration.replayableEgress?.get(selector);
 	if (existing !== undefined && existing.broadcast?.accepting !== false) {
@@ -21766,7 +22070,7 @@ function enqueueRetainedPublication(registration: V3PlaneRegistration, targetPee
 		for (;;) {
 			let outcome: V3EgressResult;
 			try {
-				outcome = await republishRetained(registration, targetPeerId, controller.signal);
+				outcome = await republishRetained(registration, targetPeerId, controller.signal, summary);
 			} catch {
 				outcome = fail();
 			}
@@ -27843,7 +28147,11 @@ export function routeV3RetainedIngress(handle: V3PlaneHandle, message: Message):
  * @param targetPeerId Connected peer that requested retained history.
  * @returns The bounded publication result.
  */
-export function republishV3RetainedTo(handle: V3PlaneHandle, targetPeerId: string): Promise<V3EgressResult> {
+export function republishV3RetainedTo(
+	handle: V3PlaneHandle,
+	targetPeerId: string,
+	summary?: V3RetainedSummary
+): Promise<V3EgressResult> {
 	const registration = v3HandleRegistrations.get(handle);
 	if (
 		registration === undefined ||
@@ -27857,7 +28165,166 @@ export function republishV3RetainedTo(handle: V3PlaneHandle, targetPeerId: strin
 	) {
 		return Promise.resolve(egressFailure("not-active", "v3 retained target is unavailable"));
 	}
-	return enqueueRetainedPublication(registration, targetPeerId);
+	return enqueueRetainedPublication(registration, targetPeerId, copiedRetainedSummary(summary));
+}
+
+/**
+ * Track 51 (f): what a peer's live plane holds, sent with its retained-history request so the answer
+ * re-offers only rows it can still admit. `anchor` is the plane's anchor digest: every row of another
+ * anchor is refused there for good. `heads` are rows the plane admitted: its current frontier first, then
+ * the frontiers it had earlier (its checkpoints). The plane holds every head and its ancestors, because a
+ * row is admitted only after its dependencies; the current frontier alone resolves to all it holds.
+ */
+export interface V3RetainedSummary {
+	readonly anchor: string;
+	readonly heads: readonly string[];
+}
+
+/** A frontier wider than this is not summarized: the request asks for the full journal, as before. */
+export const V3_RETAINED_SUMMARY_MAX_HEADS = 64;
+
+const LOWER_HEX_DIGEST = /^[0-9a-f]{64}$/u;
+
+interface RetainedCheckpoint {
+	/** The index size (admitted rows, anchor included) when this frontier was current. */
+	readonly count: number;
+	readonly tips: readonly string[];
+}
+
+interface RetainedCheckpoints {
+	readonly index: CausalityIndex;
+	readonly list: readonly RetainedCheckpoint[];
+}
+
+/**
+ * Whether the checkpoint taken at admission `count` is kept once the index holds `size` rows. A count's
+ * lowest set bit is its spacing: kept while younger than twice that. Two checkpoints per spacing (1, 2, 4,
+ * ...) remain, about 2·log2(size) in all, and for any age w at least one is between w and 4w admissions old.
+ * @param count - The checkpoint's admission count (at least 1: the anchor).
+ * @param size - The index size now.
+ * @returns Whether it is kept.
+ */
+function keepRetainedCheckpoint(count: number, size: number): boolean {
+	return size - count < 2 * (count & -count);
+}
+
+/**
+ * Track 51 (f): record the frontier after an admission. A peer that lacks a requester's current frontier
+ * (the requester admitted rows it lacks) cannot resolve it, so the requester's summary also carries
+ * earlier frontiers: one from before the first row the answering peer lacks resolves there, and the
+ * answer re-offers fewer than 4w rows the requester holds, w its admissions since that row, never its
+ * history. Constant work per admission (a filter of about 2·log2(size) entries and the frontier copy).
+ * @param registration - The plane that admitted a row.
+ */
+function recordRetainedCheckpoint(registration: V3PlaneRegistration): void {
+	const index = registration.index;
+	const size = index.size;
+	const previous = registration.retainedCheckpoints;
+	const current = previous?.index === index ? previous : undefined;
+	const list = current?.list.filter((checkpoint) => keepRetainedCheckpoint(checkpoint.count, size)) ?? [];
+	list.push(ObjectFreeze({ count: size, tips: index.tips() }));
+	registration.retainedCheckpoints = { index, list };
+}
+
+/**
+ * The summary heads of a plane: its frontier, then its checkpoints newest first, at most
+ * V3_RETAINED_SUMMARY_MAX_HEADS (a frontier wider than that is not summarized).
+ * @param registration - The plane.
+ * @returns The heads, or undefined.
+ */
+function retainedSummaryHeads(registration: V3PlaneRegistration): readonly string[] | undefined {
+	const tips = registration.index.tips();
+	if (tips.length === 0 || tips.length > V3_RETAINED_SUMMARY_MAX_HEADS) return undefined;
+	const heads = new Set(tips);
+	const checkpoints = registration.retainedCheckpoints;
+	if (checkpoints?.index === registration.index) {
+		for (let position = checkpoints.list.length - 1; position >= 0; position--) {
+			for (const tip of (checkpoints.list[position] as RetainedCheckpoint).tips) {
+				if (heads.size >= V3_RETAINED_SUMMARY_MAX_HEADS) return [...heads];
+				heads.add(tip);
+			}
+		}
+	}
+	return [...heads];
+}
+
+function copiedRetainedSummary(summary: unknown): V3RetainedSummary | undefined {
+	if (summary === undefined || summary === null || typeof summary !== "object") return undefined;
+	const anchor: unknown = Reflect.get(summary, "anchor"), heads: unknown = Reflect.get(summary, "heads");
+	if (typeof anchor !== "string" || !LOWER_HEX_DIGEST.test(anchor) || !ArrayIsArray(heads)) return undefined;
+	if (heads.length === 0 || heads.length > V3_RETAINED_SUMMARY_MAX_HEADS) return undefined;
+	const copied: string[] = [];
+	for (const head of heads) {
+		if (typeof head !== "string" || !LOWER_HEX_DIGEST.test(head)) return undefined;
+		copied.push(head);
+	}
+	return ObjectFreeze({ anchor, heads: ObjectFreeze(copied) });
+}
+
+/**
+ * This plane's retained summary, for a retained-history request it sends.
+ * @param handle - The active plane.
+ * @returns Its anchor and frontier, or undefined (no current plane, or a frontier too wide to summarize).
+ */
+export function readV3RetainedSummary(handle: V3PlaneHandle): V3RetainedSummary | undefined {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed")
+		return undefined;
+	const heads = retainedSummaryHeads(registration);
+	if (heads === undefined) return undefined;
+	return copiedRetainedSummary({ anchor: registration.payload.provenance.anchorDigest, heads });
+}
+
+/**
+ * Whether this plane already holds every row the summarizing peer holds. False only when both planes
+ * share an anchor and one of the peer's heads is not admitted here: the peer then has rows this plane
+ * lacks, and is asked for them with this plane's own summary.
+ * @param handle - The active plane.
+ * @param summary - The requesting peer's summary.
+ * @returns Whether nothing is to be asked back.
+ */
+export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3RetainedSummary): boolean {
+	const registration = v3HandleRegistrations.get(handle);
+	const copied = copiedRetainedSummary(summary);
+	if (registration === undefined || !currentRegistration(registration) || copied === undefined) return true;
+	if (copied.anchor !== registration.payload.provenance.anchorDigest) return true;
+	return copied.heads.every((head) => registration.index.has(head));
+}
+
+/**
+ * The rows a retained answer skips for a requester's summary. Journal rows of this plane are anchored
+ * to it: a requester on another anchor refuses each for good, so the journal is skipped whole. On the same
+ * anchor a row is skipped when the requester admitted it: it is one of the requester's heads known
+ * here or an ancestor of one (the index's exact ancestry). A head unknown here covers nothing here
+ * (it is asked back); the requester's earlier checkpoints, admitted here, cover what it held then.
+ * Rows the requester holds only as pending, or dropped, stay in the answer.
+ * @param registration - The answering plane.
+ * @param summary - The requester's summary.
+ * @returns The skip rule.
+ */
+function retainedSummaryCover(
+	registration: V3PlaneRegistration,
+	summary: V3RetainedSummary
+): Readonly<{ wholeJournal: boolean; covered(digest: string): boolean; known: readonly string[]; same: boolean }> {
+	// wholeJournal: every journal row is skipped (the journal is not read at all). The retained sources
+	// (a bounded set of this author's unpublished original pairs, issued under earlier anchors) are
+	// still offered as before.
+	if (summary.anchor !== registration.payload.provenance.anchorDigest)
+		return ObjectFreeze({ wholeJournal: true, covered: () => false, known: ObjectFreeze([]), same: false });
+	const index = registration.index;
+	const known = ObjectFreeze(summary.heads.filter((head) => index.has(head)));
+	const tips = index.tips();
+	// Every frontier row of this plane is one the requester holds: it holds every row admitted here.
+	const same = tips.every((tip) => known.includes(tip));
+	return ObjectFreeze({
+		wholeJournal: false,
+		known,
+		same,
+		// Only a row admitted here can be one the requester admitted (a retained source not yet in this
+		// plane's index is always re-offered).
+		covered: (digest: string): boolean =>
+			index.has(digest) && (same || known.some((head) => head === digest || index.isAncestor(digest, head))),
+	});
 }
 
 /** Position metadata, not portable authorization or a native reservation. */

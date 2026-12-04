@@ -99,8 +99,11 @@ import {
 	type V3UnresolvedAcceptedWork,
 	readV3ApplicationProjectionOrder,
 	recoverV3LiveReplica,
+	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
+	type V3RetainedSummary,
+	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
 	speculateV3IngressVertex,
@@ -699,7 +702,15 @@ export interface V3RoomTransport {
 		liveHandler: (message: Message) => void,
 		retainedHandler: (message: Message) => void
 	): void;
-	setRetainedPublisher(publisher: (targetPeerId?: string) => Promise<void>): void;
+	setRetainedPublisher(publisher: (targetPeerId?: string, summary?: V3RetainedSummary) => Promise<void>): void;
+	/**
+	 * Optional (track 51 f): this room's retained summary, which the transport sends with each
+	 * retained-history request it makes (`read`), and whether this room already holds every row a
+	 * requesting peer's summary says that peer holds (`held`; false asks that peer back).
+	 */
+	setRetainedSummary?(
+		provider: Readonly<{ read(): V3RetainedSummary | undefined; held(summary: V3RetainedSummary): boolean }>
+	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
 		provider: () =>
@@ -6333,7 +6344,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			unbindCreatorSupersession = bindV3CreatorSupersession(openedTransport.networkNode, activeHandle.topic, (vertex) =>
 				onSupersededVertex(vertex)
 			);
-		const republishRetainedHistory = async (targetPeerId: string | undefined): Promise<void> => {
+		const republishRetainedHistory = async (
+			targetPeerId: string | undefined,
+			summary?: V3RetainedSummary
+		): Promise<void> => {
 			assertSessionOpen();
 			if (terminalFailure !== undefined) throw terminalFailure;
 			if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
@@ -6341,7 +6355,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const result =
 				targetPeerId === undefined
 					? await plane.republishRetained()
-					: await republishV3RetainedTo(plane, targetPeerId);
+					: await republishV3RetainedTo(plane, targetPeerId, summary);
 			if (result.ok) return;
 			// An orderly close cancels a retained publication still in flight: it revokes
 			// this transport synchronously, then retires the plane. A send that revocation
@@ -6360,9 +6374,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return;
 			throw new TypeError(`v3 room retained publication failed: ${result.kind}`);
 		};
-		openedTransport.setRetainedPublisher((targetPeerId) => {
+		openedTransport.setRetainedPublisher((targetPeerId, summary) => {
 			const held = startupGossipRepublicationBarrier;
-			if (targetPeerId !== undefined || held === undefined) return republishRetainedHistory(targetPeerId);
+			if (targetPeerId !== undefined || held === undefined) return republishRetainedHistory(targetPeerId, summary);
 			// One gossip republication after the settlement creator's startup barrier answers every
 			// one asked for before it: at most one is held (G21).
 			heldStartupGossipRepublication ??= held.then(() => {
@@ -6370,6 +6384,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return republishRetainedHistory(undefined);
 			});
 			return heldStartupGossipRepublication;
+		});
+		// Track 51 (f): the live plane's anchor and frontier go with this room's retained requests, so an
+		// answer re-offers only rows this room can still admit; a requester holding rows this room lacks is
+		// asked back with this room's summary. Read at each request: the active plane changes per epoch.
+		openedTransport.setRetainedSummary?.({
+			read: () => (closed || activeHandle === undefined ? undefined : readV3RetainedSummary(activeHandle)),
+			held: (summary) => closed || activeHandle === undefined || v3RetainedSummaryHeld(activeHandle, summary),
 		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
