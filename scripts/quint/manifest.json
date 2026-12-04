@@ -11987,7 +11987,8 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safety",
+								"exactCarried"
 							],
 							"witnesses": [
 								"carriedAdmitted",
@@ -12075,6 +12076,83 @@
 							],
 							"maxSteps": 12,
 							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDrop",
+							"invariants": [
+								"visibility"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepAdmitEarly",
+							"invariants": [
+								"noEarlyAdmit"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnbounded",
+							"invariants": [
+								"bounded"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReofferLate",
+							"invariants": [
+								"order"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReofferTwice",
+							"invariants": [
+								"exactlyOnce"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSilent",
+							"invariants": [
+								"noLoss"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSilentRevoke",
+							"invariants": [
+								"noLoss"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
 							"timeoutMs": 3600000
 						}
 					]
