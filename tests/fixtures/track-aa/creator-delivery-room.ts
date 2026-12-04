@@ -167,6 +167,14 @@ export interface RoomOptions {
 	onIngressCapacityRefusal?(reason: string): void;
 	/** Extra session options for every opened peer (measurement harnesses, e.g. the scheduled lull). */
 	readonly sessionOptions?: Readonly<{ recoveryPoolScheduledLull?: boolean }>;
+	/**
+	 * Harness control: wraps the retained publisher a peer's room installs on its transport (the room
+	 * network calls it for its open-time retained schedule and for each history request it answers).
+	 */
+	retainedPublisher?(
+		index: number,
+		publisher: (targetPeerId?: string) => Promise<void>
+	): (targetPeerId?: string) => Promise<void>;
 }
 
 /**
@@ -296,8 +304,16 @@ export async function creatorDeliveryRoom(options: RoomOptions = {}) {
 					() => Promise.resolve(),
 					() => undefined
 				);
-				ports.set(index, port);
-				return port;
+				const wrap = options.retainedPublisher;
+				const opened: NodeRoomNetworkPort =
+					wrap === undefined
+						? port
+						: {
+								...port,
+								setRetainedPublisher: (publisher) => port.setRetainedPublisher(wrap(index, publisher)),
+							};
+				ports.set(index, opened);
+				return opened;
 			},
 			...(options.sessionOptions as object | undefined),
 		};
