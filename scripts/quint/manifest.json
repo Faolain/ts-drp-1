@@ -12380,6 +12380,85 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/creator-crash-admission-accounting.qnt",
+			"modules": [
+				{
+					"main": "creatorCrashAdmissionAccounting",
+					"step": "step",
+					"tests": [
+						"badDoubleCountsTest",
+						"badInflightTest",
+						"badReplayTest",
+						"fixedCatchesDoubleTest",
+						"fixedCatchesLoseTest",
+						"fixedCommittedInflightTest",
+						"fixedInflightTest",
+						"fixedReplayTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someFinishedOk",
+								"someReplayCounted",
+								"someInflightUnsigned",
+								"someCommittedInflightLands"
+							],
+							"samples": 3000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "hold",
+							"init": "initDouble",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someCaught"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "hold",
+							"init": "initLose",
+							"invariants": [
+								"all_"
+							],
+							"witnesses": [
+								"someCaught"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initBad",
+							"invariants": [
+								"oracleSound"
+							],
+							"samples": 1000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"all_"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
