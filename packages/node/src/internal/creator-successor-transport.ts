@@ -283,7 +283,8 @@ function refusalOf(
  * How long a member's serving session may sit idle (no request from it, nothing served to it) before a
  * new requester meeting a full session table may take its place. A member pulls its chunks back to
  * back right after its material, and its own reads time out after SNAPSHOT_PULL_INACTIVITY_MS, so a
- * session idle this long has ended or failed on the member's side. An active session is never evicted.
+ * session idle this long has ended or failed on the member's side. An active session is never evicted
+ * unless every chunk has already been served to it (decision row 150).
  */
 export const CREATOR_MATERIAL_SESSION_IDLE_MS = SNAPSHOT_PULL_INACTIVITY_MS;
 
@@ -314,9 +315,9 @@ export function createCreatorSuccessorMaterialServer(
 		departed?(scope: CreatorSuccessorDepartedScope):
 			CreatorSuccessorDepartedCarrier | undefined | Promise<CreatorSuccessorDepartedCarrier | undefined>;
 		/**
-		 * The served snapshot's chunk count: a member's serving session ends once every chunk has been
-		 * served to it (see served). Without it a session ends only by its deadline, idleness or a
-		 * disconnect.
+		 * The served snapshot's chunk count: once every chunk has been served to a member its session is
+		 * complete (see served) and a new requester may take its place at once. Without it a session
+		 * gives way only by its deadline, idleness or a disconnect.
 		 */
 		chunkCount?: number;
 		/** Milliseconds clock for session deadlines and idleness (tests); default performance.now. */
@@ -330,10 +331,14 @@ export function createCreatorSuccessorMaterialServer(
 }> {
 	// One serving session per member: opened by its material response, it authorizes that member's
 	// manifest and chunk pulls. SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS bounds the CONCURRENT sessions, not
-	// the members served in an epoch: a session ends (and frees its place) when every chunk has been
-	// served to the member, when its pull deadline (SNAPSHOT_PULL_TOTAL_MS from the material
-	// response) passes, or when the member disconnects. Only a new requester meeting a full table may
-	// evict a session, and only one idle (no request, nothing served) for CREATOR_MATERIAL_SESSION_IDLE_MS.
+	// the members served in an epoch: a session ends when its pull deadline (SNAPSHOT_PULL_TOTAL_MS
+	// from the material response) passes or the member disconnects, and a new requester meeting a full
+	// table may take the place of a complete session (every chunk served to it) at once, else of one
+	// idle (no request, nothing served) for CREATOR_MATERIAL_SESSION_IDLE_MS. Decision row 150: a
+	// complete session keeps authorizing its member until then. Served is this owner's write and
+	// close, not the member's receipt: a member whose last chunk read failed asks for it again within
+	// the same pull, and a member may ask for the manifest again; ending the session at completion
+	// refused both although nothing needed its place.
 	const clock = input.clock ?? ((): number => performance.now());
 	const chunkCount =
 		input.chunkCount !== undefined && Number.isSafeInteger(input.chunkCount) && input.chunkCount > 0
@@ -398,22 +403,33 @@ export function createCreatorSuccessorMaterialServer(
 				return true;
 			}
 			// Routing possession is transient and bounded by the existing transfer session ceiling, counted
-			// in concurrent sessions. A full table admits a new requester only in place of an idle session
-			// (the least recently active); otherwise it is refused and retries by itself (row 61 pacing).
+			// in concurrent sessions. A full table admits a new requester only in place of a complete
+			// session, else an idle one (the least recently active of either); otherwise it is refused and
+			// retries by itself (row 61 pacing).
 			const now = clock();
 			const connected = new Set(input.connectedPeers());
 			prune(now, connected);
 			if (!connected.has(stream.peerId)) throw new TypeError("creator material requester disconnected");
 			if (!sessions.has(stream.peerId) && sessions.size >= SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS) {
-				let idlest: string | undefined;
-				let idlestAt = Infinity;
-				for (const [peer, session] of sessions)
-					if (now - session.activeAt >= CREATOR_MATERIAL_SESSION_IDLE_MS && session.activeAt < idlestAt) {
-						idlest = peer;
-						idlestAt = session.activeAt;
+				let victim: string | undefined;
+				let victimRank = 0;
+				let victimAt = Infinity;
+				for (const [peer, session] of sessions) {
+					// 2: complete (every chunk served); 1: idle; 0: active and incomplete, never evicted.
+					const rank =
+						chunkCount !== undefined && session.served.size >= chunkCount
+							? 2
+							: now - session.activeAt >= CREATOR_MATERIAL_SESSION_IDLE_MS
+								? 1
+								: 0;
+					if (rank > victimRank || (rank > 0 && rank === victimRank && session.activeAt < victimAt)) {
+						victim = peer;
+						victimRank = rank;
+						victimAt = session.activeAt;
 					}
-				if (idlest === undefined) throw new TypeError("creator material requester session limit reached");
-				sessions.delete(idlest);
+				}
+				if (victim === undefined) throw new TypeError("creator material requester session limit reached");
+				sessions.delete(victim);
 			}
 			// A string: any other author was refused above. A repeated request opens a fresh session.
 			sessions.set(stream.peerId, { author: request.author as string, openedAt: now, activeAt: now, served: new Set() });
@@ -463,8 +479,8 @@ export function createCreatorSuccessorMaterialServer(
 			for (const index of indices)
 				if (Number.isSafeInteger(index) && index >= 0 && (chunkCount === undefined || index < chunkCount))
 					session.served.add(index);
-			// Every chunk served: the member's pull is complete and its session ends.
-			if (chunkCount !== undefined && session.served.size >= chunkCount) sessions.delete(peerId);
+			// Every chunk served, the session is complete: it still authorizes this member (served is not
+			// received) but a new requester may take its place at once (decision row 150).
 		},
 	});
 }
