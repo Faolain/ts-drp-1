@@ -24,6 +24,12 @@ export function shippingChatProjector<Projection extends object>(
 		restore(bytes: Uint8Array): unknown;
 		/** Re-captures the reducer state through its canonical bytes into the frozen projection. */
 		finish(state: unknown, epoch: number): Projection;
+		/**
+		 * P2 (optional): the same capture continued from a projection this format produced, encoding only what that
+		 * projection's capture did not prove. It returns what `finish(state, epoch)` returns and throws where it
+		 * throws.
+		 */
+		continueFinish?(prior: Projection, state: unknown, epoch: number): Projection;
 		/** The reducer state a projection's own fields encode, and the epoch it was projected for. */
 		stateOf(projection: Projection): unknown;
 		epochOf(projection: Projection): number;
@@ -47,8 +53,11 @@ export function shippingChatProjector<Projection extends object>(
 		}
 		return state;
 	};
-	const finish = (state: unknown, epoch: number): Projection => {
-		const projection = input.finish(state, epoch);
+	const finish = (state: unknown, epoch: number, prior?: Projection): Projection => {
+		const projection =
+			prior === undefined || input.continueFinish === undefined
+				? input.finish(state, epoch)
+				: input.continueFinish(prior, state, epoch);
 		reducerStates.set(projection, state);
 		return projection;
 	};
@@ -64,10 +73,10 @@ export function shippingChatProjector<Projection extends object>(
 				projection.authenticatedBase?.epoch ?? 0
 			),
 		fold: (step: V3RoomProjectionFoldInput<Projection>): Projection => {
-			const state = reducerStates.has(step.projection)
-				? reducerStates.get(step.projection)
-				: input.stateOf(step.projection);
-			return finish(apply(state, step.operations), input.epochOf(step.projection));
+			const own = reducerStates.has(step.projection);
+			const state = own ? reducerStates.get(step.projection) : input.stateOf(step.projection);
+			// Only a projection this projector produced continues its capture; any other is captured in full.
+			return finish(apply(state, step.operations), input.epochOf(step.projection), own ? step.projection : undefined);
 		},
 	});
 }
