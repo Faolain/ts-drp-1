@@ -1668,7 +1668,7 @@ function carriedFold(projection: ZoneProjection): ZoneFold {
 		operations: Object.freeze([]),
 		acceptedDigests: new Set(projection.acceptedDigests),
 		state: {
-			version: 2,
+			version: 2 as const,
 			creatorAuthor: projection.creatorAuthor,
 			creatorPeerId: projection.creatorPeerId,
 			blocks: projection.blocks,
