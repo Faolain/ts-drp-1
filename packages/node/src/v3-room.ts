@@ -104,6 +104,7 @@ import {
 	routeV3Ingress,
 	routeV3RetainedIngress,
 	speculateV3IngressVertex,
+	speculateV3SealedIngressVertex,
 	ROOM_APPLICATION_STATE_BYTES,
 	V3_SETTLEMENT_OWN_WINDOW_EPOCHS,
 	type V3AdmittedVertexSink,
@@ -183,6 +184,7 @@ import {
 	createPresentationOverlay,
 	type LocalPresentationHooks,
 	type PresentationOverlay,
+	type PresentationReplacedSource,
 	type PresentationRow,
 	type V3RoomPendingOperation,
 	type V3RoomPresentationOptions,
@@ -224,6 +226,25 @@ const CREATOR_INVITE_BYTE_FIELDS = Object.freeze([
 const CREATOR_INVITE_MATERIAL_KEYS = Object.freeze([...CREATOR_INVITE_BYTE_FIELDS, "pinnedGenesisAnchorDigest"]);
 const UNSUPPORTED_LINEAGE_POLICY = "D110C_LINEAGE_POLICY_UNSUPPORTED";
 const SETTLEMENT_MANUAL_REVIEW_MESSAGE = "v3 room settlement plan requires manual review";
+
+/**
+ * Decision row 126: the source row a durable replacement carries, and which of its moves, from the
+ * vertex's authenticated settlement source (absent for an ordinary row).
+ * @param vertex - A durably accepted vertex.
+ * @returns The replaced source, or undefined.
+ */
+function replacedPresentationSource(vertex: V3RoomAcceptedVertex): PresentationReplacedSource | undefined {
+	const source = vertex.settlementSource;
+	if (source === undefined) return undefined;
+	const { sourceDigest, fromIntent, throughIntent } = source as Record<string, unknown>;
+	return typeof sourceDigest === "string" &&
+		typeof fromIntent === "number" &&
+		Number.isSafeInteger(fromIntent) &&
+		typeof throughIntent === "number" &&
+		Number.isSafeInteger(throughIntent)
+		? Object.freeze({ sourceDigest, fromIntent, throughIntent })
+		: undefined;
+}
 // Diagnostics (measurement only): wall time of each successor-install and settlement-drain stage, by
 // role ("creator." / "member."), summed over this process's rooms. Nested stages overlap their parent.
 const v3RoomStageTimes = new Map<string, { ms: number; count: number }>();
@@ -5072,7 +5093,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// move: one synchronous step removes the pending copy and re-bases the rest.
 		presentationHook((overlay) =>
 			overlay.durableCommitted(
-				candidate.additions.map(({ identity, vertex }) => Object.freeze({ identity, rows: expand(vertex) ?? [] }))
+				candidate.additions.map(({ identity, vertex }) => {
+					const replaces = replacedPresentationSource(vertex);
+					return Object.freeze({
+						identity,
+						rows: expand(vertex) ?? [],
+						...(replaces === undefined ? {} : { replaces }),
+					});
+				})
 			)
 		);
 		return true;
@@ -5192,7 +5220,30 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const presentSignedIngress = (plane: V3PlaneHandle, message: Message): void => {
 		presentationHook((overlay) => {
-			const speculated = speculateV3IngressVertex({ plane, message });
+			// The overlay's memo comes before any signature check: a re-delivered row it already shows or
+			// withdrew is refused as "known" for the cost of one hash.
+			const known = (vertexDigest: string): boolean => overlay.knowsRemote(vertexDigest);
+			let speculated = speculateV3IngressVertex({ plane, message, known });
+			// Decision row 126: a row the active plane will not queue (its seal began, or the row is anchored
+			// to the just-closed epoch) is shown when the sealed creator plane it was signed for authenticates
+			// it and has not admitted it.
+			let closedEpoch = false;
+			if (
+				!speculated.ok &&
+				speculated.reason !== "admitted" &&
+				speculated.reason !== "not-application" &&
+				speculated.reason !== "known"
+			) {
+				for (const sealed of [plane, sealedDisplayPlane]) {
+					if (sealed === undefined) continue;
+					const fromSealed = speculateV3SealedIngressVertex({ plane: sealed, message, known });
+					if (!fromSealed.ok && fromSealed.reason === "known") break;
+					if (!fromSealed.ok) continue;
+					speculated = fromSealed;
+					closedEpoch = true;
+					break;
+				}
+			}
 			// Measurement: why a received row was (not) shown on arrival.
 			if (activeMoveTrace !== undefined) {
 				const now = performance.now();
@@ -5210,10 +5261,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					logicalTime: speculated.vertex.logicalTime,
 					vertexDigest: speculated.vertexDigest,
 					rows,
+					...(closedEpoch ? { closedEpoch: true as const } : {}),
 				})
 			);
 		});
 	};
+	// Decision row 126: the creator's just-closed plane, kept for display authentication only until the
+	// next adoption replaces it.
+	let sealedDisplayPlane: V3PlaneHandle | undefined;
 	const presentationIntentBindings = new Set<() => void>();
 	const messageQueueManager = new MessageQueueManager<Message>({ logConfig: { level: "silent" } });
 	let recoverStartupPlane: (() => Promise<void>) | undefined;
@@ -10788,6 +10843,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// live replacement once (released at this epoch change; their authors re-offer them in the
 			// successor epoch).
 			handV3SealIngress(predecessor, replacement);
+			sealedDisplayPlane = presentation === undefined ? undefined : predecessor;
 			if (closed) {
 				activeHandle = undefined;
 				return await throwAfterReplacementCleanup(new TypeError("v3 room session is closed"));

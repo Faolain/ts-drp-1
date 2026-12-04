@@ -110,6 +110,7 @@ import {
 } from "@ts-drp/protocol-v3/creator-close";
 import {
 	copyCanonicalForAdmittedView,
+	digestReceivedVertexPreimage,
 	openCreatorSettlementSourceTrust,
 	readCreatorSettlementSourceAnchor,
 	resolveCreatorSettlementAuthor,
@@ -22406,8 +22407,22 @@ export type V3SpeculativeIngressResult =
 	| Readonly<{ readonly ok: true; readonly vertex: AdmittedReceivedVertexView; readonly vertexDigest: string }>
 	| Readonly<{
 			readonly ok: false;
-			readonly reason: "inactive" | "not-envelope" | "malformed" | "unauthorized" | "admitted" | "not-application";
+			readonly reason:
+				| "inactive"
+				| "not-envelope"
+				| "malformed"
+				| "unauthorized"
+				| "admitted"
+				| "not-application"
+				| "known";
 	  }>;
+
+/**
+ * The display memo a speculation consults before its signature check (decision row 126): whether the
+ * overlay already shows, or has withdrawn, the row with this digest. It holds only rows a verified copy
+ * put there, so a copy it names is refused as "known" exactly where a verified copy would show nothing.
+ */
+export type V3SpeculativeIngressMemo = (vertexDigest: string) => boolean;
 
 /**
  * Display-only authentication of one live gossip envelope, before and outside
@@ -22415,11 +22430,11 @@ export type V3SpeculativeIngressResult =
  * current-Writer checks against the active plane but only reads it: no pending
  * ingress, index, counter or proof state changes, and the result grants no
  * admission authority. Durable ingress re-checks the same envelope in full.
- * @param input - Exact capability-bearing plane and the original live message.
+ * @param input - Exact capability-bearing plane, the original live message and the overlay's display memo.
  * @returns The authenticated application vertex, or why it is not shown.
  */
 export function speculateV3IngressVertex(
-	input: Readonly<{ readonly plane: V3PlaneHandle; readonly message: Message }>
+	input: Readonly<{ readonly plane: V3PlaneHandle; readonly message: Message; readonly known?: V3SpeculativeIngressMemo }>
 ): V3SpeculativeIngressResult {
 	const refuse = (reason: Extract<V3SpeculativeIngressResult, { ok: false }>["reason"]): V3SpeculativeIngressResult =>
 		ObjectFreeze({ ok: false as const, reason });
@@ -22433,7 +22448,48 @@ export function speculateV3IngressVertex(
 			registration.retainedBootstrapHold
 		)
 			return refuse("inactive");
-		const message = input.message;
+		return speculateOnPlane(registration, input.message, input.known);
+	} catch {
+		return refuse("malformed");
+	}
+}
+
+/**
+ * Decision row 126 (track 51, slice S5): display-only authentication of one live gossip envelope
+ * against a sealed creator plane, the plane its row was signed for: this creator's own plane once its
+ * seal stage has started (admission shut), or its just-closed predecessor after the adoption. Only a
+ * plane holding a seal keep (decision row 125) qualifies, so only a creator, and a row that plane
+ * admitted is refused ("admitted"): what is shown is outside the closed epoch's cut, never in the
+ * successor's base. The same envelope, signature, scope and Writer checks as speculateV3IngressVertex;
+ * it only reads the plane and grants no admission authority.
+ * @param input - A sealed creator plane's handle, the original live message and the overlay's display memo.
+ * @returns The authenticated application vertex, or why it is not shown.
+ */
+export function speculateV3SealedIngressVertex(
+	input: Readonly<{ readonly plane: V3PlaneHandle; readonly message: Message; readonly known?: V3SpeculativeIngressMemo }>
+): V3SpeculativeIngressResult {
+	try {
+		const registration = v3HandleRegistrations.get(input.plane);
+		if (
+			registration === undefined ||
+			!sealIngressKeeps.has(registration) ||
+			(currentRegistration(registration) && !registration.blueprintClosing)
+		)
+			return ObjectFreeze({ ok: false as const, reason: "inactive" as const });
+		return speculateOnPlane(registration, input.message, input.known);
+	} catch {
+		return ObjectFreeze({ ok: false as const, reason: "malformed" as const });
+	}
+}
+
+function speculateOnPlane(
+	registration: V3PlaneRegistration,
+	message: Message,
+	known?: V3SpeculativeIngressMemo
+): V3SpeculativeIngressResult {
+	const refuse = (reason: Extract<V3SpeculativeIngressResult, { ok: false }>["reason"]): V3SpeculativeIngressResult =>
+		ObjectFreeze({ ok: false as const, reason });
+	try {
 		if (
 			message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE ||
 			message.objectId !== registration.topic ||
@@ -22448,6 +22504,13 @@ export function speculateV3IngressVertex(
 		const preimage = copyDetachedBytes(decoded.canonicalPreimage);
 		const signature = copyDetachedBytes(decoded.signature);
 		if (preimage === undefined || signature === undefined) return refuse("malformed");
+		// A re-delivered row costs one hash, not a signature check, when the overlay already shows or withdrew
+		// it, or this plane already admitted it: the digest is the one the check would bind (exact preimage
+		// bytes, anchor included), so a verified copy would show nothing new either.
+		const preimageDigest = lowerHexDigest(digestReceivedVertexPreimage(preimage));
+		if (preimageDigest === undefined) return refuse("malformed");
+		if (known?.(preimageDigest) === true) return refuse("known");
+		if (registration.index.has(preimageDigest)) return refuse("admitted");
 		const extracted = extractAuthorizedV3Vertex(registration.payload, preimage, signature, (author) =>
 			resolveV3AuthorizedAuthor(registration.authorization, author)
 		);
@@ -22455,8 +22518,7 @@ export function speculateV3IngressVertex(
 		if (!extracted.ok) return refuse("unauthorized");
 		const vertex = extracted.vertex;
 		const vertexDigest = lowerHexDigest(vertex.digest);
-		if (vertexDigest === undefined) return refuse("malformed");
-		if (registration.index.has(vertexDigest)) return refuse("admitted");
+		if (vertexDigest === undefined || vertexDigest !== preimageDigest) return refuse("malformed");
 		const profileId = registration.payload.trust.trust.profileId;
 		if (
 			vertex.settlementSource !== undefined ||
