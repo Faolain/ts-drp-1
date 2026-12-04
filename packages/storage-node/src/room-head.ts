@@ -204,7 +204,9 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 		database.close();
 		throw cause;
 	}
-	const reservations = new SqliteNativeReadReservationOwner(filename, session);
+	// Without a disposable session it reuses its idle private connection instead of opening one per move (delta C1,
+	// formal/native-read-reservation-session-reuse.qnt); a session-bound owner opens fresh.
+	const reservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	let closed = false,
 		closing: Promise<void> | undefined, genesisJoined: Promise<void> | undefined;
 	const ensureOpen = (): void => {
