@@ -26,16 +26,27 @@
 //                        transaction is lost: violates imageSound.
 //   installBeforeCommit - installed at our statement; a rollback leaves it installed under the moved total_changes:
 //                        violates imageSound.
+//   framesOverCeiling  - the derived entry keeps its rows' frames even when their total is over the frames' byte
+//                        ceiling, where a full capture keeps none: a framed point read then answers from it instead of
+//                        refusing (violates imageSound).
+//
+// Frames: a capture also keeps each row's frame for a later framed point read, only while the frames' total stays
+// within their own byte ceiling (here: at most FRAME_CEIL rows); over it the capture is redone frameless and a framed
+// read scans and refuses. Deriving needs the pre-image's frames: without them the append captures in full (counted
+// as an invalidation: it happens only in the narrow band where the image fits and its frames do not).
 //
 // Invariants:
-//   imageSound   - every read of the image (memo or scan) equals the committed rows and headers;
+//   imageSound   - every read of the image (memo or scan) equals the committed rows and headers, and a framed read
+//                  answers from frames only when a full framed capture of the committed rows would succeed;
 //   readsBounded - scans never exceed one plus the invalidations (foreign commits, schema changes, rollbacks, extra
-//                  own statements): our own appends cost no scan.
+//                  own statements, an unframed pre-image) plus the framed reads refused over the frames' ceiling:
+//                  our own appends cost no scan.
 module journalOwnAppendImage {
   pure val MAX_OPS = 9
   pure val MAX_INVALIDATIONS = 2
   pure val MAX_SEQ = 3
   pure val EPOCHS = Set(0, 1)
+  pure val FRAME_CEIL = 3
 
   var mode: str
   var rows: List[int]
@@ -50,12 +61,14 @@ module journalOwnAppendImage {
   var mOwn: int
   var mDv: int
   var mSchema: int
+  var mFramed: bool       // the memo entry keeps its rows' frames
   // Our open BEGIN IMMEDIATE transaction.
   var txn: bool
   var wRows: List[int]
   var wHdr: int -> int
   var preRows: List[int]
   var preHdr: int -> int
+  var preFramed: bool
   var added: List[int]
   var extra: bool
   var startOwn: int
@@ -64,6 +77,7 @@ module journalOwnAppendImage {
   var ops: int
   var invalidations: int
   var scans: int
+  var refusals: int       // framed reads refused over the frames' ceiling (each scans: a refusal, not a move's cost)
   var sound: bool
 
   pure def insertSorted(l: List[int], x: int): List[int] = {
@@ -76,6 +90,7 @@ module journalOwnAppendImage {
     l.foldl({ out: List(), first: true }, (acc, y) => if (acc.first) { out: acc.out, first: false }
       else { out: acc.out.append(y), first: false }).out
   pure def epochOf(row: int): int = row / 10
+  pure def fits(l: List[int]): bool = l.length() <= FRAME_CEIL
 
   def current: bool = mHas and own == mOwn and dv == mDv and schema == mSchema
 
@@ -83,8 +98,9 @@ module journalOwnAppendImage {
     mode' = m, rows' = [0, 10], hdr' = Map(0 -> 1, 1 -> 1), own' = 0, dv' = 0, schema' = 0,
     mHas' = false, mRows' = List(), mHdr' = Map(0 -> 0, 1 -> 0), mOwn' = 0, mDv' = 0, mSchema' = 0,
     txn' = false, wRows' = List(), wHdr' = Map(0 -> 0, 1 -> 0), preRows' = List(), preHdr' = Map(0 -> 0, 1 -> 0),
+    mFramed' = false, preFramed' = false,
     added' = List(), extra' = false, startOwn' = 0, startDv' = 0, startSchema' = 0,
-    ops' = 0, invalidations' = 0, scans' = 0, sound' = true,
+    ops' = 0, invalidations' = 0, scans' = 0, refusals' = 0, sound' = true,
   }
   action init = initWith("fix")
   action initFull = initWith("full")
@@ -92,6 +108,7 @@ module journalOwnAppendImage {
   action initStaleHeader = initWith("staleHeader")
   action initNoCountCheck = initWith("noCountCheck")
   action initInstallBeforeCommit = initWith("installBeforeCommit")
+  action initFramesOverCeiling = initWith("framesOverCeiling")
 
   // BEGIN IMMEDIATE, then the pre-image: the memo when current, otherwise a scan (remembered at this revision).
   action begin: bool = all {
@@ -99,13 +116,14 @@ module journalOwnAppendImage {
     val hit = current
     all {
       preRows' = if (hit) mRows else rows, preHdr' = if (hit) mHdr else hdr,
+      preFramed' = if (hit) mFramed else fits(rows), mFramed' = if (hit) mFramed else fits(rows),
       scans' = if (hit) scans else scans + 1,
       mHas' = true, mRows' = if (hit) mRows else rows, mHdr' = if (hit) mHdr else hdr,
       mOwn' = own, mDv' = dv, mSchema' = schema,
       sound' = (sound and (not(hit) or (mRows == rows and mHdr == hdr))),
     },
     txn' = true, wRows' = rows, wHdr' = hdr, added' = List(), extra' = false,
-    startOwn' = own, startDv' = dv, startSchema' = schema, ops' = ops + 1,
+    startOwn' = own, startDv' = dv, startSchema' = schema, ops' = ops + 1, refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, schema' = schema, invalidations' = invalidations,
   }
 
@@ -123,12 +141,15 @@ module journalOwnAppendImage {
       own' = own + 3,
       if (mode == "installBeforeCommit")
         all { mHas' = true, mRows' = derivedRows(preRows, added.append(row)),
-          mHdr' = derivedHdr(preHdr, added.append(row)), mOwn' = own + 3, mDv' = dv, mSchema' = schema }
-      else all { mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema },
+          mHdr' = derivedHdr(preHdr, added.append(row)), mOwn' = own + 3, mDv' = dv, mSchema' = schema,
+          mFramed' = fits(derivedRows(preRows, added.append(row))) }
+      else all { mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema,
+        mFramed' = mFramed },
     },
-    ops' = ops + 1,
+    ops' = ops + 1, refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, dv' = dv, schema' = schema, txn' = txn, preRows' = preRows,
-    preHdr' = preHdr, extra' = extra, startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema,
+    preHdr' = preHdr, preFramed' = preFramed, extra' = extra, startOwn' = startOwn, startDv' = startDv,
+    startSchema' = startSchema,
     invalidations' = invalidations, scans' = scans, sound' = sound,
   }
   action ownAppend = { nondet e = EPOCHS.oneOf() appendTo(e) }
@@ -137,36 +158,47 @@ module journalOwnAppendImage {
   action extraOwnWrite: bool = all {
     txn, not(extra), wRows.length() > 0, invalidations < MAX_INVALIDATIONS, ops < MAX_OPS,
     wRows' = dropFirst(wRows), own' = own + 1, extra' = true, invalidations' = invalidations + 1, ops' = ops + 1,
+    refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, dv' = dv, schema' = schema, mHas' = mHas, mRows' = mRows, mHdr' = mHdr,
     mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema, txn' = txn, wHdr' = wHdr, preRows' = preRows, preHdr' = preHdr,
-    added' = added, startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema, scans' = scans,
+    mFramed' = mFramed, preFramed' = preFramed, added' = added, startOwn' = startOwn, startDv' = startDv,
+    startSchema' = startSchema, scans' = scans,
     sound' = sound,
   }
 
   // COMMIT, then (only after it) the derived post-image is installed when our revision proves it exact.
   action commit: bool = all {
     txn, ops < MAX_OPS,
-    rows' = wRows, hdr' = wHdr, txn' = false, ops' = ops + 1,
+    rows' = wRows, hdr' = wHdr, txn' = false, ops' = ops + 1, refusals' = refusals,
     val exact = (mode == "noCountCheck" or own == startOwn + 3 * added.length()) and dv == startDv and
       schema == startSchema
-    if (mode == "full" or mode == "installBeforeCommit")
-      all { mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema }
-    else if (exact)
-      all { mHas' = true, mRows' = derivedRows(preRows, added), mHdr' = derivedHdr(preHdr, added), mOwn' = own,
-        mDv' = dv, mSchema' = schema }
-    else all { mHas' = false, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema },
+    // Deriving needs the pre-image's frames; without them the append captures in full (an invalidation).
+    val unframed = exact and not(preFramed) and mode != "full" and mode != "installBeforeCommit"
+    all {
+      if (mode == "full" or mode == "installBeforeCommit")
+        all { mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema,
+          mFramed' = mFramed }
+      else if (exact and preFramed)
+        all { mHas' = true, mRows' = derivedRows(preRows, added), mHdr' = derivedHdr(preHdr, added), mOwn' = own,
+          mDv' = dv, mSchema' = schema,
+          mFramed' = (mode == "framesOverCeiling" or fits(derivedRows(preRows, added))) }
+      else all { mHas' = false, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema,
+        mFramed' = mFramed },
+      invalidations' = if (unframed) invalidations + 1 else invalidations,
+    },
     mode' = mode, own' = own, dv' = dv, schema' = schema, wRows' = wRows, wHdr' = wHdr, preRows' = preRows,
-    preHdr' = preHdr, added' = added, extra' = extra, startOwn' = startOwn, startDv' = startDv,
-    startSchema' = startSchema, invalidations' = invalidations, scans' = scans, sound' = sound,
+    preHdr' = preHdr, preFramed' = preFramed, added' = added, extra' = extra, startOwn' = startOwn,
+    startDv' = startDv, startSchema' = startSchema, scans' = scans, sound' = sound,
   }
 
   // ROLLBACK: our statements are undone, total_changes stays moved.
   action rollback: bool = all {
     txn, invalidations < MAX_INVALIDATIONS, ops < MAX_OPS,
-    txn' = false, invalidations' = invalidations + 1, ops' = ops + 1,
+    txn' = false, invalidations' = invalidations + 1, ops' = ops + 1, refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, schema' = schema, mHas' = mHas, mRows' = mRows,
     mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema, wRows' = wRows, wHdr' = wHdr, preRows' = preRows,
-    preHdr' = preHdr, added' = added, extra' = extra, startOwn' = startOwn, startDv' = startDv,
+    preHdr' = preHdr, mFramed' = mFramed, preFramed' = preFramed, added' = added, extra' = extra,
+    startOwn' = startOwn, startDv' = startDv,
     startSchema' = startSchema, scans' = scans, sound' = sound,
   }
 
@@ -174,21 +206,21 @@ module journalOwnAppendImage {
   action foreignCommit: bool = all {
     not(txn), hdr.get(1) < MAX_SEQ, invalidations < MAX_INVALIDATIONS, ops < MAX_OPS,
     rows' = insertSorted(rows, 10 + hdr.get(1)), hdr' = hdr.set(1, hdr.get(1) + 1), dv' = dv + 1,
-    invalidations' = invalidations + 1, ops' = ops + 1,
+    invalidations' = invalidations + 1, ops' = ops + 1, refusals' = refusals,
     mode' = mode, own' = own, schema' = schema, mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn,
     mDv' = mDv, mSchema' = mSchema, txn' = txn, wRows' = wRows, wHdr' = wHdr, preRows' = preRows, preHdr' = preHdr,
-    added' = added, extra' = extra, startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema,
-    scans' = scans, sound' = sound,
+    mFramed' = mFramed, preFramed' = preFramed, added' = added, extra' = extra, startOwn' = startOwn,
+    startDv' = startDv, startSchema' = startSchema, scans' = scans, sound' = sound,
   }
 
   // DDL (ours or foreign) between transactions: only schema_version moves.
   action schemaChange: bool = all {
     not(txn), invalidations < MAX_INVALIDATIONS, ops < MAX_OPS,
-    schema' = schema + 1, invalidations' = invalidations + 1, ops' = ops + 1,
+    schema' = schema + 1, invalidations' = invalidations + 1, ops' = ops + 1, refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, mHas' = mHas, mRows' = mRows, mHdr' = mHdr,
     mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema, txn' = txn, wRows' = wRows, wHdr' = wHdr, preRows' = preRows,
-    preHdr' = preHdr, added' = added, extra' = extra, startOwn' = startOwn, startDv' = startDv,
-    startSchema' = startSchema, scans' = scans, sound' = sound,
+    preHdr' = preHdr, mFramed' = mFramed, preFramed' = preFramed, added' = added, extra' = extra,
+    startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema, scans' = scans, sound' = sound,
   }
 
   // A read of the image outside our transaction (the post-commit readback, custody, the next quote).
@@ -199,25 +231,49 @@ module journalOwnAppendImage {
       scans' = if (hit) scans else scans + 1,
       sound' = (sound and (not(hit) or (mRows == rows and mHdr == hdr))),
       mHas' = true, mRows' = if (hit) mRows else rows, mHdr' = if (hit) mHdr else hdr,
-      mOwn' = own, mDv' = dv, mSchema' = schema,
+      mOwn' = own, mDv' = dv, mSchema' = schema, mFramed' = if (hit) mFramed else fits(rows),
     },
-    ops' = ops + 1,
+    ops' = ops + 1, refusals' = refusals,
     mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, schema' = schema, txn' = txn, wRows' = wRows,
-    wHdr' = wHdr, preRows' = preRows, preHdr' = preHdr, added' = added, extra' = extra, startOwn' = startOwn,
-    startDv' = startDv, startSchema' = startSchema, invalidations' = invalidations,
+    wHdr' = wHdr, preRows' = preRows, preHdr' = preHdr, preFramed' = preFramed, added' = added, extra' = extra,
+    startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema, invalidations' = invalidations,
+  }
+
+  // A framed point read (readRetirementImage): it answers from the memo only when the memo is current and keeps its
+  // frames; otherwise it scans, and a full framed capture over the frames' ceiling refuses (nothing is remembered).
+  action framedRead: bool = all {
+    not(txn), ops < MAX_OPS,
+    val hit = current and mFramed
+    all {
+      scans' = if (hit) scans else scans + 1,
+      sound' = (sound and (not(hit) or (mRows == rows and mHdr == hdr and fits(rows)))),
+      if (hit or not(fits(rows)))
+        all { mHas' = mHas, mRows' = mRows, mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema,
+          mFramed' = mFramed }
+      else all { mHas' = true, mRows' = rows, mHdr' = hdr, mOwn' = own, mDv' = dv, mSchema' = schema,
+        mFramed' = true },
+    },
+    ops' = ops + 1, refusals' = if ((current and mFramed) or fits(rows)) refusals else refusals + 1,
+    mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, schema' = schema, txn' = txn, wRows' = wRows,
+    wHdr' = wHdr, preRows' = preRows, preHdr' = preHdr, preFramed' = preFramed, added' = added, extra' = extra,
+    startOwn' = startOwn, startDv' = startDv, startSchema' = startSchema, invalidations' = invalidations,
   }
 
   action stutter: bool = all {
     mode' = mode, rows' = rows, hdr' = hdr, own' = own, dv' = dv, schema' = schema, mHas' = mHas, mRows' = mRows,
     mHdr' = mHdr, mOwn' = mOwn, mDv' = mDv, mSchema' = mSchema, txn' = txn, wRows' = wRows, wHdr' = wHdr,
     preRows' = preRows, preHdr' = preHdr, added' = added, extra' = extra, startOwn' = startOwn, startDv' = startDv,
-    startSchema' = startSchema, ops' = ops, invalidations' = invalidations, scans' = scans, sound' = sound,
+    startSchema' = startSchema, ops' = ops, refusals' = refusals, invalidations' = invalidations, scans' = scans,
+    sound' = sound,
+    mFramed' = mFramed, preFramed' = preFramed,
   }
 
-  action step = any { begin, ownAppend, extraOwnWrite, commit, rollback, foreignCommit, schemaChange, read, stutter }
+  action step = any {
+    begin, ownAppend, extraOwnWrite, commit, rollback, foreignCommit, schemaChange, read, framedRead, stutter,
+  }
 
   val imageSound = sound
-  val readsBounded = scans <= 1 + invalidations
+  val readsBounded = scans <= 1 + invalidations + refusals
   val safety = imageSound
 
   // Two own appends, each followed by the readback: one scan in all (the first pre-image).
@@ -241,4 +297,14 @@ module journalOwnAppendImage {
     .then(read).expect(not(imageSound))
   run installBeforeCommitKeepsRolledBackTest = initInstallBeforeCommit.then(begin).then(appendTo(0)).then(rollback)
     .then(read).expect(not(imageSound))
+  // The second append takes the rows over the frames' ceiling: the derived entry keeps no frames, so the framed read
+  // scans (and refuses) while a frameless read still answers from the derived image.
+  run fixFramesOverCeilingDroppedTest = init.then(begin).then(appendTo(0)).then(commit).then(begin).then(appendTo(0))
+    .then(commit).then(read).then(framedRead).expect(scans == 2 and not(mFramed) and imageSound and readsBounded)
+  // The next append's pre-image has no frames: it captures in full (an invalidation) and stays sound.
+  run fixUnframedPreImageCapturesTest = init.then(begin).then(appendTo(0)).then(commit).then(begin).then(appendTo(0))
+    .then(commit).then(begin).then(appendTo(1)).then(commit)
+    .expect(invalidations == 1 and not(mHas) and imageSound and readsBounded)
+  run framesOverCeilingAnswersFramedReadTest = initFramesOverCeiling.then(begin).then(appendTo(0)).then(commit)
+    .then(begin).then(appendTo(0)).then(commit).then(framedRead).expect(not(imageSound))
 }

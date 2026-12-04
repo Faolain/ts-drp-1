@@ -8106,7 +8106,10 @@
 						"appendAtEndMisordersTest",
 						"staleHeaderAnswersOldHeaderTest",
 						"noCountCheckLosesOwnExtraTest",
-						"installBeforeCommitKeepsRolledBackTest"
+						"installBeforeCommitKeepsRolledBackTest",
+						"fixFramesOverCeilingDroppedTest",
+						"fixUnframedPreImageCapturesTest",
+						"framesOverCeilingAnswersFramedReadTest"
 					],
 					"checks": [
 						{
@@ -8148,6 +8151,13 @@
 						{
 							"kind": "violate",
 							"init": "initInstallBeforeCommit",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFramesOverCeiling",
 							"invariants": [
 								"imageSound"
 							]
