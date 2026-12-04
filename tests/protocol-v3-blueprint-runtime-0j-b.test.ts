@@ -656,8 +656,8 @@ describe("Phase 0j-b additive artifact-profile governance RED", () => {
 			};
 			if (profile.profileId !== governance.profileId) errors.push("supplement profileId differs");
 			if (profile.artifactDigestDomain !== contract.artifactDigestDomain) errors.push("artifact domain differs");
-			if (JSON.stringify(profile.runtimeProfiles) !== JSON.stringify([governance.runtimeProfile])) {
-				errors.push("runtime profile set is not the closed sole profile");
+			if (JSON.stringify(profile.runtimeProfiles) !== JSON.stringify(governance.runtimeProfiles)) {
+				errors.push("runtime profile set is not the closed profile set");
 			}
 			if (JSON.stringify(profile.pureAllowlist) !== JSON.stringify(governance.pureAllowlist)) {
 				errors.push("pure allowlist is not exhaustively enumerated");
@@ -732,8 +732,8 @@ describe.runIf(governanceSurfaceExists)("Phase 0j-b additive artifact-profile go
 			if (record.artifactDigestDomain !== contract.artifactDigestDomain) {
 				errors.push(`${label} artifact domain differs`);
 			}
-			if (JSON.stringify(record.runtimeProfiles) !== JSON.stringify([governance.runtimeProfile])) {
-				errors.push(`${label} runtimeProfiles is not the closed sole profile`);
+			if (JSON.stringify(record.runtimeProfiles) !== JSON.stringify(governance.runtimeProfiles)) {
+				errors.push(`${label} runtimeProfiles is not the closed profile set`);
 			}
 			if (JSON.stringify(record.pureAllowlist) !== JSON.stringify(governance.pureAllowlist)) {
 				errors.push(`${label} pure allowlist differs`);
@@ -745,7 +745,7 @@ describe.runIf(governanceSurfaceExists)("Phase 0j-b additive artifact-profile go
 		for (const requiredText of [
 			governance.profileId,
 			contract.artifactDigestDomain,
-			governance.runtimeProfile,
+			...governance.runtimeProfiles,
 			...governance.pureAllowlist.identifiers,
 			...governance.pureAllowlist.mathMembers,
 		]) {

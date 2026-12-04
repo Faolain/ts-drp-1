@@ -51,11 +51,11 @@ const profileIdentity = Object.freeze({
 	profileId: "ts-drp-blueprint-artifact-profile-v1",
 	protocolMajor: 3,
 	artifactDigestDomain: "ts-drp/blueprint-artifact/v3",
-	runtimeProfiles: Object.freeze(["ecmascript-2024-sync-v1"]),
+	runtimeProfiles: Object.freeze(["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"]),
 });
 const sealedRedHashes = Object.freeze({
-	[redPath]: "40c7d5c5bbea476a4f7ccec919db6c89b677d31e46173afcd52f4ec8dd82a5d1",
-	[contractPath]: "61e6267c7ea773a52d5cfa6c735eddcdaaf8dcccce90e460938d0617fdf8029f",
+	[redPath]: "364385e013b316dc6030544b916426eca79bafb485b48224106996b7c522b4e0",
+	[contractPath]: "38d38c6d29f78efef3953c494e30009d55a74b13cc58c17d192233fe49702219",
 	[artifactPath]: "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 	[typeAuditPath]: "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
 	[typeAuditConfigPath]: "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",

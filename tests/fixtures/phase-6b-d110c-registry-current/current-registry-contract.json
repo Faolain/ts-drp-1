@@ -30,7 +30,7 @@
 				"id": "blueprint-artifact",
 				"file": "packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
 				"field": "protectedArtifacts",
-				"sha256": "4adaa86780c04e7813dbe0ba90c646b60791d097988004d4cc16a7c92dbbe550",
+				"sha256": "6c7fbd61b71516209bd104cecaab10d41bcb764309036b3969d6ab242a6f1a47",
 				"entryCount": 11
 			},
 			{
@@ -296,7 +296,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "9ab7cf506591047ccbc85eeacc25008b88d873ded30278ca849783e50ea29034"
+				"sha256": "1845089df24a77b080e6b16a553890d1e132aeccd5777de0ce15eefe325990aa"
 			},
 			{
 				"file": "docs/protocol/blueprint-artifact-profile-v3.md",
@@ -307,7 +307,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "cf39631756c9766d956112098970478e59c8ecb712634438b35cdd69330bbd53"
+				"sha256": "912166d852bb25a642cd8e56d6152d83b10fafaf6628ab490981c8ed0e28a2e1"
 			},
 			{
 				"file": "docs/protocol/canonical-tag-codec-v1.json",
@@ -406,7 +406,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "4adaa86780c04e7813dbe0ba90c646b60791d097988004d4cc16a7c92dbbe550"
+				"sha256": "6c7fbd61b71516209bd104cecaab10d41bcb764309036b3969d6ab242a6f1a47"
 			},
 			{
 				"file": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
@@ -626,7 +626,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "2d6423f70322f2b22698d1fb15af352f03f88f48ac3174de7f593f196ec9831d"
+				"sha256": "eec2aabab8d7b16c67fb0ed094e7ef0ce1be1a3b609ec027c0f8ff473dfc7fb2"
 			},
 			{
 				"file": "packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs",
@@ -725,7 +725,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "288ff9f264cddcad35d19c358f2c0ca4519ba45ebc371b160dbfa74f26f9bd83"
+				"sha256": "ac3d4977b6ab2feb8defc9b66432b131e45bc319ba38647f246823a5c8b5e28b"
 			},
 			{
 				"file": "packages/protocol-v3/supplements/blueprint-work-budget-v1/check-freeze.mjs",
@@ -1066,7 +1066,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "61e6267c7ea773a52d5cfa6c735eddcdaaf8dcccce90e460938d0617fdf8029f"
+				"sha256": "38d38c6d29f78efef3953c494e30009d55a74b13cc58c17d192233fe49702219"
 			},
 			{
 				"file": "tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs",
@@ -1964,7 +1964,7 @@
 					"type": "blob",
 					"mode": "100644"
 				},
-				"sha256": "40c7d5c5bbea476a4f7ccec919db6c89b677d31e46173afcd52f4ec8dd82a5d1"
+				"sha256": "364385e013b316dc6030544b916426eca79bafb485b48224106996b7c522b4e0"
 			},
 			{
 				"file": "tests/protocol-v3-blueprint-work-budget-0p0.test.ts",

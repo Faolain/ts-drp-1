@@ -3,7 +3,7 @@
 	"profileId": "ts-drp-blueprint-artifact-profile-v1",
 	"protocolMajor": 3,
 	"artifactDigestDomain": "ts-drp/blueprint-artifact/v3",
-	"runtimeProfiles": ["ecmascript-2024-sync-v1"],
+	"runtimeProfiles": ["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"],
 	"pureAllowlist": {
 		"identifiers": ["Infinity", "NaN", "undefined"],
 		"mathMembers": [
@@ -59,8 +59,8 @@
 		"protectedPathStatesSha256": "023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637"
 	},
 	"addendumPath": "docs/protocol/blueprint-artifact-profile-v3.md",
-	"addendumSha256": "cf39631756c9766d956112098970478e59c8ecb712634438b35cdd69330bbd53",
+	"addendumSha256": "912166d852bb25a642cd8e56d6152d83b10fafaf6628ab490981c8ed0e28a2e1",
 	"profilePath": "packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
-	"profileSha256": "288ff9f264cddcad35d19c358f2c0ca4519ba45ebc371b160dbfa74f26f9bd83",
+	"profileSha256": "ac3d4977b6ab2feb8defc9b66432b131e45bc319ba38647f246823a5c8b5e28b",
 	"implementationExport": "prepareBlueprintRuntime"
 }
