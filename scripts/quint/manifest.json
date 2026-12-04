@@ -1651,6 +1651,50 @@
 							"maxSteps": 1,
 							"expect": "hold",
 							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMutableCarrier",
+							"inductiveInvariant": "inductiveMutableCarrier",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleLength",
+							"inductiveInvariant": "inductiveStaleLength",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMissedDedupe",
+							"inductiveInvariant": "inductiveMissedDedupe",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initSkippedUses",
+							"inductiveInvariant": "inductiveSkippedUses",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
 						}
 					]
 				}

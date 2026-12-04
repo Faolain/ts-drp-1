@@ -233,8 +233,10 @@ module creatorOrdinaryCarriedCharge {
   // In Apalache's assignment form (each variable drawn from a set or equated to a function of drawn ones).
   pure def pairsOf(domain: Set[int]): Set[List[int]] = tuples(domain, domain).map(t => List(t._1, t._2))
   pure val USES: Set[Use] = tuples(Bool, Bool, Bool).map(t => { prot: t._1, ref: t._2, scope: t._3 })
-  val inductiveSafety = all {
-    mode == "fix",
+  // inductiveFor(m) admits the same states in mode m. For every mutant mode the inductive step FAILS (the invariant is
+  // not vacuous): a mutant's quote from an admitted state answers differently from the full recomputation.
+  def inductiveFor(m: str): bool = all {
+    mode == m,
     captured.in(pairsOf(CONTENTS)), borrowed.in(pairsOf(CONTENTS.union(Set(DETACHED)))), sourceBlobs.in(pairsOf(CONTENTS)),
     uses.in(tuples(USES, USES).map(t => List(t._1, t._2))),
     planCopy == captured, pFirst == planFirst(captured), pBlob == planBlob(captured, sourceBlobs),
@@ -242,6 +244,11 @@ module creatorOrdinaryCarriedCharge {
     lastBook == NO_BOOK, lastValid.in(Bool),
     sound == true, amountOk == true,
   }
+  val inductiveSafety = inductiveFor("fix")
+  val inductiveMutableCarrier = inductiveFor("mutableCarrier")
+  val inductiveStaleLength = inductiveFor("staleLength")
+  val inductiveMissedDedupe = inductiveFor("missedDedupe")
+  val inductiveSkippedUses = inductiveFor("skippedUses")
   // The answer a quote with this control and reader order would give from the current state (tests).
   def answerNow(control: int, reversed: bool): Book =
     val rb = if (reversed) List(sourceBlobs[1], sourceBlobs[0]) else sourceBlobs
