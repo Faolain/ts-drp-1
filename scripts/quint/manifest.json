@@ -2154,6 +2154,130 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/creator-ordinary-carried-charge.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryCarriedCharge",
+					"step": "step",
+					"tests": [
+						"fixOverlapWithBlobTest",
+						"fixReversedReaderTest",
+						"fixControlEqualsCarrierTest",
+						"fixControlChangesTest",
+						"fixWriteDoesNotReachPlanTest",
+						"fixDuplicateCarriersTest",
+						"fullPaysEveryQuoteTest",
+						"mutableCarrierWriteReachesBookTest",
+						"staleLengthAcrossControlTest",
+						"missedDedupeOverpaysTest",
+						"skippedUsesLosesRefTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMutableCarrier",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleLength",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedDedupe",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkippedUses",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMutableCarrier",
+							"inductiveInvariant": "inductiveMutableCarrier",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleLength",
+							"inductiveInvariant": "inductiveStaleLength",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMissedDedupe",
+							"inductiveInvariant": "inductiveMissedDedupe",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initSkippedUses",
+							"inductiveInvariant": "inductiveSkippedUses",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/creator-ordinary-backlog.qnt",
 			"modules": [
 				{
