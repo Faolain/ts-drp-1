@@ -11067,7 +11067,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				},
 			};
 			retry.timer = setTimeout(() => retry.fire(), LULL_RETRY_MS);
-			(retry.timer as { unref?: () => void }).unref?.();
+			(retry.timer as { unref?(): void }).unref?.();
 			lullRetry = retry as LullRetry;
 		}
 		const armed = lullRetry;
