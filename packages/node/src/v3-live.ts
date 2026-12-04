@@ -212,6 +212,7 @@ import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/c
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
 import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
 import { encodeReceivedCloseMembership, openReceivedCloseMembership, verifyReceivedClosedJournalAuthority,
@@ -22618,6 +22619,7 @@ function detachedApplicationProjectionOrder(
 ): V3ApplicationProjectionOrderResult {
 	if (!result.ok) return ObjectFreeze({ ...result });
 	const order = result.order;
+	noteRoomOrderWork("copied", order.digests.length + order.controlDigests.length);
 	return ObjectFreeze({
 		ok: true,
 		order: ObjectFreeze({

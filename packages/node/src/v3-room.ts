@@ -180,6 +180,7 @@ import {
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
 import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import {
@@ -4946,6 +4947,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		)
 			({ ranks, controls } = validated);
 		else {
+			noteRoomOrderWork("validated", order.digests.length + order.controlDigests.length);
 			({ ranks, controls } = validateProjectionOrder(order, expectedAnchor));
 			if (frozenOrder)
 				lastValidatedProjectionOrder = {
@@ -4965,6 +4967,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				throw new TypeError("v3 room application projection order omits an accepted vertex");
 			}
 		}
+		noteRoomOrderWork("ordered", selected.size);
 		// One hex identity per vertex (not one per comparison).
 		return [...selected.values()]
 			.map((vertex) => ({ identity: hex(vertex.digest), vertex }))
@@ -5017,7 +5020,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			rows = Object.freeze(
 				orderedProjectionVertices(candidate, recoveryOrder).flatMap((vertex) => expand(vertex) ?? [])
 			);
+			noteRoomOrderWork("expanded", rows.length);
 			if (rows.length < carry.rows.length) return undefined;
+			noteRoomOrderWork("compared", carry.rows.length);
 			for (let index = 0; index < carry.rows.length; index++) if (rows[index] !== carry.rows[index]) return undefined;
 			const operations = Object.freeze(rows.slice(carry.rows.length));
 			try {
@@ -5063,6 +5068,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		readonly rows: readonly V3RoomAcceptedOperation[];
 		readonly base: V3RoomAuthenticatedProjectionBase | undefined;
 	}> => {
+		noteRoomOrderWork("copied", 2 * acceptedVertices.size);
 		const candidate = new Map(acceptedVertices);
 		const additions: Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>[] = [];
 		const selected = new Map(acceptedVertices);
