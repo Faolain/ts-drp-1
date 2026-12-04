@@ -11356,6 +11356,84 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/chat-window-capture-delta.qnt",
+			"modules": [
+				{
+					"main": "chatWindowCaptureDelta",
+					"step": "step",
+					"tests": [
+						"fixKeepsAndAppendsTest",
+						"fixEvictedIsNotChargedTest",
+						"fixEditedTextIsMeasuredTest",
+						"fixCapacityChangeDelegatesTest",
+						"fullMeasuresEverythingTest",
+						"reuseByIdTest",
+						"skipUniqueTest",
+						"staleCapacityTest",
+						"chargesFromMemoTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reusedSome",
+								"refusedOverCeiling"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseById",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipUnique",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCapacity",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initChargesFromMemo",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
