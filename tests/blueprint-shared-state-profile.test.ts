@@ -185,12 +185,15 @@ describe("adoption is the clone followed by the plain-data check", () => {
 		}
 	};
 	const sharedPath = (value: unknown): string => {
-		let state: unknown;
+		// The shared entry's steps: adopt, or, for a value the codec does not round-trip stably, the clone path's own.
+		let adopted: ReturnType<typeof adoptSharedState>;
 		try {
-			state = adoptSharedState(value).state;
+			adopted = adoptSharedState(value);
 		} catch {
 			return "REFUSED";
 		}
+		if (adopted === undefined) return `UNSTABLE ${clonePath(value)}`;
+		const state = adopted.state;
 		expect(isAdoptedSharedState(state) || state === null || typeof state !== "object").toBe(true);
 		return Buffer.from(encodeCanonical(state)).toString("hex");
 	};
@@ -210,10 +213,10 @@ describe("adoption is the clone followed by the plain-data check", () => {
 		["unsafe integer", 2 ** 53],
 		["float", 0.1],
 		["negative", -12_345],
-		["BOM string", "﻿hello"],
-		["double BOM string", "﻿﻿hello"],
-		["BOM key", { "﻿k": 1 }],
-		["inner BOM", "he﻿llo"],
+		["BOM string", "\uFEFFhello"],
+		["double BOM string", "\uFEFF\uFEFFhello"],
+		["BOM key", { "\uFEFFk": 1 }],
+		["inner BOM", "he\uFEFFllo"],
 		["lone surrogate", "\uD800"],
 		["lone surrogate key", { "\uDC00": 1 }],
 		["unicode", { "é": "ü", "日本": "語", "😀": "😀" }],
@@ -247,8 +250,10 @@ describe("adoption is the clone followed by the plain-data check", () => {
 		["empty at depth 129", nested(129, [])],
 		["empty collections", { a: [], o: {} }],
 	];
-	it.each(corpus)("%s", (_name, value) => {
-		expect(sharedPath(value)).toBe(clonePath(value));
+	const unstable = new Set(["BOM string", "double BOM string", "BOM key"]);
+	it.each(corpus)("%s", (name, value) => {
+		// A U+FEFF-led string or key is never adopted (the decoder strips one per round trip); everything else is.
+		expect(sharedPath(value)).toBe(unstable.has(name) ? `UNSTABLE ${clonePath(value)}` : clonePath(value));
 	});
 
 	it("keeps an adopted node, copies it for every further place, and checks depth and size through it", () => {
@@ -266,9 +271,12 @@ describe("adoption is the clone followed by the plain-data check", () => {
 			string,
 			object
 		>;
-		expect(twice.a).toBe(held.meta);
-		expect(twice.b).not.toBe(held.meta); // held twice: the second place is a copy
-		expect((twice.c as typeof held).meta).not.toBe(twice.a); // a kept node inside another kept node is copied
+		// held.meta is held twice and also lies inside held: held is kept, every other place of meta is a copy.
+		expect(twice.c).toBe(held);
+		expect(twice.a).not.toBe(held.meta);
+		expect(twice.b).not.toBe(held.meta);
+		expect(twice.a).not.toBe(twice.b);
+		expect(twice.d).not.toBe(held.messages[1]);
 		expect(clonePath(twice)).toBe(sharedPath(twice));
 		// A kept subtree placed deeper than the clone's depth limit allows is refused, as the clone refuses it.
 		const deep = adoptSharedState(nested(100)).state;
@@ -302,7 +310,9 @@ describe("a shared-state blueprint answers identically on every path", () => {
 						? message(id, "", 1)
 						: kind === 2
 							? message(id, "y".repeat(1 + next(2500)))
-							: message(id, next(3) === 0 ? "changed" : `hello ${id}`, kind === 3 ? -0 : 1_791_662_400_000);
+							: kind === 4
+								? message(id, "\uFEFF".repeat(1 + next(3)) + "bom") // not stable under the codec
+								: message(id, next(3) === 0 ? "changed" : `hello ${id}`, kind === 3 ? -0 : 1_791_662_400_000);
 			const input = (state: unknown) => ({
 				expectedBlueprintDigest: digest,
 				preparedBlueprintRuntime: runtime,
@@ -333,7 +343,8 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			expect(hex(s.state)).toBe(hex(c.state));
 			expect(Buffer.from(b.exactCanonicalStateBytes).toString("hex")).toBe(hex(c.state));
 			expect(hex(s.output)).toBe(hex(c.output));
-			expect(isAdoptedSharedState(s.state) && Object.isFrozen(s.state)).toBe(true);
+			const bom = /"\uFEFF/u.test(JSON.stringify(s.state)) || /\uFEFF/u.test(Object.keys(s.state as object).join());
+			expect(isAdoptedSharedState(s.state) && Object.isFrozen(s.state), `step ${step}`).toBe(!bom);
 			shared = s.state;
 			cloned = c.state;
 			bytes = b.exactCanonicalStateBytes;

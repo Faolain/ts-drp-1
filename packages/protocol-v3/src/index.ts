@@ -3306,7 +3306,8 @@ export function applyPreparedBlueprintOperationToCanonicalState(
  * For any other artifact this is {@link applyPreparedBlueprintOperation}, unchanged. For a shared-state artifact the
  * reducer gets the held state itself (adopted: deep-frozen, library-made, branded), and the returned state is adopted
  * by copying only the nodes the reducer made; the result is the state the clone path returns, as an adopted tree,
- * and every refusal is the clone path's. Keep the returned state and pass it to the next call: an unadopted state
+ * and every refusal is the clone path's. A state the codec does not round-trip stably (a string or key led by U+FEFF)
+ * is never adopted: that call takes the clone path's own steps for it. Keep the returned state and pass it to the next call: an unadopted state
  * (genesis, a restored base) is adopted once on the way in. Debug mode (TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1) also runs
  * the clone path and throws a plain Error if the canonical bytes or the refusal differ.
  * @param input - Prepared runtime, expected digest, application state, and operation.
@@ -3444,14 +3445,17 @@ function applyPreparedBlueprintOperationWith(
 	}
 
 	// A shared-state artifact (row 183) sees a deep-frozen plain-data state on every path: the held adopted state on
-	// the shared path, its own frozen clone otherwise.
+	// the shared path, its own frozen clone otherwise. A state the codec does not round-trip stably (a U+FEFF-led string
+	// or key) is never adopted: the shared path takes the clone path's steps for it.
 	const sharedState = runtimeState.sharedState;
 	let detachedState: unknown;
 	try {
-		if (stateField === "shared") {
-			detachedState = isAdoptedSharedState(state) ? state : adoptSharedState(state).state;
+		const adoptedInput =
+			stateField !== "shared" ? undefined : isAdoptedSharedState(state) ? { state } : adoptSharedState(state);
+		if (adoptedInput !== undefined) {
+			detachedState = adoptedInput.state;
 		} else {
-			if (stateField === "state") detachedState = deepCloneCanonical(state);
+			if (stateField !== "exactCanonicalStateBytes") detachedState = deepCloneCanonical(state);
 			else if (state instanceof Uint8Array) detachedState = decodeCanonical(state);
 			else throw new TypeError("canonical application state bytes are required");
 			if (sharedState) {
@@ -3490,10 +3494,13 @@ function applyPreparedBlueprintOperationWith(
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
 		if (stateField === "shared") {
 			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
-			return Object.freeze({
-				output,
-				state: adoptSharedState(ownDataProperty(result, "state", "blueprint reducer result")).state,
-			});
+			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
+			const adoptedResult = adoptSharedState(returned);
+			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });
+			// Not stable under the codec: the clone path's own result (unbranded), cloned again by the next call.
+			const nextState = deepCloneCanonical(returned);
+			assertPlainDataState(nextState);
+			return Object.freeze({ output, state: nextState });
 		}
 		if (stateLimits === undefined) {
 			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));

@@ -1,5 +1,3 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-
 /**
  * Row 183 (owner decisions #30 and #32): the held state of a blueprint whose artifact declares the
  * `ecmascript-2024-sync-shared-state-v1` runtime profile.
@@ -15,8 +13,12 @@ import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
  * produce it (the same value, or the same refusal), but copies only the nodes it has not adopted before: a branded
  * node is kept as it is and answers for its subtree from its cached sizes. The adopted tree is always a tree: a node
  * the result holds in two places (a new node, or a kept node, or a kept node inside another kept node) is copied for
- * each further place, as the clone would produce distinct objects. A string or key that starts with U+FEFF (which the
- * decoder strips) sends the whole value through the clone instead.
+ * each further place, as the clone would produce distinct objects.
+ *
+ * Only a value the codec round-trips stably can be held. A string or key that starts with U+FEFF is not one: the decoder
+ * strips one leading U+FEFF per round trip, so the clone path's next input clone would differ from the held tree. Such
+ * a value is never adopted: `adoptSharedState` returns undefined, and the caller takes the clone path's own steps for
+ * that state (an unbranded clone), so the next call clones it again exactly as the clone path does.
  */
 
 interface Metrics {
@@ -36,8 +38,8 @@ const FLOAT: Metrics = Object.freeze({ bytes: 9, items: 1, height: 0 });
 
 /** Thrown for a value outside the plain-data canonical domain or its limits. */
 class SharedStateRefusal extends TypeError {}
-/** Internal: the value needs the clone (a U+FEFF-led string or key). */
-class NeedsClone extends Error {}
+/** Internal: the value holds a U+FEFF-led string or key, which the codec does not round-trip stably. */
+class NotStable extends Error {}
 
 /**
  * Whether a value is a node this module adopted.
@@ -73,7 +75,7 @@ function utf8Length(value: string): number {
 }
 
 function stringBytes(value: string): number {
-	if (value.charCodeAt(0) === 0xfeff) throw new NeedsClone();
+	if (value.charCodeAt(0) === 0xfeff) throw new NotStable();
 	const length = utf8Length(value);
 	return 1 + varUintWidth(length) + length;
 }
@@ -199,7 +201,7 @@ function adoptValue(
 			if (!Object.hasOwn(descriptor, "value")) {
 				throw new SharedStateRefusal(`accessor property ${ownKey} is outside the canonical domain`);
 			}
-			if (ownKey.charCodeAt(0) === 0xfeff) throw new NeedsClone();
+			if (ownKey.charCodeAt(0) === 0xfeff) throw new NotStable();
 			utf8Length(ownKey);
 			entries.push({ key: ownKey, bytes: keyBytes(ownKey), value: descriptor.value as unknown });
 		}
@@ -281,33 +283,21 @@ function separateKept(state: Adoption): void {
 	}
 }
 
-function adoptThroughClone(value: unknown, state: Adoption): unknown {
-	let clone: unknown;
-	try {
-		clone = decodeCanonical(encodeCanonical(value));
-	} catch (error) {
-		throw new SharedStateRefusal("value is outside the canonical domain", { cause: error });
-	}
-	// The clone is fresh and unbranded: adopting it copies it once more (no U+FEFF remains).
-	return adoptValue(clone, 0, state, undefined, 0).value;
-}
-
 /**
  * Adopts a state (see the module comment). Throws a TypeError where the clone or the plain-data check would refuse.
  * @param value - The reducer's returned state, or a state to hold (genesis, a restored base).
- * @returns The adopted state and how many nodes were copied.
+ * @returns The adopted state and how many nodes were copied, or undefined when the value holds a string or key that
+ *   starts with U+FEFF (not stable under the codec): the caller then takes the clone path's steps for it.
  */
-export function adoptSharedState(value: unknown): { readonly state: unknown; readonly copied: number } {
+export function adoptSharedState(value: unknown): { readonly state: unknown; readonly copied: number } | undefined {
 	const state: Adoption = { active: new Set(), created: [], kept: [], copied: 0 };
 	let result: { value: unknown; metrics: Metrics };
 	try {
 		result = adoptValue(value, 0, state, undefined, 0);
 	} catch (error) {
-		if (!(error instanceof NeedsClone)) throw error;
-		const retry: Adoption = { active: new Set(), created: [], kept: [], copied: 0 };
-		const adoptedValue = adoptThroughClone(value, retry);
-		for (const node of retry.created) Object.freeze(node);
-		return Object.freeze({ state: adoptedValue, copied: retry.copied });
+		if (!(error instanceof NotStable)) throw error;
+		// Nothing was frozen; the copies made so far are dropped. Their brands are unreachable from any held state.
+		return undefined;
 	}
 	if (result.metrics.bytes > MAX_BYTES) throw new SharedStateRefusal("canonical value exceeds byte limit");
 	if (result.metrics.items > MAX_ITEMS) throw new SharedStateRefusal("canonical value exceeds item limit");

@@ -11391,7 +11391,9 @@
 						"keepAliasTest",
 						"keepReducerNodeTest",
 						"trustUnbrandedTest",
-						"staleSizeTest"
+						"staleSizeTest",
+						"fixDriftTest",
+						"brandDriftTest"
 					],
 					"checks": [
 						{
@@ -11407,7 +11409,8 @@
 								"oversizeRefused",
 								"introspected",
 								"dupCopied",
-								"identityChecked"
+								"identityChecked",
+								"driftRecloned"
 							]
 						},
 						{
@@ -11462,6 +11465,13 @@
 						{
 							"kind": "violate",
 							"init": "initStaleSize",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBrandDrift",
 							"invariants": [
 								"resultEqualsClone"
 							]

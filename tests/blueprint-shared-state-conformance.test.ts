@@ -78,10 +78,15 @@ for (const path of files) {
 				Uint8Array.from(Buffer.from(bytes, "base64")),
 			])
 		);
-		const catalog = openTrustedBlueprintCatalogBytes({
-			catalogBytes: Uint8Array.from(Buffer.from(record.catalogBytes, "base64")),
-			assets,
-		});
+		let catalog;
+		try {
+			catalog = openTrustedBlueprintCatalogBytes({
+				catalogBytes: Uint8Array.from(Buffer.from(record.catalogBytes, "base64")),
+				assets,
+			});
+		} catch (error) {
+			throw new Error(`${relative(ROOT, path)}: ${(error as Error).message}`, { cause: error });
+		}
 		for (const digest of catalog.blueprintDigests) {
 			const resolved = catalog.resolve(digest);
 			if (resolved.runtimeProfile === SHARED_STATE)

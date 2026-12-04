@@ -4,7 +4,7 @@
 // .logs/realtime-resume-2026-11-10/delta-program/design/reducer-clone.md).
 //
 // The state is two subtrees, a and b (small integers standing for their canonical values). An operation is applied by
-// a reducer of one of eight behaviours, chosen per call:
+// a reducer of one of nine behaviours, chosen per call:
 //   pure      - returns a new a' = a + v and shares b (the honest, non-mutating reducer);
 //   mutate    - writes a := a + v into its input, then returns that input (a mutating reducer);
 //   retain    - like pure, but keeps a reference to the a' node it returned and later writes through it;
@@ -13,6 +13,8 @@
 //   introspect- branches on whether its input is frozen (a write caught in try/catch): a + v if frozen, else a + 2v;
 //   dup       - returns one new node N in both positions (a' = b' = N);
 //   identity  - branches on whether its input's two subtrees are one object: a + 2v if they are, else a + v.
+//   drift     - returns a' = a + v as a value the codec does not round-trip stably (a string led by two U+FEFF: each
+//               decode strips one), so every later clone of it reads one less (a + v - 1).
 //
 // The reference is the clone path under the same runtime profile: the reducer gets a fresh copy, frozen (the profile
 // freezes the input on every path), the library keeps a canonical copy of what it returned (read once, so a node held
@@ -20,7 +22,9 @@
 //   - the input is the held state, frozen: a write throws and the reducer is refused, as on the clone path;
 //   - adoption copies every node the reducer made (read once) and keeps branded library nodes as they are;
 //   - a node that the result holds in two positions is copied for the second one (the held state is always a tree);
-//   - the size limit is checked on sizes computed for the new nodes and cached for the kept ones.
+//   - the size limit is checked on sizes computed for the new nodes and cached for the kept ones;
+//   - a value the codec does not round-trip stably is never adopted: that state stays unbranded (the clone path's own
+//     result), so the next call clones it, as the clone path does, at the cost of a whole-state copy.
 // So a reducer that branches on frozenness or on node identity sees the same input on every path and every peer:
 // the profile leaves it nothing to observe.
 //
@@ -43,11 +47,15 @@
 //                     again later (violates resultEqualsClone).
 //   staleSize       - the limit check reuses the cached size of a node the reducer replaced (violates
 //                     resultEqualsClone: an over-limit state is accepted).
+//   brandDrift      - adoption brands a value the codec does not round-trip stably (the once-decoded copy), so the
+//                     next call hands the reducer that copy while the clone path hands it a second clone (violates
+//                     resultEqualsClone).
 //
 // Invariants:
 //   resultEqualsClone - the shared path's held state and refusals equal the clone path's after every step;
 //   isolation         - the shared path's held state changes only when a call commits its adopted result;
-//   workBounded       - copy work per call is at most the nodes the reducer made (1, or 2 when one is held twice).
+//   workBounded       - copy work per call is at most the nodes the reducer made (1, or 2 when one is held twice),
+//                       plus a whole-state copy (2) when the result or the input is not stable under the codec.
 module reducerSharedState {
   pure val LIMIT = 6
   pure val VS = Set(1, 2)
@@ -69,6 +77,9 @@ module reducerSharedState {
   // An unstable node the shared path kept (trustUnbranded): it reads differently on a later read.
   var unstableKept: bool
   var unstableV: int
+  // Whether each path's held a is a value that drifts under the codec (a later clone reads one less).
+  var refDrifting: bool
+  var shDrifting: bool
   var work: int
   var budget: int
   var calls: int
@@ -80,7 +91,7 @@ module reducerSharedState {
   action initWith(m: str): bool = all {
     mode' = m, refA' = 1, refB' = 1, refRefused' = 0, shA' = 1, shB' = 1, shRefused' = 0, shAliased' = false,
     committedA' = 1, committedB' = 1, retained' = "none", unstableKept' = false, unstableV' = 0, work' = 0,
-    budget' = 0, calls' = 0, lastBehaviour' = "none",
+    budget' = 0, calls' = 0, lastBehaviour' = "none", refDrifting' = false, shDrifting' = false,
   }
   action init = initWith("fix")
   action initClone = initWith("clone")
@@ -91,28 +102,36 @@ module reducerSharedState {
   action initKeepReducerNode = initWith("keepReducerNode")
   action initTrustUnbranded = initWith("trustUnbranded")
   action initStaleSize = initWith("staleSize")
+  action initBrandDrift = initWith("brandDrift")
 
   action callWith(behaviour: str, v: int): bool = {
     // Clone path: the reducer's answer from a frozen copy (unless the unfrozenClone mutant), read once.
     val refFrozen = mode != "unfrozenClone" and mode != "oldPeer"
     val refThrows = behaviour == "mutate" and refFrozen
-    val refOutA = if (behaviour == "oversize") refA + LIMIT
-                  else if (behaviour == "introspect" and not(refFrozen)) refA + 2 * v
-                  else refA + v
+    // The clone path clones its held state on every call: a drifting value reads one less.
+    val refIn = if (refDrifting) refA - 1 else refA
+    val refOutA = if (behaviour == "oversize") refIn + LIMIT
+                  else if (behaviour == "introspect" and not(refFrozen)) refIn + 2 * v
+                  else refIn + v
     val refOutB = if (behaviour == "dup") refOutA else refB
     val refOver = refThrows or stateSize(refOutA, refOutB) > LIMIT
     // Shared path.
     val shFrozen = mode != "unfrozen"
     val shThrows = behaviour == "mutate" and shFrozen
-    val shOutA = if (behaviour == "oversize") shA + LIMIT
-                 else if (behaviour == "introspect" and not(shFrozen)) shA + 2 * v
-                 else if (behaviour == "identity" and shAliased) shA + 2 * v
-                 else shA + v
+    // An unbranded (drifting) held value is cloned on the way in, as the clone path clones it; brandDrift kept it.
+    val shRecloned = shDrifting and mode != "brandDrift"
+    val shIn = if (shRecloned) shA - 1 else shA
+    val shOutA = if (behaviour == "oversize") shIn + LIMIT
+                 else if (behaviour == "introspect" and not(shFrozen)) shIn + 2 * v
+                 else if (behaviour == "identity" and shAliased) shIn + 2 * v
+                 else shIn + v
     val shOutB = if (behaviour == "dup") shOutA else shB
     // staleSize: the limit check uses the cached (old) sizes of the subtrees the reducer replaced.
-    val checkedSize = if (mode == "staleSize") stateSize(shA, shB) else stateSize(shOutA, shOutB)
+    val checkedSize = if (mode == "staleSize") stateSize(shIn, shB) else stateSize(shOutA, shOutB)
     val shOver = shThrows or checkedSize > LIMIT
-    val copied = if (mode == "clone") 2 else if (behaviour == "dup" and mode != "keepAlias") 2 else 1
+    // A drifting result (unless branded by the mutant) and a recloned input each cost a whole-state copy.
+    val driftCopy = (if (behaviour == "drift" and mode != "brandDrift") 2 else 0) + (if (shRecloned) 2 else 0)
+    val copied = (if (mode == "clone") 2 else if (behaviour == "dup" and mode != "keepAlias") 2 else 1) + driftCopy
     all {
       calls < 4,
       refA' = if (refOver) refA else refOutA,
@@ -120,6 +139,8 @@ module reducerSharedState {
       refRefused' = refRefused + (if (refOver) 1 else 0),
       // Unfrozen + mutate: the held a is written during the call, before the result is judged.
       shA' = if (shOver) (if (behaviour == "mutate" and not(shFrozen)) shOutA else shA) else shOutA,
+      refDrifting' = if (refOver) refDrifting else behaviour == "drift",
+      shDrifting' = if (shOver) shDrifting else behaviour == "drift",
       shB' = if (shOver) shB else shOutB,
       shRefused' = shRefused + (if (shOver) 1 else 0),
       shAliased' = if (shOver) shAliased else (behaviour == "dup" and mode == "keepAlias"),
@@ -132,14 +153,15 @@ module reducerSharedState {
       unstableKept' = (behaviour == "unstable" and mode == "trustUnbranded" and not(shOver)),
       unstableV' = v,
       work' = work + copied,
-      budget' = budget + (if (behaviour == "dup") 2 else 1),
+      budget' = budget + (if (behaviour == "dup") 2 else 1) + (if (behaviour == "drift") 2 else 0)
+        + (if (shDrifting) 2 else 0),
       calls' = calls + 1,
       lastBehaviour' = behaviour,
       mode' = mode,
     }
   }
   action call = {
-    nondet b = Set("pure", "mutate", "retain", "unstable", "oversize", "introspect", "dup", "identity").oneOf()
+    nondet b = Set("pure", "mutate", "retain", "unstable", "oversize", "introspect", "dup", "identity", "drift").oneOf()
     nondet v = VS.oneOf()
     callWith(b, v)
   }
@@ -152,7 +174,8 @@ module reducerSharedState {
     retained' = "none", unstableKept' = false,
     mode' = mode, refA' = refA, refB' = refB, refRefused' = refRefused, shB' = shB, shRefused' = shRefused,
     shAliased' = shAliased, committedA' = committedA, committedB' = committedB, unstableV' = unstableV,
-    work' = work, budget' = budget, calls' = calls, lastBehaviour' = "later",
+    work' = work, budget' = budget, calls' = calls, lastBehaviour' = "later", refDrifting' = refDrifting,
+    shDrifting' = shDrifting,
   }
   action later = { nondet w = VS.oneOf() laterWith(w) }
 
@@ -160,7 +183,7 @@ module reducerSharedState {
     mode' = mode, refA' = refA, refB' = refB, refRefused' = refRefused, shA' = shA, shB' = shB,
     shRefused' = shRefused, shAliased' = shAliased, committedA' = committedA, committedB' = committedB,
     retained' = retained, unstableKept' = unstableKept, unstableV' = unstableV, work' = work, budget' = budget,
-    calls' = calls, lastBehaviour' = lastBehaviour,
+    calls' = calls, lastBehaviour' = lastBehaviour, refDrifting' = refDrifting, shDrifting' = shDrifting,
   }
   action step = any { call, later, stutter }
 
@@ -177,6 +200,7 @@ module reducerSharedState {
   val introspected = lastBehaviour == "introspect" and calls >= 1
   val dupCopied = lastBehaviour == "dup" and shA == shB and shA > 1 and not(shAliased)
   val identityChecked = lastBehaviour == "identity" and calls >= 2
+  val driftRecloned = lastBehaviour != "drift" and calls >= 2 and not(shDrifting) and refA == shA and work > calls
 
   run fixPureTest = init.then(callWith("pure", 1)).then(callWith("pure", 2))
     .expect(safety and work == 2 and shA == 4)
@@ -199,6 +223,11 @@ module reducerSharedState {
   run trustUnbrandedTest = initTrustUnbranded.then(callWith("unstable", 1)).then(laterWith(1))
     .expect(not(resultEqualsClone))
   // 1 -> 3 -> 5 -> 7: the third step is over the limit (7 + 1 > 6), but the stale size (5 + 1) passes it.
+  // drift then pure: both paths clone the drifting value on the way in (1 -> 2, read as 1, -> 2).
+  run fixDriftTest = init.then(callWith("drift", 1)).then(callWith("pure", 1))
+    .expect(safety and shA == 2 and refA == 2 and not(shDrifting))
+  run brandDriftTest = initBrandDrift.then(callWith("drift", 1)).then(callWith("pure", 1))
+    .expect(not(resultEqualsClone))
   run staleSizeTest = initStaleSize.then(callWith("pure", 2)).then(callWith("pure", 2)).then(callWith("pure", 2))
     .expect(not(resultEqualsClone))
 }
