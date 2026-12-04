@@ -10627,6 +10627,107 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/room-order-tail.qnt",
+			"modules": [
+				{
+					"main": "roomOrderTail",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateRebuildsTest",
+						"fixBatchSortedTest",
+						"fixRefusedSkippedTest",
+						"fixEpochTest",
+						"fixReopenTest",
+						"fixRederiveTest",
+						"fullWorkTest",
+						"tailOnlyTest",
+						"tailUnsortedTest",
+						"ignoreLineageTest",
+						"keepRefusedTest",
+						"carryAcrossEpochTest",
+						"staleAfterReopenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"fastAppended",
+								"lateRebuilt",
+								"refusedSkipped",
+								"epochChanged",
+								"reopened",
+								"rederived"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailOnly",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailUnsorted",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnoreLineage",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleAfterReopen",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/epoch-handoff-starvation.qnt",
 			"modules": [
 				{
