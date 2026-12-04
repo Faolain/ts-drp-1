@@ -8,9 +8,11 @@ module verifiedVertexCarry {
   //   the bytes now in custody, never by a row position or a remembered read);
   // - under the same anchor, the same parameters (the prepared admission's blueprint digest) and the same
   //   ACL snapshot (all three are in the key);
-  // - with an admission object the session has itself seen succeed in a fresh extraction. Admission
-  //   objects are process-local capabilities: a digest-equal object that never succeeded may be a
-  //   lookalike, which the kernel rejects;
+  // - with the same admission object, or a digest-equal one, when both the fact's object (when the fact
+  //   was stored) and the check's object have been seen to succeed in a fresh extraction in this session.
+  //   Admission objects are process-local capabilities: a digest-equal object that never succeeded may be
+  //   a lookalike, which the kernel rejects, and a failure under a lookalike says nothing about a genuine
+  //   object;
   // - inside the session that extracted it. A reopen starts a new ledger and a new proven set: object
   //   identities (admissions, ACL snapshots) are re-minted by the new process.
   // A row whose own anchor differs from the expected anchor is answered "fail" from its bytes: the kernel
@@ -37,7 +39,9 @@ module verifiedVertexCarry {
   pure val NONE = -1
   pure val MAX_REOPENS = 2
 
-  type Fact = { bytes: int, anchor: int, digest: int, snapshot: int, result: bool }
+  // obj: the admission object the fact was extracted under; digest: its blueprint digest, kept only when that
+  // object was proven in this session when the fact was stored (NONE otherwise), so it matches by identity only.
+  type Fact = { bytes: int, anchor: int, obj: int, digest: int, snapshot: int, result: bool }
 
   // Fixed at init: the outcome per (bytes, blueprint digest, membership) under the row's own anchor.
   var table: (int, int, bool) -> bool
@@ -173,11 +177,15 @@ module verifiedVertexCarry {
     val keyBytes = if (k.recheckCustody or lastRead.get(r) == NONE) now else lastRead.get(r)
     val s = aclOf.get(l)
     val keyAcl = if (k.aclByLabel) l else s
+    // The same admission object, or the same blueprint digest under a proven object on both sides.
+    val sameAdmission = (f: Fact) => f.obj == o or
+      (f.digest != NONE and f.digest == objDigest.get(o) and (not(k.requireProven) or proven.contains(o)))
     val hits = ledger.filter(f => f.bytes == keyBytes and (not(k.useAnchor) or f.anchor == a) and
-      (not(k.useDigest) or f.digest == objDigest.get(o)) and (not(k.useAcl) or f.snapshot == keyAcl) and
-      (not(k.requireProven) or proven.contains(o)))
+      (not(k.useDigest) or sameAdmission(f)) and (not(k.useAcl) or f.snapshot == keyAcl))
+    val provenAfter = if (answer) proven.union(Set(o)) else proven
+    val storedDigest = if (not(k.requireProven) or provenAfter.contains(o)) objDigest.get(o) else NONE
     val answer = fresh(table, ownAnchor, member, objDigest, objGenuine, now, a, o, s)
-    val placeholder = { bytes: NONE, anchor: NONE, digest: NONE, snapshot: NONE, result: false }
+    val placeholder = { bytes: NONE, anchor: NONE, obj: NONE, digest: NONE, snapshot: NONE, result: false }
     nondet h = (if (hits == Set()) Set(placeholder) else hits).oneOf()
     all {
       now != NONE,
@@ -187,8 +195,8 @@ module verifiedVertexCarry {
         lastAnswer' = h.result, lastPath' = "carry", ledger' = ledger, proven' = proven,
       } else all {
         lastAnswer' = answer, lastPath' = "fresh",
-        ledger' = ledger.union(Set({ bytes: now, anchor: a, digest: objDigest.get(o), snapshot: keyAcl, result: answer })),
-        proven' = if (answer) proven.union(Set(o)) else proven,
+        ledger' = ledger.union(Set({ bytes: now, anchor: a, obj: o, digest: storedDigest, snapshot: keyAcl, result: answer })),
+        proven' = provenAfter,
       },
       lastBytes' = now, lastAnchor' = a, lastAdmission' = o, lastSnapshot' = s, lastRead' = lastRead.set(r, now),
       keepFixed, objDigest' = objDigest, objGenuine' = objGenuine, aclOf' = aclOf, custody' = custody,
