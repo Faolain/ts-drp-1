@@ -62,16 +62,15 @@ function input(room: string, rows: IssuanceRetirementRows, inputs: Inputs): Reco
 		maxAdditionalCurrentIssued: inputs.count,
 		maxCanonicalPreimageByteLength: inputs.preimage,
 	};
-	return inputs.variant === 0
-		? { ...base, successorFenceCount: 0 }
-		: inputs.variant === 1
-		? { ...base, successorFenceCount: 1, adoptionReserveFenceCount: 1, sourceCustody: { ...geometry } }
-		: {
-				...base,
-				successorFenceCount: 1,
-				adoptionReserveFenceCount: 2,
-				sourceCustody: { ...geometry, minSourceEpoch: 1 },
-		  };
+	if (inputs.variant === 0) return { ...base, successorFenceCount: 0 };
+	if (inputs.variant === 1)
+		return { ...base, successorFenceCount: 1, adoptionReserveFenceCount: 1, sourceCustody: { ...geometry } };
+	return {
+		...base,
+		successorFenceCount: 1,
+		adoptionReserveFenceCount: 2,
+		sourceCustody: { ...geometry, minSourceEpoch: 1 },
+	};
 }
 function widths(value: Record<string, unknown>): Uint8Array {
 	return encodeCanonical(
@@ -167,16 +166,20 @@ describe("a widths call returns its remembered answer only for an identical inpu
 		expect(issuanceOrdinaryWidthWork.bodies - before.bodies).toBe(0);
 		expect(issuanceOrdinaryWidthWork.answersCarried - before.answersCarried).toBe(1);
 		const differing: (() => Record<string, unknown>)[] = [
-			() => input(room, census(room, authors), { ...inputs, count: 2 }),
-			() => input(room, census(room, authors), { ...inputs, preimage: 600 }),
-			() => input(room, census(room, authors), { ...inputs, variant: 2 }),
-			() => ({ ...input(room, census(room, authors), inputs), control: null, maxOrdinaryPreimageByteLength: 400 }),
-			() => {
+			(): Record<string, unknown> => input(room, census(room, authors), { ...inputs, count: 2 }),
+			(): Record<string, unknown> => input(room, census(room, authors), { ...inputs, preimage: 600 }),
+			(): Record<string, unknown> => input(room, census(room, authors), { ...inputs, variant: 2 }),
+			(): Record<string, unknown> => ({
+				...input(room, census(room, authors), inputs),
+				control: null,
+				maxOrdinaryPreimageByteLength: 400,
+			}),
+			(): Record<string, unknown> => {
 				const value = input(room, census(room, authors), inputs);
 				(value.sourceCustody as Record<string, number>).maxExpiryByteLength = 1_000;
 				return value;
 			},
-			() => {
+			(): Record<string, unknown> => {
 				const rows = census(room, authors) as unknown as { outbox: Record<string, unknown>[] };
 				rows.outbox[4] = { ...rows.outbox[4], publishState: "published" };
 				return input(room, rows as unknown as IssuanceRetirementRows, inputs);
