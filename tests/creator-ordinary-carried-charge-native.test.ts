@@ -58,7 +58,13 @@ it("an ordinary quote pays its source's known carriers without scanning its book
 	const over = mature.filter((quote) => quote.examined > quote.carriers);
 	console.info(
 		"CARRIED_CHARGE",
-		JSON.stringify({ totals, mature: mature.length, over: over.length, sample: mature.slice(0, 4), worst: over.slice(0, 4) })
+		JSON.stringify({
+			totals,
+			mature: mature.length,
+			over: over.length,
+			sample: mature.slice(0, 4),
+			worst: over.slice(0, 4),
+		})
 	);
 	// Not vacuous: mature epochs quote on the ordinary path and pay known carriers.
 	expect(mature.length).toBeGreaterThan(0);
