@@ -1,9 +1,8 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical } from "@ts-drp/canonical";
 import type { V3OperationAdmissionPolicyFactory } from "@ts-drp/node/v3-live";
-import type { V3RoomApplication, V3RoomProjectionInput } from "@ts-drp/node/v3-room";
+import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
-import { applyPreparedBlueprintOperation } from "@ts-drp/protocol-v3/blueprint-application";
 
 import {
 	createShippingChatCapacityAdmissionPolicy,
@@ -14,6 +13,7 @@ import {
 	shippingChatCapacityStateBytes,
 } from "./v3-chat-capacity.js";
 import { type ShippingChatMessage } from "./v3-chat-message.js";
+import { shippingChatProjector } from "./v3-chat-projection-fold.js";
 import { shippingChatCeilingResourceBound } from "./v3-chat-resource-bound.js";
 import {
 	createShippingChatSharesApplication,
@@ -215,29 +215,23 @@ export async function createShippingV3ChatApplication(
 		return true;
 	}, SHIPPING_CHAT_CAPACITY_STATE_LIMITS);
 	const readOrdinaryApplicationResourceBound = resourceBound.reader;
-	const project = (projection: V3RoomProjectionInput): ShippingChatProjection => {
-		let state: unknown =
-			projection.authenticatedBase === undefined
-				? genesis
-				: restoreShippingChatCapacityState(projection.authenticatedBase.exactCanonicalApplicationStateBytes);
-		for (const row of projection.currentEpochOperations) {
-			if (row.operation.action === "acl") continue;
-			state = applyPreparedBlueprintOperation({
-				expectedBlueprintDigest: blueprintDigest,
-				preparedBlueprintRuntime: runtime,
-				state,
-				operation: row.operation,
-				executionContext: { author: row.author },
-			}).state;
-		}
-		const retained = restoreShippingChatCapacityState(shippingChatCapacityStateBytes(state));
-		return Object.freeze({
-			messages: retained.messages,
-			capacity: retained.capacity,
-			transportPeerAuthors: Object.freeze([]),
-			writerAuthors: Object.freeze([]),
-		});
-	};
+	const projector = shippingChatProjector<ShippingChatProjection>({
+		blueprintDigest,
+		runtime,
+		genesis,
+		restore: restoreShippingChatCapacityState,
+		finish: (state) => {
+			const retained = restoreShippingChatCapacityState(shippingChatCapacityStateBytes(state));
+			return Object.freeze({
+				messages: retained.messages,
+				capacity: retained.capacity,
+				transportPeerAuthors: Object.freeze([]),
+				writerAuthors: Object.freeze([]),
+			});
+		},
+		stateOf: (projection) => ({ version: 3, messages: projection.messages, capacity: projection.capacity }),
+		epochOf: (projection) => projection.epoch ?? 0,
+	});
 	return Object.freeze({
 		catalog,
 		readOrdinaryApplicationResourceBound,
@@ -262,7 +256,8 @@ export async function createShippingV3ChatApplication(
 				throw new TypeError("Chat identity is invalid");
 			return id;
 		},
-		projectAcceptedOperations: project,
+		projectAcceptedOperations: projector.project,
+		foldAcceptedOperations: projector.fold,
 		createOperationAdmissionPolicy: resourceBound.admissionPolicy((context) =>
 			createShippingChatCapacityAdmissionPolicy({ ...context, exactCanonicalGenesisStateBytes: genesisBytes })
 		),

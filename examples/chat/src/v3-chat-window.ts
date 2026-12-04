@@ -1,9 +1,8 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
-import type { V3RoomApplication, V3RoomProjectionInput } from "@ts-drp/node/v3-room";
+import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
-import { applyPreparedBlueprintOperation } from "@ts-drp/protocol-v3/blueprint-application";
 
 import type { ShippingChatApplication, ShippingChatProjection } from "./v3-chat-application.js";
 import {
@@ -19,6 +18,7 @@ import {
 	shippingChatWriters,
 } from "./v3-chat-capacity.js";
 import { captureShippingChatOperation, type ShippingChatMessage } from "./v3-chat-message.js";
+import { shippingChatProjector } from "./v3-chat-projection-fold.js";
 import { shippingChatCeilingResourceBound } from "./v3-chat-resource-bound.js";
 
 // Track W: the shipped Chat's new-room format (state version 4, artifact `v3-shipping-chat.v4`,
@@ -107,6 +107,31 @@ export function shippingChatRecordBytes(message: ShippingChatMessage): number {
 	return encodeCanonical(message).byteLength;
 }
 
+const MESSAGE_KEYS = ["author", "clientOperationId", "displayTimeMs", "text"] as const;
+/**
+ * One window message record, validated and frozen (the rule every capture applies to each message).
+ * @param value - Untrusted message record.
+ * @returns The frozen message.
+ */
+function captureWindowMessage(value: unknown): ShippingChatMessage {
+	const row = record(value, MESSAGE_KEYS);
+	if (
+		typeof row.author !== "string" ||
+		!AUTHOR.test(row.author) ||
+		typeof row.clientOperationId !== "string" ||
+		!/^[A-Za-z0-9._:-]{1,128}$/u.test(row.clientOperationId) ||
+		typeof row.text !== "string" ||
+		row.text.length === 0
+	)
+		throw new TypeError("Chat window message is invalid");
+	return Object.freeze({
+		author: row.author,
+		clientOperationId: row.clientOperationId,
+		displayTimeMs: integer(row.displayTimeMs),
+		text: row.text,
+	});
+}
+
 /**
  * Validates a complete version-4 state; no capacity authority is inferred from unverified bytes.
  * @param value - Untrusted state.
@@ -128,22 +153,7 @@ export function captureShippingChatWindowState(value: unknown): ShippingChatWind
 	const messages: ShippingChatMessage[] = [];
 	const identities = new Set<string>();
 	for (const value of dense(state.messages)) {
-		const row = record(value, ["author", "clientOperationId", "displayTimeMs", "text"]);
-		if (
-			typeof row.author !== "string" ||
-			!AUTHOR.test(row.author) ||
-			typeof row.clientOperationId !== "string" ||
-			!/^[A-Za-z0-9._:-]{1,128}$/u.test(row.clientOperationId) ||
-			typeof row.text !== "string" ||
-			row.text.length === 0
-		)
-			throw new TypeError("Chat window message is invalid");
-		const message = Object.freeze({
-			author: row.author,
-			clientOperationId: row.clientOperationId,
-			displayTimeMs: integer(row.displayTimeMs),
-			text: row.text,
-		});
+		const message = captureWindowMessage(value);
 		const identity = identityOf(message);
 		if (identities.has(identity)) throw new TypeError("Chat window identities repeat");
 		identities.add(identity);
@@ -185,6 +195,126 @@ export function restoreShippingChatWindowState(bytes: Uint8Array): ShippingChatW
 	if (compareBytes(shippingChatWindowStateBytes(state), bytes) !== 0)
 		throw new TypeError("Chat window state is not canonical");
 	return state;
+}
+
+/**
+ * P2: what a window capture proved about the messages it produced, kept beside that frozen messages array (in
+ * memory, never authority): each message's exact canonical byte length and its index by identity.
+ */
+interface WindowCaptureMemo {
+	readonly sizes: readonly number[];
+	readonly byIdentity: ReadonlyMap<string, number>;
+}
+const windowCaptureMemos = new WeakMap<readonly ShippingChatMessage[], WindowCaptureMemo>();
+function windowCaptureMemo(messages: readonly ShippingChatMessage[]): WindowCaptureMemo {
+	const known = windowCaptureMemos.get(messages);
+	if (known !== undefined) return known;
+	const memo: WindowCaptureMemo = Object.freeze({
+		sizes: Object.freeze(messages.map((message) => encodeCanonical(message).byteLength)),
+		byIdentity: new Map(messages.map((message, index) => [identityOf(message), index] as const)),
+	});
+	windowCaptureMemos.set(messages, memo);
+	return memo;
+}
+function sameCapacity(value: unknown, captured: ShippingChatCapacity): boolean {
+	const capacity = record(value, ["version", "basisObjectId", "allocations"]);
+	if (capacity.version !== captured.version || capacity.basisObjectId !== captured.basisObjectId) return false;
+	const allocations = dense(capacity.allocations);
+	if (allocations.length !== captured.allocations.length) return false;
+	return allocations.every((value, index) => {
+		const row = dense(value);
+		const known = captured.allocations[index] as ShippingChatAllocation;
+		return row.length === 3 && row[0] === known[0] && row[1] === known[1] && row[2] === known[2];
+	});
+}
+
+/**
+ * P2 (docs/realtime-latency/README.md row 182): the window state's capture continued from a state this module
+ * captured. It returns exactly what `restoreShippingChatWindowState(shippingChatWindowStateBytes(value))` returns,
+ * and throws where that would throw, but encodes only the messages the prior capture did not prove:
+ *   - A message whose four fields equal a prior message with the same identity keeps that frozen message and its
+ *     measured canonical size. Any other message is captured, encoded, decoded, re-captured and checked canonical,
+ *     as the full round trip does to it.
+ *   - Identities, every member's charge (the sum of its messages' sizes) and the member ceilings are checked over
+ *     the whole window, as the full capture does.
+ *   - The capacity must equal the prior's field by field: it then passed the prior capture's overbooking check and
+ *     is reused. Otherwise, or when the window could approach the state byte limit, the full capture decides.
+ * The byte limit follows from the checks: the state's bytes are the empty state's bytes, the messages-array count
+ * framing (at most two bytes more than the empty array's) and the messages' sizes. That total is checked against
+ * the limit before the result is accepted; one that does not fit goes to the full capture.
+ * @param prior - A state this module captured (its messages array keys the memo).
+ * @param value - The untrusted next state.
+ * @returns The captured, frozen state.
+ */
+export function continueShippingChatWindowCapture(
+	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatCapacity }>,
+	value: unknown
+): ShippingChatWindowState {
+	const full = (): ShippingChatWindowState => restoreShippingChatWindowState(shippingChatWindowStateBytes(value));
+	const state = record(value, ["version", "messages", "capacity"]);
+	if (state.version !== 4 || !sameCapacity(state.capacity, prior.capacity)) return full();
+	const rows = dense(state.messages);
+	if (rows.length > LIMITS.maxItems) return full();
+	const memo = windowCaptureMemo(prior.messages);
+	const messages: ShippingChatMessage[] = [];
+	const sizes: number[] = [];
+	const byIdentity = new Map<string, number>();
+	const charges = new Map<string, number>();
+	let total = 0;
+	for (const row of rows) {
+		const captured = captureWindowMessage(row);
+		const index = memo.byIdentity.get(identityOf(captured));
+		const known = index === undefined ? undefined : prior.messages[index];
+		let message: ShippingChatMessage;
+		let size: number;
+		if (known !== undefined && known.displayTimeMs === captured.displayTimeMs && known.text === captured.text) {
+			// Equal fields (the identity covers author and clientOperationId): the prior capture's round trip of
+			// this very message, and its size.
+			message = known;
+			size = memo.sizes[index as number] as number;
+		} else {
+			// The full round trip of this message: encode, decode, re-capture, canonical.
+			const bytes = encodeCanonical(captured);
+			message = captureWindowMessage(decodeCanonical(bytes));
+			if (compareBytes(encodeCanonical(message), bytes) !== 0)
+				throw new TypeError("Chat window state is not canonical");
+			size = bytes.byteLength;
+		}
+		const identity = identityOf(message);
+		if (byIdentity.has(identity)) throw new TypeError("Chat window identities repeat");
+		byIdentity.set(identity, messages.length);
+		messages.push(message);
+		sizes.push(size);
+		charges.set(message.author, (charges.get(message.author) ?? 0) + size);
+		total += size;
+	}
+	const ceilingByAuthor = new Map(prior.capacity.allocations.map(([author, ceiling]) => [author, ceiling]));
+	for (const [author, charge] of charges)
+		if (charge > (ceilingByAuthor.get(author) ?? -1)) throw new TypeError("Chat window share is exceeded");
+	if (emptyWindowBytes(prior.capacity) + 2 + total > LIMITS.maxBytes) return full();
+	const result: ShippingChatWindowState = Object.freeze({
+		version: 4,
+		messages: Object.freeze(messages),
+		capacity: prior.capacity,
+	});
+	windowCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
+	if (
+		(globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+			?.TS_DRP_DEBUG_PROJECTION_FOLD === "1"
+	) {
+		const expected = full();
+		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+			throw new Error("Chat window capture continuation diverged from the full capture");
+	}
+	return result;
+}
+const emptyWindowBytesByCapacity = new WeakMap<ShippingChatCapacity, number>();
+function emptyWindowBytes(capacity: ShippingChatCapacity): number {
+	const known = emptyWindowBytesByCapacity.get(capacity);
+	if (known !== undefined) return known;
+	const bytes = encodeCanonical({ version: 4, messages: [], capacity }, LIMITS).byteLength;
+	emptyWindowBytesByCapacity.set(capacity, bytes);
+	return bytes;
 }
 
 /**
@@ -545,30 +675,34 @@ export async function createShippingChatWindowApplication(
 		return true;
 	}, LIMITS);
 	const readOrdinaryApplicationResourceBound = resourceBound.reader;
-	const project = (projection: V3RoomProjectionInput): ShippingChatProjection => {
-		let state: unknown =
-			projection.authenticatedBase === undefined
-				? genesis
-				: restoreShippingChatWindowState(projection.authenticatedBase.exactCanonicalApplicationStateBytes);
-		for (const row of projection.currentEpochOperations) {
-			if (row.operation.action === "acl") continue;
-			state = applyPreparedBlueprintOperation({
-				expectedBlueprintDigest: blueprintDigest,
-				preparedBlueprintRuntime: runtime,
-				state,
-				operation: row.operation,
-				executionContext: { author: row.author },
-			}).state;
-		}
-		const window = restoreShippingChatWindowState(shippingChatWindowStateBytes(state));
-		return Object.freeze({
-			messages: window.messages,
-			capacity: window.capacity,
-			transportPeerAuthors: Object.freeze([]),
-			writerAuthors: Object.freeze([]),
-			epoch: projection.authenticatedBase?.epoch ?? 0,
-		});
-	};
+	const projector = shippingChatProjector<ShippingChatProjection>({
+		blueprintDigest,
+		runtime,
+		genesis,
+		restore: restoreShippingChatWindowState,
+		finish: (state, epoch) => {
+			const window = restoreShippingChatWindowState(shippingChatWindowStateBytes(state));
+			return Object.freeze({
+				messages: window.messages,
+				capacity: window.capacity,
+				transportPeerAuthors: Object.freeze([]),
+				writerAuthors: Object.freeze([]),
+				epoch,
+			});
+		},
+		continueFinish: (prior, state, epoch) => {
+			const window = continueShippingChatWindowCapture(prior, state);
+			return Object.freeze({
+				messages: window.messages,
+				capacity: window.capacity,
+				transportPeerAuthors: Object.freeze([]),
+				writerAuthors: Object.freeze([]),
+				epoch,
+			});
+		},
+		stateOf: (projection) => ({ version: 4, messages: projection.messages, capacity: projection.capacity }),
+		epochOf: (projection) => projection.epoch ?? 0,
+	});
 	return Object.freeze({
 		catalog,
 		readOrdinaryApplicationResourceBound,
@@ -593,7 +727,8 @@ export async function createShippingChatWindowApplication(
 				throw new TypeError("Chat identity is invalid");
 			return id;
 		},
-		projectAcceptedOperations: project,
+		projectAcceptedOperations: projector.project,
+		foldAcceptedOperations: projector.fold,
 		createOperationAdmissionPolicy: resourceBound.admissionPolicy((context) =>
 			createShippingChatWindowAdmissionPolicy({ ...context, exactCanonicalGenesisStateBytes: genesisBytes })
 		),

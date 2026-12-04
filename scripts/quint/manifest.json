@@ -11486,6 +11486,273 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/room-order-tail.qnt",
+			"modules": [
+				{
+					"main": "roomOrderTail",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateRebuildsTest",
+						"fixBatchSortedTest",
+						"fixRefusedSkippedTest",
+						"fixEpochTest",
+						"fixReopenTest",
+						"fixRederiveTest",
+						"fullWorkTest",
+						"tailOnlyTest",
+						"tailUnsortedTest",
+						"ignoreLineageTest",
+						"keepRefusedTest",
+						"carryAcrossEpochTest",
+						"staleAfterReopenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"fastAppended",
+								"lateRebuilt",
+								"refusedSkipped",
+								"epochChanged",
+								"reopened",
+								"rederived"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailOnly",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailUnsorted",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnoreLineage",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleAfterReopen",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/projection-fold.qnt",
+			"modules": [
+				{
+					"main": "projectionFold",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateArrivalReplaysTest",
+						"fullAppliesEverythingTest",
+						"missOpTest",
+						"baseTwiceTest",
+						"appendLateTest",
+						"keepRefusedTest",
+						"fixRefusedStepReplaysTest",
+						"fixEpochChangeTest",
+						"carryAcrossEpochTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"foldedThree",
+								"lateReplayed",
+								"refusedDropped",
+								"epochChanged"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"applyBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissOp",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBaseTwice",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAppendLate",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chat-window-capture-delta.qnt",
+			"modules": [
+				{
+					"main": "chatWindowCaptureDelta",
+					"step": "step",
+					"tests": [
+						"fixKeepsAndAppendsTest",
+						"fixEvictedIsNotChargedTest",
+						"fixEditedTextIsMeasuredTest",
+						"fixCapacityChangeDelegatesTest",
+						"fullMeasuresEverythingTest",
+						"reuseByIdTest",
+						"skipUniqueTest",
+						"staleCapacityTest",
+						"chargesFromMemoTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reusedSome",
+								"refusedOverCeiling"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseById",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipUnique",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCapacity",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initChargesFromMemo",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

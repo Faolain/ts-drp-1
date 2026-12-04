@@ -302,6 +302,7 @@ import {
 	moveTraced,
 	type MoveTraceMark,
 } from "./internal/move-trace.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";
 import { consumeRecoveredV3LiveAuthority, installRecoveredV3LiveAuthority } from "./v3-live-recovered-authority.js";
 
@@ -22836,10 +22837,20 @@ type ApplicationProjectionOrderMemo = Readonly<{
 	closeSize: number;
 	controlVertices: ReadonlySet<string>;
 	controlSize: number;
-	result: V3ApplicationProjectionOrderResult;
+	// The detached-order answer. An extended memo leaves it undefined (P3, row 184): it is materialized from
+	// `derived` only when a full reader asks, so an extension costs the appended vertices, not a copy of the order.
+	result: V3ApplicationProjectionOrderResult | undefined;
 	// For an order derived ok (delta program S5): the projected graph, the order without the anchor and
 	// each digest's position in it. Private to the memo; extended in place by extendApplicationProjectionOrder.
-	derived?: Readonly<{ projected: Map<string, EpochVertex>; digests: string[]; ranks: Map<string, number> }>;
+	// P3: one `derived` object is one derivation lineage. Inside it the order changes only by insertion (old
+	// digests keep their relative order), and `inserted` logs every inserted digest in insertion order.
+	derived?: Readonly<{
+		projected: Map<string, EpochVertex>;
+		digests: string[];
+		ranks: Map<string, number>;
+		inserted: string[];
+		order: Readonly<{ objectId: string; epoch: number; anchorDigest: string; controlDigests: readonly string[] }>;
+	}>;
 }>;
 const applicationProjectionOrderMemo = new WeakMap<V3PlaneRegistration, ApplicationProjectionOrderMemo>();
 
@@ -22863,9 +22874,8 @@ function extendApplicationProjectionOrder(
 	registration: V3PlaneRegistration,
 	memo: ApplicationProjectionOrderMemo
 ): ApplicationProjectionOrderMemo | undefined {
-	const derived = memo.derived,
-		result = memo.result;
-	if (derived === undefined || !result.ok) return undefined;
+	const derived = memo.derived;
+	if (derived === undefined) return undefined;
 	const index = registration.index,
 		source = registration.closeVertices,
 		controls = registration.controlVertices;
@@ -22933,13 +22943,14 @@ function extendApplicationProjectionOrder(
 		for (let position = at; position < order.length; position++)
 			ReflectApply(MapPrototypeSet, ranks, [order[position] as string, position]);
 		ReflectApply(MapPrototypeSet, projected, [digest, projectedVertex]);
+		derived.inserted.push(digest);
 	}
 	const extended: ApplicationProjectionOrderMemo = {
 		...memo,
 		graphVersion: registration.graphVersion,
 		indexSize: index.size,
 		closeSize: source.size,
-		result: ObjectFreeze({ ok: true, order: ObjectFreeze({ ...result.order, digests: ObjectFreeze([...order]) }) }),
+		result: undefined,
 	};
 	// Debug cross-check (`globalThis.__projectionOrderDeltaCheck`, a function): derive in full as well and
 	// report both; a difference refuses the read.
@@ -22950,8 +22961,8 @@ function extendApplicationProjectionOrder(
 			full !== undefined &&
 			full.order.digests.length === order.length &&
 			full.order.digests.every((digest, position) => digest === order[position]) &&
-			full.order.controlDigests.length === result.order.controlDigests.length &&
-			full.order.controlDigests.every((digest, position) => digest === result.order.controlDigests[position]);
+			full.order.controlDigests.length === derived.order.controlDigests.length &&
+			full.order.controlDigests.every((digest, position) => digest === derived.order.controlDigests[position]);
 		(check as (report: unknown) => void)({ equal, appended, size: order.length });
 		if (!equal) throw new Error("PROJECTION_ORDER_DELTA_DIVERGED");
 	}
@@ -22964,6 +22975,7 @@ function detachedApplicationProjectionOrder(
 ): V3ApplicationProjectionOrderResult {
 	if (!result.ok) return ObjectFreeze({ ...result });
 	const order = result.order;
+	noteRoomOrderWork("copied", order.digests.length + order.controlDigests.length);
 	return ObjectFreeze({
 		ok: true,
 		order: ObjectFreeze({
@@ -23000,58 +23012,167 @@ export function readV3ApplicationProjectionOrder(
 		// causality index. Those only grow (append, each with a graphVersion bump) or are replaced
 		// whole (a new index object); the memo key carries every one of them, so a hit proves the
 		// derivation inputs are the ones the memoized order was derived from.
-		const memo = applicationProjectionOrderMemo.get(registration);
-		if (
-			memo !== undefined &&
-			memo.payload === registration.payload &&
-			memo.graphVersion === registration.graphVersion &&
-			memo.index === registration.index &&
-			memo.indexSize === registration.index.size &&
-			memo.closeVertices === registration.closeVertices &&
-			memo.closeSize === registration.closeVertices.size &&
-			memo.controlVertices === registration.controlVertices &&
-			memo.controlSize === registration.controlVertices.size
-		)
-			return detachedApplicationProjectionOrder(memo.result);
-		const extended = memo === undefined ? undefined : extendApplicationProjectionOrder(registration, memo);
-		if (extended !== undefined) {
-			applicationProjectionOrderMemo.set(registration, extended);
-			return detachedApplicationProjectionOrder(extended.result);
-		}
-		const projection = deriveApplicationProjectionOrder(
-			registration.payload,
-			registration.closeVertices,
-			registration.controlVertices,
-			registration.index
-		);
-		const result: V3ApplicationProjectionOrderResult =
-			projection === undefined
-				? ObjectFreeze({ ok: false, kind: "graph-rejected", detail: "v3 application order graph is unavailable" })
-				: ObjectFreeze({ ok: true, order: projection.order });
-		const digests = projection === undefined ? undefined : [...projection.order.digests];
-		applicationProjectionOrderMemo.set(registration, {
-			...(projection === undefined || digests === undefined
-				? {}
-				: {
-						derived: {
-							projected: projection.vertices,
-							digests,
-							ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
-						},
-					}),
-			payload: registration.payload,
-			graphVersion: registration.graphVersion,
-			index: registration.index,
-			indexSize: registration.index.size,
-			closeVertices: registration.closeVertices,
-			closeSize: registration.closeVertices.size,
-			controlVertices: registration.controlVertices,
-			controlSize: registration.controlVertices.size,
-			result,
-		});
-		return detachedApplicationProjectionOrder(result);
+		const memo = currentApplicationProjectionOrderMemo(registration);
+		return detachedApplicationProjectionOrder(materializedApplicationProjectionOrder(registration, memo));
 	} catch {
 		return ObjectFreeze({ ok: false, kind: "malformed-input", detail: "v3 application order input is invalid" });
+	}
+}
+
+/**
+ * The memo of a plane's application order, brought current: a hit, an extension by the appended vertices, or a
+ * full derivation (a new lineage).
+ * @param registration - The plane.
+ * @returns The current memo.
+ */
+function currentApplicationProjectionOrderMemo(registration: V3PlaneRegistration): ApplicationProjectionOrderMemo {
+	const memo = applicationProjectionOrderMemo.get(registration);
+	if (
+		memo !== undefined &&
+		memo.payload === registration.payload &&
+		memo.graphVersion === registration.graphVersion &&
+		memo.index === registration.index &&
+		memo.indexSize === registration.index.size &&
+		memo.closeVertices === registration.closeVertices &&
+		memo.closeSize === registration.closeVertices.size &&
+		memo.controlVertices === registration.controlVertices &&
+		memo.controlSize === registration.controlVertices.size
+	)
+		return memo;
+	const extended = memo === undefined ? undefined : extendApplicationProjectionOrder(registration, memo);
+	if (extended !== undefined) {
+		applicationProjectionOrderMemo.set(registration, extended);
+		return extended;
+	}
+	const projection = deriveApplicationProjectionOrder(
+		registration.payload,
+		registration.closeVertices,
+		registration.controlVertices,
+		registration.index
+	);
+	const result: V3ApplicationProjectionOrderResult =
+		projection === undefined
+			? ObjectFreeze({ ok: false, kind: "graph-rejected", detail: "v3 application order graph is unavailable" })
+			: ObjectFreeze({ ok: true, order: projection.order });
+	const digests = projection === undefined ? undefined : [...projection.order.digests];
+	const derivedMemo: ApplicationProjectionOrderMemo = {
+		...(projection === undefined || digests === undefined
+			? {}
+			: {
+					derived: {
+						projected: projection.vertices,
+						digests,
+						ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
+						inserted: [],
+						order: ObjectFreeze({
+							objectId: projection.order.objectId,
+							epoch: projection.order.epoch,
+							anchorDigest: projection.order.anchorDigest,
+							controlDigests: projection.order.controlDigests,
+						}),
+					},
+				}),
+		payload: registration.payload,
+		graphVersion: registration.graphVersion,
+		index: registration.index,
+		indexSize: registration.index.size,
+		closeVertices: registration.closeVertices,
+		closeSize: registration.closeVertices.size,
+		controlVertices: registration.controlVertices,
+		controlSize: registration.controlVertices.size,
+		result,
+	};
+	applicationProjectionOrderMemo.set(registration, derivedMemo);
+	return derivedMemo;
+}
+
+/**
+ * The memo's detached-order answer, materialized from its lineage once (an extended memo defers it).
+ * @param registration - The plane whose current memo this is.
+ * @param memo - The current memo.
+ * @returns The order result.
+ */
+function materializedApplicationProjectionOrder(
+	registration: V3PlaneRegistration,
+	memo: ApplicationProjectionOrderMemo
+): V3ApplicationProjectionOrderResult {
+	if (memo.result !== undefined) return memo.result;
+	const derived = memo.derived as NonNullable<ApplicationProjectionOrderMemo["derived"]>;
+	const result: V3ApplicationProjectionOrderResult = ObjectFreeze({
+		ok: true,
+		order: ObjectFreeze({ ...derived.order, digests: ObjectFreeze([...derived.digests]) }),
+	});
+	applicationProjectionOrderMemo.set(registration, { ...memo, result });
+	return result;
+}
+
+/** An opaque position in one plane's order lineage: the lineage and how many insertions it had covered. */
+export type V3ApplicationProjectionOrderCursor = Readonly<{ readonly lineage: object; readonly inserted: number }>;
+
+/**
+ * P3 (row 184): what one plane's application order changed since a cursor, without copying the order.
+ * `continued` is true only when the cursor is in the current lineage: the order is then the cursor's order with
+ * exactly `inserted` inserted (old digests keep their relative order), and `rank` answers each digest's position
+ * in the current order. Otherwise the caller reads the whole order. `rank` and `isControl` read the plane's live
+ * tables: they are valid until the plane admits again, so a caller uses them synchronously.
+ */
+export type V3ApplicationProjectionOrderTailResult =
+	| Readonly<{
+			readonly ok: true;
+			readonly objectId: string;
+			readonly epoch: number;
+			readonly anchorDigest: string;
+			readonly cursor: V3ApplicationProjectionOrderCursor;
+			readonly continued: boolean;
+			readonly size: number;
+			readonly inserted: readonly string[];
+			rank(digest: string): number | undefined;
+			isControl(digest: string): boolean;
+	  }>
+	| Readonly<{ readonly ok: false }>;
+
+/**
+ * Reads what a plane's canonical application order changed since `since` (P3, row 184). A cursor from another
+ * lineage, or none, answers `continued: false` with no insertions; the caller then reads the whole order with
+ * readV3ApplicationProjectionOrder, under the cursor returned here.
+ * @param input - Exact capability-bearing request and the caller's cursor, if any.
+ * @returns The change since the cursor, or `ok: false` when the order is unavailable.
+ */
+export function readV3ApplicationProjectionOrderTail(
+	input: Readonly<{ readonly plane: V3PlaneHandle; readonly since: V3ApplicationProjectionOrderCursor | undefined }>
+): V3ApplicationProjectionOrderTailResult {
+	try {
+		const registration = v3HandleRegistrations.get(input.plane);
+		if (registration === undefined || !currentRegistration(registration)) return ObjectFreeze({ ok: false });
+		const memo = currentApplicationProjectionOrderMemo(registration);
+		const derived = memo.derived;
+		if (derived === undefined) return ObjectFreeze({ ok: false });
+		const since = input.since;
+		const continued =
+			since !== undefined &&
+			since.lineage === derived &&
+			NumberIsSafeInteger(since.inserted) &&
+			since.inserted >= 0 &&
+			since.inserted <= derived.inserted.length;
+		const ranks = derived.ranks,
+			controls = registration.controlVertices;
+		const inserted = continued ? derived.inserted.slice(since.inserted) : [];
+		noteRoomOrderWork("copied", inserted.length);
+		return ObjectFreeze({
+			ok: true,
+			objectId: derived.order.objectId,
+			epoch: derived.order.epoch,
+			anchorDigest: derived.order.anchorDigest,
+			cursor: ObjectFreeze({ lineage: derived, inserted: derived.inserted.length }),
+			continued,
+			size: derived.digests.length,
+			inserted: ObjectFreeze(inserted),
+			rank: (digest: string): number | undefined =>
+				ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
+			isControl: (digest: string): boolean => ReflectApply(SetPrototypeHas, controls, [digest]) as boolean,
+		});
+	} catch {
+		return ObjectFreeze({ ok: false });
 	}
 }
 

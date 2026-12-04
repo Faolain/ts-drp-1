@@ -1,9 +1,8 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
-import type { V3RoomApplication, V3RoomProjectionInput } from "@ts-drp/node/v3-room";
+import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
-import { applyPreparedBlueprintOperation } from "@ts-drp/protocol-v3/blueprint-application";
 
 import type { ShippingChatApplication, ShippingChatProjection } from "./v3-chat-application.js";
 import {
@@ -12,6 +11,7 @@ import {
 	shippingChatWriters,
 } from "./v3-chat-capacity.js";
 import { captureShippingChatOperation, type ShippingChatMessage } from "./v3-chat-message.js";
+import { shippingChatProjector } from "./v3-chat-projection-fold.js";
 import { shippingChatCeilingResourceBound } from "./v3-chat-resource-bound.js";
 import type { ShippingChatResourceBoundBases } from "./v3-chat-window.js";
 
@@ -734,30 +734,24 @@ export async function createShippingChatSharesApplication(
 		return true;
 	}, LIMITS);
 	const readOrdinaryApplicationResourceBound = resourceBound.reader;
-	const project = (projection: V3RoomProjectionInput): ShippingChatProjection => {
-		let state: unknown =
-			projection.authenticatedBase === undefined
-				? genesis
-				: restoreShippingChatSharesState(projection.authenticatedBase.exactCanonicalApplicationStateBytes);
-		for (const row of projection.currentEpochOperations) {
-			if (row.operation.action === "acl") continue;
-			state = applyPreparedBlueprintOperation({
-				expectedBlueprintDigest: blueprintDigest,
-				preparedBlueprintRuntime: runtime,
-				state,
-				operation: row.operation,
-				executionContext: { author: row.author },
-			}).state;
-		}
-		const window = restoreShippingChatSharesState(shippingChatSharesStateBytes(state));
-		return Object.freeze({
-			messages: window.messages,
-			capacity: window.capacity,
-			transportPeerAuthors: Object.freeze([]),
-			writerAuthors: Object.freeze([]),
-			epoch: projection.authenticatedBase?.epoch ?? 0,
-		});
-	};
+	const projector = shippingChatProjector<ShippingChatProjection>({
+		blueprintDigest,
+		runtime,
+		genesis,
+		restore: restoreShippingChatSharesState,
+		finish: (state, epoch) => {
+			const window = restoreShippingChatSharesState(shippingChatSharesStateBytes(state));
+			return Object.freeze({
+				messages: window.messages,
+				capacity: window.capacity,
+				transportPeerAuthors: Object.freeze([]),
+				writerAuthors: Object.freeze([]),
+				epoch,
+			});
+		},
+		stateOf: (projection) => ({ version: 5, messages: projection.messages, capacity: projection.capacity }),
+		epochOf: (projection) => projection.epoch ?? 0,
+	});
 	return Object.freeze({
 		catalog,
 		readOrdinaryApplicationResourceBound,
@@ -780,7 +774,8 @@ export async function createShippingChatSharesApplication(
 		batchableOperationActions: Object.freeze(["capacityAllocation", "message"]),
 		displacementPolicies: Object.freeze({ capacityAllocation: "expire" as const, message: "rebase" as const }),
 		displacedOperationIdentity,
-		projectAcceptedOperations: project,
+		projectAcceptedOperations: projector.project,
+		foldAcceptedOperations: projector.fold,
 		createOperationAdmissionPolicy: resourceBound.admissionPolicy((context) =>
 			createShippingChatSharesAdmissionPolicy({ ...context, exactCanonicalGenesisStateBytes: genesisBytes })
 		),
