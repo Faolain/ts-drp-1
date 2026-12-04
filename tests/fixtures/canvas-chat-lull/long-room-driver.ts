@@ -312,6 +312,8 @@ export interface DriveHooks {
 	write?(record: EpochRecord): void;
 	log?(line: string): void;
 	now?(): number;
+	/** Called as the driver enters each stage of an epoch (measurement seams attribute work to a stage). */
+	stage?(name: string, epoch: number): void;
 }
 
 export function toBase64(bytes: Uint8Array): string {
@@ -378,10 +380,14 @@ export async function driveLongRoom(
 	const epochs: EpochRecord[] = [];
 	let stage = "moves";
 	let current = 0;
+	const enter = (name: string): void => {
+		stage = name;
+		hooks.stage?.(name, current);
+	};
 	try {
 		for (let epoch = 0; epoch < options.epochs; epoch++) {
 			current = epoch + 1;
-			stage = "moves";
+			enter("moves");
 			const creatorIssue: number[] = [];
 			const recipientIssue: number[] = [];
 			const creatorAdmitsRemote: number[] = [];
@@ -397,7 +403,7 @@ export async function driveLongRoom(
 			if (hooks.settleMs !== undefined) await sleep(hooks.settleMs);
 			const other = [...(await creator.drainEvents())];
 			const lullDue = (epoch + 1) % (options.lullEvery ?? 1) === 0;
-			stage = "seal";
+			enter("seal");
 			let seal: number;
 			let sealRace: SealRace | undefined;
 			if (options.lullRacesSeal === true && lullDue) {
@@ -406,19 +412,19 @@ export async function driveLongRoom(
 				seal = sealRace.sealMs;
 			} else seal = await creator.seal(epoch);
 			const sealEvents = await creator.drainEvents();
-			stage = "adopt";
+			enter("adopt");
 			const adopt = await creator.adopt();
 			const adoptEvents = await creator.drainEvents();
-			stage = "export";
+			enter("export");
 			const exported = await creator.exportOffer();
-			stage = "install";
+			enter("install");
 			const install = await recipient.install(exported.offer);
 			const authority = await recipient.authorityEpoch();
 			if (authority !== epoch + 1) throw new TypeError(`CANVAS_CHAT_LULL_INSTALL_EPOCH ${String(authority)}`);
 			await sameState();
 			other.push(...(await creator.drainEvents()));
 
-			stage = "creator-lull";
+			enter("creator-lull");
 			let creatorLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }>;
 			let lullIngress: LullIngress | undefined;
 			if (!lullDue) creatorLull = { ms: 0, kind: "skipped" };
@@ -497,7 +503,7 @@ export async function driveLongRoom(
 				};
 			}
 			const lullEvents = await creator.drainEvents();
-			stage = "recipient-lull";
+			enter("recipient-lull");
 			const recipientLull: Readonly<{ ms: number; kind: string; tasks?: LullTasks }> = lullDue
 				? await recipient.lull()
 				: { ms: 0, kind: "skipped" };
@@ -509,11 +515,11 @@ export async function driveLongRoom(
 			}
 			const state = await sameState();
 			other.push(...(await creator.drainEvents()));
-			stage = "census";
+			enter("census");
 			const lulled = { creator: await creator.census(), recipient: await recipient.census() };
 			let reopened: EpochRecord["reopened"];
 			if (options.reopenAfter === epoch + 1) {
-				stage = "reopen";
+				enter("reopen");
 				if (hooks.reopen === undefined) throw new TypeError("CANVAS_CHAT_LULL_REOPEN_UNSUPPORTED");
 				const started = now();
 				[creator, recipient] = await hooks.reopen();

@@ -272,6 +272,8 @@ export interface RunHooks {
 	 * passes `recoveryPoolScheduledLull: false`.
 	 */
 	readonly scheduledLull?: boolean;
+	/** Called as the driver enters each stage of an epoch (`DriveHooks.stage`). */
+	stage?(name: string, epoch: number): void;
 }
 
 /** A task longer than this delays a 30 Hz movement tick by more than half its period. */
@@ -420,6 +422,7 @@ export async function runLongRoom(
 		return {
 			...(await driveLongRoom(options, endpoints, {
 				settleMs: hooks.settleMs ?? 300,
+				stage: (name, epoch) => hooks.stage?.(name, epoch),
 				reopen: async () => {
 					await endpoints[1].close();
 					await endpoints[0].close();
