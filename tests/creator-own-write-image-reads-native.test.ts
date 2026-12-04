@@ -19,13 +19,36 @@ import { callSite } from "./fixtures/perf-counts/counts.js";
 //             work charged to the epoch's last append on that connection, reported per epoch and stage, not per move.
 // Each own append is attributed to its epoch and source kind from the INSERT itself. The bar, at mature epochs, for
 // both source kinds: no image row is scanned in the write, and the scans after it do not grow with the journal.
+//
+// The local issue's sign admission (node-issuance-store #transactIssue) also re-read the object's complete issuance
+// retirement rows (lineages, issued records, outbox, settlement plans) at every phase: the quote proof, the reserved
+// and entered post-images and their re-checks, and the final unsigned charge. In chat the object holds settlement
+// plans, so the bracketed ("ordinary") path never applied: 6 to 7 complete reads per issue, each growing with the
+// object's issued records. Counted: complete reads (one per retirement census, its first count statement) and the rows
+// they scan, on the issue's own writer connection up to its candidate INSERT INTO issued_records. The bar, at mature
+// epochs: one complete read per issue (the quote's proof in the write transaction), every later phase answered by
+// that transaction's bracket and its own delta.
 
 const EPOCHS = Number(process.env.OWN_WRITE_EPOCHS ?? 6);
 const MATURE_FROM = 4;
 
 type Append = { epoch: number; source: string; inWrite: number; after: number; committed: boolean; sites: Map<string, number> };
 let stage = "setup";
+let stageEpoch = 0;
 const boundary = new Map<string, number>();
+type Issue = { epoch: number; stage: string; reads: number; rows: number };
+const issues: Issue[] = [];
+const issuanceWork = new WeakMap<object, { reads: number; rows: number }>();
+const issuanceCensus = /^\s*SELECT\s+count\(\*\)\s+AS\s+n\s+FROM\s+lineages\s+WHERE\s+object_id=\?\s*$/iu;
+const issuanceScan = /^\s*SELECT\s+\*\s+FROM\s+(?:lineages|issued_records|issuance_outbox|settlement_plans)\s+WHERE\s+object_id=\?\s+ORDER\s+BY\b/iu;
+const issuedInsert = /^\s*INSERT\s+INTO\s+issued_records\b/iu;
+const issuance = (database: object | undefined, reads: number, rows: number): void => {
+	if (database === undefined) return;
+	const work = issuanceWork.get(database) ?? { reads: 0, rows: 0 };
+	work.reads += reads;
+	work.rows += rows;
+	issuanceWork.set(database, work);
+};
 type Connection = { current?: Append; writing: boolean };
 
 const appends: Append[] = [];
@@ -109,6 +132,7 @@ const installSeams = async (): Promise<void> => {
 		function (this: object, ...args: unknown[]) {
 			const rows = original.apply(this, args);
 			count(scanned(this), Array.isArray(rows) ? rows.length : 0, sqlOf(this));
+			if (issuanceScan.test(sqlOf(this)) && Array.isArray(rows)) issuance(statementConnection.get(this), 0, rows.length);
 			return rows;
 		}
 	);
@@ -116,7 +140,20 @@ const installSeams = async (): Promise<void> => {
 		function (this: object, ...args: unknown[]) {
 			const row = original.apply(this, args);
 			count(scanned(this), row === undefined ? 0 : 1, sqlOf(this));
+			if (issuanceCensus.test(sqlOf(this))) issuance(statementConnection.get(this), 1, 0);
 			return row;
+		}
+	);
+	patch(statement, "run", (original) =>
+		function (this: object, ...args: unknown[]) {
+			const result = original.apply(this, args);
+			const connection = statementConnection.get(this);
+			if (connection !== undefined && issuedInsert.test(sqlOf(this))) {
+				const work = issuanceWork.get(connection) ?? { reads: 0, rows: 0 };
+				issues.push({ epoch: stageEpoch, stage, reads: work.reads, rows: work.rows });
+				issuanceWork.delete(connection);
+			}
+			return result;
 		}
 	);
 	patch(statement, "iterate", (original) =>
@@ -124,11 +161,15 @@ const installSeams = async (): Promise<void> => {
 			const iterator = original.apply(this, args) as IterableIterator<unknown>;
 			const connection = scanned(this),
 				sql = sqlOf(this);
-			if (connection === undefined) return iterator;
+			const issuanceConnection = issuanceScan.test(sql) ? statementConnection.get(this) : undefined;
+			if (connection === undefined && issuanceConnection === undefined) return iterator;
 			const next = iterator.next.bind(iterator);
 			iterator.next = (...values: [] | [unknown]) => {
 				const step = next(...values);
-				if (step.done !== true) count(connection, 1, sql);
+				if (step.done !== true) {
+					count(connection, 1, sql);
+					issuance(issuanceConnection, 0, 1);
+				}
 				return step;
 			};
 			return iterator;
@@ -160,8 +201,10 @@ it("an own journal append scans no image row in its write, and no more after it 
 			lullLocalAfter: "delivery",
 		},
 		{
-			stage: (name) => {
+			stage: (name, epoch) => {
 				stage = name;
+				// The driver numbers epochs from 1; the protocol epoch its moves are issued in is one less.
+				stageEpoch = epoch - 1;
 			},
 		}
 	);
@@ -194,6 +237,15 @@ it("an own journal append scans no image row in its write, and no more after it 
 		expect(mature.length, source).toBeGreaterThan(0);
 	}
 	report.boundary = Object.fromEntries(boundary);
+	const issueMoves = issues.filter((issue) => issue.stage === "moves");
+	report.issuance = {
+		issues: issues.length,
+		byEpoch: [...new Set(issueMoves.map((issue) => issue.epoch))].map((epoch) => {
+			const inEpoch = issueMoves.filter((issue) => issue.epoch === epoch);
+			return [epoch, inEpoch.length, mean(inEpoch.map((i) => i.reads)), mean(inEpoch.map((i) => i.rows))];
+		}),
+		otherStages: issues.filter((issue) => issue.stage !== "moves").map((i) => [i.epoch, i.stage, i.reads, i.rows]),
+	};
 	console.info("OWN_WRITE_IMAGE_READS", JSON.stringify(report));
 	for (const source of ["received", "local-issued"]) {
 		const mature = appends.filter((append) => append.source === source && append.epoch >= MATURE_FROM);
@@ -203,4 +255,7 @@ it("an own journal append scans no image row in its write, and no more after it 
 			1.25 * mean(early.map((append) => append.after)) + 2
 		);
 	}
+	const matureIssues = issueMoves.filter((issue) => issue.epoch >= MATURE_FROM);
+	expect(matureIssues.length, "local issues at mature epochs").toBeGreaterThan(0);
+	expect(Math.max(...matureIssues.map((issue) => issue.reads)), "complete issuance reads per issue").toBeLessThanOrEqual(1);
 }, 900_000);
