@@ -86,7 +86,7 @@ module issuanceRowWidthCarry {
   // Another connection commits: the bracket's data_version moves (ignoreForeign misses it).
   action foreignCommit(i: int, c: int): bool = all {
     writes < MAX_WRITES, committed.get(i) != c,
-    committed' = committed.set(i, c), valid' = (mode == "ignoreForeign") and valid,
+    committed' = committed.set(i, c), valid' = ((mode == "ignoreForeign") and valid),
     writes' = writes + 1, foreign' = foreign + 1,
     mode' = mode, carry' = carry, quotes' = quotes, reopens' = reopens, fullRuns' = fullRuns, sound' = sound,
   }
