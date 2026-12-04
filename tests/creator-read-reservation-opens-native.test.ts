@@ -19,7 +19,21 @@ let stage = "setup";
 let stageEpoch = 0;
 const seen = new WeakSet<object>();
 const statementConnection = new WeakMap<object, object>();
-const acquisitions: { epoch: number; stage: string; store: string; fresh: boolean }[] = [];
+const acquisitions: { epoch: number; stage: string; store: string; fresh: boolean; site?: string }[] = [];
+// RESERVATION_SITES=1 names the library frames that opened each fresh connection (diagnosis only).
+const SITES = process.env.RESERVATION_SITES === "1";
+const siteOf = (): string => {
+	const limit = Error.stackTraceLimit;
+	Error.stackTraceLimit = 40;
+	const stack = new Error().stack ?? "";
+	Error.stackTraceLimit = limit;
+	return stack
+		.split("\n")
+		.filter((line) => line.includes("/packages/") && !line.includes("/tests/"))
+		.slice(0, 3)
+		.map((line) => line.trim().replace(/^at /u, "").replace(/\(?\/.*\/packages\//u, "").replace(/\)$/u, ""))
+		.join(" < ");
+};
 
 const storeOf = (database: object): string => {
 	try {
@@ -68,7 +82,13 @@ const installSeams = async (): Promise<void> => {
 				if (connection !== undefined && CHECK.test(sql)) {
 					const fresh = !seen.has(connection);
 					seen.add(connection);
-					acquisitions.push({ epoch: stageEpoch, stage, store: storeOf(connection), fresh });
+					acquisitions.push({
+						epoch: stageEpoch,
+						stage,
+						store: storeOf(connection),
+						fresh,
+						...(SITES && fresh ? { site: siteOf() } : {}),
+					});
 				}
 				return row;
 			}
@@ -120,6 +140,13 @@ it("a session-bound read reservation reuses its idle connection: no fresh open p
 		})
 	);
 	console.info("RESERVATION_OPENS", JSON.stringify(report));
+	if (SITES) {
+		const sites = new Map<string, number>();
+		for (const entry of moves)
+			if (entry.site !== undefined && entry.epoch >= MATURE_FROM)
+				sites.set(`${entry.store} ${entry.site}`, (sites.get(`${entry.store} ${entry.site}`) ?? 0) + 1);
+		console.info("RESERVATION_SITES", JSON.stringify([...sites].sort((a, b) => b[1] - a[1])));
+	}
 	const mature = moves.filter((entry) => entry.epoch >= MATURE_FROM);
 	expect(mature.length, "reservation checks at mature epochs").toBeGreaterThan(0);
 	expect(
