@@ -30,6 +30,11 @@
 //   unfrozen        - the held state is handed over unfrozen: a mutating reducer changes it (violates isolation).
 //   unfrozenClone   - the clone path does not freeze its copy for a shared-profile blueprint (the profile is not applied
 //                     on every path): an introspecting reducer answers differently there (violates resultEqualsClone).
+//   oldPeer         - mixed versions: a peer built before the shared-state runtime profile accepts the artifact
+//                     instead of refusing it at preparation, and runs it on its clone path without the rule (an
+//                     unfrozen copy): a mutating reducer succeeds there and is refused here (violates
+//                     resultEqualsClone). The fix: the artifact declares the profile, and an old build refuses an
+//                     unknown runtime profile before it runs anything, so it never holds a state for the room.
 //   keepAlias       - adoption keeps a node the result holds twice: an identity-branching reducer then answers
 //                     differently from a peer that decoded the same state (violates resultEqualsClone).
 //   keepReducerNode - adoption keeps the reducer's own new node instead of copying it (violates isolation: a
@@ -81,6 +86,7 @@ module reducerSharedState {
   action initClone = initWith("clone")
   action initUnfrozen = initWith("unfrozen")
   action initUnfrozenClone = initWith("unfrozenClone")
+  action initOldPeer = initWith("oldPeer")
   action initKeepAlias = initWith("keepAlias")
   action initKeepReducerNode = initWith("keepReducerNode")
   action initTrustUnbranded = initWith("trustUnbranded")
@@ -88,7 +94,7 @@ module reducerSharedState {
 
   action callWith(behaviour: str, v: int): bool = {
     // Clone path: the reducer's answer from a frozen copy (unless the unfrozenClone mutant), read once.
-    val refFrozen = mode != "unfrozenClone"
+    val refFrozen = mode != "unfrozenClone" and mode != "oldPeer"
     val refThrows = behaviour == "mutate" and refFrozen
     val refOutA = if (behaviour == "oversize") refA + LIMIT
                   else if (behaviour == "introspect" and not(refFrozen)) refA + 2 * v
@@ -186,6 +192,7 @@ module reducerSharedState {
   run unfrozenMutatedRefusedTest = initUnfrozen.then(callWith("pure", 2)).then(callWith("pure", 2))
     .then(callWith("mutate", 2)).expect(not(isolation))
   run unfrozenCloneTest = initUnfrozenClone.then(callWith("introspect", 1)).expect(not(resultEqualsClone))
+  run oldPeerTest = initOldPeer.then(callWith("mutate", 1)).expect(not(resultEqualsClone))
   run keepAliasTest = initKeepAlias.then(callWith("dup", 1)).then(callWith("identity", 1))
     .expect(not(resultEqualsClone))
   run keepReducerNodeTest = initKeepReducerNode.then(callWith("retain", 1)).then(laterWith(2)).expect(not(isolation))

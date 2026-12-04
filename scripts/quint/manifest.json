@@ -11387,6 +11387,7 @@
 						"cloneWorkTest",
 						"unfrozenMutatedRefusedTest",
 						"unfrozenCloneTest",
+						"oldPeerTest",
 						"keepAliasTest",
 						"keepReducerNodeTest",
 						"trustUnbrandedTest",
@@ -11426,6 +11427,13 @@
 						{
 							"kind": "violate",
 							"init": "initUnfrozenClone",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOldPeer",
 							"invariants": [
 								"resultEqualsClone"
 							]
