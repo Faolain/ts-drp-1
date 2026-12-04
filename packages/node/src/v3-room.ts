@@ -777,7 +777,35 @@ export interface V3RoomApplication<Projection extends V3RoomProjectionAuthority 
 	readonly migration?: V3RoomMigrationCapability<Projection>;
 	/** Throw a direct TypeError only when authenticated product fields are invalid. */
 	projectAcceptedOperations(input: V3RoomProjectionInput): Projection;
+	/**
+	 * Optional (P1, docs/realtime-latency/tracks/51-p1-projection-fold): declares the projection a left fold of the
+	 * epoch's operations in the room's projection order, and supplies its step. The law: for every authenticated base
+	 * and operation lists `a` and `b`,
+	 *
+	 *   foldAcceptedOperations({ projection: projectAcceptedOperations({ authenticatedBase, currentEpochOperations: a }),
+	 *                            operations: b })
+	 *   equals projectAcceptedOperations({ authenticatedBase, currentEpochOperations: [...a, ...b] }).
+	 *
+	 * The step must be deterministic, must not mutate `projection` or the operations (the room may still hold the
+	 * projection for readers), and must throw a direct TypeError exactly where the full projection would refuse.
+	 *
+	 * The room calls it only with the projection it holds for the current epoch's authenticated base, and only when
+	 * every operation in `b` sorts after every operation already folded (the steady state: one new move). A late
+	 * operation, a throwing step, an epoch change, a reopen, a rebase or displacement, and presentation rows all take
+	 * the full `projectAcceptedOperations`. The carried projection lives in memory for one epoch and is never
+	 * authority (G10). Declaring this member makes `migration.canonicalStateBytes` required: the room's debug
+	 * cross-check (TS_DRP_DEBUG_PROJECTION_FOLD=1) compares each fold's state bytes with the full projection's.
+	 */
+	foldAcceptedOperations?(input: V3RoomProjectionFoldInput<Projection>): Projection;
 	transformDisplacedOperation?(operation: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>>;
+}
+
+/** The input of {@link V3RoomApplication.foldAcceptedOperations}. */
+export interface V3RoomProjectionFoldInput<Projection> {
+	/** A projection the application produced (by projection or fold) over the current authenticated base. */
+	readonly projection: Projection;
+	/** Operations that sort after every operation already folded into `projection`, in the room's order. */
+	readonly operations: readonly V3RoomAcceptedOperation[];
 }
 
 export interface V3RoomAuthenticatedProjectionBase {
@@ -3633,6 +3661,13 @@ function acceptedOperationsForVertex(
 	return Object.freeze(accepted);
 }
 
+/** Debug mode (TS_DRP_DEBUG_PROJECTION_FOLD=1): every projection fold step is also projected in full and compared
+ * by canonical state bytes; a divergence refuses. */
+function projectionFoldDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_PROJECTION_FOLD === "1";
+}
+
 function validateDisplacementPolicy(application: V3RoomApplication): void {
 	const policies = application.displacementPolicies;
 	if (
@@ -4121,6 +4156,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		input.application.snapshotReadPolicy !== "current-writers"
 	)
 		throw new TypeError("v3 room snapshot reader policy is invalid");
+	if (
+		input.application.foldAcceptedOperations !== undefined &&
+		(typeof input.application.foldAcceptedOperations !== "function" ||
+			typeof input.application.migration?.canonicalStateBytes !== "function")
+	)
+		throw new TypeError("v3 room projection fold requires a function and canonical state bytes");
 	// Copy its data/functions once; later caller property replacement is not policy.
 	if (input.rebaseSourceInvite !== undefined) validateDisplacementPolicy(input.application);
 	if (input.rebaseSourceStorage !== undefined) {
@@ -4725,6 +4766,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const acceptedVertices = new Map<string, V3RoomAcceptedVertex>();
 	const acceptedOperationRows = new Map<string, readonly V3RoomAcceptedOperation[] | null>();
 	let projection!: Projection;
+	// P1 (row 181): the application's fold step, captured once, and what the room last committed with it: the
+	// projection, the exact rows it covers (the frozen `expand` records, so identity proves a prefix) and the
+	// authenticated base it was projected over. In memory for one epoch; never persisted and never authority (G10).
+	const foldAcceptedOperations = input.application.foldAcceptedOperations;
+	let projectionCarry:
+		| Readonly<{
+				projection: Projection;
+				rows: readonly V3RoomAcceptedOperation[];
+				base: V3RoomAuthenticatedProjectionBase | undefined;
+		  }>
+		| undefined;
 	// Opt-in display overlay. It receives copies and notifications only; every
 	// call is isolated so a presentation fault can never fail a durable step.
 	let presentation: PresentationOverlay<Projection> | undefined;
@@ -4925,12 +4977,82 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		acceptedOperationRows.set(identity, expanded ?? null);
 		return expanded;
 	};
+	/**
+	 * P1: the staged projection as one fold step from the committed one, or undefined for the full projection.
+	 * It folds only when the application declares the step, the stage adds something, the room still holds the
+	 * carried projection over the same authenticated base, and the carried rows are exactly a prefix of the
+	 * candidate's rows (every new row sorts after every folded one). A late row, a removed or replaced row, an epoch
+	 * change and a throwing step all return undefined: the caller projects in full, and its contained re-projection
+	 * keeps deciding which operation is dropped. Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1): the full projection is also
+	 * computed, and a different state, or a refusal on one side only, throws (not a TypeError, so nothing is dropped).
+	 */
+	const foldStaged = (
+		candidate: ReadonlyMap<string, V3RoomAcceptedVertex>,
+		additions: number,
+		base: V3RoomAuthenticatedProjectionBase | undefined,
+		recoveryOrder: V3ApplicationProjectionOrder | undefined,
+		project: (selected: ReadonlyMap<string, V3RoomAcceptedVertex>) => Projection
+	): Readonly<{ projection: Projection; rows: readonly V3RoomAcceptedOperation[] }> | undefined => {
+		const carry = projectionCarry;
+		if (
+			foldAcceptedOperations === undefined ||
+			additions === 0 ||
+			carry === undefined ||
+			carry.projection !== projection ||
+			carry.base !== base
+		)
+			return undefined;
+		let rows: readonly V3RoomAcceptedOperation[];
+		let folded: Projection | undefined;
+		try {
+			rows = Object.freeze(
+				orderedProjectionVertices(candidate, recoveryOrder).flatMap((vertex) => expand(vertex) ?? [])
+			);
+			if (rows.length < carry.rows.length) return undefined;
+			for (let index = 0; index < carry.rows.length; index++) if (rows[index] !== carry.rows[index]) return undefined;
+			const operations = Object.freeze(rows.slice(carry.rows.length));
+			try {
+				folded =
+					operations.length === 0
+						? carry.projection
+						: (Reflect.apply(foldAcceptedOperations, input.application, [
+								Object.freeze({ projection: carry.projection, operations }),
+							]) as Projection);
+			} catch {
+				// A refused step: the full projection decides (below, and in the caller).
+				folded = undefined;
+			}
+		} catch {
+			return undefined;
+		}
+		if (projectionFoldDebug()) {
+			const migration = input.application.migration;
+			let full: Projection | undefined;
+			try {
+				full = project(candidate);
+			} catch {
+				full = undefined;
+			}
+			if (
+				(full === undefined) !== (folded === undefined) ||
+				(full !== undefined &&
+					folded !== undefined &&
+					(migration === undefined ||
+						!sameBytes(migration.canonicalStateBytes(folded), migration.canonicalStateBytes(full))))
+			)
+				throw new Error("v3 room projection fold diverged from the full projection");
+		}
+		return folded === undefined ? undefined : Object.freeze({ projection: folded, rows });
+	};
 	const stage = (
 		vertices: readonly V3RoomAcceptedVertex[],
 		recoveryOrder?: V3ApplicationProjectionOrder
 	): Readonly<{
 		readonly additions: readonly Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>[];
 		readonly projection: Projection;
+		/** The exact rows the projection covers, and the base it was projected over (the fold carry). */
+		readonly rows: readonly V3RoomAcceptedOperation[];
+		readonly base: V3RoomAuthenticatedProjectionBase | undefined;
 	}> => {
 		const candidate = new Map(acceptedVertices);
 		const additions: Readonly<{ readonly identity: string; readonly vertex: V3RoomAcceptedVertex }>[] = [];
@@ -4944,6 +5066,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			candidate.set(identity, vertex);
 			additions.push(Object.freeze({ identity, vertex }));
 		}
+		const base = authenticatedProjectionBase;
+		let projectedRows: readonly V3RoomAcceptedOperation[] = Object.freeze([]);
 		const project = (selected: ReadonlyMap<string, V3RoomAcceptedVertex>): Projection => {
 			const currentEpochOperations = Object.freeze(
 				orderedProjectionVertices(selected, recoveryOrder).flatMap((vertex) => expand(vertex) ?? [])
@@ -4972,10 +5096,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			) {
 				throw new TypeError("v3 room authenticated projection base was mutated");
 			}
+			projectedRows = currentEpochOperations;
 			return projected;
 		};
+		const folded = foldStaged(candidate, additions.length, base, recoveryOrder, project);
+		if (folded !== undefined)
+			return Object.freeze({ additions: Object.freeze(additions), projection: folded.projection, rows: folded.rows, base });
 		try {
-			return Object.freeze({ additions: Object.freeze(additions), projection: project(candidate) });
+			const projected = project(candidate);
+			return Object.freeze({ additions: Object.freeze(additions), projection: projected, rows: projectedRows, base });
 		} catch {
 			const contained = new Map(acceptedVertices);
 			const acceptedAdditions: Readonly<{
@@ -5002,9 +5131,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					acceptedOperationRows.set(addition.identity, null);
 				}
 			}
+			const projected = containedProjection ?? project(contained);
 			return Object.freeze({
 				additions: Object.freeze(acceptedAdditions),
-				projection: containedProjection ?? project(contained),
+				projection: projected,
+				rows: projectedRows,
+				base,
 			});
 		}
 	};
@@ -5056,6 +5188,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		creatorReachedRows.clear();
 		creatorReachedOwnSequences.clear();
 		acceptedOperationRows.clear();
+		projectionCarry = undefined;
 		presentationHook((overlay) => overlay.epochChanged(authority.epoch));
 	};
 	const commit = async (
@@ -5100,6 +5233,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (input.author !== roomCreatorAuthor)
 			for (const { vertex } of candidate.additions) if (vertex.author === roomCreatorAuthor) markCreatorReached(vertex);
 		projection = candidate.projection;
+		projectionCarry = Object.freeze({ projection, rows: candidate.rows, base: candidate.base });
 		// Confirmation is atomic with the durable projection that now contains the
 		// move: one synchronous step removes the pending copy and re-bases the rest.
 		presentationHook((overlay) =>
@@ -6038,7 +6172,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 		}
 		startupReplay = undefined;
-		projection = stage(Object.freeze([])).projection;
+		const restaged = stage(Object.freeze([]));
+		projection = restaged.projection;
+		projectionCarry = Object.freeze({ projection, rows: restaged.rows, base: restaged.base });
 		input.onProjection(projection);
 		presentationHook((overlay) => overlay.durableChanged());
 	};

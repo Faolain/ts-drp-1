@@ -2,6 +2,8 @@ import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/byte
 import {
 	CANVAS_LIMITS,
 	CANVAS_SNAPSHOT_LIMITS,
+	type CanvasAcceptedOperation,
+	type CanvasRetryLedger,
 	type CanvasState,
 	createV3CanvasDescriptor,
 	fromCanvasWireOperation,
@@ -15,7 +17,12 @@ import {
 	type CanonicalResourceFootprint,
 } from "@ts-drp/canonical/resource";
 
-import type { V3RoomAcceptedOperation, V3RoomApplication, V3RoomProjectionInput } from "../v3-room.js";
+import type {
+	V3RoomAcceptedOperation,
+	V3RoomApplication,
+	V3RoomProjectionFoldInput,
+	V3RoomProjectionInput,
+} from "../v3-room.js";
 import catalogMaterial from "./canvas-catalog-material.json" with { type: "json" };
 
 export interface CanvasProjection {
@@ -211,23 +218,63 @@ export function createV3CanvasApplication(width: number, height: number): V3Room
 		rows.filter(
 			({ operation }) => Reflect.get(operation, "action") === "paint" || Reflect.get(operation, "action") === "splash"
 		);
+	const canvasRows = (rows: readonly V3RoomAcceptedOperation[], epoch: number): CanvasAcceptedOperation[] =>
+		gameplayRows(rows).map((row) => ({
+			vertexDigest: row.vertexDigest,
+			author: row.author,
+			epoch,
+			operationIndex: row.operationIndex,
+			operation: fromCanvasWireOperation(row.operation),
+		}));
+	// P1 (docs/realtime-latency/tracks/51-p1-projection-fold): beside each projection, its epoch and its fold's retry
+	// ledger. The ledger is shared append-only between a projection and the fold that continues it: `size` is how much
+	// of it this projection covers, so the first continuation extends it in place (cost of the new operations only),
+	// and a second continuation of the same projection starts from a copy of its prefix.
+	const folds = new WeakMap<CanvasProjection, Readonly<{ epoch: number; retries: CanvasRetryLedger; size: number }>>();
+	const projectionOf = (state: CanvasState, epoch: number, retries: CanvasRetryLedger): CanvasProjection => {
+		const projection: CanvasProjection = Object.freeze({
+			state,
+			transportPeerAuthors: Object.freeze([]),
+			writerAuthors: Object.freeze([]),
+		});
+		folds.set(projection, Object.freeze({ epoch, retries, size: retries.size }));
+		return projection;
+	};
 	const project = (input: V3RoomProjectionInput): CanvasProjection => {
 		const base = input.authenticatedBase;
 		const epoch = base === undefined ? 0 : base.epoch + 1;
+		const retries: CanvasRetryLedger = new Map();
 		const state = descriptor.projectAcceptedOperations({
 			epoch,
 			...(base === undefined
 				? {}
 				: { base: { epoch: base.epoch, state: descriptor.restoreState(base.exactCanonicalApplicationStateBytes) } }),
-			operations: gameplayRows(input.currentEpochOperations).map((row) => ({
-				vertexDigest: row.vertexDigest,
-				author: row.author,
-				epoch,
-				operationIndex: row.operationIndex,
-				operation: fromCanvasWireOperation(row.operation),
-			})),
+			operations: canvasRows(input.currentEpochOperations, epoch),
+			retries,
 		});
-		return Object.freeze({ state, transportPeerAuthors: Object.freeze([]), writerAuthors: Object.freeze([]) });
+		return projectionOf(state, epoch, retries);
+	};
+	// The step continues the exact fold that produced the projection: the same reducer and retry rule over the new
+	// rows only. A projection this application did not produce carries no retry ledger, so it is refused (the room
+	// then projects in full).
+	const fold = (input: V3RoomProjectionFoldInput<CanvasProjection>): CanvasProjection => {
+		const carried = folds.get(input.projection);
+		if (carried === undefined) throw new TypeError("Canvas folds only a projection it produced");
+		let retries = carried.retries;
+		if (retries.size !== carried.size) {
+			retries = new Map();
+			for (const [key, value] of carried.retries) {
+				if (retries.size === carried.size) break;
+				retries.set(key, value);
+			}
+		}
+		const state = descriptor.continueAcceptedOperations({
+			epoch: carried.epoch,
+			state: input.projection.state,
+			operations: canvasRows(input.operations, carried.epoch),
+			retries,
+		});
+		return projectionOf(state, carried.epoch, retries);
 	};
 	return Object.freeze({
 		snapshotReadPolicy: "authenticated-public" as const,
@@ -242,6 +289,7 @@ export function createV3CanvasApplication(width: number, height: number): V3Room
 			return Reflect.get(operation, "clientOperationId") as string;
 		},
 		projectAcceptedOperations: project,
+		foldAcceptedOperations: fold,
 		migration: Object.freeze({
 			canonicalStateBytes(projection: CanvasProjection): Uint8Array {
 				return descriptor.canonicalStateBytes(projection.state);

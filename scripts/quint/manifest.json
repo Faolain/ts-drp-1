@@ -11268,6 +11268,94 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/projection-fold.qnt",
+			"modules": [
+				{
+					"main": "projectionFold",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateArrivalReplaysTest",
+						"fullAppliesEverythingTest",
+						"missOpTest",
+						"baseTwiceTest",
+						"appendLateTest",
+						"keepRefusedTest",
+						"fixRefusedStepReplaysTest",
+						"fixEpochChangeTest",
+						"carryAcrossEpochTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"foldedThree",
+								"lateReplayed",
+								"refusedDropped",
+								"epochChanged"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"applyBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissOp",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBaseTwice",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAppendLate",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

@@ -536,18 +536,45 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	// background, so the closed cut is read back from here instead of at a harness seal.
 	const lastProjections = new Map<number, Readonly<{ input: V3RoomProjectionInput; result: object }>>();
 	const originalApplication = selected.application;
+	const recordProjection = (value: V3RoomProjectionInput, result: object): void => {
+		projectionInputs.set(result, value);
+		if (appMode) {
+			const epoch = value.authenticatedBase?.epoch ?? 0;
+			lastProjections.set(epoch, { input: value, result });
+			for (const kept of lastProjections.keys()) if (kept < epoch - 3) lastProjections.delete(kept);
+		}
+	};
+	// P1: a fold step's result is the projection of the folded projection's input plus the new rows; it is
+	// recorded as that input, so the audits read the same projection inputs as before.
+	const originalFold = (originalApplication as { foldAcceptedOperations?: unknown }).foldAcceptedOperations as
+		| ((value: Readonly<{ projection: object; operations: V3RoomProjectionInput["currentEpochOperations"] }>) => object)
+		| undefined;
 	const application = {
 		...originalApplication,
 		projectAcceptedOperations: (value: V3RoomProjectionInput) => {
 			const result = originalApplication.projectAcceptedOperations(value);
-			projectionInputs.set(result, value);
-			if (appMode) {
-				const epoch = value.authenticatedBase?.epoch ?? 0;
-				lastProjections.set(epoch, { input: value, result });
-				for (const kept of lastProjections.keys()) if (kept < epoch - 3) lastProjections.delete(kept);
-			}
+			recordProjection(value, result);
 			return result;
 		},
+		...(originalFold === undefined
+			? {}
+			: {
+					foldAcceptedOperations: (
+						value: Readonly<{ projection: object; operations: V3RoomProjectionInput["currentEpochOperations"] }>
+					) => {
+						const result = Reflect.apply(originalFold, originalApplication, [value]) as object;
+						const prior = projectionInputs.get(value.projection);
+						if (prior !== undefined)
+							recordProjection(
+								Object.freeze({
+									authenticatedBase: prior.authenticatedBase,
+									currentEpochOperations: Object.freeze([...prior.currentEpochOperations, ...value.operations]),
+								}),
+								result
+							);
+						return result;
+					},
+				}),
 	};
 	// Track W: the shipped Chat (window and shares formats) keeps a device archive fed by the
 	// projection callback, as examples/chat does; observation reads its stats after each epoch.
