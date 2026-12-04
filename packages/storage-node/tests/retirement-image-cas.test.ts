@@ -391,6 +391,9 @@ test("journal source-bound append derives its post-image from its own delta; a f
 	// pinned two complete image captures per append, `expect(nativeReads).toBe(4)`: "BOTH tables, on the postwrite and
 	// readback captures". The append now applies its own exact delta to the image verified in the same transaction and
 	// adopts it only after COMMIT; every path that is not exactly that delta captures in full.
+	// The debug flag is set only where this test asks for it (a run with it set throughout still checks every case).
+	const debugFlag = process.env.TS_DRP_DEBUG_QUOTE_STATE;
+	delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-own-append-image-"));
 	const filename = join(directory, "journal.sqlite");
 	let store = createRetirementStore({primaryFilename: filename});
@@ -488,6 +491,8 @@ test("journal source-bound append derives its post-image from its own delta; a f
 		expect({image: afterRollback.image, canonicalRows: [...afterRollback.canonicalRows]}).toEqual(independent());
 	} finally {
 		for (const spy of spies) spy.mockRestore();
+		if (debugFlag === undefined) delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
+		else process.env.TS_DRP_DEBUG_QUOTE_STATE = debugFlag;
 		raw.close(); await store.close(); await rm(directory, {recursive: true, force: true});
 	}
 });
