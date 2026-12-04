@@ -11689,6 +11689,89 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/chat-shares-v6-delta.qnt",
+			"modules": [
+				{
+					"main": "chatSharesV6Delta",
+					"step": "step",
+					"tests": [
+						"fixAppendReclaimTest",
+						"fixRetryTest",
+						"fixConflictTest",
+						"fixDepartedFirstTest",
+						"fixReturningHolderTest",
+						"fixMigrationTest",
+						"fixMigrationRefusedTest",
+						"fixSnapshotTest",
+						"fullTest",
+						"staleMemoTest",
+						"unfrozenKeyTest",
+						"missedDeltaTest",
+						"skipMigrationCheckTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reclaimedSurplus",
+								"migrationRefused",
+								"departedKept"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleMemo",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozenKey",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedDelta",
+							"invariants": [
+								"carriedEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipMigrationCheck",
+							"invariants": [
+								"carriedEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
