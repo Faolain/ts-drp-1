@@ -36,6 +36,7 @@ export {
 	durableHostStatistics,
 	enableDurableHostTestControls,
 	openDurableJournalStore,
+	runDurableStoresInlineForTests,
 	terminateDurableHost,
 } from "./internal/durable-host/host.js";
 export type { DurableFaultPoint } from "./internal/durable-host/protocol.js";

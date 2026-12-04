@@ -21,6 +21,13 @@ import {
 import { readV3RoomSettlementBatchCounts } from "../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
+import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
+// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
+// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
+runDurableStoresInlineForTests();
+
 // Per-drain batching across process death (SIGKILL right after a real SQLite COMMIT of the Writer's
 // issuance store). A one-epoch install displaces the Writer's moves (they never reached the creator)
 // and its drain prepares every row in one dependency turn, issues the author fence, then issues the

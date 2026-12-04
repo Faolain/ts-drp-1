@@ -27,6 +27,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
+import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { backgroundSliceTurn } from "../host-slice.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
 import {
@@ -60,7 +61,18 @@ type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported
 type RowsState = { inflight: number; alive: boolean };
 
 let testControls = false;
+let inlineForTests = false;
 let current: DurableHost | undefined;
+
+/**
+ * Test seam only (test-instrumentation.ts): later journal opens run the store on this thread, exactly as
+ * before the durable host. For tests that observe or fault the store's own SQLite calls through
+ * node:sqlite seams installed on this thread (row 190); the store code they observe is the same code the
+ * worker runs. Never reachable from the package export map.
+ */
+export function runDurableStoresInlineForTests(): void {
+	inlineForTests = true;
+}
 
 /** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
 export function enableDurableHostTestControls(): void {
@@ -347,6 +359,7 @@ function host(): DurableHost {
  * @returns The JS-thread mirror of the worker store's facade.
  */
 export async function openDurableJournalStore<T>(options: unknown): Promise<T> {
+	if (inlineForTests) return createNodeDurableLiveJournalStore(options as Parameters<typeof createNodeDurableLiveJournalStore>[0]) as T;
 	return (await host().open("journal", [options])) as T;
 }
 

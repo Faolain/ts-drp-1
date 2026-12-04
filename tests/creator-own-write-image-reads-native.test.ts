@@ -2,6 +2,13 @@ import { afterEach, expect, it } from "vitest";
 
 import { callSite } from "./fixtures/perf-counts/counts.js";
 
+import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
+// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
+// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
+runDurableStoresInlineForTests();
+
 // Delta program Q1 (packages/storage-node/formal/journal-own-append-image.qnt; coordinator 2026-12-03: "the journal
 // post-image and post-commit readback after our own append ... become the own delta applied inside the write
 // transaction and only after commit (row 91's form, under D-Q)"). Every source-bound append to the live journal (a

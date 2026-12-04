@@ -21,6 +21,13 @@ import {
 } from "./fixtures/track-m-apps/long-room-driver.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
+import { runDurableStoresInlineForTests } from "../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 190, rule #28): this test observes or faults the live journal's own SQLite calls through
+// node:sqlite seams installed on this thread, so its room hosts keep the journal on this thread (the same store
+// code the durable worker runs; the worker path is pinned by packages/storage-node/tests/durable-host-journal*.test.ts).
+runDurableStoresInlineForTests();
+
 // fix/browser-rollover-member-stall, box m39 (red-cold at d2100df7 failed once, in 11.5 s, with
 // "creator snapshot role reconciliation refused: chain-invalid"; m42 passed it 3/3). That check is the
 // creator's closed-retirement law: a durable ACTIVE AHE retirement preparation must re-derive the same

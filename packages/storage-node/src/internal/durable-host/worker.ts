@@ -16,7 +16,7 @@ import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
 import { decodeImage, encodeImage, type Image } from "./codec.js";
-import { DURABLE_HOST_PROTOCOL, type DurableFaultPoint, type HostMessage, type WorkerMessage } from "./protocol.js";
+import { DURABLE_HOST_PROTOCOL, DURABLE_RESERVATION_WAIT_MS, type DurableFaultPoint, type HostMessage, type WorkerMessage } from "./protocol.js";
 
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
@@ -26,6 +26,40 @@ type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
 const TURN_METHODS = new Set(["readPage", "readClosedMembership", "readRetirementImage", "acquireRetirementControl", "acquireNativeReadReservation"]);
+
+/**
+ * The journal facade with its read reservation acquisitions queued in the worker: each waits (at most
+ * DURABLE_RESERVATION_WAIT_MS) for the previous acquisition's hold to be released, then runs the store's
+ * own acquisition unchanged (which still refuses a hold that is not released). Everything else is the
+ * store's own frozen facade member.
+ */
+function serializeReservations(store: JournalFacade): JournalFacade {
+	const acquire = store.acquireNativeReadReservation;
+	let tail: Promise<void> = Promise.resolve();
+	const acquireNativeReadReservation = async (input: Readonly<{ objectId: string }>) => {
+		const previous = tail;
+		let free!: () => void;
+		tail = new Promise<void>((resolve) => (free = resolve));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([previous, new Promise<void>((resolve) => (timer = setTimeout(resolve, DURABLE_RESERVATION_WAIT_MS)))]);
+		clearTimeout(timer);
+		let lease: Awaited<ReturnType<typeof acquire>>;
+		try {
+			lease = await acquire(input);
+		} catch (error) {
+			free();
+			throw error;
+		}
+		return Object.freeze({
+			check: () => lease.check(),
+			release: (): Promise<void> => {
+				free();
+				return lease.release();
+			},
+		});
+	};
+	return Object.freeze({ ...store, acquireNativeReadReservation });
+}
 
 function start(): void {
 	if (isMainThread || parentPort === null) throw new Error("DURABLE_WORKER_MAIN_THREAD");
@@ -193,7 +227,7 @@ function start(): void {
 			id,
 			() => {
 				const [options] = decode(args) as [Parameters<typeof createNodeDurableLiveJournalStore>[0]];
-				return createNodeDurableLiveJournalStore(options);
+				return serializeReservations(createNodeDurableLiveJournalStore(options));
 			},
 			(value) => {
 				const facade = value as JournalFacade;
