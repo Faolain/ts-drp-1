@@ -61,6 +61,12 @@ class JournalWriterQueue {
 	readonly #waiting: { readonly hold: boolean; readonly start: () => void; readonly id: number; readonly since: number; reported?: boolean }[] = [];
 	/** Diagnostics: the message id of the call being dispatched, and of the current hold's acquisition. */
 	static dispatching = 0;
+	/**
+	 * Diagnostics (TS_DRP_DURABLE_DEBUG_WAITS): an acquisition arrived while this store's hold is open; reports
+	 * both call ids and, in the inventory mode, answers "refuse" (the base's single-slot refusal) instead of
+	 * queueing, so a nested acquisition cannot hang the run that inventories it.
+	 */
+	static onOverlap: ((id: number, holder: number | undefined) => "queue" | "refuse") | undefined;
 	holder: number | undefined;
 	/** Test statistics: writers that waited, and the longest wait (ms). */
 	parked = 0;
@@ -96,6 +102,8 @@ class JournalWriterQueue {
 	 */
 	hold<L extends Readonly<{ check(): Promise<void>; release(): Promise<void> }>>(acquire: () => Promise<L>): Promise<L> {
 		const id = JournalWriterQueue.dispatching;
+		if (this.#held && JournalWriterQueue.onOverlap?.(id, this.holder) === "refuse")
+			return Promise.reject(new Error("NATIVE_READ_RESERVATION_BUSY"));
 		return this.#enter(true, async () => {
 			this.#held = true;
 			this.holder = id;
@@ -246,7 +254,14 @@ function start(): void {
 	const queues: JournalWriterQueue[] = [];
 	const memberQueues = new WeakMap<Function, JournalWriterQueue>();
 	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
-	const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1";
+	// TS_DRP_DURABLE_DEBUG_WAITS=1: report long waits and every acquisition that meets an open hold (both stacks);
+	// =2 (inventory): also refuse such an acquisition at once, as the base's owner slot did.
+	const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
+	if (debugWaits)
+		JournalWriterQueue.onOverlap = (id, holder) => {
+			port.postMessage({ t: "stuck", s: session, holder, waiting: [id], overlap: true } satisfies WorkerMessage);
+			return process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2" ? "refuse" : "queue";
+		};
 	if (debugWaits)
 		setInterval(() => {
 			for (const writers of queues) {

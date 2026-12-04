@@ -62,7 +62,7 @@ type RowsState = { inflight: number; alive: boolean };
 
 let testControls = false;
 // Diagnostics only: the JS stack of every durable call, printed when the worker reports a long-parked writer.
-const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1";
+const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
 const debugStacks = new Map<number, string>();
 let inlineForTests = false;
 let current: DurableHost | undefined;
@@ -191,7 +191,7 @@ class DurableHost {
 			if (message.t === "stuck") {
 				// Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): a journal writer parked behind a hold for long.
 				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
-				console.error(`durable writer queue: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`);
+				console.error(`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`);
 				return;
 			}
 			this.onReply(message);
