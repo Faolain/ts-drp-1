@@ -1,0 +1,68 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-blueprint-artifact-profile",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 3,
+	"protected": {
+		".github/workflows/protocol-v3-blueprint-artifact-profile.yml": "a861eaff002e15f04ae1b48696815454efa1d043f9c9293b344349bcc411297b",
+		"docs/protocol/blueprint-artifact-profile-v3.json": "ea43a7117f174a6b9f2a9f359cd1d78f354ec6692f01f2efbc0f8d32b3599021",
+		"docs/protocol/blueprint-artifact-profile-v3.md": "f19f490f272b5a26f9a9bdd9e90dd1eff752a8c81abf389081302bd09d0ede1b",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json": "c71b4f168e8106e07d84d8f99916f21322900fa37b58200da71fd9318ac9db50",
+		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs": "19eda45f9109ac85a5259df8369f21336a9f6fd75c409fda1a56ec9930a6d37a",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json": "aee651842796faa6a6c15e3db88c506638fcee40f4c2b78667eb5b6f41deecae",
+		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json": "a34ea2b9a00259ad9788a3f177b52a665af21da87c5c0401f75d93fa00f05efb",
+		"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs": "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
+		"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts": "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
+		"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json": "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",
+		"tests/protocol-v3-blueprint-runtime-0j-b.test.ts": "3f1925f7d4f928aad0edc9c4815484d779dec0c98122a76640f7142bf58cd3db"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 186,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json"
+			],
+			"reason": "Re-baseline: pins that were already stale on the merge base move to the bytes the tree has (frozen tuple, numeric v1 workflow/toolchain/opus RED/package pins and their mirrors)."
+		},
+		{
+			"version": 2,
+			"row": 187,
+			"paths": [
+				".github/workflows/protocol-v3-blueprint-artifact-profile.yml",
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json",
+				"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs",
+				"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts",
+				"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json",
+				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the head checker runs, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker)."
+		},
+		{
+			"version": 3,
+			"row": 183,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json",
+				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
+			],
+			"reason": "Shared-state runtime profile: the toolchain takes each artifact's runtime profile and the artifact profile lists ecmascript-2024-sync-shared-state-v1 (owner decisions #30, #32)."
+		}
+	]
+}

@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
+// Independent oracle for the numeric determinism successor. Since decision row 187 the one-time bootstrap topology
+// is retired (the governed freeze policy replaces it, tests/governed-freeze.test.ts); the v1 inventory, manifest
+// projection, predecessor identity and workflow structure stay.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, stringify } from "yaml";
 
@@ -87,67 +87,12 @@ export function auditPredecessorIdentity(identity, contract) {
 	}
 }
 
-export function auditSuccessorTopology(input, contract) {
-	if (input.introductionParent !== input.expectedSuccessorRed) {
-		throw new Error("successor owner introduction parent differs");
-	}
-	if (input.mode === "bootstrap") {
-		if (input.mergeBaseHasV2 || input.secondBootstrap) throw new Error("successor bootstrap is not unique");
-		if (input.bootstrapParents.length !== 1 || input.bootstrapParents[0] !== input.expectedSuccessorRed) {
-			throw new Error("bootstrap parent differs");
-		}
-		auditBootstrapScope(input.changedPaths, contract);
-	} else if (input.mode === "post-bootstrap") {
-		if (!input.mergeBaseHasV2 || input.secondBootstrap) throw new Error("post-bootstrap base successor is absent");
-		if (!isDeepStrictEqual(input.baseSuccessorObjects, input.currentSuccessorObjects)) {
-			throw new Error("post-bootstrap successor bytes differ");
-		}
-	} else {
-		throw new Error("successor topology mode differs");
-	}
-	for (const entry of Object.values(input.currentSuccessorObjects)) {
-		if (entry?.mode !== "100644" || entry.type !== "blob") {
-			throw new Error("successor owner is not a regular blob");
-		}
-	}
-	if (!input.workflowCallLive) throw new Error("successor workflow call is dead");
-}
-
 function git(root, ...args) {
 	return execFileSync("git", args, {
 		cwd: root,
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "ignore"],
 	}).trim();
-}
-
-function write(root, path, contents) {
-	const target = join(root, path);
-	mkdirSync(dirname(target), { recursive: true });
-	writeFileSync(target, contents);
-}
-
-function commit(root, message) {
-	git(root, "add", ".");
-	git(root, "commit", "--quiet", "--allow-empty", "-m", message);
-	return git(root, "rev-parse", "HEAD");
-}
-
-function treeObject(root, revision, path) {
-	try {
-		const match = /^(?<mode>[0-7]{6}) (?<type>blob|tree) (?<oid>[0-9a-f]+)\t/u.exec(
-			git(root, "ls-tree", revision, "--", path)
-		);
-		return match?.groups === undefined ? undefined : match.groups;
-	} catch {
-		return undefined;
-	}
-}
-
-function successorObjects(root, revision, contract) {
-	return Object.fromEntries(
-		[...contract.successorOwners, contract.workflowPath].map((path) => [path, treeObject(root, revision, path)])
-	);
 }
 
 export function expectedWorkflowSource(contract) {
@@ -179,15 +124,12 @@ export function expectedWorkflowSource(contract) {
 		"          node-version: 22",
 		"          cache: pnpm",
 		"      - run: pnpm install --frozen-lockfile",
-		"      - name: Run merge-base-pinned blueprint numeric determinism successor",
+		"      - name: Run the governed blueprint numeric determinism freeze",
 		"        env:",
 		"          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`          CHECKER_V2: ${contract.workflow.successorCheckerPath}`,
-		`          POLICY_V2: ${contract.workflow.successorPolicyPath}`,
 		"        run: |",
-		...contract.workflow.runCommands.map(
-			(command, index) => `${[1, 2, 3, 5, 7, 8].includes(index) ? "            " : "          "}${command}`
-		),
+		...contract.workflow.runCommands.map((command) => `          ${command}`),
 		"      - run: pnpm exec vitest run tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts --coverage.enabled=false --exclude '.logs/**'",
 		"",
 	].join("\n");
@@ -201,11 +143,9 @@ export const workflowMutantCases = Object.freeze([
 	{ id: "base-sha-unpinned", rejection: "WORKFLOW_BASE_SHA" },
 	{ id: "job-continue-on-error", rejection: "WORKFLOW_CONTINUE_ON_ERROR" },
 	{ id: "step-continue-on-error", rejection: "WORKFLOW_CONTINUE_ON_ERROR" },
-	{ id: "bootstrap-runs-v1", rejection: "WORKFLOW_V1_FORBIDDEN" },
-	{ id: "post-omits-base", rejection: "WORKFLOW_ROUTE_ORDER" },
-	{ id: "post-omits-current", rejection: "WORKFLOW_ROUTE_ORDER" },
-	{ id: "checker-root-implicit", rejection: "WORKFLOW_REPOSITORY_ROOT" },
-	{ id: "partial-base-falls-through", rejection: "WORKFLOW_PARTIAL_BASE" },
+	{ id: "runs-v1", rejection: "WORKFLOW_V1_FORBIDDEN" },
+	{ id: "runs-merge-base-copy", rejection: "WORKFLOW_BASE_COPY" },
+	{ id: "omits-checker", rejection: "WORKFLOW_RUN_BLOCK" },
 	{ id: "run-block-extra-command", rejection: "WORKFLOW_RUN_BLOCK" },
 ]);
 
@@ -219,7 +159,7 @@ function parsedWorkflowOwner(document, contract) {
 }
 
 function parsedSuccessorStep(job) {
-	return job?.steps?.find((step) => step?.name === "Run merge-base-pinned blueprint numeric determinism successor");
+	return job?.steps?.find((step) => step?.name === "Run the governed blueprint numeric determinism freeze");
 }
 
 function runCommands(step) {
@@ -251,15 +191,10 @@ export function mutateWorkflowSource(source, mutantId, contract) {
 		step["continue-on-error"] = true;
 	} else {
 		const commands = runCommands(step);
-		if (mutantId === "bootstrap-runs-v1") commands.splice(6, 0, 'node "$CHECKER" "$BASE_SHA"');
-		else if (mutantId === "post-omits-base") commands[2] = ":";
-		else if (mutantId === "post-omits-current") commands[3] = ":";
-		else if (mutantId === "checker-root-implicit") {
-			commands[2] = commands[2].replace(
-				'PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT="$GITHUB_WORKSPACE" ',
-				""
-			);
-		} else if (mutantId === "partial-base-falls-through") commands.splice(8, 1);
+		if (mutantId === "runs-v1") commands.push('node "$CHECKER" "$BASE_SHA"');
+		else if (mutantId === "runs-merge-base-copy") {
+			commands.unshift('git show "$BASE_SHA:$CHECKER_V2" > "$RUNNER_TEMP/check.mjs"');
+		} else if (mutantId === "omits-checker") commands[0] = ":";
 		else if (mutantId === "run-block-extra-command") commands.push("true");
 		else throw new Error(`unknown workflow mutant: ${mutantId}`);
 		step.run = `${commands.join("\n")}\n`;
@@ -273,135 +208,6 @@ export function mutateWorkflowIdentitySource(source, contract) {
 	const setupNode = job.steps.find((step) => step?.uses === "actions/setup-node@v4");
 	setupNode.with["node-version"] = 23;
 	return stringify(document, { lineWidth: 0 });
-}
-
-function mutatedWorkflow(contract, mutation) {
-	const mutantByRepositoryMutation = {
-		"dead-workflow": "post-omits-current",
-		"execute-v1": "bootstrap-runs-v1",
-		"omit-base": "post-omits-base",
-		"omit-current": "post-omits-current",
-	};
-	const mutantId = mutantByRepositoryMutation[mutation];
-	return mutantId === undefined
-		? expectedWorkflowSource(contract)
-		: mutateWorkflowSource(expectedWorkflowSource(contract), mutantId, contract);
-}
-
-export function createControlledRepository(contract, mutation = "none") {
-	const root = mkdtempSync(join(tmpdir(), "ts-drp-numeric-successor-"));
-	git(root, "init", "--quiet");
-	git(root, "config", "user.email", "numeric-successor@example.invalid");
-	git(root, "config", "user.name", "Numeric successor RED");
-	write(root, "signed-red.txt", "signed successor RED\n");
-	const successorRed = commit(root, "signed tests-only successor RED");
-	const primaryBranch = git(root, "branch", "--show-current");
-	if (mutation === "wrong-parent") {
-		write(root, "intermediate.txt", "unauthorized intermediate\n");
-		commit(root, "unauthorized intermediate");
-	}
-	if (mutation === "merge-parent") {
-		git(root, "checkout", "--quiet", "-b", "numeric-successor-side", successorRed);
-		commit(root, "independent empty side parent");
-		git(root, "checkout", "--quiet", primaryBranch);
-		git(root, "merge", "--quiet", "--no-ff", "--no-commit", "numeric-successor-side");
-	}
-	let partialBase;
-	if (mutation === "partial-base" || mutation === "split-introduction") {
-		for (const path of contract.successorOwners.slice(0, 2)) write(root, path, `controlled ${path}\n`);
-		partialBase = commit(root, "partial numeric successor owner");
-	}
-	const ownerPaths =
-		mutation === "partial-owner"
-			? contract.successorOwners.slice(0, -1)
-			: mutation === "partial-base" || mutation === "split-introduction"
-				? contract.successorOwners.slice(2)
-				: contract.successorOwners;
-	for (const path of ownerPaths) {
-		if (mutation === "symlink-owner" && path === contract.successorOwners[0]) {
-			const target = join(root, path);
-			mkdirSync(dirname(target), { recursive: true });
-			symlinkSync(basename(contract.successorOwners[1]), target);
-		} else {
-			write(root, path, `controlled ${path}\n`);
-		}
-	}
-	const bootstrapWorkflowMutation = ["execute-v1", "omit-base", "omit-current", "dead-workflow"].includes(mutation)
-		? mutation
-		: "none";
-	write(root, contract.workflowPath, mutatedWorkflow(contract, bootstrapWorkflowMutation));
-	if (mutation === "extra-bootstrap-path") write(root, "extra.txt", "extra\n");
-	const successorGreen = commit(root, "numeric successor GREEN");
-	let bootstrapCandidate = successorGreen;
-	if (mutation === "second-bootstrap") {
-		write(root, contract.successorOwners[0], "second bootstrap mutation\n");
-		bootstrapCandidate = commit(root, "second numeric successor bootstrap");
-	}
-	if (mutation === "readd-owner") {
-		rmSync(join(root, contract.successorOwners[0]));
-		commit(root, "delete successor owner");
-		write(root, contract.successorOwners[0], "re-added successor owner\n");
-	}
-	if (mutation === "successor-drift") write(root, contract.successorOwners[0], "descendant drift\n");
-	if (mutation === "post-omit-base") write(root, contract.workflowPath, mutatedWorkflow(contract, "omit-base"));
-	if (mutation === "post-omit-current") write(root, contract.workflowPath, mutatedWorkflow(contract, "omit-current"));
-	const descendant = commit(root, "post-bootstrap descendant");
-	return {
-		bootstrapCandidate,
-		cleanup: () => rmSync(root, { force: true, recursive: true }),
-		descendant,
-		root,
-		partialBase,
-		successorGreen,
-		successorRed,
-	};
-}
-
-export function observeRepositoryTopology(root, base, candidate, expectedSuccessorRed, contract) {
-	const mergeBases = git(root, "merge-base", "--all", base, candidate).split("\n").filter(Boolean);
-	if (mergeBases.length !== 1 || mergeBases[0] !== base) throw new Error("successor merge base differs");
-	const baseOwnerObjects = successorObjects(root, base, contract);
-	const currentSuccessorObjects = successorObjects(root, candidate, contract);
-	const baseOwnerCount = contract.successorOwners.filter((path) => baseOwnerObjects[path] !== undefined).length;
-	if (baseOwnerCount !== 0 && baseOwnerCount !== contract.successorOwners.length) {
-		throw new Error("partial base successor owner");
-	}
-	const changedPaths = git(root, "diff", "--name-only", base, candidate).split("\n").filter(Boolean);
-	const bootstrapParents = git(root, "rev-list", "--parents", "-n", "1", candidate).split(" ").slice(1);
-	const introductionParent = currentSuccessorRed(root, contract);
-	const ownerCommits = git(
-		root,
-		"log",
-		"--format=%H",
-		`${expectedSuccessorRed}..${candidate}`,
-		"--",
-		...contract.successorOwners
-	)
-		.split("\n")
-		.filter(Boolean);
-	let workflowCallLive = true;
-	try {
-		const workflowSource = execFileSync("git", ["show", `${candidate}:${contract.workflowPath}`], {
-			cwd: root,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		auditWorkflowPolicy(workflowSource, contract);
-	} catch {
-		workflowCallLive = false;
-	}
-	return {
-		baseSuccessorObjects: baseOwnerObjects,
-		bootstrapParents,
-		changedPaths,
-		currentSuccessorObjects,
-		expectedSuccessorRed,
-		introductionParent,
-		mergeBaseHasV2: baseOwnerCount === contract.successorOwners.length,
-		mode: baseOwnerCount === 0 ? "bootstrap" : "post-bootstrap",
-		secondBootstrap: new Set(ownerCommits).size > 1,
-		workflowCallLive,
-	};
 }
 
 export function currentSuccessorRed(sourceRoot, contract) {
@@ -422,123 +228,6 @@ export function currentSuccessorRed(sourceRoot, contract) {
 		throw new Error("successor owner introduction must have one parent");
 	}
 	return introductionParents[0];
-}
-
-export function createProductionRepository(sourceRoot, contract, mutation = "none") {
-	const parent = mkdtempSync(join(tmpdir(), "ts-drp-numeric-successor-production-"));
-	const root = join(parent, "repo");
-	execFileSync("git", ["clone", "--quiet", "--shared", sourceRoot, root], { stdio: "ignore" });
-	git(root, "config", "user.email", "numeric-successor@example.invalid");
-	git(root, "config", "user.name", "Numeric successor GREEN");
-	const successorRed = currentSuccessorRed(sourceRoot, contract);
-	git(root, "checkout", "--quiet", "-B", "numeric-successor-primary", successorRed);
-	const primaryBranch = "numeric-successor-primary";
-	if (mutation === "wrong-parent") {
-		write(root, "intermediate.txt", "unauthorized intermediate\n");
-		commit(root, "unauthorized intermediate");
-	}
-	if (mutation === "merge-parent") {
-		git(root, "checkout", "--quiet", "-b", "numeric-successor-side", successorRed);
-		commit(root, "independent empty side parent");
-		git(root, "checkout", "--quiet", primaryBranch);
-		git(root, "merge", "--quiet", "--no-ff", "--no-commit", "numeric-successor-side");
-	}
-	for (const path of mutation === "partial-owner" ? contract.successorOwners.slice(0, -1) : contract.successorOwners) {
-		const target = join(root, path);
-		mkdirSync(dirname(target), { recursive: true });
-		if (mutation === "symlink-owner" && path === contract.successorOwners[0]) {
-			symlinkSync(join(sourceRoot, path), target);
-		} else {
-			copyFileSync(join(sourceRoot, path), target);
-		}
-	}
-	copyFileSync(join(sourceRoot, contract.workflowPath), join(root, contract.workflowPath));
-	if (mutation === "workflow-byte-drift") {
-		write(
-			root,
-			contract.workflowPath,
-			mutateWorkflowIdentitySource(readFileSync(join(root, contract.workflowPath), "utf8"), contract)
-		);
-	}
-	if (mutation === "dead-workflow") {
-		write(
-			root,
-			contract.workflowPath,
-			mutateWorkflowSource(readFileSync(join(root, contract.workflowPath), "utf8"), "post-omits-current", contract)
-		);
-	}
-	if (mutation === "extra-bootstrap-path") write(root, "extra.txt", "extra\n");
-	if (mutation === "restamp-v1") {
-		write(
-			root,
-			contract.predecessor.policyPath,
-			`${readFileSync(join(root, contract.predecessor.policyPath), "utf8")} `
-		);
-	}
-	const successorGreen = commit(root, "numeric successor GREEN");
-	if (mutation === "second-bootstrap") {
-		write(root, contract.successorOwners[0], `${readFileSync(join(root, contract.successorOwners[0]), "utf8")} `);
-		commit(root, "second numeric successor bootstrap");
-	}
-	let descendant;
-	if (mutation.startsWith("post-")) {
-		if (mutation === "post-successor-drift") {
-			write(root, contract.successorOwners[0], `${readFileSync(join(root, contract.successorOwners[0]), "utf8")} `);
-		}
-		if (mutation === "post-workflow-drift") {
-			write(root, contract.workflowPath, mutatedWorkflow(contract, "omit-current"));
-		}
-		if (mutation === "post-v1-drift") {
-			write(root, ".prettierignore", `${readFileSync(join(root, ".prettierignore"), "utf8")} `);
-		}
-		if (mutation === "post-manifest-leak") {
-			const manifest = JSON.parse(readFileSync(join(root, contract.predecessor.packagePath), "utf8"));
-			manifest.dependencies["@ts-drp/deterministic-math"] = "0.1.0";
-			write(root, contract.predecessor.packagePath, `${JSON.stringify(manifest, undefined, "\t")}\n`);
-		}
-		descendant = commit(root, "post-bootstrap descendant");
-	}
-	return {
-		cleanup: () => rmSync(parent, { force: true, recursive: true }),
-		root,
-		descendant,
-		successorGreen,
-		successorRed,
-	};
-}
-
-export function executeProductionChecker(root, contract, baseRef) {
-	const environment = { ...process.env, PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT: root };
-	const execute = (checkerPath) =>
-		execFileSync(process.execPath, [checkerPath, baseRef], {
-			cwd: root,
-			encoding: "utf8",
-			env: environment,
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-	const baseChecker = treeObject(root, baseRef, contract.workflow.successorCheckerPath);
-	const basePolicy = treeObject(root, baseRef, contract.workflow.successorPolicyPath);
-	if ((baseChecker === undefined) !== (basePolicy === undefined)) {
-		throw new Error("partial base successor owner");
-	}
-	let output = "";
-	if (baseChecker !== undefined) {
-		const temporary = mkdtempSync(join(tmpdir(), "ts-drp-numeric-base-checker-"));
-		try {
-			const checkerPath = join(temporary, "check-freeze.mjs");
-			writeFileSync(
-				checkerPath,
-				execFileSync("git", ["show", `${baseRef}:${contract.workflow.successorCheckerPath}`], {
-					cwd: root,
-				})
-			);
-			output += execute(checkerPath);
-		} finally {
-			rmSync(temporary, { force: true, recursive: true });
-		}
-	}
-	output += execute(contract.workflow.successorCheckerPath);
-	return output;
 }
 
 export function auditWorkflowIdentity(source, contract) {
@@ -594,7 +283,6 @@ export function auditWorkflowPolicy(source, contract) {
 	if (
 		step?.env?.BASE_SHA !== "${{ github.event.pull_request.base.sha }}" ||
 		step?.env?.CHECKER_V2 !== contract.workflow.successorCheckerPath ||
-		step?.env?.POLICY_V2 !== contract.workflow.successorPolicyPath ||
 		typeof step?.run !== "string"
 	) {
 		throw new Error("WORKFLOW_BASE_SHA");
@@ -603,36 +291,11 @@ export function auditWorkflowPolicy(source, contract) {
 	if (commands.some((command) => command.includes('$CHECKER"') || command.includes(contract.predecessor.checkerPath))) {
 		throw new Error("WORKFLOW_V1_FORBIDDEN");
 	}
-	if (commands[0] !== contract.workflow.runCommands[0] || commands[4] !== contract.workflow.runCommands[4]) {
-		throw new Error("WORKFLOW_BRANCH");
-	}
-	if (
-		commands[6] !== contract.workflow.runCommands[6] ||
-		commands[7] !== contract.workflow.runCommands[7] ||
-		commands[8] !== contract.workflow.runCommands[8] ||
-		commands[9] !== contract.workflow.runCommands[9]
-	) {
-		throw new Error("WORKFLOW_PARTIAL_BASE");
-	}
-	const rootPrefix = 'PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT="$GITHUB_WORKSPACE" ';
-	if (commands[1] !== contract.workflow.runCommands[1]) {
-		throw new Error("WORKFLOW_ROUTE_ORDER");
-	}
-	for (const index of [2, 3, 5]) {
-		if (commands[index] === contract.workflow.runCommands[index]) continue;
-		if (`${rootPrefix}${commands[index]}` === contract.workflow.runCommands[index]) {
-			throw new Error("WORKFLOW_REPOSITORY_ROOT");
-		}
-		throw new Error("WORKFLOW_ROUTE_ORDER");
+	// Decision row 187: the head checker governs; a merge-base checker copy is forbidden.
+	if (commands.some((command) => command.includes('git show "$BASE_SHA:') || command.includes("$RUNNER_TEMP"))) {
+		throw new Error("WORKFLOW_BASE_COPY");
 	}
 	if (!isDeepStrictEqual(commands, contract.workflow.runCommands)) {
 		throw new Error("WORKFLOW_RUN_BLOCK");
-	}
-}
-
-export function auditBootstrapScope(changedPaths, contract) {
-	const expected = [...contract.successorOwners, contract.workflowPath].sort();
-	if (!isDeepStrictEqual([...changedPaths].sort(), expected)) {
-		throw new Error("successor bootstrap scope differs");
 	}
 }

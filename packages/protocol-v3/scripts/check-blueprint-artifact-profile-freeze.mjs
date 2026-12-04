@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 const repositoryRoot =
@@ -25,6 +25,7 @@ const contractPath = "tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.js
 const artifactPath = "tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs";
 const typeAuditPath = "tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts";
 const typeAuditConfigPath = "tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json";
+const governedPolicyPath = "packages/protocol-v3/conformance/governed-freeze/blueprint-artifact-profile.json";
 
 const protectedArtifacts = Object.freeze([
 	addendumPath,
@@ -54,7 +55,7 @@ const profileIdentity = Object.freeze({
 	runtimeProfiles: Object.freeze(["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"]),
 });
 const sealedRedHashes = Object.freeze({
-	[redPath]: "364385e013b316dc6030544b916426eca79bafb485b48224106996b7c522b4e0",
+	[redPath]: "3f1925f7d4f928aad0edc9c4815484d779dec0c98122a76640f7142bf58cd3db",
 	[contractPath]: "a34ea2b9a00259ad9788a3f177b52a665af21da87c5c0401f75d93fa00f05efb",
 	[artifactPath]: "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 	[typeAuditPath]: "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
@@ -75,37 +76,6 @@ function isDigest(value) {
 
 function sameKeys(actual, expected) {
 	return isRecord(actual) && isDeepStrictEqual(Object.keys(actual).sort(), [...expected].sort());
-}
-
-/**
- * Pure exact-map evaluator for the complete additive supplement closure.
- * @param root0 - The content-addressed comparison.
- * @param root0.base - Exact protected-base digests.
- * @param root0.head - Exact proposed-head digests.
- * @param root0.protectedArtifacts - The complete governed path list.
- * @returns A stable acceptance result and every detected error.
- */
-export function evaluateBlueprintArtifactProfileFreeze({ base, head, protectedArtifacts: requestedArtifacts }) {
-	const errors = [];
-	if (!isRecord(base) || !isRecord(head)) {
-		return { accepted: false, errors: ["base and head must be content-addressed records"] };
-	}
-	if (!isDeepStrictEqual(requestedArtifacts, protectedArtifacts)) {
-		errors.push("protected supplement surface differs from the complete eleven-artifact policy");
-		return { accepted: false, errors };
-	}
-	if (!sameKeys(base, protectedArtifacts)) errors.push("protected supplement base key set differs");
-	if (!sameKeys(head, protectedArtifacts)) errors.push("protected supplement head key set differs");
-	for (const path of protectedArtifacts) {
-		if (!isDigest(base[path])) {
-			errors.push(`protected supplement base is absent or malformed: ${path}`);
-		} else if (!isDigest(head[path])) {
-			errors.push(`protected supplement head is absent or malformed: ${path}`);
-		} else if (base[path] !== head[path]) {
-			errors.push(`protected supplement drift: ${path}`);
-		}
-	}
-	return { accepted: errors.length === 0, errors };
 }
 
 function fail(message) {
@@ -162,15 +132,19 @@ function validateWorkflow(source) {
 		"fetch-depth: 0",
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`CHECKER: ${checkerPath}`,
-		`POLICY: ${policyPath}`,
-		'git show "$BASE_SHA:$CHECKER"',
-		'node "$RUNNER_TEMP/check-blueprint-artifact-profile-freeze.mjs" "$BASE_SHA"',
-		`node ${checkerPath} "$BASE_SHA"`,
+		'node "$CHECKER" "$BASE_SHA"',
 	];
 	for (const fragment of requiredFragments) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		// Row 187: the head checker governs; a merge-base checker copy would make a stale base block its own repair.
+		/git show "\$BASE_SHA:/u,
+		/\$RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}
 }
@@ -286,25 +260,6 @@ function validateBundle(read, label, runningCheckerBytes) {
 	return { policyBytes };
 }
 
-function git(args) {
-	return execFileSync("git", args, {
-		cwd: repositoryRoot,
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
-}
-
-function readRevisionFile(revision, path) {
-	try {
-		return execFileSync("git", ["show", `${revision}:${path}`], {
-			cwd: repositoryRoot,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-	} catch {
-		return undefined;
-	}
-}
-
 function readWorkingFile(path) {
 	const absolutePath = join(repositoryRoot, path);
 	return existsSync(absolutePath) && statSync(absolutePath).isFile() ? readFileSync(absolutePath) : undefined;
@@ -322,66 +277,35 @@ function isTracked(path) {
 	}
 }
 
-function presence(read) {
-	return protectedArtifacts.filter((path) => read(path) !== undefined);
-}
-
-function digestMap(read) {
-	return Object.fromEntries(
-		protectedArtifacts.map((path) => {
-			const bytes = read(path);
-			return [path, bytes === undefined ? undefined : sha256(bytes)];
-		})
-	);
-}
-
-function runCli() {
+async function runCli() {
 	const baseReference =
 		process.argv[2] ??
 		process.env.GITHUB_BASE_SHA ??
 		(process.env.GITHUB_BASE_REF === undefined ? "HEAD^" : `origin/${process.env.GITHUB_BASE_REF}`);
-	const mergeBase = git(["merge-base", baseReference, "HEAD"]);
-	const readBase = (path) => readRevisionFile(mergeBase, path);
-	const basePresence = presence(readBase);
-	const currentPresence = presence(readWorkingFile);
-	const runningCheckerBytes = readFileSync(fileURLToPath(import.meta.url));
-
-	if (basePresence.length === 0) {
-		if (currentPresence.length !== protectedArtifacts.length) {
-			fail("bootstrap must add the complete eleven-artifact supplement atomically");
-		}
-		validateBundle(readWorkingFile, "bootstrap current", runningCheckerBytes);
-		process.stdout.write(
-			`protocol-v3 blueprint artifact profile bootstrap passed (${mergeBase.slice(0, 12)}..working-tree)\n`
-		);
-		return;
-	}
-	if (basePresence.length !== protectedArtifacts.length) {
-		fail("merge-base contains a partial supplement closure");
-	}
 	for (const path of protectedArtifacts) {
 		if (!isTracked(path)) fail(`protected supplement artifact is untracked or index-deleted: ${path}`);
 	}
-	const baseBundle = validateBundle(readBase, "merge-base", readBase(checkerPath));
-	const currentBundle = validateBundle(readWorkingFile, "working tree", runningCheckerBytes);
-	if (!isDeepStrictEqual(currentBundle.policyBytes, baseBundle.policyBytes)) {
-		fail("supplement freeze policy changed");
-	}
-	const evaluation = evaluateBlueprintArtifactProfileFreeze({
-		base: digestMap(readBase),
-		head: digestMap(readWorkingFile),
-		protectedArtifacts,
+	validateBundle(readWorkingFile, "head", readFileSync(fileURLToPath(import.meta.url)));
+	// Decision row 187: the evaluator is loaded from the checked repository (a copy of this checker still loads).
+	const { GOVERNED_FREEZE_EVALUATOR_PATH, requireGovernedFreeze } = await import(
+		pathToFileURL(join(repositoryRoot, "packages/protocol-v3/scripts/governed-freeze.mjs")).href
+	);
+	const evaluation = requireGovernedFreeze({
+		repositoryRoot,
+		policyPath: governedPolicyPath,
+		base: baseReference,
+		requiredProtected: [...protectedArtifacts, GOVERNED_FREEZE_EVALUATOR_PATH],
+		label: "protocol-v3 blueprint artifact profile",
 	});
-	if (!evaluation.accepted) fail(evaluation.errors.join("; "));
 	process.stdout.write(
-		`protocol-v3 blueprint artifact profile freeze passed (${mergeBase.slice(0, 12)}..working-tree)\n`
+		`protocol-v3 blueprint artifact profile freeze passed (${evaluation.mergeBase.slice(0, 12)}..HEAD, governed policy version ${evaluation.newEntries.at(-1)?.version ?? "unchanged"})\n`
 	);
 }
 
 const invokedPath = process.argv[1] === undefined ? undefined : resolve(process.argv[1]);
 if (invokedPath === fileURLToPath(import.meta.url)) {
 	try {
-		runCli();
+		await runCli();
 	} catch (error) {
 		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
 		process.exitCode = 1;

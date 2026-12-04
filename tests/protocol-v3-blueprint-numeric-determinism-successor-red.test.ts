@@ -1,27 +1,21 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, import/no-unresolved */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
-	auditBootstrapScope,
 	auditExactProductTransition,
 	auditPredecessorIdentity,
 	auditSemanticProjection,
-	auditSuccessorTopology,
 	auditV1Inventory,
 	auditWorkflowIdentity,
 	auditWorkflowPolicy,
-	createControlledRepository,
-	createProductionRepository,
 	currentSuccessorRed,
-	executeProductionChecker,
 	expectedWorkflowSource,
 	mutateWorkflowIdentitySource,
 	mutateWorkflowSource,
-	observeRepositoryTopology,
 	workflowIdentityMutantCase,
 	workflowMutantCases,
 } from "./fixtures/phase-4a-numeric-freeze-successor/controlled-successor.mjs";
@@ -276,104 +270,19 @@ describe("Phase 4a numeric-determinism freeze successor tests-only RED", () => {
 			exercised.add(id);
 		}
 
-		for (const [id, mutation] of [
-			["partial-successor-owner", "partial-owner"],
-			["extra-bootstrap-path", "extra-bootstrap-path"],
-			["wrong-bootstrap-parent", "wrong-parent"],
-			["second-bootstrap", "second-bootstrap"],
-			["execute-v1-on-bootstrap-delta", "execute-v1"],
-			["omit-base-successor-after-bootstrap", "post-omit-base"],
-			["omit-current-successor-after-bootstrap", "post-omit-current"],
-			["dead-workflow-successor-call", "dead-workflow"],
-			["merge-bootstrap-parent", "merge-parent"],
-			["successor-owner-symlink", "symlink-owner"],
-		] as const) {
-			const mutant = createControlledRepository(contract, mutation);
-			try {
-				const postBootstrap = mutation.startsWith("post-");
-				expect(() => {
-					const observed = observeRepositoryTopology(
-						mutant.root,
-						postBootstrap ? mutant.successorGreen : mutant.successorRed,
-						postBootstrap ? mutant.descendant : mutant.bootstrapCandidate,
-						mutant.successorRed,
-						contract
-					);
-					auditSuccessorTopology(observed, contract);
-				}, id).toThrow();
-				exercised.add(id);
-			} finally {
-				mutant.cleanup();
-			}
+		// Decision row 187 retired the one-time bootstrap topology mutants: the governed freeze policy replaces the topology
+		// (tests/governed-freeze.test.ts proves an unpinned change fails and a pinned change with a decision row passes).
+		for (const mutantCase of workflowMutantCases) {
+			const mutant = mutateWorkflowSource(expectedWorkflowSource(contract), mutantCase.id, contract);
+			expect(() => auditWorkflowPolicy(mutant, contract), mutantCase.id).toThrowError(mutantCase.rejection);
+			exercised.add(mutantCase.id);
 		}
 		expect([...exercised].sort()).toEqual([...contract.causalMutants].sort());
-	}, 120_000);
-
-	it("derives bootstrap and descendant routing from a controlled Git repository", () => {
-		const repository = createControlledRepository(contract);
-		try {
-			const bootstrap = observeRepositoryTopology(
-				repository.root,
-				repository.successorRed,
-				repository.successorGreen,
-				repository.successorRed,
-				contract
-			);
-			expect(() => auditSuccessorTopology(bootstrap, contract)).not.toThrow();
-
-			const postBootstrap = observeRepositoryTopology(
-				repository.root,
-				repository.successorGreen,
-				repository.descendant,
-				repository.successorRed,
-				contract
-			);
-			expect(() => auditSuccessorTopology(postBootstrap, contract)).not.toThrow();
-		} finally {
-			repository.cleanup();
-		}
-
-		const drift = createControlledRepository(contract, "successor-drift");
-		try {
-			const observed = observeRepositoryTopology(
-				drift.root,
-				drift.successorGreen,
-				drift.descendant,
-				drift.successorRed,
-				contract
-			);
-			expect(() => auditSuccessorTopology(observed, contract)).toThrow();
-		} finally {
-			drift.cleanup();
-		}
-
-		for (const mutation of ["split-introduction", "readd-owner"] as const) {
-			const mutant = createControlledRepository(contract, mutation);
-			try {
-				expect(() => currentSuccessorRed(mutant.root, contract), mutation).toThrow();
-			} finally {
-				mutant.cleanup();
-			}
-		}
-		const partialBase = createControlledRepository(contract, "partial-base");
-		try {
-			expect(() =>
-				observeRepositoryTopology(
-					partialBase.root,
-					partialBase.partialBase,
-					partialBase.successorGreen,
-					partialBase.successorRed,
-					contract
-				)
-			).toThrow();
-		} finally {
-			partialBase.cleanup();
-		}
 	}, 120_000);
 });
 
 describe.skipIf(!successorReady)("Phase 4a numeric successor GREEN", () => {
-	it("binds the exact bootstrap scope, v1 release mapping and same-job routing", async () => {
+	it("binds the v1 release mapping and the governed head routing", async () => {
 		const checker = await import(
 			"../packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs"
 		);
@@ -385,11 +294,9 @@ describe.skipIf(!successorReady)("Phase 4a numeric successor GREEN", () => {
 		expect(policy.successorRedCommit).toBe(currentSuccessorRed(ROOT, contract));
 		expect(profile.profileId).toBe(contract.profileId);
 		expect(profile.releasedV1CurrentPaths).toEqual(contract.releasedV1CurrentPaths);
-		expect(() => auditBootstrapScope([...contract.successorOwners, contract.workflowPath], contract)).not.toThrow();
-		expectFailure(() => auditBootstrapScope(contract.successorOwners.slice(1), contract), /bootstrap scope differs/u);
 		expect(typeof checker.auditManifestProjection).toBe("function");
 		expect(typeof checker.auditPredecessorIdentity).toBe("function");
-		expect(typeof checker.auditSuccessorTopology).toBe("function");
+		expect(checker.auditSuccessorTopology).toBeUndefined();
 		expect(typeof checker.auditV1Inventory).toBe("function");
 		expect(typeof checker.auditWorkflowIdentity).toBe("function");
 		expect(typeof checker.auditWorkflowRouting).toBe("function");
@@ -480,93 +387,10 @@ describe.skipIf(!successorReady)("Phase 4a numeric successor GREEN", () => {
 			expect(() => checker.auditWorkflowRouting(mutant), mutantCase.id).toThrowError(mutantCase.rejection);
 		}
 
-		const repository = createControlledRepository(contract);
-		try {
-			for (const [base, candidate] of [
-				[repository.successorRed, repository.successorGreen],
-				[repository.successorGreen, repository.descendant],
-			] as const) {
-				const observed = observeRepositoryTopology(repository.root, base, candidate, repository.successorRed, contract);
-				expect(() => checker.auditSuccessorTopology(observed)).not.toThrow();
-			}
-		} finally {
-			repository.cleanup();
-		}
-
-		for (const mutation of [
-			"partial-owner",
-			"extra-bootstrap-path",
-			"wrong-parent",
-			"second-bootstrap",
-			"execute-v1",
-			"omit-base",
-			"omit-current",
-			"dead-workflow",
-			"merge-parent",
-			"symlink-owner",
-		] as const) {
-			const mutant = createControlledRepository(contract, mutation);
-			try {
-				expect(() => {
-					const observed = observeRepositoryTopology(
-						mutant.root,
-						mutant.successorRed,
-						mutant.bootstrapCandidate,
-						mutant.successorRed,
-						contract
-					);
-					checker.auditSuccessorTopology(observed);
-				}, mutation).toThrow();
-			} finally {
-				mutant.cleanup();
-			}
-		}
-
-		const goodProduction = createProductionRepository(ROOT, contract);
-		try {
-			expect(() => executeProductionChecker(goodProduction.root, contract, goodProduction.successorRed)).not.toThrow();
-		} finally {
-			goodProduction.cleanup();
-		}
-		for (const mutation of [
-			"partial-owner",
-			"extra-bootstrap-path",
-			"wrong-parent",
-			"second-bootstrap",
-			"dead-workflow",
-			"restamp-v1",
-			"workflow-byte-drift",
-			"merge-parent",
-			"symlink-owner",
-		] as const) {
-			const mutant = createProductionRepository(ROOT, contract, mutation);
-			try {
-				expect(() => executeProductionChecker(mutant.root, contract, mutant.successorRed), mutation).toThrow();
-			} finally {
-				mutant.cleanup();
-			}
-		}
-
-		const cleanDescendant = createProductionRepository(ROOT, contract, "post-clean");
-		try {
-			expect(() =>
-				executeProductionChecker(cleanDescendant.root, contract, cleanDescendant.successorGreen)
-			).not.toThrow();
-		} finally {
-			cleanDescendant.cleanup();
-		}
-		for (const mutation of [
-			"post-successor-drift",
-			"post-workflow-drift",
-			"post-v1-drift",
-			"post-manifest-leak",
-		] as const) {
-			const mutant = createProductionRepository(ROOT, contract, mutation);
-			try {
-				expect(() => executeProductionChecker(mutant.root, contract, mutant.successorGreen), mutation).toThrow();
-			} finally {
-				mutant.cleanup();
-			}
-		}
+		const production = spawnSync(process.execPath, [contract.workflow.successorCheckerPath, "HEAD"], {
+			cwd: ROOT,
+			encoding: "utf8",
+		});
+		expect(production.status, `${production.stdout}${production.stderr}`.trim()).toBe(0);
 	}, 120_000);
 });

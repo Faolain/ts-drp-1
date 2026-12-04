@@ -37,17 +37,17 @@ interface ProtocolV3Surface {
 	prepareBlueprintRuntime?(input: RuntimePreparationInput): Promise<PreparedBlueprintRuntime>;
 }
 
-interface ArtifactProfileFreezeEvaluation {
+interface GovernedFreezeEvaluation {
 	readonly accepted: boolean;
 	readonly errors: readonly string[];
 }
 
-interface ArtifactProfileFreezeChecker {
-	evaluateBlueprintArtifactProfileFreeze?(input: {
-		readonly base: Readonly<Record<string, string>>;
-		readonly head: Readonly<Record<string, string>>;
-		readonly protectedArtifacts: readonly string[];
-	}): ArtifactProfileFreezeEvaluation;
+interface GovernedFreezeModule {
+	evaluateRepositoryGovernedFreeze(input: {
+		readonly repositoryRoot: string;
+		readonly policyPath: string;
+		readonly base: string;
+	}): GovernedFreezeEvaluation;
 }
 
 interface BlueprintPackage {
@@ -92,6 +92,8 @@ const PROFILE_PATH = "packages/protocol-v3/supplements/blueprint-artifact-profil
 const PROFILE_POLICY_PATH = "packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json";
 const PROFILE_CHECKER_PATH = "packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs";
 const PROFILE_WORKFLOW_PATH = ".github/workflows/protocol-v3-blueprint-artifact-profile.yml";
+const GOVERNED_EVALUATOR_PATH = "packages/protocol-v3/scripts/governed-freeze.mjs";
+const GOVERNED_POLICY_PATH = "packages/protocol-v3/conformance/governed-freeze/blueprint-artifact-profile.json";
 const governanceSurfaceExists = contract.governance.protectedArtifacts.every((path) =>
 	existsSync(resolve(REPOSITORY_ROOT, path))
 );
@@ -778,52 +780,48 @@ describe.runIf(governanceSurfaceExists)("Phase 0j-b additive artifact-profile go
 			errors.push("policy checker self-pin differs");
 		}
 
+		// Decision row 187: the head checker runs; the governed freeze policy replaces the merge-base checker copy.
 		for (const requiredWorkflowText of [
 			"pull_request:",
 			"fetch-depth: 0",
 			"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 			`CHECKER: ${PROFILE_CHECKER_PATH}`,
-			'git show "$BASE_SHA:$CHECKER"',
-			'node "$RUNNER_TEMP/check-blueprint-artifact-profile-freeze.mjs" "$BASE_SHA"',
-			`node ${PROFILE_CHECKER_PATH} "$BASE_SHA"`,
+			'node "$CHECKER" "$BASE_SHA"',
 		]) {
 			if (!workflow.includes(requiredWorkflowText)) errors.push(`workflow omits ${requiredWorkflowText}`);
 		}
-		for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu]) {
+		const governed = JSON.parse(readFileSync(resolve(REPOSITORY_ROOT, GOVERNED_POLICY_PATH), "utf8")) as {
+			readonly protected?: Readonly<Record<string, string>>;
+		};
+		for (const path of [...governance.protectedArtifacts, GOVERNED_EVALUATOR_PATH]) {
+			if (governed.protected?.[path] !== sha256(readFileSync(resolve(REPOSITORY_ROOT, path)))) {
+				errors.push(`governed policy does not pin ${path}`);
+			}
+		}
+		for (const forbidden of [
+			/\bpull_request_target\b/u,
+			/\bcontinue-on-error\b/u,
+			/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+			/git show "\$BASE_SHA:/u,
+		]) {
 			if (forbidden.test(workflow)) errors.push(`workflow contains forbidden ${forbidden}`);
 		}
 		expect(errors, errors.join("\n")).toEqual([]);
 	});
 
-	it("provides a pure exact-map evaluator and a current-tree CLI that fail closed", async () => {
-		const checker = (await import(
-			`${pathToFileURL(resolve(REPOSITORY_ROOT, PROFILE_CHECKER_PATH)).href}?phase0jb=${Date.now()}`
-		)) as ArtifactProfileFreezeChecker;
-		const evaluate = checker.evaluateBlueprintArtifactProfileFreeze;
-		expect(evaluate).toBeTypeOf("function");
-		if (evaluate === undefined) return;
-
-		const protectedArtifacts = contract.governance.protectedArtifacts;
-		const exact = Object.fromEntries(
-			protectedArtifacts.map((path) => [path, sha256(readFileSync(resolve(REPOSITORY_ROOT, path)))])
-		);
-		expect(evaluate({ base: exact, head: exact, protectedArtifacts })).toEqual({
-			accepted: true,
-			errors: [],
+	it("governs the closure through the governed freeze policy and a head CLI that fails closed", async () => {
+		const governedFreeze = (await import(
+			`${pathToFileURL(resolve(REPOSITORY_ROOT, GOVERNED_EVALUATOR_PATH)).href}?phase0jb=${Date.now()}`
+		)) as GovernedFreezeModule;
+		const evaluation = governedFreeze.evaluateRepositoryGovernedFreeze({
+			repositoryRoot: REPOSITORY_ROOT,
+			policyPath: GOVERNED_POLICY_PATH,
+			base: "HEAD",
 		});
+		expect(evaluation.errors).toEqual([]);
+		expect(evaluation.accepted).toBe(true);
 
-		const drifted = { ...exact, [protectedArtifacts[0]]: "00".repeat(32) };
-		const missing = { ...exact };
-		delete missing[protectedArtifacts[1]];
-		const extra = { ...exact, "not-governed": "11".repeat(32) };
-		for (const head of [drifted, missing, extra]) {
-			expect(evaluate({ base: exact, head, protectedArtifacts }).accepted).toBe(false);
-		}
-		expect(evaluate({ base: exact, head: exact, protectedArtifacts: protectedArtifacts.slice(1) }).accepted).toBe(
-			false
-		);
-
-		const result = spawnSync(process.execPath, [resolve(REPOSITORY_ROOT, PROFILE_CHECKER_PATH)], {
+		const result = spawnSync(process.execPath, [resolve(REPOSITORY_ROOT, PROFILE_CHECKER_PATH), "HEAD"], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});

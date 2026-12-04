@@ -9,7 +9,7 @@
 	},
 	"predecessor": {
 		"policyPath": "packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
-		"policySha256": "9edd631a4cf6f94f8e9e6fff2a5dff4225c5d3314571bee08494b43bb3d2f385",
+		"policySha256": "44fb4ea109e074b766e259a129859ccc0a2723ec1fb52bb062b5dc1efcfde948",
 		"checkerPath": "packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs",
 		"checkerSha256": "1d54337b247ef7c74e361c136dc5d763f2da529555881118ecbd04336d6ff31b",
 		"workflowPath": ".github/workflows/protocol-v3-blueprint-numeric-determinism.yml",
@@ -39,7 +39,7 @@
 			"docs/protocol/blueprint-numeric-determinism-v1.md": "3ece061a2121357faabdba62b489e1ab87fca97f7af739b9dd2d8c94bf956bd4",
 			"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json": "48d6d45c73e531c3b0213e8f6bc6005946140b804c287dd00e27a7b59d1444d3",
 			"packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs": "1d54337b247ef7c74e361c136dc5d763f2da529555881118ecbd04336d6ff31b",
-			".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "db2ae9d0937e5e20fc1bded944eabbade746a307c9c4df8aa7aad1666847aebf",
+			".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "7042b5c6482fbd2b158c1a186af74c5b383bdd20b30c3416f5042e7bd2ff8bda",
 			"tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts": "a1cd3f34ee7a2b5858a7ed7b34f28b9bd6c010e528531b4a6575db11fddd12d2",
 			"tests/fixtures/phase-0n-a-v3/numeric-determinism-contract.json": "50ded55cebc5e69d776e67fd9747d9c1a2a14e1008f7335127e089cd18aca4c2",
 			"packages/eslint-plugin-ts-drp/src/index.ts": "1d80e3117a574fe24ff41c763c70c5132d49014f36b04e4ea25491558d95a0a0",
@@ -79,31 +79,13 @@
 		"forbiddenRuntimeNameFragments": ["deterministic-math", "numeric-determinism"]
 	},
 	"workflow": {
-		"canonicalSha256": "db2ae9d0937e5e20fc1bded944eabbade746a307c9c4df8aa7aad1666847aebf",
+		"canonicalSha256": "7042b5c6482fbd2b158c1a186af74c5b383bdd20b30c3416f5042e7bd2ff8bda",
 		"jobId": "protocol-v3-blueprint-numeric-determinism",
 		"jobName": "Require immutable protocol-v3 blueprint numeric determinism",
 		"successorCheckerPath": "packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs",
-		"successorPolicyPath": "packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json",
-		"runCommands": [
-			"if git cat-file -e \"$BASE_SHA:$CHECKER_V2\" && git cat-file -e \"$BASE_SHA:$POLICY_V2\"; then",
-			"git show \"$BASE_SHA:$CHECKER_V2\" > \"$RUNNER_TEMP/check-blueprint-numeric-determinism-successor-v2.mjs\"",
-			"PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT=\"$GITHUB_WORKSPACE\" node \"$RUNNER_TEMP/check-blueprint-numeric-determinism-successor-v2.mjs\" \"$BASE_SHA\"",
-			"PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT=\"$GITHUB_WORKSPACE\" node \"$CHECKER_V2\" \"$BASE_SHA\"",
-			"elif ! git cat-file -e \"$BASE_SHA:$CHECKER_V2\" && ! git cat-file -e \"$BASE_SHA:$POLICY_V2\"; then",
-			"PROTOCOL_V3_BLUEPRINT_NUMERIC_SUCCESSOR_REPOSITORY_ROOT=\"$GITHUB_WORKSPACE\" node \"$CHECKER_V2\" \"$BASE_SHA\"",
-			"else",
-			"echo \"Partial numeric successor base is forbidden.\" >&2",
-			"exit 1",
-			"fi"
-		]
+		"runCommands": ["node \"$CHECKER_V2\" \"$BASE_SHA\""]
 	},
 	"causalMutants": [
-		"execute-v1-on-bootstrap-delta",
-		"omit-base-successor-after-bootstrap",
-		"omit-current-successor-after-bootstrap",
-		"partial-successor-owner",
-		"extra-bootstrap-path",
-		"wrong-bootstrap-parent",
 		"restamp-v1-policy",
 		"omit-v1-artifact-binding",
 		"release-third-v1-path",
@@ -112,10 +94,17 @@
 		"add-deterministic-math-export",
 		"wrong-blueprint-application-export",
 		"wrong-errors-dependency",
-		"second-bootstrap",
-		"dead-workflow-successor-call",
 		"workflow-byte-identity",
-		"merge-bootstrap-parent",
-		"successor-owner-symlink"
+		"trigger-pull-request-target",
+		"permissions-write",
+		"job-id-drift",
+		"checkout-shallow",
+		"base-sha-unpinned",
+		"job-continue-on-error",
+		"step-continue-on-error",
+		"runs-v1",
+		"runs-merge-base-copy",
+		"omits-checker",
+		"run-block-extra-command"
 	]
 }
