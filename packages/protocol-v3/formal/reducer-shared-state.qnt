@@ -58,7 +58,7 @@ module reducerSharedState {
   var lastBehaviour: str
 
   // The canonical size of a state: one per unit of each subtree (any monotone measure will do).
-  pure def size(a: int, b: int): int = a + b
+  pure def stateSize(a: int, b: int): int = a + b
 
   action initWith(m: str): bool = all {
     mode' = m, refA' = 1, refB' = 1, refRefused' = 0, shA' = 1, shB' = 1, shRefused' = 0, committedA' = 1,
@@ -75,7 +75,7 @@ module reducerSharedState {
   action callWith(behaviour: str, v: int): bool = {
     // Clone path: the reducer's answer from a copy, read once, refused over the limit.
     val outA = if (behaviour == "oversize") refA + LIMIT else refA + v
-    val refOver = size(outA, refB) > LIMIT
+    val refOver = stateSize(outA, refB) > LIMIT
     // Shared path.
     val frozen = mode != "unfrozen"
     // A mutating reducer throws on a frozen input, and the call re-runs on the clone path (same answer as the
@@ -83,7 +83,7 @@ module reducerSharedState {
     val fellBack = behaviour == "mutate" and frozen
     val shOutA = if (behaviour == "oversize") shA + LIMIT else shA + v
     // staleSize: the limit check uses the cached (old) size of subtree a.
-    val checkedSize = if (mode == "staleSize") size(shA, shB) else size(shOutA, shB)
+    val checkedSize = if (mode == "staleSize") stateSize(shA, shB) else stateSize(shOutA, shB)
     val shOver = checkedSize > LIMIT
     val copied = if (mode == "clone" or fellBack) 2 else 1
     all {
