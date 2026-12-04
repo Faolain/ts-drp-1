@@ -8438,8 +8438,10 @@ function extractAuthorizedV3Vertex(
 		suiteId,
 	};
 	// Row 156: the ACL snapshot key skip never applies while a retained capture observes the resolver.
-	const extracted = vertexFacts === undefined ? extractAdmittedReceivedVertex(input)
-		: vertexFacts.extract(input, retained === undefined ? acl : undefined);
+	const extracted =
+		vertexFacts === undefined
+			? extractAdmittedReceivedVertex(input)
+			: vertexFacts.extract(input, retained === undefined ? acl : undefined);
 	if (!extracted.ok) return extracted;
 	const classification = classifyV3EnvelopeScope(
 		ObjectFreeze({
@@ -10214,11 +10216,13 @@ function journalRowSnapshot(
 
 interface CreatorCensusVertexFacts {
 	decode(bytes: Uint8Array): unknown;
-	/** acl: the caller's genuine opened latched-ACL snapshot when its resolver is exactly
+	/**
+	 * acl: the caller's genuine opened latched-ACL snapshot when its resolver is exactly
 	 * resolveV3AuthorizedAuthor over that snapshot (decision row 156); otherwise omitted. */
 	extract(input: AdmitReceivedVertexInput, acl?: object): ReturnType<typeof extractAdmittedReceivedVertex>;
 	verify(input: Parameters<typeof verifyReceivedVertex>[0], acl?: object): ReturnType<typeof verifyReceivedVertex>;
-	/** A detached successor owner in the same session (R3, row 156): carries this owner's used
+	/**
+	 * A detached successor owner in the same session (R3, row 156): carries this owner's used
 	 * verification and extraction tuples and its proven admissions, never its lifetime. */
 	forkVerification(): CreatorCensusVertexFacts;
 	/** Called only after the original private retained-admission matcher succeeds. */
@@ -10227,7 +10231,8 @@ interface CreatorCensusVertexFacts {
 	release(): void;
 }
 
-/** Debug mode (TS_DRP_DEBUG_VERTEX_CARRY=1, decision row 156): every carried vertex answer that
+/**
+ * Debug mode (TS_DRP_DEBUG_VERTEX_CARRY=1, decision row 156): every carried vertex answer that
  * the pre-row-156 owner would have computed (an admission matched by blueprint digest, an ACL
  * snapshot key skip, an anchor short-circuit) is also computed by the original kernel and
  * compared byte for byte; a divergence throws. */
@@ -10236,7 +10241,8 @@ function vertexCarryDebug(): boolean {
 	return env?.TS_DRP_DEBUG_VERTEX_CARRY === "1";
 }
 
-/** Narrows exact-byte lookups to a bucket (FNV-1a over the bytes and their length). It is not a
+/**
+ * Narrows exact-byte lookups to a bucket (FNV-1a over the bytes and their length). It is not a
  * digest and decides nothing: every candidate in the bucket is compared byte for byte. */
 function vertexFactFingerprint(bytes: Uint8Array): string {
 	let hash = 0x811c9dc5;
@@ -10248,7 +10254,8 @@ function vertexFactFingerprint(bytes: Uint8Array): string {
 /** The exact result extractAdmittedReceivedVertex returns when authentication fails. */
 const VERTEX_NOT_AUTHENTICATED = ObjectFreeze({ ok: false as const, reason: "not-authenticated" as const });
 
-/** One room session's exact-byte syntax, cryptographic and extraction facts (decision row 156,
+/**
+ * One room session's exact-byte syntax, cryptographic and extraction facts (decision row 156,
  * under R3: a live install/adopt is not an open). Native reads, pairing, frontier/plan/role
  * decisions and admission remain fresh. Captured bytes are isolated even from private callers, so
  * a handoff cannot associate an old successful fact with subsequently mutated input. Raw native
@@ -10270,15 +10277,33 @@ const VERTEX_NOT_AUTHENTICATED = ObjectFreeze({ ok: false as const, reason: "not
  * A row whose own anchor differs from the expected anchor fails authentication before any key or
  * signature is consulted; that exact failure is answered from the bytes.
  * A reopen starts a new owner. Saturation falls back to the original functions, never refusal. */
-function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
-	bytes: Uint8Array; domain: string; anchor: string; suite: string;
-	key: string; format: string; signature: string; digest: Uint8Array;
-	extract?: Readonly<{ admission: object; admissionDigest: string; acl: object | undefined; result: unknown }>;
-}>[] = []): CreatorCensusVertexFacts {
+function createCreatorCensusVertexFacts(
+	seeds: readonly Readonly<{
+		bytes: Uint8Array;
+		domain: string;
+		anchor: string;
+		suite: string;
+		key: string;
+		format: string;
+		signature: string;
+		digest: Uint8Array;
+		extract?: Readonly<{ admission: object; admissionDigest: string; acl: object | undefined; result: unknown }>;
+	}>[] = []
+): CreatorCensusVertexFacts {
 	type Input = AdmitReceivedVertexInput | Parameters<typeof verifyReceivedVertex>[0];
-	type Fact = Readonly<{ purpose: "extract" | "verify"; domain: string; anchor: string; suite: string;
-		admission: unknown; admissionDigest: string | undefined; acl: object | undefined;
-		key: string; format: string; signature: string; result: unknown }>;
+	type Fact = Readonly<{
+		purpose: "extract" | "verify";
+		domain: string;
+		anchor: string;
+		suite: string;
+		admission: unknown;
+		admissionDigest: string | undefined;
+		acl: object | undefined;
+		key: string;
+		format: string;
+		signature: string;
+		result: unknown;
+	}>;
 	// used: read by this owner (not merely seeded by a handoff); only used rows fork.
 	type Source = { bytes: Uint8Array; parsed: unknown; facts: Fact[]; used: boolean };
 	const sources = new IntrinsicMap<string, Source[]>();
@@ -10320,21 +10345,56 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		const extract = seed.extract;
 		// Extraction under more than one ABI can prove the SAME pure tuple.
 		// Do not multiply that fact across successive epoch handoffs.
-		if (row?.facts.some(fact => fact.domain === seed.domain && fact.anchor === seed.anchor && fact.suite === seed.suite &&
-			fact.key === seed.key && fact.format === seed.format && fact.signature === seed.signature &&
-			(extract === undefined ? fact.purpose === "verify" || fact.purpose === "extract" && fact.admissionDigest !== undefined
-				: fact.purpose === "extract" && fact.admissionDigest === extract.admissionDigest && fact.acl === extract.acl))) return;
-		const result = extract === undefined ? {accepted: true, digest: new Uint8ArrayConstructor(seed.digest)}
-			: copyCanonicalForAdmittedView(extract.result);
+		if (
+			row?.facts.some(
+				(fact) =>
+					fact.domain === seed.domain &&
+					fact.anchor === seed.anchor &&
+					fact.suite === seed.suite &&
+					fact.key === seed.key &&
+					fact.format === seed.format &&
+					fact.signature === seed.signature &&
+					(extract === undefined
+						? fact.purpose === "verify" || (fact.purpose === "extract" && fact.admissionDigest !== undefined)
+						: fact.purpose === "extract" &&
+							fact.admissionDigest === extract.admissionDigest &&
+							fact.acl === extract.acl)
+			)
+		)
+			return;
+		const result =
+			extract === undefined
+				? { accepted: true, digest: new Uint8ArrayConstructor(seed.digest) }
+				: copyCanonicalForAdmittedView(extract.result);
 		let cost: number;
-		try { cost = seed.key.length + seed.signature.length + encodeCanonical(result).byteLength; } catch { return; }
-		if (row === undefined || retainedFacts >= ISSUANCE_RETIREMENT_LIMITS.maxRows ||
-			cost > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) return;
+		try {
+			cost = seed.key.length + seed.signature.length + encodeCanonical(result).byteLength;
+		} catch {
+			return;
+		}
+		if (
+			row === undefined ||
+			retainedFacts >= ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+			cost > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+		)
+			return;
 		// A carried extraction's admission was proven by a fresh success earlier in this session.
 		if (extract !== undefined) ReflectApply(SetPrototypeAdd, genuine, [extract.admission]);
-		row.facts.push(ObjectFreeze({purpose: extract === undefined ? "verify" as const : "extract" as const, domain: seed.domain,
-			anchor: seed.anchor, suite: seed.suite, admission: extract?.admission, admissionDigest: extract?.admissionDigest,
-			acl: extract?.acl, key: seed.key, format: seed.format, signature: seed.signature, result}));
+		row.facts.push(
+			ObjectFreeze({
+				purpose: extract === undefined ? ("verify" as const) : ("extract" as const),
+				domain: seed.domain,
+				anchor: seed.anchor,
+				suite: seed.suite,
+				admission: extract?.admission,
+				admissionDigest: extract?.admissionDigest,
+				acl: extract?.acl,
+				key: seed.key,
+				format: seed.format,
+				signature: seed.signature,
+				result,
+			})
+		);
 		retainedBytes += cost;
 		retainedFacts++;
 	};
@@ -10344,7 +10404,11 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		if (!vertexCarryDebug()) return carried;
 		const fresh = run();
 		let same: boolean;
-		try { same = sameBytes(encodeCanonical(carried), encodeCanonical(fresh)); } catch { same = false; }
+		try {
+			same = sameBytes(encodeCanonical(carried), encodeCanonical(fresh));
+		} catch {
+			same = false;
+		}
 		if (!same) throw new TypeError("creator vertex fact carry diverged from the original kernel");
 		return carried;
 	};
@@ -10353,7 +10417,8 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 	// own closed-input snapshot accepts reaches that check; anything else runs the kernel.
 	const anchorMismatch = (input: AdmitReceivedVertexInput, row: Source): boolean => {
 		const anchor = isObject(row.parsed) ? Reflect.get(row.parsed, "anchor") : undefined;
-		if (typeof anchor !== "string" || typeof input.expectedAnchor !== "string" || anchor === input.expectedAnchor) return false;
+		if (typeof anchor !== "string" || typeof input.expectedAnchor !== "string" || anchor === input.expectedAnchor)
+			return false;
 		try {
 			if (ObjectGetPrototypeOf(input) !== ObjectPrototype) return false;
 			const keys = ReflectOwnKeys(input);
@@ -10362,12 +10427,19 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 				const descriptor = ObjectGetOwnPropertyDescriptor(input, key);
 				if (descriptor === undefined || !descriptor.enumerable || !ObjectHasOwn(descriptor, "value")) return false;
 			}
-			const plainBytes = (bytes: unknown): boolean => bytes instanceof Uint8ArrayConstructor &&
-				bytes.buffer instanceof ArrayBuffer && (bytes.buffer as { resizable?: boolean }).resizable !== true;
-			return typeof input.domain === "string" && typeof input.suiteId === "string" &&
-				plainBytes(input.receivedCanonicalPreimageBytes) && input.receivedCanonicalPreimageBytes.byteLength > 0 &&
-				plainBytes(input.signature) && input.signature.byteLength === 64 &&
-				typeof input.resolveAuthorPublicKey === "function";
+			const plainBytes = (bytes: unknown): boolean =>
+				bytes instanceof Uint8ArrayConstructor &&
+				bytes.buffer instanceof ArrayBuffer &&
+				(bytes.buffer as { resizable?: boolean }).resizable !== true;
+			return (
+				typeof input.domain === "string" &&
+				typeof input.suiteId === "string" &&
+				plainBytes(input.receivedCanonicalPreimageBytes) &&
+				input.receivedCanonicalPreimageBytes.byteLength > 0 &&
+				plainBytes(input.signature) &&
+				input.signature.byteLength === 64 &&
+				typeof input.resolveAuthorPublicKey === "function"
+			);
 		} catch {
 			return false;
 		}
@@ -10379,15 +10451,22 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		if (purpose === "extract" && anchorMismatch(input as AdmitReceivedVertexInput, row))
 			return crossCheck(VERTEX_NOT_AUTHENTICATED as unknown as T, run);
 		const signature = bytesToLowerHex(input.signature);
-		const admission = purpose === "extract" && "preparedBlueprintAdmission" in input ? input.preparedBlueprintAdmission : undefined;
+		const admission =
+			purpose === "extract" && "preparedBlueprintAdmission" in input ? input.preparedBlueprintAdmission : undefined;
 		const digest = purpose === "extract" ? admissionDigest(admission) : undefined;
-		const sameAdmission = (fact: Fact): boolean => fact.admission === admission ||
-			(digest !== undefined && fact.admissionDigest === digest);
+		const sameAdmission = (fact: Fact): boolean =>
+			fact.admission === admission || (digest !== undefined && fact.admissionDigest === digest);
 		// The same genuine opened ACL snapshot: its resolution for this exact author is the fact's.
 		if (acl !== undefined)
 			for (const fact of row.facts) {
-				if (fact.acl !== acl || fact.domain !== input.domain || fact.anchor !== input.expectedAnchor ||
-					fact.suite !== input.suiteId || fact.signature !== signature) continue;
+				if (
+					fact.acl !== acl ||
+					fact.domain !== input.domain ||
+					fact.anchor !== input.expectedAnchor ||
+					fact.suite !== input.suiteId ||
+					fact.signature !== signature
+				)
+					continue;
 				if (fact.purpose === purpose && (purpose === "verify" || sameAdmission(fact))) {
 					return crossCheck(copyCanonicalForAdmittedView(fact.result) as T, run);
 				}
@@ -10403,8 +10482,15 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		if (!sameBytes(row.bytes, input.receivedCanonicalPreimageBytes)) return run();
 		const keyHex = bytesToLowerHex(key);
 		for (const fact of row.facts) {
-			if (fact.domain !== input.domain || fact.anchor !== input.expectedAnchor || fact.suite !== input.suiteId ||
-				fact.format !== resolved.format || fact.key !== keyHex || fact.signature !== signature) continue;
+			if (
+				fact.domain !== input.domain ||
+				fact.anchor !== input.expectedAnchor ||
+				fact.suite !== input.suiteId ||
+				fact.format !== resolved.format ||
+				fact.key !== keyHex ||
+				fact.signature !== signature
+			)
+				continue;
 			if (fact.purpose === purpose && (purpose === "verify" || sameAdmission(fact))) {
 				const carried = copyCanonicalForAdmittedView(fact.result) as T;
 				return purpose === "verify" || fact.admission === admission ? carried : crossCheck(carried, run);
@@ -10417,7 +10503,7 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 				const vertex = Reflect.get(fact.result, "vertex");
 				const vertexDigest = isObject(vertex) ? Reflect.get(vertex, "digest") : undefined;
 				if (vertexDigest instanceof Uint8ArrayConstructor && vertexDigest.byteLength === 32)
-					return {accepted: true, digest: new Uint8ArrayConstructor(vertexDigest)} as unknown as T;
+					return { accepted: true, digest: new Uint8ArrayConstructor(vertexDigest) } as unknown as T;
 			}
 		}
 		const result = run();
@@ -10434,10 +10520,23 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		if (after !== undefined && after.format === resolved.format && sameBytes(after.bytes, key) &&
 			sameBytes(row.bytes, input.receivedCanonicalPreimageBytes) && signature === bytesToLowerHex(input.signature) &&
 			retainedFacts < ISSUANCE_RETIREMENT_LIMITS.maxRows &&
-			key.byteLength * 2 + signature.length + resultBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
-			row.facts.push(ObjectFreeze({ purpose, domain: input.domain, anchor: input.expectedAnchor,
-				suite: input.suiteId, admission, admissionDigest: purpose === "extract" ? admissionDigest(admission) : undefined,
-				acl, key: keyHex, format: resolved.format, signature, result: copyCanonicalForAdmittedView(result) }));
+			key.byteLength * 2 + signature.length + resultBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+		) {
+			row.facts.push(
+				ObjectFreeze({
+					purpose,
+					domain: input.domain,
+					anchor: input.expectedAnchor,
+					suite: input.suiteId,
+					admission,
+					admissionDigest: purpose === "extract" ? admissionDigest(admission) : undefined,
+					acl,
+					key: keyHex,
+					format: resolved.format,
+					signature,
+					result: copyCanonicalForAdmittedView(result),
+				})
+			);
 			retainedFacts++;
 			retainedBytes += key.byteLength * 2 + signature.length + resultBytes;
 		}
@@ -10445,8 +10544,11 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 	};
 	return ObjectFreeze({
 		release: (): void => {
-			released = true; ReflectApply(MapPrototypeClear, sources, []); ReflectApply(SetPrototypeClear, genuine, []);
-			retainedBytes = 0; retainedFacts = 0;
+			released = true;
+			ReflectApply(MapPrototypeClear, sources, []);
+			ReflectApply(SetPrototypeClear, genuine, []);
+			retainedBytes = 0;
+			retainedFacts = 0;
 		},
 		retainVerification: (fact: RetainedCloseSignedAdmission): void => {
 			if (released) return;
@@ -10455,24 +10557,45 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 				signature: bytesToLowerHex(fact.signature), digest: fact.originalAdmitted.digest}, true);
 		},
 		forkVerification: (): CreatorCensusVertexFacts => {
-			const forked: (typeof seeds[number])[] = [];
+			const forked: (typeof seeds)[number][] = [];
 			for (const [, bucket] of ReflectApply(MapPrototypeEntries, sources, []) as Iterable<[string, Source[]]>) {
 				for (const row of bucket) {
 					if (!row.used) continue;
 					for (const fact of row.facts) {
 						if (!isObject(fact.result)) continue;
-						const vertex = fact.purpose === "extract" && Reflect.get(fact.result, "ok") === true
-							? Reflect.get(fact.result, "vertex") : undefined;
-						const digest = fact.purpose === "verify" && Reflect.get(fact.result, "accepted") === true
-							? Reflect.get(fact.result, "digest") : isObject(vertex) ? Reflect.get(vertex, "digest") : undefined;
+						const vertex =
+							fact.purpose === "extract" && Reflect.get(fact.result, "ok") === true
+								? Reflect.get(fact.result, "vertex")
+								: undefined;
+						const digest =
+							fact.purpose === "verify" && Reflect.get(fact.result, "accepted") === true
+								? Reflect.get(fact.result, "digest")
+								: isObject(vertex)
+									? Reflect.get(vertex, "digest")
+									: undefined;
 						if (!(digest instanceof Uint8ArrayConstructor) || digest.byteLength !== 32) continue;
-						const base = {bytes: row.bytes, domain: fact.domain, anchor: fact.anchor, suite: fact.suite,
-							key: fact.key, format: fact.format, signature: fact.signature, digest};
+						const base = {
+							bytes: row.bytes,
+							domain: fact.domain,
+							anchor: fact.anchor,
+							suite: fact.suite,
+							key: fact.key,
+							format: fact.format,
+							signature: fact.signature,
+							digest,
+						};
 						forked.push(base);
 						// Row 156: a successful extraction under a proven admission also carries, detached.
 						if (fact.purpose === "extract" && fact.admissionDigest !== undefined && isObject(fact.admission))
-							forked.push({...base, extract: ObjectFreeze({admission: fact.admission, admissionDigest: fact.admissionDigest,
-								acl: fact.acl, result: fact.result})});
+							forked.push({
+								...base,
+								extract: ObjectFreeze({
+									admission: fact.admission,
+									admissionDigest: fact.admissionDigest,
+									acl: fact.acl,
+									result: fact.result,
+								}),
+							});
 					}
 				}
 			}
@@ -10484,14 +10607,23 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 			const row = source(bytes);
 			return row === undefined ? decodeCanonical(bytes) : copyCanonicalForAdmittedView(row.parsed, true);
 		},
-		extract: (input: AdmitReceivedVertexInput, acl?: object) => reuse("extract", input, () => extractAdmittedReceivedVertex(input), acl),
-		verify: (input: Parameters<typeof verifyReceivedVertex>[0], acl?: object) => reuse("verify", input, () => verifyReceivedVertex(input), acl),
+		extract: (input: AdmitReceivedVertexInput, acl?: object) =>
+			reuse("extract", input, () => extractAdmittedReceivedVertex(input), acl),
+		verify: (input: Parameters<typeof verifyReceivedVertex>[0], acl?: object) =>
+			reuse("verify", input, () => verifyReceivedVertex(input), acl),
 	});
 }
 
 /** The kernel's closed extraction input keys (protocol-v3 ADMIT_RECEIVED_VERTEX_INPUT_KEYS). */
-const VERTEX_EXTRACT_INPUT_KEYS = ["domain", "expectedAnchor", "preparedBlueprintAdmission", "receivedCanonicalPreimageBytes",
-	"resolveAuthorPublicKey", "signature", "suiteId"] as const;
+const VERTEX_EXTRACT_INPUT_KEYS = [
+	"domain",
+	"expectedAnchor",
+	"preparedBlueprintAdmission",
+	"receivedCanonicalPreimageBytes",
+	"resolveAuthorPublicKey",
+	"signature",
+	"suiteId",
+] as const;
 
 function authenticateRecoveryVertex(
 	payload: PreparedV3LivePayload,
@@ -10501,10 +10633,18 @@ function authenticateRecoveryVertex(
 	vertexFacts?: CreatorCensusVertexFacts,
 	retained?: RetainedCloseSignedAdmissionCapture
 ): AuthenticatedRecoveryVertex | undefined {
-	const extracted = extractAuthorizedV3Vertex(payload, canonicalPreimageBytes, signature, (author) => {
-		return resolveV3AuthorizedAuthor(authorization, author);
-	}, vertexFacts, retained, authorization.kind === "latched-acl" ? authorization.value : undefined);
-	if (retained?.value !== undefined) retained.value = ObjectFreeze({...retained.value, authorization});
+	const extracted = extractAuthorizedV3Vertex(
+		payload,
+		canonicalPreimageBytes,
+		signature,
+		(author) => {
+			return resolveV3AuthorizedAuthor(authorization, author);
+		},
+		vertexFacts,
+		retained,
+		authorization.kind === "latched-acl" ? authorization.value : undefined
+	);
+	if (retained?.value !== undefined) retained.value = ObjectFreeze({ ...retained.value, authorization });
 	if (extracted === undefined || !extracted.ok) return undefined;
 	return authenticatedRecoveryVertex(extracted.vertex, canonicalPreimageBytes.byteLength);
 }
@@ -14739,8 +14879,10 @@ function authenticatedSettlementSourceRow(
 			suiteId,
 		};
 		// Row 156: this resolver is exactly resolveV3AuthorizedAuthor over the latched snapshot.
-		const verification = vertexFacts === undefined ? verifyReceivedVertex(verifyInput)
-			: vertexFacts.verify(verifyInput, authorization.kind === "latched-acl" ? authorization.value : undefined);
+		const verification =
+			vertexFacts === undefined
+				? verifyReceivedVertex(verifyInput)
+				: vertexFacts.verify(verifyInput, authorization.kind === "latched-acl" ? authorization.value : undefined);
 		if (
 			verification.digest === undefined ||
 			!verification.accepted ||

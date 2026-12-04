@@ -8,67 +8,137 @@ import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import { describe, expect, it, vi } from "vitest";
-import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
-import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
-import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
-import { extractAdmittedReceivedVertex, prepareBlueprintAdmission } from "@ts-drp/protocol-v3";
+
 import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
 import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-operation-budget-contract.json" with { type: "json" };
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
 // native corruption-and-continuation scenarios remain mandatory.
-function heldFactsFixture(bounds: { maxUnionBytes: number } = AHE_BOUNDED_READ_LIMITS, maximumFacts = 24576,
-	options: { kernel?: (input: { receivedCanonicalPreimageBytes: Uint8Array }) => unknown; fingerprint?: (bytes: Uint8Array) => string; debug?: () => boolean } = {}) {
+function heldFactsFixture(
+	bounds: { maxUnionBytes: number } = AHE_BOUNDED_READ_LIMITS,
+	maximumFacts = 24576,
+	options: {
+		kernel?(input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown;
+		fingerprint?(bytes: Uint8Array): string;
+		debug?(): boolean;
+	} = {}
+) {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const parsed = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const declaration = (name: string) => {
-		const found = parsed.statements.find((node): node is ts.FunctionDeclaration =>
-			ts.isFunctionDeclaration(node) && node.name?.text === name);
+		const found = parsed.statements.find(
+			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+		);
 		if (found === undefined) throw Error(`HELD_CENSUS_FACTS_OWNER_MISSING:${name}`);
 		return found.getText(parsed);
 	};
-	const kernel = options.kernel ?? ((input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown => ({
-		ok: true, vertex: { ...copyCanonicalForAdmittedView(decodeCanonical(input.receivedCanonicalPreimageBytes)) as object,
-			digest: new Uint8Array(32).fill(7) },
-	}));
+	const kernel =
+		options.kernel ??
+		((input: { receivedCanonicalPreimageBytes: Uint8Array }): unknown => ({
+			ok: true,
+			vertex: {
+				...(copyCanonicalForAdmittedView(decodeCanonical(input.receivedCanonicalPreimageBytes)) as object),
+				digest: new Uint8Array(32).fill(7),
+			},
+		}));
 	const extract = vi.fn(kernel);
-	const verify = vi.fn((): {accepted: boolean; digest?: Uint8Array} => ({ accepted: true, digest: new Uint8Array(32).fill(8) }));
+	const verify = vi.fn((): { accepted: boolean; digest?: Uint8Array } => ({
+		accepted: true,
+		digest: new Uint8Array(32).fill(8),
+	}));
 	// The owner's own bucket function (row 156); a pre-row-156 source has none, and these bindings go unused.
 	const hasFingerprint = source.includes("function vertexFactFingerprint(");
-	const realFingerprint = hasFingerprint ? new Function("MathImul", ts.transpileModule(declaration("vertexFactFingerprint"), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText +
-		"\nreturn vertexFactFingerprint;")(Math.imul) as (bytes: Uint8Array) => string : (bytes: Uint8Array) => String(bytes.byteLength);
+	const realFingerprint = hasFingerprint
+		? (new Function(
+				"MathImul",
+				ts.transpileModule(declaration("vertexFactFingerprint"), {
+					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+				}).outputText + "\nreturn vertexFactFingerprint;"
+			)(Math.imul) as (bytes: Uint8Array) => string)
+		: (bytes: Uint8Array) => String(bytes.byteLength);
 	const fingerprint = vi.fn(options.fingerprint ?? realFingerprint);
-	const bindings = { IntrinsicMap: Map, MapPrototypeGet: Map.prototype.get, MapPrototypeSet: Map.prototype.set,
-		MapPrototypeClear: Map.prototype.clear, MapPrototypeEntries: Map.prototype.entries, Uint8ArrayConstructor: Uint8Array,
-		IntrinsicSet: Set, SetPrototypeAdd: Set.prototype.add, SetPrototypeHas: Set.prototype.has,
-		SetPrototypeClear: Set.prototype.clear, SetPrototypeValues: Set.prototype.values,
-		ObjectGetPrototypeOf: Object.getPrototypeOf, ObjectPrototype: Object.prototype, ReflectOwnKeys: Reflect.ownKeys,
-		ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor, ObjectHasOwn: Object.hasOwn,
-		ReflectApply: Reflect.apply, ObjectFreeze: Object.freeze, V3_VERTEX_DOMAIN: "ts-drp/vertex/v3",
-		ISSUANCE_RETIREMENT_LIMITS: { maxRows: maximumFacts }, AHE_BOUNDED_READ_LIMITS: bounds,
-		hashDomain, decodeCanonical, encodeCanonical, copyCanonicalForAdmittedView,
+	const bindings = {
+		IntrinsicMap: Map,
+		MapPrototypeGet: Map.prototype.get,
+		MapPrototypeSet: Map.prototype.set,
+		MapPrototypeClear: Map.prototype.clear,
+		MapPrototypeEntries: Map.prototype.entries,
+		Uint8ArrayConstructor: Uint8Array,
+		IntrinsicSet: Set,
+		SetPrototypeAdd: Set.prototype.add,
+		SetPrototypeHas: Set.prototype.has,
+		SetPrototypeClear: Set.prototype.clear,
+		SetPrototypeValues: Set.prototype.values,
+		ObjectGetPrototypeOf: Object.getPrototypeOf,
+		ObjectPrototype: Object.prototype,
+		ReflectOwnKeys: Reflect.ownKeys,
+		ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+		ObjectHasOwn: Object.hasOwn,
+		ReflectApply: Reflect.apply,
+		ObjectFreeze: Object.freeze,
+		V3_VERTEX_DOMAIN: "ts-drp/vertex/v3",
+		ISSUANCE_RETIREMENT_LIMITS: { maxRows: maximumFacts },
+		AHE_BOUNDED_READ_LIMITS: bounds,
+		hashDomain,
+		decodeCanonical,
+		encodeCanonical,
+		copyCanonicalForAdmittedView,
 		bytesToLowerHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
 		sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
 		copyDetachedBytes: (bytes: Uint8Array) => Uint8Array.from(bytes),
 		isObject: (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value),
-		vertexFactFingerprint: fingerprint, vertexCarryDebug: options.debug ?? (() => false),
+		vertexFactFingerprint: fingerprint,
+		vertexCarryDebug: options.debug ?? (() => false),
 		VERTEX_NOT_AUTHENTICATED: Object.freeze({ ok: false, reason: "not-authenticated" }),
-		VERTEX_EXTRACT_INPUT_KEYS: ["domain", "expectedAnchor", "preparedBlueprintAdmission", "receivedCanonicalPreimageBytes",
-			"resolveAuthorPublicKey", "signature", "suiteId"],
-		extractAdmittedReceivedVertex: extract, verifyReceivedVertex: verify };
+		VERTEX_EXTRACT_INPUT_KEYS: [
+			"domain",
+			"expectedAnchor",
+			"preparedBlueprintAdmission",
+			"receivedCanonicalPreimageBytes",
+			"resolveAuthorPublicKey",
+			"signature",
+			"suiteId",
+		],
+		extractAdmittedReceivedVertex: extract,
+		verifyReceivedVertex: verify,
+	};
 	const code = ts.transpileModule(declaration("createCreatorCensusVertexFacts"), {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}).outputText;
-	const create = new Function(...Object.keys(bindings), code + "\nreturn createCreatorCensusVertexFacts;")(...Object.values(bindings));
+	const create = new Function(...Object.keys(bindings), code + "\nreturn createCreatorCensusVertexFacts;")(
+		...Object.values(bindings)
+	);
 	const facts = create();
 	let key = new Uint8Array(32).fill(1);
-	const input = { domain: "ts-drp/vertex/v3", expectedAnchor: "anchor", suiteId: "suite", preparedBlueprintAdmission: {},
-		receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: { bytes: Uint8Array.of(2), text: "\ufeff\ufeffkept",
-			map: new Map([["nested", new Set([3])]]), typed: new Float32Array([-0, 1]) } }),
-		signature: new Uint8Array(64).fill(4), resolveAuthorPublicKey: () => ({ bytes: key, format: "raw" }) };
-	return { facts, create, input, extract, verify, fingerprint, setKey: (bytes: Uint8Array) => { key = bytes; } };
+	const input = {
+		domain: "ts-drp/vertex/v3",
+		expectedAnchor: "anchor",
+		suiteId: "suite",
+		preparedBlueprintAdmission: {},
+		receivedCanonicalPreimageBytes: encodeCanonical({
+			author: "alice",
+			operation: {
+				bytes: Uint8Array.of(2),
+				text: "\ufeff\ufeffkept",
+				map: new Map([["nested", new Set([3])]]),
+				typed: new Float32Array([-0, 1]),
+			},
+		}),
+		signature: new Uint8Array(64).fill(4),
+		resolveAuthorPublicKey: () => ({ bytes: key, format: "raw" }),
+	};
+	return {
+		facts,
+		create,
+		input,
+		extract,
+		verify,
+		fingerprint,
+		setKey: (bytes: Uint8Array) => {
+			key = bytes;
+		},
+	};
 }
 
 describe("held census exact syntax and crypto facts", () => {
@@ -316,25 +386,42 @@ describe("held census exact syntax and crypto facts", () => {
 
 	// Decision row 156 (S9b, R3 + owner rule #28): one session carries extraction across its installs.
 	const anchorHex = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
-	const sessionKernel = (key: () => Uint8Array) => (input: { receivedCanonicalPreimageBytes: Uint8Array; expectedAnchor: string;
-		preparedBlueprintAdmission: unknown; resolveAuthorPublicKey: (author: string) => unknown }): unknown => {
-		const parsed = decodeCanonical(input.receivedCanonicalPreimageBytes) as { anchor?: unknown; author: string };
-		if (parsed.anchor !== undefined && parsed.anchor !== input.expectedAnchor) return { ok: false, reason: "not-authenticated" };
-		const resolved = input.resolveAuthorPublicKey(parsed.author) as { bytes: Uint8Array } | undefined;
-		if (resolved === undefined || compareBytes(resolved.bytes, key()) !== 0) return { ok: false, reason: "not-authenticated" };
-		const admission = input.preparedBlueprintAdmission as { blueprintDigest?: unknown; lookalike?: true } | undefined;
-		if (admission?.lookalike === true) return { ok: false, reason: "admission-rejected" };
-		return { ok: true, vertex: { ...copyCanonicalForAdmittedView(parsed) as object, digest: new Uint8Array(32).fill(7) } };
-	};
+	const sessionKernel =
+		(key: () => Uint8Array) =>
+		(input: {
+			receivedCanonicalPreimageBytes: Uint8Array;
+			expectedAnchor: string;
+			preparedBlueprintAdmission: unknown;
+			resolveAuthorPublicKey(author: string): unknown;
+		}): unknown => {
+			const parsed = decodeCanonical(input.receivedCanonicalPreimageBytes) as { anchor?: unknown; author: string };
+			if (parsed.anchor !== undefined && parsed.anchor !== input.expectedAnchor)
+				return { ok: false, reason: "not-authenticated" };
+			const resolved = input.resolveAuthorPublicKey(parsed.author) as { bytes: Uint8Array } | undefined;
+			if (resolved === undefined || compareBytes(resolved.bytes, key()) !== 0)
+				return { ok: false, reason: "not-authenticated" };
+			const admission = input.preparedBlueprintAdmission as { blueprintDigest?: unknown; lookalike?: true } | undefined;
+			if (admission?.lookalike === true) return { ok: false, reason: "admission-rejected" };
+			return {
+				ok: true,
+				vertex: { ...(copyCanonicalForAdmittedView(parsed) as object), digest: new Uint8Array(32).fill(7) },
+			};
+		};
 	it("row 156: carries extraction across a handoff under the same blueprint digest, only for an admission the session proved", () => {
 		const key = new Uint8Array(32).fill(1);
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { kernel: sessionKernel(() => key) as never });
-		const a1 = Object.freeze({ blueprintDigest: "d1" }), a2 = Object.freeze({ blueprintDigest: "d1" });
-		const row = (n: number, admission: unknown) => ({ ...f.input, preparedBlueprintAdmission: admission,
-			receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: { n } }) });
-		f.facts.extract(row(1, a1)); f.facts.extract(row(2, a1));
+		const a1 = Object.freeze({ blueprintDigest: "d1" }),
+			a2 = Object.freeze({ blueprintDigest: "d1" });
+		const row = (n: number, admission: unknown) => ({
+			...f.input,
+			preparedBlueprintAdmission: admission,
+			receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: { n } }),
+		});
+		f.facts.extract(row(1, a1));
+		f.facts.extract(row(2, a1));
 		expect(f.extract).toHaveBeenCalledTimes(2);
-		const next = f.facts.forkVerification(); f.facts.release();
+		const next = f.facts.forkVerification();
+		f.facts.release();
 		// The same proven admission object: carried.
 		expect(next.extract(row(2, a1)).ok).toBe(true);
 		expect(f.extract).toHaveBeenCalledTimes(2);
@@ -350,7 +437,8 @@ describe("held census exact syntax and crypto facts", () => {
 		expect(f.extract).toHaveBeenCalledTimes(4);
 		// Another blueprint digest never shares a fact, even once proven.
 		const b = Object.freeze({ blueprintDigest: "d2" });
-		next.extract(row(4, b)); next.extract(row(2, b));
+		next.extract(row(4, b));
+		next.extract(row(2, b));
 		expect(f.extract).toHaveBeenCalledTimes(6);
 		// A changed key still re-resolves and refuses the carry.
 		f.setKey(new Uint8Array(32).fill(6));
@@ -365,20 +453,46 @@ describe("held census exact syntax and crypto facts", () => {
 	it("row 156 (RED): fresh kernel work and key resolutions per install stay flat as history grows", () => {
 		const key = new Uint8Array(32).fill(1);
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { kernel: sessionKernel(() => key) as never });
-		const NEW = 3, INSTALLS = 8;
-		const resolver = vi.fn((author: string) => author === "alice" ? { bytes: key, format: "raw" as const } : undefined);
+		const NEW = 3,
+			INSTALLS = 8;
+		const resolver = vi.fn((author: string) =>
+			author === "alice" ? { bytes: key, format: "raw" as const } : undefined
+		);
 		const install: { admission: object; anchor: string; acl: object }[] = [];
 		const row = (epoch: number, ordinal: number) =>
 			encodeCanonical({ author: "alice", anchor: anchorHex(epoch), operation: { epoch, ordinal } });
-		const extract = (owner: typeof f.facts, epoch: number, bytes: Uint8Array, at: number, acl = install[at - 1]!.acl,
-			resolve: (author: string) => unknown = resolver) => owner.extract({ ...f.input, receivedCanonicalPreimageBytes: bytes,
-			expectedAnchor: anchorHex(at), preparedBlueprintAdmission: install[at - 1]!.admission, resolveAuthorPublicKey: resolve }, acl);
+		const extract = (
+			owner: typeof f.facts,
+			epoch: number,
+			bytes: Uint8Array,
+			at: number,
+			acl = install[at - 1]!.acl,
+			resolve: (author: string) => unknown = resolver
+		) =>
+			owner.extract(
+				{
+					...f.input,
+					receivedCanonicalPreimageBytes: bytes,
+					expectedAnchor: anchorHex(at),
+					preparedBlueprintAdmission: install[at - 1]!.admission,
+					resolveAuthorPublicKey: resolve,
+				},
+				acl
+			);
 		let owner = f.facts;
-		const kernel: number[] = [], resolutions: number[] = [];
+		const kernel: number[] = [],
+			resolutions: number[] = [];
 		for (let epoch = 1; epoch <= INSTALLS; epoch++) {
-			const successor = owner.forkVerification(); owner.release(); owner = successor;
-			install.push({ admission: Object.freeze({ blueprintDigest: "d" }), anchor: anchorHex(epoch), acl: Object.freeze({ epoch }) });
-			const k0 = f.extract.mock.calls.length, r0 = resolver.mock.calls.length;
+			const successor = owner.forkVerification();
+			owner.release();
+			owner = successor;
+			install.push({
+				admission: Object.freeze({ blueprintDigest: "d" }),
+				anchor: anchorHex(epoch),
+				acl: Object.freeze({ epoch }),
+			});
+			const k0 = f.extract.mock.calls.length,
+				r0 = resolver.mock.calls.length;
 			for (let census = 0; census < 2; census++)
 				for (let back = epoch; back >= 1; back--)
 					for (let ordinal = 0; ordinal < NEW; ordinal++) {
@@ -396,20 +510,29 @@ describe("held census exact syntax and crypto facts", () => {
 			if (epoch === 4) {
 				// A key revoked within the epoch is a new ACL snapshot: never carried, always resolved.
 				const revoked = vi.fn((): undefined => undefined);
-				expect(extract(owner, epoch, row(epoch, 0), epoch, Object.freeze({ epoch, revoked: true }), revoked))
-					.toEqual({ ok: false, reason: "not-authenticated" });
+				expect(extract(owner, epoch, row(epoch, 0), epoch, Object.freeze({ epoch, revoked: true }), revoked)).toEqual({
+					ok: false,
+					reason: "not-authenticated",
+				});
 				expect(revoked).toHaveBeenCalled();
 			}
 		}
 		// Only each install's NEW rows reach the kernel (the first also proves that install's admission);
 		// each resolves its key three times (the owner before, the kernel, the owner after). Carried rows and
 		// other-anchor rows do neither.
-		expect({ kernel, resolutions }).toEqual({ kernel: Array(INSTALLS).fill(NEW), resolutions: Array(INSTALLS).fill(3 * NEW) });
+		expect({ kernel, resolutions }).toEqual({
+			kernel: Array(INSTALLS).fill(NEW),
+			resolutions: Array(INSTALLS).fill(3 * NEW),
+		});
 	});
 	it("row 156: a fingerprint narrows candidates only; a forced collision still decides by the exact bytes", () => {
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { fingerprint: () => "collide" });
-		const other = { ...f.input, receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: "other" }) };
-		const first = f.facts.extract(f.input), second = f.facts.extract(other);
+		const other = {
+			...f.input,
+			receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: "other" }),
+		};
+		const first = f.facts.extract(f.input),
+			second = f.facts.extract(other);
 		expect(f.extract).toHaveBeenCalledTimes(2);
 		expect(f.facts.extract(f.input).vertex.operation).toEqual(first.vertex.operation);
 		expect(f.facts.extract(other).vertex.operation).toBe("other");
@@ -419,23 +542,41 @@ describe("held census exact syntax and crypto facts", () => {
 		expect(f.fingerprint).toHaveBeenCalled();
 	});
 	it("row 156: the anchor short-circuit answers exactly what the original kernel answers over a corpus of mismatching rows", () => {
-		const VERTEX_DOMAIN = "ts-drp/vertex/v3", SUITE = "ed25519-sha256-v3";
+		const VERTEX_DOMAIN = "ts-drp/vertex/v3",
+			SUITE = "ed25519-sha256-v3";
 		const seed = Buffer.from(admissionContract.privateKeySeedHex, "hex");
-		const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
-			format: "der", type: "pkcs8" });
+		const privateKey = createPrivateKey({
+			key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+			format: "der",
+			type: "pkcs8",
+		});
 		const publicKey = new Uint8Array(createPublicKey(privateKey).export({ format: "der", type: "spki" })).slice(12);
 		const packageBytes = encodeCanonical(budgetContract.budgetedPackage);
-		const admission = prepareBlueprintAdmission({ canonicalBlueprintPackageBytes: packageBytes,
-			expectedBlueprintDigest: Buffer.from(hashDomain(budgetContract.blueprintDigestDomain, packageBytes)).toString("hex") });
-		const resolver = vi.fn((author: string) => author === admissionContract.vertex.author
-			? { bytes: publicKey, format: "raw" as const } : undefined);
+		const admission = prepareBlueprintAdmission({
+			canonicalBlueprintPackageBytes: packageBytes,
+			expectedBlueprintDigest: Buffer.from(hashDomain(budgetContract.blueprintDigestDomain, packageBytes)).toString(
+				"hex"
+			),
+		});
+		const resolver = vi.fn((author: string) =>
+			author === admissionContract.vertex.author ? { bytes: publicKey, format: "raw" as const } : undefined
+		);
 		const anchors = [1, 2, 3].map(anchorHex);
 		const corpus: { name: string; anchor: string; bytes: Uint8Array; signature: Uint8Array }[] = [];
 		const add = (name: string, anchor: string, fields: Record<string, unknown>, tamper = false) => {
-			const bytes = encodeCanonical({ kind: "drp-vertex", protocolMajor: 3, objectId: admissionContract.vertex.objectId,
-				epoch: admissionContract.vertex.epoch, anchor, author: admissionContract.vertex.author,
-				authorSequence: admissionContract.vertex.authorSequence, logicalTime: admissionContract.vertex.logicalTime,
-				dependencies: admissionContract.vertex.dependencies, operation: { action: "append", value: name }, ...fields });
+			const bytes = encodeCanonical({
+				kind: "drp-vertex",
+				protocolMajor: 3,
+				objectId: admissionContract.vertex.objectId,
+				epoch: admissionContract.vertex.epoch,
+				anchor,
+				author: admissionContract.vertex.author,
+				authorSequence: admissionContract.vertex.authorSequence,
+				logicalTime: admissionContract.vertex.logicalTime,
+				dependencies: admissionContract.vertex.dependencies,
+				operation: { action: "append", value: name },
+				...fields,
+			});
 			const signature = new Uint8Array(nodeSign(null, Buffer.from(hashDomain(VERTEX_DOMAIN, bytes)), privateKey));
 			if (tamper) signature[0]! ^= 1;
 			corpus.push({ name, anchor, bytes, signature });
@@ -450,16 +591,22 @@ describe("held census exact syntax and crypto facts", () => {
 			add(`foreign-author-${index}`, anchor, { author: "mallory" });
 		}
 		add("non-hex-anchor", "zz", {});
-		const input = (row: (typeof corpus)[number], expectedAnchor: string) => ({ domain: VERTEX_DOMAIN, expectedAnchor,
-			preparedBlueprintAdmission: admission, receivedCanonicalPreimageBytes: row.bytes.slice(), resolveAuthorPublicKey: resolver,
-			signature: row.signature.slice(), suiteId: SUITE });
+		const input = (row: (typeof corpus)[number], expectedAnchor: string) => ({
+			domain: VERTEX_DOMAIN,
+			expectedAnchor,
+			preparedBlueprintAdmission: admission,
+			receivedCanonicalPreimageBytes: row.bytes.slice(),
+			resolveAuthorPublicKey: resolver,
+			signature: row.signature.slice(),
+			suiteId: SUITE,
+		});
 		// Control: the well-formed rows are genuinely valid under their own anchor.
-		for (const row of corpus.filter(row => /^(valid|ordinal|sequence)-/u.test(row.name)))
+		for (const row of corpus.filter((row) => /^(valid|ordinal|sequence)-/u.test(row.name)))
 			expect(extractAdmittedReceivedVertex(input(row, row.anchor)).ok, row.name).toBe(true);
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { kernel: extractAdmittedReceivedVertex as never });
 		let compared = 0;
 		for (const row of corpus)
-			for (const expected of anchors.filter(anchor => anchor !== row.anchor)) {
+			for (const expected of anchors.filter((anchor) => anchor !== row.anchor)) {
 				resolver.mockClear();
 				const original = extractAdmittedReceivedVertex(input(row, expected));
 				const originalResolutions = resolver.mock.calls.length;
@@ -468,28 +615,46 @@ describe("held census exact syntax and crypto facts", () => {
 				expect(carried, `${row.name} @ ${expected}`).toEqual(original);
 				expect(compareBytes(encodeCanonical(carried), encodeCanonical(original)), row.name).toBe(0);
 				expect(Object.isFrozen(carried)).toBe(Object.isFrozen(original));
-				expect({ kernel: f.extract.mock.calls.length - kernelCalls, resolutions: resolver.mock.calls.length - originalResolutions })
-					.toEqual({ kernel: 0, resolutions: 0 });
+				expect({
+					kernel: f.extract.mock.calls.length - kernelCalls,
+					resolutions: resolver.mock.calls.length - originalResolutions,
+				}).toEqual({ kernel: 0, resolutions: 0 });
 				compared++;
 			}
 		expect(compared).toBe(corpus.length * anchors.length - (corpus.length - 1));
 	});
 	it("row 156: debug mode recomputes every carried answer and throws on divergence", () => {
 		let diverge = false;
-		const key = new Uint8Array(32).fill(1), kernel = sessionKernel(() => key);
-		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, { debug: () => true,
-			kernel: ((input: Parameters<typeof kernel>[0]) => diverge ? { ok: false, reason: "admission-rejected" } : kernel(input)) as never });
-		const a1 = Object.freeze({ blueprintDigest: "d1" }), a2 = Object.freeze({ blueprintDigest: "d1" });
+		const key = new Uint8Array(32).fill(1),
+			kernel = sessionKernel(() => key);
+		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, 24576, {
+			debug: () => true,
+			kernel: ((input: Parameters<typeof kernel>[0]) =>
+				diverge ? { ok: false, reason: "admission-rejected" } : kernel(input)) as never,
+		});
+		const a1 = Object.freeze({ blueprintDigest: "d1" }),
+			a2 = Object.freeze({ blueprintDigest: "d1" });
 		const acl = Object.freeze({});
-		const row = (n: number, admission: unknown, anchor?: string) => ({ ...f.input, preparedBlueprintAdmission: admission,
-			expectedAnchor: anchorHex(1), receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", anchor: anchor ?? anchorHex(1), operation: { n } }) });
-		f.facts.extract(row(1, a1), acl); f.facts.extract(row(2, a2), acl);
+		const row = (n: number, admission: unknown, anchor?: string) => ({
+			...f.input,
+			preparedBlueprintAdmission: admission,
+			expectedAnchor: anchorHex(1),
+			receivedCanonicalPreimageBytes: encodeCanonical({
+				author: "alice",
+				anchor: anchor ?? anchorHex(1),
+				operation: { n },
+			}),
+		});
+		f.facts.extract(row(1, a1), acl);
+		f.facts.extract(row(2, a2), acl);
 		const before = f.extract.mock.calls.length;
 		expect(f.facts.extract(row(1, a2), acl).ok).toBe(true); // carried by digest + ACL snapshot, recomputed
 		expect(f.facts.extract(row(3, a1, anchorHex(2)))).toEqual({ ok: false, reason: "not-authenticated" }); // short-circuit, recomputed
 		expect(f.extract.mock.calls.length - before).toBe(2);
 		diverge = true;
-		expect(() => f.facts.extract(row(1, a2), acl)).toThrow("creator vertex fact carry diverged from the original kernel");
+		expect(() => f.facts.extract(row(1, a2), acl)).toThrow(
+			"creator vertex fact carry diverged from the original kernel"
+		);
 	});
 });
 
