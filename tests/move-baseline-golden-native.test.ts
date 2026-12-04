@@ -53,16 +53,18 @@ it.skipIf(env.MB_GOLDEN !== "1")(
 		let ordinal = -1;
 		const steps = (role: "creator" | "writer", endpoint: RoleEndpoint): RoleEndpoint => {
 			const wrapped: Record<string, unknown> = { ...endpoint };
-			const timed = (name: string, call: (...args: unknown[]) => Promise<unknown>) => async (...args: unknown[]) => {
-				const wall = performance.now();
-				const cpu = cpuMs();
-				const result = await call(...args);
-				const sample = { ordinal, wall: performance.now() - wall, cpu: cpuMs() - cpu };
-				let list = samples.get(name);
-				if (list === undefined) samples.set(name, (list = []));
-				list.push(sample);
-				return result;
-			};
+			const timed =
+				(name: string, call: (...args: unknown[]) => Promise<unknown>) =>
+				async (...args: unknown[]) => {
+					const wall = performance.now();
+					const cpu = cpuMs();
+					const result = await call(...args);
+					const sample = { ordinal, wall: performance.now() - wall, cpu: cpuMs() - cpu };
+					let list = samples.get(name);
+					if (list === undefined) samples.set(name, (list = []));
+					list.push(sample);
+					return result;
+				};
 			wrapped.issue = async (...args: unknown[]) => {
 				if (role === "creator") {
 					ordinal = Number(args[1]);

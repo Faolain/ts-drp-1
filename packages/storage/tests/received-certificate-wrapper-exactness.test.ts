@@ -63,8 +63,10 @@ describe("opening a native received-certificate wrapper", () => {
 			encodeCanonical([incarnation, certificate]),
 			new Uint8Array([...wrapReceivedCertificate(incarnation, certificate), 0]),
 		];
-		for (const wrapper of cases) expect(() => openReceivedCertificate(incarnation, wrapper)).toThrow(
-			"snapshot received certificate wrapper is invalid");
+		for (const wrapper of cases)
+			expect(() => openReceivedCertificate(incarnation, wrapper)).toThrow(
+				"snapshot received certificate wrapper is invalid"
+			);
 		expect(openReceivedCertificate(incarnation, null)).toBeNull();
 	});
 });

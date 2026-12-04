@@ -2550,7 +2550,9 @@ test("AHE admission image observes absent control without native birth", async (
 	} finally {
 		await held?.release();
 		raw.close();
-		await store.close().catch((cause: unknown) => {if (cause !== closeFailure) throw cause;});
+		await store.close().catch((cause: unknown) => {
+			if (cause !== closeFailure) throw cause;
+		});
 		await rm(directory, { recursive: true, force: true });
 	}
 });

@@ -631,7 +631,10 @@ it("a drain's preparation turn classifies its census once: N and 2N rows per chu
 	// Each complete census authenticates every active source again: per further row, one
 	// authentication per preparation turn (six before).
 	const authentications = (work: typeof small.work, rows: number) => work.preparationTurnCensusReads * rows;
-	expect(authentications(large.work, 8) - authentications(small.work, 4), "active-source authentications per further row").toBeLessThanOrEqual(4);
+	expect(
+		authentications(large.work, 8) - authentications(small.work, 4),
+		"active-source authentications per further row"
+	).toBeLessThanOrEqual(4);
 }, 1_500_000);
 
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 2). A batched drain chunk reads its
@@ -647,7 +650,9 @@ it("a drain chunk checks its custody once for its sign contexts: N and 2N rows p
 	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
 	expect([small.work.preparationTurns, large.work.preparationTurns], "one chunk").toEqual([1, 1]);
 	const perRow = (large.work.replacementCustodyChecks - small.work.replacementCustodyChecks) / 4;
-	process.stdout.write(`CHUNK_CUSTODY_CHECKS ${JSON.stringify({ small: small.work.replacementCustodyChecks, large: large.work.replacementCustodyChecks, perRow })}\n`);
+	process.stdout.write(
+		`CHUNK_CUSTODY_CHECKS ${JSON.stringify({ small: small.work.replacementCustodyChecks, large: large.work.replacementCustodyChecks, perRow })}\n`
+	);
 	expect(perRow, "replacement custody checks per further row, 4 rows vs 8 (five before)").toBeLessThanOrEqual(3);
 }, 1_500_000);
 
@@ -667,8 +672,13 @@ it("a drain publishes its accepted rows from one outbox page per walk: N and 2N 
 	const large = await rebaseDrainCost(8);
 	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
 	const perRow = (large.work.publicationOutboxReads - small.work.publicationOutboxReads) / 4;
-	process.stdout.write(`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`);
-	expect(perRow, "publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)").toBeLessThanOrEqual(0.5);
+	process.stdout.write(
+		`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`
+	);
+	expect(
+		perRow,
+		"publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)"
+	).toBeLessThanOrEqual(0.5);
 	expect(
 		[small.work.publicationTasksOverOneRow, large.work.publicationTasksOverOneRow],
 		"pending-publication tasks that published more than one row (each holds the plane's serial gate)"
@@ -731,7 +741,8 @@ async function pendingDrainCost(count: number) {
 				preparationTurns: after.preparationTurns - before.preparationTurns,
 				preparationTurnCensusReads: after.preparationTurnCensusReads - before.preparationTurnCensusReads,
 				pendingPreparationTurns: after.pendingPreparationTurns - before.pendingPreparationTurns,
-				pendingPreparationTurnCensusReads: after.pendingPreparationTurnCensusReads - before.pendingPreparationTurnCensusReads,
+				pendingPreparationTurnCensusReads:
+					after.pendingPreparationTurnCensusReads - before.pendingPreparationTurnCensusReads,
 			};
 			const result = { count, plan, work };
 			process.stdout.write(`PENDING_DRAIN_COST ${JSON.stringify(result)}\n`);
@@ -747,7 +758,9 @@ async function pendingDrainCost(count: number) {
 it("a drain's preparation turn holding pending ingress classifies its census once", async () => {
 	const measured = await pendingDrainCost(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
 	expect(measured.plan.rebase, "replaced rows").toBe(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
-	expect(measured.work.pendingPreparationTurns, "preparation turns sealed with pending ingress").toBeGreaterThanOrEqual(1);
+	expect(measured.work.pendingPreparationTurns, "preparation turns sealed with pending ingress").toBeGreaterThanOrEqual(
+		1
+	);
 	// Complete census reads per such turn: the seal only (the seal and every check before).
 	expect(measured.work.pendingPreparationTurnCensusReads, "complete census reads by turns holding pending ingress").toBe(
 		measured.work.pendingPreparationTurns

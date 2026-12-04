@@ -40,7 +40,9 @@ function topLevelVariableText(name: string): string | undefined {
 	const found = liveFile.statements.filter(
 		(statement) =>
 			ts.isVariableStatement(statement) &&
-			statement.declarationList.declarations.some((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name)
+			statement.declarationList.declarations.some(
+				(declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name
+			)
 	);
 	return found[0]?.getText(liveFile);
 }
@@ -48,34 +50,65 @@ const transpiled = new Map<string, string>();
 function execute<T>(code: string, context: Record<string, unknown>): T {
 	let js = transpiled.get(code);
 	if (js === undefined) {
-		js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+		js = ts.transpileModule(code, {
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		}).outputText;
 		transpiled.set(code, js);
 	}
-	return Function(...Object.keys(context), `"use strict"; return eval(${JSON.stringify(js)});`)(...Object.values(context)) as T;
+	return Function(
+		...Object.keys(context),
+		`"use strict"; return eval(${JSON.stringify(js)});`
+	)(...Object.values(context)) as T;
 }
 
 type Bytes = Uint8Array;
-type SourceRow = { scope: { objectId: string; author: string }; authorSequence: number; digest: Bytes; canonicalPreimageBytes: Bytes; signature: Bytes };
-type Input = { settlementSource: { row: SourceRow }; planEffect: { kind: "replacement"; sourceSequence: number }; settlementCustody: unknown };
+type SourceRow = {
+	scope: { objectId: string; author: string };
+	authorSequence: number;
+	digest: Bytes;
+	canonicalPreimageBytes: Bytes;
+	signature: Bytes;
+};
+type Input = {
+	settlementSource: { row: SourceRow };
+	planEffect: { kind: "replacement"; sourceSequence: number };
+	settlementCustody: unknown;
+};
 type Census = {
 	rows: { issued: Record<string, unknown>[]; plans: Record<string, unknown>[] };
 	image: { imageDigest: string };
 	control: Record<string, unknown> | null;
 };
-type Chunk = (registration: unknown, inputs: readonly Input[], custody: unknown, maintenance: unknown) => Promise<readonly unknown[]>;
+type Chunk = (
+	registration: unknown,
+	inputs: readonly Input[],
+	custody: unknown,
+	maintenance: unknown
+) => Promise<readonly unknown[]>;
 type Single = (registration: unknown, input: Input, sharedCensus?: unknown) => Promise<unknown>;
 
 const SCOPE = Object.freeze({ objectId: "room", author: "writer" });
 const copy = (bytes: Bytes): Bytes => Uint8Array.from(bytes);
-const seeded = (seed: number, length: number): Bytes => Uint8Array.from({ length }, (_, index) => (seed * 37 + index * 11) & 0xff);
+const seeded = (seed: number, length: number): Bytes =>
+	Uint8Array.from({ length }, (_, index) => (seed * 37 + index * 11) & 0xff);
 
 /**
  * A chunk of `rows` own-object replacements of rows 0..rows-1, a native census that holds them, and the
  * production derivation bound to it.
  */
-function chunkFixture(rows: number, options: { seed?: number; imageDigest?: string; control?: Record<string, unknown> | null } = {}) {
+function chunkFixture(
+	rows: number,
+	options: { seed?: number; imageDigest?: string; control?: Record<string, unknown> | null } = {}
+) {
 	const seed = options.seed ?? 1;
-	const state = { live: true, custodyChecks: 0, censusReads: 0, custodyLost: false, loseAfterRead: false, derivationRefused: -1 };
+	const state = {
+		live: true,
+		custodyChecks: 0,
+		censusReads: 0,
+		custodyLost: false,
+		loseAfterRead: false,
+		derivationRefused: -1,
+	};
 	const custody = Object.freeze({
 		check: async () => {
 			state.custodyChecks++;
@@ -191,7 +224,10 @@ describe("a drain chunk's replacement custody checks", () => {
 			const contexts = await fixture.chunk();
 			expect(contexts).toHaveLength(rows);
 			expect(fixture.state.censusReads, `${rows} rows: one census read`).toBe(1);
-			expect(fixture.state.custodyChecks, `${rows} rows: custody checks while deriving the chunk's sign contexts (two per row before)`).toBe(1);
+			expect(
+				fixture.state.custodyChecks,
+				`${rows} rows: custody checks while deriving the chunk's sign contexts (two per row before)`
+			).toBe(1);
 		}
 	});
 
@@ -211,17 +247,23 @@ describe("a drain chunk's replacement custody checks", () => {
 
 	it("a shared census that was not custody-checked after its read is refused", async () => {
 		const fixture = chunkFixture(2);
-		await expect(fixture.uncheckedShared(), "only the chunk's checked census stands in for a row's own read").rejects.toThrow(
-			"shared replacement census"
-		);
+		await expect(
+			fixture.uncheckedShared(),
+			"only the chunk's checked census stands in for a row's own read"
+		).rejects.toThrow("shared replacement census");
 		expect(fixture.state.custodyChecks, "and it made no check of its own").toBe(0);
 	});
 
 	it("each row keeps its custody check inside the batched transaction, before its signature, and twice at delivery", () => {
 		const batch = functionText("issueReplacementBatch") ?? "";
 		// The innermost arrow function that signs a row: the per-row signature admission.
-		const signing = nodes(liveFile, (node) => ts.isArrowFunction(node) && node.getText(liveFile).includes("return await sign(index)"));
-		const perSignature = signing.filter((node) => !signing.some((other) => other !== node && other.pos >= node.pos && other.end <= node.end));
+		const signing = nodes(
+			liveFile,
+			(node) => ts.isArrowFunction(node) && node.getText(liveFile).includes("return await sign(index)")
+		);
+		const perSignature = signing.filter(
+			(node) => !signing.some((other) => other !== node && other.pos >= node.pos && other.end <= node.end)
+		);
 		expect(perSignature, "one per-row signature admission").toHaveLength(1);
 		const admission = perSignature[0]!.getText(liveFile);
 		expect(batch.includes(admission)).toBe(true);
@@ -241,8 +283,17 @@ describe("a drain chunk's replacement custody checks", () => {
 				fc.integer({ min: 1, max: 8 }),
 				fc.integer({ min: 1, max: 200 }),
 				fc.string({ minLength: 1, maxLength: 12 }),
-				fc.option(fc.record({ revision: fc.integer({ min: 0, max: 1000 }), tag: fc.string({ maxLength: 8 }) }), { nil: null }),
-				fc.option(fc.record({ row: fc.nat(), byte: fc.nat(), field: fc.constantFrom("digest", "canonicalPreimageBytes", "signature") }), { nil: undefined }),
+				fc.option(fc.record({ revision: fc.integer({ min: 0, max: 1000 }), tag: fc.string({ maxLength: 8 }) }), {
+					nil: null,
+				}),
+				fc.option(
+					fc.record({
+						row: fc.nat(),
+						byte: fc.nat(),
+						field: fc.constantFrom("digest", "canonicalPreimageBytes", "signature"),
+					}),
+					{ nil: undefined }
+				),
 				async (rows, seed, imageDigest, control, flip) => {
 					const perRow = chunkFixture(rows, { seed, imageDigest, control });
 					const chunk = chunkFixture(rows, { seed, imageDigest, control });
