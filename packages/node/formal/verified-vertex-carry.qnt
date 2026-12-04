@@ -160,6 +160,11 @@ module verifiedVertexCarry {
     }
   }
 
+  // The same admission object, or the same blueprint digest with the check's object proven (the fact's
+  // digest is NONE unless its own object was proven when it was stored).
+  pure def sameAdmission(f: Fact, o: int, dig: int -> int, prov: Set[int], requireProven: bool): bool =
+    f.obj == o or (f.digest != NONE and f.digest == dig.get(o) and (not(requireProven) or prov.contains(o)))
+
   // Key shape: which tuple fields a lookup compares, and how.
   type Key = { useAnchor: bool, useDigest: bool, useAcl: bool, aclByLabel: bool, recheckCustody: bool, requireProven: bool }
 
@@ -177,14 +182,12 @@ module verifiedVertexCarry {
     val keyBytes = if (k.recheckCustody or lastRead.get(r) == NONE) now else lastRead.get(r)
     val s = aclOf.get(l)
     val keyAcl = if (k.aclByLabel) l else s
-    // The same admission object, or the same blueprint digest under a proven object on both sides.
-    val sameAdmission = (f: Fact) => f.obj == o or
-      (f.digest != NONE and f.digest == objDigest.get(o) and (not(k.requireProven) or proven.contains(o)))
     val hits = ledger.filter(f => f.bytes == keyBytes and (not(k.useAnchor) or f.anchor == a) and
-      (not(k.useDigest) or sameAdmission(f)) and (not(k.useAcl) or f.snapshot == keyAcl))
+      (not(k.useDigest) or sameAdmission(f, o, objDigest, proven, k.requireProven)) and
+      (not(k.useAcl) or f.snapshot == keyAcl))
+    val answer = fresh(table, ownAnchor, member, objDigest, objGenuine, now, a, o, s)
     val provenAfter = if (answer) proven.union(Set(o)) else proven
     val storedDigest = if (not(k.requireProven) or provenAfter.contains(o)) objDigest.get(o) else NONE
-    val answer = fresh(table, ownAnchor, member, objDigest, objGenuine, now, a, o, s)
     val placeholder = { bytes: NONE, anchor: NONE, obj: NONE, digest: NONE, snapshot: NONE, result: false }
     nondet h = (if (hits == Set()) Set(placeholder) else hits).oneOf()
     all {
