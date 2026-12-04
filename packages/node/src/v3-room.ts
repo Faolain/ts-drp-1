@@ -10972,7 +10972,25 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// The recipient lull's own pass: the SAME original turnover passes, one per step.
 	let recipientLullResult: CreatorRecoveryPoolResult = Object.freeze({ kind: "not-needed" });
 	let recipientLullRun: Promise<CreatorRecoveryPoolResult> | undefined;
+	// Observation only (the "__warmProofEvent" proof hook): each recipient lull step and its answer.
+	const observeRecipientLullStep = (answer: "start" | "done" | "more" | "deferred" | "thrown"): void => {
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recipient-lull-step", epoch: session.authority()?.epoch ?? null, answer, at: performance.now() });
+		} catch { /* Diagnostics never alter the step. */ }
+	};
 	const recipientLullStep = async (): Promise<"done" | "more" | "deferred"> => {
+		let answer: "done" | "more" | "deferred" | "thrown" = "thrown";
+		observeRecipientLullStep("start");
+		try {
+			answer = await recipientLullStepOnce();
+			return answer;
+		} finally {
+			observeRecipientLullStep(answer);
+		}
+	};
+	const recipientLullStepOnce = async (): Promise<"done" | "more" | "deferred"> => {
 		const busy = Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 		// An install is queued or running: it runs the SAME turnover inline (the backstop) unless a
 		// lull settled at its exact boundary, which a lull cut short by it never does. A pass now only
