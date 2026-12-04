@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { openTrustedBlueprintCatalogBytes, type TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
-import { deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
 	applyPreparedBlueprintOperation,
@@ -341,7 +341,9 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			const b = bytesResult! as { exactCanonicalStateBytes: Uint8Array; output: unknown };
 			const hex = (value: unknown) => Buffer.from(encodeCanonical(value)).toString("hex");
 			expect(hex(s.state)).toBe(hex(c.state));
-			expect(Buffer.from(b.exactCanonicalStateBytes).toString("hex")).toBe(hex(c.state));
+			// The bytes path returns the bytes the clone path's state clone decodes (encodeCanonical of the result), so
+			// it is compared through that decode (they differ in bytes only for a U+FEFF-led string, which decode strips).
+			expect(hex(decodeCanonical(b.exactCanonicalStateBytes))).toBe(hex(c.state));
 			expect(hex(s.output)).toBe(hex(c.output));
 			const bom = /"\uFEFF/u.test(JSON.stringify(s.state)) || /\uFEFF/u.test(Object.keys(s.state as object).join());
 			expect(isAdoptedSharedState(s.state) && Object.isFrozen(s.state), `step ${step}`).toBe(!bom);

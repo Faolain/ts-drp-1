@@ -54,6 +54,9 @@ const KINDS = ["artifact.mjs", "lint.bin", "package.bin"] as const;
 type Kind = (typeof KINDS)[number];
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+/** Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat). */
+const materialBytes = (value: string): Uint8Array =>
+	/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64");
 const scratch = mkdtempSync(join(tmpdir(), "blueprint-runtime-profile-rebuild-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
@@ -64,7 +67,7 @@ function pinned(): Map<Kind, Map<string, string>> {
 		const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as { assets: Record<string, string> };
 		for (const [name, value] of Object.entries(material.assets)) {
 			const kind = KINDS.find((candidate) => name.endsWith(`.${candidate}`));
-			if (kind !== undefined) pins.get(kind)!.set(hex(Buffer.from(value, "base64")), `${path}#${name}`);
+			if (kind !== undefined) pins.get(kind)!.set(hex(materialBytes(value)), `${path}#${name}`);
 		}
 	}
 	for (const kind of KINDS)

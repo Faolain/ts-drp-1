@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
-import { deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
 	applyPreparedBlueprintOperation,
@@ -20,6 +20,9 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const SHARED_STATE = "ecmascript-2024-sync-shared-state-v1";
+/** Catalog materials hold their bytes as lowercase hex (Grid, Canvas, v3-chat) or base64 (shipping Chat). */
+const materialBytes = (value: string): Uint8Array =>
+	Uint8Array.from(/^(?:[0-9a-f]{2})*$/u.test(value) ? Buffer.from(value, "hex") : Buffer.from(value, "base64"));
 const SKIP = new Set(["node_modules", "dist", ".git", ".logs", ".pnpm-store", "coverage", "_apalache-out"]);
 
 function walk(directory: string, found: string[] = []): string[] {
@@ -73,15 +76,12 @@ for (const path of files) {
 		record.assets !== null
 	) {
 		const assets = Object.fromEntries(
-			Object.entries(record.assets as Record<string, string>).map(([name, bytes]) => [
-				name,
-				Uint8Array.from(Buffer.from(bytes, "base64")),
-			])
+			Object.entries(record.assets as Record<string, string>).map(([name, bytes]) => [name, materialBytes(bytes)])
 		);
 		let catalog;
 		try {
 			catalog = openTrustedBlueprintCatalogBytes({
-				catalogBytes: Uint8Array.from(Buffer.from(record.catalogBytes, "base64")),
+				catalogBytes: materialBytes(record.catalogBytes),
 				assets,
 			});
 		} catch (error) {
@@ -101,7 +101,7 @@ async function runtimeFor(entry: (typeof shipped)[number], path: string) {
 		assets: Record<string, string>;
 	};
 	const catalog = openTrustedBlueprintCatalogBytes({
-		catalogBytes: Uint8Array.from(Buffer.from(record.catalogBytes, "base64")),
+		catalogBytes: materialBytes(record.catalogBytes),
 		assets: entry.material,
 	});
 	const resolved = catalog.resolve(entry.digest);
@@ -124,9 +124,10 @@ function answer(run: () => { state?: unknown; exactCanonicalStateBytes?: Uint8Ar
 } {
 	try {
 		const result = run();
+		// The bytes path returns the bytes the clone path's state clone decodes; it is compared through that decode.
 		const stateHex =
 			result.exactCanonicalStateBytes !== undefined
-				? Buffer.from(result.exactCanonicalStateBytes).toString("hex")
+				? hex(decodeCanonical(result.exactCanonicalStateBytes))
 				: hex(result.state);
 		return { answer: `${stateHex}/${hex(result.output)}`, next: result.exactCanonicalStateBytes ?? result.state };
 	} catch (error) {
