@@ -65,7 +65,7 @@ module durableOffThread {
   type Durable = { journal: int -> int, nextJ: int, iss: int }
   type Worker = { qJ: List[Op], qI: List[Op], staged: List[Rep], lockI: int, closed: bool, resv: bool }
   type Js = { out: List[Op], unknown: Set[Op], issuing: bool, nextOp: int, closing: bool, closeResult: str,
-              resvS: int, resvForeign: bool }
+              resvS: int, resvForeign: bool, closeId: int }
   type Obs = { acked: Set[int], escaped: Set[int], published: Set[int], closeFailed: bool, torn: bool, checked: bool }
 
   var mode: str
@@ -80,7 +80,7 @@ module durableOffThread {
   pure val NO_LOCK = -1
   pure val freshWorker: Worker = { qJ: List(), qI: List(), staged: List(), lockI: NO_LOCK, closed: false, resv: false }
   pure def freshJs(firstOp: int): Js =
-    { out: List(), unknown: Set(), issuing: false, nextOp: firstOp, closing: false, closeResult: "", resvS: -1, resvForeign: false }
+    { out: List(), unknown: Set(), issuing: false, nextOp: firstOp, closing: false, closeResult: "", resvS: -1, resvForeign: false, closeId: -1 }
 
   pure def inJournal(dd: Durable, m: int): bool = 0.to(JSEQ - 1).exists(j => dd.journal.get(j) == m)
   pure def journalKind(k: str): bool = k == "append" or k == "read" or k == "write"
@@ -141,7 +141,7 @@ module durableOffThread {
     val op = { id: js.nextOp, k: "close", m: 0, q: 0 }
     all {
       w' = w.with("qJ", w.qJ.append(op)),
-      js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1).with("closing", true),
+      js' = js.with("out", js.out.append(op)).with("nextOp", js.nextOp + 1).with("closing", true).with("closeId", js.nextOp),
     },
     mode' = mode, d' = d, ch' = ch, obs' = obs, session' = session, crashes' = crashes,
   }
@@ -390,7 +390,8 @@ module durableOffThread {
   val journalUnique = MOVES.forall(m => 0.to(JSEQ - 1).forall(i => 0.to(JSEQ - 1).forall(j =>
     i == j or d.journal.get(i) != m or d.journal.get(j) != m)))
   val noLostCloseFailure = not(js.closeResult == "ok" and obs.closeFailed)
-  val closeJoins = js.closeResult == "ok" implies js.out.indices().forall(i => not(storeKind(js.out[i].k)))
+  // Operations posted after the close (a lease released after its store closed) are not joined by it.
+  val closeJoins = js.closeResult == "ok" implies js.out.indices().forall(i => not(storeKind(js.out[i].k) and js.out[i].id < js.closeId))
   val reservedExcludes = not(obs.torn)
   val safety = and {
     ackedDurable, escapedBound, noDoubleIssue, publishedDurable, journalUnique, noLostCloseFailure, closeJoins,
