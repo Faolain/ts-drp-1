@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 
-import { issuanceOrdinaryWidthWork } from "../packages/issuance-store/src/retirement.js";
+// The same module instance the node package sizes with (the workspace package resolves to its build).
+import { issuanceOrdinaryWidthWork } from "@ts-drp/issuance-store/maintenance";
 
 // Delta program Q4a (packages/issuance-store/formal/issuance-row-width-carry.qnt; D-Q, coordinator GO 2026-12-04).
 // Every ordinary creator move's capacity derivation sized the native issuance rows with
