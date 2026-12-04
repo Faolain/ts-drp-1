@@ -199,6 +199,7 @@ module roomOrderTail {
 
   pure val ID: int -> int = Map(1 -> 1, 2 -> 2, 3 -> 3, 4 -> 4)
   pure val MIX: int -> int = Map(1 -> 2, 2 -> 4, 3 -> 1, 4 -> 3)
+  pure val ALT: int -> int = Map(1 -> 3, 2 -> 1, 3 -> 4, 4 -> 2)
   action initKeys(m: str, k: int -> int, r: Set[int]): bool = all {
     mode' = m, key' = k, lineage' = 0, arrived' = NOBODY, refusedV' = IDS.mapBy(v => r.contains(v)),
     acc' = NOBODY, c' = EMPTY, cLen' = 0, carry' = false, carryLineage' = 0,
@@ -220,15 +221,16 @@ module roomOrderTail {
   run fixReopenTest = initKeys("fix", ID, Set()).then(stageWith(1, 0)).then(reopenWith(Set(2)))
     .then(stageWith(3, 0)).expect(orderEqualsFull and cLen == 3 and lastPath == "full")
   run fixRederiveTest = initKeys("fix", ID, Set()).then(stageWith(1, 0)).then(stageWith(2, 0))
-    .then(rederiveWith(MIX)).then(stageWith(4, 0)).expect(orderEqualsFull and lastPath == "full")
+    .then(rederiveWith(ALT)).then(stageWith(3, 0)).expect(orderEqualsFull and lastPath == "full" and c.get(1) == 2)
   run fullWorkTest = initKeys("full", ID, Set()).then(stageWith(1, 0)).then(stageWith(2, 0)).then(stageWith(3, 0))
     .expect(orderEqualsFull and not(workBounded))
   run tailOnlyTest = initKeys("tailOnly", MIX, Set()).then(stageWith(1, 0)).then(stageWith(2, 0))
     .then(stageWith(3, 0)).expect(not(orderEqualsFull))
   run tailUnsortedTest = initKeys("tailUnsorted", ID, Set()).then(stageWith(1, 0)).then(stageWith(3, 2))
     .expect(not(orderEqualsFull))
+  // ALT re-derives 2 before 1; 3 keys after 2, so a stale carry appends it to the wrong-order [1, 2].
   run ignoreLineageTest = initKeys("ignoreLineage", ID, Set()).then(stageWith(1, 0)).then(stageWith(2, 0))
-    .then(rederiveWith(MIX)).then(stageWith(4, 0)).expect(not(orderEqualsFull))
+    .then(rederiveWith(ALT)).then(stageWith(3, 0)).expect(not(orderEqualsFull))
   run keepRefusedTest = initKeys("keepRefused", ID, Set(2)).then(stageWith(1, 0)).then(stageWith(2, 0))
     .expect(not(orderEqualsFull))
   run carryAcrossEpochTest = initKeys("carryAcrossEpoch", ID, Set()).then(stageWith(1, 0))
