@@ -587,7 +587,7 @@ function escapeEpilogueString(value) {
 	);
 }
 
-/** @param {string} source @param {{artifactId:string, operations:readonly {name:string,reducerBinding:string}[]}} authoring */
+/** @param {string} source @param {{artifactId:string, runtimeProfile:string, operations:readonly {name:string,reducerBinding:string}[]}} authoring */
 async function emitArtifact(source, authoring) {
 	const transformed = transformSync(source, TRANSFORM_OPTIONS);
 	if (transformed.warnings.length !== 0) throw new TypeError("esbuild emitted warnings");
@@ -1293,7 +1293,11 @@ async function createConformanceReceipt(authoring, sourceBytes, artifact, packag
 				reducerBinding: controlReducerBinding(name, operation.name, selectedControlAction),
 			}))
 		);
-		controls[name] = { artifact: await emitArtifact(source, { artifactId, operations }), artifactId, source };
+		controls[name] = {
+			artifact: await emitArtifact(source, { artifactId, runtimeProfile: authoring.runtimeProfile, operations }),
+			artifactId,
+			source,
+		};
 		artifacts[name] = controls[name].artifact;
 	}
 	await proveAmbientLintRejects(controls.ambientBad.source);
