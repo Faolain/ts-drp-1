@@ -74,7 +74,7 @@ import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
-import { HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
+import { connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export type SqliteMutationOperation = Exclude<
@@ -153,7 +153,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	// Delta Q5 (held-exclusion-currency.qnt, store reads): while this store's native read reservation is held no
 	// connection can commit to the AHE file, so the revision this connection reads once inside the hold answers its
 	// memo and its currency checks for the rest of the hold. Dropped before any write transaction on this connection.
-	readonly #heldRevision = new HeldRevision();
+	readonly #heldRevision = new HeldRevision(connectionRevision);
 	readonly #revisionReads = new RevisionReadMemo(16, 64 * 1024 * 1024, this.#heldRevision);
 
 	public constructor(

@@ -65,6 +65,12 @@ export class HeldRevision {
 	#revision: string | undefined;
 
 	/**
+	 * @param reader - Reads the connection's exact revision with one statement (connectionRevision; a store passes
+	 * the binding it imports, so a test's substitute of that export still reaches every revision read).
+	 */
+	public constructor(private readonly reader: (database: DatabaseSync) => string = connectionRevision) {}
+
+	/**
 	 * @param database - The store's own connection.
 	 * @param hold - The proven hold token (see the class comment), or undefined.
 	 * @returns The connection's exact revision.
@@ -72,14 +78,14 @@ export class HeldRevision {
 	public read(database: DatabaseSync, hold: object | undefined): string {
 		if (hold !== undefined && hold === this.#hold && this.#revision !== undefined) {
 			if (!heldRevisionDebug()) return this.#revision;
-			const now = connectionRevision(database);
+			const now = this.reader(database);
 			if (now !== this.#revision) {
 				this.drop();
 				throw new Error("HELD_REVISION_DIVERGED");
 			}
 			return now;
 		}
-		const revision = connectionRevision(database);
+		const revision = this.reader(database);
 		this.#hold = hold;
 		this.#revision = hold === undefined ? undefined : revision;
 		return revision;
