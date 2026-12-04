@@ -274,6 +274,7 @@ export class CausalityIndex {
 	private readonly maxEpochBytes: number | undefined;
 	private readonly maxEpochVertices: number | undefined;
 	private readonly objectId: string;
+	private readonly published: string[];
 	private readonly tipHashes: Set<string>;
 
 	/**
@@ -349,6 +350,7 @@ export class CausalityIndex {
 		this.epoch = anchor.epoch;
 		this.objectId = anchor.objectId;
 		this.index = new Map(order.map((hash, position) => [hash, position]));
+		this.published = [...order];
 		const wordCount = Math.ceil(order.length / 32);
 		this.ancestors = new Array<Uint32Array>(order.length);
 		const tipHashes = new Set(order);
@@ -491,8 +493,22 @@ export class CausalityIndex {
 			this.epochBytes = previousEpochBytes;
 			throw error;
 		}
+		this.published.push(hash);
 		for (const dependency of dependencies) this.tipHashes.delete(dependency);
 		this.tipHashes.add(hash);
+	}
+
+	/**
+	 * The hashes published at and after a position, in publication order: the vertices appended since
+	 * the index had `position` vertices.
+	 * @param position - A published vertex count observed earlier (0 for every vertex).
+	 * @returns A fresh array of the hashes at positions `position` and later; empty when none.
+	 */
+	publishedSince(position: number): string[] {
+		if (!Number.isSafeInteger(position) || position < 0 || position > this.published.length) {
+			throw new RangeError("position must be a published vertex count");
+		}
+		return this.published.slice(position);
 	}
 
 	/**

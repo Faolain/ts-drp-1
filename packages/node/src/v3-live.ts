@@ -21939,16 +21939,22 @@ function signedInitialStateDigest(payload: PreparedV3LivePayload): string | unde
 	}
 }
 
-function applicationProjectionVertices(
-	source: Map<string, EpochVertex>,
+/**
+ * One application vertex's projected dependencies: each dependency, with every protocol-control vertex
+ * replaced by its nearest non-control ancestors (through `graph`, whose control vertices are as admitted),
+ * reduced to the causally minimal set, sorted.
+ * @param resolvedFences - Per-dependency results shared across the vertices of one derivation.
+ * @returns The frozen dependencies, or undefined when a dependency is not in `graph`.
+ */
+function projectedApplicationDependencies(
+	graph: Map<string, EpochVertex>,
 	controlVertices: ReadonlySet<string>,
-	causality: CausalityIndex
-): Map<string, EpochVertex> | undefined {
-	const projected = copyCloseVertices(source);
-	if (projected === undefined) return undefined;
-	const resolvedFences = new IntrinsicMap<string, readonly string[]>();
-	const minimalDependencies = (dependencies: readonly string[]): readonly string[] => {
-		const unique = [...new IntrinsicSet(dependencies)];
+	causality: CausalityIndex,
+	dependencies: readonly string[],
+	resolvedFences: Map<string, readonly string[]>
+): readonly string[] | undefined {
+	const minimalDependencies = (candidates: readonly string[]): readonly string[] => {
+		const unique = [...new IntrinsicSet(candidates)];
 		return ObjectFreeze(
 			unique.filter((candidate) => !unique.some((other) => causality.isAncestor(candidate, other))).sort()
 		);
@@ -21963,7 +21969,7 @@ function applicationProjectionVertices(
 			const selectedDigest = pending.pop() as string;
 			if (ReflectApply(SetPrototypeHas, visited, [selectedDigest])) continue;
 			ReflectApply(SetPrototypeAdd, visited, [selectedDigest]);
-			const vertex = ReflectApply(MapPrototypeGet, projected, [selectedDigest]) as EpochVertex | undefined;
+			const vertex = ReflectApply(MapPrototypeGet, graph, [selectedDigest]) as EpochVertex | undefined;
 			if (vertex === undefined) return undefined;
 			if (ReflectApply(SetPrototypeHas, controlVertices, [selectedDigest])) pending.push(...vertex.dependencies);
 			else expanded.push(selectedDigest);
@@ -21972,18 +21978,30 @@ function applicationProjectionVertices(
 		ReflectApply(MapPrototypeSet, resolvedFences, [digest, result]);
 		return result;
 	};
+	const selectedAll: string[] = [];
+	for (const dependency of dependencies) {
+		const selected = resolveDependency(dependency);
+		if (selected === undefined) return undefined;
+		selectedAll.push(...selected);
+	}
+	return minimalDependencies(selectedAll);
+}
+
+function applicationProjectionVertices(
+	source: Map<string, EpochVertex>,
+	controlVertices: ReadonlySet<string>,
+	causality: CausalityIndex
+): Map<string, EpochVertex> | undefined {
+	const projected = copyCloseVertices(source);
+	if (projected === undefined) return undefined;
+	// Control vertices are never replaced below, so walking `projected` walks them as admitted.
+	const resolvedFences = new IntrinsicMap<string, readonly string[]>();
 	for (const [digest, vertex] of projected) {
 		if (ReflectApply(SetPrototypeHas, controlVertices, [digest])) continue;
-		const dependencies: string[] = [];
-		for (const dependency of vertex.dependencies) {
-			const selected = resolveDependency(dependency);
-			if (selected === undefined) return undefined;
-			dependencies.push(...selected);
-		}
-		ReflectApply(MapPrototypeSet, projected, [
-			digest,
-			ObjectFreeze({ ...vertex, dependencies: minimalDependencies(dependencies) }),
-		]);
+		const dependencies = projectedApplicationDependencies(projected, controlVertices, causality, vertex.dependencies,
+			resolvedFences);
+		if (dependencies === undefined) return undefined;
+		ReflectApply(MapPrototypeSet, projected, [digest, ObjectFreeze({ ...vertex, dependencies })]);
 	}
 	for (const [digest] of projected) {
 		if (ReflectApply(SetPrototypeHas, controlVertices, [digest])) ReflectApply(MapPrototypeDelete, projected, [digest]);
@@ -22021,20 +22039,136 @@ function deriveApplicationProjectionOrder(
 	}
 }
 
-const applicationProjectionOrderMemo = new WeakMap<
-	V3PlaneRegistration,
-	Readonly<{
-		payload: PreparedV3LivePayload;
-		graphVersion: number;
-		index: CausalityIndex;
-		indexSize: number;
-		closeVertices: Map<string, EpochVertex>;
-		closeSize: number;
-		controlVertices: ReadonlySet<string>;
-		controlSize: number;
-		result: V3ApplicationProjectionOrderResult;
-	}>
->();
+type ApplicationProjectionOrderMemo = Readonly<{
+	payload: PreparedV3LivePayload;
+	graphVersion: number;
+	index: CausalityIndex;
+	indexSize: number;
+	closeVertices: Map<string, EpochVertex>;
+	closeSize: number;
+	controlVertices: ReadonlySet<string>;
+	controlSize: number;
+	result: V3ApplicationProjectionOrderResult;
+	// For an order derived ok (delta program S5): the projected graph, the order without the anchor and
+	// each digest's position in it. Private to the memo; extended in place by extendApplicationProjectionOrder.
+	derived?: Readonly<{ projected: Map<string, EpochVertex>; digests: string[]; ranks: Map<string, number> }>;
+}>;
+const applicationProjectionOrderMemo = new WeakMap<V3PlaneRegistration, ApplicationProjectionOrderMemo>();
+
+/**
+ * Delta program S5 (decision row 129): the memoized order of a plane extended by the vertices appended
+ * since it was derived, judging each appended vertex alone. A plane's close vertices, causality index
+ * and graph version grow together, one vertex per admission or local issue, and an appended vertex is a
+ * sink: no admitted vertex depends on it. So the old vertices keep their projected dependencies, their
+ * validation and their antichain verdicts, and the minimum-hash Kahn order of the grown graph is the old
+ * order with each appended vertex inserted at the first position after its last dependency whose digest
+ * is above it (packages/node/formal/projection-order-delta.qnt). Each appended vertex gets the full
+ * derivation's checks of one vertex: its projected dependencies, the compaction graph checks of that
+ * vertex (digest key, canonical domain, kind, scope, nonempty distinct present dependencies) and the
+ * antichain rule over its dependencies, judged with the plane's causality index (projected ancestry is
+ * contained in admitted ancestry, so dependencies unrelated there are unrelated in the projection).
+ * Anything else (a refused memo, a replaced input, a control set that changed, a size that does not
+ * match the appended count, any check failing) answers false and the caller derives in full.
+ * @returns The extended memo, or undefined when the order must be derived in full.
+ */
+function extendApplicationProjectionOrder(
+	registration: V3PlaneRegistration,
+	memo: ApplicationProjectionOrderMemo
+): ApplicationProjectionOrderMemo | undefined {
+	const derived = memo.derived,
+		result = memo.result;
+	if (derived === undefined || !result.ok) return undefined;
+	const index = registration.index,
+		source = registration.closeVertices,
+		controls = registration.controlVertices;
+	const appended = registration.graphVersion - memo.graphVersion;
+	if (
+		memo.payload !== registration.payload ||
+		memo.index !== index ||
+		memo.closeVertices !== source ||
+		memo.controlVertices !== controls ||
+		memo.controlSize !== controls.size ||
+		!NumberIsSafeInteger(appended) ||
+		appended < 1 ||
+		index.size !== memo.indexSize + appended ||
+		source.size !== memo.closeSize + appended
+	)
+		return undefined;
+	const { projected, digests: order, ranks } = derived;
+	const anchorDigest = registration.payload.provenance.anchorDigest;
+	const anchor = ReflectApply(MapPrototypeGet, projected, [anchorDigest]) as EpochVertex | undefined;
+	if (anchor === undefined) return undefined;
+	const digests = index.publishedSince(memo.indexSize);
+	if (digests.length !== appended) return undefined;
+	const resolvedFences = new IntrinsicMap<string, readonly string[]>();
+	for (const digest of digests) {
+		const vertex = ReflectApply(MapPrototypeGet, source, [digest]) as EpochVertex | undefined;
+		if (
+			!isDigestHex(digest) ||
+			vertex === null ||
+			typeof vertex !== "object" ||
+			!ArrayIsArray(vertex.dependencies) ||
+			ReflectApply(MapPrototypeHas, projected, [digest]) ||
+			ReflectApply(SetPrototypeHas, controls, [digest])
+		)
+			return undefined;
+		const dependencies = projectedApplicationDependencies(source, controls, index, vertex.dependencies, resolvedFences);
+		if (dependencies === undefined || dependencies.length === 0) return undefined;
+		const projectedVertex = ObjectFreeze({ ...vertex, dependencies });
+		if (
+			projectedVertex.hash !== digest ||
+			projectedVertex.kind !== "drp-vertex" ||
+			projectedVertex.objectId !== anchor.objectId ||
+			projectedVertex.epoch !== anchor.epoch ||
+			projectedVertex.anchor !== anchorDigest
+		)
+			return undefined;
+		// Its last dependency's position in the order (the anchor precedes every position).
+		let last = -1;
+		for (const dependency of dependencies) {
+			if (dependency === anchorDigest) continue;
+			const position = ReflectApply(MapPrototypeGet, ranks, [dependency]) as number | undefined;
+			if (position === undefined) return undefined;
+			if (position > last) last = position;
+		}
+		for (let left = 0; left < dependencies.length; left++)
+			for (let right = left + 1; right < dependencies.length; right++)
+				if (index.areRelated(dependencies[left] as string, dependencies[right] as string)) return undefined;
+		try {
+			encodeCanonical(projectedVertex);
+		} catch {
+			return undefined;
+		}
+		let at = last + 1;
+		while (at < order.length && (order[at] as string) < digest) at++;
+		order.splice(at, 0, digest);
+		for (let position = at; position < order.length; position++)
+			ReflectApply(MapPrototypeSet, ranks, [order[position] as string, position]);
+		ReflectApply(MapPrototypeSet, projected, [digest, projectedVertex]);
+	}
+	const extended: ApplicationProjectionOrderMemo = {
+		...memo,
+		graphVersion: registration.graphVersion,
+		indexSize: index.size,
+		closeSize: source.size,
+		result: ObjectFreeze({ ok: true, order: ObjectFreeze({ ...result.order, digests: ObjectFreeze([...order]) }) }),
+	};
+	// Debug cross-check (`globalThis.__projectionOrderDeltaCheck`, a function): derive in full as well and
+	// report both; a difference refuses the read.
+	const check = Reflect.get(globalThis, "__projectionOrderDeltaCheck") as unknown;
+	if (typeof check === "function") {
+		const full = deriveApplicationProjectionOrder(registration.payload, source, controls, index);
+		const equal =
+			full !== undefined &&
+			full.order.digests.length === order.length &&
+			full.order.digests.every((digest, position) => digest === order[position]) &&
+			full.order.controlDigests.length === result.order.controlDigests.length &&
+			full.order.controlDigests.every((digest, position) => digest === result.order.controlDigests[position]);
+		(check as (report: unknown) => void)({ equal, appended, size: order.length });
+		if (!equal) throw new Error("PROJECTION_ORDER_DELTA_DIVERGED");
+	}
+	return extended;
+}
 
 /** A fresh frozen copy of a memoized order result: every read returns its own detached arrays. */
 function detachedApplicationProjectionOrder(
@@ -22091,6 +22225,11 @@ export function readV3ApplicationProjectionOrder(
 			memo.controlSize === registration.controlVertices.size
 		)
 			return detachedApplicationProjectionOrder(memo.result);
+		const extended = memo === undefined ? undefined : extendApplicationProjectionOrder(registration, memo);
+		if (extended !== undefined) {
+			applicationProjectionOrderMemo.set(registration, extended);
+			return detachedApplicationProjectionOrder(extended.result);
+		}
 		const projection = deriveApplicationProjectionOrder(
 			registration.payload,
 			registration.closeVertices,
@@ -22101,7 +22240,17 @@ export function readV3ApplicationProjectionOrder(
 			projection === undefined
 				? ObjectFreeze({ ok: false, kind: "graph-rejected", detail: "v3 application order graph is unavailable" })
 				: ObjectFreeze({ ok: true, order: projection.order });
+		const digests = projection === undefined ? undefined : [...projection.order.digests];
 		applicationProjectionOrderMemo.set(registration, {
+			...(projection === undefined || digests === undefined
+				? {}
+				: {
+						derived: {
+							projected: projection.vertices,
+							digests,
+							ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
+						},
+					}),
 			payload: registration.payload,
 			graphVersion: registration.graphVersion,
 			index: registration.index,
