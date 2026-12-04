@@ -19,7 +19,7 @@ import {
 	assertPlainDataState,
 	isAdoptedSharedState,
 } from "../packages/protocol-v3/src/internal/shared-state.js";
-import { readTrustedBlueprintCatalog as readReleasedCatalog } from "./fixtures/blueprint-runtime-profile/released-catalog-validation.js";
+import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 
 // Row 183 (owner decisions #30, #32; standing rule #28): the shared-state runtime profile.
 //   - An older build meets a v6 artifact only through a catalog, and refuses it there (condition 2).
@@ -77,7 +77,7 @@ afterEach(() => {
 
 describe("condition 2: an older build refuses a v6 room", () => {
 	it("the released catalog validator (integration-7 c8, byte for byte) refuses the v6 catalog", () => {
-		const source = readFileSync(join(ROOT, "tests/fixtures/blueprint-runtime-profile/released-catalog-validation.ts"));
+		const source = readFileSync(join(ROOT, "packages/blueprint-catalog/fixtures/released-catalog-validation.ts"));
 		const blob = createHash("sha1").update(`blob ${source.byteLength}\0`).update(source).digest("hex");
 		// git rev-parse 2a793c92e:packages/blueprint-catalog/src/catalog-validation.ts (the same blob at 9e5c9b486, c8).
 		expect(blob).toBe("cd29038d1764c98c4bd30db8e336b23876252bdb");

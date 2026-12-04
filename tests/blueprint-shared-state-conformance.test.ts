@@ -50,7 +50,9 @@ interface Authoring {
 	};
 }
 
-const files = ["examples", "packages", "tests/fixtures"].flatMap((root) => walk(join(ROOT, root)));
+// Shipped catalogs live in examples/ and packages/; authoring sources may also be test fixtures.
+const shippedRoots = ["examples", "packages"];
+const files = [...shippedRoots, "tests/fixtures"].flatMap((root) => walk(join(ROOT, root)));
 const sources = new Map<string, { path: string; authoring: Authoring }>();
 const shipped: { path: string; digest: string; artifactId: string; material: Record<string, Uint8Array> }[] = [];
 for (const path of files) {
@@ -64,7 +66,12 @@ for (const path of files) {
 	const record = value as Record<string, unknown>;
 	if (path.endsWith("blueprint.json") && typeof record.artifactId === "string" && record.conformance !== undefined)
 		sources.set(record.artifactId, { path, authoring: record as unknown as Authoring });
-	if (typeof record.catalogBytes === "string" && typeof record.assets === "object" && record.assets !== null) {
+	if (
+		shippedRoots.some((root) => relative(ROOT, path).startsWith(`${root}/`)) &&
+		typeof record.catalogBytes === "string" &&
+		typeof record.assets === "object" &&
+		record.assets !== null
+	) {
 		const assets = Object.fromEntries(
 			Object.entries(record.assets as Record<string, string>).map(([name, bytes]) => [
 				name,
