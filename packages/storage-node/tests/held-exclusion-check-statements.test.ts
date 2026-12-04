@@ -229,6 +229,30 @@ describe("signing native read: currency proven once per hold", () => {
 		}
 	});
 
+	it("our own write during the hold cannot commit, and drops the hold's proof (count-based)", async () => {
+		if (disabled()) return;
+		const { owner } = await signing();
+		const held = await owner.acquireNativeRead();
+		await held.check();
+		try {
+			// The reservation holds the writer lock: our own store connection's BEGIN IMMEDIATE meets SQLITE_BUSY.
+			// (The reservation's private connection runs only BEGIN IMMEDIATE, its check and ROLLBACK; it never writes.)
+			expect(() => owner.transact(true, () => undefined)).toThrow(/locked|busy/iu);
+			const counts = countStatements();
+			try {
+				await held.check();
+				await held.check();
+				// The write attempt is a currency change for the hold's proof: the next check proves again, once.
+				expect(counts.revision(), "revision statements after our own write attempt").toBe(1);
+			} finally {
+				counts.restore();
+			}
+		} finally {
+			await held.release();
+		}
+		owner.transact(true, () => undefined);
+	});
+
 	it("a foreign incarnation change between holds is refused by the next hold", async () => {
 		const { file, owner } = await signing();
 		const first = await owner.acquireNativeRead();
