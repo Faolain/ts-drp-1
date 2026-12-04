@@ -57,7 +57,7 @@ const append = (sequence: number, digestSeed = sequence, scope: AnchorScope = ma
 });
 /** The room host's journal file (the host's private filesystem address, sha256 of family and name). */
 function journalFile(root: string, name: string): string {
-	return join(root, `${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite`);
+	return join(root, `${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`);
 }
 /** Rows a separate connection sees committed right now. */
 function committedRows(filename: string): number {
@@ -129,6 +129,33 @@ describe("the room host's journal commits off the JS thread", () => {
 	});
 });
 
+describe("rule C1: an idle connection's close failure surfaces at store close", () => {
+	test("inline and through the worker, the store's close rejects with the native close failure", async () => {
+		const root = await directory("c1");
+		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+		const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, "remote.sqlite") });
+		for (const store of [inline, remote]) {
+			must(await store.installGenesis(material.install));
+			// A clean release keeps the reservation's private connection idle (row 121); close must close it.
+			await (await store.acquireNativeReadReservation(selector)).release();
+		}
+		const original = DatabaseSync.prototype.close;
+		DatabaseSync.prototype.close = function (this: DatabaseSync): void {
+			DatabaseSync.prototype.close = original;
+			throw new Error("controlled native close failure");
+		};
+		try {
+			await expect(inline.close()).rejects.toThrow("controlled native close failure");
+		} finally {
+			DatabaseSync.prototype.close = original;
+		}
+		await armDurableHostFault("close", "closeFails");
+		const closing = remote.close();
+		expect(remote.close()).toBe(closing); // one stable close promise
+		await expect(closing).rejects.toThrow("controlled native close failure");
+	});
+});
+
 describe("worker death resolves by operation identity", () => {
 	for (const point of ["before", "mid", "afterCommit", "terminate"] as const) {
 		test(`killed ${point === "terminate" ? "by terminate during a slow commit" : point}: the acked move survives, the unknown move lands exactly once`, async () => {
@@ -150,7 +177,8 @@ describe("worker death resolves by operation identity", () => {
 			await expect(unknown).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
 			// The dead worker's stores are poisoned: no later call pretends to know.
 			await expect(journal.readRetirementImage(selector)).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
-			await expect(journal.close()).resolves.toBeUndefined(); // close never rejects
+			// A close on a dead worker's store has an unknown outcome too (model: closeDiesWithWorkerRejectsTest).
+			await expect(journal.close()).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
 			// Recovery by identity: reopen (a new worker) and re-append B. It lands exactly once: fresh if the
 			// commit never happened, idempotent if it did.
 			const reopened = await roomJournal(root, "room", "reopen");

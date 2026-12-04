@@ -304,12 +304,15 @@ class DurableHost {
 			};
 		const turn = this.turns.has(handle),
 			close = this.closes.has(handle);
+		let closing: Promise<undefined> | undefined;
 		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
 			const owner = home();
 			const self = owner !== undefined && this === owner;
 			const rowsState = self ? host.rowsStates.get(owner) : undefined;
 			const send = (): Promise<unknown> => host.invoke(handle, self, rowsState, args);
-			if (close) return send().then(() => undefined, () => undefined); // close never rejects
+			// Close is one stable promise per store; a native close failure (an idle connection's,
+			// rule C1) crosses as the close reply's error and rejects it, as the inline store's close does.
+			if (close) return (closing ??= send().then(() => undefined));
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(send);

@@ -28,7 +28,8 @@ export type DurableFaultPoint =
 	| "before" // the worker thread exits when the operation's message arrives
 	| "mid" // the worker thread exits on the first write statement inside the operation's transaction
 	| "afterCommit" // the worker thread exits after the operation settled, before its reply is posted
-	| "slowCommit"; // the worker thread spins `ms` before each COMMIT of the operation
+	| "slowCommit" // the worker thread spins `ms` before each COMMIT of the operation
+	| "closeFails"; // the operation's first native connection close throws (rule C1's idle-connection close failure)
 
 export type HostMessage =
 	| Readonly<{ t: "hello"; s: string; v: number }>

@@ -177,6 +177,14 @@ function start(): void {
 		if (fault.point === "before") process.exit(70);
 		if (fault.point === "mid") midArmed = true;
 		if (fault.point === "slowCommit") slowMs = fault.ms;
+		if (fault.point === "closeFails") {
+			const close = DatabaseSync.prototype.close;
+			DatabaseSync.prototype.close = function (this: DatabaseSync): void {
+				DatabaseSync.prototype.close = close;
+				// The connection stays open (leaked to the test worker's teardown); only the failure is reported.
+				throw new Error("controlled native close failure");
+			};
+		}
 		return fault.point;
 	};
 
@@ -196,7 +204,7 @@ function start(): void {
 					if (TURN_METHODS.has(name)) turnMembers.push(member);
 				}
 				if (facade.readRetirementImage !== undefined) kinds.set(facade.readRetirementImage, "readImage");
-				kinds.set(facade.acquireRetirementControl, "acquireControl");
+				if (facade.acquireRetirementControl !== undefined) kinds.set(facade.acquireRetirementControl, "acquireControl");
 				return {
 					late: () => {
 						const turns = turnMembers.map((member) => byFn.get(member)).filter((handle): handle is number => handle !== undefined);
