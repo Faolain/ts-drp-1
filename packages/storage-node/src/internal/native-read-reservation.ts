@@ -58,7 +58,9 @@ function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> 
  * is reused only while the path still names the file it opened (device and inode, checked before and
  * after its open, as the signing database does); otherwise it is closed and the original fresh open
  * runs, which refuses a lost store exactly as before. Session-bound owners keep the fresh open per
- * acquisition, so the session's native handle accounting is unchanged. An owner that does not opt in
+ * acquisition: an idle connection is a session native handle, which would hold a slot of the account's
+ * bounded handle capacity while no reservation is held, or else go unaccounted
+ * (formal/native-read-reservation-session-reuse.qnt). An owner that does not opt in
  * keeps the original contract: release closes the private connection, and a native close failure is
  * that release's rejection. For an opted-in owner, the close (and any failure of it) moves to the
  * owner's close() or to the acquisition that finds the path names another file.

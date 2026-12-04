@@ -1310,7 +1310,11 @@ export function createNodeDurableLiveJournalStore(
 		poisoned = true;
 		snapshotValidation.release();
 	};
-	const readReservations = new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session);
+	// Without a disposable session it reuses its idle private connection across acquisitions instead of opening one
+	// per move (delta program C1, formal/native-read-reservation-session-reuse.qnt); a session-bound owner opens fresh.
+	const readReservations = new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session, {
+		keepIdle: true,
+	});
 	// Opaque identities carry no native handle or byte payload. Probes may outlive
 	// release without retaining any ended reservation or image through WeakRef's
 	// same-job keep-alive semantics (SQLite reads can all join synchronously).
