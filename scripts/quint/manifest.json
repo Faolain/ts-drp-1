@@ -11378,12 +11378,16 @@
 					"step": "step",
 					"tests": [
 						"fixPureTest",
-						"fixMutateFallsBackTest",
+						"fixMutateRefusedTest",
 						"fixRetainTest",
 						"fixUnstableTest",
 						"fixOversizeTest",
+						"fixIntrospectTest",
+						"fixDupIdentityTest",
 						"cloneWorkTest",
 						"unfrozenMutatedRefusedTest",
+						"unfrozenCloneTest",
+						"keepAliasTest",
 						"keepReducerNodeTest",
 						"trustUnbrandedTest",
 						"staleSizeTest"
@@ -11397,9 +11401,12 @@
 							],
 							"witnesses": [
 								"sharedTwice",
-								"mutateFellBack",
+								"mutateRefused",
 								"retainedHarmless",
-								"oversizeRefused"
+								"oversizeRefused",
+								"introspected",
+								"dupCopied",
+								"identityChecked"
 							]
 						},
 						{
@@ -11414,6 +11421,20 @@
 							"init": "initUnfrozen",
 							"invariants": [
 								"isolation"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozenClone",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepAlias",
+							"invariants": [
+								"resultEqualsClone"
 							]
 						},
 						{

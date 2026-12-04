@@ -1,25 +1,37 @@
-// Row 183 (owner decision #29): an opted-in blueprint reducer takes the library's held state frozen, instead of a
-// whole-state clone, and the library adopts what it returns by copying only the nodes the reducer made
-// (proposed, not built: owner decision pending on the design note's section 5 options; design note
+// Row 183 (owner decisions #29 and #30): a blueprint declared under the shared-state runtime profile (b1, in the
+// governed blueprint artifact profile) takes the library's held state frozen, instead of a whole-state clone, and the
+// library adopts what it returns by copying only the nodes the reducer made (b2 entry point; design note
 // .logs/realtime-resume-2026-11-10/delta-program/design/reducer-clone.md).
 //
 // The state is two subtrees, a and b (small integers standing for their canonical values). An operation is applied by
-// a reducer of one of five behaviours, chosen per call:
-//   pure    - returns a new a' = a + v and shares b (the honest, non-mutating reducer);
-//   mutate  - writes a := a + v into its input, then returns that input (a mutating reducer);
-//   retain  - like pure, but keeps a reference to the a' node it returned and later writes through it;
-//   unstable- returns an a' node whose reads differ (a getter or Proxy): the first read gives a + v, later reads a + 2v;
-//   oversize- returns a state whose canonical size is over the limit (the clone's decode refuses it).
-// The reference is today's clone path: the reducer gets a fresh copy, the library keeps a canonical copy of what it
-// returned (read once), and an over-limit state is refused. The shared path (fix):
-//   - the input is the held state, frozen: a write throws, and a throwing call is re-run on the clone path;
+// a reducer of one of eight behaviours, chosen per call:
+//   pure      - returns a new a' = a + v and shares b (the honest, non-mutating reducer);
+//   mutate    - writes a := a + v into its input, then returns that input (a mutating reducer);
+//   retain    - like pure, but keeps a reference to the a' node it returned and later writes through it;
+//   unstable  - returns an a' node whose reads differ (a getter or Proxy): the first read gives a + v, later reads a + 2v;
+//   oversize  - returns a state whose canonical size is over the limit (the clone's decode refuses it);
+//   introspect- branches on whether its input is frozen (a write caught in try/catch): a + v if frozen, else a + 2v;
+//   dup       - returns one new node N in both positions (a' = b' = N);
+//   identity  - branches on whether its input's two subtrees are one object: a + 2v if they are, else a + v.
+//
+// The reference is the clone path under the same runtime profile: the reducer gets a fresh copy, frozen (the profile
+// freezes the input on every path), the library keeps a canonical copy of what it returned (read once, so a node held
+// twice comes back as two nodes), and an over-limit state or a throwing reducer is refused. The shared path (fix):
+//   - the input is the held state, frozen: a write throws and the reducer is refused, as on the clone path;
 //   - adoption copies every node the reducer made (read once) and keeps branded library nodes as they are;
+//   - a node that the result holds in two positions is copied for the second one (the held state is always a tree);
 //   - the size limit is checked on sizes computed for the new nodes and cached for the kept ones.
+// So a reducer that branches on frozenness or on node identity sees the same input on every path and every peer:
+// the profile leaves it nothing to observe.
 //
 // Modes (mutants):
 //   fix             - as above.
 //   clone           - the pre-#29 rule: both clones every call. Safe; violates workBounded.
 //   unfrozen        - the held state is handed over unfrozen: a mutating reducer changes it (violates isolation).
+//   unfrozenClone   - the clone path does not freeze its copy for a shared-profile blueprint (the profile is not applied
+//                     on every path): an introspecting reducer answers differently there (violates resultEqualsClone).
+//   keepAlias       - adoption keeps a node the result holds twice: an identity-branching reducer then answers
+//                     differently from a peer that decoded the same state (violates resultEqualsClone).
 //   keepReducerNode - adoption keeps the reducer's own new node instead of copying it (violates isolation: a
 //                     retained write later changes the held state).
 //   trustUnbranded  - adoption treats an unbranded node as already adopted, so an unstable node is kept and read
@@ -30,8 +42,7 @@
 // Invariants:
 //   resultEqualsClone - the shared path's held state and refusals equal the clone path's after every step;
 //   isolation         - the shared path's held state changes only when a call commits its adopted result;
-//   workBounded       - copy work per call is at most the nodes the reducer made (1) plus a clone fallback when the
-//                       reducer threw on the frozen input (2 subtrees).
+//   workBounded       - copy work per call is at most the nodes the reducer made (1, or 2 when one is held twice).
 module reducerSharedState {
   pure val LIMIT = 6
   pure val VS = Set(1, 2)
@@ -45,6 +56,7 @@ module reducerSharedState {
   var shA: int
   var shB: int
   var shRefused: int
+  var shAliased: bool          // the held state holds one node in both positions
   var committedA: int          // what the shared path last committed (isolation)
   var committedB: int
   // A retained reference from an earlier call: "none", "reducer" (the reducer's own node), "held" (a library node).
@@ -61,42 +73,52 @@ module reducerSharedState {
   pure def stateSize(a: int, b: int): int = a + b
 
   action initWith(m: str): bool = all {
-    mode' = m, refA' = 1, refB' = 1, refRefused' = 0, shA' = 1, shB' = 1, shRefused' = 0, committedA' = 1,
-    committedB' = 1, retained' = "none", unstableKept' = false, unstableV' = 0, work' = 0, budget' = 0, calls' = 0,
-    lastBehaviour' = "none",
+    mode' = m, refA' = 1, refB' = 1, refRefused' = 0, shA' = 1, shB' = 1, shRefused' = 0, shAliased' = false,
+    committedA' = 1, committedB' = 1, retained' = "none", unstableKept' = false, unstableV' = 0, work' = 0,
+    budget' = 0, calls' = 0, lastBehaviour' = "none",
   }
   action init = initWith("fix")
   action initClone = initWith("clone")
   action initUnfrozen = initWith("unfrozen")
+  action initUnfrozenClone = initWith("unfrozenClone")
+  action initKeepAlias = initWith("keepAlias")
   action initKeepReducerNode = initWith("keepReducerNode")
   action initTrustUnbranded = initWith("trustUnbranded")
   action initStaleSize = initWith("staleSize")
 
   action callWith(behaviour: str, v: int): bool = {
-    // Clone path: the reducer's answer from a copy, read once, refused over the limit.
-    val outA = if (behaviour == "oversize") refA + LIMIT else refA + v
-    val refOver = stateSize(outA, refB) > LIMIT
+    // Clone path: the reducer's answer from a frozen copy (unless the unfrozenClone mutant), read once.
+    val refFrozen = mode != "unfrozenClone"
+    val refThrows = behaviour == "mutate" and refFrozen
+    val refOutA = if (behaviour == "oversize") refA + LIMIT
+                  else if (behaviour == "introspect" and not(refFrozen)) refA + 2 * v
+                  else refA + v
+    val refOutB = if (behaviour == "dup") refOutA else refB
+    val refOver = refThrows or stateSize(refOutA, refOutB) > LIMIT
     // Shared path.
-    val frozen = mode != "unfrozen"
-    // A mutating reducer throws on a frozen input, and the call re-runs on the clone path (same answer as the
-    // reference). Unfrozen, its write lands in the held state before it returns.
-    val fellBack = behaviour == "mutate" and frozen
-    val shOutA = if (behaviour == "oversize") shA + LIMIT else shA + v
-    // staleSize: the limit check uses the cached (old) size of subtree a.
-    val checkedSize = if (mode == "staleSize") stateSize(shA, shB) else stateSize(shOutA, shB)
-    val shOver = checkedSize > LIMIT
-    val copied = if (mode == "clone" or fellBack) 2 else 1
+    val shFrozen = mode != "unfrozen"
+    val shThrows = behaviour == "mutate" and shFrozen
+    val shOutA = if (behaviour == "oversize") shA + LIMIT
+                 else if (behaviour == "introspect" and not(shFrozen)) shA + 2 * v
+                 else if (behaviour == "identity" and shAliased) shA + 2 * v
+                 else shA + v
+    val shOutB = if (behaviour == "dup") shOutA else shB
+    // staleSize: the limit check uses the cached (old) sizes of the subtrees the reducer replaced.
+    val checkedSize = if (mode == "staleSize") stateSize(shA, shB) else stateSize(shOutA, shOutB)
+    val shOver = shThrows or checkedSize > LIMIT
+    val copied = if (mode == "clone") 2 else if (behaviour == "dup" and mode != "keepAlias") 2 else 1
     all {
       calls < 4,
-      refA' = if (refOver) refA else outA,
-      refB' = refB,
+      refA' = if (refOver) refA else refOutA,
+      refB' = if (refOver) refB else refOutB,
       refRefused' = refRefused + (if (refOver) 1 else 0),
-      // Unfrozen + mutate: the held a is written during the call; the commit then keeps it (no clone of input).
-      shA' = if (shOver) (if (behaviour == "mutate" and not(frozen)) shOutA else shA) else shOutA,
-      shB' = shB,
+      // Unfrozen + mutate: the held a is written during the call, before the result is judged.
+      shA' = if (shOver) (if (behaviour == "mutate" and not(shFrozen)) shOutA else shA) else shOutA,
+      shB' = if (shOver) shB else shOutB,
       shRefused' = shRefused + (if (shOver) 1 else 0),
+      shAliased' = if (shOver) shAliased else (behaviour == "dup" and mode == "keepAlias"),
       committedA' = if (shOver) committedA else shOutA,
-      committedB' = shB,
+      committedB' = if (shOver) committedB else shOutB,
       // The retained reference after this call.
       retained' = if (behaviour == "retain" and not(shOver))
                     (if (mode == "keepReducerNode") "held" else "reducer")
@@ -104,14 +126,14 @@ module reducerSharedState {
       unstableKept' = (behaviour == "unstable" and mode == "trustUnbranded" and not(shOver)),
       unstableV' = v,
       work' = work + copied,
-      budget' = budget + (if (fellBack) 2 else 1),
+      budget' = budget + (if (behaviour == "dup") 2 else 1),
       calls' = calls + 1,
       lastBehaviour' = behaviour,
       mode' = mode,
     }
   }
   action call = {
-    nondet b = Set("pure", "mutate", "retain", "unstable", "oversize").oneOf()
+    nondet b = Set("pure", "mutate", "retain", "unstable", "oversize", "introspect", "dup", "identity").oneOf()
     nondet v = VS.oneOf()
     callWith(b, v)
   }
@@ -123,16 +145,16 @@ module reducerSharedState {
     shA' = if (retained == "held") shA + w else if (unstableKept) shA + unstableV else shA,
     retained' = "none", unstableKept' = false,
     mode' = mode, refA' = refA, refB' = refB, refRefused' = refRefused, shB' = shB, shRefused' = shRefused,
-    committedA' = committedA, committedB' = committedB, unstableV' = unstableV, work' = work, budget' = budget,
-    calls' = calls, lastBehaviour' = "later",
+    shAliased' = shAliased, committedA' = committedA, committedB' = committedB, unstableV' = unstableV,
+    work' = work, budget' = budget, calls' = calls, lastBehaviour' = "later",
   }
   action later = { nondet w = VS.oneOf() laterWith(w) }
 
   action stutter = all {
     mode' = mode, refA' = refA, refB' = refB, refRefused' = refRefused, shA' = shA, shB' = shB,
-    shRefused' = shRefused, committedA' = committedA, committedB' = committedB, retained' = retained,
-    unstableKept' = unstableKept, unstableV' = unstableV, work' = work, budget' = budget, calls' = calls,
-    lastBehaviour' = lastBehaviour,
+    shRefused' = shRefused, shAliased' = shAliased, committedA' = committedA, committedB' = committedB,
+    retained' = retained, unstableKept' = unstableKept, unstableV' = unstableV, work' = work, budget' = budget,
+    calls' = calls, lastBehaviour' = lastBehaviour,
   }
   action step = any { call, later, stutter }
 
@@ -143,19 +165,29 @@ module reducerSharedState {
 
   // Witnesses (fix mode).
   val sharedTwice = calls >= 2 and work == calls
-  val mutateFellBack = lastBehaviour == "mutate" and work >= calls + 1
+  val mutateRefused = lastBehaviour == "mutate" and shRefused >= 1
   val retainedHarmless = lastBehaviour == "later" and calls >= 1
   val oversizeRefused = shRefused >= 1
+  val introspected = lastBehaviour == "introspect" and calls >= 1
+  val dupCopied = lastBehaviour == "dup" and shA == shB and shA > 1 and not(shAliased)
+  val identityChecked = lastBehaviour == "identity" and calls >= 2
 
   run fixPureTest = init.then(callWith("pure", 1)).then(callWith("pure", 2))
     .expect(safety and work == 2 and shA == 4)
-  run fixMutateFallsBackTest = init.then(callWith("mutate", 1)).expect(safety and work == 2 and shA == 2)
+  run fixMutateRefusedTest = init.then(callWith("mutate", 1))
+    .expect(safety and work == 1 and shA == 1 and shRefused == 1)
   run fixRetainTest = init.then(callWith("retain", 1)).then(laterWith(2)).expect(safety and shA == 2)
   run fixUnstableTest = init.then(callWith("unstable", 1)).expect(safety and shA == 2 and not(unstableKept))
   run fixOversizeTest = init.then(callWith("oversize", 1)).expect(safety and shRefused == 1 and shA == 1)
+  run fixIntrospectTest = init.then(callWith("introspect", 1)).expect(safety and shA == 2)
+  run fixDupIdentityTest = init.then(callWith("dup", 1)).then(callWith("identity", 1))
+    .expect(safety and shA == 3 and shB == 2 and not(shAliased) and work == 3)
   run cloneWorkTest = initClone.then(callWith("pure", 1)).expect(resultEqualsClone and not(workBounded))
   run unfrozenMutatedRefusedTest = initUnfrozen.then(callWith("pure", 2)).then(callWith("pure", 2))
     .then(callWith("mutate", 2)).expect(not(isolation))
+  run unfrozenCloneTest = initUnfrozenClone.then(callWith("introspect", 1)).expect(not(resultEqualsClone))
+  run keepAliasTest = initKeepAlias.then(callWith("dup", 1)).then(callWith("identity", 1))
+    .expect(not(resultEqualsClone))
   run keepReducerNodeTest = initKeepReducerNode.then(callWith("retain", 1)).then(laterWith(2)).expect(not(isolation))
   run trustUnbrandedTest = initTrustUnbranded.then(callWith("unstable", 1)).then(laterWith(1))
     .expect(not(resultEqualsClone))
