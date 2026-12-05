@@ -1,0 +1,23 @@
+{
+	"schemaVersion": "ts-drp-protocol-v3-freeze-successor-profile-v3",
+	"rootCheckers": [
+		{
+			"id": "protocol-v2-root",
+			"checker": "packages/protocol-v2/scripts/check-protocol-freeze.mjs",
+			"checkerObject": "1a744b835353876672a55acbe6da4a8116c1c49f",
+			"checkerSha256": "743fb7133ee7662253ffc7d1357c906e411176a6a144f694078d5e21743a06d8",
+			"base": "HEAD",
+			"environment": "PROTOCOL_FREEZE_REPOSITORY_ROOT",
+			"stdout": "protocol freeze policy passed (<head>..working-tree)\n"
+		},
+		{
+			"id": "protocol-v3-root",
+			"checker": "packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs",
+			"checkerObject": "f67e6409e915d9b16dbe80788d699be2d0036933",
+			"checkerSha256": "c78b83063490e8b6e2ffe510cbf28d3168940b28df63037488c206ef26016ece",
+			"base": "HEAD",
+			"environment": "PROTOCOL_V3_FREEZE_REPOSITORY_ROOT",
+			"stdout": "protocol-v3 freeze policy passed (<head>..working-tree)\n"
+		}
+	]
+}

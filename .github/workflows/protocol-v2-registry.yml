@@ -1,0 +1,33 @@
+name: Protocol v2 registry change control
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  registry-version:
+    # Keep the established status-check identity while strengthening its implementation.
+    name: Require protocol-v2 registryVersion bump
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the governed protocol-v2 registry freeze
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs
+          POLICY: packages/protocol-v2/conformance/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json
+        run: |
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v2-registry.yml "$CHECKER" "$POLICY"
+          node "$CHECKER" HEAD

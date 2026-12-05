@@ -1,0 +1,60 @@
+{
+	"profileId": "blueprint-work-budget-v1",
+	"blueprintDigestDomain": "ts-drp/blueprint-admission/v3",
+	"implementationModule": "../packages/protocol-v3/src/public.ts",
+	"controlledModule": "tests/fixtures/phase-0p2-v3/controlled-blueprint-operation-budget.ts",
+	"conformanceDirectory": "../packages/protocol-v3/conformance/blueprint-operation-budget-v1",
+	"workflow": ".github/workflows/protocol-v3-blueprint-operation-budget.yml",
+	"operationLimit": 100,
+	"privateKeySeedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+	"vertex": {
+		"anchor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"author": "phase-0p2-author",
+		"authorSequence": 7,
+		"dependencies": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+		"epoch": 11,
+		"logicalTime": 19,
+		"objectId": "phase-0p2-object"
+	},
+	"protectedArtifactSha256": {
+		"packages/protocol-v3/registry/registry-v1.json": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e",
+		"packages/protocol-v3/registry/registry-v1.schema.json": "e5c6f80f4e2229075b90dae514368f712ed106a618c509ec0dc995837eb56e29",
+		"packages/protocol-v3/conformance/vectors/registry-v1.json": "8b84504ae98b37beae2d91ef8fa29f9a61299a236d32a12b63f24cb2757da741",
+		"packages/protocol-v3/conformance/regenerated-reference/reference.mjs": "0a7b199eec2f1a950d4b91d9041e382f02983e2d601a530de60e7311309ce84a",
+		"packages/protocol-v3/conformance/freeze-policy-v3.json": "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
+		"packages/protocol-v3/supplements/blueprint-work-budget-v1/freeze-policy.json": "ab7f3d27efcb52023e11493a97706166b3589d0ba65840d424f58a13e51ae198",
+		"packages/protocol-v2/registry/field-registry.json": "8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964",
+		"packages/protocol-v2/tests/fixtures/golden-vectors/registry-v5.json": "d1736af86e2fcfeaf169a5b7a3965ecc485825c0debde82799d84b2981ce8f21",
+		"packages/protocol-v2/conformance/ahe-reference/src/protocol.js": "8681b6d1ad9b68d2fb12170aa804bf76a0f24c9345748dc32c269275b73f4b92",
+		"packages/protocol-v2/conformance/freeze-policy.json": "f2ae307ce29a01da4e325e5b5f79900eb1750c30dcd88826a9d09b4ea4839de3"
+	},
+	"budgetedPackage": {
+		"kind": "drp-blueprint-admission-package",
+		"protocolMajor": 3,
+		"schemaVersion": 1,
+		"implementation": {
+			"artifactDigest": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+			"artifactId": "@example/phase-0p2-blueprint@1.0.0",
+			"runtimeProfile": "ecmascript-2024-sync-v1"
+		},
+		"manifest": {
+			"schemaVersion": 2,
+			"operationDiscriminator": "action",
+			"workBudgetProfile": "blueprint-work-budget-v1",
+			"operations": [
+				{
+					"name": "append",
+					"argumentSchema": {
+						"kind": "closed-record",
+						"fields": [
+							{ "name": "nested", "required": false, "type": "canonical-object" },
+							{ "name": "requestOrdinal", "required": false, "type": "safe-integer" },
+							{ "name": "value", "required": false, "type": "string" }
+						]
+					},
+					"maxCanonicalOperationBytes": 100
+				}
+			]
+		}
+	}
+}
