@@ -89,7 +89,7 @@ module durableBirthGate {
     } else all { image' = img, birth' = birth, control' = control, bornImage' = bornImage, keepFlags },
   }
   // A journal write (another flow's append): at once when free, else parked behind the hold.
-  action append = all {
+  action journalAppend = all {
     image < MAXV, not(appendParked),
     if (held) all { appendParked' = true, image' = image } else all { appendParked' = false, image' = image + 1 },
     mode' = mode, held' = held, holds' = holds, control' = control, bornImage' = bornImage, birth' = birth,
@@ -114,7 +114,13 @@ module durableBirthGate {
     } else commitBirth(true),
   }
 
-  action step = any { flowAcquire, flowRelease, append, birthRead, birthWrite }
+  // Nothing moves (the run's flows are over): keeps every bounded run enabled for the verifier.
+  action stutter = all {
+    mode' = mode, held' = held, holds' = holds, image' = image, control' = control, bornImage' = bornImage, birth' = birth,
+    readImage' = readImage, appendParked' = appendParked, keepFlags,
+  }
+
+  action step = any { flowAcquire, flowRelease, journalAppend, birthRead, birthWrite, stutter }
 
   val workerNeverSleeps = not(slept)
   val noWriteUnderHold = not(underHold)
@@ -128,10 +134,10 @@ module durableBirthGate {
   run freeBirthAtOnceTest = init.then(birthRead).then(birthWrite).expect(control == 1 and bornImage == 0 and safety)
   run parkedBirthAfterRollbackTest = init.then(flowAcquire).then(birthRead).then(birthWrite).then(flowRelease)
     .expect(control == 1 and birth == "done" and not(held) and safety)
-  run parkedBehindAppendStaleTest = init.then(flowAcquire).then(birthRead).then(append).then(birthWrite).then(flowRelease)
+  run parkedBehindAppendStaleTest = init.then(flowAcquire).then(birthRead).then(journalAppend).then(birthWrite).then(flowRelease)
     .expect(control == 0 and birth == "stale" and image == 1 and safety)
   run sleepBehindHoldTest = initSleep.then(flowAcquire).then(birthRead).then(birthWrite)
     .expect(not(workerNeverSleeps) and not(birthNotRefusedByHold))
-  run noRecheckBornOverChangedImageTest = initNoRecheck.then(flowAcquire).then(birthRead).then(append).then(birthWrite)
+  run noRecheckBornOverChangedImageTest = initNoRecheck.then(flowAcquire).then(birthRead).then(journalAppend).then(birthWrite)
     .then(flowRelease).expect(not(bornOverReadImage))
 }

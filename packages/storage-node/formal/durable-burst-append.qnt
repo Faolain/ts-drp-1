@@ -83,7 +83,13 @@ module durableBurstAppend {
     mode' = mode, kind' = kind, staged' = staged, durable' = durable, acked' = acked, outcome' = outcome, settled' = settled,
   }
 
-  action step = any { stageNext, commitBatch, crash }
+  // Nothing moves (the call settled or the worker died): keeps every bounded run enabled for the verifier.
+  action stutter = all {
+    mode' = mode, kind' = kind, staged' = staged, durable' = durable, stagedRow' = stagedRow, acked' = acked,
+    outcome' = outcome, settled' = settled, crashed' = crashed,
+  }
+
+  action step = any { stageNext, commitBatch, crash, stutter }
 
   val batchedEqualsPerRow = settled implies ROWS.forall(i =>
     outcome.get(i) == reference(kind.get(i)) and durable.get(i) == (kind.get(i) == "valid"))
