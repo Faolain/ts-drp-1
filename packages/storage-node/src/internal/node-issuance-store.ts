@@ -95,6 +95,7 @@ import {
 	issuanceRetirementImageBound,
 	issuanceRetirementRefusal,
 	issuanceRetirementRowFact,
+	issuanceRetirementRowFactsByRow,
 	type IssuanceRetirementRowFact,
 	issuanceRetirementTransitionRows,
 	issuanceRetirementTransitionPlanBefore,
@@ -108,6 +109,7 @@ import {
 	assertSettlementExpiryPublicationExclusive,
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
+	withIssuanceRetirementRowFacts,
 } from "@ts-drp/issuance-store/maintenance";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import { statSync } from "node:fs";
@@ -916,6 +918,19 @@ function retirementRows(
 		}),
 	};
 }
+/** One read transaction's retirement view (NodeDurableIssuanceStore #retirementSnapshot). */
+type RetirementSnapshot = Readonly<{
+	rows: IssuanceRetirementRows;
+	image: ReturnType<typeof issuanceRetirementImage>;
+	/** The census facts of `rows`, in image order. */
+	facts: readonly IssuanceRetirementRowFact[];
+	control: DurableIssuanceRetirementControl | null;
+	/** The control's stored record (its exact encoding), or null without one. */
+	controlBytes: Uint8Array | null;
+	/** The connection revision read inside the same read transaction (sqlite-revision.ts). */
+	revision: string;
+	connection: DatabaseSync;
+}>;
 function assertRetirementRow(
 	database: DatabaseSync,
 	scope: DurableIssueScope,
@@ -1506,6 +1521,7 @@ class NodeIssuanceImplementation {
 				active: null,
 				completed: null,
 			};
+			const bornBytes = encodeIssuanceRetirementControl(born);
 			const contended = this.#writerFree("issuance retirement birth failed");
 			if (contended !== undefined) await contended;
 			let began = false;
@@ -1521,7 +1537,7 @@ class NodeIssuanceImplementation {
 					throw issuanceRetirementRefusal("issuance retirement birth stale");
 				configuredStatement(this.#database, "INSERT INTO retirement_controls(object_id,record) VALUES(?,?)").run(
 					objectId,
-					encodeIssuanceRetirementControl(born)
+					bornBytes
 				);
 				this.#database.exec("COMMIT");
 				began = false;
@@ -1535,11 +1551,8 @@ class NodeIssuanceImplementation {
 				}
 				const observed = this.#retirementSnapshot(objectId);
 				if (
-					!observed.control ||
-					!issuanceRetirementBytesEqual(
-						encodeIssuanceRetirementControl(observed.control),
-						encodeIssuanceRetirementControl(born)
-					) ||
+					observed.controlBytes === null ||
+					!issuanceRetirementBytesEqual(observed.controlBytes, bornBytes) ||
 					observed.image.imageDigest !== snapshot.image.imageDigest
 				)
 					throw error;
@@ -1548,6 +1561,10 @@ class NodeIssuanceImplementation {
 		}
 		const control = snapshot.control as DurableIssuanceRetirementControl;
 		const captured = snapshot.image;
+		const capturedControlBytes = snapshot.controlBytes as Uint8Array;
+		// The snapshot's rows never leave this closure and are never mutated (every transition function is pure), so
+		// their census facts stand for them by identity in every image the transition computes.
+		const byRow = issuanceRetirementRowFactsByRow(snapshot.rows, snapshot.facts);
 		// Native SQLite CAS is synchronous; the capability keeps async delivery.
 		return createIssuanceRetirementControlRead(control, captured, async (next, p) => {
 			{
@@ -1557,8 +1574,13 @@ class NodeIssuanceImplementation {
 			this.#assertAvailable();
 			// The expected target is a pure function of the captured snapshot: computed in its own
 			// slice, before the writer is taken (the CAS below rechecks the source against it).
-			const expectedRows = issuanceRetirementTransitionRows(control, next, snapshot.rows);
-			const expectedImage = issuanceRetirementImage(expectedRows, objectId);
+			// An unchanged target is the snapshot's own rows, whose image was captured with them.
+			const expectedRows = withIssuanceRetirementRowFacts(byRow, () =>
+				issuanceRetirementTransitionRows(control, next, snapshot.rows));
+			const expectedImage = expectedRows === snapshot.rows ? captured
+				: withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(expectedRows, objectId));
+			// Encoded once where the original first encoded it (the control write), then reused by the readback.
+			let nextBytes: Uint8Array | undefined;
 			{
 				const turn = backgroundCheckpoint();
 				if (turn !== undefined) await turn;
@@ -1571,24 +1593,43 @@ class NodeIssuanceImplementation {
 			try {
 				beginWriteTransaction(this.#database);
 				began = true;
-				const current = readRetirementControl(this.#database, objectId);
-				const rowFacts: IssuanceRetirementRowFact[] = [];
-				const rows = retirementRows(this.#database, objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts);
-				if (
-					!current ||
-					!issuanceRetirementBytesEqual(
-						encodeIssuanceRetirementControl(current),
-						encodeIssuanceRetirementControl(control)
-					) ||
-					issuanceRetirementImage(rows, objectId, rowFacts).imageDigest !== captured.imageDigest
-				)
+				const currentRecord = readRetirementControlRecord(this.#database, objectId);
+				const current = currentRecord?.control ?? null;
+				// The connection revision equal to the snapshot's, on the same connection, proves no row (and no
+				// control) changed since: the rows are the snapshot's and the target is the expected one
+				// (formal/issuance-retirement-transition-proof.qnt). Otherwise the rows are read again, as before;
+				// TS_DRP_DEBUG_QUOTE_STATE=1 always reads them and refuses a proof they contradict.
+				const proven = snapshot.connection === this.#database && connectionRevision(this.#database) === snapshot.revision;
+				const debug = ownWriteImageDebug();
+				let rows = snapshot.rows;
+				let sourceStale = false;
+				if (!proven || debug) {
+					const rowFacts: IssuanceRetirementRowFact[] = [];
+					rows = retirementRows(this.#database, objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts);
+					issuanceRetirementRowFactsByRow(rows, rowFacts, byRow);
+					sourceStale = issuanceRetirementImage(rows, objectId, rowFacts).imageDigest !== captured.imageDigest;
+					if (proven && sourceStale) throw new Error("ISSUANCE_RETIREMENT_REVISION_DIVERGED");
+				}
+				// Decoding refuses unless the stored record is the control's encoding: equal bytes are equal encodings.
+				if (!currentRecord || !issuanceRetirementBytesEqual(currentRecord.bytes, capturedControlBytes) || sourceStale)
 					throw issuanceRetirementRefusal("issuance retirement source stale");
-				if (p) assertIssuanceRetirementPreparationRows(current, p, rows);
-				const targetRows = issuanceRetirementTransitionRows(current, next, rows);
-				if (issuanceRetirementImage(targetRows, objectId).imageDigest !== expectedImage.imageDigest)
+				const live = current as DurableIssuanceRetirementControl;
+				const sourceRows = rows;
+				const targetRows = withIssuanceRetirementRowFacts(byRow, () => {
+					if (p) assertIssuanceRetirementPreparationRows(live, p, sourceRows);
+					return issuanceRetirementTransitionRows(live, next, sourceRows);
+				});
+				if (
+					(!proven || debug) &&
+					withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(targetRows, objectId)).imageDigest !==
+						expectedImage.imageDigest
+				) {
+					if (proven) throw new Error("ISSUANCE_RETIREMENT_REVISION_DIVERGED");
 					throw issuanceRetirementRefusal("issuance retirement target stale");
+				}
 				// Rule A: the commit moves the BEFORE images to the one side row (or drops a stale one).
-				const planBefore = issuanceRetirementTransitionPlanBefore(current, next, rows);
+				const planBefore = withIssuanceRetirementRowFacts(byRow, () =>
+					issuanceRetirementTransitionPlanBefore(live, next, sourceRows));
 				if (planBefore === null)
 					configuredStatement(this.#database, "DELETE FROM retirement_plan_before WHERE object_id=?").run(objectId);
 				else if (planBefore !== undefined)
@@ -1611,8 +1652,9 @@ class NodeIssuanceImplementation {
 					);
 					if (written.changes !== 1) throw issuanceRetirementRefusal("issuance retirement plan CAS stale");
 				}
+				nextBytes = encodeIssuanceRetirementControl(next);
 				configuredStatement(this.#database, "UPDATE retirement_controls SET record=? WHERE object_id=?").run(
-					encodeIssuanceRetirementControl(next),
+					nextBytes,
 					objectId
 				);
 				this.#database.exec("COMMIT");
@@ -1627,11 +1669,7 @@ class NodeIssuanceImplementation {
 					}
 				}
 			}
-			let observed: {
-				rows: IssuanceRetirementRows;
-				image: ReturnType<typeof issuanceRetirementImage>;
-				control: DurableIssuanceRetirementControl | null;
-			};
+			let observed: RetirementSnapshot;
 			try {
 				observed = this.#retirementSnapshot(objectId);
 			} catch {
@@ -1639,19 +1677,15 @@ class NodeIssuanceImplementation {
 			}
 			if (
 				observed.control &&
-				issuanceRetirementBytesEqual(
-					encodeIssuanceRetirementControl(observed.control),
-					encodeIssuanceRetirementControl(next)
-				) &&
+				observed.controlBytes !== null &&
+				issuanceRetirementBytesEqual(observed.controlBytes, (nextBytes ??= encodeIssuanceRetirementControl(next))) &&
 				observed.image.imageDigest === expectedImage.imageDigest
 			)
 				return observed.control;
 			if (
 				observed.control &&
-				issuanceRetirementBytesEqual(
-					encodeIssuanceRetirementControl(observed.control),
-					encodeIssuanceRetirementControl(control)
-				) &&
+				observed.controlBytes !== null &&
+				issuanceRetirementBytesEqual(observed.controlBytes, capturedControlBytes) &&
 				observed.image.imageDigest === captured.imageDigest
 			)
 				throw primary === undefined
@@ -1673,23 +1707,25 @@ class NodeIssuanceImplementation {
 			.get(objectId) as { record: Uint8Array } | undefined;
 		return row === undefined ? null : new Uint8Array(row.record);
 	}
-	#retirementSnapshot(objectId: string): {
-		rows: IssuanceRetirementRows;
-		image: ReturnType<typeof issuanceRetirementImage>;
-		control: DurableIssuanceRetirementControl | null;
-	} {
+	/**
+	 * Rows, image and control in one read transaction, with the row facts, the control's stored bytes and the
+	 * connection revision read inside it (that same snapshot) on this connection.
+	 */
+	#retirementSnapshot(objectId: string): RetirementSnapshot {
 		this.#assertAvailable();
 		let began = false;
 		try {
-			this.#database.exec("BEGIN");
+			const connection = this.#database;
+			connection.exec("BEGIN");
 			began = true;
 			const facts: IssuanceRetirementRowFact[] = [];
-			const rows = retirementRows(this.#database, objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
+			const rows = retirementRows(connection, objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
 			const image = issuanceRetirementImage(rows, objectId, facts);
-			const control = readRetirementControl(this.#database, objectId);
-			this.#database.exec("COMMIT");
+			const record = readRetirementControlRecord(connection, objectId);
+			const revision = connectionRevision(connection);
+			connection.exec("COMMIT");
 			began = false;
-			return { rows, image, control };
+			return { rows, image, facts, control: record?.control ?? null, controlBytes: record?.bytes ?? null, revision, connection };
 		} finally {
 			if (began) {
 				try {

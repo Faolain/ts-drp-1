@@ -2630,6 +2630,50 @@ export function issuanceRetirementRowFact(row: unknown, maxBytes: number, bytes:
 	return { width: encoded.byteLength, deep: true, bytes: encoded };
 }
 
+// The row facts a caller took of row objects it owns and never mutates, by object identity, for the duration of
+// one synchronous call (withIssuanceRetirementRowFacts). Every image and gate computed inside that call takes a
+// listed row's fact in place of measuring it again; a row not listed (a new or changed object) is measured. A fact
+// is a pure function of its row's content, so it equals a fresh measurement while the object is unchanged
+// (formal/issuance-retirement-row-fact-scope.qnt: the scope ends with the call; facts are keyed by object, never
+// by position).
+let scopedRowFacts: WeakMap<object, IssuanceRetirementRowFact> | undefined;
+
+/**
+ * Indexes a census's own facts by the row objects they were taken of.
+ * @param rows - The census rows (never mutated while the index is used).
+ * @param facts - Their facts in image order (lineages, issued, outbox, plans), as the census took them.
+ * @param into - An index to extend (the facts of several row sets of one caller).
+ * @returns The index (unchanged when `facts` is misaligned with `rows`).
+ */
+export function issuanceRetirementRowFactsByRow(rows: IssuanceRetirementRows,
+	facts: readonly IssuanceRetirementRowFact[], into = new WeakMap<object, IssuanceRetirementRowFact>()
+): WeakMap<object, IssuanceRetirementRowFact> {
+	const all: unknown[] = [...rows.lineages, ...rows.issued, ...rows.outbox, ...rows.plans];
+	if (all.length !== facts.length) return into;
+	for (let index = 0; index < all.length; index++) {
+		const row = all[index];
+		if (typeof row === "object" && row !== null) into.set(row, facts[index]!);
+	}
+	return into;
+}
+
+/**
+ * Runs one synchronous computation with `byRow` as the known facts of those row objects (see scopedRowFacts).
+ * A returned promise is not awaited: the scope ends when `run` returns, so later work measures in full.
+ * @param byRow - Facts by row object (issuanceRetirementRowFactsByRow); the caller never mutates those rows.
+ * @param run - The computation.
+ * @returns What `run` returns.
+ */
+export function withIssuanceRetirementRowFacts<T>(byRow: WeakMap<object, IssuanceRetirementRowFact>, run: () => T): T {
+	const outer = scopedRowFacts;
+	scopedRowFacts = byRow;
+	try {
+		return run();
+	} finally {
+		scopedRowFacts = outer;
+	}
+}
+
 /**
  *
  * @param rows - Complete bounded native issuance image.
@@ -2780,12 +2824,14 @@ function classifyIssuanceRetirementRows(
 	let charge = 0, deep = false;
 	const facts: IssuanceRetirementRowFact[] = [];
 	for (let index = 0; index < all.length; index++) {
-		let fact = usable?.[index];
+		const row: unknown = all[index];
+		let fact = usable?.[index] ?? (scopedRowFacts !== undefined && typeof row === "object" && row !== null
+			? scopedRowFacts.get(row) : undefined);
 		// A census fact wider than the row limit, or without bytes the image needs, is measured again: the
 		// row limit's refusal is then the encoder's own.
 		if (fact !== undefined && (fact.width > ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes || (needBytes && fact.bytes === undefined)))
 			fact = undefined;
-		fact ??= issuanceRetirementRowFact(all[index], ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes, needBytes);
+		fact ??= issuanceRetirementRowFact(row, ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes, needBytes);
 		facts.push(fact);
 		charge += fact.width;
 		deep ||= fact.deep;
