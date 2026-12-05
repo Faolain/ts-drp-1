@@ -331,6 +331,18 @@ function holderIndex(capacity: ShippingChatShares): ReadonlyMap<string, number> 
 }
 
 /**
+ * What a version-6 capture proved about one frozen message node: its captured message and exact canonical size (in
+ * memory, never authority). A frozen plain-data node cannot change, so the proof holds for as long as the node lives
+ * (row 183 amendment). A restore proves the messages of the canonical state it returns, and the continuation proves
+ * each new row and the captured copy it makes, so the next fold step finds them whichever the held state is built from.
+ */
+interface SharedRowProof {
+	readonly message: ShippingChatMessage;
+	readonly size: number;
+}
+const sharedRowProofs = new WeakMap<object, SharedRowProof>();
+
+/**
  * Validates a complete version-5 or version-6 state; no capacity authority is inferred from
  * unverified bytes. Messages of authors without a row (departed members) are allowed, within the
  * budget. A version-6 state's charges must equal the charges recomputed from its messages.
@@ -342,6 +354,18 @@ export function captureShippingChatSharesState(
 	value: unknown,
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
+	return captureSharesStateSized(value, expected).state;
+}
+/**
+ * The full capture, with each captured message's exact canonical size (aligned with the messages).
+ * @param value - Untrusted state.
+ * @param expected - The version the caller's format holds; either when absent.
+ * @returns The captured, frozen state and the sizes.
+ */
+function captureSharesStateSized(
+	value: unknown,
+	expected?: ShippingChatSharesStateVersion
+): Readonly<{ state: ShippingChatSharesState; sizes: readonly number[] }> {
 	const version = claimedVersion(value, expected);
 	const state = record(value, STATE_KEYS[version]);
 	if (state.version !== version) throw new TypeError("Chat shares version is invalid");
@@ -350,6 +374,7 @@ export function captureShippingChatSharesState(
 	const holders = holderIndex(capacity);
 	const byHolder = capacity.allocations.map(() => 0);
 	const messages: ShippingChatMessage[] = [];
+	const sizes: number[] = [];
 	const identities = new Set<string>();
 	let total = 0;
 	for (const value of dense(state.messages)) {
@@ -362,20 +387,22 @@ export function captureShippingChatSharesState(
 		const holder = holders.get(message.author);
 		if (holder !== undefined) byHolder[holder] = (byHolder[holder] ?? 0) + bytes;
 		messages.push(message);
+		sizes.push(bytes);
 	}
 	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
+	const charges = version === 6 ? capturedCharges(state.charges, total, byHolder) : undefined;
 	const result: ShippingChatSharesState = Object.freeze(
-		version === 6
+		charges !== undefined
 			? {
 					version,
 					messages: Object.freeze(messages),
 					capacity,
-					charges: capturedCharges(state.charges, total, byHolder),
+					charges,
 				}
 			: { version, messages: Object.freeze(messages), capacity }
 	);
 	encodeCanonical(result, LIMITS);
-	return result;
+	return { state: result, sizes };
 }
 /**
  * What a shares capture proved about the messages it produced, kept beside that frozen messages array (in memory,
@@ -544,17 +571,6 @@ export function continueShippingChatSharesCapture(
 }
 
 /**
- * What the version-6 capture proved about one frozen message node of a reducer state: its captured message and exact
- * canonical size (in memory, never authority). A frozen plain-data node cannot change, so the proof holds for as long
- * as the node lives (row 183 amendment).
- */
-interface SharedRowProof {
-	readonly message: ShippingChatMessage;
-	readonly size: number;
-}
-const sharedRowProofs = new WeakMap<object, SharedRowProof>();
-
-/**
  * Row 183 amendment: the version-6 state's capture continued from a share record a prior capture proved. It returns
  * exactly what `restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6)` returns, and throws where
  * that would throw, but checks only the rows no capture proved:
@@ -592,6 +608,7 @@ function continueSharedCapture(capacity: ShippingChatShares, value: unknown): Sh
 				throw new TypeError("Chat shares state is not canonical");
 			proof = Object.freeze({ message, size: bytes.byteLength });
 			if (row !== null && typeof row === "object" && Object.isFrozen(row)) sharedRowProofs.set(row, proof);
+			sharedRowProofs.set(message, proof);
 			fresh.push(messages.length);
 		}
 		messages.push(proof.message);
@@ -641,9 +658,14 @@ export function restoreShippingChatSharesState(
 	bytes: Uint8Array,
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
-	const state = captureShippingChatSharesState(decodeCanonical(bytes, LIMITS), expected);
+	const { state, sizes } = captureSharesStateSized(decodeCanonical(bytes, LIMITS), expected);
 	if (compareBytes(shippingChatSharesStateBytes(state), bytes) !== 0)
 		throw new TypeError("Chat shares state is not canonical");
+	// Every message of a canonical version-6 state is proved (its round trip was just checked), so a fold step over
+	// a restored state finds its rows proved.
+	if (state.version === 6)
+		for (const [index, message] of state.messages.entries())
+			sharedRowProofs.set(message, Object.freeze({ message, size: sizes[index] as number }));
 	return state;
 }
 
