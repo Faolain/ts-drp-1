@@ -11773,6 +11773,89 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/chat-shares-admission-delta.qnt",
+			"modules": [
+				{
+					"main": "chatSharesAdmissionDelta",
+					"step": "step",
+					"tests": [
+						"fixReserveCommitTest",
+						"fixConcurrentTest",
+						"fixEvictTest",
+						"fixRetryTest",
+						"fixConflictTest",
+						"fullTest",
+						"staleMemoTest",
+						"skippedRecheckTest",
+						"fixDepartedTest",
+						"keepsDepartedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"bothPending",
+								"committedEvicting",
+								"refusedConflict"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleMemo",
+							"invariants": [
+								"joinedEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkippedRecheck",
+							"invariants": [
+								"accountEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepsDeparted",
+							"invariants": [
+								"authorsBounded"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleMemo",
+							"invariants": [
+								"joinedEqualsFull"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
