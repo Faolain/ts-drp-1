@@ -124,7 +124,7 @@ module durableHoldSnapshot {
   action jsPure = all {
     not(dead), not(pureInflight), posts < MAXP,
     nondet ok = Set(false, true).oneOf()
-    all { poisoned' = poisoned or not(ok), pureOk' = ok },
+    all { poisoned' = (poisoned or not(ok)), pureOk' = ok },
     posts' = posts + 1, pureInflight' = true,
     ver' = ver, held' = held, holdVer' = holdVer, token' = token, dead' = dead, deathVer' = deathVer,
     deathToken' = deathToken, deathPoisoned' = deathPoisoned,
@@ -133,7 +133,7 @@ module durableHoldSnapshot {
   }
   action jsPureReply = all {
     pureInflight, pureInflight' = false,
-    quiet' = quiet and (pureOk or mode == "pureBlind"),
+    quiet' = (quiet and (pureOk or mode == "pureBlind")),
     mode' = mode, keepFile, posts' = posts, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok,
     pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
   }
@@ -143,7 +143,7 @@ module durableHoldSnapshot {
     not(dead), posts < MAXP,
     nondet retoken = Set(false, true).oneOf()
     nondet ok = Set(false, true).oneOf()
-    all { token' = if (retoken) posts + 1 else token, poisoned' = poisoned or not(ok) },
+    all { token' = if (retoken) posts + 1 else token, poisoned' = (poisoned or not(ok)) },
     posts' = posts + 1, quiet' = (mode == "ignorePosts" and quiet),
     ver' = ver, held' = held, holdVer' = holdVer, dead' = dead, deathVer' = deathVer, deathToken' = deathToken,
     deathPoisoned' = deathPoisoned,
@@ -153,7 +153,7 @@ module durableHoldSnapshot {
   // readRetirementImage (same object): local from the snapshot, or posted (the reply re-arms the snapshot).
   action jsImage = all {
     if (eligible) all {
-      bad' = bad or not(nativeImageOk(snapVer)), localImages' = localImages + 1, localChecks' = localChecks,
+      bad' = (bad or not(nativeImageOk(snapVer))), localImages' = localImages + 1, localChecks' = localChecks,
       changedUnderLock' = changedUnderLock, keepFile, keepJs,
     } else all {
       not(dead), posts < MAXP, posts' = posts + 1,
@@ -161,7 +161,7 @@ module durableHoldSnapshot {
       val tok = if (token >= 0) token else posts + 1
       all {
         token' = if (held) tok else token,
-        snap' = held and grant and mode != "remote" and not(poisoned) and not(pureInflight),
+        snap' = (held and grant and mode != "remote" and not(poisoned) and not(pureInflight)),
         snapVer' = ver, snapTok' = tok, quiet' = true,
       },
       ver' = ver, held' = held, holdVer' = holdVer, poisoned' = poisoned, dead' = dead, deathVer' = deathVer,
@@ -174,7 +174,7 @@ module durableHoldSnapshot {
   action jsCheck = all {
     snap,
     if (eligible) all {
-      bad' = bad or not(nativeCheckOk(snapTok)), localChecks' = localChecks + 1, localImages' = localImages,
+      bad' = (bad or not(nativeCheckOk(snapTok))), localChecks' = localChecks + 1, localImages' = localImages,
       changedUnderLock' = changedUnderLock, keepFile, keepJs,
     } else all {
       not(dead), posts < MAXP, posts' = posts + 1, keepFile,

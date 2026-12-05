@@ -83,10 +83,10 @@ module durablePipelinedRead {
     all {
       phase' = if (mode == "splitTurn") "posted" else "reading",
       snapN' = n, snapVer' = ver, got' = 0, wroteSince' = false,
-      shipped' = pipelined and mode != "lostContinuation" and n > 0,
+      shipped' = (pipelined and mode != "lostContinuation" and n > 0),
       shipRows' = pageRows, shipOk' = true,
       // The page a call placed right after this readiness answers: ok with min(limit, n) rows.
-      badAdjacent' = badAdjacent or (pipelined and mode != "lostContinuation" and n > 0 and pageRows != first),
+      badAdjacent' = (badAdjacent or (pipelined and mode != "lostContinuation" and n > 0 and pageRows != first)),
     },
     mode' = mode, limit' = limit, n' = n, ver' = ver, accepted' = accepted,
   }
@@ -97,7 +97,7 @@ module durablePipelinedRead {
     all {
       phase' = "reading", shipped' = snapN > 0,
       shipOk' = ver == snapVer, shipRows' = if (ver == snapVer) rows else 0,
-      badAdjacent' = badAdjacent or (snapN > 0 and ver != snapVer),
+      badAdjacent' = (badAdjacent or (snapN > 0 and ver != snapVer)),
     },
     mode' = mode, limit' = limit, n' = n, ver' = ver, snapN' = snapN, snapVer' = snapVer, got' = got,
     wroteSince' = wroteSince, accepted' = accepted,
