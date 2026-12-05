@@ -185,15 +185,15 @@ function validateWorkflow(source) {
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`CHECKER: ${checkerPath}`,
 		`POLICY: ${policyPath}`,
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-ed25519-profile-freeze.mjs"',
-		'PROTOCOL_V3_ED25519_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE"',
-		'node "$RUNNER_TEMP/check-ed25519-profile-freeze.mjs" "$BASE_SHA"',
-		`node ${checkerPath} "$BASE_SHA"`,
+		// Decision row 190: the governed freeze policy is the change control; this checker validates the head.
+		"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-ed25519-profile.json",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+		'node "$CHECKER" HEAD',
 	];
 	for (const fragment of requiredFragments) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu]) {
+	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu, /RUNNER_TEMP/u]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}
 }

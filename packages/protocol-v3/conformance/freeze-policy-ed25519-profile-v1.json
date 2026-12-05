@@ -18,13 +18,13 @@
 		"tests/protocol-v3-ed25519-acceptance-profile-0g2s.test.ts",
 		"tests/fixtures/phase-0g2s/ed25519-acceptance-profile-contract.json"
 	],
-	"checkerSha256": "c950e00f9702f5d605d40004c4d2e5a53c1592efe05894df030977cf77cd9d2e",
+	"checkerSha256": "c9bab13bba58f72c75515fca8c1bbaea5654a40c9e77ae205d4c9a680f575cf6",
 	"artifactSha256": {
 		"docs/protocol/ed25519-acceptance-profile-v3.md": "7fdfa418cf53124584ac3bf7a15ede803f0e06cc41e274b6fbed46b06c5da854",
 		"docs/protocol/ed25519-acceptance-profile-v3.json": "105147ad9895dcb946fd834a9abdf918222bddd93fc23165f5bf80b14b47692a",
 		"packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json": "ae2d9f4a7610785925d98c337466e899199224e83e716e9f87a36222eb774521",
-		"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs": "c950e00f9702f5d605d40004c4d2e5a53c1592efe05894df030977cf77cd9d2e",
-		".github/workflows/protocol-v3-ed25519-profile.yml": "e343d76a83fa6a0b8d08d9aeeff3256e240f0c684fb0bee3638f7485591d183a",
+		"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs": "c9bab13bba58f72c75515fca8c1bbaea5654a40c9e77ae205d4c9a680f575cf6",
+		".github/workflows/protocol-v3-ed25519-profile.yml": "0c1d04ded0a42c6d069412ef4d9e0f27a96b3593d395b907c2f4103928f5ccdd",
 		"tests/protocol-v3-ed25519-acceptance-profile-0g2s.test.ts": "26c24d2fc3ac38ee55ca0f092d855a434382230825341cd6380fb1cd332dc938",
 		"tests/fixtures/phase-0g2s/ed25519-acceptance-profile-contract.json": "19294861e86b5f34d4bfed3360d08e005e30b2f34d96c19afbec30021a0c8249"
 	}
