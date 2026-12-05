@@ -40,7 +40,7 @@ module issuanceRetirementRowFactScope {
   action initWith(m: str): bool = all {
     mode' = m,
     content' = OBJECTS.mapBy(o => o * 10),
-    fact' = OBJECTS.mapBy(o => if (m == "original") -1 else if (o <= 2 or m == "sharedRows") o * 10 else -1),
+    fact' = (OBJECTS.mapBy(o => if (m == "original") -1 else if (o <= 2 or m == "sharedRows") o * 10 else -1)),
     mutations' = 0, images' = 0, bad' = false, keptMeasured' = 0,
   }
   action init = initWith("fix")
@@ -65,7 +65,7 @@ module issuanceRetirementRowFactScope {
     images < MAX_IMAGES,
     val target = [1, 2]
     all {
-      bad' = bad or 0.to(1).exists(i => takenFact(target, i) >= 0 and takenFact(target, i) != content.get(target[i])),
+      bad' = (bad or 0.to(1).exists(i => takenFact(target, i) >= 0 and takenFact(target, i) != content.get(target[i]))),
       keptMeasured' = keptMeasured + 0.to(1).filter(i => takenFact(target, i) < 0).size(),
       images' = images + 1,
       mode' = mode, content' = content, fact' = fact, mutations' = mutations,
@@ -77,7 +77,7 @@ module issuanceRetirementRowFactScope {
     images < MAX_IMAGES,
     val taken = fact.get(3)
     all {
-      bad' = bad or (taken >= 0 and taken != content.get(3)),
+      bad' = (bad or (taken >= 0 and taken != content.get(3))),
       images' = images + 1,
       mode' = mode, content' = content, fact' = fact, mutations' = mutations, keptMeasured' = keptMeasured,
     },

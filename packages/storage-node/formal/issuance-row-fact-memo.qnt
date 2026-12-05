@@ -72,12 +72,12 @@ module issuanceRowFactMemo {
     val answered = if (reuse) memoFact else fresh
     val unchanged = memoA == a and memoB == b and memoFact <= limit
     all {
-      bad' = bad or answered != fresh,
+      bad' = (bad or answered != fresh),
       wasted' = if (not(reuse) and unchanged) wasted + 1 else wasted,
       // A measured row within the limit is remembered (a refusal remembers nothing).
-      memoA' = if (reuse or fresh < 0) memoA else a,
-      memoB' = if (reuse or fresh < 0) memoB else b,
-      memoFact' = if (reuse or fresh < 0) memoFact else fresh,
+      memoA' = (if (reuse or fresh < 0) memoA else a),
+      memoB' = (if (reuse or fresh < 0) memoB else b),
+      memoFact' = (if (reuse or fresh < 0) memoFact else fresh),
       reads' = reads + 1,
       mode' = mode, a' = a, b' = b, writes' = writes,
     },

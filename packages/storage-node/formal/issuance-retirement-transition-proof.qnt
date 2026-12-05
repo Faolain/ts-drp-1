@@ -115,7 +115,7 @@ module issuanceRetirementTransitionProof {
     val used = if (proven) snapRows else rows
     all {
       rows' = rows + 1, tc' = tc + k,
-      skippedBad' = skippedBad or (proven and used != rows),
+      skippedBad' = (skippedBad or (proven and used != rows)),
       rereads' = if (proven) rereads else rereads + 1,
       needlessRereads' = if (not(proven) and not(changedSinceSnap)) needlessRereads + 1 else needlessRereads,
       changedSinceSnap' = true, ops' = ops + 1,
