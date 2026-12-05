@@ -74,6 +74,9 @@ import {
 	encodeJournalRetirementControl,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
+	type LiveJournalPageInput,
+	type LiveJournalPageResult,
+	type LiveJournalReadinessResult,
 	type LiveJournalScope,
 	type LiveJournalSnapshotToken,
 } from "@ts-drp/live-journal";
@@ -326,6 +329,8 @@ const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectHasOwn = Object.hasOwn;
 const MathImul = Math.imul;
+const MathMin = Math.min;
+const PromiseResolve = <T>(value: T): Promise<T> => Promise.resolve(value);
 const IntrinsicMap = Map;
 const MapPrototype = Map.prototype;
 const MapPrototypeDelete = Map.prototype.delete;
@@ -11109,6 +11114,67 @@ async function captureCreatorOrdinarySourceLinkedApplicationEffects(registration
 		effects: ObjectFreeze(effects), completedNative: ObjectFreeze(completedNative)});
 }
 
+/** Rows per replay page (the replay sites' page size; row 206 brings recovery to it). */
+const LIVE_JOURNAL_REPLAY_PAGE_ROWS = 128;
+
+/** A journal replay: its readiness and the page reader to use for it (row 205). */
+type LiveJournalReplay = Readonly<{
+	readiness: LiveJournalReadinessResult;
+	readPage(input: LiveJournalPageInput): Promise<LiveJournalPageResult>;
+}>;
+
+/** A journal store whose readiness and first page can be one durable operation (the durable worker's mirror). */
+type LiveJournalReplayReader = Readonly<{
+	readReplay?: (input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>) => Promise<
+		Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>
+	>;
+}>;
+
+/**
+ * Row 205 (formal/durable-pipelined-read.qnt): reads a replay's readiness, and with it, when the store offers it, the
+ * first page as the readiness's continuation in one durable operation: exactly the two calls placed adjacently. The
+ * returned reader answers the FIRST page call with that page only when its arguments are exactly the shipped page's
+ * (afterSequence null, the same limit, this readiness's scope and snapshot); every other call is the store's own.
+ * Callers run only synchronous checks between the readiness and the first page, so no call of theirs falls between
+ * the two in either form. A store without readReplay (the inline and browser stores) is read call by call.
+ * @param journal - The journal store.
+ * @param scope - The replayed scope.
+ * @param firstLimit - The caller's first page limit when it reads min(firstLimit, rowCount) rows first.
+ * @returns The readiness and the page reader.
+ */
+async function readLiveJournalReplay(
+	journal: DurableLiveJournalStore,
+	scope: LiveJournalScope,
+	firstLimit: number
+): Promise<LiveJournalReplay> {
+	const reader = (journal as unknown as LiveJournalReplayReader).readReplay;
+	if (typeof reader !== "function") {
+		const readiness = await journal.readiness({ scope });
+		return ObjectFreeze({ readiness, readPage: (input: LiveJournalPageInput) => journal.readPage(input) });
+	}
+	const replay = (await ReflectApply(reader, journal, [ObjectFreeze({ scope, firstLimit })])) as Awaited<
+		ReturnType<NonNullable<LiveJournalReplayReader["readReplay"]>>
+	>;
+	const readiness = replay.readiness;
+	let shipped = replay.firstPage;
+	const shippedLimit = replay.limit;
+	return ObjectFreeze({
+		readiness,
+		readPage: (input: LiveJournalPageInput): Promise<LiveJournalPageResult> => {
+			const first = shipped;
+			shipped = undefined;
+			if (
+				first !== undefined &&
+				readiness.ok && readiness.ready &&
+				input.afterSequence === null && input.limit === shippedLimit &&
+				input.snapshot === readiness.snapshot && sameLiveJournalScope(input.scope, scope)
+			)
+				return PromiseResolve(first);
+			return journal.readPage(input);
+		},
+	});
+}
+
 async function readCreatorReplayRows(
 	registration: Pick<V3PlaneRegistration, "payload" | "authorization" | "issuanceStore" | "liveJournalStore"> &
 		Partial<Pick<V3PlaneRegistration, "closeVertices" | "closeCharges" | "vertexFacts">>,
@@ -11143,7 +11209,10 @@ async function readCreatorReplayRows(
 			retainedOwner.payload === registration.payload && retainedOwner.authorization === registration.authorization
 			? readRetainedCloseSignedCurrentAdmission(retainedOwner, preimage, signature, digest, derivative) : undefined;
 		const scope = liveJournalScope(registration.payload);
-		const readiness = nativeReplay === undefined ? await registration.liveJournalStore.readiness({ scope }) : undefined;
+		// Row 205: the readiness and its first page in one durable operation (the page answers only the exact first call).
+		const replay = nativeReplay === undefined
+			? await readLiveJournalReplay(registration.liveJournalStore, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS) : undefined;
+		const readiness = replay?.readiness;
 		if (readiness !== undefined && !charge(readiness)) return undefined;
 		const rowCount = nativeReplay === undefined ? readiness?.ok && readiness.ready ? readiness.rowCount : undefined : nativeReplay.rows.length;
 		if (
@@ -11161,8 +11230,8 @@ async function readCreatorReplayRows(
 				return ObjectFreeze({ok: true as const, rows: nativeReplay.rows.slice(start, end),
 					nextSequence: end < rowCount ? end - 1 : null});
 			}
-			if (readiness === undefined || !readiness.ok || !readiness.ready) return undefined;
-			const page = await registration.liveJournalStore.readPage({afterSequence, limit, scope, snapshot: readiness.snapshot});
+			if (replay === undefined || readiness === undefined || !readiness.ok || !readiness.ready) return undefined;
+			const page = await replay.readPage({afterSequence, limit, scope, snapshot: readiness.snapshot});
 			return charge(page) ? page : undefined;
 		};
 		if (rowCount === 0) {
@@ -16551,8 +16620,12 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		}
 
 		let readiness;
+		let replay: LiveJournalReplay;
 		try {
-			readiness = await journal.readiness({ scope });
+			// Row 205: the readiness and its first page in one durable operation (the page is used only for the exact
+			// first call below).
+			replay = await readLiveJournalReplay(journal, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS);
+			readiness = replay.readiness;
 		} catch {
 			return recoveryFailure("journal-rejected", "v3 journal readiness failed");
 		}
@@ -16601,7 +16674,7 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		if (readiness.rowCount === 0) {
 			let emptyPage;
 			try {
-				emptyPage = await journal.readPage({ afterSequence: null, limit: 1, scope, snapshot: readiness.snapshot });
+				emptyPage = await replay.readPage({ afterSequence: null, limit: 1, scope, snapshot: readiness.snapshot });
 			} catch {
 				return recoveryFailure("journal-rejected", "v3 journal page read failed");
 			}
@@ -16609,30 +16682,41 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 				return recoveryFailure("journal-rejected", "v3 empty journal snapshot is inconsistent");
 			}
 		} else {
+			// Row 206 (formal/durable-pipelined-read.qnt): pages of up to LIVE_JOURNAL_REPLAY_PAGE_ROWS rows under the one
+			// snapshot token, not one row per page, so the durable operations grow with the rows / 128, not the rows.
+			// The cursor is checked per page: exactly the requested rows, and nextSequence its last sequence (null at
+			// the end); each row's own sequence is checked by journalRowSnapshot as before.
+			let pageRows: readonly LiveJournalAcceptedRow[] = ObjectFreeze([]);
+			let pageIndex = 0;
 			for (let expectedSequence = 0; expectedSequence < readiness.rowCount; expectedSequence += 1) {
 				await checkpoint();
-				let rawJournalPage;
-				try {
-					rawJournalPage = await journal.readPage({
-						afterSequence: journalAfterSequence,
-						limit: 1,
-						scope,
-						snapshot: readiness.snapshot,
-					});
-				} catch {
-					return recoveryFailure("journal-rejected", "v3 journal page read failed");
+				if (pageIndex >= pageRows.length) {
+					const limit = MathMin(LIVE_JOURNAL_REPLAY_PAGE_ROWS, readiness.rowCount - expectedSequence);
+					let rawJournalPage;
+					try {
+						rawJournalPage = await replay.readPage({
+							afterSequence: journalAfterSequence,
+							limit,
+							scope,
+							snapshot: readiness.snapshot,
+						});
+					} catch {
+						return recoveryFailure("journal-rejected", "v3 journal page read failed");
+					}
+					if (!rawJournalPage.ok || rawJournalPage.rows.length !== limit) {
+						return recoveryFailure("journal-rejected", "v3 journal page is incomplete");
+					}
+					const expectedNext = expectedSequence + limit < readiness.rowCount ? expectedSequence + limit - 1 : null;
+					if (rawJournalPage.nextSequence !== expectedNext) {
+						return recoveryFailure("journal-rejected", "v3 journal cursor is invalid");
+					}
+					pageRows = rawJournalPage.rows;
+					pageIndex = 0;
 				}
-				if (!rawJournalPage.ok || rawJournalPage.rows.length !== 1) {
-					return recoveryFailure("journal-rejected", "v3 journal page is incomplete");
-				}
-				const row = journalRowSnapshot(rawJournalPage.rows[0], scope, expectedSequence);
+				const row = journalRowSnapshot(pageRows[pageIndex++], scope, expectedSequence);
 				if (row === undefined) return recoveryFailure("journal-rejected", "v3 journal row is invalid");
 				if (receiveOnly && row.sourceKind !== "received")
 					return recoveryFailure("authorization-rejected", "v3 receive-only journal contains local issuance");
-				const expectedNext = expectedSequence + 1 < readiness.rowCount ? expectedSequence : null;
-				if (rawJournalPage.nextSequence !== expectedNext) {
-					return recoveryFailure("journal-rejected", "v3 journal cursor is invalid");
-				}
 
 				let authenticated: AuthenticatedRecoveryVertex | undefined;
 				let recoveredPreimageBytes: Uint8Array | undefined;

@@ -22,12 +22,17 @@
  *   state-changing event, before any later reply. The grant is dropped synchronously when this thread calls the
  *   hold's release or its store's close (the inline store revoked synchronously there), on "unhold", and on worker
  *   death. Every other check is posted, so every failure keeps its exact native error.
+ * - row 204 (formal/durable-hold-snapshot.qnt): a granted hold freezes the journal file, so the retirement image the
+ *   worker read in the acquisition's own turn (or a posted image read's reply under the grant) answers that store's
+ *   readRetirementImage (same object) and its probe's checkCurrent here, success only, while the grant stands and the
+ *   store is quiet: no call posted on it since other than pure reads, none in flight, none answered but ok.
  *
  * Worker death (crash, OOM, terminate) rejects every pending operation with
  * DurableHostUnknownOutcomeError and poisons every store of that worker: its outcome is unknown,
  * and the room resolves it by operation identity on reopen (a journal append is idempotent by its
  * vertex digest), never by assuming either outcome.
  */
+import { captureJournalRetirementObject } from "@ts-drp/live-journal";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -67,6 +72,25 @@ type Pending = {
 	readonly resolve: (value: unknown) => void;
 	readonly reject: (error: unknown) => void;
 	readonly rows: RowsState | undefined;
+	/** Row 204: the store the call belongs to, whether the member is a pure read, the store's epoch after posting. */
+	store?: number;
+	pure?: boolean;
+	epoch?: number;
+	/** Row 204: a posted image read's captured object id (its reply may re-arm the store's snapshot). */
+	objectId?: string;
+};
+/** Row 204: a store's posting state: non-pure calls posted (epoch) and pure reads awaiting their reply. */
+type StoreState = { epoch: number; pureInflight: number };
+/** Row 204: a hold's image snapshot (the hold's check handle, the store epoch it was taken at, its result). */
+type Snapshot = {
+	readonly check: number;
+	readonly epoch: number;
+	readonly gen: number;
+	readonly objectId: string;
+	readonly image: Image;
+	readonly probe: Readonly<{ checkCurrent: Function }> | undefined;
+	/** The acquisition's probe is handed out with the first local answer; later answers get forwarding probes. */
+	probeDelivered: boolean;
 };
 type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
 type RowsState = { inflight: number; alive: boolean };
@@ -280,6 +304,8 @@ class DurableHost {
 		replyMs: 0,
 		localChecks: 0,
 		unholds: 0,
+		localImages: 0,
+		localProbeChecks: 0,
 	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
@@ -290,9 +316,17 @@ class DurableHost {
 	readonly grantByRelease = new Map<number, number>();
 	private nextId = 1;
 	private inFlight = 0;
-	/** Measurement only (trace): the store (open call id) each function handle belongs to. */
+	/** The store (its open call's id) each function handle belongs to (row 204; the trace names it too). */
 	private readonly storeOf = new Map<number, number>();
 	private decodingStore: number | undefined;
+	// Row 204: the stores' pure-read and image-reader handles, their posting state, snapshots and snapshot probes.
+	private readonly pureHandles = new Set<number>();
+	private readonly imageHandles = new Set<number>();
+	private readonly storeStates = new Map<number, StoreState>();
+	private readonly holdOfStore = new Map<number, number>();
+	private readonly snapshots = new Map<number, Snapshot>();
+	private readonly probeChecks = new Map<number, Readonly<{ store: number; gen: number }>>();
+	private snapshotGen = 0;
 	private readonly pending = new Map<number, Pending>();
 	private readonly mirrors = new Map<number, MirrorEntry>();
 	private readonly handleOf = new WeakMap<Function, number>();
@@ -409,6 +443,131 @@ class DurableHost {
 		this.grants.clear();
 		this.grantByHold.clear();
 		this.grantByRelease.clear();
+		this.snapshots.clear();
+		this.probeChecks.clear();
+	}
+
+	private stateOf(store: number): StoreState {
+		let state = this.storeStates.get(store);
+		if (state === undefined) this.storeStates.set(store, (state = { epoch: 0, pureInflight: 0 }));
+		return state;
+	}
+
+	/**
+	 * Row 204: whether a snapshot still answers: the worker lives, the hold's grant stands, no non-pure call was posted
+	 * on the store since it was taken, and no pure read is in flight.
+	 * @param store - The store.
+	 * @param snapshot - Its snapshot.
+	 * @returns True when a local answer is exact.
+	 */
+	private snapshotAnswers(store: number, snapshot: Snapshot): boolean {
+		const state = this.storeStates.get(store);
+		return (
+			this.dead === undefined &&
+			this.grants.has(snapshot.check) &&
+			state !== undefined &&
+			state.epoch === snapshot.epoch &&
+			state.pureInflight === 0
+		);
+	}
+
+	/**
+	 * Row 204: answers a readRetirementImage call from the store's snapshot, or undefined (the call is posted).
+	 * @param handle - The image reader's handle.
+	 * @param input - The call's input.
+	 * @returns The answer (a fresh frozen result, as a reply decodes), or undefined.
+	 */
+	localImage(handle: number, input: unknown): Promise<unknown> | undefined {
+		const store = this.storeOf.get(handle);
+		const snapshot = store === undefined ? undefined : this.snapshots.get(store);
+		if (store === undefined || snapshot === undefined || !this.snapshotAnswers(store, snapshot)) return undefined;
+		let objectId: string;
+		try {
+			objectId = captureJournalRetirementObject(input);
+		} catch {
+			return undefined;
+		}
+		if (objectId !== snapshot.objectId) return undefined;
+		let result: { ok?: unknown; value?: unknown };
+		try {
+			result = decodeImage(snapshot.image, {
+				fn: () => {
+					throw new TypeError("DURABLE_SNAPSHOT_FUNCTION");
+				},
+			}) as { ok?: unknown; value?: unknown };
+		} catch {
+			return undefined;
+		}
+		const original = snapshot.probe;
+		let probe: unknown;
+		if (original !== undefined && !snapshot.probeDelivered) {
+			snapshot.probeDelivered = true;
+			probe = original;
+		} else if (original !== undefined) {
+			// The worker would capture a new probe for this observation over the same basis (same token): it answers
+			// what the original probe answers, and the original's own call decides local or posted.
+			const forwarding: Readonly<{ checkCurrent: () => Promise<unknown> }> = Object.freeze({
+				checkCurrent: function (this: unknown): Promise<unknown> {
+					return (original.checkCurrent as (this: unknown) => Promise<unknown>).call(
+						this === forwarding ? original : undefined
+					);
+				},
+			});
+			probe = forwarding;
+		}
+		if (probe !== undefined && typeof result.value === "object" && result.value !== null)
+			this.probes.set(result.value, Object.freeze({ probe, snapshot: encodeImage(result.value) }));
+		this.statistics.localImages++;
+		return Promise.resolve(result);
+	}
+
+	/**
+	 * Row 204: answers a snapshot probe's checkCurrent here when its snapshot still answers.
+	 * @param handle - The probe's checkCurrent handle.
+	 * @returns The success answer, or undefined (the call is posted).
+	 */
+	localProbeCheck(handle: number): Promise<unknown> | undefined {
+		const entry = this.probeChecks.get(handle);
+		if (entry === undefined) return undefined;
+		const snapshot = this.snapshots.get(entry.store);
+		if (snapshot === undefined || snapshot.gen !== entry.gen || !this.snapshotAnswers(entry.store, snapshot))
+			return undefined;
+		this.statistics.localProbeChecks++;
+		return Promise.resolve(Object.freeze({ ok: true, value: null }));
+	}
+
+	/**
+	 * Row 204: takes a snapshot for a store from an acquisition's or a posted image read's reply.
+	 * @param store - The store.
+	 * @param check - The granted hold's check handle.
+	 * @param epoch - The store's epoch when the call was posted (the snapshot is void if it moved since).
+	 * @param objectId - The image's object.
+	 * @param result - The decoded image result.
+	 * @param probe - The decoded probe captured for it.
+	 * @param probeDelivered - Whether the probe already went out with the reply's own result.
+	 */
+	private takeSnapshot(
+		store: number,
+		check: number,
+		epoch: number,
+		objectId: string,
+		result: unknown,
+		probe: unknown,
+		probeDelivered: boolean
+	): void {
+		if ((result as { ok?: unknown } | null | undefined)?.ok !== true) return;
+		let image: Image;
+		try {
+			image = encodeImage(result);
+		} catch {
+			return;
+		}
+		const checkCurrent = (probe as { checkCurrent?: unknown } | null | undefined)?.checkCurrent;
+		const gen = ++this.snapshotGen;
+		const usable = typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent: Function }>) : undefined;
+		this.snapshots.set(store, { check, epoch, gen, objectId, image, probe: usable, probeDelivered });
+		const probeHandle = usable === undefined ? undefined : this.handleOf.get(usable.checkCurrent);
+		if (probeHandle !== undefined) this.probeChecks.set(probeHandle, { store, gen });
 	}
 
 	die(reason: string): void {
@@ -429,6 +588,8 @@ class DurableHost {
 		if (entry.reported) return;
 		entry.reported = true;
 		this.ungrant(handle); // a collected check mirror can no longer be called
+		this.storeOf.delete(handle);
+		this.probeChecks.delete(handle);
 		if (this.mirrors.get(handle) === entry) this.mirrors.delete(handle);
 		this.queueDrop(handle, entry.received);
 	}
@@ -454,7 +615,11 @@ class DurableHost {
 		return drops;
 	}
 
-	private begin(rows: RowsState | undefined, send: (id: number) => void): Promise<unknown> {
+	private begin(
+		rows: RowsState | undefined,
+		send: (id: number) => void,
+		mark?: (pending: Pending) => void
+	): Promise<unknown> {
 		if (this.dead !== undefined) return Promise.reject(this.dead);
 		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
 		const id = this.nextId++;
@@ -473,18 +638,29 @@ class DurableHost {
 			traceById.set(id, record);
 		}
 		return new Promise<unknown>((resolve, reject) => {
-			this.pending.set(id, { resolve, reject, rows });
+			const entry: Pending = { resolve, reject, rows };
+			mark?.(entry);
+			this.pending.set(id, entry);
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
 			if (rows !== undefined) rows.inflight++;
 			const sent = performance.now();
 			try {
 				send(id);
+				if (entry.store !== undefined) {
+					// Row 204: a non-pure call moves the store's epoch (ends its snapshot); a pure read is awaited.
+					const state = this.stateOf(entry.store);
+					if (entry.pure === true) state.pureInflight++;
+					else state.epoch++;
+					entry.epoch = state.epoch;
+				}
 				const cost = performance.now() - sent;
 				this.statistics.postMs += cost;
 				if (opStatsOn) this.postCost.set(id, cost);
 			} catch (error) {
 				this.pending.delete(id);
 				this.settled(rows);
+				if (entry.store !== undefined && entry.epoch !== undefined && entry.pure === true)
+					this.stateOf(entry.store).pureInflight--;
 				reject(error);
 			}
 		});
@@ -538,6 +714,17 @@ class DurableHost {
 				args: image,
 				...(drops === undefined ? {} : { drops }),
 			});
+		}, (pending) => {
+			const store = this.storeOf.get(handle);
+			if (store === undefined) return;
+			pending.store = store;
+			pending.pure = this.pureHandles.has(handle);
+			if (this.imageHandles.has(handle))
+				try {
+					pending.objectId = captureJournalRetirementObject(args[0]);
+				} catch {
+					/* A malformed input: its reply never re-arms a snapshot. */
+				}
 		});
 	}
 
@@ -568,10 +755,8 @@ class DurableHost {
 
 	private takeReply(message: ReplyMessage): void {
 		this.statistics.received++;
-		let traceStore: number | undefined;
 		if (traceOn) {
 			const record = traceById.get(message.id);
-			traceStore = record?.store ?? message.id;
 			if (record !== undefined) {
 				traceById.delete(message.id);
 				record.recv = performance.timeOrigin + performance.now();
@@ -588,17 +773,25 @@ class DurableHost {
 		if (pending.rows !== undefined && message.alive !== undefined) pending.rows.alive = message.alive;
 		if (message.adapt !== undefined) {
 			for (const handle of message.adapt.turns) this.turns.add(handle);
+			for (const handle of message.adapt.pure ?? []) this.pureHandles.add(handle);
+			if (message.adapt.image !== undefined) this.imageHandles.add(message.adapt.image);
 			if (message.adapt.probeCapture !== undefined) this.probeCaptures.add(message.adapt.probeCapture);
 			if (message.adapt.close !== undefined) this.closes.add(message.adapt.close);
 		}
 		let root: { v?: unknown; p?: unknown };
 		try {
-			if (traceOn) this.decodingStore = traceStore;
+			this.decodingStore = pending.store ?? message.id;
 			root = this.decode(message.image, message.rows) as { v?: unknown; p?: unknown };
 		} catch (error) {
 			return pending.reject(error);
 		} finally {
 			this.decodingStore = undefined;
+		}
+		const settledStore = pending.store === undefined ? undefined : this.storeStates.get(pending.store);
+		if (settledStore !== undefined && pending.pure === true) {
+			settledStore.pureInflight--;
+			// A pure read that answered anything but ok may have poisoned the store: its snapshot ends.
+			if (!message.ok || (root.v as { ok?: unknown } | null | undefined)?.ok !== true) settledStore.epoch++;
 		}
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
@@ -610,6 +803,19 @@ class DurableHost {
 			this.grants.set(check, Object.freeze({ hold: id, release }));
 			this.grantByHold.set(id, check);
 			this.grantByRelease.set(release, check);
+		}
+		// Row 204: an acquisition's snapshot, or a posted image read's reply under the store's standing grant.
+		if (this.dead === undefined && pending.store !== undefined && pending.epoch !== undefined) {
+			const shipped = (root as { s?: { o?: unknown; v?: unknown; p?: unknown } }).s;
+			if (message.hold !== undefined) {
+				this.holdOfStore.set(pending.store, message.hold.check);
+				if (shipped !== undefined && typeof shipped.o === "string")
+					this.takeSnapshot(pending.store, message.hold.check, pending.epoch, shipped.o, shipped.v, shipped.p, false);
+			} else if (pending.objectId !== undefined) {
+				const check = this.holdOfStore.get(pending.store);
+				if (check !== undefined && this.grants.has(check))
+					this.takeSnapshot(pending.store, check, pending.epoch, pending.objectId, root.v, root.p, true);
+			}
 		}
 		pending.resolve(root.v);
 	}
@@ -637,7 +843,7 @@ class DurableHost {
 		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
 		if (known !== undefined) this.report(handle, known);
 		const fn = this.build(handle, home, rows);
-		if (traceOn && this.decodingStore !== undefined && !this.storeOf.has(handle)) this.storeOf.set(handle, this.decodingStore);
+		if (this.decodingStore !== undefined && !this.storeOf.has(handle)) this.storeOf.set(handle, this.decodingStore);
 		const entry: MirrorEntry = { ref: new WeakRef(fn), received: 0, reported: false };
 		this.mirrors.set(handle, entry);
 		this.handleOf.set(fn, handle);
@@ -667,7 +873,8 @@ class DurableHost {
 				return sameImage(encodeImage(observation), entry.snapshot) ? entry.probe : undefined;
 			};
 		const turn = this.turns.has(handle),
-			close = this.closes.has(handle);
+			close = this.closes.has(handle),
+			image = this.imageHandles.has(handle);
 		let closing: Promise<undefined> | undefined;
 		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
 			// Route A: a granted hold's check answers success here; its release or the store's close drops grants first.
@@ -679,6 +886,11 @@ class DurableHost {
 				const granted = host.grantByRelease.get(handle);
 				if (granted !== undefined) host.ungrant(granted);
 				if (close) host.ungrantAll();
+				// Row 204: a snapshot probe's checkCurrent on its own probe object.
+				if (this !== undefined && this === home()) {
+					const local = host.localProbeCheck(handle);
+					if (local !== undefined) return local;
+				}
 			}
 			const owner = home();
 			const self = owner !== undefined && this === owner;
@@ -687,11 +899,13 @@ class DurableHost {
 			// Close is one stable promise per store; a native close failure (an idle connection's,
 			// rule C1) crosses as the close reply's error and rejects it, as the inline store's close does.
 			if (close) return (closing ??= send().then(() => undefined));
+			// Row 204: the image reader answers from the store's snapshot when it still answers (after the host turn).
+			const answer = image ? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send() : send;
 			if (turn) {
 				const wait = backgroundSliceTurn();
-				if (wait !== undefined) return wait.then(send);
+				if (wait !== undefined) return wait.then(answer);
 			}
-			return send();
+			return answer();
 		};
 		return remote;
 	}
@@ -741,6 +955,8 @@ export async function durableHostStatistics(): Promise<
 		replyMs: number;
 		localChecks: number;
 		unholds: number;
+		localImages: number;
+		localProbeChecks: number;
 		workerUrl: string;
 		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
 	}>

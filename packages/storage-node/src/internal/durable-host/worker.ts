@@ -31,6 +31,8 @@ type Entry = { readonly fn: Function; readonly home: object | undefined; sent: n
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
 type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op">>;
+/** Row 204: the retirement image read in a granted acquisition's own worker turn (result and captured probe). */
+type HoldSnapshot = Readonly<{ objectId: string; value: unknown; probe: unknown }>;
 // Measurement only: name each call's member in its reply (the host aggregates its messaging cost by member).
 const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
 // Measurement only: absolute dispatch and settle times of each call in its reply.
@@ -42,10 +44,25 @@ type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
 const TURN_METHODS = new Set([
 	"readPage",
+	"readReplay",
 	"readClosedMembership",
 	"readRetirementImage",
 	"acquireRetirementControl",
 	"acquireNativeReadReservation",
+]);
+
+/**
+ * Row 204 (formal/durable-hold-snapshot.qnt): facade members that are pure reads: they change no retirement image,
+ * lease or hold state and poison the store only when they answer a failure. A call of one of them does not end a
+ * hold's snapshot on the JS side once it answered ok.
+ */
+const PURE_READ_METHODS = new Set([
+	"readiness",
+	"readPage",
+	"readReplay",
+	"readSignedAnchorEnvelope",
+	"readAnchorPreimage",
+	"readClosedMembership",
 ]);
 
 /** Facade members that always write the journal file (each begins BEGIN IMMEDIATE on the store connection). */
@@ -227,6 +244,40 @@ class JournalWriterQueue {
 	}
 }
 
+/** Row 205: the largest first page a replay ships with its readiness (the replay sites read pages of 128). */
+const DURABLE_REPLAY_FIRST_PAGE_MAX = 128;
+
+/**
+ * Row 205 (formal/durable-pipelined-read.qnt): a replay's readiness and, when it is ready, its first page
+ * ({afterSequence: null, limit: min(firstLimit, rowCount)}, or limit 1 for an empty journal) as one operation. The
+ * page runs as the readiness's continuation in this worker turn (both answer in the caller's task: SQLite is
+ * synchronous here), so no other operation of the store and no writer of the file can fall between them: exactly
+ * the two calls placed adjacently, each answering what it answers alone.
+ * @param store - The journal store.
+ * @param input - {scope, firstLimit}.
+ * @returns {readiness, firstPage?, limit?}.
+ */
+async function readReplay(store: JournalFacade, input: unknown): Promise<unknown> {
+	const { scope, firstLimit } = (input ?? {}) as { scope?: unknown; firstLimit?: unknown };
+	if (
+		typeof firstLimit !== "number" ||
+		!Number.isSafeInteger(firstLimit) ||
+		firstLimit < 1 ||
+		firstLimit > DURABLE_REPLAY_FIRST_PAGE_MAX
+	)
+		throw new TypeError("malformed-input");
+	const readiness = await store.readiness({ scope } as Parameters<JournalFacade["readiness"]>[0]);
+	if (readiness.ok !== true || readiness.ready !== true) return Object.freeze({ readiness });
+	const limit = readiness.rowCount === 0 ? 1 : Math.min(firstLimit, readiness.rowCount);
+	const firstPage = await store.readPage({
+		afterSequence: null,
+		limit,
+		scope,
+		snapshot: readiness.snapshot,
+	} as Parameters<JournalFacade["readPage"]>[0]);
+	return Object.freeze({ readiness, firstPage, limit });
+}
+
 /**
  * The journal facade with its writers ordered by `queue`: read reservation acquisitions and the
  * always-writing members. Everything else is the store's own frozen facade member.
@@ -242,6 +293,7 @@ function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): J
 	}
 	const acquire = store.acquireNativeReadReservation;
 	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
+	ordered.readReplay = (input: unknown) => readReplay(store, input);
 	return Object.freeze(ordered) as unknown as JournalFacade;
 }
 
@@ -311,6 +363,8 @@ function start(): void {
 	// member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
 	const queues: JournalWriterQueue[] = [];
 	const memberQueues = new WeakMap<Function, JournalWriterQueue>();
+	// Row 204: the facade each acquisition member belongs to (its image reader runs in the acquisition's turn).
+	const facadeOf = new WeakMap<Function, JournalFacade>();
 	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
 	// TS_DRP_DURABLE_DEBUG_WAITS=1: report long waits and every acquisition that meets an open hold (both stacks);
 	// =2 (inventory): also refuse such an acquisition at once, as the base's owner slot did.
@@ -494,10 +548,24 @@ function start(): void {
 	 * @param probe
 	 * @param late
 	 */
-	const reply = (id: number, ok: boolean, value: unknown, probe?: unknown, late?: () => Extras): void => {
+	const reply = (
+		id: number,
+		ok: boolean,
+		value: unknown,
+		probe?: unknown,
+		late?: () => Extras,
+		snapshot?: HoldSnapshot
+	): void => {
 		let image: Image;
 		try {
-			image = encodeImage(probe === undefined ? { v: value } : { v: value, p: probe }, { fn: register });
+			image = encodeImage(
+				{
+					v: value,
+					...(probe === undefined ? {} : { p: probe }),
+					...(snapshot === undefined ? {} : { s: { o: snapshot.objectId, v: snapshot.value, p: snapshot.probe } }),
+				},
+				{ fn: register }
+			);
 		} catch (error) {
 			ok = false;
 			late = undefined;
@@ -538,7 +606,7 @@ function start(): void {
 	const settle = (
 		id: number,
 		operation: () => unknown,
-		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras }>,
+		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras; snapshot?: HoldSnapshot }>,
 		fault: DurableFaultPoint | undefined
 	): void => {
 		const finish = (ok: boolean, value: unknown): void => {
@@ -552,7 +620,7 @@ function start(): void {
 			} catch {
 				/* as above */
 			}
-			reply(id, true, value, captured.probe, captured.late);
+			reply(id, true, value, captured.probe, captured.late, captured.snapshot);
 		};
 		let result: unknown;
 		try {
@@ -612,6 +680,7 @@ function start(): void {
 				if (facade.readRetirementImage !== undefined) kinds.set(facade.readRetirementImage, "readImage");
 				if (facade.acquireRetirementControl !== undefined) kinds.set(facade.acquireRetirementControl, "acquireControl");
 				kinds.set(facade.acquireNativeReadReservation, "acquireHold");
+				facadeOf.set(facade.acquireNativeReadReservation, facade);
 				return {
 					late: () => {
 						const turns = turnMembers
@@ -620,9 +689,16 @@ function start(): void {
 						const capture = facade.readRetirementImage?.captureCurrentProbe;
 						const probeCapture = capture === undefined ? undefined : byFn.get(capture);
 						const close = byFn.get(facade.close);
+						const pure = Object.entries(facade)
+							.filter(([name, member]) => typeof member === "function" && PURE_READ_METHODS.has(name))
+							.map(([, member]) => byFn.get(member as Function))
+							.filter((handle): handle is number => handle !== undefined);
+						const image = facade.readRetirementImage === undefined ? undefined : byFn.get(facade.readRetirementImage);
 						return {
 							adapt: {
 								turns,
+								pure,
+								...(image === undefined ? {} : { image }),
 								...(probeCapture === undefined ? {} : { probeCapture }),
 								...(close === undefined ? {} : { close }),
 							},
@@ -642,11 +718,43 @@ function start(): void {
 		const kind = kinds.get(entry.fn);
 		const view = receiver !== undefined && rowViews.has(receiver) ? (receiver as RowsView) : undefined;
 		JournalWriterQueue.dispatching = id;
-		const invoke = (): unknown => entry.fn.apply(receiver, decode(args) as unknown[]);
+		let decoded: unknown[] | undefined;
+		const invoke = (): unknown => entry.fn.apply(receiver, (decoded = decode(args) as unknown[]));
 		const writers = controlWriters.get(entry.fn);
+		// Row 204 (formal/durable-hold-snapshot.qnt): a proven hold freezes the journal file (the writer lock excludes
+		// foreign connections; this FIFO parks our own writers until the ROLLBACK), so the retirement image read now,
+		// in the acquisition's own turn after its BEGIN IMMEDIATE and first check, is the image every read inside the
+		// hold answers. It is shipped with the acquisition reply only when the hold is granted (route A).
+		const imageFacade = kind === "acquireHold" ? facadeOf.get(entry.fn) : undefined;
+		let snapshot: HoldSnapshot | undefined;
+		const acquireWithImage =
+			imageFacade?.readRetirementImage === undefined
+				? undefined
+				: (): unknown =>
+						Promise.resolve(invoke()).then(async (lease: unknown) => {
+							const objectId = (decoded?.[0] as { objectId?: unknown } | undefined)?.objectId;
+							const reader = imageFacade.readRetirementImage!;
+							if (typeof lease !== "object" || lease === null || typeof objectId !== "string") return lease;
+							if (provenHoldWatch(lease)?.provenFree() !== true) return lease;
+							try {
+								const read = await reader({ objectId });
+								if (read.ok === true) {
+									let probe: unknown;
+									try {
+										probe = reader.captureCurrentProbe?.call(reader, read.value as never);
+									} catch {
+										probe = undefined;
+									}
+									snapshot = { objectId, value: read, probe };
+								}
+							} catch {
+								/* No snapshot: the JS side posts its own read. */
+							}
+							return lease;
+						});
 		settle(
 			id,
-			writers !== undefined ? () => writers.write(invoke) : invoke,
+			writers !== undefined ? () => writers.write(invoke) : (acquireWithImage ?? invoke),
 			(value) => {
 				let alive: boolean | undefined;
 				if (view !== undefined)
@@ -678,6 +786,7 @@ function start(): void {
 						const hold = nextHold++;
 						watch.onEnd(() => port.postMessage({ t: "unhold", s: session, hold } satisfies WorkerMessage));
 						return {
+							...(snapshot === undefined ? {} : { snapshot }),
 							late: () => {
 								const check = byFn.get(lease.check),
 									release = byFn.get(lease.release);

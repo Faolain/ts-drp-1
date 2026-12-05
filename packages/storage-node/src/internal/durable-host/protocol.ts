@@ -15,7 +15,7 @@
 import type { Image } from "./codec.js";
 
 /** Bumped whenever a message shape or an adapter contract changes. */
-export const DURABLE_HOST_PROTOCOL = 3;
+export const DURABLE_HOST_PROTOCOL = 4;
 
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
@@ -107,7 +107,14 @@ export type WorkerMessage =
 			/** The result (or thrown value) with any eagerly captured probe: root `{v, p?}`. */
 			image: Image;
 			/** Open replies: handles whose JS-side member is a synchronous adapter or takes a host turn. */
-			adapt?: Readonly<{ probeCapture?: number; close?: number; turns: readonly number[] }>;
+			adapt?: Readonly<{
+				probeCapture?: number;
+				close?: number;
+				turns: readonly number[];
+				/** Row 204: the pure-read members and the retirement image reader. */
+				pure?: readonly number[];
+				image?: number;
+			}>;
 			/** A delivered control read's exact rows, answered synchronously on the JS side. */
 			rows?: Readonly<{ fn: number; rows: readonly Uint8Array[] | null }>;
 			/** After a call on a control read: whether its rows are still readable (not used/released). */
