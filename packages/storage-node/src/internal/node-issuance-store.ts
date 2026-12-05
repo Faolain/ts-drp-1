@@ -825,6 +825,42 @@ function registerRetirementConnection(database: DatabaseSync): void {
 		}
 	});
 }
+// The census facts each connection took, per object and row key, with the stored column values each was taken from
+// (row 242, formal/issuance-row-fact-memo.qnt). A parsed census row, so its fact, is a pure function of its stored
+// column values: a later read reuses a fact only when the row's columns (names and values, bytes compared) are all
+// equal and the fact is within that read's byte limit (a wider row is measured again, so its refusal stays the
+// encoder's own). Each complete read replaces its object's entries (a removed row leaves); a failed read changes
+// nothing. TS_DRP_DEBUG_QUOTE_STATE=1 also measures every reused row and refuses a divergence.
+type RowFactMemoEntry = Readonly<{ columns: string; values: readonly unknown[]; fact: IssuanceRetirementRowFact }>;
+const rowFactMemo = new WeakMap<DatabaseSync, Map<string, Map<string, RowFactMemoEntry>>>();
+/** Objects whose row facts one connection keeps (each at most the census byte bound). */
+const ROW_FACT_MEMO_OBJECTS = 4;
+
+/**
+ * @param left - Stored column values.
+ * @param right - Stored column values.
+ * @returns Whether every value is identical (bytes compared).
+ */
+function sameStoredValues(left: readonly unknown[], right: readonly unknown[]): boolean {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index++) {
+		const a = left[index], b = right[index];
+		if (Object.is(a, b)) continue;
+		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !issuanceRetirementBytesEqual(a, b)) return false;
+	}
+	return true;
+}
+
+/**
+ * @param left - A remembered fact.
+ * @param right - A fresh measurement of the same row.
+ * @returns Whether they are the same fact.
+ */
+function sameRowFact(left: IssuanceRetirementRowFact, right: IssuanceRetirementRowFact): boolean {
+	return left.width === right.width && left.deep === right.deep &&
+		(right.bytes === undefined || (left.bytes !== undefined && issuanceRetirementBytesEqual(left.bytes, right.bytes)));
+}
+
 /**
  * The complete native issuance image rows of one object, charged row by row under the census limits.
  * @param database - The connection, inside the caller's transaction.
@@ -877,6 +913,10 @@ function retirementRows(
 	)
 		throw issuanceRetirementRefusal("issuance retirement native bytes exceed bound");
 	let bytes = 0;
+	const needBytes = facts !== undefined;
+	const remembered = rowFactMemo.get(database)?.get(objectId);
+	const seen = new Map<string, RowFactMemoEntry>();
+	const debug = ownWriteImageDebug();
 	const collect = <T>(table: string, parse: (r: unknown) => T | undefined): T[] => {
 		const query = statement(
 			database,
@@ -887,7 +927,23 @@ function retirementRows(
 			const parsed = parse(raw);
 			if (!parsed) throw issuanceRetirementRefusal("issuance retirement native row unclassified");
 			// The row limits (maxDepth 16, maxItems maxRows * 32) under the census's byte limit, as before.
-			const fact = issuanceRetirementRowFact(parsed, limits.maxBytes, facts !== undefined);
+			const record = raw as Record<string, unknown>;
+			const key = `${table}\0${String(record.author)}\0${String(record.author_sequence ?? "")}`;
+			const columns = Object.keys(record).join("\0");
+			const values = Object.values(record);
+			const prior = remembered?.get(key);
+			let fact =
+				prior !== undefined &&
+				prior.columns === columns &&
+				prior.fact.width <= limits.maxBytes &&
+				(!needBytes || prior.fact.bytes !== undefined) &&
+				sameStoredValues(prior.values, values)
+					? prior.fact
+					: undefined;
+			if (fact !== undefined && debug && !sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes)))
+				throw new Error("ISSUANCE_ROW_FACT_MEMO_DIVERGED");
+			fact ??= issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes);
+			seen.set(key, { columns, values, fact });
 			bytes += fact.width;
 			if (bytes > limits.maxBytes) throw issuanceRetirementRefusal("issuance retirement rows exceed bound");
 			facts?.push(fact);
@@ -896,7 +952,7 @@ function retirementRows(
 		void query.sourceSQL;
 		return rows;
 	};
-	return {
+	const rows = {
 		lineages: collect("lineages", (raw) => {
 			const r = copyLineageRow(raw);
 			return (
@@ -917,6 +973,15 @@ function retirementRows(
 			return copySettlementPlanRow(raw, { objectId: r.object_id, author: r.author });
 		}),
 	};
+	let objects = rowFactMemo.get(database);
+	if (objects === undefined) rowFactMemo.set(database, (objects = new Map()));
+	objects.delete(objectId);
+	objects.set(objectId, seen);
+	for (const oldest of objects.keys()) {
+		if (objects.size <= ROW_FACT_MEMO_OBJECTS) break;
+		objects.delete(oldest);
+	}
+	return rows;
 }
 /** One read transaction's retirement view (NodeDurableIssuanceStore #retirementSnapshot). */
 type RetirementSnapshot = Readonly<{
