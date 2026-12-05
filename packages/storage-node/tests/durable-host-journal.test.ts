@@ -275,6 +275,34 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 	}, 120_000);
 });
 
+// Row 202 (formal/durable-birth-gate.qnt): the retirement control's birth write is a FIFO writer in the worker. Behind
+// another flow's hold it waits for the ROLLBACK; before, its BEGIN IMMEDIATE slept the worker in the busy handler for
+// the whole busy budget and failed.
+describe("row 202: a retirement control birth behind a hold waits; the worker never sleeps", () => {
+	test("RED: the birth resolves after the hold's release, and another store answers meanwhile", async () => {
+		const root = await directory("birth-gate");
+		const journal = await roomJournal(root, "room", "create");
+		const other = await roomJournal(root, "other", "create");
+		must(await journal.installGenesis(material.install));
+		must(await other.installGenesis(material.install));
+		const hold = await journal.acquireNativeReadReservation(selector);
+		let settled = false;
+		const born = journal.acquireRetirementControl(selector).then((result) => ((settled = true), result));
+		const otherStarted = performance.now();
+		expect(await other.appendAccepted(append(0))).toMatchObject({ ok: true });
+		const otherMs = performance.now() - otherStarted;
+		// Past the 1000 ms busy budget: a sleeping worker would have failed the birth by now.
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		expect(settled).toBe(false);
+		await hold.release();
+		const result = await born;
+		expect(result).toMatchObject({ ok: true });
+		expect(otherMs).toBeLessThan(500);
+		await journal.close();
+		await other.close();
+	}, 20_000);
+});
+
 describe("rule C1: an idle connection's close failure surfaces at store close", () => {
 	test("inline and through the worker, the store's close rejects with the native close failure", async () => {
 		const root = await directory("c1");

@@ -1367,6 +1367,29 @@ export function createNodeDurableLiveJournalStore(
 	options: NodeDurableLiveJournalStoreOptions,
 	session?: LocalSessionLifetime
 ): DurableLiveJournalStore & NodeNativeReadPort {
+	return createNodeDurableLiveJournalStoreWithHooks(options, session, undefined);
+}
+
+/**
+ * Durability E (row 202, formal/durable-birth-gate.qnt): hooks the durable worker gives the journal it owns.
+ * `birthGate` runs the retirement control's birth write (a synchronous BEGIN IMMEDIATE section) in the worker's
+ * per-store FIFO of journal writers, so it waits for an open read reservation's ROLLBACK instead of sleeping the
+ * worker thread in SQLite's busy handler. Without hooks (the JS-thread store) the birth runs at once, as before.
+ */
+export type LiveJournalWorkerHooks = Readonly<{ birthGate?: <T>(write: () => T) => Promise<T> }>;
+
+/**
+ * The journal factory with the durable worker's hooks (internal: the worker's open only).
+ * @param options - As createNodeDurableLiveJournalStore.
+ * @param session - As createNodeDurableLiveJournalStore.
+ * @param hooks - The worker's hooks.
+ * @returns The store.
+ */
+export function createNodeDurableLiveJournalStoreWithHooks(
+	options: NodeDurableLiveJournalStoreOptions,
+	session: LocalSessionLifetime | undefined,
+	hooks: LiveJournalWorkerHooks | undefined
+): DurableLiveJournalStore & NodeNativeReadPort {
 	const { primaryFilename: filename, initialization } = captureOptions(options);
 	const retirementCodec = createJournalRetirementControlCodec();
 	session?.assertCurrent();
@@ -2847,6 +2870,11 @@ export function createNodeDurableLiveJournalStore(
 			active = false;
 			if (prior !== null) current = prior;
 			else {
+				// The birth write, whole and synchronous. Through the worker it runs in the store's writer FIFO (row 202):
+				// at once when no hold or writer is ahead of it (the same turn as the read above, exactly as before),
+				// otherwise after the holder's ROLLBACK, never sleeping in the busy handler. Its own BEGIN IMMEDIATE
+				// recheck (no control yet, the image unchanged) decides at that point.
+				const birth = (): LiveJournalRetirementResult<never> | LiveJournalRetirementControl => {
 				const beforeBirth = unavailable();
 				if (beforeBirth !== undefined) return beforeBirth;
 				const born = {
@@ -2890,7 +2918,11 @@ export function createNodeDurableLiveJournalStore(
 					after.imageDigest !== image.imageDigest
 				)
 					return failed("outcome-unknown");
-				current = readback;
+				return readback;
+				};
+				const outcome = hooks?.birthGate === undefined ? birth() : await hooks.birthGate(birth);
+				if ("ok" in outcome) return outcome;
+				current = outcome;
 			}
 		} catch (error) {
 			if (active)

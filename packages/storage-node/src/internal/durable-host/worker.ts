@@ -24,7 +24,7 @@ import {
 	type HostMessage,
 	type WorkerMessage,
 } from "./protocol.js";
-import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
+import { createNodeDurableLiveJournalStore, createNodeDurableLiveJournalStoreWithHooks } from "../../live-journal.js";
 import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
@@ -116,6 +116,20 @@ class JournalWriterQueue {
 			result.then(done, done);
 			return result;
 		});
+	}
+
+	/**
+	 * The retirement control's birth write (row 202, formal/durable-birth-gate.qnt): a synchronous BEGIN IMMEDIATE
+	 * section run as one FIFO writer, so behind a hold it waits for the ROLLBACK instead of sleeping this thread in
+	 * the busy handler. Diagnostics (TS_DRP_DURABLE_DEBUG_WAITS) report one that meets an open hold; the inventory
+	 * mode refuses it at once, as the base's busy failure would have.
+	 * @param write - The store's own birth section.
+	 * @returns Its result.
+	 */
+	birth<T>(write: () => T): Promise<T> {
+		if (this.#held && JournalWriterQueue.onOverlap?.(JournalWriterQueue.dispatching, this.holder) === "refuse")
+			return Promise.reject(new Error("SQLITE_BUSY: retirement control birth during an open hold"));
+		return this.write(write) as Promise<T>;
 	}
 
 	/**
@@ -562,7 +576,8 @@ function start(): void {
 			id,
 			() => {
 				const [options] = decode(args) as [Parameters<typeof createNodeDurableLiveJournalStore>[0]];
-				return orderJournalWriters(createNodeDurableLiveJournalStore(options), writers);
+				const hooks = { birthGate: <T>(write: () => T): Promise<T> => writers.birth(write) };
+				return orderJournalWriters(createNodeDurableLiveJournalStoreWithHooks(options, undefined, hooks), writers);
 			},
 			(value) => {
 				const facade = value as JournalFacade;
