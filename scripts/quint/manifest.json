@@ -9835,6 +9835,83 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/issuance-retirement-transition-proof.qnt",
+			"modules": [
+				{
+					"main": "issuanceRetirementTransitionProof",
+					"step": "step",
+					"tests": [
+						"fixSkipsWhenUnchangedTest",
+						"fixRereadsAfterOwnTransitionTest",
+						"fixRereadsAfterForeignTest",
+						"fixRereadsAfterOwnWriteTest",
+						"fixRereadsAfterSchemaTest",
+						"fixRereadsAfterReopenTest",
+						"fullRereadsAlwaysTest",
+						"outsideTxnStaleTest",
+						"noRecheckStaleTest",
+						"noDataVersionForeignTest",
+						"anyConnectionReopenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOutsideTxn",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDataVersion",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyConnection",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/held-exclusion-currency.qnt",
 			"modules": [
 				{
