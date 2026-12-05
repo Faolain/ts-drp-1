@@ -26,6 +26,20 @@ export type LullPassScheduler = Readonly<{
  * `stopped()` ends the lull before its next step once the session is closing.
  * @returns The session's pass scheduler.
  */
+/**
+ * Observation only (the "__warmProofEvent" proof hook): a step as the lull admits it ("admit") and its answer.
+ * @param reason - The pass the step belongs to.
+ * @param answer - "admit", or the step's answer ("thrown" when it threw).
+ */
+function observeLullStep(reason: string, answer: "admit" | "done" | "more" | "deferred" | "thrown"): void {
+	try {
+		const observer = Reflect.get(globalThis, "__warmProofEvent");
+		if (typeof observer === "function") observer({ kind: "lull-step", reason, answer, at: performance.now() });
+	} catch {
+		/* Diagnostics never alter the lull. */
+	}
+}
+
 export function createLullPassScheduler(
 	input: Readonly<{
 		admit(step: LullStep): Promise<"done" | "more" | "deferred">;
@@ -52,9 +66,11 @@ export function createLullPassScheduler(
 						break;
 					}
 					let answer: "done" | "more" | "deferred";
+					observeLullStep(reason, "admit");
 					try {
 						answer = await input.admit(step);
 					} catch (error) {
+						observeLullStep(reason, "thrown");
 						// Refused because the session began closing while the step was queued: the lull ends.
 						if (input.stopped?.() === true && !ran) throw error;
 						if (input.stopped?.() === true) {
@@ -67,6 +83,7 @@ export function createLullPassScheduler(
 							throw error;
 						}
 					}
+					observeLullStep(reason, answer);
 					if (answer === "deferred") {
 						deferred = true;
 						break;
