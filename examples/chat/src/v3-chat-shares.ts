@@ -341,6 +341,22 @@ interface SharedRowProof {
 	readonly size: number;
 }
 const sharedRowProofs = new WeakMap<object, SharedRowProof>();
+const MESSAGE_KEYS = Object.freeze(["author", "clientOperationId", "displayTimeMs", "text"]);
+/**
+ * True when a message row holds exactly a proved message's value (the canonical bytes, and so the size, are a function
+ * of the four fields; -0 is not 0 here, so a row that would be normalized takes the full check).
+ * @param fields - The row, checked to be a plain record with exactly the message keys.
+ * @param message - A proved message.
+ * @returns Whether every field is the same value.
+ */
+function sameMessage(fields: Readonly<Record<string, unknown>>, message: ShippingChatMessage): boolean {
+	return (
+		fields.author === message.author &&
+		fields.clientOperationId === message.clientOperationId &&
+		fields.text === message.text &&
+		Object.is(fields.displayTimeMs, message.displayTimeMs)
+	);
+}
 
 /**
  * Validates a complete version-5 or version-6 state; no capacity authority is inferred from
@@ -511,7 +527,7 @@ export function continueShippingChatSharesCapture(
 	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>,
 	value: unknown
 ): ShippingChatSharesState {
-	if (prior.capacity.version === 3) return continueSharedCapture(prior.capacity, value);
+	if (prior.capacity.version === 3) return continueSharedCapture(prior, value);
 	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 5), 5);
 	const state = record(value, ["version", "messages", "capacity"]);
 	if (state.version !== 5 || !sameShares(state.capacity, prior.capacity)) return full();
@@ -574,10 +590,13 @@ export function continueShippingChatSharesCapture(
  * Row 183 amendment: the version-6 state's capture continued from a share record a prior capture proved. It returns
  * exactly what `restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6)` returns, and throws where
  * that would throw, but checks only the rows no capture proved:
- *   - A frozen message node a capture proved keeps its captured message and size, with no field check. Any other row is
- *     captured, encoded, decoded, re-captured and checked canonical; a frozen one is remembered.
+ *   - A frozen message node a capture proved keeps its captured message and size, with no field check. A row that is a
+ *     plain record holding exactly the value of the prior projection's next proved message (in order) is that message:
+ *     after a rollover the library's copy of the restored state is all new nodes. Any other row is captured, encoded,
+ *     decoded, re-captured and checked canonical; a frozen one is remembered.
  *   - A new row's identity is checked against every other row. Proved rows are unique among themselves: a reducer
- *     returns only nodes of its input state, whose rows a capture proved unique, and nodes it made.
+ *     returns only nodes of its input state, whose rows a capture proved unique, and nodes it made. When any row was
+ *     proved as a copy, every identity is checked once.
  *   - The window total and every share row's charge are summed from the rows' sizes and must equal the carried charges.
  *   - The share record must equal the prior's field by field (it then passed the prior capture's equal-split check);
  *     otherwise, or when the state could approach the byte or item limit, the full capture decides.
@@ -587,7 +606,11 @@ export function continueShippingChatSharesCapture(
  * @param value - The untrusted next state.
  * @returns The captured, frozen state.
  */
-function continueSharedCapture(capacity: ShippingChatShares, value: unknown): ShippingChatSharesState {
+function continueSharedCapture(
+	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>,
+	value: unknown
+): ShippingChatSharesState {
+	const capacity = prior.capacity;
 	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6);
 	const state = record(value, STATE_KEYS[6]);
 	if (state.version !== 6 || !sameShares(state.capacity, capacity)) return full();
@@ -599,8 +622,24 @@ function continueSharedCapture(capacity: ShippingChatShares, value: unknown): Sh
 	const messages: ShippingChatMessage[] = [];
 	const fresh: number[] = [];
 	let total = 0;
+	// The next prior message an unproved row may copy: after a rollover the held state is the library's copy of the
+	// restored state, so its rows are new nodes holding the prior projection's messages, in order.
+	let cursor = 0;
+	let copies = false;
 	for (const row of rows) {
 		let proof = row !== null && typeof row === "object" ? sharedRowProofs.get(row) : undefined;
+		if (proof === undefined && row !== null && typeof row === "object") {
+			const fields = record(row, MESSAGE_KEYS);
+			let at = cursor;
+			while (at < prior.messages.length && !sameMessage(fields, prior.messages[at] as ShippingChatMessage)) at++;
+			const copied = at < prior.messages.length ? sharedRowProofs.get(prior.messages[at] as object) : undefined;
+			if (copied !== undefined) {
+				cursor = at + 1;
+				copies = true;
+				proof = copied;
+				if (Object.isFrozen(row)) sharedRowProofs.set(row, proof);
+			}
+		}
 		if (proof === undefined) {
 			const bytes = encodeCanonical(captureSharesMessage(row));
 			const message = captureSharesMessage(decodeCanonical(bytes));
@@ -615,6 +654,15 @@ function continueSharedCapture(capacity: ShippingChatShares, value: unknown): Sh
 		total += proof.size;
 		const holder = holders.get(proof.message.author);
 		if (holder !== undefined) byHolder[holder] = (byHolder[holder] ?? 0) + proof.size;
+	}
+	// Rows proved as copies are not nodes of the reducer's input, so the window's identities are checked once, in full.
+	if (copies) {
+		const identities = new Set<string>();
+		for (const message of messages) {
+			const identity = identityOf(message);
+			if (identities.has(identity)) throw new TypeError("Chat shares identities repeat");
+			identities.add(identity);
+		}
 	}
 	for (const index of fresh) {
 		const message = messages[index] as ShippingChatMessage;
