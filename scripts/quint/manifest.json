@@ -12714,6 +12714,86 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-membership-cas.qnt",
+			"modules": [
+				{
+					"main": "durableMembershipCas",
+					"step": "step",
+					"tests": [
+						"fusedRecordsTest",
+						"writerBetweenRefusedTest",
+						"imageFailureTest",
+						"noCasTest",
+						"earlyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"recordedWitness",
+								"refusedWitness"
+							],
+							"maxSteps": 12,
+							"claim": "row 208: the closed-membership image read and its CAS record as one durable operation record only on the image read after the post, and a writer queued between them is still refused"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the reference: two posted calls with a JS turn between"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCas",
+							"invariants": [
+								"casHolds"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation records without the expected image: a writer queued ahead of the record changes the image and the record still lands"
+						},
+						{
+							"kind": "violate",
+							"init": "initEarly",
+							"invariants": [
+								"fresh"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation's image is an answer cached before the post"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: row 208's membership continuation exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initNoCas",
+							"invariants": [
+								"casHolds"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the dropped-CAS violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }
