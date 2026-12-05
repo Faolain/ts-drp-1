@@ -13674,6 +13674,54 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/retained-summary-settled.qnt",
+			"modules": [
+				{
+					"main": "retainedSummarySettled",
+					"step": "step",
+					"tests": [
+						"settledExchangeTest",
+						"pendingIngestWaitsTest",
+						"boundTest",
+						"networkIdleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"exactWitness",
+								"expiredWitness"
+							],
+							"maxSteps": 12,
+							"claim": "row 264: the room reports itself settled, reads its retained summary, answers and decides an ask-back only when no delivered row waits in durable-worker ingest (or after the wait bound), so a settled exchange never has a row the room already received re-sent"
+						},
+						{
+							"kind": "violate",
+							"init": "initNetworkIdle",
+							"invariants": [
+								"idleExact"
+							],
+							"maxSteps": 12,
+							"claim": "settled read from the network alone (deliveries routed) reports idle while delivered rows still wait in durable-worker ingest"
+						},
+						{
+							"kind": "violate",
+							"init": "initNetworkIdle",
+							"invariants": [
+								"noHeldResent"
+							],
+							"maxSteps": 12,
+							"claim": "an exchange run on network idle, ingest not drained, has rows the room already received re-sent"
+						}
+					]
+				}
+			]
 		}
 	]
 }

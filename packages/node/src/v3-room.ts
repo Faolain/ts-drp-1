@@ -714,7 +714,12 @@ export interface V3RoomTransport {
 	 * requesting peer's summary says that peer holds (`held`; false asks that peer back).
 	 */
 	setRetainedSummary?(
-		provider: Readonly<{ read(): V3RetainedSummary | undefined; held(summary: V3RetainedSummary): boolean }>
+		provider: Readonly<{
+			read(): V3RetainedSummary | undefined;
+			held(summary: V3RetainedSummary): boolean;
+			/** Decision row 264: no received row still waits in this room's ingress (its durable admission included). */
+			settled?(): boolean;
+		}>
 	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
@@ -6821,6 +6826,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		openedTransport.setRetainedSummary?.({
 			read: () => (closed || activeHandle === undefined ? undefined : readV3RetainedSummary(activeHandle)),
 			held: (summary) => closed || activeHandle === undefined || v3RetainedSummaryHeld(activeHandle, summary),
+			// Decision row 264: an ingress job settles only after its durable admission, so a settled plane's summary
+			// includes every row this room received.
+			settled: () => closed || activeHandle === undefined || v3PlaneIngressSettled(activeHandle),
 		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
