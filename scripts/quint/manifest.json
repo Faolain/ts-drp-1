@@ -12791,6 +12791,16 @@
 							"maxSteps": 30
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenYieldAlways",
+							"invariants": [
+								"noTurnForRefused"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [

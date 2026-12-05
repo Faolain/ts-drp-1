@@ -22458,10 +22458,8 @@ async function republishRetained(
 							// targets, a broadcast whose sends resolve at once, or streams resumed
 							// together after a closing phase) ran in one host turn. Each read takes a
 							// host turn of its own, holding its FIFO place but no custody, and checks
-							// the phase after it (retained-replay-read-turns.qnt). A phase already
-							// closing pauses at once, so a seal's FIFO drain never waits a turn per
-							// queued read.
-							if (registration.retainedReplayReadPhase?.kind !== "closing") await yieldToHost();
+							// the phase after it (retained-replay-read-turns.qnt).
+							if (retainedReadMayProceed(registration)) await yieldToHost();
 							const entered = registration.retainedReplayReadPhase;
 							// Close sets its phase synchronously before draining the FIFO. A
 							// queued turn must yield without taking custody or waiting in it.
@@ -29347,6 +29345,20 @@ function authenticateSealedRetainedAncestry(
 	return reader.head;
 }
 
+/**
+ * Whether a retained read job at the FIFO head would go on to take custody: its read phase is open
+ * or sealed. Only such a job takes a host turn first (retained-replay-read-turns.qnt). A job whose
+ * phase is closing, unavailable or retired pauses or is refused at once by the same check it meets
+ * after the turn, so a seal's FIFO drain, or an adoption with queued refused reads, never waits a
+ * turn per job.
+ * @param registration - The plane.
+ * @returns True when the job should yield a host turn before its phase check and custody.
+ */
+function retainedReadMayProceed(registration: V3PlaneRegistration): boolean {
+	const kind = registration.retainedReplayReadPhase?.kind;
+	return kind !== "closing" && kind !== "unavailable" && kind !== "retired";
+}
+
 async function withCurrentRetainedRead<T>(
 	registration: V3PlaneRegistration,
 	consume: (context: Readonly<{ scope: LiveJournalScope; graphVersion: number; check(): Promise<void> }>) => Promise<T>,
@@ -29535,7 +29547,7 @@ export function queryV3RetainedHashes(handle: V3PlaneHandle, input: V3RetainedHa
 			// A retained read job takes a host turn of its own, as the replay reads do;
 			// the read rechecks the phase and the owner after it.
 			return async () => {
-				await yieldToHost();
+				if (retainedReadMayProceed(registration)) await yieldToHost();
 				return queryRetainedHashPage(registration, captured);
 			};
 		},
@@ -29570,7 +29582,7 @@ export function requestV3RetainedRepair(
 				throw new TypeError("v3 retained repair target is invalid");
 			return async () => {
 				// Its own host turn, as every retained read job (retained-replay-read-turns.qnt).
-				await yieldToHost();
+				if (retainedReadMayProceed(registration)) await yieldToHost();
 				return withCurrentRetainedRead(registration, async ({ check }) => {
 					if (
 						targetPeerId !== undefined &&

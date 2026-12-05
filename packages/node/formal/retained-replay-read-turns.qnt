@@ -8,8 +8,11 @@
 // ~1,000 retained-read statements in one turn on top of the seal's own (1,815 against its 1,600 bound).
 //
 // The fix: a read job, once it holds its FIFO turn, first yields a host turn (yieldToHost), and only then
-// checks the read phase and takes native custody. A phase already closing at entry pauses at once (no
-// turn, no custody), so a seal's FIFO drain does not wait a turn per queued read. The model keeps the FIFO, the streams, the closing phase
+// checks the read phase and takes native custody. Only a job that may proceed to custody yields: a phase
+// already closing at entry pauses at once (no turn, no custody), so a seal's FIFO drain does not wait a
+// turn per queued read. (Unavailable and retired phases refuse the same way; they are terminal refusals
+// with no custody and are not modelled. Diag 12-05: refused retained queries that still spent a turn
+// each stretched an adoption from 12-18 host turns to 571 and 7,227.) The model keeps the FIFO, the streams, the closing phase
 // (a closing phase pauses a job before custody; the stream re-enqueues the same read after the phase ends)
 // and host turns, and checks that the yielding queue serves the same replies in the same order as the
 // unbounded one (each stream's replies are its reads in order, none lost or repeated; the FIFO serves
@@ -31,8 +34,10 @@ module retainedReplayReadTurns {
     reorder: bool,           // a yielded job other than the FIFO head runs first
     duplicate: bool,         // a served job's stream does not move to its next read
     checkBeforeYield: bool,  // the phase is checked only before the yield, custody taken after it
+    yieldAlways: bool,       // a job yields even when its phase already refuses custody
   }
-  pure val FIX: Mutants = { noYield: false, dropJob: false, reorder: false, duplicate: false, checkBeforeYield: false }
+  pure val FIX: Mutants = { noYield: false, dropJob: false, reorder: false, duplicate: false, checkBeforeYield: false,
+    yieldAlways: false }
 
   var queue: List[Job]      // the registration FIFO's retained read jobs, head first
   var headState: str        // "idle" | "yielding" (holds its FIFO turn, timer pending) | "ready" (timer fired)
@@ -48,6 +53,7 @@ module retainedReplayReadTurns {
   var turnJobs: int         // retained read jobs run in the current host turn
   var maxTurnJobs: int
   var custodyWhileClosing: bool
+  var turnForRefused: bool  // a job spent a host turn although its phase refused custody at entry
 
   action init = all {
     queue' = List(),
@@ -64,6 +70,7 @@ module retainedReplayReadTurns {
     turnJobs' = 0,
     maxTurnJobs' = 0,
     custodyWhileClosing' = false,
+    turnForRefused' = false,
   }
 
   pure def isParked(p: List[int], s: int): bool = p.indices().exists(k => p[k] == s)
@@ -86,6 +93,7 @@ module retainedReplayReadTurns {
     },
     headState' = headState, nextRead' = nextRead, phase' = phase, closes' = closes, served' = served,
     servedAt' = servedAt, turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs, custodyWhileClosing' = custodyWhileClosing,
+    turnForRefused' = turnForRefused,
   }
 
   // Serve job j at queue position k: custody, the read, the reply. The stream moves to its next read.
@@ -102,7 +110,7 @@ module retainedReplayReadTurns {
       maxTurnJobs' = if (turnJobs + 1 > maxTurnJobs) turnJobs + 1 else maxTurnJobs,
       custodyWhileClosing' = (custodyWhileClosing or phase == "closing"),
       headState' = "idle",
-      parked' = parked, phase' = phase, closes' = closes, enqAt' = enqAt,
+      parked' = parked, phase' = phase, closes' = closes, enqAt' = enqAt, turnForRefused' = turnForRefused,
     }
   }
 
@@ -115,7 +123,7 @@ module retainedReplayReadTurns {
     headState' = "idle",
     nextRead' = nextRead, phase' = phase, closes' = closes, served' = served, enqAt' = enqAt,
     servedAt' = servedAt, clock' = clock, turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs,
-    custodyWhileClosing' = custodyWhileClosing,
+    custodyWhileClosing' = custodyWhileClosing, turnForRefused' = turnForRefused,
   }
 
   action unchangedQueueSide: bool = all {
@@ -130,9 +138,10 @@ module retainedReplayReadTurns {
     if (m.noYield) {
       // Pre-fix: phase check, custody and the read run now, in the predecessor's host turn.
       if (phase == "closing") pause else serve(m, 0)
-    } else if (phase == "closing") pause
+    } else if (phase == "closing" and not(m.yieldAlways)) pause
     else all {
       headState' = "yielding",
+      turnForRefused' = (turnForRefused or phase == "closing"),
       unchangedQueueSide, phase' = phase, closes' = closes, turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs,
     },
   }
@@ -153,7 +162,7 @@ module retainedReplayReadTurns {
     headState' = if (headState == "yielding") "ready" else headState,
     queue' = queue, queued' = queued, parked' = parked, nextRead' = nextRead, served' = served, enqAt' = enqAt,
     servedAt' = servedAt, clock' = clock, custodyWhileClosing' = custodyWhileClosing, phase' = phase,
-    closes' = closes, maxTurnJobs' = maxTurnJobs,
+    closes' = closes, maxTurnJobs' = maxTurnJobs, turnForRefused' = turnForRefused,
   }
 
   // The seal sets its closing phase synchronously, in any turn (a yielding head is still in the FIFO).
@@ -163,6 +172,7 @@ module retainedReplayReadTurns {
     phase' = "closing",
     closes' = closes + 1,
     unchangedQueueSide, headState' = headState, turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs,
+    turnForRefused' = turnForRefused,
   }
 
   // The closing phase ends (sealed or restored): every parked stream resumes in the same microtask drain
@@ -177,6 +187,7 @@ module retainedReplayReadTurns {
     clock' = clock + parked.length(),
     headState' = headState, nextRead' = nextRead, served' = served, servedAt' = servedAt, closes' = closes,
     turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs, custodyWhileClosing' = custodyWhileClosing,
+    turnForRefused' = turnForRefused,
   }
 
   val allServed = STREAMS.forall(s => nextRead.get(s) == ROWS) and queue.length() == 0
@@ -184,7 +195,7 @@ module retainedReplayReadTurns {
   action finished: bool = all {
     allServed,
     unchangedQueueSide, headState' = headState, phase' = phase, closes' = closes, turnJobs' = turnJobs,
-    maxTurnJobs' = maxTurnJobs,
+    maxTurnJobs' = maxTurnJobs, turnForRefused' = turnForRefused,
   }
 
   action stepWith(m: Mutants): bool = any {
@@ -205,6 +216,7 @@ module retainedReplayReadTurns {
   action brokenReorder = stepWith(FIX.with("reorder", true))
   action brokenDuplicate = stepWith(FIX.with("duplicate", true))
   action brokenCheckBeforeYield = stepWith(FIX.with("checkBeforeYield", true))
+  action brokenYieldAlways = stepWith(FIX.with("yieldAlways", true))
 
   // Each stream's replies are exactly its reads 0..nextRead-1, in order: nothing lost, repeated or reordered.
   val streamRepliesExact = and {
@@ -218,8 +230,11 @@ module retainedReplayReadTurns {
   val noCustodyWhileClosing = not(custodyWhileClosing)
   // Bounded work per host turn.
   val boundedTurn = turnJobs <= TURN_BOUND
+  // A job whose phase refuses custody at the FIFO head spends no host turn (a seal's or an adoption's
+  // FIFO work never waits a turn per refused read).
+  val noTurnForRefused = not(turnForRefused)
   val sameReplies = streamRepliesExact and fifoOrder
-  val safety = sameReplies and noCustodyWhileClosing and boundedTurn
+  val safety = sameReplies and noCustodyWhileClosing and boundedTurn and noTurnForRefused
 
   // Witnesses (a `hold` check must reach each one): every read served after a seal, the three-stream
   // burst in the FIFO, and a seal closing while the head was yielding.
