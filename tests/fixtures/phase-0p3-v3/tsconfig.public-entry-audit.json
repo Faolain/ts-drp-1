@@ -5,6 +5,6 @@
 		"rootDir": "../../..",
 		"tsBuildInfoFile": "../../../packages/compaction/node_modules/.tmp/phase-0p3-public-entry.tsbuildinfo"
 	},
-	"include": [],
+	"include": ["../../../packages/compaction/src/**/*.ts"],
 	"files": ["public-entry-type-audit.ts"]
 }
