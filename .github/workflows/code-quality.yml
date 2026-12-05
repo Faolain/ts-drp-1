@@ -9,7 +9,9 @@ jobs:
   quality:
     name: Run linter
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # `eslint .` (type-aware rules over every package) took 9.5 min and peaked at 11.5 GB RSS on an
+    # 8-vCPU/16 GB box (2026-12-05); at node's default heap (~4 GB) it dies with a heap OOM (exit 134).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -20,4 +22,6 @@ jobs:
           pnpm install --no-frozen-lockfile
 
       - shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=12288
         run: pnpm run lint
