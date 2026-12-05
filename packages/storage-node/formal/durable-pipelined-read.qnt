@@ -105,10 +105,10 @@ module durablePipelinedRead {
   }
   // The JS thread takes the next page: the shipped one (first page, exact arguments), or a posted one.
   // A posted page may be short (1..want rows: a store may stop early; its cursor says where), never empty.
-  action page = all {
+  // pageWith(short) is the page answered with `short` rows when posted; run tests pin it, `page` chooses it.
+  action pageWith(short: int): bool = all {
     phase == "reading",
     val want = min2(limit, snapN - got)
-    nondet short = 1.to(if (want < 1) 1 else want).oneOf()
     val useShipped = shipped and got == 0
     val ok = if (useShipped) shipOk else ver == snapVer
     val rows = if (useShipped) shipRows else if (ok) short else 0
@@ -133,6 +133,11 @@ module durablePipelinedRead {
     mode' = mode, limit' = limit, n' = n, ver' = ver, snapN' = snapN, snapVer' = snapVer, wroteSince' = wroteSince,
     badAdjacent' = badAdjacent,
   }
+  action page = {
+    val want = min2(limit, snapN - got)
+    nondet short = 1.to(if (want < 1) 1 else want).oneOf()
+    pageWith(short)
+  }
   action stutter = all {
     mode' = mode, limit' = limit, n' = n, ver' = ver, phase' = phase, snapN' = snapN, snapVer' = snapVer, got' = got,
     wroteSince' = wroteSince, accepted' = accepted, shipped' = shipped, shipRows' = shipRows, shipOk' = shipOk,
@@ -155,10 +160,13 @@ module durablePipelinedRead {
     .then(page).then(writer).then(page).expect(phase == "stale" and safety)
   run oneRowPagesTest = initWith("pipelined", 1).then(writer).then(writer).then(readiness).then(page).then(page)
     .expect(phase == "done" and accepted and safety)
+  run shortPageTest = initWith("pipelined", 2).then(writer).then(writer).then(writer).then(readiness).then(page)
+    .then(pageWith(1)).expect(phase == "done" and accepted and got == 3 and safety)
   run reorderedTest = initWith("reordered", 2).then(writer).then(writer).then(readiness).expect(not(adjacent))
   run splitTurnTest = initWith("splitTurn", 2).then(writer).then(readiness).then(writer).then(lateContinuation)
     .expect(not(adjacent))
   run lostTest = initWith("lostContinuation", 2).then(writer).then(readiness).then(page).expect(not(complete))
-  run oldCursorTest = initWith("oldCursor", 2).then(writer).then(writer).then(readiness).then(page)
+  // A full two-row page (the store answers the whole limit) is the one the one-row cursor rule rejects.
+  run oldCursorTest = initWith("oldCursor", 2).then(writer).then(writer).then(readiness).then(pageWith(2))
     .expect(not(noSpuriousReject))
 }

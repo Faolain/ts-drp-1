@@ -12602,6 +12602,7 @@
 						"pipelinedOneTripTest",
 						"writerAfterShippedTest",
 						"oneRowPagesTest",
+						"shortPageTest",
 						"reorderedTest",
 						"splitTurnTest",
 						"lostTest",
