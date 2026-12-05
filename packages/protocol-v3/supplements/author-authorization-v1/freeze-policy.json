@@ -12,7 +12,7 @@
 		"packages/protocol-v3/supplements/author-authorization-v1/vectors.json",
 		".github/workflows/protocol-v3-author-authorization.yml"
 	],
-	"checkerSha256": "67afad26fb2590cb3fbd6d036de1248739f38516d9a7b327ac9f1f6e1e943dd6",
+	"checkerSha256": "a8d207f78ebcad58d7ace2c4dcd8ab6e23f82aaba5e88490c6e99cf0a09a8c14",
 	"artifactSha256": {
 		"packages/protocol-v3/supplements/author-authorization-v1/profile.json": "70fe330d9ae61e3e90d8d6500f61503ac502ee66efbf049e793dd3625b548362",
 		"packages/protocol-v3/supplements/author-authorization-v1/schema.json": "1abb2e8dced225024fcfaff446685ffe99d578d34b22f12c012c5a7198ac72a5",

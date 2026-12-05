@@ -136,6 +136,8 @@ describe("governed freeze families (decision rows 188-197)", () => {
 	/**
 	 * The protected file a test changes: one the command's policy protects that is not the evaluator or the runner
 	 * (they execute), preferring the workflow that runs the command.
+	 * @param command - The governed command under test.
+	 * @returns The repository path of the protected file to change.
 	 */
 	function targetOf(command: GovernedCommand): string {
 		const policy = readJson<GovernedPolicy>(clone, command.policyPath);
