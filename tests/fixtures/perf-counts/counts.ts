@@ -16,8 +16,6 @@
 //
 // Call sites: pass `onCall` to receive each key with a stack summary (`callSite()`), for attribution.
 
-import type * as Canonical from "@ts-drp/canonical";
-
 import {
 	type DurableWorkerSqlEvent,
 	enableDurableHostTestControls,
@@ -137,29 +135,7 @@ export function withWorkerCallSite(stack: string | undefined, attribute: () => v
 	}
 }
 
-/**
- * The @ts-drp/canonical module replacement for vi.mock, counting encodes and decodes.
- * @param importOriginal - vi.mock's importOriginal.
- * @param bump - Receives canonical.encode / canonical.decode per call.
- * @returns The original module with counted encodeCanonical and decodeCanonical.
- */
-export async function countingCanonical(
-	importOriginal: <T>() => Promise<T>,
-	bump: CountKeyListener
-): Promise<typeof Canonical> {
-	const original = await importOriginal<typeof Canonical>();
-	return {
-		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
-			bump("canonical.encode");
-			return original.encodeCanonical(...args);
-		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
-			bump("canonical.decode");
-			return original.decodeCanonical(...args);
-		},
-	};
-}
+export { countingCanonical } from "./counting-canonical.js";
 
 const relevant = /\/packages\/([^/]+)\/(?:src|dist\/src)\/(.+?)\.(?:ts|js):(\d+)/u;
 /**
