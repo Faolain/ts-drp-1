@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
 import { describe, expect, it } from "vitest";
 
@@ -92,6 +93,8 @@ async function merge(
 		bytes: (value: Uint8Array) => value,
 		sameBytes,
 		encodeCanonical,
+		canonicalWidth,
+		canonicalValuesEqual,
 		decodeCanonical,
 		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
 		settlementSourceContextsForEntries,

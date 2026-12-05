@@ -1,4 +1,5 @@
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { decodeCanonicalWithExactness } from "./canonical-exactness.js";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./creator-settlement-limits.js";
@@ -55,11 +56,11 @@ function reattachmentFields(input: CreatorReattachmentCheckpoint): Readonly<Reco
 }
 
 /** Exact maximum of the existing trust, ACL and signed-settlement carrier limits. */
-export const CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES = encodeCanonical(reattachmentFields({
+export const CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES = canonicalWidth(reattachmentFields({
 	exactCanonicalPredecessorTrustStateRecordBytes: new Uint8Array(8192),
 	exactCanonicalPredecessorAclBytes: new Uint8Array(65_536),
 	exactCanonicalPredecessorSettlementBytes: new Uint8Array(CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES),
-})).byteLength;
+}));
 
 /**
  * Decodes detached bounded syntax; the checkpoint and settlement owners still authenticate every carrier.

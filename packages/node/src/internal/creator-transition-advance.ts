@@ -1,5 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import type { DetachedClosureCandidate } from "@ts-drp/control-plane";
 import { inspectCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-advance";
 import { inspectBoundedCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-checkpoint-advance";
@@ -162,9 +162,9 @@ function checkpointProofFields(point: Readonly<{exactCanonicalPredecessorTrustSt
 }
 /** Exact canonical maximum for the existing 8KiB trust and 32KiB settlement
  * domains. The ACL already has its own independently charged native reference. */
-export const CREATOR_CHECKPOINT_PROOF_MAX_BYTES = encodeCanonical(checkpointProofFields({
+export const CREATOR_CHECKPOINT_PROOF_MAX_BYTES = canonicalWidth(checkpointProofFields({
 	exactCanonicalPredecessorTrustStateRecordBytes: new Uint8Array(8192),
-	exactCanonicalPredecessorSettlementBytes: new Uint8Array(CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES)})).byteLength;
+	exactCanonicalPredecessorSettlementBytes: new Uint8Array(CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES)}));
 
 /** Reconstructs transport syntax from the exact native proof and closed ACL;
  * callers still open the complete signed point with the original verifier. */
@@ -2533,7 +2533,7 @@ function promotionControls(
 	);
 }
 function samePromotionValue(left: unknown, right: unknown): boolean {
-	return compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+	return canonicalValuesEqual(left, right);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { type AccumulatorSnapshot, type ArchiveLimits, type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend, deriveCloseSetHistoryCommitment, measureArchiveAppendCapacityForSizing, type EpochVertex } from "@ts-drp/compaction";
 import {
@@ -611,7 +612,7 @@ function archiveCapacityPromiseCovers(promise: ArchiveCapacityPromise,needed: Ar
 	const covers = (bound: typeof current,required: typeof current): boolean =>
 		bound.artifactBytes >= required.artifactBytes && bound.artifactCount >= required.artifactCount &&
 		bound.indexEntries >= required.indexEntries && bound.maxArtifactBytes >= required.maxArtifactBytes;
-	return compareBytes(encodeCanonical(basis),encodeCanonical(requiredBasis)) === 0 &&
+	return canonicalValuesEqual(basis, requiredBasis) &&
 		covers(current,requiredCurrent) && covers(continuation,requiredContinuation) &&
 		promise.promiseDigest === hex(hashDomain("ts-drp-storage/archive-capacity-promise/v1",encodeCanonical(promise.declaration)));
 }
@@ -800,7 +801,7 @@ export async function completeCreatorCertifiedArchiveAppend(input: Readonly<{
 		targetRoot: binding.targetArchiveIndexRoot, artifacts: Object.freeze(artifacts), indexEntries: Object.freeze(indexEntries) });
 	if (expected.root !== binding.previousArchiveIndexRoot || expected.size !== binding.previousIndexSize ||
 		expected.lastOrdinal !== binding.previousHistorySize - 1 ||
-		compareBytes(encodeCanonical(declaration), encodeCanonical(retained.declaration)) !== 0 ||
+		!canonicalValuesEqual(declaration, retained.declaration) ||
 		hex(hashDomain("ts-drp-storage/archive-append/v1", encodeCanonical(declaration))) !== retained.intentDigest)
 		throw new TypeError("archive native intent is foreign or differs from the certified source/target bytes");
 	if (!accounting.charge(encodeCanonical(retained))) throw new TypeError("archive native intent full proof charge is exhausted");
@@ -1558,14 +1559,14 @@ function canonicalProspectiveRecordWidth(
 		unknownKeys = Object.keys(unknown);
 	if (unknownKeys.some((key) => Object.hasOwn(known, key))) throw new TypeError("prospective encoding field overlaps");
 	let width =
-		encodeCanonical(known).byteLength -
+		canonicalWidth(known) -
 		canonicalUnsignedCountWidth(knownKeys.length) +
 		canonicalUnsignedCountWidth(knownKeys.length + unknownKeys.length);
 	for (const key of unknownKeys) {
 		const valueWidth = unknown[key];
 		if (valueWidth === undefined || !Number.isSafeInteger(valueWidth) || valueWidth < 1)
 			throw new TypeError("prospective encoding width is invalid");
-		width += encodeCanonical(key).byteLength + valueWidth;
+		width += canonicalWidth(key) + valueWidth;
 		if (!Number.isSafeInteger(width)) throw new TypeError("prospective encoding width overflow");
 	}
 	return width;
@@ -1609,7 +1610,7 @@ export function prospectiveCreatorCloseCarrierWidths(
 		throw new TypeError("prospective creator q=1 codec is unavailable");
 	const unsigned = readPreparedCreatorSuccessorAnchorForSizing({ close: prepared.close });
 	if (!unsigned.ok) throw new TypeError(`prospective creator successor encoding failed: ${unsigned.reason}`);
-	const digestWidth = encodeCanonical(prepared.valueDigest).byteLength;
+	const digestWidth = canonicalWidth(prepared.valueDigest);
 	// Frozen QC signatures are hex strings of a 64-byte registered signature.
 	const signatureHexWidth = 1 + canonicalUnsignedCountWidth(128) + 128;
 	const voteWidth = canonicalProspectiveRecordWidth(
@@ -2181,7 +2182,7 @@ function creatorOrdinaryFinishingCapacityDimensions(
 					root.scope.objectId !== registration.objectId || root.scope.epoch !== registration.currentTrust.currentEpoch ||
 					root.scope.anchorDigest !== registration.currentTrust.currentAnchorDigest))
 				return undefined;
-			receivedPendingIngressByteLength = encodeCanonical(pending).byteLength;
+			receivedPendingIngressByteLength = canonicalWidth(pending);
 		}
 		const successorFenceCount = settlementProfileFor(registration.currentTrust.profileId) === "v1" ? 1 : 0;
 		if (postAdoption.length === 0 || postAdoption.some(variant => variant.currentContinuation !== undefined ||
@@ -2426,7 +2427,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				sourceAnchorDigest:registration.currentTrust.currentAnchorDigest,sourceCloseSetRoot:material.commitment.closeSetRoot,
 				sourceHistoryRoot:material.commitment.historyRoot,previousHistorySize:Number(anchor.historySize),historySize:material.commitment.historySize,
 				previousArchiveIndexRoot:status.position.root,previousIndexSize:status.position.size,indexSize:status.position.size + current.indexEntries}, {
-				targetArchiveIndexRoot:encodeCanonical("0".repeat(64)).byteLength,
+				targetArchiveIndexRoot:canonicalWidth("0".repeat(64)),
 				segments:1 + canonicalUnsignedCountWidth(segmentWidths.length) + segmentWidths.reduce((n,width) => n + width,0)});
 			const cut = decodeCanonical(material.prepared.exactCanonicalCutValueBytes);
 			if (!plainRecord(cut) || Object.hasOwn(cut,"archiveAppend")) throw new TypeError("archive prospective Cut basis is unavailable");
@@ -2445,7 +2446,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 					// Construction, precommit and postcommit artifact captures. They
 					// remain three unknown occurrences: no forecast identity/refund.
 					current.artifactBytes,current.artifactBytes,current.artifactBytes,
-					encodeCanonical(declaration).byteLength,
+					canonicalWidth(declaration),
 					// prepare: status/frontier/last-entry/begin/prepared (5);
 					// complete: retained intent/status/prepared/status (4);
 					// returned exact declaration carrier (1). Native-control quota
@@ -3484,7 +3485,7 @@ export async function stageCombinedGeneration(
 			throw new TypeError("archive same-intent close recovery census is unavailable or exhausted");
 		const matches = census.value.generations.filter(row => row.state === "Complete" &&
 			row.baseExpectedHead.kind === "present" && sameHead(row.baseExpectedHead, current.head) &&
-			row.closureDigest === closureDigest.value && compareBytes(encodeCanonical(row.closure), encodeCanonical(proposed)) === 0);
+			row.closureDigest === closureDigest.value && canonicalValuesEqual(row.closure, proposed));
 		if (matches.length > 1) throw new TypeError("archive same-intent close recovery is ambiguous");
 		existingCompleteGeneration = matches[0];
 		if (existingCompleteGeneration !== undefined) {
@@ -3511,7 +3512,7 @@ export async function stageCombinedGeneration(
 				? census.value.generations.filter(row => row.generationId === selectedGenerationId) : [];
 			if (!source.ok || source.value.kind !== "present" || !sameHead(source.value, current.head) || complete.length !== 1 || complete[0]?.state !== "Complete" ||
 				complete[0].baseExpectedHead.kind !== "present" || !sameHead(complete[0].baseExpectedHead, current.head) ||
-				complete[0].closureDigest !== closureDigest.value || compareBytes(encodeCanonical(complete[0].closure), encodeCanonical(proposed)) !== 0)
+				complete[0].closureDigest !== closureDigest.value || !canonicalValuesEqual(complete[0].closure, proposed))
 				throw new TypeError("archive certified Complete intent or original source head is stale");
 			if (!census.ok || !archive.accounting.charge(encodeCanonical(source.value)) || !archive.accounting.charge(encodeCanonical(census.value)))
 				throw new TypeError("archive Complete intent full native census charge is exhausted");
@@ -4825,7 +4826,7 @@ export async function bindCreatorLiveClose(
 					const reacquiredIdentity = resolveCreatorForwardPromotion(reacquired);
 					if (
 						reacquiredIdentity === undefined ||
-						compareBytes(encodeCanonical(originalIdentity), encodeCanonical(reacquiredIdentity)) !== 0
+						!canonicalValuesEqual(originalIdentity, reacquiredIdentity)
 					)
 						throw new TypeError("creator promotion identity changed during native source reacquisition");
 					await checkOwnedStage();

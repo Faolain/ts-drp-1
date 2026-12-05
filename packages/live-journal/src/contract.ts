@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { ROOM_APPLICATION_STATE_LIMIT_PARAMETER, roomApplicationStateLimit } from "@ts-drp/protocol-v3/room-parameters";
 import { parseStorageObjectId } from "@ts-drp/storage";
 
@@ -1374,7 +1375,7 @@ export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValida
 			// These are private captureDurableSnapshot rows. Public replay rows
 			// are separately cloned; neither input nor output can mutate a fact.
 			let bytes: number;
-			try { bytes = encodeCanonical(row).byteLength; } catch { return digest; }
+			try { bytes = canonicalWidth(row); } catch { return digest; }
 			if (prior !== undefined) { retainedBytes -= prior.bytes; rows.delete(key); }
 			if (room(bytes)) { rows.set(key, {row, digest, bytes}); retainedBytes += bytes; }
 			return digest;
@@ -1385,7 +1386,7 @@ export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValida
 			if (prior !== undefined && sameInstalledScope(prior.stored, stored)) return true;
 			if (!validateSnapshotInstall(stored)) return false;
 			let bytes: number;
-			try { bytes = encodeCanonical(stored).byteLength; } catch { return true; }
+			try { bytes = canonicalWidth(stored); } catch { return true; }
 			if (prior !== undefined) { retainedBytes -= prior.bytes; installs.delete(key); }
 			if (installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes) {
 				const first = installs.keys().next().value;

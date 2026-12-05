@@ -1,5 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import { canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
 
@@ -236,15 +236,15 @@ export interface SnapshotReceivedRecoveryCertificate {
 
 // A custody envelope ceiling derived from existing component schema maxima, not
 // an admission-policy increase or any executed workload. Inner bytes confer no trust.
-const historyCeiling = encodeCanonical({
+const historyCeiling = canonicalWidth({
 	kind: "creator-close-history-1",
 	cutValueDigest: "0".repeat(64),
 	compactHistory: {
 		size: Number.MAX_SAFE_INTEGER,
 		peaks: Array.from({ length: Number.MAX_SAFE_INTEGER.toString(2).length }, () => new Uint8Array(32)),
 	},
-}).byteLength;
-export const SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES = encodeCanonical(
+});
+export const SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES = canonicalWidth(
 	{
 		kind: "creator-received-recovery-certificate-1",
 		pinnedGenesisAnchorDigest: "0".repeat(64),
@@ -262,14 +262,14 @@ export const SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES = encodeCanonical(
 		candidateClosureDigest: "0".repeat(64),
 	},
 	{ maxDepth: 2, maxItems: 64 }
-).byteLength;
-export const SNAPSHOT_RECEIVED_CERTIFICATE_WRAPPER_MAX_BYTES = encodeCanonical(
+);
+export const SNAPSHOT_RECEIVED_CERTIFICATE_WRAPPER_MAX_BYTES = canonicalWidth(
 	{
 		incarnation: "0".repeat(36),
 		exactReceivedCertificateBytes: new Uint8Array(SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES),
 	},
 	{ maxDepth: 2, maxItems: 64 }
-).byteLength;
+);
 export interface SnapshotRecoveryChunkReader {
 	read(
 		descriptor: SnapshotChunkDescriptor,

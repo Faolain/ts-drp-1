@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
 import { MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS, MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS, SETTLEMENT_HAND_BACK_LIMITS, SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES, SETTLEMENT_REPLACEMENT_MAX_INTENTS, SETTLEMENT_SOURCE_AUTHORITY_LIMITS, SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "./types.js";
@@ -2137,7 +2138,7 @@ export function durableIssueBatchMatchesIntents(
 			return (
 				durableIssuanceBytesEqual(intent.canonicalPreimageBytes, commit.envelope.canonicalPreimageBytes) &&
 				durableIssuanceBytesEqual(intent.digest, commit.envelope.digest) &&
-				durableIssuanceBytesEqual(encodeCanonical(intent.planEffect ?? null), encodeCanonical(commit.planEffect ?? null))
+				canonicalValuesEqual(intent.planEffect ?? null, commit.planEffect ?? null)
 			);
 		})
 	);

@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { CompactMerkleAccumulator, merkleLeafHash, merkleNodeHash, verifyInclusion } from "@ts-drp/compaction";
 import {
 	digestBlob,
@@ -106,7 +107,7 @@ const hashBytes = (value: string): Uint8Array =>
 	Uint8Array.from(digest(value).match(/../gu)!, (part) => Number.parseInt(part, 16));
 const sum = (left: number, right: number): number => integer(left + right);
 const same = (left: unknown, right: unknown): boolean =>
-	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+	canonicalValuesEqual(left, right);
 function position(value: unknown): ArchiveIndexPosition {
 	const p = fields(value, ["revision", "root", "size", "lastOrdinal"]);
 	const lastOrdinal = integer(p.lastOrdinal, -1),
@@ -578,7 +579,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			throw failure("ARCHIVE_INTENT_CONFLICT");
 		return pending;
 	};
-	const metadataCharge = (value: unknown): number => encodeCanonical(value).byteLength;
+	const metadataCharge = (value: unknown): number => canonicalWidth(value);
 	function captureCapacityBound(value: unknown): ArchiveAppendCapacityBound {
 		const bound = fields(value,["artifactBytes","artifactCount","indexEntries","maxArtifactBytes"]);
 		for (const key of Object.keys(bound)) integer(bound[key]);
@@ -1103,7 +1104,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 							if (snapshot.size !== captured.size ||
 								hex(CompactMerkleAccumulator.fromSnapshot(snapshot).root()) !== captured.root)
 								throw failure("ARCHIVE_CORRUPT");
-							if (encodeCanonical(snapshot).byteLength > c.maxReadPageBytes) throw failure("ARCHIVE_CAPACITY");
+							if (canonicalWidth(snapshot) > c.maxReadPageBytes) throw failure("ARCHIVE_CAPACITY");
 							return Object.freeze({ size: snapshot.size,
 								peaks: Object.freeze(snapshot.peaks.map(peak => peak === null ? null : Uint8Array.from(peak))) });
 						}),

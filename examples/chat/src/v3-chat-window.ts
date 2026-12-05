@@ -1,5 +1,6 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
 import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
@@ -104,7 +105,7 @@ const identityOf = (message: Readonly<{ author: string; clientOperationId: strin
  * @returns Its canonical encoding's length.
  */
 export function shippingChatRecordBytes(message: ShippingChatMessage): number {
-	return encodeCanonical(message).byteLength;
+	return canonicalWidth(message);
 }
 
 const MESSAGE_KEYS = ["author", "clientOperationId", "displayTimeMs", "text"] as const;
@@ -173,10 +174,10 @@ export function captureShippingChatWindowState(value: unknown): ShippingChatWind
 		if (charge > (ceilingByAuthor.get(author) ?? -1)) throw new TypeError("Chat window share is exceeded");
 	// The same whole-budget check as the lifetime format: the empty state, the largest
 	// messages-array count framing (two bytes) and every ceiling fit the retained budget.
-	const emptyBytes = encodeCanonical({ ...result, messages: [] }, LIMITS).byteLength;
+	const emptyBytes = canonicalWidth({ ...result, messages: [] }, LIMITS);
 	if (emptyBytes + 2 + allocations.reduce((sum, row) => sum + row[1], 0) > SHIPPING_CHAT_RETAINED_BYTES)
 		throw new TypeError("Chat window shares are overbooked");
-	encodeCanonical(result, LIMITS);
+	canonicalWidth(result, LIMITS);
 	return result;
 }
 /**
@@ -210,7 +211,7 @@ function windowCaptureMemo(messages: readonly ShippingChatMessage[]): WindowCapt
 	const known = windowCaptureMemos.get(messages);
 	if (known !== undefined) return known;
 	const memo: WindowCaptureMemo = Object.freeze({
-		sizes: Object.freeze(messages.map((message) => encodeCanonical(message).byteLength)),
+		sizes: Object.freeze(messages.map((message) => canonicalWidth(message))),
 		byIdentity: new Map(messages.map((message, index) => [identityOf(message), index] as const)),
 	});
 	windowCaptureMemos.set(messages, memo);
@@ -303,7 +304,7 @@ export function continueShippingChatWindowCapture(
 			?.TS_DRP_DEBUG_PROJECTION_FOLD === "1"
 	) {
 		const expected = full();
-		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat window capture continuation diverged from the full capture");
 	}
 	return result;
@@ -312,7 +313,7 @@ const emptyWindowBytesByCapacity = new WeakMap<ShippingChatCapacity, number>();
 function emptyWindowBytes(capacity: ShippingChatCapacity): number {
 	const known = emptyWindowBytesByCapacity.get(capacity);
 	if (known !== undefined) return known;
-	const bytes = encodeCanonical({ version: 4, messages: [], capacity }, LIMITS).byteLength;
+	const bytes = canonicalWidth({ version: 4, messages: [], capacity }, LIMITS);
 	emptyWindowBytesByCapacity.set(capacity, bytes);
 	return bytes;
 }
@@ -458,7 +459,7 @@ export function createShippingChatWindowAdmissionPolicy(
 			context?: Readonly<{ author: string }>
 		): V3OperationAdmissionReservation {
 			try {
-				encodeCanonical(operation, OPERATION_LIMITS);
+				canonicalWidth(operation, OPERATION_LIMITS);
 				if (operation.action === "capacityAllocation") {
 					const candidate = record(operation, ["action", "capacity", "epoch", "aclDigest"]);
 					const members = dense(acl.members) as readonly Readonly<Record<string, unknown>>[];
@@ -471,8 +472,8 @@ export function createShippingChatWindowAdmissionPolicy(
 					if ([...entries.values()].some((entry) => !entry.committed)) return Object.freeze({ kind: "rejected" });
 					const exactClosedAllocation =
 						closedPostimage !== undefined &&
-						compareBytes(encodeCanonical(closedPostimage.capacity), encodeCanonical(candidate.capacity)) === 0 &&
-						compareBytes(encodeCanonical(capacity), encodeCanonical(candidate.capacity)) === 0;
+						canonicalValuesEqual(closedPostimage.capacity, candidate.capacity) &&
+						canonicalValuesEqual(capacity, candidate.capacity);
 					const expected = exactClosedAllocation
 						? capacity
 						: reallocateShippingChatWindowCapacity({
@@ -480,7 +481,7 @@ export function createShippingChatWindowAdmissionPolicy(
 								exactCanonicalLatchedAclBytes: aclBytes,
 								authenticatedSettlementFrontiers: input.authenticatedSettlementFrontiers ?? [],
 							});
-					if (compareBytes(encodeCanonical(expected), encodeCanonical(candidate.capacity)) !== 0)
+					if (!canonicalValuesEqual(expected, candidate.capacity))
 						return Object.freeze({ kind: "rejected" });
 					let released = false;
 					return fresh(
@@ -498,7 +499,7 @@ export function createShippingChatWindowAdmissionPolicy(
 				if (operation.action === "causalJoin") {
 					if (
 						operation.capacity !== undefined &&
-						compareBytes(encodeCanonical(operation.capacity), encodeCanonical(capacity)) !== 0
+						!canonicalValuesEqual(operation.capacity, capacity)
 					)
 						return Object.freeze({ kind: "rejected" });
 					return fresh(() => undefined);
@@ -515,7 +516,7 @@ export function createShippingChatWindowAdmissionPolicy(
 					if (held.size !== 0 || entries.size !== 0) {
 						const exactClosedInheritance =
 							closedPostimage !== undefined &&
-							compareBytes(encodeCanonical(inherited.capacity), encodeCanonical(closedPostimage.capacity)) === 0 &&
+							canonicalValuesEqual(inherited.capacity, closedPostimage.capacity) &&
 							inherited.messages.every((message) => {
 								const retained = held.get(identityOf(message));
 								return retained !== undefined && compareBytes(retained, encodeCanonical(message)) === 0;
@@ -570,7 +571,7 @@ export function createShippingChatWindowAdmissionPolicy(
 					planned.set(key, { message, bytes });
 					ordered.push(message);
 				}
-				encodeCanonical(ordered, LIMITS);
+				canonicalWidth(ordered, LIMITS);
 				const ceiling = capacity.allocations.find((row) => row[0] === author)?.[1];
 				// The joined window (committed work plus this reservation) passes the state check under
 				// LIMITS before anything is admitted, as the lifetime policy captures its joined state.

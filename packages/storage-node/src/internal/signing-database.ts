@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
@@ -60,7 +61,7 @@ function captureKey(table: SigningTable, value: unknown): SigningKey {
 		(!short && (!safe(key[2]) || !["prepare", "commit", "round-change"].includes(key[3] as string)))
 	)
 		throw new TypeError("INVALID_SIGNING_ADDRESS");
-	encodeCanonical(key, LIMITS);
+	canonicalWidth(key, LIMITS);
 	return Object.freeze(key) as SigningKey;
 }
 
@@ -539,7 +540,7 @@ export class SqliteSigningDatabase {
 		const meta = this.getMeta("incarnation");
 		if (
 			meta === undefined ||
-			compareBytes(encodeCanonical(meta), encodeCanonical({ key: "incarnation", value: this.incarnation })) !== 0
+			!canonicalValuesEqual(meta, { key: "incarnation", value: this.incarnation })
 		)
 			throw new Error("STORAGE_LOSS");
 		if (this.#memoizable()) this.#currencyAt = revision;

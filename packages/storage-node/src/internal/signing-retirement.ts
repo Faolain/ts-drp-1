@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
 	createSigningStorageCodec,
@@ -273,7 +274,7 @@ export class SqliteSigningRetirementOwner {
 		const copied = codec.record(input, ["objectId"]);
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
-		encodeCanonical(copied.objectId, codec.controlLimits);
+		canonicalWidth(copied.objectId, codec.controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		return copied.objectId;
 	}
@@ -299,7 +300,7 @@ export class SqliteSigningRetirementOwner {
 			scope.signerId.includes("\0")
 		)
 			throw new TypeError("INVALID_SIGNING_SCOPE");
-		encodeCanonical(scope, codec.controlLimits);
+		canonicalWidth(scope, codec.controlLimits);
 		await held.check();
 		this.session?.assertCurrent();
 		const result = this.#database.transact(false, () => {

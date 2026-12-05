@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { canonicalBytesWidth } from "./settlement-reserve-width.js";
 
@@ -37,7 +37,7 @@ export function potentialEntryCharge(
 ): PotentialEntryCharge {
 	if (memo?.alternatives === alternatives && memo.width === width && memo.shape === shape) return memo.charge;
 	const digest = canonicalBytesWidth(32);
-	const integer = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength;
+	const integer = canonicalWidth(Number.MAX_SAFE_INTEGER);
 	const leaf = Object.freeze({ items: 1, maxDepth: 0 });
 	const widths = alternatives.map((entryFields) =>
 		width(entryFields, {

@@ -1,6 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
 import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
@@ -91,19 +92,19 @@ const SELECTION_BODY_LIMITS = Object.freeze({
 });
 const SELECTION_REQUEST_FIXED_BYTES =
 	SELECTION_REQUEST_PREFIX.byteLength +
-	encodeCanonical({
+	canonicalWidth({
 		requestId: "0".repeat(32),
 		digest: new Uint8Array(32),
 		exactCanonicalSelectionBytes: new Uint8Array(),
-	}).byteLength +
+	}) +
 	8;
 const MAX_SELECTION_RESPONSE_BYTES =
 	SELECTION_RESPONSE_PREFIX.byteLength +
-	encodeCanonical({
+	canonicalWidth({
 		requestId: "0".repeat(32),
 		digest: new Uint8Array(32),
 		signature: new Uint8Array(64),
-	}).byteLength;
+	});
 
 /** Exact proposal bytes; neither this DTO nor authenticated transport grants approval. */
 export interface NodeRoomSettlementSourceRequest {

@@ -1,5 +1,6 @@
 import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { creatorRetirementEncodingWidths } from "./creator-issuance-retirement.js";
 import type { CurrentAnchorTrust } from "./index.js";
@@ -831,7 +832,7 @@ export function prepareCreatorAuthorSettlement(input: unknown): Readonly<
 		if (!validSettlementRecordFields(preimage)) return failure("IDENTITY_INVALID");
 		const exactCanonicalPreimageBytes = encodeCanonical(preimage);
 		if (
-			encodeCanonical({ ...preimage, detachedAuthoritySignature: new Uint8Array(64) }).byteLength >
+			canonicalWidth({ ...preimage, detachedAuthoritySignature: new Uint8Array(64) }) >
 			CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES
 		) {
 			return failure("RECORD_TOO_LARGE");

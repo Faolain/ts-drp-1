@@ -1758,6 +1758,325 @@ export function canonicalValueResourceForSizing(value: unknown, maximumDepth: nu
 	return canonicalCarrierResourceForSizing(encodeCanonical(value, limits), maximumDepth, limits, depthMode);
 }
 
+/** `writeInteger`'s width (tag excluded) for a safe integer. */
+function integerWidth(value: number): number {
+	if (value >= 0) return varUintWidth(value * 2);
+	if (value >= -0x10000000000000) return varUintWidth(-value * 2 - 1);
+	let encoded = zigZagEncode(value), count = 0;
+	do {
+		encoded >>= BigInt(7);
+		count++;
+	} while (encoded !== BigInt(0));
+	return count;
+}
+
+/** `writeString`'s exact scan, refusals and width, without writing. */
+function stringWidth(value: string, limits: Readonly<CanonicalLimits>): number {
+	const length = value.length;
+	let byteLength = length;
+	for (let index = 0; index < length; index++) {
+		const code = value.charCodeAt(index);
+		if (code < 0x80) continue;
+		if (code < 0x800) byteLength += 1;
+		else if (code >= 0xd800 && code <= 0xdbff) {
+			const next = value.charCodeAt(index + 1);
+			if (!(next >= 0xdc00 && next <= 0xdfff)) throw new CanonicalEncodingError("string contains an unpaired surrogate");
+			index++;
+			byteLength += 2;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			throw new CanonicalEncodingError("string contains an unpaired surrogate");
+		} else byteLength += 2;
+	}
+	if (byteLength > limits.maxBytes) throw new CanonicalEncodingError("string exceeds byte limit");
+	return 1 + varUintWidth(byteLength) + byteLength;
+}
+
+/** `writeValue` for a subtree whose width needs its bytes (Map/Set ordering and duplicates, typed
+ * arrays, exotic views): the ORIGINAL writer into a private scratch buffer, measured. */
+function writtenWidth(value: unknown, active: Set<object>, depth: number, limits: Readonly<CanonicalLimits>): number {
+	const writer = WRITER_POOL.pop() ?? new ByteWriter(1024);
+	writer.offset = 0;
+	try {
+		writeValue(writer, value, active, depth, limits);
+		return writer.offset;
+	} finally {
+		if (writer.buffer.byteLength <= POOLED_WRITER_MAX_BYTES && WRITER_POOL.length < 8) WRITER_POOL.push(writer);
+	}
+}
+
+/** `writeValue`'s traversal, checks, trap order and refusals, summing widths instead of writing
+ * bytes. A plain object's entries need no sort or duplicate check for their width (its keys are
+ * distinct strings); every container that orders or deduplicates by bytes (Map, Set), every typed
+ * array but an ordinary Uint8Array view, and any exotic view is measured by the original writer. */
+function widthValue(value: unknown, active: Set<object>, depth: number, limits: Readonly<CanonicalLimits>): number {
+	if (depth > limits.maxDepth) throw new CanonicalEncodingError("canonical value exceeds maximum nesting depth");
+	if (value === null || value === false || value === true) return 1;
+	if (typeof value === "string") return stringWidth(value, limits);
+	if (typeof value === "number") {
+		if (!Number.isFinite(value)) throw new CanonicalEncodingError("NaN and Infinity are outside the canonical domain");
+		const normalized = value === 0 ? 0 : value;
+		if (Number.isInteger(normalized)) {
+			if (!Number.isSafeInteger(normalized))
+				throw new CanonicalEncodingError("integer must be within JavaScript's safe range");
+			return 1 + integerWidth(normalized);
+		}
+		return 9;
+	}
+	if (typeof value !== "object") throw new CanonicalEncodingError(`${typeof value} is outside the canonical domain`);
+	if (active.has(value)) throw new CanonicalEncodingError("cyclic values are outside the canonical domain");
+	if (value instanceof Uint8Array) {
+		// The header reads the view's `byteLength` property and the body its intrinsic length: only an
+		// ordinary view has them equal by construction; any other is measured by the original writer.
+		if (!plainMemoView(value)) return writtenWidth(value, active, depth, limits);
+		const length = Reflect.apply(typedArrayByteLength, value, []) as number;
+		return 1 + varUintWidth(length) + length;
+	}
+	if (value instanceof Float32Array || value instanceof Float64Array || value instanceof Int32Array ||
+		value instanceof Uint32Array)
+		return writtenWidth(value, active, depth, limits);
+	if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Date || value instanceof RegExp) {
+		throw new CanonicalEncodingError("value requires an explicit protocol codec");
+	}
+	if (!Array.isArray(value) && (value instanceof Map || value instanceof Set))
+		return writtenWidth(value, active, depth, limits);
+	active.add(value);
+	try {
+		if (Array.isArray(value)) {
+			if (value.length > limits.maxItems) throw new CanonicalEncodingError("array exceeds item limit");
+			let width = 1 + varUintWidth(value.length);
+			for (let index = 0; index < value.length; index++) {
+				if (!Object.hasOwn(value, index)) {
+					throw new CanonicalEncodingError("sparse arrays are outside the canonical domain");
+				}
+				width += widthValue(value[index], active, depth + 1, limits);
+			}
+			return width;
+		}
+		if (!isPlainObject(value)) {
+			throw new CanonicalEncodingError("class instances require an explicit snapshot codec");
+		}
+		if (Object.getOwnPropertySymbols(value).length !== 0) {
+			throw new CanonicalEncodingError("symbol keys are outside the canonical domain");
+		}
+		let count = 0, width = 0;
+		for (const { key, descriptor } of ownProperties(value)) {
+			if (!descriptor.enumerable) continue;
+			if (!Object.hasOwn(descriptor, "value")) {
+				throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
+			}
+			// writeKey: well-formedness, then the key's depth, then the string's own byte limit.
+			assertWellFormedString(key);
+			if (depth + 1 > limits.maxDepth) throw new CanonicalEncodingError("canonical value exceeds maximum nesting depth");
+			width += stringWidth(key, limits);
+			width += widthValue(descriptor.value, active, depth + 1, limits);
+			count++;
+		}
+		return 1 + varUintWidth(count) + width;
+	} finally {
+		active.delete(value);
+	}
+}
+
+/**
+ * `encodeCanonical(value, limits).byteLength` without producing the bytes: the same traversal, the
+ * same checks in the same order and the same refusal (class and message) for every input. For a
+ * caller that needs only the length (a charge, a bound); a caller that needs the bytes encodes.
+ * Not an encode: the measurement seam does not observe it.
+ * @param value - Value in the canonical data domain.
+ * @param limits - Optional resource-limit overrides.
+ * @returns The canonical byte length.
+ */
+export function canonicalWidth(value: unknown, limits: Partial<CanonicalLimits> = {}): number {
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
+	const width = widthValue(value, new Set<object>(), 0, configured);
+	if (width > configured.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
+	return width;
+}
+
+/** Scratch for one uncached object key's exact bytes (writeKey: same bytes, same key cache). */
+const SIZED_KEY_WRITER = new ByteWriter(64);
+
+/**
+ * `writeValue` for a value `widthValue` has just measured (so every check has passed): arrays and plain objects
+ * are written header first, a plain object's entries in canonical key order, so nothing is staged; every other
+ * node is `writeValue`'s own.
+ */
+function writeSized(writer: ByteWriter, value: unknown, active: Set<object>, depth: number,
+	limits: Readonly<CanonicalLimits>): void {
+	if (typeof value !== "object" || value === null || value instanceof Uint8Array)
+		return writeValue(writer, value, active, depth, limits);
+	if (Array.isArray(value)) {
+		writer.byte(TAG.ARRAY);
+		writer.varUint(value.length);
+		for (let index = 0; index < value.length; index++) writeSized(writer, value[index], active, depth + 1, limits);
+		return;
+	}
+	if (!isPlainObject(value)) return writeValue(writer, value, active, depth, limits);
+	const entries: { key: Uint8Array; value: unknown }[] = [];
+	let sorted = true;
+	for (const { key, descriptor } of ownProperties(value)) {
+		if (!descriptor.enumerable) continue;
+		let bytes = KEY_CACHE.get(key);
+		if (bytes === undefined) {
+			SIZED_KEY_WRITER.offset = 0;
+			writeKey(SIZED_KEY_WRITER, key, depth + 1, limits);
+			bytes = SIZED_KEY_WRITER.buffer.slice(0, SIZED_KEY_WRITER.offset);
+		}
+		if (sorted && entries.length !== 0 && compareBytes(entries[entries.length - 1]!.key, bytes) >= 0) sorted = false;
+		entries.push({ key: bytes, value: descriptor.value });
+	}
+	if (!sorted) entries.sort((left, right) => compareBytes(left.key, right.key));
+	writer.byte(TAG.OBJECT);
+	writer.varUint(entries.length);
+	for (const entry of entries) {
+		writer.bytes(entry.key);
+		writeSized(writer, entry.value, active, depth + 1, limits);
+	}
+}
+
+/**
+ * encodeCanonical's exact bytes and refusals, written into one buffer of the measured width: no pooled writer
+ * grows, nothing is staged, and the result is not copied again. For a value built from ordinary data (an exotic or
+ * proxied value may have its traps read twice: once to measure, once to write); a value that changed between the
+ * two reads is encoded again by encodeCanonical.
+ * @param value - Value in the canonical data domain.
+ * @param limits - Optional resource-limit overrides.
+ * @returns Canonical bytes, identical to encodeCanonical(value, limits).
+ */
+export function encodeCanonicalSized(value: unknown, limits: Partial<CanonicalLimits> = {}): Uint8Array {
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
+	const width = widthValue(value, new Set<object>(), 0, configured);
+	if (width > configured.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
+	const writer = new ByteWriter(width);
+	writeSized(writer, value, new Set<object>(), 0, configured);
+	if (writer.offset !== width) return encodeCanonical(value, limits);
+	const bytes = writer.buffer.byteLength === width ? writer.buffer : writer.buffer.slice(0, width);
+	if (callObserver !== undefined) callObserver("encode", width, bytes);
+	return bytes;
+}
+
+/** Equality tokens: a node's code, then (except null/false/true) one payload. */
+const EQ_NULL = 0, EQ_FALSE = 1, EQ_TRUE = 2, EQ_NUMBER = 3, EQ_STRING = 4, EQ_BYTES = 5, EQ_ARRAY = 6, EQ_OBJECT = 7;
+/** The plain-data subset is only taken this deep; anything deeper keeps the encoder. */
+const EQUAL_MAX_DEPTH = 64;
+
+/**
+ * The tokens of a value inside the plain-data subset the encoder accepts by construction (null,
+ * booleans, finite safe numbers, well-formed strings, ordinary Uint8Array views, dense ordinary
+ * arrays and plain objects of data properties, no symbol keys), within the limits; undefined for
+ * anything else, which the caller hands to the encoder for its exact verdict or refusal. Object
+ * entries are emitted in one fixed key order, so two values tokenize alike exactly when they encode
+ * alike. Reads descriptors only: no getter runs here.
+ * @param root - The value.
+ * @param limits - The configured limits.
+ * @returns The tokens, or undefined outside the subset.
+ */
+function equalityTokens(root: unknown, limits: Readonly<CanonicalLimits>): unknown[] | undefined {
+	const tokens: unknown[] = [];
+	let width = 0;
+	const maxDepth = Math.min(limits.maxDepth, EQUAL_MAX_DEPTH);
+	const visit = (value: unknown, depth: number): boolean => {
+		if (depth > maxDepth) return false;
+		if (value === null) { tokens.push(EQ_NULL); width += 1; return true; }
+		if (value === false) { tokens.push(EQ_FALSE); width += 1; return true; }
+		if (value === true) { tokens.push(EQ_TRUE); width += 1; return true; }
+		if (typeof value === "number") {
+			if (!Number.isFinite(value)) return false;
+			const normalized = value === 0 ? 0 : value;
+			if (Number.isInteger(normalized)) {
+				if (!Number.isSafeInteger(normalized)) return false;
+				width += 1 + integerWidth(normalized);
+			} else width += 9;
+			tokens.push(EQ_NUMBER, normalized);
+			return true;
+		}
+		if (typeof value === "string") {
+			let byteLength = value.length;
+			for (let index = 0; index < value.length; index++) {
+				const code = value.charCodeAt(index);
+				if (code < 0x80) continue;
+				if (code < 0x800) byteLength += 1;
+				else if (code >= 0xd800 && code <= 0xdbff) {
+					const next = value.charCodeAt(index + 1);
+					if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+					index++;
+					byteLength += 2;
+				} else if (code >= 0xdc00 && code <= 0xdfff) return false;
+				else byteLength += 2;
+			}
+			if (byteLength > limits.maxBytes) return false;
+			width += 1 + varUintWidth(byteLength) + byteLength;
+			tokens.push(EQ_STRING, value);
+			return true;
+		}
+		if (typeof value !== "object") return false;
+		if (value instanceof Uint8Array) {
+			if (!plainMemoView(value)) return false;
+			const length = Reflect.apply(typedArrayByteLength, value, []) as number;
+			width += 1 + varUintWidth(length) + length;
+			tokens.push(EQ_BYTES, value);
+			return true;
+		}
+		const prototype: unknown = Object.getPrototypeOf(value);
+		if (prototype === Array.prototype && Array.isArray(value)) {
+			const length = value.length;
+			if (length > limits.maxItems) return false;
+			width += 1 + varUintWidth(length);
+			tokens.push(EQ_ARRAY, length);
+			for (let index = 0; index < length; index++) {
+				const descriptor = Reflect.getOwnPropertyDescriptor(value, index);
+				if (descriptor === undefined || !Object.hasOwn(descriptor, "value")) return false;
+				if (!visit(descriptor.value, depth + 1)) return false;
+			}
+			return true;
+		}
+		if (prototype !== Object.prototype && prototype !== null) return false;
+		const keys: string[] = [];
+		const values = new Map<string, unknown>();
+		for (const key of Reflect.ownKeys(value)) {
+			if (typeof key !== "string") return false;
+			const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+			if (descriptor === undefined || !descriptor.enumerable) continue;
+			if (!Object.hasOwn(descriptor, "value")) return false;
+			keys.push(key);
+			values.set(key, descriptor.value);
+		}
+		if (keys.length > 1) keys.sort();
+		width += 1 + varUintWidth(keys.length);
+		tokens.push(EQ_OBJECT, keys.length);
+		for (const key of keys) if (!visit(key, depth + 1) || !visit(values.get(key), depth + 1)) return false;
+		return true;
+	};
+	if (!visit(root, 0) || width > limits.maxBytes) return undefined;
+	return tokens;
+}
+
+/**
+ * `compareBytes(encodeCanonical(left, limits), encodeCanonical(right, limits)) === 0`, with the same
+ * result and the same refusal for every input. When both sides lie in the plain-data subset that the
+ * encoder accepts by construction (see equalityTokens) and fit the limits, neither can be refused,
+ * so they are compared as canonical values without encoding either; anything else encodes both
+ * sides (left first) exactly as before, so a value outside the domain is refused exactly as before.
+ * @param left - One value.
+ * @param right - The other value.
+ * @param limits - Optional resource-limit overrides, as for encodeCanonical.
+ * @returns Whether the two values have identical canonical bytes.
+ */
+export function canonicalValuesEqual(left: unknown, right: unknown, limits: Partial<CanonicalLimits> = {}): boolean {
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
+	const leftTokens = equalityTokens(left, configured);
+	const rightTokens = leftTokens === undefined ? undefined : equalityTokens(right, configured);
+	if (leftTokens === undefined || rightTokens === undefined)
+		return compareBytes(encodeCanonical(left, limits), encodeCanonical(right, limits)) === 0;
+	if (leftTokens.length !== rightTokens.length) return false;
+	for (let index = 0; index < leftTokens.length; index++) {
+		const a = leftTokens[index], b = rightTokens[index];
+		if (a === b) continue;
+		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !bytesEqual(a, b)) return false;
+	}
+	return true;
+}
+
 /**
  * Clones through canonical bytes, applying canonical normalization.
  * @param value - Canonical-domain value to clone.

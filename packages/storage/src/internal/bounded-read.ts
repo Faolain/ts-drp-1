@@ -1,4 +1,5 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { classifyPersistedState } from "./persisted-state.js";
 import {
@@ -70,7 +71,7 @@ function varUintBytes(length: number): number {
 // An outer row has exactly one binary value. Measure its bounded zero-length
 // presentation and original canonical BYTES framing; never copy payload to charge it.
 function logicalByteRow(store: string, key: unknown, value: Record<string, unknown>, length: number): number {
-	return encodeCanonical({ store, key, value }).byteLength + length + varUintBytes(length) - 1;
+	return canonicalWidth({ store, key, value }) + length + varUintBytes(length) - 1;
 }
 // Pure frame widths of admission rows. Each memo key spells every input of the
 // encoded frame: fixed 64-hex generation id and digest fields first (so the
@@ -103,11 +104,11 @@ function promotionRowCharge(objectId: StorageObjectId, generationId: GenerationI
 	const oid = browser ? "objectId" : "object_id",
 		gid = browser ? "generationId" : "generation_id";
 	return memoRowWidth(`p${browser ? 1 : 0}${generationId}${digest}${objectId}`, () =>
-		encodeCanonical({
+		canonicalWidth({
 			store: "promotions",
 			key: [objectId, generationId, digest],
 			value: { [oid]: objectId, [gid]: generationId, digest },
-		}).byteLength
+		})
 	);
 }
 function blobRowCharge(digest: BlobDigest, length: number): number {
@@ -166,11 +167,11 @@ function maximumLogicalCharge(browser: boolean): number {
 				LIMITS.maxGenerationBytes
 			) +
 		MAX_PROMOTIONS *
-			encodeCanonical({
+			canonicalWidth({
 				store: "promotions",
 				key: [objectId, digest, digest],
 				value: { [oid]: objectId, [gid]: digest, digest },
-			}).byteLength +
+			}) +
 		MAX_PROMOTIONS * logicalByteRow("blobs", digest, { digest, bytes: ZERO_BYTES }, LIMITS.maxBlobBytes) -
 		MAX_PROMOTIONS * LIMITS.maxBlobBytes +
 		LIMITS.maxUnionBytes

@@ -3,6 +3,7 @@ import ts from "typescript";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 import { resolveVerifiedCreatorHistoricalIssuance } from "../src/internal/creator-transition-advance.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Track X, decision row 60 (R6, owner's R6-A): the recovery census recognizes a displaced own
 // source as settled by a completed nonportable replacement (completedNonportableReplacementChunk)
@@ -102,12 +103,12 @@ const context = {
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS: { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 },
 };
 const functions = Function(
-	...Object.keys(context),
+	...Object.keys(withExactStandIns(context)),
 	`"use strict";${
 		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
 			.outputText
 	}return { ownSourceSettlementIsComplete };`
-)(...Object.values(context)) as {
+)(...Object.values(withExactStandIns(context))) as {
 	ownSourceSettlementIsComplete(
 		registration: unknown,
 		selected: unknown,

@@ -5,6 +5,7 @@ import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
 import {sameCreatorRoomHead} from "../src/internal/creator-room-head.js";
 import {CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE} from "../src/internal/creator-source-custody.js";
+import {withExactStandIns} from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the actual boundary producer bodies. Authentication/storage and the
 // original numerical width laws are controlled premises here, not proved by
@@ -187,8 +188,8 @@ describe("original whole-hold boundary readiness producer", () => {
 			const node = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
 			if (!node) throw Error(`missing actual geometry:${name}`); return node.getText(tree).replace(/^export /, "");
 		};
-		const bindings = {encodeCanonical, decodeCanonical, compareBytes, record: decodeCanonical,
-			closedRetirementHex: (hex: string) => new Uint8Array(Buffer.from(hex, "hex"))},
+		const bindings = withExactStandIns({encodeCanonical, decodeCanonical, compareBytes, record: decodeCanonical,
+			closedRetirementHex: (hex: string) => new Uint8Array(Buffer.from(hex, "hex"))}),
 			js = ts.transpileModule(`${body(runtime, "creatorAuthenticatedEpochVertexFields")}\n${body(rollback, "creatorOrdinaryCapturedEpochGeometryFits")}\n${body(rollback, "creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing")}\nreturn creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing;`,
 				{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
 			validate = new Function("createWorkCheckpoint", "yieldToHost", "bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(createWorkCheckpoint, yieldToHost, bindings);

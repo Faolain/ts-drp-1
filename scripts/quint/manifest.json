@@ -9976,6 +9976,215 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/issuance-retirement-transition-proof.qnt",
+			"modules": [
+				{
+					"main": "issuanceRetirementTransitionProof",
+					"step": "step",
+					"tests": [
+						"fixSkipsWhenUnchangedTest",
+						"fixRereadsAfterOwnTransitionTest",
+						"fixRereadsAfterForeignTest",
+						"fixRereadsAfterOwnWriteTest",
+						"fixRereadsAfterSchemaTest",
+						"fixRereadsAfterReopenTest",
+						"fullRereadsAlwaysTest",
+						"outsideTxnStaleTest",
+						"noRecheckStaleTest",
+						"noDataVersionForeignTest",
+						"anyConnectionReopenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOutsideTxn",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoDataVersion",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyConnection",
+							"invariants": [
+								"rowsSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-retirement-row-fact-scope.qnt",
+			"modules": [
+				{
+					"main": "issuanceRetirementRowFactScope",
+					"step": "step",
+					"tests": [
+						"fixTakesKeptFactsTest",
+						"fixCallerRowMeasuredTest",
+						"originalMeasuresAllTest",
+						"sharedRowsStaleTest",
+						"byPositionWrongRowTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"keptRowsUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOriginal",
+							"invariants": [
+								"keptRowsUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSharedRows",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initByPosition",
+							"invariants": [
+								"imageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"keptRowsUnmeasured"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-row-fact-memo.qnt",
+			"modules": [
+				{
+					"main": "issuanceRowFactMemo",
+					"step": "step",
+					"tests": [
+						"fixReusesUnchangedTest",
+						"fixMeasuresChangedTest",
+						"fixWideRowRefusedTest",
+						"fixWideRowNotKeptTest",
+						"originalMeasuresAllTest",
+						"keyOnlyStaleTest",
+						"someColumnsStaleTest",
+						"keepWideHoldsWideTest",
+						"anyLimitLosesRefusalTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"unchangedUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOriginal",
+							"invariants": [
+								"unchangedUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyOnly",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSomeColumns",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyLimit",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepWide",
+							"invariants": [
+								"wideNeverKept"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"unchangedUnmeasured"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/held-exclusion-currency.qnt",
 			"modules": [
 				{

@@ -16,6 +16,7 @@ import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-adm
 import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-operation-budget-contract.json" with { type: "json" };
 import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
@@ -114,8 +115,8 @@ function heldFactsFixture(
 	const code = ts.transpileModule(declaration("createCreatorCensusVertexFacts"), {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}).outputText;
-	const create = new Function(...Object.keys(bindings), code + "\nreturn createCreatorCensusVertexFacts;")(
-		...Object.values(bindings)
+	const create = new Function(...Object.keys(withExactStandIns(bindings)), code + "\nreturn createCreatorCensusVertexFacts;")(
+		...Object.values(withExactStandIns(bindings))
 	);
 	const facts = create();
 	let key = new Uint8Array(32).fill(1);
@@ -172,7 +173,7 @@ describe("held census exact syntax and crypto facts", () => {
 			sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0};
 		const js = ts.transpileModule(`${declaration("sealCreatorReplay")}\n${declaration("sealCreatorDurableReplay")}\nreturn sealCreatorDurableReplay;`,
 			{compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
-		const seal = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
+		const seal = new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js}`)(withExactStandIns(bindings));
 		const registration = {payload: {}, authorization: {}, vertexFacts: f.facts};
 		const first = await seal(registration), second = await seal(registration);
 		expect(registry.get(first).vertexFacts).toBe(f.facts);
@@ -687,7 +688,7 @@ function executeLiveOwner<T>(names: readonly string[], expression: string, bindi
 	const code = ts.transpileModule(declarations + "\nreturn " + expression + ";", {
 		compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None},
 	}).outputText;
-	return new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as T;
+	return new Function(...Object.keys(withExactStandIns(bindings)), code)(...Object.values(withExactStandIns(bindings))) as T;
 }
 
 describe("same-owner explicit readiness refresh custody", () => {
@@ -713,7 +714,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 			acquireCreatorOrdinaryIssuanceMaintenanceProof: acquire, prepareCreatorOrdinaryIssuanceProofSourceReadiness: prepare};
 		const js = ts.transpileModule(fn.getText(parsed) + "\nreturn refreshCreatorOrdinarySourceReadiness;",
 			{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-		const refresh = new Function(...Object.keys(bindings), js)(...Object.values(bindings));
+		const refresh = new Function(...Object.keys(withExactStandIns(bindings)), js)(...Object.values(withExactStandIns(bindings)));
 		return {calls, hold, prior, replacement, registration, input, runtime, proof, acquire, prepare, resolver, releaseHold, capacityRefusal,
 			run: () => refresh(registration, input, prior)};
 	}
@@ -779,7 +780,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 			const js = ts.transpileModule(`let nativeIssuanceCapture=state.native,issuanceBorrowAvailable=state.available;
 			 const method=${matches[0]!.getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
 				{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-			return {...new Function(...Object.keys(bindings), js)(...Object.values(bindings)), state, child, lifetime, nativeChildren, registration, facts, commit, capture, preparation};
+			return {...new Function(...Object.keys(withExactStandIns(bindings)), js)(...Object.values(withExactStandIns(bindings))), state, child, lifetime, nativeChildren, registration, facts, commit, capture, preparation};
 		};
 		const f = make(), accounting = {}, staged = await f.method.call(f.lifetime, accounting);
 		expect(staged.preparation).toBe(f.preparation);
@@ -829,7 +830,7 @@ describe("mandatory fence immutable source handoff", () => {
 			 ${matches[0]!.getText(tree)}
 			 return {quote,ordinaryProofSource,ordinaryTemplateReady};})();`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
 			return {events, hint, proof, unsignedBytes, state, capture, charge,
-				run: () => new Function(...Object.keys(bindings), js)(...Object.values(bindings))};
+				run: () => new Function(...Object.keys(withExactStandIns(bindings)), js)(...Object.values(withExactStandIns(bindings)))};
 		};
 		const f = make(), result = await f.run();
 		expect(f.events.slice(0, 3)).toEqual(["cold-proof", "capture-hint", "charge-UNKNOWN"]);
@@ -1071,7 +1072,7 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0]!.getText(tree)}\nreturn {rows, scopes};`, {
 		compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None},
 	}).outputText;
-	const run = () => new Function(...Object.keys(bindings), `return (async () => {${code}})();`)(...Object.values(bindings));
+	const run = () => new Function(...Object.keys(withExactStandIns(bindings)), `return (async () => {${code}})();`)(...Object.values(withExactStandIns(bindings)));
 	return {run, vertexFacts, registration, historical, native, nativeRows, current, pinned, covered, settled,
 		resolve, count, settlement, frontier, fields, rows};
 }

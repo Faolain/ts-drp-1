@@ -5,6 +5,7 @@ import {copyCanonicalForAdmittedView} from "@ts-drp/protocol-v3/internal/receive
 import {verifyEd25519RegisteredDigest} from "../../protocol-v3/src/index.js";
 import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
+import {exactStandIns} from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // These execute the original private retained/replay bodies with controlled
 // registration/native/ABI responses and real canonical/signature primitives.
@@ -105,7 +106,7 @@ function fixture(profile = "creator-trusted-v1") {
 		classifyV3EnvelopeScope: (a: any, b: any) => ({current: a.objectId === b.objectId && a.epoch === b.epoch && a.anchor === b.anchorDigest}),
 		copyCanonicalForAdmittedView, copyDetachedBytes: (bytes: Uint8Array) => Uint8Array.from(bytes),
 		Uint8ArrayConstructor: Uint8Array, ObjectFreeze: Object.freeze, ObjectDefineProperty: Object.defineProperty,
-		hashDomain, encodeCanonical: observedEncode, decodeCanonical,
+		hashDomain, encodeCanonical: observedEncode, ...exactStandIns(observedEncode), decodeCanonical,
 		lowerHexDigest: (value: unknown) => value instanceof Uint8Array && value.byteLength === 32 ? Buffer.from(value).toString("hex") : undefined,
 		sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
 		IntrinsicMap: Map, MapPrototypeGet: Map.prototype.get, MapPrototypeSet: Map.prototype.set, MapPrototypeEntries: Map.prototype.entries,

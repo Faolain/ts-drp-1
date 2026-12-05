@@ -70,7 +70,8 @@ import {
 	type JournalRetirementDrainItem,
 	journalResidualImageDebug,
 } from "@ts-drp/live-journal";
-import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { compareBytes } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -2795,12 +2796,12 @@ export function createNodeDurableLiveJournalStore(
 				observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]!) !== 0) ||
 				observation.canonicalRows.length !== basis.frames.length ||
 				observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]!) !== 0) ||
-				compareBytes(encodeCanonical(observation.image), encodeCanonical(basis.image)) !== 0) return undefined;
+				!canonicalValuesEqual(observation.image, basis.image)) return undefined;
 			const control = basis.controlBytes === undefined ? null :
 					retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
 			const drainSource = reconstructJournalRetirementDrainSource(control, basis.image, basis.frames, retirementFrame, drainSourceMemo);
 			if ((drainSource === undefined) !== (observation.drainSource === undefined) || drainSource !== undefined &&
-				compareBytes(encodeCanonical(drainSource), encodeCanonical(observation.drainSource)) !== 0) return undefined;
+				!canonicalValuesEqual(drainSource, observation.drainSource)) return undefined;
 		} catch { return undefined; }
 		return createCurrentProbe(basis.token, retirementLeaseToken!);
 	}});

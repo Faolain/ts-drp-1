@@ -1,5 +1,6 @@
 import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
 	applySettlementPlanEffects,
@@ -93,6 +94,9 @@ import {
 	issuanceRetirementImage,
 	issuanceRetirementImageBound,
 	issuanceRetirementRefusal,
+	issuanceRetirementRowFact,
+	issuanceRetirementRowFactsByRow,
+	type IssuanceRetirementRowFact,
 	issuanceRetirementTransitionRows,
 	issuanceRetirementTransitionPlanBefore,
 	issuanceUnsignedBatchPostimageCharge,
@@ -105,6 +109,7 @@ import {
 	assertSettlementExpiryPublicationExclusive,
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
+	withIssuanceRetirementRowFacts,
 } from "@ts-drp/issuance-store/maintenance";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import { statSync } from "node:fs";
@@ -820,10 +825,78 @@ function registerRetirementConnection(database: DatabaseSync): void {
 		}
 	});
 }
+// The census facts each connection took, per object and row key, with the stored column values each was taken from
+// (row 242, formal/issuance-row-fact-memo.qnt). A parsed census row, so its fact, is a pure function of its stored
+// column values: a later read reuses a fact only when the row's columns (names and values, bytes compared) are all
+// equal and the fact is within that read's byte limit (a wider row is measured again, so its refusal stays the
+// encoder's own). Each complete read replaces its object's entries (a removed row leaves); a failed read changes
+// nothing. TS_DRP_DEBUG_QUOTE_STATE=1 also measures every reused row and refuses a divergence.
+// Memory: only a fact WITH its bytes (one an image needs) of a row at most ROW_FACT_MEMO_MAX_ROW_BYTES wide is kept,
+// and each kept binary column value is a view into those bytes (a stored BYTES value appears in its row's encoding
+// verbatim), so the memo holds about one copy of the rows it keeps. A wider row is measured on every read: its
+// encode is dominated by copying its bytes, and keeping a second copy of it would cost more than it saves.
+type RowFactMemoEntry = Readonly<{ columns: string; values: readonly unknown[]; fact: IssuanceRetirementRowFact }>;
+const rowFactMemo = new WeakMap<DatabaseSync, Map<string, Map<string, RowFactMemoEntry>>>();
+/** Objects whose row facts one connection keeps (each at most the census byte bound). */
+const ROW_FACT_MEMO_OBJECTS = 4;
+/** The widest row whose fact the memo keeps. */
+const ROW_FACT_MEMO_MAX_ROW_BYTES = 16 * 1024;
+
+/**
+ * @param values - A row's stored column values, as read.
+ * @param bytes - The row's exact canonical bytes.
+ * @returns The values, each binary value of 32 bytes or more replaced by an equal view into `bytes` (when found).
+ */
+function rowFactMemoValues(values: readonly unknown[], bytes: Uint8Array): readonly unknown[] {
+	let haystack: Buffer | undefined;
+	return values.map((value) => {
+		if (!(value instanceof Uint8Array) || value.byteLength < 32) return value;
+		haystack ??= Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const at = haystack.indexOf(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+		return at < 0 ? value : bytes.subarray(at, at + value.byteLength);
+	});
+}
+
+/**
+ * @param left - Stored column values.
+ * @param right - Stored column values.
+ * @returns Whether every value is identical (bytes compared).
+ */
+function sameStoredValues(left: readonly unknown[], right: readonly unknown[]): boolean {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index++) {
+		const a = left[index], b = right[index];
+		if (Object.is(a, b)) continue;
+		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !issuanceRetirementBytesEqual(a, b)) return false;
+	}
+	return true;
+}
+
+/**
+ * @param left - A remembered fact.
+ * @param right - A fresh measurement of the same row.
+ * @returns Whether they are the same fact.
+ */
+function sameRowFact(left: IssuanceRetirementRowFact, right: IssuanceRetirementRowFact): boolean {
+	return left.width === right.width && left.deep === right.deep &&
+		(right.bytes === undefined || (left.bytes !== undefined && issuanceRetirementBytesEqual(left.bytes, right.bytes)));
+}
+
+/**
+ * The complete native issuance image rows of one object, charged row by row under the census limits.
+ * @param database - The connection, inside the caller's transaction.
+ * @param objectId - The object.
+ * @param limits - The census limits.
+ * @param facts - When given, receives each row's census fact WITH its exact bytes, in image order, for an
+ *   issuanceRetirementImage of these very rows in the same synchronous frame (one encode per row in all);
+ *   when omitted, each row is only measured (canonicalWidth: no encode).
+ * @returns The rows.
+ */
 function retirementRows(
 	database: DatabaseSync,
 	objectId: string,
-	limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS
+	limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS,
+	facts?: IssuanceRetirementRowFact[]
 ): IssuanceRetirementRows {
 	const tables = ["lineages", "issued_records", "issuance_outbox", "settlement_plans"];
 	let count = 0;
@@ -861,6 +934,10 @@ function retirementRows(
 	)
 		throw issuanceRetirementRefusal("issuance retirement native bytes exceed bound");
 	let bytes = 0;
+	const needBytes = facts !== undefined;
+	const remembered = rowFactMemo.get(database)?.get(objectId);
+	const seen = new Map<string, RowFactMemoEntry>();
+	const debug = ownWriteImageDebug();
 	const collect = <T>(table: string, parse: (r: unknown) => T | undefined): T[] => {
 		const query = statement(
 			database,
@@ -870,18 +947,37 @@ function retirementRows(
 		for (const raw of iterateSqliteRows(query, objectId)) {
 			const parsed = parse(raw);
 			if (!parsed) throw issuanceRetirementRefusal("issuance retirement native row unclassified");
-			bytes += encodeCanonical(parsed, {
-				maxBytes: limits.maxBytes,
-				maxDepth: 16,
-				maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
-			}).length;
+			// The row limits (maxDepth 16, maxItems maxRows * 32) under the census's byte limit, as before.
+			const record = raw as Record<string, unknown>;
+			const key = `${table}\0${String(record.author)}\0${String(record.author_sequence ?? "")}`;
+			const columns = Object.keys(record).join("\0");
+			const values = Object.values(record);
+			const prior = remembered?.get(key);
+			let fact =
+				prior !== undefined &&
+				prior.columns === columns &&
+				prior.fact.width <= limits.maxBytes &&
+				(!needBytes || prior.fact.bytes !== undefined) &&
+				sameStoredValues(prior.values, values)
+					? prior.fact
+					: undefined;
+			if (fact !== undefined && debug && !sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes)))
+				throw new Error("ISSUANCE_ROW_FACT_MEMO_DIVERGED");
+			if (fact !== undefined) seen.set(key, prior!);
+			else {
+				fact = issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes);
+				if (fact.bytes !== undefined && fact.width <= ROW_FACT_MEMO_MAX_ROW_BYTES)
+					seen.set(key, { columns, values: rowFactMemoValues(values, fact.bytes), fact });
+			}
+			bytes += fact.width;
 			if (bytes > limits.maxBytes) throw issuanceRetirementRefusal("issuance retirement rows exceed bound");
+			facts?.push(fact);
 			rows.push(parsed);
 		}
 		void query.sourceSQL;
 		return rows;
 	};
-	return {
+	const rows = {
 		lineages: collect("lineages", (raw) => {
 			const r = copyLineageRow(raw);
 			return (
@@ -902,7 +998,29 @@ function retirementRows(
 			return copySettlementPlanRow(raw, { objectId: r.object_id, author: r.author });
 		}),
 	};
+	let objects = rowFactMemo.get(database);
+	if (objects === undefined) rowFactMemo.set(database, (objects = new Map()));
+	objects.delete(objectId);
+	objects.set(objectId, seen);
+	for (const oldest of objects.keys()) {
+		if (objects.size <= ROW_FACT_MEMO_OBJECTS) break;
+		objects.delete(oldest);
+	}
+	return rows;
 }
+/** One read transaction's retirement view (NodeDurableIssuanceStore #retirementSnapshot). */
+type RetirementSnapshot = Readonly<{
+	rows: IssuanceRetirementRows;
+	image: ReturnType<typeof issuanceRetirementImage>;
+	/** The census facts of `rows`, in image order. */
+	facts: readonly IssuanceRetirementRowFact[];
+	control: DurableIssuanceRetirementControl | null;
+	/** The control's stored record (its exact encoding), or null without one. */
+	controlBytes: Uint8Array | null;
+	/** The connection revision read inside the same read transaction (sqlite-revision.ts). */
+	revision: string;
+	connection: DatabaseSync;
+}>;
 function assertRetirementRow(
 	database: DatabaseSync,
 	scope: DurableIssueScope,
@@ -970,7 +1088,7 @@ function reserveUnsignedIntent(
 	const old = current.pendingUnsigned;
 	if (
 		old !== undefined &&
-		!issuanceRetirementBytesEqual(encodeCanonical({ ...old, phase: "reserved" }), encodeCanonical(requested))
+		!canonicalValuesEqual({ ...old, phase: "reserved" }, requested)
 	)
 		throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 	const pending = old ?? requested;
@@ -1275,8 +1393,9 @@ class NodeIssuanceImplementation {
 			try {
 				observation = memo.load(`census\u0000${key}`, () => {
 					recoveryCensusCounts.fullReads += 1;
-					const rows = retirementRows(this.#database, captured.objectId, captured.limits);
-					const image = issuanceRetirementImage(rows, captured.objectId);
+					const facts: IssuanceRetirementRowFact[] = [];
+					const rows = retirementRows(this.#database, captured.objectId, captured.limits, facts);
+					const image = issuanceRetirementImage(rows, captured.objectId, facts);
 					const control = readRetirementControl(this.#database, captured.objectId);
 					return { rows, image, control };
 				});
@@ -1286,7 +1405,7 @@ class NodeIssuanceImplementation {
 				const value = observation;
 				if (reserved)
 					try {
-						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonical(value));
+						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonicalSized(value));
 					} catch {
 						/* Optional capture: retried below exactly as before. */
 					}
@@ -1305,7 +1424,7 @@ class NodeIssuanceImplementation {
 					const observations = new WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
 						input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
 					}>>();
-					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonical(observation)});
+					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonicalSized(observation)});
 					this.#censusEnrollment = {leaseToken: lease.token, token: Object.freeze({}), observations};
 				} catch { /* Optional capture cannot narrow the original full read. */ }
 			}
@@ -1334,7 +1453,7 @@ class NodeIssuanceImplementation {
 			if (captured.objectId !== enrolled.input.objectId || captured.limits.maxRows !== enrolled.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrolled.input.limits.maxBytes ||
 				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
-				!issuanceRetirementBytesEqual(encodeCanonical(observation), enrolled.exactValueBytes) ||
+				!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), enrolled.exactValueBytes) ||
 				this.#censusEnrollment !== basis || this.#censusLease !== lease || lease.releasing ||
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
@@ -1492,21 +1611,23 @@ class NodeIssuanceImplementation {
 				active: null,
 				completed: null,
 			};
+			const bornBytes = encodeIssuanceRetirementControl(born);
 			const contended = this.#writerFree("issuance retirement birth failed");
 			if (contended !== undefined) await contended;
 			let began = false;
 			try {
 				beginWriteTransaction(this.#database);
 				began = true;
-				const currentRows = retirementRows(this.#database, objectId);
+				const currentFacts: IssuanceRetirementRowFact[] = [];
+				const currentRows = retirementRows(this.#database, objectId, ISSUANCE_RETIREMENT_LIMITS, currentFacts);
 				if (
 					readRetirementControl(this.#database, objectId) !== null ||
-					issuanceRetirementImage(currentRows, objectId).imageDigest !== snapshot.image.imageDigest
+					issuanceRetirementImage(currentRows, objectId, currentFacts).imageDigest !== snapshot.image.imageDigest
 				)
 					throw issuanceRetirementRefusal("issuance retirement birth stale");
 				configuredStatement(this.#database, "INSERT INTO retirement_controls(object_id,record) VALUES(?,?)").run(
 					objectId,
-					encodeIssuanceRetirementControl(born)
+					bornBytes
 				);
 				this.#database.exec("COMMIT");
 				began = false;
@@ -1520,11 +1641,8 @@ class NodeIssuanceImplementation {
 				}
 				const observed = this.#retirementSnapshot(objectId);
 				if (
-					!observed.control ||
-					!issuanceRetirementBytesEqual(
-						encodeIssuanceRetirementControl(observed.control),
-						encodeIssuanceRetirementControl(born)
-					) ||
+					observed.controlBytes === null ||
+					!issuanceRetirementBytesEqual(observed.controlBytes, bornBytes) ||
 					observed.image.imageDigest !== snapshot.image.imageDigest
 				)
 					throw error;
@@ -1533,6 +1651,10 @@ class NodeIssuanceImplementation {
 		}
 		const control = snapshot.control as DurableIssuanceRetirementControl;
 		const captured = snapshot.image;
+		const capturedControlBytes = snapshot.controlBytes as Uint8Array;
+		// The snapshot's rows never leave this closure and are never mutated (every transition function is pure), so
+		// their census facts stand for them by identity in every image the transition computes.
+		const byRow = issuanceRetirementRowFactsByRow(snapshot.rows, snapshot.facts);
 		// Native SQLite CAS is synchronous; the capability keeps async delivery.
 		return createIssuanceRetirementControlRead(control, captured, async (next, p) => {
 			{
@@ -1542,8 +1664,13 @@ class NodeIssuanceImplementation {
 			this.#assertAvailable();
 			// The expected target is a pure function of the captured snapshot: computed in its own
 			// slice, before the writer is taken (the CAS below rechecks the source against it).
-			const expectedRows = issuanceRetirementTransitionRows(control, next, snapshot.rows);
-			const expectedImage = issuanceRetirementImage(expectedRows, objectId);
+			// An unchanged target is the snapshot's own rows, whose image was captured with them.
+			const expectedRows = withIssuanceRetirementRowFacts(byRow, () =>
+				issuanceRetirementTransitionRows(control, next, snapshot.rows));
+			const expectedImage = expectedRows === snapshot.rows ? captured
+				: withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(expectedRows, objectId));
+			// Encoded once where the original first encoded it (the control write), then reused by the readback.
+			let nextBytes: Uint8Array | undefined;
 			{
 				const turn = backgroundCheckpoint();
 				if (turn !== undefined) await turn;
@@ -1556,23 +1683,43 @@ class NodeIssuanceImplementation {
 			try {
 				beginWriteTransaction(this.#database);
 				began = true;
-				const current = readRetirementControl(this.#database, objectId);
-				const rows = retirementRows(this.#database, objectId);
-				if (
-					!current ||
-					!issuanceRetirementBytesEqual(
-						encodeIssuanceRetirementControl(current),
-						encodeIssuanceRetirementControl(control)
-					) ||
-					issuanceRetirementImage(rows, objectId).imageDigest !== captured.imageDigest
-				)
+				const currentRecord = readRetirementControlRecord(this.#database, objectId);
+				const current = currentRecord?.control ?? null;
+				// The connection revision equal to the snapshot's, on the same connection, proves no row (and no
+				// control) changed since: the rows are the snapshot's and the target is the expected one
+				// (formal/issuance-retirement-transition-proof.qnt). Otherwise the rows are read again, as before;
+				// TS_DRP_DEBUG_QUOTE_STATE=1 always reads them and refuses a proof they contradict.
+				const proven = snapshot.connection === this.#database && connectionRevision(this.#database) === snapshot.revision;
+				const debug = ownWriteImageDebug();
+				let rows = snapshot.rows;
+				let sourceStale = false;
+				if (!proven || debug) {
+					const rowFacts: IssuanceRetirementRowFact[] = [];
+					rows = retirementRows(this.#database, objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts);
+					issuanceRetirementRowFactsByRow(rows, rowFacts, byRow);
+					sourceStale = issuanceRetirementImage(rows, objectId, rowFacts).imageDigest !== captured.imageDigest;
+					if (proven && sourceStale) throw new Error("ISSUANCE_RETIREMENT_REVISION_DIVERGED");
+				}
+				// Decoding refuses unless the stored record is the control's encoding: equal bytes are equal encodings.
+				if (!currentRecord || !issuanceRetirementBytesEqual(currentRecord.bytes, capturedControlBytes) || sourceStale)
 					throw issuanceRetirementRefusal("issuance retirement source stale");
-				if (p) assertIssuanceRetirementPreparationRows(current, p, rows);
-				const targetRows = issuanceRetirementTransitionRows(current, next, rows);
-				if (issuanceRetirementImage(targetRows, objectId).imageDigest !== expectedImage.imageDigest)
+				const live = current as DurableIssuanceRetirementControl;
+				const sourceRows = rows;
+				const targetRows = withIssuanceRetirementRowFacts(byRow, () => {
+					if (p) assertIssuanceRetirementPreparationRows(live, p, sourceRows);
+					return issuanceRetirementTransitionRows(live, next, sourceRows);
+				});
+				if (
+					(!proven || debug) &&
+					withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(targetRows, objectId)).imageDigest !==
+						expectedImage.imageDigest
+				) {
+					if (proven) throw new Error("ISSUANCE_RETIREMENT_REVISION_DIVERGED");
 					throw issuanceRetirementRefusal("issuance retirement target stale");
+				}
 				// Rule A: the commit moves the BEFORE images to the one side row (or drops a stale one).
-				const planBefore = issuanceRetirementTransitionPlanBefore(current, next, rows);
+				const planBefore = withIssuanceRetirementRowFacts(byRow, () =>
+					issuanceRetirementTransitionPlanBefore(live, next, sourceRows));
 				if (planBefore === null)
 					configuredStatement(this.#database, "DELETE FROM retirement_plan_before WHERE object_id=?").run(objectId);
 				else if (planBefore !== undefined)
@@ -1595,8 +1742,9 @@ class NodeIssuanceImplementation {
 					);
 					if (written.changes !== 1) throw issuanceRetirementRefusal("issuance retirement plan CAS stale");
 				}
+				nextBytes = encodeIssuanceRetirementControl(next);
 				configuredStatement(this.#database, "UPDATE retirement_controls SET record=? WHERE object_id=?").run(
-					encodeIssuanceRetirementControl(next),
+					nextBytes,
 					objectId
 				);
 				this.#database.exec("COMMIT");
@@ -1611,11 +1759,7 @@ class NodeIssuanceImplementation {
 					}
 				}
 			}
-			let observed: {
-				rows: IssuanceRetirementRows;
-				image: ReturnType<typeof issuanceRetirementImage>;
-				control: DurableIssuanceRetirementControl | null;
-			};
+			let observed: RetirementSnapshot;
 			try {
 				observed = this.#retirementSnapshot(objectId);
 			} catch {
@@ -1623,19 +1767,15 @@ class NodeIssuanceImplementation {
 			}
 			if (
 				observed.control &&
-				issuanceRetirementBytesEqual(
-					encodeIssuanceRetirementControl(observed.control),
-					encodeIssuanceRetirementControl(next)
-				) &&
+				observed.controlBytes !== null &&
+				issuanceRetirementBytesEqual(observed.controlBytes, (nextBytes ??= encodeIssuanceRetirementControl(next))) &&
 				observed.image.imageDigest === expectedImage.imageDigest
 			)
 				return observed.control;
 			if (
 				observed.control &&
-				issuanceRetirementBytesEqual(
-					encodeIssuanceRetirementControl(observed.control),
-					encodeIssuanceRetirementControl(control)
-				) &&
+				observed.controlBytes !== null &&
+				issuanceRetirementBytesEqual(observed.controlBytes, capturedControlBytes) &&
 				observed.image.imageDigest === captured.imageDigest
 			)
 				throw primary === undefined
@@ -1657,22 +1797,25 @@ class NodeIssuanceImplementation {
 			.get(objectId) as { record: Uint8Array } | undefined;
 		return row === undefined ? null : new Uint8Array(row.record);
 	}
-	#retirementSnapshot(objectId: string): {
-		rows: IssuanceRetirementRows;
-		image: ReturnType<typeof issuanceRetirementImage>;
-		control: DurableIssuanceRetirementControl | null;
-	} {
+	/**
+	 * Rows, image and control in one read transaction, with the row facts, the control's stored bytes and the
+	 * connection revision read inside it (that same snapshot) on this connection.
+	 */
+	#retirementSnapshot(objectId: string): RetirementSnapshot {
 		this.#assertAvailable();
 		let began = false;
 		try {
-			this.#database.exec("BEGIN");
+			const connection = this.#database;
+			connection.exec("BEGIN");
 			began = true;
-			const rows = retirementRows(this.#database, objectId);
-			const image = issuanceRetirementImage(rows, objectId);
-			const control = readRetirementControl(this.#database, objectId);
-			this.#database.exec("COMMIT");
+			const facts: IssuanceRetirementRowFact[] = [];
+			const rows = retirementRows(connection, objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
+			const image = issuanceRetirementImage(rows, objectId, facts);
+			const record = readRetirementControlRecord(connection, objectId);
+			const revision = connectionRevision(connection);
+			connection.exec("COMMIT");
 			began = false;
-			return { rows, image, control };
+			return { rows, image, facts, control: record?.control ?? null, controlBytes: record?.bytes ?? null, revision, connection };
 		} finally {
 			if (began) {
 				try {
@@ -2211,8 +2354,9 @@ class NodeIssuanceImplementation {
 					return row.changes;
 				};
 				const readQuoteCurrency = (): NonNullable<typeof quoteCurrency> => {
-					const rows = retirementRows(database as DatabaseSync, detached.objectId);
-					const image = issuanceRetirementImage(rows, detached.objectId);
+					const facts: IssuanceRetirementRowFact[] = [];
+					const rows = retirementRows(database as DatabaseSync, detached.objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
+					const image = issuanceRetirementImage(rows, detached.objectId, facts);
 					// The first complete read in this transaction proves the quote. Every later phase is answered by
 					// this connection's bracket (data_version, total_changes) plus its own exact changes, settlement
 					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
@@ -2346,7 +2490,7 @@ class NodeIssuanceImplementation {
 				if (
 					reserved?.pendingUnsigned === undefined ||
 					!ownedPending ||
-					!issuanceRetirementBytesEqual(encodeCanonical(reserved.pendingUnsigned), encodeCanonical(ownedPending))
+					!canonicalValuesEqual(reserved.pendingUnsigned, ownedPending)
 				)
 					throw issuanceRetirementRefusal("native unsigned reservation changed");
 				const enteringChanges = ownedPending.phase !== "entered" ? 2 : 0;
@@ -2370,7 +2514,7 @@ class NodeIssuanceImplementation {
 				const entered = readNativeLineage(database, detached, "writer");
 				if (
 					entered?.pendingUnsigned === undefined ||
-					!issuanceRetirementBytesEqual(encodeCanonical(entered.pendingUnsigned), encodeCanonical(ownedPending)) ||
+					!canonicalValuesEqual(entered.pendingUnsigned, ownedPending) ||
 					readRetirementControl(database, detached.objectId)?.incarnation !== ownedPending.incarnation
 				)
 					throw issuanceRetirementRefusal("native unsigned entered source changed");
@@ -2469,7 +2613,7 @@ class NodeIssuanceImplementation {
 						const actual = readNativeLineage(database, detached, "writer")?.pendingUnsigned;
 						if (
 							actual !== undefined &&
-							issuanceRetirementBytesEqual(encodeCanonical(actual), encodeCanonical(ownedPending))
+							canonicalValuesEqual(actual, ownedPending)
 						) {
 							configuredStatement(database, "UPDATE lineages SET pending_unsigned=NULL WHERE object_id=? AND author=?").run(
 								detached.objectId,
@@ -2660,13 +2804,14 @@ class NodeIssuanceImplementation {
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
 				if (!current || !sameLineage(current, prior) || current.exhausted)
 					throw issuanceRetirementRefusal("native batch lineage changed");
-				const rows = retirementRows(writer, scope.objectId);
+				const rowFacts: IssuanceRetirementRowFact[] = [];
+				const rows = retirementRows(writer, scope.objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts);
 				const priorControl = readRetirementControl(writer, scope.objectId);
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
 					const expectedControl = capturedContext.expectedIssuanceControlBytes;
 					const actualControl = readRetirementControlRecord(writer, scope.objectId)?.bytes ?? null;
 					if (
-						issuanceRetirementImage(rows, scope.objectId).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						issuanceRetirementImage(rows, scope.objectId, rowFacts).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
 						(expectedControl === null || expectedControl === undefined
 							? actualControl !== null
 							: actualControl === null || !issuanceRetirementBytesEqual(actualControl, expectedControl))
@@ -2707,7 +2852,7 @@ class NodeIssuanceImplementation {
 				// effects, plan and incarnation. Anything else is another intent's ordinal.
 				if (
 					old !== undefined &&
-					!issuanceRetirementBytesEqual(encodeCanonical({ ...old, phase: "entered" }), encodeCanonical(requested))
+					!canonicalValuesEqual({ ...old, phase: "entered" }, requested)
 				)
 					throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 				if (old === undefined && following.length === 0 && count !== 1) throw invalid("native batch count changed");
@@ -2760,7 +2905,7 @@ class NodeIssuanceImplementation {
 				const entered = readNativeLineage(writer, scope, "writer");
 				if (
 					entered?.pendingUnsigned === undefined ||
-					!issuanceRetirementBytesEqual(encodeCanonical(entered.pendingUnsigned), encodeCanonical(requested)) ||
+					!canonicalValuesEqual(entered.pendingUnsigned, requested) ||
 					readRetirementControl(writer, scope.objectId)?.incarnation !== requested.incarnation
 				)
 					throw issuanceRetirementRefusal("native batch entered source changed");
@@ -2873,7 +3018,7 @@ class NodeIssuanceImplementation {
 				if (current.pendingUnsigned !== undefined) throw issuanceRetirementRefusal("issuance unsigned identity is unresolved");
 			} else if (
 				current.pendingUnsigned === undefined ||
-				!issuanceRetirementBytesEqual(encodeCanonical(current.pendingUnsigned), encodeCanonical(marker)) ||
+				!canonicalValuesEqual(current.pendingUnsigned, marker) ||
 				marker.incarnation !== readRetirementControl(database, scope.objectId)?.incarnation
 			)
 				throw issuanceRetirementRefusal("issuance unsigned batch or incarnation changed");
@@ -3013,7 +3158,7 @@ class NodeIssuanceImplementation {
 			expectedPlan !== null &&
 			(plan === undefined ||
 				plan === null ||
-				!issuanceRetirementBytesEqual(encodeCanonical(plan), encodeCanonical(expectedPlan)))
+				!canonicalValuesEqual(plan, expectedPlan))
 		)
 			throw this.#latchCorruption("settlement plan differs from the committed batch effects");
 		return Object.freeze(candidates.map((candidate) => cloneDurableIssueCommit(candidate)));
@@ -3253,10 +3398,7 @@ class NodeIssuanceImplementation {
 				const pending = current.pendingUnsigned;
 				if (
 					pending.incarnation !== readRetirementControl(database, scope.objectId)?.incarnation ||
-					!issuanceRetirementBytesEqual(
-						encodeCanonical(pending.planEffect ?? null),
-						encodeCanonical(candidate.planEffect ?? null)
-					)
+					!canonicalValuesEqual(pending.planEffect ?? null, candidate.planEffect ?? null)
 				)
 					throw issuanceRetirementRefusal("issuance unsigned settlement or incarnation changed");
 				if (

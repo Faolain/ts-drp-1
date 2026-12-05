@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import { ISSUANCE_RETIREMENT_LIMITS } from "../../issuance-store/src/retirement.js";
 import { JOURNAL_POSTIMAGE_NOT_GROWN } from "../src/internal/creator-closed-rollback-data.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // fix/maintenance-image-capacity C1: the journal observation carrier {control, image, canonicalRows} is one encode
 // under the close's 786,432-byte cap (CLOSED_RETIREMENT_BYTES, the one-bound rule). A drain control carries its plan,
@@ -158,9 +159,9 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 // What the projection must not weaken: the exact plan stays the native carrier, compared byte for byte and charged on its
 // own; the carrier's digest still distinguishes every plan; sizing mirrors measure the same projection.
 const requireLaw = (ok: unknown, reason = "internal-invariant") => { if (!ok) throw new TypeError(reason); };
-const owner = (names: readonly string[], bindings: Record<string, unknown>) => new Function(...Object.keys(bindings),
+const owner = (names: readonly string[], bindings: Record<string, unknown>) => new Function(...Object.keys(withExactStandIns(bindings)),
 	`"use strict"; ${names.map(name => ts.transpile(declaration(name)!, { target: ts.ScriptTarget.ES2022 })).join("\n")}
-	return {${names.join(", ")}};`)(...Object.values(bindings)) as Record<string, (...args: any[]) => any>;
+	return {${names.join(", ")}};`)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
 const closedRetirementBytes = (value: unknown) => encodeCanonical(value, CAP);
 const closedRetirementDigest = (domain: string, ...parts: readonly Uint8Array[]) =>
 	[...hashDomain(domain, ...parts)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -253,6 +254,7 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 			"maintenanceWidthSum",
 			"maintenanceVarUintWidth",
 			"closedRetirementBytes",
+			"closedRetirementWidth",
 		],
 		{
 			decodeCanonical,

@@ -1,4 +1,5 @@
-import { deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { deepCloneCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 export interface DeterministicStateMachineOptions<State, Operation> {
 	readonly initialState: State;
@@ -21,7 +22,7 @@ export class DeterministicStateMachine<State, Operation> {
 	}
 
 	#validate(state: State): void {
-		encodeCanonical(state);
+		canonicalWidth(state);
 		this.#validateState?.(state);
 	}
 

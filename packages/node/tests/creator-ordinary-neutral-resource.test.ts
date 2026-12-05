@@ -6,6 +6,7 @@ import {openTrustedBlueprintCatalogBytes} from "@ts-drp/blueprint-catalog/bytes"
 import {createZoneStateKernel} from "../../../examples/grid/src/zone-state.js";
 import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Actual original kernel and private numerical/delivery bodies, controlled
 // nominal/native responses only. These fixtures confer no signature, proof,
@@ -20,7 +21,7 @@ function declaration(name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
-	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
+	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;\n${js}`)(withExactStandIns(bindings)) as T;
 }
 const fence = {action: "$drp.author-fence.v1", fenceSequence: 3, version: 1};
 

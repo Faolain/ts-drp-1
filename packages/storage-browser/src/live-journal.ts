@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	advanceJournalRetirementMutationControl,
 	journalRetirementMutationShedScopes,
@@ -2658,10 +2658,10 @@ function createJournalStoreOver(
 				observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
 				observation.exactCanonicalControlCarriers.some((bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)) ||
 				observation.canonicalRows.length !== basis.frames.length || observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
-				!sameBytes(encodeCanonical(observation.image), encodeCanonical(basis.image))) return undefined;
+				!canonicalValuesEqual(observation.image, basis.image)) return undefined;
 			const drainSource = retirementDrainSource({control, image: basis.image, frames: basis.frames}, drainSourceMemo);
 			if ((drainSource === undefined) !== (observation.drainSource === undefined) || drainSource !== undefined &&
-				!sameBytes(encodeCanonical(drainSource), encodeCanonical(observation.drainSource))) return undefined;
+				!canonicalValuesEqual(drainSource, observation.drainSource)) return undefined;
 		} catch { return undefined; } // Mutated/copy/unqualified data cannot mint a current probe.
 		return createCurrentProbe(new WeakRef(basis), new WeakRef(basis.transaction), basis.objectId);
 	}});

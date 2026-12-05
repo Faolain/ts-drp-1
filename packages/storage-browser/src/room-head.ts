@@ -1,4 +1,5 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	captureRoomHeadImage as captureImage,
 	captureRoomHead,
@@ -363,7 +364,7 @@ export async function createBrowserRoomHeadAuthority(
 					state: original.state,
 					control: original.control,
 					imageDigest: imageDigest(original),
-					metadataBytes: encodeCanonical(original, LIMITS).byteLength,
+					metadataBytes: canonicalWidth(original, LIMITS),
 				});
 			});
 		},
@@ -418,7 +419,7 @@ export async function createBrowserRoomHeadAuthority(
 				state: original.state,
 				control: original.control,
 				imageDigest: imageDigest(original),
-				metadataBytes: encodeCanonical(original, LIMITS).byteLength,
+				metadataBytes: canonicalWidth(original, LIMITS),
 				prepareFence: (value) => change("prepare", value),
 				abortPrepared: (value) => change("abort", value),
 				commitPrepared: (value) => change("commit", value),

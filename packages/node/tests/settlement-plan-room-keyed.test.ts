@@ -4,6 +4,7 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import * as issuance from "@ts-drp/issuance-store";
 import { issuanceSettlementPlanStorageByteLength } from "@ts-drp/issuance-store/maintenance";
 import { describe, expect, it } from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7 at 5c0e1d465, tests/app-rollover-delivery-grid-migrated-native.test.ts: the redirected Writer
 // refuses every offer from about epoch 3 on (APP_ROLLOVER_MIGRATED_TIMEOUT); each receive throws
@@ -295,8 +296,8 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
 	).outputText;
 	try {
-		await (Function(...Object.keys(contextFor), "data", `"use strict";return eval(${JSON.stringify(js)});`)(
-			...Object.values(contextFor),
+		await (Function(...Object.keys(withExactStandIns(contextFor)), "data", `"use strict";return eval(${JSON.stringify(js)});`)(
+			...Object.values(withExactStandIns(contextFor)),
 			{ registration, targetTrust }
 		) as Promise<unknown>);
 		return { plan: stored };
@@ -395,8 +396,8 @@ async function merge(
 		...(row.sourceObjectId === undefined ? {} : { sourceObjectId: row.sourceObjectId }),
 	}));
 	return (await Function(
-		...Object.keys(contextFor),
+		...Object.keys(withExactStandIns(contextFor)),
 		"data",
 		`"use strict";return eval(${JSON.stringify(js)});`
-	)(...Object.values(contextFor), { current, sources })) as Plan;
+	)(...Object.values(withExactStandIns(contextFor)), { current, sources })) as Plan;
 }

@@ -1,4 +1,5 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	AHE_BOUNDED_READ_LIMITS,
 	type AheDurableStore,
@@ -884,10 +885,7 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 						.some(
 							(hole) =>
 								!completed.snapshotHoles.some((prior) =>
-									equalRetentionBytes(
-										encodeCanonical(prior, RETENTION_SMALL_LIMITS),
-										encodeCanonical(hole, RETENTION_SMALL_LIMITS)
-									)
+									canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS)
 								)
 						))
 			)

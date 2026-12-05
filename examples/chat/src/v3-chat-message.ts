@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 // Keep complete operation/input bounds distinct from output/retained-state bounds.
 export const SHIPPING_CHAT_OPERATION_LIMITS = Object.freeze({ maxBytes: 65_536, maxDepth: 16, maxItems: 16_384 });
@@ -59,7 +59,7 @@ function captureMessage(value: unknown): ShippingChatMessage {
 		text: row.text,
 	});
 	// Complete UTF-8/framing/metadata charge, including retained collection framing.
-	encodeCanonical([message], SHIPPING_CHAT_STATE_LIMITS);
+	canonicalWidth([message], SHIPPING_CHAT_STATE_LIMITS);
 	return message;
 }
 
@@ -87,6 +87,6 @@ export function captureShippingChatOperation(
 		displayTimeMs: message.displayTimeMs,
 		text: message.text,
 	});
-	encodeCanonical(operation, SHIPPING_CHAT_OPERATION_LIMITS);
+	canonicalWidth(operation, SHIPPING_CHAT_OPERATION_LIMITS);
 	return operation;
 }

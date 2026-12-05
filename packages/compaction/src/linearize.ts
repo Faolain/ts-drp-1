@@ -1,4 +1,5 @@
-import { deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { deepCloneCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { DRPError, type DRPErrorCode } from "@ts-drp/errors";
 
 import {
@@ -165,7 +166,7 @@ function validateGraph(vertices: ReadonlyMap<string, EpochVertex>, anchorHash: s
 	}
 	for (const [hash, vertex] of orderedEntries) {
 		try {
-			encodeCanonical(vertex);
+			canonicalWidth(vertex);
 		} catch (error) {
 			throw new LinearizationError("INVALID_VERTEX", `vertex ${hash} is outside the canonical domain`, {
 				cause: error,
