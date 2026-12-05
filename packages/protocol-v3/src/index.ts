@@ -3308,20 +3308,25 @@ export function applyPreparedBlueprintOperationToCanonicalState(
  * by copying only the nodes the reducer made; the result is the state the clone path returns, as an adopted tree,
  * and every refusal is the clone path's. A state the codec does not round-trip stably (a string or key led by U+FEFF)
  * is never adopted: that call takes the clone path's own steps for it. Keep the returned state and pass it to the next call: an unadopted state
- * (genesis, a restored base) is adopted once on the way in. Debug mode (TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1) also runs
- * the clone path and throws a plain Error if the canonical bytes or the refusal differ.
+ * (genesis, a restored base) is adopted once on the way in. With `options.crossCheck` (the caller's debug mode, passed
+ * in explicitly: this entry reads no ambient state) it also runs the clone path and throws a plain Error if the
+ * canonical bytes or the refusal differ.
  * @param input - Prepared runtime, expected digest, application state, and operation.
+ * @param options - `crossCheck: true` runs the clone path beside the shared path and compares them.
  * @returns Detached output and the next (adopted) state.
  */
 export function applyPreparedBlueprintOperationShared(
-	input: ApplyPreparedBlueprintOperationInput
+	input: ApplyPreparedBlueprintOperationInput,
+	options?: Readonly<{ crossCheck?: boolean }>
 ): PreparedBlueprintOperationResult {
 	const runtime: unknown =
 		input !== null && typeof input === "object" ? Reflect.get(input, "preparedBlueprintRuntime") : undefined;
 	const runtimeState =
 		runtime !== null && typeof runtime === "object" ? preparedBlueprintRuntimes.get(runtime) : undefined;
 	if (runtimeState?.sharedState !== true) return applyPreparedBlueprintOperation(input);
-	if (!sharedBlueprintDebug())
+	const crossCheck =
+		options !== null && typeof options === "object" && Reflect.get(options, "crossCheck") === true;
+	if (!crossCheck)
 		return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
 	let shared: PreparedBlueprintOperationResult | undefined, sharedError: unknown;
 	try {
@@ -3344,11 +3349,6 @@ export function applyPreparedBlueprintOperationShared(
 	if (!same) throw new Error("shared blueprint state diverged from the clone path");
 	if (shared === undefined) throw sharedError;
 	return shared;
-}
-
-function sharedBlueprintDebug(): boolean {
-	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
-	return env?.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT === "1";
 }
 
 function applyPreparedBlueprintOperationWith(

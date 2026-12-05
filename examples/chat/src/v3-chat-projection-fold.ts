@@ -50,7 +50,7 @@ export function shippingChatProjector<Projection extends object>(
 				state,
 				operation: row.operation,
 				executionContext: { author: row.author },
-			}).state;
+			}, { crossCheck: persistentDebug() }).state;
 		}
 		return state;
 	};
@@ -80,4 +80,14 @@ export function shippingChatProjector<Projection extends object>(
 			return finish(apply(state, step.operations), input.epochOf(step.projection), own ? step.projection : undefined);
 		},
 	});
+}
+
+/**
+ * The shared blueprint path's debug cross-check (TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1), read here by the application and
+ * passed to the library explicitly: the library's public entry reads no ambient state.
+ * @returns Whether every shared step also runs the clone path and compares.
+ */
+function persistentDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT === "1";
 }

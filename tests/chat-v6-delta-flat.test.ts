@@ -293,13 +293,16 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 						};
 			let result: { state: unknown };
 			try {
-				result = applyPreparedBlueprintOperationShared({
-					expectedBlueprintDigest: v6.blueprintDigest,
-					preparedBlueprintRuntime: runtime,
-					state,
-					operation,
-					executionContext: { author },
-				});
+				result = applyPreparedBlueprintOperationShared(
+					{
+						expectedBlueprintDigest: v6.blueprintDigest,
+						preparedBlueprintRuntime: runtime,
+						state,
+						operation,
+						executionContext: { author },
+					},
+					{ crossCheck: true }
+				);
 			} catch {
 				continue;
 			}

@@ -366,26 +366,33 @@ describe("a shared-state blueprint answers identically on every path", () => {
 	});
 
 	it("debug mode runs both paths on every call and accepts only agreement", async () => {
-		process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT = "1";
+		// The debug mode is an explicit option (the library's public entry reads no ambient state).
+		const crossCheck = { crossCheck: true };
 		const runtime = await runtimeOf(catalogs.shared);
 		let state: unknown = genesis();
 		for (let n = 0; n < 30; n++)
-			state = applyPreparedBlueprintOperationShared({
-				expectedBlueprintDigest: catalogs.shared.blueprintDigest,
-				preparedBlueprintRuntime: runtime,
-				state,
-				operation: message(`d-${n % 12}`),
-				executionContext: { author: n % 2 === 0 ? A : B },
-			}).state;
-		expect(
-			codeOf(() =>
-				applyPreparedBlueprintOperationShared({
+			state = applyPreparedBlueprintOperationShared(
+				{
 					expectedBlueprintDigest: catalogs.shared.blueprintDigest,
 					preparedBlueprintRuntime: runtime,
 					state,
-					operation: message("d-0", "different"),
-					executionContext: { author: A },
-				})
+					operation: message(`d-${n % 12}`),
+					executionContext: { author: n % 2 === 0 ? A : B },
+				},
+				crossCheck
+			).state;
+		expect(
+			codeOf(() =>
+				applyPreparedBlueprintOperationShared(
+					{
+						expectedBlueprintDigest: catalogs.shared.blueprintDigest,
+						preparedBlueprintRuntime: runtime,
+						state,
+						operation: message("d-0", "different"),
+						executionContext: { author: A },
+					},
+					crossCheck
+				)
 			)
 		).toBe("BLUEPRINT_REDUCER_FAILED");
 	});
