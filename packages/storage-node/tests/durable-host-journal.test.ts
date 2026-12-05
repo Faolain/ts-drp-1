@@ -358,12 +358,14 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		must(await remote.installGenesis(material.install));
 		must(await remote.appendAccepted(append(0)));
 		const early = await remote.readiness({ scope });
+		// The seed is taken when the acquisition's reply arrives (its revision under the lock equals the read's).
+		const sA = await durableHostStatistics();
 		const lease = await remote.acquireNativeReadReservation(selector);
 		const s0 = await durableHostStatistics();
+		expect(s0.seededReads - sA.seededReads).toBeGreaterThanOrEqual(1);
 		const first = await remote.readiness({ scope });
 		const s1 = await durableHostStatistics();
 		expect(s1.calls - s0.calls).toBe(0);
-		expect(s1.seededReads - s0.seededReads).toBeGreaterThanOrEqual(1);
 		expect(s1.localReads - s0.localReads).toBe(1);
 		expect(first).toEqual(early);
 		expect(first).not.toBe(early);
