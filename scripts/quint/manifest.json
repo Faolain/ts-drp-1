@@ -9969,6 +9969,72 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/issuance-row-fact-memo.qnt",
+			"modules": [
+				{
+					"main": "issuanceRowFactMemo",
+					"step": "step",
+					"tests": [
+						"fixReusesUnchangedTest",
+						"fixMeasuresChangedTest",
+						"fixWideRowRefusedTest",
+						"originalMeasuresAllTest",
+						"keyOnlyStaleTest",
+						"someColumnsStaleTest",
+						"anyLimitLosesRefusalTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"unchangedUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOriginal",
+							"invariants": [
+								"unchangedUnmeasured"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeyOnly",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSomeColumns",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAnyLimit",
+							"invariants": [
+								"factSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"unchangedUnmeasured"
+							],
+							"maxSteps": 8,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/held-exclusion-currency.qnt",
 			"modules": [
 				{
