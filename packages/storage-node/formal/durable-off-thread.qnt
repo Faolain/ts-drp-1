@@ -530,7 +530,7 @@ module durableOffThreadInterleave {
   pure val IDS = Set(1, 2, 11, 12, 21, 22)
   pure def isFlow(i: int): bool = FLOWS.contains(i)
   pure def isAcq(i: int): bool = ACQS.contains(i)
-  pure def parentOf(n: int): int = n - 20
+  pure def parentOf(x: int): int = x - 20
   pure val NOOBS: Obs = { busy: false, appendBusy: false, slept: false, torn: false, lost: false, nestedBusy: false,
                           nestedLate: false, borrowed: false, overtook: false }
   pure def b2i(b: bool): int = if (b) 1 else 0
@@ -561,7 +561,7 @@ module durableOffThreadInterleave {
   pure def gatedWrites(m: str): bool = m == "grantEarly" or strictFifo(m)
   // fifoBorrow: the hold is an explicit handle the holder passes down; a nested need borrows it and never
   // acquires again (no message, no worker knowledge of flows). fifoBorrowMissed: one path still re-acquires.
-  pure def borrows(m: str, n: int): bool = m == "fifoBorrow" or (m == "fifoBorrowMissed" and n == 21)
+  pure def borrows(m: str, x: int): bool = m == "fifoBorrow" or (m == "fifoBorrowMissed" and x == 21)
 
   val anyHolder = hold.get(1) or hold.get(2) or hold.get(21) or hold.get(22)
   val anyParked = parkT.get(1) > 0 or parkT.get(2) > 0 or parkT.get(11) > 0 or parkT.get(12) > 0 or parkT.get(21) > 0 or
@@ -607,13 +607,13 @@ module durableOffThreadInterleave {
   action appendStart(a: int): bool = all { mode != "inline", phase.get(a) == "idle", post(a, "app", "appWait") }
   // While it holds, a flow acquires the same journal again (creator-close: the seal hold, then the maintenance
   // proof's own journal reservation); it waits for that answer before it releases.
-  action nestedStart(n: int): bool = all {
-    mode != "inline", phase.get(n) == "idle", phase.get(parentOf(n)) == "chkWait",
-    if (borrows(mode, n)) all {
+  action nestedStart(x: int): bool = all {
+    mode != "inline", phase.get(x) == "idle", phase.get(parentOf(x)) == "chkWait",
+    if (borrows(mode, x)) all {
       // The borrowed view runs under the parent's native hold; its release leaves that hold to the parent.
-      phase' = phase.set(n, "done"), obs' = obs.with("borrowed", true),
+      phase' = phase.set(x, "done"), obs' = obs.with("borrowed", true),
       keepWorker, msg' = msg, msgT' = msgT, n' = n, reply' = reply, foreignSince' = foreignSince, mode' = mode,
-    } else post(n, "acq", "acqWait"),
+    } else post(x, "acq", "acqWait"),
   }
 
   // The room's continuation after a reply: the next journal await, or the end of the flow.
@@ -764,7 +764,7 @@ module durableOffThreadInterleave {
 
   action step = any {
     nondet f = FLOWS.oneOf() any { nondet nested = Set(false, true).oneOf() inlineHold(f, nested), flowStart(f) },
-    nondet n = NESTED.oneOf() nestedStart(n),
+    nondet x = NESTED.oneOf() nestedStart(x),
     nondet a = APPENDS.oneOf() any { inlineAppend(a), appendStart(a) },
     nondet h = FLOWS.oneOf() wRollback(h),
     nondet i = IDS.oneOf() any { handle(i), wReceive(i), wGrant(i), wTimeout(i) },
