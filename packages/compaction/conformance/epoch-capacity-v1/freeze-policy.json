@@ -17,11 +17,11 @@
 		"tests/fixtures/phase-0p1-v3/tsconfig.public-entry-audit.json",
 		"tests/fixtures/phase-0p1-v3/tsconfig.built-package-audit.json"
 	],
-	"checkerSha256": "8b57f036b5ebb9a53a299fafc84f92977d9ea93fa53d91123af1709595b56181",
+	"checkerSha256": "6783dcd054690c123b523bacafc77ae84aa269b7d59a4800a833c051a3da9734",
 	"artifactSha256": {
 		"packages/compaction/conformance/epoch-capacity-v1/profile.json": "2b4d0ef93504e36f7511c411765b4ed45d6e674349847dbe5d9630833ce481df",
 		"packages/compaction/conformance/epoch-capacity-v1/spec.md": "2e8e41bf28a8ef9cc240e33341d50e3367e0f7861370b07d553c78afbf4409e0",
-		".github/workflows/compaction-epoch-capacity.yml": "812dbcddd533e65ad3b67fc49f9baee033bb861c89ff1eaa907c160afa4511bf",
+		".github/workflows/compaction-epoch-capacity.yml": "278f8ef21416f2c3fba80862f6cc99897ef338354c5b3850f2e1fb804b239ec4",
 		"tests/compaction-epoch-capacity-0p1.test.ts": "8f4fe1f9d2a517f533f1b446edefd8827db4187b395a2ce98ce0c52125bfc31b",
 		"tests/fixtures/phase-0p1-v3/epoch-capacity-contract.json": "28a4b4e2f9428b89da121330acb42bab54c165b392fee86ef565a4d28db52d64",
 		"tests/fixtures/phase-0p1-v3/controlled-epoch-capacity.ts": "6e9a4906c6c3c07dbcd45d9ff6b4e992cd884ec161a3276067d9c62fe40089d7",

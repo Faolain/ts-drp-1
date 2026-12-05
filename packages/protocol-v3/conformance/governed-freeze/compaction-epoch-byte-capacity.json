@@ -1,0 +1,56 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "compaction-epoch-byte-capacity",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"protected": {
+		".github/workflows/compaction-epoch-byte-capacity.yml": "c218009c9166b4f83b474244db35ca8fd8def7dc179ed5cf9c39c0a9e32ec2fa",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs": "2df2ac39097c326ffbf5e5fbdbe8758013824d1c6accf029b78cb06bc07ac55b",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/freeze-policy.json": "dd583670c7c3cf0654ed5a6aa3f2831b8ff99cefc1d4547ed2b5212b9c4363e7",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/profile.json": "1e381342bb6e249d5788efb38940780adb3d3aaa2f7ad90155bb14b3a662d3a0",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/spec.md": "fba91d3af628a4a73368ba89f996ee0c36e74d4668f639bdb8704a7c7f557125",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"tests/compaction-epoch-byte-capacity-0p3.test.ts": "dd8fa7777f1f5fbd7e1beecc4d20d9c65ef7233f2e2b95681256dae48b2aea90",
+		"tests/fixtures/phase-0p3-v3/built-package-type-audit.ts": "20606a8d4b3618ac37f8a180e8e2938cae0eb21f2256715e610ef326214e8970",
+		"tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts": "65ff8e569209bfb2731f0870f2fcc269a36585eb8cc9eb0c0ac0cf448ce23964",
+		"tests/fixtures/phase-0p3-v3/epoch-byte-capacity-contract.json": "40e9d0042af097b85a20731a4712869808a73b81e18efdefa7cc3fc4eb6ed046",
+		"tests/fixtures/phase-0p3-v3/public-entry-type-audit.ts": "117ce25e428e0dc7ee27d5afc2de6e7c619574fa9b29c6530f4d535beff50074",
+		"tests/fixtures/phase-0p3-v3/tsconfig.built-package-audit.json": "a75fdc59ab137950eb2a624946d749d049bf9d807a07f601495472a49802fe3a",
+		"tests/fixtures/phase-0p3-v3/tsconfig.public-entry-audit.json": "b9407e5d54c979f2498461d12fd88e63f6c23217910e8cce2560a8642909401f"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 195,
+			"paths": [
+				".github/workflows/compaction-epoch-byte-capacity.yml",
+				"packages/compaction/conformance/epoch-byte-capacity-v1/freeze-policy.json",
+				"tests/fixtures/phase-0p3-v3/tsconfig.built-package-audit.json",
+				"tests/fixtures/phase-0p3-v3/tsconfig.public-entry-audit.json"
+			],
+			"reason": "Re-baseline: both audit configs add include [] (TS6307 since ba2eb8f18) and the mutant step runs vitest with NO_COLOR=1 (CI=true coloured every FAIL line); the supplement policy re-pins them."
+		},
+		{
+			"version": 2,
+			"row": 195,
+			"paths": [
+				".github/workflows/compaction-epoch-byte-capacity.yml",
+				"packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs",
+				"packages/compaction/conformance/epoch-byte-capacity-v1/freeze-policy.json",
+				"packages/compaction/conformance/epoch-byte-capacity-v1/profile.json",
+				"packages/compaction/conformance/epoch-byte-capacity-v1/spec.md",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"tests/compaction-epoch-byte-capacity-0p3.test.ts",
+				"tests/fixtures/phase-0p3-v3/built-package-type-audit.ts",
+				"tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts",
+				"tests/fixtures/phase-0p3-v3/epoch-byte-capacity-contract.json",
+				"tests/fixtures/phase-0p3-v3/public-entry-type-audit.ts",
+				"tests/fixtures/phase-0p3-v3/tsconfig.built-package-audit.json",
+				"tests/fixtures/phase-0p3-v3/tsconfig.public-entry-audit.json"
+			],
+			"reason": "Governed freeze gate adopted: the byte head checker runs after this policy, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker and its no-change transition rule)."
+		}
+	]
+}

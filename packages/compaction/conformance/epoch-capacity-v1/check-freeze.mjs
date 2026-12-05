@@ -77,6 +77,9 @@ for (const phrase of [
 	"PHASE_0P1_IMPLEMENTATION_MODULE",
 	"--maxWorkers=1 --minWorkers=1",
 	"causality-append-0e.test.ts",
+	// Decision row 195: the governed freeze policy is the change control; this checker validates the head.
+	"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/compaction-epoch-capacity.json",
+	'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
 ]) {
 	if (!workflow.includes(phrase)) fail(`workflow omits ${phrase}`);
 }
