@@ -366,13 +366,14 @@ class DurableHost {
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
 	private readonly postCost = new Map<number, number>();
 	/** Route A: granted holds by their check handle; their release handle and hold id map back to it. */
-	readonly grants = new Map<number, Readonly<{ hold: number; release: number }>>();
+	/** Route A: granted holds by check handle (the hold's id, release handle and store, when known). */
+	readonly grants = new Map<number, Readonly<{ hold: number; release: number; store: number | undefined }>>();
 	private readonly grantByHold = new Map<number, number>();
 	readonly grantByRelease = new Map<number, number>();
 	private nextId = 1;
 	private inFlight = 0;
 	/** The store (its open call's id) each function handle belongs to (row 204; the trace names it too). */
-	private readonly storeOf = new Map<number, number>();
+	readonly storeOf = new Map<number, number>();
 	private decodingStore: number | undefined;
 	// Row 204: the stores' pure-read and image-reader handles, their posting state, snapshots and snapshot probes.
 	private readonly pureHandles = new Set<number>();
@@ -501,7 +502,22 @@ class DurableHost {
 		this.grantByRelease.delete(grant.release);
 	}
 
-	/** Route A: drops every grant (a store close, worker death). */
+	/**
+	 * Route A, row 251 (formal/durable-hold-mirror.qnt, closeOther): a store's close drops that store's grants, snapshot
+	 * and snapshot probes. Another store's holds are separate native transactions on separate connections (each store
+	 * has its own read reservation owner), which that close neither ends nor changes, and the worker pushes "unhold"
+	 * for every hold a close does end. A close whose store is unknown drops every grant.
+	 * @param store - The closed store (its open call's id), or undefined.
+	 */
+	ungrantStore(store: number | undefined): void {
+		if (store === undefined) return this.ungrantAll();
+		for (const [check, grant] of [...this.grants]) if (grant.store === undefined || grant.store === store) this.ungrant(check);
+		this.snapshots.delete(store);
+		this.holdOfStore.delete(store);
+		for (const [handle, entry] of [...this.probeChecks]) if (entry.store === store) this.probeChecks.delete(handle);
+	}
+
+	/** Route A: drops every grant (worker death, or a close of an unknown store). */
 	ungrantAll(): void {
 		this.grants.clear();
 		this.grantByHold.clear();
@@ -962,7 +978,7 @@ class DurableHost {
 		// Route A: only an acquisition's reply grants, so no release of this hold can have been posted before it.
 		if (message.hold !== undefined && this.dead === undefined) {
 			const { id, check, release } = message.hold;
-			this.grants.set(check, Object.freeze({ hold: id, release }));
+			this.grants.set(check, Object.freeze({ hold: id, release, store: pending.store }));
 			this.grantByHold.set(id, check);
 			this.grantByRelease.set(release, check);
 		}
@@ -1047,7 +1063,7 @@ class DurableHost {
 				}
 				const granted = host.grantByRelease.get(handle);
 				if (granted !== undefined) host.ungrant(granted);
-				if (close) host.ungrantAll();
+				if (close) host.ungrantStore(host.storeOf.get(handle));
 				// Row 204: a snapshot probe's checkCurrent on its own probe object.
 				if (this !== undefined && this === home()) {
 					const local = host.localProbeCheck(handle);

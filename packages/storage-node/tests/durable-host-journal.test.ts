@@ -222,6 +222,32 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 		expect(outcomes[1]).toBe(outcomes[0]);
 	});
 
+	test("row 251: another store's close keeps this hold's grant and snapshot; the hold's own store's close drops them", async () => {
+		const root = await directory("hold-mirror-other-close");
+		const remote = await roomJournal(root, "room", "create");
+		must(await remote.installGenesis(material.install));
+		const lease = await remote.acquireNativeReadReservation(selector);
+		await lease.check();
+		const image = must(await remote.readRetirementImage(selector));
+		// A second store on the same journal file (a successor export opens and closes one), opened and closed while
+		// the hold stands: its close ends none of this hold's native state.
+		const other = await openDurableJournalStore<Store>({ primaryFilename: journalFile(root, "room") });
+		const otherRead = await other.readRetirementImage(selector);
+		await other.close();
+		const before = await durableHostStatistics();
+		for (let i = 0; i < 5; i++) await lease.check();
+		const again = must(await remote.readRetirementImage(selector));
+		const after = await durableHostStatistics();
+		expect(after.posted - before.posted).toBe(0);
+		expect(after.localChecks - before.localChecks).toBe(5);
+		expect(encodeCanonical(again)).toEqual(encodeCanonical(image));
+		expect(otherRead.ok).toBe(true);
+		// The hold's own store's close still drops its grant synchronously: the check is posted and refused natively.
+		const closing = remote.close();
+		await expect(lease.check()).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
+		await closing;
+	});
+
 	test("worker death drops the grant: a later check has an unknown outcome, never a local success", async () => {
 		const root = await directory("hold-mirror-death");
 		const remote = await roomJournal(root, "room", "create");
