@@ -93,7 +93,13 @@ type SeedRead = Readonly<{ handle: number; self: boolean; args: Image; value: Im
 /** Row 252: seed candidates kept per store (the latest per read). */
 const SEED_CANDIDATES_MAX = 8;
 const sameRevision = (a: readonly number[] | undefined, b: unknown): boolean =>
-	a !== undefined && Array.isArray(b) && a.length === 3 && b.length === 3 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+	a !== undefined &&
+	Array.isArray(b) &&
+	a.length === 3 &&
+	b.length === 3 &&
+	a[0] === b[0] &&
+	a[1] === b[1] &&
+	a[2] === b[2];
 /** Row 208: one pure read (member, receiver, arguments) and, once kept, its ok answer. */
 type MemoRead = { readonly gen: number; readonly handle: number; readonly self: boolean; readonly args: Image; value?: Image };
 /** Row 208: at most this many reads kept per snapshot. */
@@ -208,7 +214,7 @@ const sqlCallTags = new Map<number, unknown>();
  */
 export async function observeDurableWorkerSql(
 	listener: ((event: DurableWorkerSqlEvent) => void) | undefined,
-	options?: Readonly<{ tag?: () => unknown }>
+	options?: Readonly<{ tag?(): unknown }>
 ): Promise<void> {
 	if (listener !== undefined) testControls = true;
 	sqlListener = listener;
@@ -525,7 +531,8 @@ class DurableHost {
 	 */
 	ungrantStore(store: number | undefined): void {
 		if (store === undefined) return this.ungrantAll();
-		for (const [check, grant] of [...this.grants]) if (grant.store === undefined || grant.store === store) this.ungrant(check);
+		for (const [check, grant] of [...this.grants])
+			if (grant.store === undefined || grant.store === store) this.ungrant(check);
 		this.snapshots.delete(store);
 		this.seeds.delete(store);
 		this.holdOfStore.delete(store);
@@ -746,7 +753,13 @@ class DurableHost {
 		for (const seed of candidates) {
 			if (snapshot.reads.length >= SNAPSHOT_MEMO_MAX) break;
 			if (!sameRevision(seed.rev, rev)) continue;
-			snapshot.reads.push({ gen: snapshot.gen, handle: seed.handle, self: seed.self, args: seed.args, value: seed.value });
+			snapshot.reads.push({
+				gen: snapshot.gen,
+				handle: seed.handle,
+				self: seed.self,
+				args: seed.args,
+				value: seed.value,
+			});
 			this.statistics.seededReads++;
 		}
 	}
@@ -909,7 +922,7 @@ class DurableHost {
 				if (found !== undefined && found.read.value === undefined) pending.memo = found.read;
 			}
 			// Row 252: a pure read's plain arguments, kept for its reply's seed candidate.
-			if (pending.pure && rows === undefined && !this.imageHandles.has(handle))
+			if (pending.pure && rows === undefined && !this.imageHandles.has(handle)) {
 				try {
 					const image = encodeImage(args);
 					if (plainImage(image)) {
@@ -920,6 +933,7 @@ class DurableHost {
 				} catch {
 					/* Not a seed candidate. */
 				}
+			}
 			if (this.imageHandles.has(handle))
 				try {
 					pending.objectId = captureJournalRetirementObject(args[0]);

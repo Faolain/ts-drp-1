@@ -235,7 +235,10 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 		const image = must(await remote.readRetirementImage(selector));
 		// A second store on the same journal file (a successor export opens and closes one), opened and closed while
 		// the hold stands: its close ends none of this hold's native state.
-		const other = await openDurableJournalStore<Store>({ primaryFilename: journalPrimary(root, "room"), initialization: "reopen" });
+		const other = await openDurableJournalStore<Store>({
+			primaryFilename: journalPrimary(root, "room"),
+			initialization: "reopen",
+		});
 		const otherRead = await other.readRetirementImage(selector);
 		await other.close();
 		const before = await durableHostStatistics();
@@ -368,7 +371,10 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		// A commit by another connection to the same file (data_version moves on store connection) between the read and
 		// the next hold: the read seeds nothing, and the first read under that hold is posted (the native answer).
 		const before = await remote.readiness({ scope });
-		const other = await openDurableJournalStore<Store>({ primaryFilename: journalPrimary(root, "room"), initialization: "reopen" });
+		const other = await openDurableJournalStore<Store>({
+			primaryFilename: journalPrimary(root, "room"),
+			initialization: "reopen",
+		});
 		must(await other.appendAccepted(append(1)));
 		await other.close();
 		const again = await remote.acquireNativeReadReservation(selector);

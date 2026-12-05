@@ -41,8 +41,8 @@ const keyword = (sql: unknown) =>
  * posted at the end of the earlier one).
  */
 export type WorkerStatementPlacement = Readonly<{
-	tag: () => unknown;
-	at: (tag: unknown, stack: string | undefined, count: () => void) => void;
+	tag(): unknown;
+	at(tag: unknown, stack: string | undefined, count: () => void): void;
 }>;
 
 /**

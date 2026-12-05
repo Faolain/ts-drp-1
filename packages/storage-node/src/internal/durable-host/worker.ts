@@ -36,9 +36,20 @@ type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "
 /** Row 252: a store connection's revision reader (LiveJournalWorkerHooks.exposeRevision). */
 type RevisionReader = () => readonly [number, number, number] | undefined;
 const sameRevision = (a: readonly number[] | undefined, b: readonly number[] | undefined): boolean =>
-	a !== undefined && b !== undefined && a.length === 3 && b.length === 3 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+	a !== undefined &&
+	b !== undefined &&
+	a.length === 3 &&
+	b.length === 3 &&
+	a[0] === b[0] &&
+	a[1] === b[1] &&
+	a[2] === b[2];
 /** Row 204: the retirement image read in a granted acquisition's own worker turn (result and captured probe). */
-type HoldSnapshot = Readonly<{ objectId: string; value: unknown; probe: unknown; rev?: readonly [number, number, number] }>;
+type HoldSnapshot = Readonly<{
+	objectId: string;
+	value: unknown;
+	probe: unknown;
+	rev?: readonly [number, number, number];
+}>;
 // Measurement only: name each call's member in its reply (the host aggregates its messaging cost by member).
 const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
 // Measurement only: absolute dispatch and settle times of each call in its reply.
@@ -408,7 +419,7 @@ function start(): void {
 	// Row 204: the facade each acquisition member belongs to (its image reader runs in the acquisition's turn).
 	const facadeOf = new WeakMap<Function, JournalFacade>();
 	// Row 252: each store's revision reader, by its pure-read members and its hold acquisition.
-	const revisionOf = new WeakMap<Function, RevisionReader>();
+	const revisionOf = new WeakMap<object, RevisionReader>();
 	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
 	// TS_DRP_DURABLE_DEBUG_WAITS=1: report long waits and every acquisition that meets an open hold (both stacks);
 	// =2 (inventory): also refuse such an acquisition at once, as the base's owner slot did.

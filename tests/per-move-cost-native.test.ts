@@ -139,7 +139,9 @@ it("per steady move (rollover off): bounded SQLite statements, transactions, pre
 		const frames =
 			postedStack === undefined
 				? (new Error().stack ?? "").split("\n").slice(3)
-				: postedStack.split("\n").filter((line) => !line.includes("/durable-host/") && !line.includes("deepDiagnosticStack"));
+				: postedStack
+						.split("\n")
+						.filter((line) => !line.includes("/durable-host/") && !line.includes("deepDiagnosticStack"));
 		for (const frame of frames) {
 			const match = /at (?:async )?(?:(\S+) )?\(?.*?\/((?:packages|examples)\/[^:]+):(\d+)/u.exec(frame);
 			if (match === null) continue;

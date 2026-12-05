@@ -1385,7 +1385,7 @@ export type LiveJournalWorkerHooks = Readonly<{
 	 * a change to the file in between: data_version moves on every other connection's commit, total_changes on every
 	 * row change this connection makes, schema_version on DDL.
 	 */
-	exposeRevision?: (read: () => readonly [number, number, number] | undefined) => void;
+	exposeRevision?(read: () => readonly [number, number, number] | undefined): void;
 }>;
 
 /**
