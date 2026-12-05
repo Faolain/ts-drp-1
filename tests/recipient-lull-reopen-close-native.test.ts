@@ -791,7 +791,9 @@ it("a recipient lull step deferred on an orphan at its boundary runs once the or
 // Model: packages/node/formal/recipient-lull-received-wait.qnt.
 // The shared scenario module is also loaded under four rollovers (recipient-lull-reopen-four-epochs): the lull
 // this scenario needs (two steps, at the fifth rollover) is the five-rollover one.
-it.skipIf(EPOCHS !== 5)("moves gossiped during a recipient lull step are all admitted before the lull admits its next step", async () => {
+const gossipedDuringStep =
+	"moves gossiped during a recipient lull step are all admitted before the lull admits its next step";
+it.skipIf(EPOCHS !== 5)(gossipedDuringStep, { timeout: 900_000 }, async () => {
 	const ROWS = 3;
 	const fixture = await lullFixture();
 	const creator = await fixture.open("creator", fixture.creator);
@@ -846,4 +848,4 @@ it.skipIf(EPOCHS !== 5)("moves gossiped during a recipient lull step are all adm
 	).toEqual(later.map(() => 0));
 	expect(digests.every((digest) => recipient.hasAccepted(digest))).toBe(true);
 	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
-}, 900_000);
+});
