@@ -34,11 +34,27 @@ const keyword = (sql: unknown) =>
 	typeof sql === "string" ? (/^\s*([A-Za-z]+)/u.exec(sql)?.[1] ?? "?").toUpperCase() : "?";
 
 /**
+ * Where a durable worker statement is counted. `tag` is read when each durable call is posted; `at` then counts each
+ * statement that ran under that call with the posting-time tag (`count` bumps its key), so a test that counts by
+ * step books a worker statement to the step that posted its call, as it books a JS-thread statement to the step
+ * that ran it. Without it a worker statement is counted when its event arrives (a later step, when the call was
+ * posted at the end of the earlier one).
+ */
+export type WorkerStatementPlacement = Readonly<{
+	tag: () => unknown;
+	at: (tag: unknown, stack: string | undefined, count: () => void) => void;
+}>;
+
+/**
  * Installs the SQLite count seams.
  * @param bump - Receives one key per counted call (see the module comment).
+ * @param placement - Optional: count each worker statement under its call's posting-time tag.
  * @returns Restores the original prototype methods.
  */
-export async function installSqliteCountSeams(bump: CountKeyListener): Promise<() => void> {
+export async function installSqliteCountSeams(
+	bump: CountKeyListener,
+	placement?: WorkerStatementPlacement
+): Promise<() => void> {
 	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
 	const restores: (() => void)[] = [];
 	// Open write transactions per connection, so a ROLLBACK can be told from a read rollback.
@@ -104,16 +120,20 @@ export async function installSqliteCountSeams(bump: CountKeyListener): Promise<(
 		}
 		return `sql.${word}`;
 	};
-	await observeDurableWorkerSql((event) => {
-		const key = workerKey(event);
-		if (key === undefined) return;
-		workerStack = event.stack;
-		try {
-			bump(key);
-		} finally {
-			workerStack = undefined;
-		}
-	});
+	await observeDurableWorkerSql(
+		(event) => {
+			const key = workerKey(event);
+			if (key === undefined) return;
+			workerStack = event.stack;
+			try {
+				if (placement !== undefined && event.tag !== undefined) placement.at(event.tag, event.stack, () => bump(key));
+				else bump(key);
+			} finally {
+				workerStack = undefined;
+			}
+		},
+		placement === undefined ? undefined : { tag: placement.tag }
+	);
 	restores.push(() => void observeDurableWorkerSql(undefined));
 	return () => {
 		for (const restore of restores.splice(0).reverse()) restore();

@@ -173,10 +173,19 @@ export type DurableWorkerSqlEvent = Readonly<{
 	rows: number;
 	/** The JS stack of the durable call the statement ran under, recorded when that call was posted. */
 	stack: string | undefined;
+	/**
+	 * The observer's tag (its `tag()` answer) taken when the call the statement ran under was posted, so a test can
+	 * count the statement where it counted a JS-thread statement: in the step that ran (here: posted) it. Undefined
+	 * without `tag`, or for a statement that ran under no posted call.
+	 */
+	tag: unknown;
 }>;
 let sqlListener: ((event: DurableWorkerSqlEvent) => void) | undefined;
-// The JS stack of each posted call while the statement observer is on (its events carry the call id).
+let sqlPostTag: (() => unknown) | undefined;
+// The JS stack (and the observer's tag) of each posted call while the statement observer is on (its events carry
+// the call id).
 const sqlCallStacks = new Map<number, string>();
+const sqlCallTags = new Map<number, unknown>();
 
 /**
  * Test seam only (test-instrumentation.ts): reports every SQL call the durable worker's connections make, in the
@@ -185,13 +194,19 @@ const sqlCallStacks = new Map<number, string>();
  * runs in the worker. A statement's event is delivered before its operation's reply. Requires a worker spawned with
  * test controls: call enableDurableHostTestControls() (or this) before the first durable store opens.
  * @param listener - Receives each event; undefined stops observing.
+ * @param options - tag: read synchronously when each durable call is posted; its answer rides on that call's events.
  */
 export async function observeDurableWorkerSql(
-	listener: ((event: DurableWorkerSqlEvent) => void) | undefined
+	listener: ((event: DurableWorkerSqlEvent) => void) | undefined,
+	options?: Readonly<{ tag?: () => unknown }>
 ): Promise<void> {
 	if (listener !== undefined) testControls = true;
 	sqlListener = listener;
-	if (listener === undefined) sqlCallStacks.clear();
+	sqlPostTag = listener === undefined ? undefined : options?.tag;
+	if (listener === undefined) {
+		sqlCallStacks.clear();
+		sqlCallTags.clear();
+	}
 	const target = current;
 	if (target === undefined || target.dead !== undefined) return; // a later worker starts observing at spawn
 	await target.ready;
@@ -417,7 +432,15 @@ class DurableHost {
 			}
 			if (message.t === "sql") {
 				const { id, c, l, m, q, r } = message.e;
-				sqlListener?.({ connection: c, location: l, method: m, sql: q, rows: r, stack: sqlCallStacks.get(id) });
+				sqlListener?.({
+					connection: c,
+					location: l,
+					method: m,
+					sql: q,
+					rows: r,
+					stack: sqlCallStacks.get(id),
+					tag: sqlCallTags.get(id),
+				});
 				return;
 			}
 			if (message.t === "stuck") {
@@ -730,7 +753,10 @@ class DurableHost {
 		const id = this.nextId++;
 		this.statistics.calls++;
 		if (debugWaits) debugStacks.set(id, deepDiagnosticStack());
-		if (sqlListener !== undefined) sqlCallStacks.set(id, deepDiagnosticStack());
+		if (sqlListener !== undefined) {
+			sqlCallStacks.set(id, deepDiagnosticStack());
+			if (sqlPostTag !== undefined) sqlCallTags.set(id, sqlPostTag());
+		}
 		if (traceOn) {
 			const record: DurableTraceRecord = {
 				id,
@@ -877,6 +903,7 @@ class DurableHost {
 		}
 		const pending = this.pending.get(message.id);
 		sqlCallStacks.delete(message.id);
+		sqlCallTags.delete(message.id);
 		if (pending === undefined) return;
 		this.pending.delete(message.id);
 		this.settled(pending.rows);
