@@ -654,14 +654,10 @@ function validateWorkflow(snapshot) {
 		"          ref: ${{ github.sha }}",
 		"          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		"          V2_CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs",
+		"          V2_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json",
 		`          V3_CHECKER: ${checkerPath}`,
 		`          V3_POLICY: ${policyPath}`,
-		`          V3_ORIGINAL_LOCK: ${originalLockPath}`,
-		`          V3_REGENERATED_LOCK: ${regeneratedLockPath}`,
-		`          V3_REGISTRY: ${registryPath}`,
-		`          V3_ORIGINAL_REFERENCE: ${originalRoot}/reference.mjs`,
-		`          V3_REGENERATED_REFERENCE: ${regeneratedRoot}/reference.mjs`,
-		`          V3_VECTORS: ${vectorsRoot}/registry-v1.json`,
+		"          V3_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-registry.json",
 	]) {
 		if (lines.filter((candidate) => candidate === line).length !== 1) {
 			fail(`protocol-v3 workflow must contain exactly one structural line: ${line}`);
@@ -678,30 +674,19 @@ function validateWorkflow(snapshot) {
 	}
 	const runIndex = lines.indexOf("        run: |");
 	const runner = runIndex < 0 ? [] : lines.slice(runIndex + 1).map((line) => line.replace(/^ {10}/u, ""));
+	// Decision row 189: change control is the governed freeze policies (v2 and v3), evaluated from the head; both
+	// checkers then validate the head itself (base HEAD). No merge-base checker copy runs.
 	const expectedRunner = [
-		'git show "$BASE_SHA:$V2_CHECKER" > "$RUNNER_TEMP/check-protocol-v2-freeze.mjs"',
-		'PROTOCOL_FREEZE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \\',
-		'  node "$RUNNER_TEMP/check-protocol-v2-freeze.mjs" "$BASE_SHA"',
-		'if git cat-file -e "$BASE_SHA:$V3_CHECKER"; then',
-		'  git show "$BASE_SHA:$V3_CHECKER" > "$RUNNER_TEMP/check-protocol-v3-freeze.mjs"',
-		'  PROTOCOL_V3_FREEZE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \\',
-		'    node "$RUNNER_TEMP/check-protocol-v3-freeze.mjs" "$BASE_SHA"',
-		'elif ! git cat-file -e "$BASE_SHA:$V3_POLICY" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_ORIGINAL_LOCK" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_REGENERATED_LOCK" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_REGISTRY" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_ORIGINAL_REFERENCE" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_REGENERATED_REFERENCE" \\',
-		'  && ! git cat-file -e "$BASE_SHA:$V3_VECTORS"; then',
-		`  node ${checkerPath} "$BASE_SHA"`,
-		"else",
-		'  echo "Protocol-v3 freeze bootstrap is fail-closed and single-use." >&2',
-		"  exit 1",
-		"fi",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$V2_GOVERNED_POLICY" "$BASE_SHA" \\',
+		'  .github/workflows/protocol-v2-registry.yml "$V2_CHECKER"',
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$V3_GOVERNED_POLICY" "$BASE_SHA" \\',
+		`  ${workflowPath} "$V3_CHECKER" "$V3_POLICY"`,
+		'node "$V2_CHECKER" HEAD',
+		'node "$V3_CHECKER" HEAD',
 		"",
 	];
 	if (!isDeepStrictEqual(runner, expectedRunner)) {
-		fail("protocol-v3 workflow runner differs from the v2-first, base-v3-first, single-use bootstrap runner");
+		fail("protocol-v3 workflow runner differs from the governed v2-then-v3, head-checking runner");
 	}
 	for (const forbidden of [
 		/\bpull_request_target\b/u,

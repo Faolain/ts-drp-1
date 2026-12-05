@@ -1,7 +1,7 @@
 {
 	"checker": {
 		"path": "packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs",
-		"sha256": "e12dfe747cd803ec0e5497b624f9eea0d02e40932b08756818f283d1a2d5156a"
+		"sha256": "c78b83063490e8b6e2ffe510cbf28d3168940b28df63037488c206ef26016ece"
 	},
 	"checkpoint": {
 		"authoritative": true,
