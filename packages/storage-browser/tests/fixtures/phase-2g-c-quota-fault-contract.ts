@@ -29,6 +29,7 @@ const PRESENT_HEAD_ROW: Phase2e5InventoryRow = Object.freeze({
 	operation: "swapHead",
 	path: "ordinary",
 	requests: Object.freeze([
+		Object.freeze({ kind: "get" as const, store: "storageMeta" as const }),
 		Object.freeze({ kind: "get" as const, store: "objects" as const }),
 		Object.freeze({ kind: "get" as const, store: "generations" as const }),
 		Object.freeze({ kind: "get" as const, store: "generations" as const }),
@@ -43,7 +44,17 @@ const PRESENT_HEAD_ROW: Phase2e5InventoryRow = Object.freeze({
 		durability: "strict",
 		mode: "readwrite",
 		requestedDurability: "strict",
-		stores: Object.freeze(["blobs", "generations", "objects", "promotions"] as const),
+		stores: Object.freeze([
+			"blobs",
+			"generations",
+			"objects",
+			"promotions",
+			"sealEvidence",
+			"signerState",
+			"storageMeta",
+			"voteOutbox",
+			"voteSlots",
+		] as const),
 		terminal: "complete",
 	}),
 	writes: Object.freeze([

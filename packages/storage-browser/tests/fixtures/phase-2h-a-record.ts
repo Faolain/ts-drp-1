@@ -57,7 +57,7 @@ export interface Phase2hArmingMeasurement {
 	readonly mechanism: "idb-success-callback-sab-atomics-wait/v1";
 	readonly notifyWoken: 1 | null;
 	readonly outcome: "supported" | "unsupported" | "failed";
-	readonly probeEdgeId: "swap-head-certificate-match/request-05-put-objects/after";
+	readonly probeEdgeId: "swap-head-certificate-match/request-06-put-objects/after";
 	readonly schemaVersion: 1;
 	readonly transactionTerminalAfterResume: "complete" | "abort" | null;
 	readonly transactionTerminalWhileBlocked: boolean | null;
@@ -116,7 +116,7 @@ export type Phase2hScenarioEvidence =
 	| Readonly<{
 			afterReopenImageDigest: string;
 			caseEvidence: Phase2gQuotaCaseEvidence;
-			edgeId: "swap-head-certificate-match/request-05-put-objects/settlement";
+			edgeId: "swap-head-certificate-match/request-06-put-objects/settlement";
 			edgeTarget: "settlement";
 			expectedState: "old";
 			newImageDigest: string;
@@ -201,7 +201,7 @@ const ENGINE = Object.freeze({
 	webkit: Object.freeze({ brand: "Playwright WebKit", profile: "Desktop Safari" }),
 } as const);
 
-const QUOTA_EDGE_ID = "swap-head-certificate-match/request-05-put-objects/settlement";
+const QUOTA_EDGE_ID = "swap-head-certificate-match/request-06-put-objects/settlement";
 const quotaEdge = ((): Phase2gQuotaEdge => {
 	const edge = derivePhase2gQuotaEdges(declaredPhase2gObservations()).find(({ id }) => id === QUOTA_EDGE_ID);
 	if (edge === undefined) throw new TypeError("Phase 2h representative quota edge is absent from the derived trace");
@@ -365,7 +365,7 @@ function validateArming(
 		value.schemaVersion !== 1 ||
 		value.mechanism !== "idb-success-callback-sab-atomics-wait/v1" ||
 		value.engine !== engine ||
-		value.probeEdgeId !== "swap-head-certificate-match/request-05-put-objects/after" ||
+		value.probeEdgeId !== "swap-head-certificate-match/request-06-put-objects/after" ||
 		value.outcome !== "supported" ||
 		value.workerCrossOriginIsolated !== true ||
 		value.workerScope !== "DedicatedWorkerGlobalScope" ||

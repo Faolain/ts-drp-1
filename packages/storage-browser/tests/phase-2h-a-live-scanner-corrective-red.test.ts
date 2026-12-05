@@ -252,7 +252,7 @@ describe("Phase 2h-a validator-totality corrective RED", () => {
 	});
 
 	it("RED: rejects null process-death scenarioEvidence without throwing", () => {
-		const record = controlRecord("swap-head-certificate-match/request-05-put-objects/after/webkit");
+		const record = controlRecord("swap-head-certificate-match/request-06-put-objects/after/webkit");
 		let observed: Phase2hRecordValidation | undefined;
 		expect(() => {
 			observed = validate({ ...record, scenarioEvidence: null }, "webkit");
@@ -263,7 +263,7 @@ describe("Phase 2h-a validator-totality corrective RED", () => {
 
 	it("RED: is total and fail-closed over bounded untrusted JSON scenario evidence", () => {
 		const browserStore = controlRecord("browser-store/chromium");
-		const processDeath = controlRecord("swap-head-certificate-match/request-05-put-objects/after/webkit");
+		const processDeath = controlRecord("swap-head-certificate-match/request-06-put-objects/after/webkit");
 		const started = performance.now();
 		assert(
 			property(jsonValue(), (scenarioEvidence) => {
@@ -289,7 +289,7 @@ describe("Phase 2h-a validator-totality corrective RED", () => {
 	});
 
 	it("RED: binds process-death recoveredImageDigest to caseEvidence.recoveredImage", () => {
-		const record = controlRecord("swap-head-certificate-match/request-05-put-objects/after/webkit");
+		const record = controlRecord("swap-head-certificate-match/request-06-put-objects/after/webkit");
 		if (record.scenarioEvidence.tag !== "process-death") throw new TypeError("process-death control drifted");
 		const replacement =
 			record.scenarioEvidence.recoveredImageDigest === "0".repeat(64) ? "1".repeat(64) : "0".repeat(64);
@@ -306,7 +306,7 @@ describe("Phase 2h-a validator-totality corrective RED", () => {
 
 describe("Phase 2h-a missing marker controls", () => {
 	it("keeps the independently image-digested process control valid", () => {
-		const record = controlRecord("swap-head-certificate-match/request-05-put-objects/after/webkit");
+		const record = controlRecord("swap-head-certificate-match/request-06-put-objects/after/webkit");
 		expect(validate(record, "webkit").errors).toEqual([]);
 	});
 
