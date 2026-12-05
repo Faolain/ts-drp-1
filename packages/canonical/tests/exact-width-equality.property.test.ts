@@ -1,8 +1,8 @@
-// canonicalWidth and canonicalValuesEqual against the encoder they stand in for (fix/minimum-encodes).
+// canonicalWidth, canonicalValuesEqual and encodeCanonicalSized against the encoder they stand in for (fix/minimum-encodes).
 //
 // canonicalWidth(v, L) must equal encodeCanonical(v, L).byteLength, and canonicalValuesEqual(a, b, L) must equal
 // compareBytes(encodeCanonical(a, L), encodeCanonical(b, L)) === 0, with the SAME refusal (class and message)
-// whenever the encoder refuses. Both are pure functions of their inputs (no state, no cache): property tests over
+// whenever the encoder refuses; encodeCanonicalSized(v, L) must equal encodeCanonical(v, L) byte for byte, or refuse alike. Both are pure functions of their inputs (no state, no cache): property tests over
 // random and edge inputs are their equivalence proof, not a Quint model.
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -13,6 +13,7 @@ import {
 	compareBytes,
 	decodeCanonical,
 	encodeCanonical,
+	encodeCanonicalSized,
 	observeCanonicalCalls,
 	type CanonicalLimits,
 } from "../src/internal/codec.js";
@@ -195,5 +196,48 @@ describe("canonicalValuesEqual: byte equality of two encodings, with the encoder
 			observeCanonicalCalls(undefined);
 		}
 		expect(encodes).toBe(0);
+	});
+});
+
+describe("encodeCanonicalSized: the encoder's bytes and refusals in one exact buffer", () => {
+	const sized = (input: unknown, configured: Partial<CanonicalLimits>) => outcome(() => Array.from(encodeCanonicalSized(input, configured)));
+	const reference = (input: unknown, configured: Partial<CanonicalLimits>) => outcome(() => Array.from(encodeCanonical(input, configured)));
+	it("random values and limits", () => {
+		fc.assert(
+			fc.property(value, limits, (input, configured) => {
+				expect(sized(input, configured)).toEqual(reference(input, configured));
+			}),
+			{ numRuns: 4000 }
+		);
+	});
+	it("key order, unicode and long keys, nesting, trailing scalars and boundaries", () => {
+		const cases: unknown[] = [
+			{ signature: new Uint8Array(64), authorSequence: 7, canonicalPreimageBytes: new Uint8Array(70_000), digest: new Uint8Array(32), author: "a", objectId: "o" },
+			{ b: 1, a: 2, "10": 3, "2": 4, aa: 5, é: 6, ["k".repeat(200)]: 7, "😀": 8, z: -0, y: 2 ** 53 - 1, x: -(2 ** 53 - 1), w: 0.5 },
+			[{ z: [{ y: 1, x: 2 }], a: null }, [], {}, "", new Uint8Array(0), -0x10000000000001],
+			Object.assign(Object.create(null) as object, { b: [1], a: { d: 1, c: 2 } }),
+			Object.defineProperty({ b: 1, a: 2 }, "hidden", { value: 3, enumerable: false }),
+			{ m: new Map<unknown, unknown>([[{ b: 1, a: 2 }, [3]], ["k", { d: 1, c: 2 }]]), s: new Set([{ b: 1, a: 1 }, 2]), f: Float64Array.of(1.5) },
+			{ a: 1, tail: 2 ** 40 }, [1, 2, 3, 2 ** 52], nest(16, { b: 1, a: 2 }, "object"), nest(16, [1], "array"),
+		];
+		for (const input of cases)
+			for (const configured of [{}, { maxDepth: 14 }, { maxDepth: 2 }, { maxItems: 3 }, { maxBytes: 100 }, { maxBytes: 70_200 }])
+				expect(sized(input, configured)).toEqual(reference(input, configured));
+	});
+	it("returns an owned exact buffer and counts as one encode", () => {
+		let encodes = 0;
+		observeCanonicalCalls((kind) => {
+			if (kind === "encode") encodes++;
+		});
+		let bytes: Uint8Array;
+		try {
+			bytes = encodeCanonicalSized({ z: 1, a: new Uint8Array(200_000), m: "x" });
+		} finally {
+			observeCanonicalCalls(undefined);
+		}
+		expect(encodes).toBe(1);
+		expect(bytes.byteOffset).toBe(0);
+		expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+		expect(Array.from(bytes)).toEqual(Array.from(encodeCanonical({ z: 1, a: new Uint8Array(200_000), m: "x" })));
 	});
 });

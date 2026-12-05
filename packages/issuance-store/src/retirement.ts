@@ -1,5 +1,5 @@
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 
 import { canonicalEmptyRecordWidth, canonicalKeyWidth, isEmptyCanonicalRecord } from "./canonical-key-width.js";
 import {
@@ -2620,13 +2620,13 @@ export function issuanceRetirementRowFact(row: unknown, maxBytes: number, bytes:
 		: { ...limits, maxDepth: 14 };
 	try {
 		if (!bytes) return { width: canonicalWidth(row, probe), deep: false };
-		const encoded = encodeCanonical(row, probe);
+		const encoded = encodeCanonicalSized(row, probe);
 		return { width: encoded.byteLength, deep: false, bytes: encoded };
 	} catch (error) {
 		if (!(error instanceof CanonicalEncodingError) || error.message !== CANONICAL_DEPTH_MESSAGE) throw error;
 	}
 	if (!bytes) return { width: canonicalWidth(row, limits), deep: true };
-	const encoded = encodeCanonical(row, limits);
+	const encoded = encodeCanonicalSized(row, limits);
 	return { width: encoded.byteLength, deep: true, bytes: encoded };
 }
 

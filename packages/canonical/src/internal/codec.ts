@@ -1893,6 +1893,68 @@ export function canonicalWidth(value: unknown, limits: Partial<CanonicalLimits> 
 	return width;
 }
 
+/** Scratch for one uncached object key's exact bytes (writeKey: same bytes, same key cache). */
+const SIZED_KEY_WRITER = new ByteWriter(64);
+
+/**
+ * `writeValue` for a value `widthValue` has just measured (so every check has passed): arrays and plain objects
+ * are written header first, a plain object's entries in canonical key order, so nothing is staged; every other
+ * node is `writeValue`'s own.
+ */
+function writeSized(writer: ByteWriter, value: unknown, active: Set<object>, depth: number,
+	limits: Readonly<CanonicalLimits>): void {
+	if (typeof value !== "object" || value === null || value instanceof Uint8Array)
+		return writeValue(writer, value, active, depth, limits);
+	if (Array.isArray(value)) {
+		writer.byte(TAG.ARRAY);
+		writer.varUint(value.length);
+		for (let index = 0; index < value.length; index++) writeSized(writer, value[index], active, depth + 1, limits);
+		return;
+	}
+	if (!isPlainObject(value)) return writeValue(writer, value, active, depth, limits);
+	const entries: { key: Uint8Array; value: unknown }[] = [];
+	let sorted = true;
+	for (const { key, descriptor } of ownProperties(value)) {
+		if (!descriptor.enumerable) continue;
+		let bytes = KEY_CACHE.get(key);
+		if (bytes === undefined) {
+			SIZED_KEY_WRITER.offset = 0;
+			writeKey(SIZED_KEY_WRITER, key, depth + 1, limits);
+			bytes = SIZED_KEY_WRITER.buffer.slice(0, SIZED_KEY_WRITER.offset);
+		}
+		if (sorted && entries.length !== 0 && compareBytes(entries[entries.length - 1]!.key, bytes) >= 0) sorted = false;
+		entries.push({ key: bytes, value: descriptor.value });
+	}
+	if (!sorted) entries.sort((left, right) => compareBytes(left.key, right.key));
+	writer.byte(TAG.OBJECT);
+	writer.varUint(entries.length);
+	for (const entry of entries) {
+		writer.bytes(entry.key);
+		writeSized(writer, entry.value, active, depth + 1, limits);
+	}
+}
+
+/**
+ * encodeCanonical's exact bytes and refusals, written into one buffer of the measured width: no pooled writer
+ * grows, nothing is staged, and the result is not copied again. For a value built from ordinary data (an exotic or
+ * proxied value may have its traps read twice: once to measure, once to write); a value that changed between the
+ * two reads is encoded again by encodeCanonical.
+ * @param value - Value in the canonical data domain.
+ * @param limits - Optional resource-limit overrides.
+ * @returns Canonical bytes, identical to encodeCanonical(value, limits).
+ */
+export function encodeCanonicalSized(value: unknown, limits: Partial<CanonicalLimits> = {}): Uint8Array {
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...limits };
+	const width = widthValue(value, new Set<object>(), 0, configured);
+	if (width > configured.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
+	const writer = new ByteWriter(width);
+	writeSized(writer, value, new Set<object>(), 0, configured);
+	if (writer.offset !== width) return encodeCanonical(value, limits);
+	const bytes = writer.buffer.byteLength === width ? writer.buffer : writer.buffer.slice(0, width);
+	if (callObserver !== undefined) callObserver("encode", width, bytes);
+	return bytes;
+}
+
 /** Equality tokens: a node's code, then (except null/false/true) one payload. */
 const EQ_NULL = 0, EQ_FALSE = 1, EQ_TRUE = 2, EQ_NUMBER = 3, EQ_STRING = 4, EQ_BYTES = 5, EQ_ARRAY = 6, EQ_OBJECT = 7;
 /** The plain-data subset is only taken this deep; anything deeper keeps the encoder. */

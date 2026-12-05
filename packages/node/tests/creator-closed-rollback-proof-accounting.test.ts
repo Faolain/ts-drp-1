@@ -2831,7 +2831,8 @@ function exactStandIns(imports: Record<string, unknown>, context: Record<string,
 		canonicalValuesEqual: (left: unknown, right: unknown, limits?: unknown) =>
 			Buffer.compare(Buffer.from(encode(left, limits)), Buffer.from(encode(right, limits))) === 0,
 		closedRetirementWidth: (value: unknown) => closed(value).byteLength,
-		...Object.fromEntries(["canonicalWidth", "canonicalValuesEqual", "closedRetirementWidth"]
+		encodeCanonicalSized: encode,
+		...Object.fromEntries(["canonicalWidth", "canonicalValuesEqual", "closedRetirementWidth", "encodeCanonicalSized"]
 			.filter((name) => Object.hasOwn(context, name)).map((name) => [name, context[name]])),
 	};
 }
