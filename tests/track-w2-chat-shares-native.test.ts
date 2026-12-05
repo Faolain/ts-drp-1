@@ -160,8 +160,8 @@ function totals(census: StoreCensus) {
 async function runNativeRoom(): Promise<NativeRun> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis", "late", "late"],
-		format: "shares",
-		genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+		format: "shared",
+		genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 	});
 	const authors = f.identities.map(({ author }) => author);
 	const peers: (ChatSharesPeer | undefined)[] = [
@@ -196,7 +196,16 @@ async function runNativeRoom(): Promise<NativeRun> {
 	const departedGone = new Map<number, number>();
 	const departed = new Set<number>();
 	const digest = (bytes: Uint8Array) => hex(hashDomain("ts-drp/state/v3", bytes));
-	const modelBytes = () => encodeCanonical({ version: 5, messages: model.messages, capacity: model.capacity });
+	// The shared format (v6) carries the window's charges: its record bytes, and each share row's author's.
+	const modelBytes = () => {
+		const bytesOf = (author?: string) =>
+			model.messages.reduce(
+				(sum, message) => sum + (author === undefined || message.author === author ? size(message) : 0),
+				0
+			);
+		const charges = { total: bytesOf(), byHolder: model.capacity.allocations.map(([author]) => bytesOf(author)) };
+		return encodeCanonical({ version: 6, messages: model.messages, capacity: model.capacity, charges });
+	};
 
 	for (let epoch = 0; epoch < EPOCHS; epoch++) {
 		const events: string[] = [];

@@ -13,6 +13,12 @@ import { DRPError } from "@ts-drp/errors";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "./internal/owned-signing-request.js";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 
+import {
+	adoptSharedState,
+	assertPlainDataState,
+	deepFreezePlainData,
+	isAdoptedSharedState,
+} from "./internal/shared-state.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 import {
 	type CertifiedSealAuthorityMaterial,
@@ -2324,11 +2330,13 @@ interface PreparedBlueprintRuntimeState {
 	readonly exactArtifactBytes: Uint8Array;
 	readonly namespace: object;
 	readonly reducers: PreparedBlueprintRuntime["reducers"];
+	/** The artifact declares the shared-state runtime profile (row 183): frozen plain-data state on every path. */
+	readonly sharedState: boolean;
 }
 
 interface BlueprintArtifactProfile {
 	readonly artifactDigestDomain: string;
-	readonly runtimeProfile: string;
+	readonly runtimeProfiles: readonly string[];
 }
 
 interface AuthenticatedReceivedVertex {
@@ -2359,7 +2367,14 @@ export const AUTHOR_FENCE_ACTION = "$drp.author-fence.v1" as const;
 const textEncoder = new TextEncoder();
 const blueprintArtifactProfile = compileBlueprintArtifactProfile(blueprintArtifactProfileJson);
 const BLUEPRINT_ARTIFACT_DOMAIN = blueprintArtifactProfile.artifactDigestDomain;
-const BLUEPRINT_RUNTIME_PROFILE = blueprintArtifactProfile.runtimeProfile;
+const BLUEPRINT_RUNTIME_PROFILES = blueprintArtifactProfile.runtimeProfiles;
+/**
+ * Row 183 (owner decisions #30 and #32): an artifact that declares this runtime profile runs with its reducer's state
+ * input deep-frozen and its state domain limited to plain data, on every path, so the library may hold and share an
+ * adopted state between operations (applyPreparedBlueprintOperationShared). A build that does not list the profile
+ * refuses the artifact before it evaluates it.
+ */
+const SHARED_STATE_RUNTIME_PROFILE = "ecmascript-2024-sync-shared-state-v1";
 const vertexFields = vertexRegistry.fields;
 const vertexFieldNames = new Set(vertexFields.map(({ name }) => name));
 const anchorFieldCandidate = vertexFields.find(({ name }) => name === "anchor");
@@ -2436,8 +2451,8 @@ function compileBlueprintArtifactProfile(value: unknown): BlueprintArtifactProfi
 	assertNonEmptyString(artifactDigestDomain, "blueprint artifact profile.artifactDigestDomain");
 	const runtimeProfiles = ownDataProperty(value, "runtimeProfiles", "blueprint artifact profile");
 	assertClosedStringArray(runtimeProfiles, "blueprint artifact profile.runtimeProfiles");
-	if (runtimeProfiles.length !== 1) {
-		throw new TypeError("blueprint artifact profile must define exactly one runtime profile");
+	if (runtimeProfiles.length === 0) {
+		throw new TypeError("blueprint artifact profile must define a runtime profile");
 	}
 
 	const pureAllowlist = ownDataProperty(value, "pureAllowlist", "blueprint artifact profile");
@@ -2475,7 +2490,7 @@ function compileBlueprintArtifactProfile(value: unknown): BlueprintArtifactProfi
 		ownDataProperty(frozenTuple, "protectedPathStatesSha256", "blueprint artifact profile.frozenTuple"),
 		"blueprint artifact profile.frozenTuple.protectedPathStatesSha256"
 	);
-	return Object.freeze({ artifactDigestDomain, runtimeProfile: runtimeProfiles[0] as string });
+	return Object.freeze({ artifactDigestDomain, runtimeProfiles: Object.freeze([...runtimeProfiles]) });
 }
 
 function assertDigestHexValue(value: unknown, context: string): asserts value is string {
@@ -3153,7 +3168,7 @@ export async function prepareBlueprintRuntime(
 		expectedBlueprintDigest
 	);
 
-	if (compiled.runtimeProfile !== BLUEPRINT_RUNTIME_PROFILE) {
+	if (!BLUEPRINT_RUNTIME_PROFILES.includes(compiled.runtimeProfile)) {
 		throw new TypeError(`unsupported blueprint runtime profile: ${compiled.runtimeProfile}`);
 	}
 	const actualArtifactDigest = bytesToHex(hashDomain(BLUEPRINT_ARTIFACT_DOMAIN, exactArtifactBytes));
@@ -3192,6 +3207,7 @@ export async function prepareBlueprintRuntime(
 			exactArtifactBytes,
 			namespace,
 			reducers,
+			sharedState: compiled.runtimeProfile === SHARED_STATE_RUNTIME_PROFILE,
 		})
 	);
 	return prepared;
@@ -3283,9 +3299,61 @@ export function applyPreparedBlueprintOperationToCanonicalState(
 	return applyPreparedBlueprintOperationWith(input, "exactCanonicalStateBytes") as PreparedBlueprintCanonicalStateResult;
 }
 
+/**
+ * Row 183 (owner decisions #30 and #32): applies one operation exactly as {@link applyPreparedBlueprintOperation}
+ * would, sharing state instead of cloning it when the artifact declares the shared-state runtime profile.
+ *
+ * For any other artifact this is {@link applyPreparedBlueprintOperation}, unchanged. For a shared-state artifact the
+ * reducer gets the held state itself (adopted: deep-frozen, library-made, branded), and the returned state is adopted
+ * by copying only the nodes the reducer made; the result is the state the clone path returns, as an adopted tree,
+ * and every refusal is the clone path's. A state the codec does not round-trip stably (a string or key led by U+FEFF)
+ * is never adopted: that call takes the clone path's own steps for it. Keep the returned state and pass it to the next call: an unadopted state
+ * (genesis, a restored base) is adopted once on the way in. With `options.crossCheck` (the caller's debug mode, passed
+ * in explicitly: this entry reads no ambient state) it also runs the clone path and throws a plain Error if the
+ * canonical bytes or the refusal differ.
+ * @param input - Prepared runtime, expected digest, application state, and operation.
+ * @param options - `crossCheck: true` runs the clone path beside the shared path and compares them.
+ * @returns Detached output and the next (adopted) state.
+ */
+export function applyPreparedBlueprintOperationShared(
+	input: ApplyPreparedBlueprintOperationInput,
+	options?: Readonly<{ crossCheck?: boolean }>
+): PreparedBlueprintOperationResult {
+	const runtime: unknown =
+		input !== null && typeof input === "object" ? Reflect.get(input, "preparedBlueprintRuntime") : undefined;
+	const runtimeState =
+		runtime !== null && typeof runtime === "object" ? preparedBlueprintRuntimes.get(runtime) : undefined;
+	if (runtimeState?.sharedState !== true) return applyPreparedBlueprintOperation(input);
+	const crossCheck =
+		options !== null && typeof options === "object" && Reflect.get(options, "crossCheck") === true;
+	if (!crossCheck)
+		return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
+	let shared: PreparedBlueprintOperationResult | undefined, sharedError: unknown;
+	try {
+		shared = applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
+	} catch (error) {
+		sharedError = error;
+	}
+	let cloned: PreparedBlueprintOperationResult | undefined, clonedError: unknown;
+	try {
+		cloned = applyPreparedBlueprintOperation(input);
+	} catch (error) {
+		clonedError = error;
+	}
+	const codeOf = (error: unknown): unknown => (error instanceof DRPError ? error.code : error);
+	const same =
+		shared !== undefined && cloned !== undefined
+			? compareBytes(encodeCanonical(shared.state), encodeCanonical(cloned.state)) === 0 &&
+				compareBytes(encodeCanonical(shared.output), encodeCanonical(cloned.output)) === 0
+			: shared === undefined && cloned === undefined && codeOf(sharedError) === codeOf(clonedError);
+	if (!same) throw new Error("shared blueprint state diverged from the clone path");
+	if (shared === undefined) throw sharedError;
+	return shared;
+}
+
 function applyPreparedBlueprintOperationWith(
 	input: ApplyPreparedBlueprintOperationInput | ApplyPreparedBlueprintOperationToCanonicalStateInput,
-	stateField: "exactCanonicalStateBytes" | "state"
+	stateField: "exactCanonicalStateBytes" | "shared" | "state"
 ): PreparedBlueprintCanonicalStateResult | PreparedBlueprintOperationResult {
 	const contextDescriptor =
 		input !== null && typeof input === "object"
@@ -3300,7 +3368,7 @@ function applyPreparedBlueprintOperationWith(
 			"expectedBlueprintDigest",
 			"operation",
 			"preparedBlueprintRuntime",
-			...(stateField === "state" ? ["state"] : ["exactCanonicalStateBytes", "stateLimits"]),
+			...(stateField === "exactCanonicalStateBytes" ? ["exactCanonicalStateBytes", "stateLimits"] : ["state"]),
 			...(contextDescriptor === undefined ? [] : ["executionContext"]),
 		],
 		"blueprint application input"
@@ -3318,7 +3386,11 @@ function applyPreparedBlueprintOperationWith(
 	const expectedBlueprintDigest = ownDataProperty(input, "expectedBlueprintDigest", "blueprint application input");
 	const preparedBlueprintRuntime = ownDataProperty(input, "preparedBlueprintRuntime", "blueprint application input");
 	const operation = ownDataProperty(input, "operation", "blueprint application input");
-	const state = ownDataProperty(input, stateField, "blueprint application input");
+	const state = ownDataProperty(
+		input,
+		stateField === "exactCanonicalStateBytes" ? "exactCanonicalStateBytes" : "state",
+		"blueprint application input"
+	);
 	let stateLimits: Readonly<{ maxBytes: number; maxDepth: number; maxItems: number }> | undefined;
 	if (stateField === "exactCanonicalStateBytes") {
 		const limits: unknown = ownDataProperty(input, "stateLimits", "blueprint application input");
@@ -3373,11 +3445,25 @@ function applyPreparedBlueprintOperationWith(
 		return applicationFailure("BLUEPRINT_OPERATION_INVALID", "prepared reducer is unavailable");
 	}
 
+	// A shared-state artifact (row 183) sees a deep-frozen plain-data state on every path: the held adopted state on
+	// the shared path, its own frozen clone otherwise. A state the codec does not round-trip stably (a U+FEFF-led string
+	// or key) is never adopted: the shared path takes the clone path's steps for it.
+	const sharedState = runtimeState.sharedState;
 	let detachedState: unknown;
 	try {
-		if (stateField === "state") detachedState = deepCloneCanonical(state);
-		else if (state instanceof Uint8Array) detachedState = decodeCanonical(state);
-		else throw new TypeError("canonical application state bytes are required");
+		const adoptedInput =
+			stateField !== "shared" ? undefined : isAdoptedSharedState(state) ? { state } : adoptSharedState(state);
+		if (adoptedInput !== undefined) {
+			detachedState = adoptedInput.state;
+		} else {
+			if (stateField !== "exactCanonicalStateBytes") detachedState = deepCloneCanonical(state);
+			else if (state instanceof Uint8Array) detachedState = decodeCanonical(state);
+			else throw new TypeError("canonical application state bytes are required");
+			if (sharedState) {
+				assertPlainDataState(detachedState);
+				deepFreezePlainData(detachedState);
+			}
+		}
 	} catch (error) {
 		return applicationFailure("BLUEPRINT_RESULT_INVALID", "application state is outside the canonical domain", error);
 	}
@@ -3407,11 +3493,21 @@ function applyPreparedBlueprintOperationWith(
 
 	try {
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
+		if (stateField === "shared") {
+			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
+			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
+			const adoptedResult = adoptSharedState(returned);
+			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });
+			// Not stable under the codec: the clone path's own result (unbranded), cloned again by the next call.
+			const nextState = deepCloneCanonical(returned);
+			assertPlainDataState(nextState);
+			return Object.freeze({ output, state: nextState });
+		}
 		if (stateLimits === undefined) {
-			return Object.freeze({
-				output: deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result")),
-				state: deepCloneCanonical(ownDataProperty(result, "state", "blueprint reducer result")),
-			});
+			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
+			const nextState = deepCloneCanonical(ownDataProperty(result, "state", "blueprint reducer result"));
+			if (sharedState) assertPlainDataState(nextState);
+			return Object.freeze({ output, state: nextState });
 		}
 		const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
 		// The state clone's own encode. Its decode under the default limits is
@@ -3419,14 +3515,16 @@ function applyPreparedBlueprintOperationWith(
 		// runs as before and refuses exactly as the clone did.
 		const exactCanonicalStateBytes = encodeCanonical(ownDataProperty(result, "state", "blueprint reducer result"));
 		let stateWithinLimits = true;
+		let decodedState: unknown;
 		try {
-			decodeCanonical(exactCanonicalStateBytes, stateLimits);
+			decodedState = decodeCanonical(exactCanonicalStateBytes, stateLimits);
 		} catch {
 			stateWithinLimits = false;
 		}
 		if (!stateWithinLimits || stateLimits.maxBytes > CANONICAL_CLONE_LIMITS.maxBytes ||
 			stateLimits.maxDepth > CANONICAL_CLONE_LIMITS.maxDepth || stateLimits.maxItems > CANONICAL_CLONE_LIMITS.maxItems)
-			decodeCanonical(exactCanonicalStateBytes);
+			decodedState = decodeCanonical(exactCanonicalStateBytes);
+		if (sharedState) assertPlainDataState(decodedState);
 		return Object.freeze({ output, exactCanonicalStateBytes, stateWithinLimits });
 	} catch (error) {
 		if (error instanceof DRPError) throw error;

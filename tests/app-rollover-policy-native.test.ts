@@ -111,7 +111,7 @@ async function openApp(
 		creatorLull: false,
 		epochs: 1,
 		moves: 1,
-		chatFormat: "shares" as const,
+		chatFormat: "shared" as const,
 		rollover: "app" as const,
 		...(rolloverBudget === undefined ? {} : { rolloverBudget }),
 	};

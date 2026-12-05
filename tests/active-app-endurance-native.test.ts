@@ -110,7 +110,7 @@ it.skipIf(!enabled).each(apps)(
 				creatorLull: false,
 				epochs,
 				moves,
-				chatFormat: "shares" as const,
+				chatFormat: "shared" as const,
 				...(profile === "trusted-v1" && app !== "canvas" ? { profile: "trusted-v1" as const } : {}),
 				...(rollover === "app" ? { rollover: "app" as const } : {}),
 			};

@@ -1,0 +1,73 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-ed25519-profile-v2",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 3,
+	"protected": {
+		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "a3d8519abedf40cd27e4eb6117e5c824f3d9a2c4be92813f47543e5dc6043d2b",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "eaebbd4732eb9a714f4954de63d080689ad06224a467da04af894c3fb8ceaab7",
+		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "89af2aaf487d634a4b0f1895c5679022ffba50b580cc02f0cbac7aaec97e0558",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json": "9eb9acb94622b520daf0a073d8cc6e51f1ed811dc7f7b595ebb734b967a1ed40",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "9b619798aa81042c9f7bee92736dd5fabd31c72ef464f192550d86a0a04fa086",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "ac2d01325abcff6be50c560f6933279de38787f76ca6ceab3fafce4a1268dd87",
+		"tests/fixtures/ed25519-differential/checks.mjs": "f75d09f3832b3f176ed78d9af3bd075c50e0939559830242799a4983f8ce6e97",
+		"tests/fixtures/ed25519-differential/corpus.mjs": "82894ac1521fa1368d638a81276fc990199cef1a694659d5948410019641aa4b",
+		"tests/fixtures/ed25519-differential/ed25519_test.json": "ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3",
+		"tests/fixtures/ed25519-differential/edge-cases.json": "edb206629fc6614cb881ecf01f4007240f25aedec3f31e4047d15b8d02aefcad",
+		"tests/fixtures/ed25519-differential/vectors.txt": "8db1fea94f4e78958aac6e839b483cdd79096d1fe478285f15164f9e58361baf",
+		"tests/fixtures/ed25519-differential/worker.mjs": "5138756ff55733703b5191ccee33c0d4decb99bd59ac65a83603b7b12148f49e",
+		"tests/fixtures/ed25519-differential/zip215.json": "b2716ff6e90fed207942f9d000a6c83cc5c133096a63f3b12104da91b5f771cb",
+		"tests/protocol-v3-ed25519-strict-native-differential.test.ts": "215e39a6ffffe7476669df81d3f9853f4ea50c44b6fe707a82c74a360bec278a",
+		"tests/protocol-v3-ed25519-strict-native.test.ts": "3f48afd3a245da23af6ea18fc801058c8ca87228ca64f65d0d696c1c663d08b3"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 190,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs"
+			],
+			"reason": "Re-baseline: the v2 policy and checker re-pin the v1 predecessor policy sha after the row 190 v1 re-baseline; the successor profile itself is unchanged."
+		},
+		{
+			"version": 2,
+			"row": 190,
+			"paths": [
+				".github/workflows/protocol-v3-ed25519-profile-v2.yml",
+				"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json",
+				"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/src/internal/ed25519-strict-native.ts",
+				"tests/fixtures/ed25519-differential/checks.mjs",
+				"tests/fixtures/ed25519-differential/corpus.mjs",
+				"tests/fixtures/ed25519-differential/ed25519_test.json",
+				"tests/fixtures/ed25519-differential/edge-cases.json",
+				"tests/fixtures/ed25519-differential/vectors.txt",
+				"tests/fixtures/ed25519-differential/worker.mjs",
+				"tests/fixtures/ed25519-differential/zip215.json",
+				"tests/protocol-v3-ed25519-strict-native-differential.test.ts",
+				"tests/protocol-v3-ed25519-strict-native.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the Ed25519 v2 head checker runs against HEAD after this policy (the differential job is unchanged), every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker copy)."
+		},
+		{
+			"version": 3,
+			"row": 190,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs"
+			],
+			"reason": "Formatting only: prettier line breaks in the row 190 Ed25519 checker edits, with the digest cascade they cause (checker pins in the profile policies, the 0j-b contract and the artifact profile checker and policy). No rule changes."
+		}
+	]
+}

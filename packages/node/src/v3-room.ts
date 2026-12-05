@@ -108,6 +108,7 @@ import {
 	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
+	v3PlaneIngressSettled,
 	speculateV3IngressVertex,
 	speculateV3SealedIngressVertex,
 	ROOM_APPLICATION_STATE_BYTES,
@@ -11462,6 +11463,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// one step, never a whole lull. internal/lull-passes.ts.
 	const lullPasses = createLullPassScheduler({
 		stopped: () => closed,
+		// Decision row 198: a step after the lull's first waits until the moves received during the
+		// previous one are admitted (at most LULL_STEP_INGRESS_WAIT_BOUND_MS).
+		ingressSettled: () => {
+			const plane = activeHandle;
+			return plane === undefined || v3PlaneIngressSettled(plane);
+		},
 		admit: (step) =>
 			enqueueLifetimeTransition(async () => {
 				// A close that began while this step was queued: the step does not run.

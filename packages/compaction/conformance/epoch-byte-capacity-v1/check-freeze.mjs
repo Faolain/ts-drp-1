@@ -110,13 +110,17 @@ for (const phrase of [
 	"mutant failure title mismatch",
 	"--maxWorkers=1 --minWorkers=1",
 	"epoch-capacity-v1/check-freeze.mjs",
-	'git show "$BASE_SHA:packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs"',
+	// Decision row 195: the governed freeze policies are the change control; the checkers validate the head.
+	"CAPACITY_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/compaction-epoch-capacity.json",
+	"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/compaction-epoch-byte-capacity.json",
+	'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+	'node "$CHECKER"\n',
 	"tsconfig.public-entry-audit.json",
 	"tsconfig.built-package-audit.json",
 ]) {
 	if (!workflow.includes(phrase)) fail(`workflow omits ${phrase}`);
 }
-for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /contents:\s*write/u]) {
+for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /contents:\s*write/u, /RUNNER_TEMP/u]) {
 	if (forbidden.test(workflow)) fail(`workflow has forbidden structure: ${forbidden}`);
 }
 if (/\s-t\s/u.test(workflow)) fail("workflow targets mutant rows instead of running the full suite");

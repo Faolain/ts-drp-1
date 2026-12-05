@@ -27,6 +27,7 @@ const calls = vi.hoisted(() => ({
 	hash: 0,
 	resolver: 0,
 	verify: 0,
+	nobleVerify: 0,
 	lastDecodeInput: undefined as Uint8Array | undefined,
 	lastDecodedVertex: undefined as Record<string, unknown> | undefined,
 	lastVertexHashInput: undefined as Uint8Array | undefined,
@@ -75,7 +76,7 @@ vi.mock("../packages/protocol-v3/node_modules/@noble/curves/ed25519.js", async (
 		ed25519: {
 			...actual.ed25519,
 			verify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, options?: unknown): boolean {
-				calls.verify++;
+				calls.nobleVerify++;
 				calls.verifyOptions = options;
 				return actual.ed25519.verify(signature, message, publicKey, options);
 			},
@@ -84,6 +85,14 @@ vi.mock("../packages/protocol-v3/node_modules/@noble/curves/ed25519.js", async (
 });
 
 const { decodeCanonical, encodeCanonical } = await import("@ts-drp/canonical");
+// Decision row 196: since E1 (fb450dbd5) production verification answers honest signatures through the Node/OpenSSL
+// fast path and an exact-byte memo, so noble's verify no longer sees every authentication. The protocol pass count is
+// the measurement observer (one call per verifyEd25519, whatever answers it); noble's calls and options are still
+// recorded for the paths that reach it.
+const { observeEd25519Verifications } = await import("../packages/protocol-v3/src/instrumentation.ts");
+observeEd25519Verifications(() => {
+	calls.verify++;
+});
 
 interface RawPublicKey {
 	readonly bytes: Uint8Array;
@@ -198,6 +207,7 @@ function resetCalls(): void {
 	calls.hash = 0;
 	calls.resolver = 0;
 	calls.verify = 0;
+	calls.nobleVerify = 0;
 	calls.lastDecodeInput = undefined;
 	calls.lastDecodedVertex = undefined;
 	calls.lastVertexHashInput = undefined;
@@ -819,7 +829,8 @@ describe("D.93.27 public extraction seam tests-only RED", () => {
 		expect(success.digest).toBe(calls.lastVertexDigest);
 		expect(Object.isFrozen(success)).toBe(false);
 		expect(calls).toMatchObject({ decode: 1, encode: 1, hash: 1, resolver: 1, verify: 1 });
-		expect(calls.verifyOptions).toEqual({ zip215: false });
+		// The strict wrapper's noble fallback is the only noble call it makes, always with zip215:false (row 180).
+		if (calls.nobleVerify > 0) expect(calls.verifyOptions).toEqual({ zip215: false });
 
 		const openRecordInputs: AdmitInput[] = [];
 		const extra = copyInput(valid.input) as AdmitInput & { extra: boolean };
@@ -1080,16 +1091,23 @@ describe("D.93.27 public extraction seam tests-only RED", () => {
 		let extracted: ExtractResult | undefined;
 		let extractCounts: ProtocolCallCounts | undefined;
 		try {
-			Object.defineProperty(globalThis, "String", {
-				...stringDescriptor,
-				value: ((value?: unknown): string => {
-					if (typeof value === "number") {
-						numericStringCalls++;
-						throw new Error("SEAM1_POISON_NUMERIC_STRING");
-					}
-					return Reflect.apply(originalString, undefined, [value]);
-				}) as unknown as StringConstructor,
-			});
+			const numericStringPoison = ((value?: unknown): string => {
+				if (typeof value === "number") {
+					numericStringCalls++;
+					throw new Error("SEAM1_POISON_NUMERIC_STRING");
+				}
+				return Reflect.apply(originalString, undefined, [value]);
+			}) as unknown as StringConstructor;
+			// Decision row 196: the poison targets numeric String() conversion only, so String's own static methods stay
+			// (E1's verify memo key uses String.fromCharCode; a poison that drops the statics tests a different property).
+			for (const key of ["fromCharCode", "fromCodePoint", "raw"] as const) {
+				Object.defineProperty(
+					numericStringPoison,
+					key,
+					Object.getOwnPropertyDescriptor(originalString, key) as PropertyDescriptor
+				);
+			}
+			Object.defineProperty(globalThis, "String", { ...stringDescriptor, value: numericStringPoison });
 
 			resetCalls();
 			oldResult = admit(valid.input);
@@ -1606,17 +1624,100 @@ describe("D.93.27 public extraction seam tests-only RED", () => {
 	});
 
 	it("adds no subpath, dependency, legacy mapping, capability or live-effect owner", () => {
+		// Decision row 196: the package's subpaths and dependencies as they stand; later phases added them (de2500395
+		// onward: blueprint application with @ts-drp/errors, seal, close, checkpoint, retirement, settlement, instrumentation,
+		// snapshot transfer, room parameters). The seam itself still adds none: any further change fails here.
 		expect(protocolV3Package.exports).toEqual({
-			".": { types: "./dist/src/public.d.ts", import: "./dist/src/public.js" },
+			"./internal/owned-signing-request": {
+				types: "./dist/src/internal/owned-signing-request.d.ts",
+				import: "./dist/src/internal/owned-signing-request.js",
+			},
+			".": {
+				types: "./dist/src/public.d.ts",
+				import: "./dist/src/public.js",
+			},
 			"./author-authorization": {
 				types: "./dist/src/author-authorization.d.ts",
 				import: "./dist/src/author-authorization.js",
+			},
+			"./blueprint-application": {
+				types: "./dist/src/blueprint-application.d.ts",
+				import: "./dist/src/blueprint-application.js",
+			},
+			"./latched-acl": {
+				types: "./dist/src/latched-acl.d.ts",
+				import: "./dist/src/latched-acl.js",
+			},
+			"./creator-close": {
+				types: "./dist/src/creator-close.d.ts",
+				import: "./dist/src/creator-close.js",
+			},
+			"./creator-checkpoint": {
+				types: "./dist/src/creator-checkpoint.d.ts",
+				import: "./dist/src/creator-checkpoint.js",
+			},
+			"./creator-issuance-retirement": {
+				types: "./dist/src/creator-issuance-retirement.d.ts",
+				import: "./dist/src/creator-issuance-retirement.js",
+			},
+			"./creator-author-issuance-frontiers": {
+				types: "./dist/src/creator-author-issuance-frontiers.d.ts",
+				import: "./dist/src/creator-author-issuance-frontiers.js",
+			},
+			"./settlement-profile": {
+				types: "./dist/src/settlement-profile.d.ts",
+				import: "./dist/src/settlement-profile.js",
+			},
+			"./room-parameters": {
+				types: "./dist/src/room-parameters.d.ts",
+				import: "./dist/src/room-parameters.js",
+			},
+			"./seal": {
+				types: "./dist/src/seal.d.ts",
+				import: "./dist/src/seal.js",
+			},
+			"./internal/seal-signing-request": {
+				types: "./dist/src/internal/seal-signing-request.d.ts",
+				import: "./dist/src/internal/seal-signing-request.js",
+			},
+			"./internal/creator-anchor-signing-request": {
+				types: "./dist/src/internal/creator-anchor-signing-request.d.ts",
+				import: "./dist/src/internal/creator-anchor-signing-request.js",
+			},
+			"./internal/creator-issuance-retirement-signing-request": {
+				types: "./dist/src/internal/creator-issuance-retirement-signing-request.d.ts",
+				import: "./dist/src/internal/creator-issuance-retirement-signing-request.js",
+			},
+			"./internal/creator-source-expiry": {
+				types: "./dist/src/internal/creator-source-expiry.d.ts",
+				import: "./dist/src/internal/creator-source-expiry.js",
+			},
+			"./internal/received-vertex-authentication": {
+				types: "./dist/src/internal/received-vertex-authentication.d.ts",
+				import: "./dist/src/internal/received-vertex-authentication.js",
+			},
+			"./internal/seal-authority-identity": {
+				types: "./dist/src/internal/seal-authority-identity.d.ts",
+				import: "./dist/src/internal/seal-authority-identity.js",
+			},
+			"./internal/creator-forward-promotion": {
+				types: "./dist/src/internal/creator-forward-promotion.d.ts",
+				import: "./dist/src/internal/creator-forward-promotion.js",
+			},
+			"./instrumentation": {
+				types: "./dist/src/instrumentation.d.ts",
+				import: "./dist/src/instrumentation.js",
+			},
+			"./snapshot-transfer": {
+				types: "./dist/src/snapshot-transfer.d.ts",
+				import: "./dist/src/snapshot-transfer.js",
 			},
 			"./registry/registry-v1.json": "./registry/registry-v1.json",
 		});
 		expect(protocolV3Package.dependencies).toEqual({
 			"@noble/curves": "2.2.0",
 			"@ts-drp/canonical": "0.11.0",
+			"@ts-drp/errors": "0.11.0",
 			"es-module-lexer": "1.6.0",
 		});
 		const source = readFileSync(INDEX_ENTRY, "utf8");

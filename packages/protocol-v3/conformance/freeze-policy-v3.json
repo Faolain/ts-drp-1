@@ -1,7 +1,7 @@
 {
 	"checker": {
 		"path": "packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs",
-		"sha256": "0c54c747ca375591d7783b553ef8993d4d3f4932a831377bee3b7415345549de"
+		"sha256": "c78b83063490e8b6e2ffe510cbf28d3168940b28df63037488c206ef26016ece"
 	},
 	"checkpoint": {
 		"authoritative": true,
@@ -36,8 +36,8 @@
 		"packages/protocol-v3/formal/registry-model-signoff.json": "9b93fd6d843817a2e59309f11cba049d129ed5e862e26bc3706d3f4d1fdc5749",
 		"packages/protocol-v3/formal/registry-signed-envelope-variables.qnt": "f6dede1370a40a37d2dca526a27f3dc5c6884c9b8c23390da3372977c2bcef13",
 		"packages/protocol-v3/formal/signed-field-derivation.json": "e693b3fec5ef0d73299642d49e5ab7fdc969df80214f1d9891a05e188d1b7346",
-		"packages/protocol-v3/registry/registry-v1.json": "2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9",
-		"packages/protocol-v3/registry/registry-v1.schema.json": "6ab6f377457cbe43d79c0aee4b766683c7c202cd308481db66f04e723787fbdc",
+		"packages/protocol-v3/registry/registry-v1.json": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e",
+		"packages/protocol-v3/registry/registry-v1.schema.json": "e5c6f80f4e2229075b90dae514368f712ed106a618c509ec0dc995837eb56e29",
 		"tests/fixtures/phase-n1prime-a/formal-action-contract.json": "474c83e7a3f130504e8dedc8ceb0843ee3413ca56c27003a354f6088b0f41dcf",
 		"tests/fixtures/phase-n1prime-b/registry-spec-contract.json": "0f8e1d62a7eb75961addc07fcc32a6c228ca2c432a3bbafd11478c828c2fc324",
 		"tests/fixtures/phase-n1prime-b2a/canonical-grammar-contract.json": "fd921870b36ddab56987b8bc21cc0ad9599884b43364ba45c10a9e1ba365c0cf",

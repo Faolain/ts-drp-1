@@ -137,9 +137,10 @@ function validateWorkflow(source) {
 		"fetch-depth: 0",
 		"ref: ${{ github.sha }}",
 		"pnpm install --frozen-lockfile",
-		'git show "$BASE_SHA:$CHECKER"',
-		"PROTOCOL_V3_EQUIVOCATION_EVIDENCE_PROJECTION_REPOSITORY_ROOT",
-		"Equivocation evidence projection freeze bootstrap is fail-closed and atomic.",
+		// Decision row 191: the governed freeze policy is the change control; this checker validates the head.
+		"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-evidence-projection.json",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+		'node "$CHECKER"\n',
 		"PHASE_0O_B1A_IMPLEMENTATION_MODULE=tests/fixtures/phase-0o-b1a-v3/controlled-equivocation-projection.ts",
 		"pnpm exec vitest run tests/protocol-v3-equivocation-projection-0o-b1a.test.ts",
 		"--no-coverage --maxWorkers=1 --minWorkers=1",
@@ -154,6 +155,7 @@ function validateWorkflow(source) {
 		/\bcontinue-on-error\b/u,
 		/^\s*permissions:\s*write-all\s*$/mu,
 		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		/RUNNER_TEMP/u,
 	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}

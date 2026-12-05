@@ -2,7 +2,7 @@
 	"version": 1,
 	"checker": {
 		"path": "packages/protocol-v2/scripts/check-protocol-freeze.mjs",
-		"sha256": "d6900fd1a1b871a537dd7be0eefff7e3143a63f89dbe1bcedcb946273ee8f3d7"
+		"sha256": "743fb7133ee7662253ffc7d1357c906e411176a6a144f694078d5e21743a06d8"
 	},
 	"protectedPaths": [
 		"packages/protocol-v2/conformance/ahe-reference/src/**",

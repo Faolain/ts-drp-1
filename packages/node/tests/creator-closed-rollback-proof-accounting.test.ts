@@ -7772,8 +7772,10 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 			"unsignedCanonicalShape", "unsignedArrayShape", "unsignedRecordShape", "unsignedVaruintWidth", "unsignedRecordWidth", "unsignedArrayWidth", "unsignedNativeImageWidth", "unsignedNativePhaseWidths",
 			// 1515daab: source-custody plan sizing and its native read bound joined the owner.
 			"sourceCustodyPlanWidths", "checkSourceCustodyNativeWidths",
-			"issuanceOrdinaryFinishingCapacityWidths",
-		].map(extract).join("\n")}\nissuanceOrdinaryFinishingCapacityWidths;`, {...codec, ...contract, ...widths});
+			// Delta Q4a/Q4b (rows 171/172): the exported widths remember per-row facts and whole answers around this
+			// body; the body with no remembered facts is the full derivation this owner always was.
+			"issuanceOutboxRowWidth", "issuanceOrdinaryWidthsBody",
+		].map(extract).join("\n")}\n((input) => issuanceOrdinaryWidthsBody(input, undefined));`, {...codec, ...contract, ...widths});
 		const scope = {objectId: "room", author: "1".repeat(64)}, foreignScope = {...scope, author: "2".repeat(64)};
 		const bytes = (selected: Scope, sequence: number, payload = "short") => encodeCanonical({kind: "drp-vertex", protocolMajor: 3,
 			...selected, authorSequence: sequence, epoch: 3, anchor: "a".repeat(64), dependencies: ["a".repeat(64)],

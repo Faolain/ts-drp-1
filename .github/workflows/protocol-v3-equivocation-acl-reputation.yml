@@ -27,18 +27,17 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SUCCESSOR: packages/protocol-v3/conformance/freeze-successor-v1/check-freeze.mjs
+          SUCCESSOR_POLICY: packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json
+          EVIDENCE_CHECKER: packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs
+          EVIDENCE_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-evidence-projection.json
         run: |
           node packages/protocol-v3/supplements/equivocation-digest-identity-v1/check-freeze.mjs "$BASE_SHA"
-          node packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs "$BASE_SHA"
-          mapfile -t MERGE_BASES < <(git merge-base --all "$BASE_SHA" HEAD)
-          if [ "${#MERGE_BASES[@]}" -ne 1 ]; then exit 1; fi
-          MERGE_BASE="${MERGE_BASES[0]}"
-          if git cat-file -e "$MERGE_BASE:$SUCCESSOR"; then
-            git show "$MERGE_BASE:$SUCCESSOR" > "$RUNNER_TEMP/base-freeze-successor.mjs"
-            PROTOCOL_V3_FREEZE_SUCCESSOR_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \
-              node "$RUNNER_TEMP/base-freeze-successor.mjs" "$BASE_SHA"
-          fi
-          node "$SUCCESSOR" "$BASE_SHA"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$EVIDENCE_GOVERNED_POLICY" "$BASE_SHA" "$EVIDENCE_CHECKER"
+          node "$EVIDENCE_CHECKER"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v3-equivocation-acl-reputation.yml "$SUCCESSOR" "$SUCCESSOR_POLICY"
+          node "$SUCCESSOR" HEAD
       - name: Controlled and production contract serially
         run: |
           PHASE_0O_B3_IMPLEMENTATION_MODULE=tests/fixtures/phase-0o-b3-v3/controlled-acl-reputation.ts pnpm exec vitest run tests/protocol-v3-equivocation-acl-reputation-0o-b3.test.ts --no-coverage --maxWorkers=1 --minWorkers=1

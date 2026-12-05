@@ -14,15 +14,13 @@ const repositoryRoot = realpathSync(
 );
 const policyPath = `${ownerDirectory}/freeze-policy.json`;
 const profilePath = `${ownerDirectory}/profile.json`;
-const bootstrapParent = "6692cd4ff2aaf008d059b9f38b5c73f50e544831";
+// Decision row 192: change control moved to the governed freeze policy
+// (packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json, rule of row 187). This checker
+// validates the checked-out head: `node check-freeze.mjs HEAD`.
+const headPlaceholder = "<head>";
 const expectedOwnerPaths = ["check-freeze.mjs", "freeze-policy.json", "profile.json", "spec.md"]
 	.map((file) => `${ownerDirectory}/${file}`)
 	.sort();
-const expectedBootstrapPaths = [
-	`${ownerDirectory}/check-freeze.mjs`,
-	`${ownerDirectory}/freeze-policy.json`,
-	`${ownerDirectory}/spec.md`,
-].sort();
 
 function fail(message) {
 	throw new Error(`protocol-v3 freeze successor violation: ${message}`);
@@ -69,12 +67,6 @@ function parseJson(path, label) {
 	}
 }
 
-function exactParents(revision) {
-	const fields = gitText("rev-list", "--parents", "-n", "1", revision).split(" ");
-	if (fields[0] !== revision) fail("commit identity differs");
-	return fields.slice(1);
-}
-
 function treeEntryOrUndefined(revision, path) {
 	const bytes = gitBytes("--literal-pathspecs", "ls-tree", "-z", "--full-tree", revision, "--", path);
 	if (bytes.length === 0) return undefined;
@@ -101,74 +93,10 @@ function blobBytes(object, path) {
 	return result.stdout;
 }
 
-function parseJsonBytes(bytes, label) {
-	try {
-		return JSON.parse(bytes.toString("utf8"));
-	} catch {
-		fail(`${label} is unavailable or malformed`);
-	}
-}
-
-function changedPaths(parent, child) {
-	const bytes = gitBytes("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", parent, child);
-	if (bytes.length === 0 || bytes.at(-1) !== 0) fail("release transition scope differs");
-	const records = bytes.subarray(0, -1).toString("utf8").split("\0");
-	if (records.some((path) => path.length === 0 || path.includes("\uFFFD"))) fail("release transition scope differs");
-	return records.sort();
-}
-
-const upstream = process.argv[2];
-if (typeof upstream !== "string" || !/^[0-9a-f]{40}$/u.test(upstream)) fail("upstream identity differs");
-if (gitText("cat-file", "-t", upstream) !== "commit") fail("upstream is not a commit");
-
-const head = gitText("rev-parse", "HEAD");
-const headParents = exactParents(head);
-const mergeBases = gitText("merge-base", "--all", upstream, head).split("\n").filter(Boolean);
-if (mergeBases.length !== 1 || mergeBases[0] !== upstream) fail("upstream merge base differs");
-
-let releaseTip = head;
-if (headParents.length === 2) {
-	if (headParents[0] !== upstream) fail("merge parent order differs");
-	releaseTip = headParents[1];
-	if (gitText("rev-parse", `${head}^{tree}`) !== gitText("rev-parse", `${releaseTip}^{tree}`)) {
-		fail("merge tree differs from release tree");
-	}
-} else if (headParents.length > 1) {
-	fail("release parent count differs");
-}
-if (gitText("merge-base", "--is-ancestor", upstream, releaseTip) !== "") fail("release ancestry differs");
+if (process.argv.length !== 3 || process.argv[2] !== "HEAD") fail("usage: check-freeze.mjs HEAD");
+const releaseTip = gitText("rev-parse", "HEAD");
+if (!/^[0-9a-f]{40}$/u.test(releaseTip)) fail("head identity differs");
 if (gitText("status", "--porcelain=v1", "--untracked-files=no") !== "") fail("tracked worktree is dirty");
-
-const upstreamPolicyEntry = treeEntryOrUndefined(upstream, policyPath);
-let anchoredPolicy;
-let authorityRevision = upstream;
-let authorityPolicyEntry = upstreamPolicyEntry;
-if (upstreamPolicyEntry === undefined) {
-	const releaseLine = gitText("rev-list", "--first-parent", "--reverse", `${bootstrapParent}..${releaseTip}`)
-		.split("\n")
-		.filter(Boolean);
-	const releaseAnchor = releaseLine[0];
-	if (
-		releaseAnchor === undefined ||
-		JSON.stringify(exactParents(releaseAnchor)) !== JSON.stringify([bootstrapParent])
-	) {
-		fail("release bootstrap parent differs");
-	}
-	if (JSON.stringify(changedPaths(bootstrapParent, releaseAnchor)) !== JSON.stringify(expectedBootstrapPaths)) {
-		fail("release transition scope differs");
-	}
-	authorityRevision = releaseAnchor;
-	authorityPolicyEntry = treeEntry(releaseAnchor, policyPath);
-	if (authorityPolicyEntry.mode !== "100644" || authorityPolicyEntry.type !== "blob") {
-		fail("release policy object class differs");
-	}
-	anchoredPolicy = parseJsonBytes(blobBytes(authorityPolicyEntry.object, policyPath), "release freeze policy");
-} else {
-	if (upstreamPolicyEntry.mode !== "100644" || upstreamPolicyEntry.type !== "blob") {
-		fail("upstream policy object class differs");
-	}
-	anchoredPolicy = parseJsonBytes(blobBytes(upstreamPolicyEntry.object, policyPath), "upstream freeze policy");
-}
 
 const policy = parseJson(policyPath, "freeze policy");
 const profile = parseJson(profilePath, "successor profile");
@@ -180,26 +108,6 @@ exactKeys(
 if (policy.schemaVersion !== "ts-drp-protocol-v3-freeze-successor-v3") fail("freeze policy schema differs");
 if (policy.profile !== "freeze-successor-v1" || policy.checker !== "check-freeze.mjs") {
 	fail("freeze policy owner differs");
-}
-if (anchoredPolicy !== undefined) {
-	exactKeys(
-		anchoredPolicy,
-		["schemaVersion", "profile", "checker", "workflows", "protectedArtifacts", "checkerSha256", "artifactSha256"],
-		"upstream freeze policy"
-	);
-	if (anchoredPolicy.schemaVersion !== "ts-drp-protocol-v3-freeze-successor-v3") {
-		fail("upstream freeze policy schema differs");
-	}
-	const releasePolicyEntry = treeEntry(releaseTip, policyPath);
-	if (authorityPolicyEntry === undefined) fail("release freeze policy is unavailable");
-	if (
-		releasePolicyEntry.mode !== authorityPolicyEntry.mode ||
-		releasePolicyEntry.type !== authorityPolicyEntry.type ||
-		releasePolicyEntry.object !== authorityPolicyEntry.object
-	) {
-		fail("descendant freeze policy differs");
-	}
-	if (JSON.stringify(policy) !== JSON.stringify(anchoredPolicy)) fail("descendant freeze policy differs");
 }
 exactKeys(profile, ["schemaVersion", "rootCheckers"], "successor profile");
 if (profile.schemaVersion !== "ts-drp-protocol-v3-freeze-successor-profile-v3") {
@@ -236,23 +144,6 @@ if (JSON.stringify(Object.keys(policy.artifactSha256).sort()) !== JSON.stringify
 	fail("artifact hash inventory differs");
 }
 
-if (anchoredPolicy !== undefined) {
-	if (JSON.stringify(policy.protectedArtifacts) !== JSON.stringify(anchoredPolicy.protectedArtifacts)) {
-		fail("descendant protected artifact inventory differs");
-	}
-	for (const path of anchoredPolicy.protectedArtifacts) {
-		const authorityEntry = treeEntry(authorityRevision, path);
-		const releaseEntry = treeEntry(releaseTip, path);
-		if (
-			releaseEntry.mode !== authorityEntry.mode ||
-			releaseEntry.type !== authorityEntry.type ||
-			releaseEntry.object !== authorityEntry.object
-		) {
-			fail(`descendant governed identity differs: ${path}`);
-		}
-	}
-}
-
 for (const path of policy.protectedArtifacts) {
 	const entry = treeEntry(releaseTip, path);
 	if (entry.mode !== "100644" || entry.type !== "blob") fail(`governed object class differs: ${path}`);
@@ -281,7 +172,7 @@ for (const evidence of profile.rootCheckers) {
 	) {
 		fail(`root checker identity differs: ${evidence.id}`);
 	}
-	if (!/^[0-9a-f]{40}$/u.test(evidence.base) || gitText("cat-file", "-t", evidence.base) !== "commit") {
+	if (evidence.base !== "HEAD" || typeof evidence.stdout !== "string" || !evidence.stdout.includes(headPlaceholder)) {
 		fail(`root checker base differs: ${evidence.id}`);
 	}
 	const result = command(process.execPath, [resolve(repositoryRoot, evidence.checker), evidence.base], {
@@ -295,10 +186,10 @@ for (const evidence of profile.rootCheckers) {
 		result.signal !== null ||
 		result.status !== 0 ||
 		result.stderr !== "" ||
-		result.stdout !== evidence.stdout
+		result.stdout !== evidence.stdout.replace(headPlaceholder, releaseTip.slice(0, 12))
 	) {
 		fail(`current root checker evidence differs: ${evidence.id}`);
 	}
 }
 
-process.stdout.write(`protocol-v3 freeze successor: PASS (${upstream.slice(0, 12)}..${releaseTip.slice(0, 12)})\n`);
+process.stdout.write(`protocol-v3 freeze successor: PASS (HEAD ${releaseTip.slice(0, 12)})\n`);

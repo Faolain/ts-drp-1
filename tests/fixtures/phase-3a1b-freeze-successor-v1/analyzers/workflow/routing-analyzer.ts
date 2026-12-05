@@ -11,6 +11,10 @@ const PULL_REQUEST_TYPES = ["edited", "opened", "ready_for_review", "reopened", 
 const GOSSIP_JOB = "protocol-v3-equivocation-gossip-budget";
 const GOSSIP_DIGEST_CHECKER = "packages/protocol-v3/supplements/equivocation-digest-identity-v1/check-freeze.mjs";
 const GOSSIP_EVIDENCE_CHECKER = "packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs";
+// Decision row 192: the governed routing (the row 187 evaluator through the governed job runner, then the successor head
+// checker) replaces the merge-base routing; the merge-base checks below apply only to workflows without it.
+const GOVERNED_JOB = "packages/protocol-v3/scripts/governed-freeze-job.mjs";
+const GOVERNED_SUCCESSOR_POLICY = "packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json";
 const UPSTREAM_ROOT_CHECKERS = [
 	"packages/protocol-v2/scripts/check-protocol-freeze.mjs",
 	"packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs",
@@ -127,6 +131,41 @@ function escapeRegularExpression(value: string): string {
 }
 
 /**
+ * Governed routing (decision row 192): the job runs the governed job runner for the successor's governed policy, then
+ * the successor as a head checker. Returns undefined when the workflow does not use governed routing, else violations.
+ * @param script - Reachable executable shell of the job.
+ * @param environment - Job step environment.
+ * @returns Governed routing violations, or undefined for a non-governed workflow.
+ */
+function governedRouting(script: string, environment: Readonly<Record<string, string>>): string[] | undefined {
+	const bindings = shellBindings(script, environment);
+	const statements = script.replace(/\\\n\s*/gu, " ").split(/[;\n]/u);
+	const governedRuns = statements.filter((statement) => {
+		const tokens = statement.trim().match(/"[^"]*"|'[^']*'|[^\s]+/gu) ?? [];
+		return (
+			tokens[0] === "node" &&
+			resolveVariables(tokens[1] ?? "", bindings) === GOVERNED_JOB &&
+			resolveVariables(tokens[2] ?? "", bindings) === GOVERNED_SUCCESSOR_POLICY
+		);
+	});
+	if (governedRuns.length === 0) return undefined;
+	const violations: string[] = [];
+	if (governedRuns.length !== 1 || !/"\$BASE_SHA"/u.test(governedRuns[0])) violations.push("governed-base");
+	const headRuns = statements.filter((statement) => {
+		const tokens = statement.trim().match(/"[^"]*"|'[^']*'|[^\s]+/gu) ?? [];
+		return tokens[0] === "node" && resolveVariables(tokens[1] ?? "", bindings) === SUCCESSOR;
+	});
+	if (headRuns.length !== 1 || !/^node\s+\S+\s+HEAD$/u.test(headRuns[0].trim())) violations.push("successor-head");
+	if (
+		statements.findIndex((statement) => governedRuns.includes(statement)) >
+		statements.findIndex((statement) => headRuns.includes(statement))
+	) {
+		violations.push("governed-order");
+	}
+	return violations;
+}
+
+/**
  * Analyzer-only routing audit. Git ancestry, bytes and child outcomes are deliberately outside its authority.
  * @param source - Candidate workflow YAML.
  * @param identity - Exact workflow and job identity.
@@ -176,17 +215,22 @@ export function auditSuccessorWorkflowRouting(
 	if (!nodeTargets.includes(SUCCESSOR)) {
 		violations.push("successor-path");
 	}
-	if (!script.includes("git merge-base --all")) violations.push("merge-base-all");
-	if (
-		!/(?:length|#\w+|wc\s+-l)[^\n]*(?:-ne|!=|===?)\s*1|(?:-ne|!=|===?)\s*1[^\n]*(?:length|#\w+|wc\s+-l)/u.test(script)
-	) {
-		violations.push("merge-base-singleton");
+	const governed = governedRouting(reachable, environment);
+	if (governed === undefined) {
+		if (!script.includes("git merge-base --all")) violations.push("merge-base-all");
+		if (
+			!/(?:length|#\w+|wc\s+-l)[^\n]*(?:-ne|!=|===?)\s*1|(?:-ne|!=|===?)\s*1[^\n]*(?:length|#\w+|wc\s+-l)/u.test(script)
+		) {
+			violations.push("merge-base-singleton");
+		}
+		if (!script.includes("git cat-file -e") || !script.includes("git show")) violations.push("base-checker-selection");
+		if (identity.jobKey.startsWith("protocol-v3-blueprint-") && !hasRepositoryRootBinding(reachable, environment)) {
+			violations.push("successor-root-binding");
+		}
+		if (nodeTargets.length < 2) violations.push("dual-checker-execution");
+	} else {
+		violations.push(...governed);
 	}
-	if (!script.includes("git cat-file -e") || !script.includes("git show")) violations.push("base-checker-selection");
-	if (identity.jobKey.startsWith("protocol-v3-blueprint-") && !hasRepositoryRootBinding(reachable, environment)) {
-		violations.push("successor-root-binding");
-	}
-	if (nodeTargets.length < 2) violations.push("dual-checker-execution");
 	if (invokesAnyNodeTarget(nodeTargets, legacyCheckers)) violations.push("legacy-checker-execution");
 	if (invokesAnyNodeTarget(nodeTargets, UPSTREAM_ROOT_CHECKERS)) {
 		violations.push("upstream-root-checker-execution");
@@ -206,7 +250,12 @@ export function auditSuccessorWorkflowRouting(
 	}
 	if (identity.jobKey === GOSSIP_JOB) {
 		if (!invokesLiteral(reachable, "node", GOSSIP_DIGEST_CHECKER)) violations.push("gossip-digest-checker");
-		if (!invokesLiteral(reachable, "node", GOSSIP_EVIDENCE_CHECKER)) violations.push("gossip-evidence-checker");
+		if (
+			!invokesLiteral(reachable, "node", GOSSIP_EVIDENCE_CHECKER) &&
+			!(governed !== undefined && nodeTargets.includes(GOSSIP_EVIDENCE_CHECKER))
+		) {
+			violations.push("gossip-evidence-checker");
+		}
 	}
 	if (/\bcontinue-on-error\b|\|\|\s*true\b|\btrue\s*\|\||if\s+false\b|\bfalse\s*&&/u.test(script))
 		violations.push("bypass");

@@ -1,7 +1,7 @@
 import type { V3RoomAcceptedOperation, V3RoomProjectionFoldInput, V3RoomProjectionInput } from "@ts-drp/node/v3-room";
-import { applyPreparedBlueprintOperation } from "@ts-drp/protocol-v3/blueprint-application";
+import { applyPreparedBlueprintOperationShared } from "@ts-drp/protocol-v3/blueprint-application";
 
-type BlueprintInput = Parameters<typeof applyPreparedBlueprintOperation>[0];
+type BlueprintInput = Parameters<typeof applyPreparedBlueprintOperationShared>[0];
 
 /**
  * The shipping Chat formats' projection and its fold step (P1, docs/realtime-latency/tracks/51-p1-projection-fold).
@@ -12,7 +12,8 @@ type BlueprintInput = Parameters<typeof applyPreparedBlueprintOperation>[0];
  * ended with (kept beside the projection; or, for a projection it did not produce, the state the projection's own
  * fields encode, which the finishing capture proves equal) and finishes the same way. So
  * fold(project(base, a), b) = project(base, a ++ b), it throws exactly where the full projection would (a reducer
- * refusal or a capture refusal of the same state), and it mutates nothing: the reducer clones its input.
+ * refusal or a capture refusal of the same state), and it mutates nothing: the reducer clones its input, or, for a
+ * shared-state artifact (row 183), the library holds an adopted, frozen state and copies only what the reducer made.
  * @param input - The format's reducer runtime, genesis state, base restore, finishing capture and state reader.
  * @returns The projection and the fold step.
  */
@@ -43,13 +44,13 @@ export function shippingChatProjector<Projection extends object>(
 		let state = initial;
 		for (const row of rows) {
 			if (row.operation.action === "acl") continue;
-			state = applyPreparedBlueprintOperation({
+			state = applyPreparedBlueprintOperationShared({
 				expectedBlueprintDigest: input.blueprintDigest,
 				preparedBlueprintRuntime: input.runtime,
 				state,
 				operation: row.operation,
 				executionContext: { author: row.author },
-			}).state;
+			}, { crossCheck: persistentDebug() }).state;
 		}
 		return state;
 	};
@@ -79,4 +80,14 @@ export function shippingChatProjector<Projection extends object>(
 			return finish(apply(state, step.operations), input.epochOf(step.projection), own ? step.projection : undefined);
 		},
 	});
+}
+
+/**
+ * The shared blueprint path's debug cross-check (TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1), read here by the application and
+ * passed to the library explicitly: the library's public entry reads no ambient state.
+ * @returns Whether every shared step also runs the clone path and compares.
+ */
+function persistentDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT === "1";
 }

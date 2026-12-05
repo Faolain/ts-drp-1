@@ -415,7 +415,7 @@ describe("Chat ordinary resource bound", () => {
 	});
 
 	it("offers its incremental projection only once the room built the composition's own admission policy", async () => {
-		for (const format of ["lifetime", "window", "shares"] as const) {
+		for (const format of ["lifetime", "window", "shares", "shared"] as const) {
 			const catalog = SHIPPING_CHAT_CATALOGS[format];
 			const application = await createShippingV3ChatApplication({
 				catalog: catalog.catalog,
@@ -672,7 +672,7 @@ describe("Incremental projection quotes after real admitted operations", () => {
 		expect(quotes).toBeGreaterThan(8);
 	});
 
-	it.each(["lifetime", "window", "shares"] as const)(
+	it.each(["lifetime", "window", "shares", "shared"] as const)(
 		"Chat %s format: real messages admitted by its own policy over many epochs, quoted after N advances",
 		async (format) => {
 			const catalog: ShippingChatCatalog = SHIPPING_CHAT_CATALOGS[format];
@@ -802,7 +802,7 @@ describe("Canvas and Chat constant bounds against the room's application state l
 	});
 
 	it("Chat: every format's capture ceiling is within the limit and dominates its full states", async () => {
-		for (const format of ["lifetime", "window", "shares"] as const) {
+		for (const format of ["lifetime", "window", "shares", "shared"] as const) {
 			const catalog = SHIPPING_CHAT_CATALOGS[format];
 			const application = await createShippingV3ChatApplication({
 				catalog: catalog.catalog,

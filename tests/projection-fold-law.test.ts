@@ -208,7 +208,7 @@ describe("shipping Chat", () => {
 	});
 	const message = (author: string, id: string, text = `hello ${id}`): V3RoomAcceptedOperation =>
 		accepted(author, { action: "message", clientOperationId: id, displayTimeMs: 1_791_662_400_000, text });
-	for (const format of ["window", "shares", "lifetime"] as const) {
+	for (const format of ["window", "shares", "shared", "lifetime"] as const) {
 		it(`${format} format satisfies the fold law, through acl rows, a repeated identity and an empty text`, async () => {
 			const make = async (): Promise<AnyApplication> =>
 				(await createShippingV3ChatApplication({

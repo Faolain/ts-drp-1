@@ -67,8 +67,8 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a share update that misses its checkpoint expires, and the admin that issued it carries on", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis-admin", "late"],
-			format: "shares",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			format: "shared",
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		const admin = await f.open(1);
@@ -108,8 +108,8 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a late joiner granted Writer speaks from the checkpoint after the share update", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["late"],
-			format: "shares",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			format: "shared",
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		// The shipped page opens a joiner outside the ACL receive-only, and it follows the room live.
@@ -163,8 +163,8 @@ describe("Track W2: membership changes in a v5 Chat room", () => {
 	it("a revoked member's messages stay until the window needs their space, then leave first, oldest first", async () => {
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
-			format: "shares",
-			genesisStateBytes: createShippingChatSharesGenesisStateBytes,
+			format: "shared",
+			genesisStateBytes: (input) => createShippingChatSharesGenesisStateBytes({ ...input, version: 6 }),
 		});
 		const creator = await f.open(0);
 		const member = await f.open(1);

@@ -1,4 +1,4 @@
-import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
+import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -429,8 +429,17 @@ export const ROOM_APPLICATION_STATE_BYTES = ROOM_APPLICATION_STATE_DEFAULT_BYTES
 const SUPPORTED_PARAMETER_PROFILE = ObjectFreeze({
 	legacyParametersDigest: "cd31923f2f1928daab3a6943fa361f7cf40516ba3c4929abbd3109ee65cdc669",
 	parametersDigest: "c92ee60718d7a593e0809e56ddef0c9d55a3015c27ecba8d54dd16547553044a",
-	runtimeProfile: "ecmascript-2024-sync-v1" as const,
 });
+/** The runtime profiles a trusted catalog may resolve (row 183; the catalog refuses any other). */
+type BlueprintRuntimeProfile = ResolvedBlueprintBytes["runtimeProfile"];
+/** The runtime profiles the catalog opens (row 183); the catalog's own type keeps this list from naming another. */
+const BLUEPRINT_RUNTIME_PROFILES = Object.freeze([
+	"ecmascript-2024-sync-shared-state-v1",
+	"ecmascript-2024-sync-v1",
+] as const satisfies readonly BlueprintRuntimeProfile[]);
+function supportedRuntimeProfile(value: unknown): value is BlueprintRuntimeProfile {
+	return (BLUEPRINT_RUNTIME_PROFILES as readonly unknown[]).includes(value);
+}
 const ACTIVATION_INPUT_KEYS = ["capability", "messageQueueManager", "networkNode", "onAdmittedVertex"] as const;
 const SNAPSHOT_ACTIVATION_INPUT_KEYS = [
 	"capability",
@@ -576,7 +585,7 @@ export interface V3LiveDescriptor {
 	readonly artifactDigest: string;
 	readonly artifactId: string;
 	readonly catalogDigest: string;
-	readonly runtimeProfile: "ecmascript-2024-sync-v1";
+	readonly runtimeProfile: BlueprintRuntimeProfile;
 	readonly trustProfile: "creator-only";
 	readonly trustRef: GenerationRef;
 	readonly maxEpochVertices: number;
@@ -1293,7 +1302,7 @@ interface CatalogSnapshot {
 	readonly blueprintDigest: string;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly exactArtifactBytes: Uint8Array;
-	readonly runtimeProfile: "ecmascript-2024-sync-v1";
+	readonly runtimeProfile: BlueprintRuntimeProfile;
 	readonly catalogDigest: string;
 	readonly evidence: Readonly<{
 		readonly catalogDigest: string;
@@ -1833,7 +1842,7 @@ function snapshotCatalog(catalog: TrustedBlueprintCatalog, value: unknown): Cata
 		typeof record.artifactId !== "string" ||
 		record.artifactId.length === 0 ||
 		!isDigestHex(record.blueprintDigest) ||
-		record.runtimeProfile !== SUPPORTED_PARAMETER_PROFILE.runtimeProfile ||
+		!supportedRuntimeProfile(record.runtimeProfile) ||
 		!isDigestHex(catalogDigest) ||
 		evidence.catalogDigest !== catalogDigest ||
 		evidence.conformanceTier !== "nightly" ||
@@ -1863,7 +1872,7 @@ function snapshotCatalog(catalog: TrustedBlueprintCatalog, value: unknown): Cata
 		blueprintDigest: record.blueprintDigest,
 		canonicalBlueprintPackageBytes,
 		exactArtifactBytes,
-		runtimeProfile: SUPPORTED_PARAMETER_PROFILE.runtimeProfile,
+		runtimeProfile: record.runtimeProfile,
 		catalogDigest,
 		evidence: ObjectFreeze({
 			catalogDigest,
@@ -2941,7 +2950,7 @@ async function prepareV3LiveGeneration(input: PrepareV3LiveGenerationInput): Pro
 		if (
 			snapshot === undefined ||
 			snapshot.blueprintDigest !== provenance.blueprintDigest ||
-			snapshot.runtimeProfile !== SUPPORTED_PARAMETER_PROFILE.runtimeProfile
+			!supportedRuntimeProfile(snapshot.runtimeProfile)
 		) {
 			return failure("blueprint-unresolved", "trusted blueprint could not be resolved");
 		}
@@ -3362,6 +3371,12 @@ interface V3PlaneRegistration {
 	 * Deactivation releases it after revoking the plane.
 	 */
 	adoptionIngressHold?: Readonly<{ readonly hold: Promise<void>; release(): void }>;
+	/**
+	 * Decision row 158: a member install's carry of its install window's arrivals, opened by
+	 * beginReceived on the closing plane (openInstallIngressCarry). The closing plane never judges a
+	 * carried row; the successor re-offers each through its own ingress.
+	 */
+	installIngressCarry?: InstallIngressCarry;
 	blueprintFolded: boolean;
 	receivedTransition?: boolean;
 	blueprintMachine?: BlueprintStateMachine;
@@ -7747,6 +7762,8 @@ function deactivateRegistration(registration: V3PlaneRegistration): boolean {
 	registration.pendingIngress.clear();
 	registration.pendingIngressBytes = 0;
 	closePendingIngressCarriesTo(registration);
+	// Decision row 158: a closing plane retired with its install carry unbound names the rows to repair.
+	if (registration.installIngressCarry !== undefined) endInstallIngressCarry(registration, "plane-retired");
 	const registrations = v3PlaneRegistrations.get(registration.networkNode);
 	if (registrations?.get(registration.topic) === registration) registrations.delete(registration.topic);
 	releaseIdleEgressAdmissionOwner(registration);
@@ -9056,7 +9073,7 @@ async function authenticateV3Ingress(
 		}
 		if (!currentRegistration(registration) || registration.blueprintClosing) {
 			if (!keepSealIngress(registration, captured.exactWireBytes, captured.sender))
-				collectLateIngress(registration, captured.exactWireBytes, captured.sender);
+				collectLateIngress(registration, captured.exactWireBytes, captured.sender, captured.transport);
 			return;
 		}
 		if (registration.retainedBootstrapHold && captured.transport === "gossip") {
@@ -9477,6 +9494,16 @@ function enqueueCapturedV3Ingress(
 		keepCapturedSealIngress(registration, capture)
 	)
 		return Promise.resolve();
+	// Decision row 158: a member install's window carries, for its successor, what this gate drops.
+	if (
+		registration.installIngressCarry !== undefined &&
+		hold === undefined &&
+		registration.blueprintClosing &&
+		registration.readinessMaintenanceEntered !== true &&
+		currentRegistration(registration) &&
+		carryInstallWindowIngress(registration, registration.installIngressCarry, capture)
+	)
+		return Promise.resolve();
 	// A closing gate that drops (an install, a halt) instead of queueing behind a readiness boundary.
 	if (currentRegistration(registration) && hold === undefined &&
 		registration.blueprintClosing && registration.readinessMaintenanceEntered !== true) observeIngressCopyRefused(registration);
@@ -9635,9 +9662,9 @@ function sameCarryPlane(carry: CarryPlane, registration: V3PlaneRegistration): b
 
 // A row the carry cannot take is refused and named to repair on the topic's current plane (repair
 // attaches there as routeV3RetainedIngress attaches it).
-function refuseCarriedRow(predecessor: V3PlaneRegistration, sender: string): void {
+function refuseCarriedRow(predecessor: V3PlaneRegistration, sender: string, stage = "carried-ingress-refused"): void {
 	observeIngressCopyRefused(predecessor);
-	ingressFailureLog("admission-rejected", "carried-ingress-refused");
+	ingressFailureLog("admission-rejected", stage);
 	const current = v3PlaneRegistrations.get(predecessor.networkNode)?.get(predecessor.topic);
 	if (current !== undefined && currentRegistration(current)) noteDeliveryRefusal(current, sender);
 }
@@ -9682,9 +9709,18 @@ function reofferCarriedRow(
  * @param registration - The plane whose job ended.
  * @param exactWireBytes - The row's exact envelope bytes, as captured.
  * @param sender - The transport identity it arrived from.
+ * @param transport - How the row arrived (an install carry re-offers it the same way).
  * @returns Whether a carry took (or refused) the row.
  */
-function collectLateIngress(registration: V3PlaneRegistration, exactWireBytes: Uint8Array, sender: string): boolean {
+function collectLateIngress(
+	registration: V3PlaneRegistration,
+	exactWireBytes: Uint8Array,
+	sender: string,
+	transport: "gossip" | "retained" = "retained"
+): boolean {
+	// Decision row 158: a member install's carry takes a job that ends in its window, or after it.
+	if (registration.installIngressCarry !== undefined)
+		return collectInstallWindowRow(registration, registration.installIngressCarry, exactWireBytes, sender, transport);
 	if (currentRegistration(registration)) return false;
 	const carry = pendingIngressCarries.get(registration);
 	if (carry === undefined) return false;
@@ -9837,6 +9873,287 @@ export function handV3SealIngress(
 	return ObjectFreeze({ reoffered: rows.length, released: 0 });
 }
 
+/**
+ * Decision row 158 (model packages/node/formal/install-window-ingress-carry.qnt): a member install's
+ * carry of the arrivals its closing gate would drop. beginReceived opens it on the closing plane in
+ * the same synchronous turn that shuts the gate; a halt or a failed boundary opens none and still
+ * drops. A window arrival is captured as the ordinary capture does it (native provenance
+ * revalidation, exact wire bytes, transport, sender) and joins the carry, and so does a row one of the
+ * closing plane's own ingress jobs ends with. The closing plane never authenticates, judges or admits
+ * a carried row. The hot handoff binds the carry to the successor in the activation turn, and the
+ * successor re-offers every row once, in arrival order, through its own enqueueCapturedV3Ingress, after
+ * whatever hold its activation takes in that turn (row 117 is the creator's and is not extended
+ * here), so each row meets the successor's authentication and admission like any arrival. The bound
+ * is min(maxPendingEntries, 16) rows and maxPendingBytes/2 bytes. A row past it, every row of an
+ * install that ends without a bound successor, and a row whose successor is no longer the carry's
+ * plane are refused and named to delivery repair, never dropped silently.
+ */
+interface InstallCarryRow {
+	readonly exactWireBytes: Uint8Array;
+	readonly sender: string;
+	readonly transport: "gossip" | "retained";
+	// Arrival order within the carry (the debug fate log names rows by it).
+	readonly id: number;
+}
+
+interface InstallIngressCarry {
+	readonly objectId: string;
+	readonly epoch: number;
+	readonly maxEntries: number;
+	readonly maxBytes: number;
+	readonly rows: InstallCarryRow[];
+	bytes: number;
+	arrivals: number;
+	successor: V3PlaneRegistration | undefined;
+	// open: the install window. bound: the successor is registered and the re-offer is due.
+	// reoffered: a late row goes straight to the successor. ended: no successor takes a row.
+	state: "open" | "bound" | "reoffered" | "ended";
+	// Debug fate log only: the rows whose fate was reported.
+	fated?: Set<number>;
+}
+
+const INSTALL_CARRY_MAX_ENTRIES = MAX_ADMITTED_INPUT_JOBS / 2;
+// A bound successor plane -> the closing plane whose carry it re-offers.
+const installCarryPredecessors = new WeakMap<V3PlaneRegistration, V3PlaneRegistration>();
+
+// Debug mode (TS_DRP_DEBUG_INSTALL_CARRY=1): every carried row's fate is reported exactly once.
+function installCarryDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_INSTALL_CARRY === "1";
+}
+
+function carriedRowDigest(exactWireBytes: Uint8Array): string | undefined {
+	try {
+		const preimage = V3Envelope.decode(exactWireBytes).canonicalPreimage;
+		if (!isInstanceOf(preimage, Uint8ArrayConstructor) || typedArrayByteLength(preimage) === 0) return undefined;
+		return lowerHexDigest(hashDomain(V3_VERTEX_DOMAIN, preimage));
+	} catch {
+		return undefined;
+	}
+}
+
+type InstallCarryFate = "admitted" | "refused-by-auth" | "repair";
+
+function reportInstallCarryFate(
+	carry: InstallIngressCarry,
+	row: Pick<InstallCarryRow, "exactWireBytes" | "id">,
+	fate: InstallCarryFate,
+	detail: string,
+	digest?: string
+): void {
+	if (!installCarryDebug()) return;
+	const fated = (carry.fated ??= new IntrinsicSet<number>());
+	const duplicate = fated.has(row.id);
+	fated.add(row.id);
+	try {
+		const observer = Reflect.get(globalThis, "__warmProofEvent");
+		if (typeof observer === "function")
+			observer(
+				ObjectFreeze({
+					kind: "install-carry-row",
+					epoch: carry.epoch,
+					id: row.id,
+					fate,
+					detail,
+					digest: digest ?? carriedRowDigest(row.exactWireBytes),
+					...(duplicate ? { duplicate: true } : {}),
+				})
+			);
+	} catch {
+		/* Diagnostics never alter admission. */
+	}
+}
+
+function openInstallIngressCarry(registration: V3PlaneRegistration): void {
+	if (!currentRegistration(registration) || registration.installIngressCarry !== undefined) return;
+	const { maxPendingBytes, maxPendingEntries } = registration.payload.parameters;
+	const provenance = registration.payload.provenance;
+	registration.installIngressCarry = {
+		objectId: provenance.objectId,
+		epoch: provenance.epoch,
+		maxEntries: Math.min(maxPendingEntries, INSTALL_CARRY_MAX_ENTRIES),
+		maxBytes: Math.floor(maxPendingBytes / 2),
+		rows: [],
+		bytes: 0,
+		arrivals: 0,
+		successor: undefined,
+		state: "open",
+	};
+}
+
+function refuseInstallCarryRow(
+	predecessor: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	row: Pick<InstallCarryRow, "exactWireBytes" | "id" | "sender">,
+	reason: string
+): void {
+	refuseCarriedRow(predecessor, row.sender, `install-carry-${reason}`);
+	reportInstallCarryFate(carry, row, "repair", reason);
+}
+
+function joinInstallCarry(
+	predecessor: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	exactWireBytes: Uint8Array,
+	sender: string,
+	transport: "gossip" | "retained"
+): void {
+	const row: InstallCarryRow = ObjectFreeze({ exactWireBytes, sender, transport, id: carry.arrivals++ });
+	if (carry.rows.length >= carry.maxEntries || carry.bytes + exactWireBytes.byteLength > carry.maxBytes) {
+		refuseInstallCarryRow(predecessor, carry, row, "overflow");
+		return;
+	}
+	carry.bytes += exactWireBytes.byteLength;
+	carry.rows.push(row);
+}
+
+// The gate's capture runs outside the closing plane's FIFO and input pool: the carry's bound charges it.
+function carryInstallWindowIngress(
+	registration: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	capture: (custody: InputCaptureCustody) => CapturedV3Ingress | undefined
+): boolean {
+	if (carry.state !== "open") return false;
+	let captured: CapturedV3Ingress | undefined;
+	try {
+		captured = capture({
+			entryLimit: carry.maxEntries,
+			remainingBytes: () => carry.maxBytes - carry.bytes,
+			chargeBytes: () => undefined,
+		});
+	} catch {
+		ingressFailureLog("envelope-rejected");
+		return true;
+	}
+	if (captured !== undefined)
+		joinInstallCarry(registration, carry, captured.exactWireBytes, captured.sender, captured.transport);
+	return true;
+}
+
+function installCarryPlane(carry: InstallIngressCarry, successor: V3PlaneRegistration): boolean {
+	const provenance = successor.payload.provenance;
+	return currentRegistration(successor) && provenance.objectId === carry.objectId && provenance.epoch > carry.epoch;
+}
+
+// A row one of the carrying plane's own ingress jobs ends with (in the window or after it).
+function collectInstallWindowRow(
+	predecessor: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	exactWireBytes: Uint8Array,
+	sender: string,
+	transport: "gossip" | "retained"
+): boolean {
+	if (carry.state === "open" || carry.state === "bound") {
+		joinInstallCarry(predecessor, carry, exactWireBytes, sender, transport);
+		return true;
+	}
+	const row: InstallCarryRow = ObjectFreeze({ exactWireBytes, sender, transport, id: carry.arrivals++ });
+	const successor = carry.successor;
+	if (carry.state === "reoffered" && successor !== undefined && installCarryPlane(carry, successor))
+		reofferInstallCarryRow(predecessor, carry, successor, row);
+	else refuseInstallCarryRow(predecessor, carry, row, carry.state === "ended" ? "ended" : "wrong-plane");
+	return true;
+}
+
+// Binds the carry to the successor in its activation turn. The creator-successor activation re-offers
+// in this same turn after its hold; any other activation path re-offers once this turn ends.
+function bindInstallIngressCarry(predecessor: V3PlaneRegistration, successor: V3PlaneRegistration): void {
+	const carry = predecessor.installIngressCarry;
+	if (carry === undefined || carry.state !== "open") return;
+	carry.state = "bound";
+	carry.successor = successor;
+	installCarryPredecessors.set(successor, predecessor);
+	void Promise.resolve().then(() => reofferV3InstallIngressCarry(successor));
+}
+
+/**
+ * Decision row 158: re-offers a bound install carry to its successor, once, in arrival order, each row
+ * through the successor's ordinary ingress (fresh plane, at most 16 rows: all enter its FIFO at once,
+ * ahead of later arrivals). A successor that is not current, or not a later epoch of the same object,
+ * takes nothing: every row is refused and named to delivery repair.
+ * @param successor - The successor plane, activated in this turn.
+ */
+function reofferV3InstallIngressCarry(successor: V3PlaneRegistration): void {
+	const predecessor = installCarryPredecessors.get(successor);
+	if (predecessor === undefined) return;
+	installCarryPredecessors.delete(successor);
+	const carry = predecessor.installIngressCarry;
+	if (carry === undefined || carry.state !== "bound" || carry.successor !== successor) return;
+	const rows = carry.rows.splice(0);
+	carry.bytes = 0;
+	if (installCarryPlane(carry, successor)) {
+		carry.state = "reoffered";
+		attachDeliveryRepair(successor);
+		for (const row of rows) reofferInstallCarryRow(predecessor, carry, successor, row);
+	} else {
+		carry.state = "ended";
+		carry.successor = undefined;
+		for (const row of rows) refuseInstallCarryRow(predecessor, carry, row, "wrong-plane");
+	}
+	if (!ingressJobsInFlight.has(predecessor)) predecessor.installIngressCarry = undefined;
+}
+
+function reofferInstallCarryRow(
+	predecessor: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	successor: V3PlaneRegistration,
+	row: InstallCarryRow
+): void {
+	let entered = false;
+	void enqueueCapturedV3Ingress(successor, row.transport, row.sender, (custody) => {
+		custody.chargeBytes(row.exactWireBytes.byteLength);
+		entered = true;
+		return ObjectFreeze({ exactWireBytes: row.exactWireBytes, sender: row.sender, transport: row.transport });
+	})
+		.catch(() => ingressFailureLog("admission-rejected"))
+		.then(() => settleInstallCarryRow(predecessor, carry, successor, row, entered));
+}
+
+// A carried row's job on the successor has settled. The successor's own capacity refusal already named
+// it to repair. A row the successor neither holds nor admitted because the plane was revoked or shut
+// meanwhile is named to repair here; otherwise the successor's verdict stands.
+function settleInstallCarryRow(
+	predecessor: V3PlaneRegistration,
+	carry: InstallIngressCarry,
+	successor: V3PlaneRegistration,
+	row: InstallCarryRow,
+	entered: boolean
+): void {
+	if (!entered) {
+		reportInstallCarryFate(carry, row, "repair", "successor-capacity");
+		return;
+	}
+	const revoked = !currentRegistration(successor) || successor.blueprintClosing;
+	if (!revoked && !installCarryDebug()) return;
+	const digest = carriedRowDigest(row.exactWireBytes);
+	const held =
+		digest === undefined
+			? undefined
+			: successor.index.has(digest)
+				? "indexed"
+				: successor.pendingIngress.has(digest)
+					? "held"
+					: undefined;
+	if (held !== undefined) reportInstallCarryFate(carry, row, "admitted", held, digest);
+	else if (revoked) {
+		refuseCarriedRow(predecessor, row.sender, "install-carry-successor-revoked");
+		reportInstallCarryFate(carry, row, "repair", "successor-revoked", digest);
+	} else reportInstallCarryFate(carry, row, "refused-by-auth", "refused", digest);
+}
+
+// The install ended with no bound successor (a failed install, a deactivated closing plane): every
+// carried row is refused and named to repair; rows the plane's in-flight jobs end with later are too.
+function endInstallIngressCarry(predecessor: V3PlaneRegistration, reason: string): void {
+	const carry = predecessor.installIngressCarry;
+	// A bound carry is the successor's to re-offer (or to refuse, if that plane is gone by then).
+	if (carry?.state !== "open") return;
+	carry.state = "ended";
+	const rows = carry.rows.splice(0);
+	carry.bytes = 0;
+	if (!ingressJobsInFlight.has(predecessor)) predecessor.installIngressCarry = undefined;
+	for (const row of rows) refuseInstallCarryRow(predecessor, carry, row, reason);
+}
+
 function settleIngressJob(registration: V3PlaneRegistration): void {
 	const left = (ingressJobsInFlight.get(registration) ?? 1) - 1;
 	if (left > 0) {
@@ -9844,6 +10161,13 @@ function settleIngressJob(registration: V3PlaneRegistration): void {
 		return;
 	}
 	ingressJobsInFlight.delete(registration);
+	// Decision row 158: a re-offered or ended install carry has nothing left to forward.
+	if (
+		registration.installIngressCarry !== undefined &&
+		registration.installIngressCarry.state !== "open" &&
+		registration.installIngressCarry.state !== "bound"
+	)
+		registration.installIngressCarry = undefined;
 	const carry = pendingIngressCarries.get(registration);
 	if (carry !== undefined && (carry.successor !== undefined || carry.refusing)) deletePendingIngressCarry(registration);
 }
@@ -27034,6 +27358,8 @@ function creatorCloseRegistration(
 				return Promise.resolve(false);
 			beginRetainedReplayTransition(registration);
 			registration.blueprintClosing = true;
+			// Decision row 158: in this same turn, the install window's arrivals go to a carry, not the drop.
+			openInstallIngressCarry(registration);
 			return enqueueRegistrationTask(registration, () => () => {
 				const current = currentRegistration(registration);
 				if (current) {
@@ -27051,6 +27377,8 @@ function creatorCloseRegistration(
 			});
 		},
 		terminalizeReceived: (): boolean => {
+			// Decision row 158: an install that ends with its carry unbound names every carried row to repair.
+			if (registration.installIngressCarry !== undefined) endInstallIngressCarry(registration, "install-ended");
 			if (registration.receivedTransition !== true || registration.terminalState !== "active") return false;
 			retireRetainedReplay(registration);
 			registration.receivedTransition = false;
@@ -27064,6 +27392,7 @@ function creatorCloseRegistration(
 			if (!currentRegistration(registration) || registration.blueprintFolded || registration.terminalState !== "active")
 				return false;
 			registration.blueprintClosing = false;
+			if (registration.installIngressCarry !== undefined) endInstallIngressCarry(registration, "install-aborted");
 			return true;
 		},
 		markInterruptedClose: (): void => {
@@ -27673,6 +28002,8 @@ export function activateV3LivePlane(rawInput: V3PlaneActivationInput): V3PlaneAc
 				if (existing.roomRetentionLedger !== undefined) registration.roomRetentionLedger = existing.roomRetentionLedger.fork();
 				existing.pendingIngress.clear();
 				existing.pendingIngressBytes = 0;
+				// Decision row 158: a member install's window carry binds to this successor in this turn.
+				if (existing.installIngressCarry !== undefined) bindInstallIngressCarry(existing, registration);
 				registration.hotPredecessor = new WeakRefConstructor(existing);
 				// Rows at or below the predecessor cursor were authenticated by it and are
 				// published, displaced or historical: a successor epoch publishes none of
@@ -28555,6 +28886,8 @@ async function activateCreatorSuccessorLive(
 		// activation, so no arrival reaches the successor plane before it.
 		if (options?.holdIngressThroughAdoption === true && !holdV3IngressThroughAdoption(activatedRegistration))
 			return await rejectReplacement("internal-invariant", "creator successor adoption ingress hold is unavailable");
+		// Decision row 158: a member install's window carry, re-offered in this turn after any hold above.
+		reofferV3InstallIngressCarry(activatedRegistration);
 		if (interruptedClose) activatedRegistration.creatorInterruptedClose = true;
 		const resumeCheckpoint =
 			(retirementControl?.active !== null && retirementControl?.active !== undefined) ||
@@ -28743,6 +29076,18 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 	} catch {
 		return message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE;
 	}
+}
+
+/**
+ * Whether no received move is queued or running on a live plane: its ingress jobs have all settled and
+ * no retained pending ingress is draining (the creator's `ingressSettled`, for any live plane handle).
+ * Decision row 198: a lull's next step waits for this. A handle with no registration is settled.
+ * @param handle - The plane.
+ * @returns True when the plane is ingress-settled.
+ */
+export function v3PlaneIngressSettled(handle: V3PlaneHandle): boolean {
+	const registration = v3HandleRegistrations.get(handle);
+	return registration === undefined || (!ingressJobsInFlight.has(registration) && !registration.drainingPendingIngress);
 }
 
 /**
