@@ -21,6 +21,7 @@ import {
 import { captureShippingChatOperation, type ShippingChatMessage } from "./v3-chat-message.js";
 import { shippingChatProjector } from "./v3-chat-projection-fold.js";
 import { shippingChatCeilingResourceBound } from "./v3-chat-resource-bound.js";
+import type { ShippingChatShares } from "./v3-chat-shares.js";
 
 // Track W: the shipped Chat's new-room format (state version 4, artifact `v3-shipping-chat.v4`,
 // examples/chat/window-blueprint). The replicated state is a rolling window: each member's
@@ -239,7 +240,9 @@ function sameCapacity(value: unknown, captured: ShippingChatCapacity): boolean {
  *   - Identities, every member's charge (the sum of its messages' sizes) and the member ceilings are checked over
  *     the whole window, as the full capture does.
  *   - The capacity must equal the prior's field by field: it then passed the prior capture's overbooking check and
- *     is reused. Otherwise, or when the window could approach the state byte limit, the full capture decides.
+ *     is reused. Otherwise, or when the window could approach the state byte limit, the full capture decides. A
+ *     prior that holds share rows rather than window allocations (the projection type covers both formats) always
+ *     differs, so it goes to the full capture too.
  * The byte limit follows from the checks: the state's bytes are the empty state's bytes, the messages-array count
  * framing (at most two bytes more than the empty array's) and the messages' sizes. That total is checked against
  * the limit before the result is accepted; one that does not fit goes to the full capture.
@@ -248,12 +251,14 @@ function sameCapacity(value: unknown, captured: ShippingChatCapacity): boolean {
  * @returns The captured, frozen state.
  */
 export function continueShippingChatWindowCapture(
-	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatCapacity }>,
+	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatCapacity | ShippingChatShares }>,
 	value: unknown
 ): ShippingChatWindowState {
 	const full = (): ShippingChatWindowState => restoreShippingChatWindowState(shippingChatWindowStateBytes(value));
+	const capacity = prior.capacity;
+	if (capacity.version !== 1) return full();
 	const state = record(value, ["version", "messages", "capacity"]);
-	if (state.version !== 4 || !sameCapacity(state.capacity, prior.capacity)) return full();
+	if (state.version !== 4 || !sameCapacity(state.capacity, capacity)) return full();
 	const rows = dense(state.messages);
 	if (rows.length > LIMITS.maxItems) return full();
 	const memo = windowCaptureMemo(prior.messages);
@@ -289,14 +294,14 @@ export function continueShippingChatWindowCapture(
 		charges.set(message.author, (charges.get(message.author) ?? 0) + size);
 		total += size;
 	}
-	const ceilingByAuthor = new Map(prior.capacity.allocations.map(([author, ceiling]) => [author, ceiling]));
+	const ceilingByAuthor = new Map(capacity.allocations.map(([author, ceiling]) => [author, ceiling]));
 	for (const [author, charge] of charges)
 		if (charge > (ceilingByAuthor.get(author) ?? -1)) throw new TypeError("Chat window share is exceeded");
-	if (emptyWindowBytes(prior.capacity) + 2 + total > LIMITS.maxBytes) return full();
+	if (emptyWindowBytes(capacity) + 2 + total > LIMITS.maxBytes) return full();
 	const result: ShippingChatWindowState = Object.freeze({
 		version: 4,
 		messages: Object.freeze(messages),
-		capacity: prior.capacity,
+		capacity,
 	});
 	windowCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
 	if (
