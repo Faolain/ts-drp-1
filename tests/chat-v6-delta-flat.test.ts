@@ -150,9 +150,50 @@ async function projectionWork(size: number): Promise<{ checks: number; held: num
 	return { checks, held: next.messages.length };
 }
 
+/**
+ * Main-realm RegExp tests during the first fold step after a rollover into a window of `size` messages: the projection
+ * restores the authenticated base and applies no operation, so the library adopts a copy of the restored state and
+ * every row is a new node. The rows hold the prior projection's proved messages, so none is re-captured.
+ * @param size - The window's message count.
+ * @returns The RegExp tests and the folded window's message count.
+ */
+async function rolloverWork(size: number): Promise<{ checks: number; held: number }> {
+	const app = (await createShippingV3ChatApplication({
+		catalog: v6.catalog,
+		blueprintDigest: v6.blueprintDigest,
+		exactCanonicalGenesisLatchedAclBytes: acl,
+	})) as unknown as V3RoomApplication<{ messages: readonly unknown[] } & V3RoomProjectionAuthority>;
+	const step = app.foldAcceptedOperations;
+	const migration = app.migration;
+	if (step === undefined || migration === undefined) throw new TypeError("v6 declares no fold or migration");
+	const prefix = Array.from({ length: size }, (_, n) => accepted(n % 2 === 0 ? A : B, `r${n}`));
+	const sealed = app.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: prefix });
+	const based = app.projectAcceptedOperations({
+		authenticatedBase: Object.freeze({
+			blueprintDigest: v6.blueprintDigest,
+			epoch: 1,
+			exactCanonicalApplicationStateBytes: migration.canonicalStateBytes(sealed),
+			objectId: "creator:chat-v6-delta-flat",
+			stateDigest: "0".repeat(64),
+		}),
+		currentEpochOperations: [],
+	});
+	const tests = vi.spyOn(RegExp.prototype, "test");
+	const next = step({ projection: based, operations: [accepted(C, "after")] });
+	const checks = tests.mock.calls.length;
+	tests.mockRestore();
+	// The same step with the debug cross-check: the continuation equals the full capture, byte for byte.
+	process.env.TS_DRP_DEBUG_PROJECTION_FOLD = "1";
+	const checked = step({ projection: based, operations: [accepted(C, "after-debug")] });
+	delete process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
+	expect(checked.messages.length).toBe(next.messages.length);
+	return { checks, held: next.messages.length };
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	delete process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT;
+	delete process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
 });
 
 describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () => {
@@ -172,6 +213,15 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 		expect(large.held, "the window holds every message").toBe(252);
 		expect(small.held).toBe(22);
 		expect(large.checks - small.checks, "row field checks per fold step").toBeLessThanOrEqual(0);
+	});
+
+	it("the first fold step after a rollover re-captures only the new row", async () => {
+		const small = await rolloverWork(20);
+		const large = await rolloverWork(250);
+		console.info(`ROW183_V6_ROLLOVER_WORK ${JSON.stringify({ small, large })}`);
+		expect(large.held).toBe(251);
+		expect(small.held).toBe(21);
+		expect(large.checks - small.checks, "row captures in the first step after a rollover").toBeLessThanOrEqual(0);
 	});
 
 	it("the carried charges equal their recomputation over messages, retries, share updates and inheritance", async () => {
