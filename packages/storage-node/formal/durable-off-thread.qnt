@@ -771,7 +771,23 @@ module durableOffThreadInterleave {
     foreignCommit,
   }
 
+  // The same transition relation restricted to what can move in fifoBorrow mode, for Apalache: inlineHold,
+  // inlineAppend (mode inline) and wTimeout (mode timedWait) are disabled by their mode guards, and a nested id
+  // never reaches the worker there (it borrows: no message, reply or park; borrowNestedSilent pins that in the
+  // simulator on the full step), so its handle/wReceive/wGrant are disabled too. Every enabled disjunct is kept.
+  action stepBorrow = any {
+    nondet f = FLOWS.oneOf() flowStart(f),
+    nondet x = NESTED.oneOf() nestedStart(x),
+    nondet a = APPENDS.oneOf() appendStart(a),
+    nondet h = FLOWS.oneOf() wRollback(h),
+    nondet i = Set(1, 2, 11, 12).oneOf() any { handle(i), wReceive(i), wGrant(i) },
+    foreignCommit,
+  }
+
   // ---- properties --------------------------------------------------------------------------------
+  // fifoBorrow: a nested id never has worker-facing state (stepBorrow's restriction is exact).
+  val borrowNestedSilent = mode != "fifoBorrow" or (msg.get(21) == "" and msg.get(22) == "" and reply.get(21) == "" and
+    reply.get(22) == "" and parkT.get(21) == 0 and parkT.get(22) == 0 and not(hold.get(21)) and not(hold.get(22)))
   val singleHolder = b2i(hold.get(1)) + b2i(hold.get(2)) + b2i(hold.get(21)) + b2i(hold.get(22)) <= 1
   val exclusionHolds = not(obs.torn)
   val noRoomBusy = not(obs.busy) and not(obs.appendBusy)
