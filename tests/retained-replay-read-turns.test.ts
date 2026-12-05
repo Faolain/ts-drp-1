@@ -9,8 +9,13 @@ import type * as V3LiveModule from "@ts-drp/node/v3-live";
 import { MessageType } from "@ts-drp/types";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { creatorDeliveryRoom, envelopeDigest, eventually } from "./fixtures/track-aa/creator-delivery-room.js";
-import { place, placedRows } from "./fixtures/track-aa/scenario.js";
+import {
+	creatorDeliveryRoom,
+	envelopeDigest,
+	envelopeVertex,
+	eventually,
+} from "./fixtures/track-aa/creator-delivery-room.js";
+import { place } from "./fixtures/track-aa/scenario.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readV3RuntimeOwnerCensus, republishV3RetainedTo } from "../packages/node/src/v3-live.js";
 
@@ -48,12 +53,17 @@ for (const profile of ["shipped", "settlement"] as const) {
 		// Each target's acknowledged send completes in the caller's own task, as a fast local transport
 		// can: no transport task separates one read job from the next.
 		const received = new Map<string, string[]>(targets.map((target) => [target, []]));
+		// The placement each replied row carries, by digest.
+		const placedIds = new Map<string, string>();
 		const send = creator.networkNode.sendMessage.bind(creator.networkNode);
 		Object.assign(creator.networkNode, {
 			sendMessage: async (...args: Parameters<typeof send>) => {
 				const replies = received.get(args[0]);
 				if (replies === undefined || args[1].type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE) return send(...args);
-				replies.push(required(envelopeDigest(args[1])));
+				const digest = required(envelopeDigest(args[1]));
+				const operation = envelopeVertex(args[1])?.operation as Readonly<Record<string, unknown>> | undefined;
+				if (operation?.action === "placeBlock" && typeof operation.id === "string") placedIds.set(digest, operation.id);
+				replies.push(digest);
 			},
 		});
 		// Read jobs settled per host turn: the census counter sampled at every check phase.
@@ -77,11 +87,10 @@ for (const profile of ["shipped", "settlement"] as const) {
 		sampling = false;
 		sample();
 		expect(results.every((result) => result.ok)).toBe(true);
-		const placed = placedRows(fixture, creator, ids).map((row) => row.digest);
 		const first = required(received.get(required(targets[0])));
 		// The same replies, in the same order, for every target: the whole journal once, issue order kept.
 		expect(new Set(first).size).toBe(first.length);
-		expect(first.filter((digest) => placed.includes(digest))).toEqual(placed);
+		expect(first.map((digest) => placedIds.get(digest)).filter((id) => id !== undefined)).toEqual(ids);
 		for (const target of targets) expect(received.get(target)).toEqual(first);
 		// Every row of every target was read (prepare, one read per row, the final turn), and no host turn
 		// ran more than one of those reads.
