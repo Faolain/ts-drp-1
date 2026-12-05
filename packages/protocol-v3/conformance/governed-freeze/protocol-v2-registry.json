@@ -1,0 +1,83 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v2-registry",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"protected": {
+		".github/workflows/protocol-v2-registry.yml": "6209f1468fbbb625a0bc499a916c98d0aec59d9bcc07c12c33d947b847975530",
+		"docs/production-hardening/ts-drp-ahe-review-bundle/SHA256SUMS.txt": "45918a71e43b7e3426c8ad4a679d40cf3e0db85565771591f5123028c2bb434f",
+		"packages/protocol-v2/conformance/ahe-reference-regen/README.md": "f56ee060be379e31d524d06554fbb10e86da9d339c30be8570d29d184ed7184c",
+		"packages/protocol-v2/conformance/ahe-reference-regen/package.json": "b39d107ae901c6f6f79ba1d38862ee1d28236d28f197c4576d414542127df16d",
+		"packages/protocol-v2/conformance/ahe-reference-regen/src/bytes.js": "8bdcb50cf86592225a1427dd829f83910dc5dbbaf138647173851129ac8665eb",
+		"packages/protocol-v2/conformance/ahe-reference-regen/src/canonical.js": "425d03ebc8a1a8a635842e0b56e310157801aa4895c739b4909a57516e1f5208",
+		"packages/protocol-v2/conformance/ahe-reference-regen/src/hash.js": "fba709e311c372a24650b1a1bde3fdd7cf0eb547f789be6ef07236d4c82f30aa",
+		"packages/protocol-v2/conformance/ahe-reference-regen/src/registry.js": "fe4c1293d86b34058c13886d9813d6e059ac51192fc0839ef25decf0156c1b81",
+		"packages/protocol-v2/conformance/ahe-reference/src/admission.js": "63af415cd0b78512247fd43df32fa98d1459614a48270997f619ba28e20fb3f8",
+		"packages/protocol-v2/conformance/ahe-reference/src/archive.js": "f373d778a428c3a8ea91894337fead422c7f58444a2f8cd0a680c9222ff9db64",
+		"packages/protocol-v2/conformance/ahe-reference/src/canonical.js": "daa0cda2893c4301b0271a47cb45ed2568f77bda0bce7502f0de756d0a678ca5",
+		"packages/protocol-v2/conformance/ahe-reference/src/ct-merkle.js": "7333eccf9f8b3a49279cdfbd513ac806fa623830efb5ec3fb60a1b9d7a08b355",
+		"packages/protocol-v2/conformance/ahe-reference/src/fold.js": "369a84682a7003bfd90e25ca4b0bd203c3b0a38c80a9772e825bca23723f746c",
+		"packages/protocol-v2/conformance/ahe-reference/src/hash.js": "6cd4059d02ef09dfc80423ae6eec57917449ebd8be1b06141387ea23154ef637",
+		"packages/protocol-v2/conformance/ahe-reference/src/indexeddb-store.js": "d9bcac07f77f7beb4d4c6252dfcf067e42b36763a31a64465b71bd3426674561",
+		"packages/protocol-v2/conformance/ahe-reference/src/linearize.js": "ee5a41ce44700fa8329883fb63414ec81e0873335f6cbfebc47e6af0e2c69bf9",
+		"packages/protocol-v2/conformance/ahe-reference/src/protocol.js": "8681b6d1ad9b68d2fb12170aa804bf76a0f24c9345748dc32c269275b73f4b92",
+		"packages/protocol-v2/conformance/ahe-reference/src/runtime.js": "97c46b0e8fc58a2e539bd89b29104f238ca2ee226b2deb5efac7dba1e1ba6e77",
+		"packages/protocol-v2/conformance/ahe-reference/src/seal.js": "b39cb31e6e6bc8f742515588ee7a877749dfb3302d4542fd1c34539ac64c94ca",
+		"packages/protocol-v2/conformance/ahe-reference/src/snapshot.js": "637ca79f89ed6f187442c199730758f0123069441790fb99c402c34b105b9507",
+		"packages/protocol-v2/conformance/ahe-reference/src/state.js": "dfbd8ebffe1e05fa32bc3b84af73594af54781e05a91b405dff50895c284e2ca",
+		"packages/protocol-v2/conformance/freeze-policy.json": "f2ae307ce29a01da4e325e5b5f79900eb1750c30dcd88826a9d09b4ea4839de3",
+		"packages/protocol-v2/conformance/reference-regen.lock.json": "c878df076dd10bf64560f4a6356cc36f9387c85a05eafc8f8244367fbf5efd49",
+		"packages/protocol-v2/conformance/reference.lock.json": "ada22a8aa8c5e190e41d5cd8de84ed288d5a0047b10ef579602c28e50f294ffd",
+		"packages/protocol-v2/registry/field-registry.json": "8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964",
+		"packages/protocol-v2/scripts/check-protocol-freeze.mjs": "743fb7133ee7662253ffc7d1357c906e411176a6a144f694078d5e21743a06d8",
+		"packages/protocol-v2/tests/fixtures/golden-vectors/registry-v5.json": "d1736af86e2fcfeaf169a5b7a3965ecc485825c0debde82799d84b2981ce8f21",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 188,
+			"paths": [
+				"packages/protocol-v2/conformance/reference-regen.lock.json"
+			],
+			"reason": "Re-baseline: the regenerated lock's registry and vector provenance pins move to the tree's bytes (stale since b136a603d added lineagePolicy in place)."
+		},
+		{
+			"version": 2,
+			"row": 188,
+			"paths": [
+				".github/workflows/protocol-v2-registry.yml",
+				"docs/production-hardening/ts-drp-ahe-review-bundle/SHA256SUMS.txt",
+				"packages/protocol-v2/conformance/ahe-reference-regen/README.md",
+				"packages/protocol-v2/conformance/ahe-reference-regen/package.json",
+				"packages/protocol-v2/conformance/ahe-reference-regen/src/bytes.js",
+				"packages/protocol-v2/conformance/ahe-reference-regen/src/canonical.js",
+				"packages/protocol-v2/conformance/ahe-reference-regen/src/hash.js",
+				"packages/protocol-v2/conformance/ahe-reference-regen/src/registry.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/admission.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/archive.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/canonical.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/ct-merkle.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/fold.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/hash.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/indexeddb-store.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/linearize.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/protocol.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/runtime.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/seal.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/snapshot.js",
+				"packages/protocol-v2/conformance/ahe-reference/src/state.js",
+				"packages/protocol-v2/conformance/freeze-policy.json",
+				"packages/protocol-v2/conformance/reference-regen.lock.json",
+				"packages/protocol-v2/conformance/reference.lock.json",
+				"packages/protocol-v2/registry/field-registry.json",
+				"packages/protocol-v2/scripts/check-protocol-freeze.mjs",
+				"packages/protocol-v2/tests/fixtures/golden-vectors/registry-v5.json",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs"
+			],
+			"reason": "Governed freeze gate adopted: the head checker runs against HEAD, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker)."
+		}
+	]
+}

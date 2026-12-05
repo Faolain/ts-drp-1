@@ -142,9 +142,8 @@ function validateWorkflow() {
 		"          ref: ${{ github.sha }}",
 		"          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		"          CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs",
-		"          REGISTRY: packages/protocol-v2/registry/field-registry.json",
-		"          ORIGINAL_REFERENCE: packages/protocol-v2/conformance/ahe-reference/src/canonical.js",
 		"          POLICY: packages/protocol-v2/conformance/freeze-policy.json",
+		"          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json",
 	];
 	for (const line of requiredLines) {
 		if (lines.filter((candidate) => candidate === line).length !== 1) {
@@ -162,23 +161,16 @@ function validateWorkflow() {
 	}
 	const runIndex = lines.indexOf("        run: |");
 	const runner = runIndex < 0 ? [] : lines.slice(runIndex + 1).map((line) => line.replace(/^ {10}/u, ""));
+	// Decision row 188: change control is the governed freeze policy, evaluated from the head; this checker then
+	// validates the head itself (base HEAD). No merge-base checker copy runs, so a stale base never blocks its repair.
 	const expectedRunner = [
-		'if git cat-file -e "$BASE_SHA:$CHECKER"; then',
-		'  git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-protocol-freeze.mjs"',
-		'  PROTOCOL_FREEZE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \\',
-		'    node "$RUNNER_TEMP/check-protocol-freeze.mjs" "$BASE_SHA"',
-		'elif ! git cat-file -e "$BASE_SHA:$POLICY" \\',
-		'  && git cat-file -e "$BASE_SHA:$REGISTRY" \\',
-		'  && git cat-file -e "$BASE_SHA:$ORIGINAL_REFERENCE"; then',
-		'  node packages/protocol-v2/scripts/check-protocol-freeze.mjs "$BASE_SHA"',
-		"else",
-		'  echo "Protocol freeze bootstrap requires a stacked base with registry v5 and the original reference." >&2',
-		"  exit 1",
-		"fi",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \\',
+		'  .github/workflows/protocol-v2-registry.yml "$CHECKER" "$POLICY"',
+		'node "$CHECKER" HEAD',
 		"",
 	];
 	if (runner.length !== expectedRunner.length || runner.some((line, index) => line !== expectedRunner[index])) {
-		fail("protocol freeze workflow runner differs from the base-checker-first, fail-closed runner");
+		fail("protocol freeze workflow runner differs from the governed, head-checking runner");
 	}
 	for (const forbidden of [
 		/\bpull_request_target\b/u,

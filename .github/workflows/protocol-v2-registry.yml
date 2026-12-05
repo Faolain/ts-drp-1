@@ -21,23 +21,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run the merge-base-pinned checker
+      - name: Run the governed protocol-v2 registry freeze
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs
-          REGISTRY: packages/protocol-v2/registry/field-registry.json
-          ORIGINAL_REFERENCE: packages/protocol-v2/conformance/ahe-reference/src/canonical.js
           POLICY: packages/protocol-v2/conformance/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json
         run: |
-          if git cat-file -e "$BASE_SHA:$CHECKER"; then
-            git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-protocol-freeze.mjs"
-            PROTOCOL_FREEZE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \
-              node "$RUNNER_TEMP/check-protocol-freeze.mjs" "$BASE_SHA"
-          elif ! git cat-file -e "$BASE_SHA:$POLICY" \
-            && git cat-file -e "$BASE_SHA:$REGISTRY" \
-            && git cat-file -e "$BASE_SHA:$ORIGINAL_REFERENCE"; then
-            node packages/protocol-v2/scripts/check-protocol-freeze.mjs "$BASE_SHA"
-          else
-            echo "Protocol freeze bootstrap requires a stacked base with registry v5 and the original reference." >&2
-            exit 1
-          fi
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v2-registry.yml "$CHECKER" "$POLICY"
+          node "$CHECKER" HEAD
