@@ -13385,6 +13385,122 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/retained-replay-read-turns.qnt",
+			"modules": [
+				{
+					"main": "retainedReplayReadTurns",
+					"step": "step",
+					"tests": [
+						"burstOnePerTurnTest",
+						"burstTodayTest",
+						"checkBeforeYieldTest",
+						"oneStreamTest",
+						"pauseAtEntryTest",
+						"pauseInsideYieldTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedAllServed",
+								"reachedBurst",
+								"reachedPauseInsideYield"
+							],
+							"maxSteps": 40
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "todayStep",
+							"invariants": [
+								"sameReplies",
+								"noCustodyWhileClosing"
+							],
+							"witnesses": [
+								"reachedAllServed",
+								"reachedBurst"
+							],
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenUnboundedTurn",
+							"invariants": [
+								"boundedTurn"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenDropJob",
+							"invariants": [
+								"streamRepliesExact"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenReorder",
+							"invariants": [
+								"fifoOrder"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenDuplicate",
+							"invariants": [
+								"streamRepliesExact"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenCheckBeforeYield",
+							"invariants": [
+								"noCustodyWhileClosing"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "brokenYieldAlways",
+							"invariants": [
+								"noTurnForRefused"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 9,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
 		}
 	]
 }
