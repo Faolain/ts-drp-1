@@ -88,6 +88,10 @@ export type DurableTraceRecord = {
 	phase: string;
 	site: string;
 	stack?: string;
+	/** The store (its open call's id) whose member was called. */
+	store?: number;
+	/** Open calls: the store's file name. */
+	file?: string;
 };
 const traceRecords: DurableTraceRecord[] = [];
 const traceById = new Map<number, DurableTraceRecord>();
@@ -275,6 +279,9 @@ class DurableHost {
 	readonly grantByRelease = new Map<number, number>();
 	private nextId = 1;
 	private inFlight = 0;
+	/** Measurement only (trace): the store (open call id) each function handle belongs to. */
+	private readonly storeOf = new Map<number, number>();
+	private decodingStore: number | undefined;
 	private readonly pending = new Map<number, Pending>();
 	private readonly mirrors = new Map<number, MirrorEntry>();
 	private readonly handleOf = new WeakMap<Function, number>();
@@ -478,6 +485,13 @@ class DurableHost {
 
 	open(family: DurableFamily, args: readonly unknown[]): Promise<unknown> {
 		return this.begin(undefined, (id) => {
+			if (traceOn) {
+				const record = traceById.get(id);
+				if (record !== undefined) {
+					record.store = id;
+					record.file = String((args[0] as { filename?: unknown } | undefined)?.filename ?? "");
+				}
+			}
 			const image = this.encode(args);
 			const drops = this.takeDrops();
 			this.post({ t: "open", s: this.session, id, family, args: image, ...(drops === undefined ? {} : { drops }) });
@@ -497,6 +511,10 @@ class DurableHost {
 		args: readonly unknown[]
 	): Promise<unknown> {
 		return this.begin(rows, (id) => {
+			if (traceOn) {
+				const record = traceById.get(id);
+				if (record !== undefined) record.store = this.storeOf.get(handle);
+			}
 			const image = this.encode(args);
 			const drops = this.takeDrops();
 			this.post({
@@ -538,8 +556,10 @@ class DurableHost {
 
 	private takeReply(message: ReplyMessage): void {
 		this.statistics.received++;
+		let traceStore: number | undefined;
 		if (traceOn) {
 			const record = traceById.get(message.id);
+			traceStore = record?.store ?? message.id;
 			if (record !== undefined) {
 				traceById.delete(message.id);
 				record.recv = performance.timeOrigin + performance.now();
@@ -561,9 +581,12 @@ class DurableHost {
 		}
 		let root: { v?: unknown; p?: unknown };
 		try {
+			if (traceOn) this.decodingStore = traceStore;
 			root = this.decode(message.image, message.rows) as { v?: unknown; p?: unknown };
 		} catch (error) {
 			return pending.reject(error);
+		} finally {
+			this.decodingStore = undefined;
 		}
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
@@ -602,6 +625,7 @@ class DurableHost {
 		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
 		if (known !== undefined) this.report(handle, known);
 		const fn = this.build(handle, home, rows);
+		if (traceOn && this.decodingStore !== undefined && !this.storeOf.has(handle)) this.storeOf.set(handle, this.decodingStore);
 		const entry: MirrorEntry = { ref: new WeakRef(fn), received: 0, reported: false };
 		this.mirrors.set(handle, entry);
 		this.handleOf.set(fn, handle);
