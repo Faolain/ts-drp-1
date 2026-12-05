@@ -64,6 +64,7 @@ jobs:
                   PHASE_0P3_IMPLEMENTATION_MODULE:
                     "tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts",
                   PHASE_0P3_MUTANT: mutant,
+                  NO_COLOR: "1",
                 },
                 maxBuffer: 16 * 1024 * 1024,
               }

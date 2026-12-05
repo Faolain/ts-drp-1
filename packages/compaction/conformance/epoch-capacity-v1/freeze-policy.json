@@ -27,7 +27,7 @@
 		"tests/fixtures/phase-0p1-v3/controlled-epoch-capacity.ts": "6e9a4906c6c3c07dbcd45d9ff6b4e992cd884ec161a3276067d9c62fe40089d7",
 		"tests/fixtures/phase-0p1-v3/public-entry-type-audit.ts": "230a0c99f2a896c9bbcc0477a1d3e7d7bb337e393119d1864e6baf58c67fd836",
 		"tests/fixtures/phase-0p1-v3/built-package-type-audit.ts": "75fd05dc997c357360d9364ec6026ac15b7c2815a1efb3e5942c5375fa6e6d9f",
-		"tests/fixtures/phase-0p1-v3/tsconfig.public-entry-audit.json": "f8012a241442e6f02407590c737dceef60841480657bdd9a07bc8225f41c6dfa",
-		"tests/fixtures/phase-0p1-v3/tsconfig.built-package-audit.json": "251e62d3533a93860601730bbc18f3254b307987bde3a097cad30d64e23b0402"
+		"tests/fixtures/phase-0p1-v3/tsconfig.public-entry-audit.json": "bc806419257af8a26790af30b9f984bf6ce1ffaad2e841e7677d8752e02665bb",
+		"tests/fixtures/phase-0p1-v3/tsconfig.built-package-audit.json": "2686297eca754e729e5cd76f9db7f4cdb2b1ff03e0da8c4923e9e26af8e83f11"
 	}
 }
