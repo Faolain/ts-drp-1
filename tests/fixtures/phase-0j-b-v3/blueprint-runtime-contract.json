@@ -77,8 +77,8 @@
 		"immutableArtifactSha256": {
 			"packages/protocol-v3/conformance/freeze-policy-v3.json": "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
 			"packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs": "c78b83063490e8b6e2ffe510cbf28d3168940b28df63037488c206ef26016ece",
-			"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "5b2493ffc5ceabd82bbb63794403da650a85299281ec8047d38d14ac6f58dc9e",
-			"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs": "c9bab13bba58f72c75515fca8c1bbaea5654a40c9e77ae205d4c9a680f575cf6",
+			"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519",
+			"packages/protocol-v3/scripts/check-ed25519-profile-freeze.mjs": "20de4734afebb1ee5eb46f1a0f8d74a552e8991f5568edbf0661ec7e0051f142",
 			"packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json": "ae2d9f4a7610785925d98c337466e899199224e83e716e9f87a36222eb774521",
 			"tests/protocol-v3-ed25519-acceptance-profile-0g2s.test.ts": "26c24d2fc3ac38ee55ca0f092d855a434382230825341cd6380fb1cd332dc938"
 		}

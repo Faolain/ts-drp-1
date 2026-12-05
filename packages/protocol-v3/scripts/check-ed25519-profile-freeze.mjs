@@ -193,7 +193,12 @@ function validateWorkflow(source) {
 	for (const fragment of requiredFragments) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu, /RUNNER_TEMP/u]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		/RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}
 }

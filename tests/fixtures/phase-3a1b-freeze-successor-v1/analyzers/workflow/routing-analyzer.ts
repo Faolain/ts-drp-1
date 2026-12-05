@@ -109,7 +109,7 @@ function invokesLiteral(script: string, executable: "node" | "vitest", value: st
 		? new RegExp(`(?:^|[;&|])\\s*node\\s+["']?${escaped}["']?(?:\\s|$)`, "mu").test(script)
 		: new RegExp(`(?:^|[;&|])\\s*(?:pnpm\\s+exec\\s+)?vitest\\s+run[^\\n]*["']?${escaped}["']?(?:\\s|$)`, "mu").test(
 				script
-		  );
+			);
 }
 
 function executableShell(script: string): string {

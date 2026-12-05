@@ -257,7 +257,7 @@ describe("D.93.35.15 freeze-successor controls", () => {
 							GIT_CONFIG_COUNT: "1",
 							GIT_CONFIG_KEY_0: "core.abbrev",
 							GIT_CONFIG_VALUE_0: "40",
-					  }
+						}
 					: process.env,
 			});
 		const facts = (

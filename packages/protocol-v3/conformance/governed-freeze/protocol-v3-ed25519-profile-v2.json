@@ -2,14 +2,14 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-ed25519-profile-v2",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 2,
+	"version": 3,
 	"protected": {
 		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "a3d8519abedf40cd27e4eb6117e5c824f3d9a2c4be92813f47543e5dc6043d2b",
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "eaebbd4732eb9a714f4954de63d080689ad06224a467da04af894c3fb8ceaab7",
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "89af2aaf487d634a4b0f1895c5679022ffba50b580cc02f0cbac7aaec97e0558",
-		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "5b2493ffc5ceabd82bbb63794403da650a85299281ec8047d38d14ac6f58dc9e",
-		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json": "ab1036b05dba48e046b795c42a92a0bfeefd20a19129983715a1ffff7bf8a663",
-		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "787c5aa814da8838e9950c15b47bc669ec3d67a6399448e28a8488e157a08e5a",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json": "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519",
+		"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json": "9eb9acb94622b520daf0a073d8cc6e51f1ed811dc7f7b595ebb734b967a1ed40",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "9b619798aa81042c9f7bee92736dd5fabd31c72ef464f192550d86a0a04fa086",
 		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
 		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
 		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "ac2d01325abcff6be50c560f6933279de38787f76ca6ceab3fafce4a1268dd87",
@@ -58,6 +58,16 @@
 				"tests/protocol-v3-ed25519-strict-native.test.ts"
 			],
 			"reason": "Governed freeze gate adopted: the Ed25519 v2 head checker runs against HEAD after this policy (the differential job is unchanged), every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker copy)."
+		},
+		{
+			"version": 3,
+			"row": 190,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
+				"packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json",
+				"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs"
+			],
+			"reason": "Formatting only: prettier line breaks in the row 190 Ed25519 checker edits, with the digest cascade they cause (checker pins in the profile policies, the 0j-b contract and the artifact profile checker and policy). No rule changes."
 		}
 	]
 }

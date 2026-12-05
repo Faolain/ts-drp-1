@@ -486,14 +486,14 @@ export function repositoryCandidateReadiness(repositoryRoot, contract) {
 		code: ready
 			? "READY"
 			: !currentStateReady
-			? "CURRENT_PROVENANCE_OWNER_ABSENT"
-			: !transition.valid
-			? "PREDECESSOR_ORACLE_TRANSITION_ABSENT"
-			: !intermediary.chain.valid
-			? "INTERMEDIARY_CHAIN_INVALID"
-			: !intermediary.correctiveRed.valid
-			? "CORRECTIVE_RED_ABSENT"
-			: "EXACT_SIX_CORRECTION_ABSENT",
+				? "CURRENT_PROVENANCE_OWNER_ABSENT"
+				: !transition.valid
+					? "PREDECESSOR_ORACLE_TRANSITION_ABSENT"
+					: !intermediary.chain.valid
+						? "INTERMEDIARY_CHAIN_INVALID"
+						: !intermediary.correctiveRed.valid
+							? "CORRECTIVE_RED_ABSENT"
+							: "EXACT_SIX_CORRECTION_ABSENT",
 		correction,
 		correctionValid,
 		currentEntries,
@@ -716,8 +716,8 @@ export async function runOrdinaryClassBMutations(repositoryRoot, contract, readi
 				name === "suppressed-root-exit"
 					? await executeWithRootChildPreload(repositoryRoot, state.root, contract, upstream, name)
 					: name === "coordinated-policy-artifact-rewrite"
-					? await executeGovernedSuccessorJob(state.root, contract, upstream)
-					: await executeRepositoryCandidate(state.root, contract, upstream);
+						? await executeGovernedSuccessorJob(state.root, contract, upstream)
+						: await executeRepositoryCandidate(state.root, contract, upstream);
 			results.push({ name, result });
 		} finally {
 			rmSync(state.parent, { force: true, recursive: true });

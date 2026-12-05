@@ -56,7 +56,7 @@ const profileIdentity = Object.freeze({
 });
 const sealedRedHashes = Object.freeze({
 	[redPath]: "3f1925f7d4f928aad0edc9c4815484d779dec0c98122a76640f7142bf58cd3db",
-	[contractPath]: "98a2db6e3df4c77b7efd4ae03c7e610656bd5f5215a3e781d26744dfd640381d",
+	[contractPath]: "fadbb2622c268023ee0c29ede03b1455f9aa65cd74d713349763698fb9d10fc9",
 	[artifactPath]: "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 	[typeAuditPath]: "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
 	[typeAuditConfigPath]: "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",

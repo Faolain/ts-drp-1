@@ -584,7 +584,9 @@ describe("Phase -1e(ii) golden-vector and oracle-freeze gates", () => {
 		expect(workflow).toContain(
 			'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"'
 		);
-		expect(workflow).toContain("GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json");
+		expect(workflow).toContain(
+			"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json"
+		);
 		expect(workflow).toContain("CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs");
 		expect(workflow).toContain('node "$CHECKER" HEAD');
 		expect(workflow).not.toContain("git show");
