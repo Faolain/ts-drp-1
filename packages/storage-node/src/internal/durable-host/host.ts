@@ -1036,8 +1036,12 @@ class DurableHost {
 			// Row 252: an ok answer the worker bracketed with an unchanged revision is a seed candidate for this store's
 			// next granted snapshot (used only when the acquisition's revision under the lock equals it).
 			const args = pending.seedArgs;
+			const seedHandle = pending.seedHandle;
+			const seedStore = pending.store;
 			if (
 				args !== undefined &&
+				seedHandle !== undefined &&
+				seedStore !== undefined &&
 				message.ok &&
 				message.rev !== undefined &&
 				message.rows === undefined &&
@@ -1048,12 +1052,12 @@ class DurableHost {
 				try {
 					const value = encodeImage(root.v);
 					if (plainImage(value)) {
-						const handle = pending.seedHandle!;
-						const kept = (this.seeds.get(pending.store!) ?? []).filter(
+						const handle = seedHandle;
+						const kept = (this.seeds.get(seedStore) ?? []).filter(
 							(seed) => !(seed.handle === handle && seed.self === pending.seedSelf && sameImage(seed.args, args))
 						);
 						kept.push(Object.freeze({ handle, self: pending.seedSelf === true, args, value, rev: [...message.rev] }));
-						this.seeds.set(pending.store!, kept.slice(-SEED_CANDIDATES_MAX));
+						this.seeds.set(seedStore, kept.slice(-SEED_CANDIDATES_MAX));
 					}
 				} catch {
 					/* Not a seed candidate. */
