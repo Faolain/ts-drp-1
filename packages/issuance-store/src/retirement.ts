@@ -1385,7 +1385,16 @@ export function issuanceUnsignedOwnMaterialByteLength(
  * itself (encode, classify, shape); imageEncodes: whole rows images encoded; crossChecked: debug-mode full derivations
  * compared with a remembered-facts answer (TS_DRP_DEBUG_QUOTE_STATE=1). Tests and diagnostics only; no authority.
  */
-export const issuanceOrdinaryWidthWork = { calls: 0, rowsSeen: 0, rowsDerived: 0, imageEncodes: 0, crossChecked: 0 };
+export const issuanceOrdinaryWidthWork = {
+	calls: 0,
+	rowsSeen: 0,
+	rowsDerived: 0,
+	imageEncodes: 0,
+	crossChecked: 0,
+	/** Delta Q4b: calls that ran the widths body (remembered facts or full), and calls answered whole. */
+	bodies: 0,
+	answersCarried: 0,
+};
 
 /** @returns Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1). */
 function issuanceQuoteStateDebug(): boolean {
@@ -1505,6 +1514,14 @@ function deriveIssuanceWidthRowFacts(kind: "lineage" | "issued" | "outbox", row:
 	return Object.freeze({ width, shape, charge, preimageDecodes: Boolean(decoded), epoch: decoded?.epoch });
 }
 
+/** One call's census row facts: by row object, in census order (delta Q4b), the rows derived, and the table's key. */
+type IssuanceCarriedWidthRows = Readonly<{
+	facts: ReadonlyMap<object, IssuanceWidthRowFacts>;
+	derived: number;
+	sequence: readonly IssuanceWidthRowFacts[];
+	tableKey: string;
+}>;
+
 /**
  * The census rows' width facts for one widths call, reusing every row whose content equals its remembered entry and
  * deriving only the others (delta Q4a; issuance-row-width-carry.qnt). It answers only when the full derivation's
@@ -1518,7 +1535,7 @@ function deriveIssuanceWidthRowFacts(kind: "lineage" | "issued" | "outbox", row:
 function carriedIssuanceWidthRowFacts(
 	rows: IssuanceRetirementRows,
 	scope: DurableIssueScope
-): Readonly<{ facts: ReadonlyMap<object, IssuanceWidthRowFacts>; derived: number }> | undefined {
+): IssuanceCarriedWidthRows | undefined {
 	if (!issuanceRetirementRowsRecordPlain(rows)) return undefined;
 	const { lineages, issued, outbox, plans } = rows,
 		objectId = scope.objectId;
@@ -1533,7 +1550,8 @@ function carriedIssuanceWidthRowFacts(
 		issuanceWidthRowTables.delete(key);
 	}
 	const facts = new Map<object, IssuanceWidthRowFacts>(),
-		seen = new Set<string>();
+		seen = new Set<string>(),
+		sequence: IssuanceWidthRowFacts[] = [];
 	let derived = 0,
 		charge = 0;
 	const visit = (kind: "lineage" | "issued" | "outbox", row: unknown): boolean => {
@@ -1561,6 +1579,7 @@ function carriedIssuanceWidthRowFacts(
 			derived++;
 		}
 		facts.set(row, rowFacts);
+		sequence.push(rowFacts);
 		charge += rowFacts.charge;
 		return true;
 	};
@@ -1634,15 +1653,126 @@ function carriedIssuanceWidthRowFacts(
 	} catch {
 		return undefined;
 	}
-	return { facts, derived: derived + plans.length };
+	return { facts, derived: derived + plans.length, sequence, tableKey };
 }
+
+/** An exact private copy of a small input value (delta Q4b): primitives, plain bytes, plain records and arrays. */
+type IssuanceExactInput =
+	| Readonly<{ kind: "value"; value: unknown }>
+	| Readonly<{ kind: "bytes"; bytes: Uint8Array }>
+	| Readonly<{
+			kind: "record";
+			prototype: object | null;
+			keys: readonly string[];
+			enumerable: readonly boolean[];
+			children: readonly IssuanceExactInput[];
+	  }>;
+const ISSUANCE_EXACT_INPUT_DEPTH = 16;
+
+/**
+ * A private copy of a value's exact content: every own property (enumerable or not) in order, by value.
+ * @param value - A widths input field.
+ * @param depth - Nesting so far.
+ * @param skip - A top-level key whose value is not copied (the census rows, keyed by their facts instead).
+ * @returns The copy, or undefined when the value is outside this domain (the call then runs the body).
+ */
+function issuanceExactInputSnapshot(value: unknown, depth: number, skip?: string): IssuanceExactInput | undefined {
+	if (value === null || (typeof value !== "object" && typeof value !== "function"))
+		return Object.freeze({ kind: "value", value });
+	if (typeof value === "function" || depth > ISSUANCE_EXACT_INPUT_DEPTH) return undefined;
+	if (value instanceof Uint8Array)
+		return Object.getPrototypeOf(value) === Uint8Array.prototype
+			? Object.freeze({ kind: "bytes", bytes: value.slice() })
+			: undefined;
+	const prototype = Object.getPrototypeOf(value) as object | null;
+	if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) return undefined;
+	const keys: string[] = [],
+		enumerable: boolean[] = [],
+		children: IssuanceExactInput[] = [];
+	for (const key of Reflect.ownKeys(value)) {
+		if (typeof key !== "string") return undefined;
+		const descriptor = Object.getOwnPropertyDescriptor(value, key);
+		if (descriptor === undefined || !Object.hasOwn(descriptor, "value")) return undefined;
+		const child: IssuanceExactInput | undefined =
+			depth === 0 && key === skip
+				? Object.freeze({ kind: "value", value: undefined })
+				: issuanceExactInputSnapshot(descriptor.value, depth + 1);
+		if (child === undefined) return undefined;
+		keys.push(key);
+		enumerable.push(descriptor.enumerable === true);
+		children.push(child);
+	}
+	return Object.freeze({ kind: "record", prototype, keys, enumerable, children });
+}
+
+/**
+ * Whether a value's content is exactly a remembered copy's (as {@link issuanceExactInputSnapshot} reads it).
+ * @param value - A widths input field.
+ * @param copy - The remembered copy.
+ * @param depth - Nesting so far.
+ * @param skip - The top-level key not compared.
+ * @returns Whether they are equal.
+ */
+function issuanceExactInputEqual(value: unknown, copy: IssuanceExactInput, depth: number, skip?: string): boolean {
+	if (copy.kind === "value") return Object.is(value, copy.value);
+	if (copy.kind === "bytes")
+		return (
+			value instanceof Uint8Array &&
+			Object.getPrototypeOf(value) === Uint8Array.prototype &&
+			issuanceExactBytesEqual(value, copy.bytes)
+		);
+	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== copy.prototype) return false;
+	const own = Reflect.ownKeys(value);
+	if (own.length !== copy.keys.length) return false;
+	for (let index = 0; index < own.length; index++) {
+		const key = own[index];
+		if (key !== copy.keys[index]) return false;
+		const descriptor = Object.getOwnPropertyDescriptor(value, key as string);
+		const child = copy.children[index];
+		if (
+			descriptor === undefined ||
+			child === undefined ||
+			!Object.hasOwn(descriptor, "value") ||
+			(descriptor.enumerable === true) !== copy.enumerable[index]
+		)
+			return false;
+		if (!(depth === 0 && key === skip) && !issuanceExactInputEqual(descriptor.value, child, depth + 1)) return false;
+	}
+	return true;
+}
+
+/**
+ * Whether a widths answer is immutable all the way down (only such an answer is remembered and returned again).
+ * @param value - The answer or one of its parts.
+ * @returns Whether every object in it is frozen.
+ */
+function issuanceDeepFrozen(value: unknown): boolean {
+	if (value === null || typeof value !== "object") return true;
+	return Object.isFrozen(value) && Object.values(value).every(issuanceDeepFrozen);
+}
+
+/** A remembered whole widths answer and the exact input it was computed from (delta Q4b). */
+interface IssuanceWidthAnswerEntry {
+	/** The census rows' facts values in census order (Q4a: a facts value is reused only for identical row content). */
+	readonly sequence: readonly IssuanceWidthRowFacts[];
+	/** The plans, exactly. */
+	readonly plans: IssuanceExactInput;
+	/** Every other input field, exactly (the rows key's value excepted). */
+	readonly input: IssuanceExactInput;
+	readonly answer: ReturnType<typeof issuanceOrdinaryWidthsBody>;
+}
+// One remembered answer per (object, issuing author) table; evicted with its table.
+const issuanceWidthAnswers = new Map<string, IssuanceWidthAnswerEntry>();
 
 /**
  * Positive scalar capacity for a finite ordinary-work rectangle (see {@link issuanceOrdinaryWidthsBody}). Each call
  * reuses the per-row facts of every census row whose content equals the row it remembered from an earlier call and
  * derives only the others (delta Q4a, D-Q; issuance-row-width-carry.qnt): the same numbers by the same expressions,
  * and the same refusals (any census or row the remembered path cannot answer, and any throw on it, take the full
- * derivation). TS_DRP_DEBUG_QUOTE_STATE=1 also runs the full derivation and refuses on any difference.
+ * derivation). When the whole input is identical to the previous call's for the same issuing author (the census rows in
+ * order with identical content, the plans and every other field by exact content), the call returns the answer it
+ * remembered without running the body again (delta Q4b; issuance-widths-answer-carry.qnt). TS_DRP_DEBUG_QUOTE_STATE=1
+ * also runs the full derivation and refuses on any difference.
  * @param input - As {@link issuanceOrdinaryWidthsBody}.
  * @returns The widths, number for number those of the full derivation.
  */
@@ -1660,6 +1790,7 @@ export function issuanceOrdinaryFinishingCapacityWidths(
 	const full = (): ReturnType<typeof issuanceOrdinaryWidthsBody> => {
 		work.rowsDerived += retained;
 		work.imageEncodes++;
+		work.bodies++;
 		return issuanceOrdinaryWidthsBody(input, undefined);
 	};
 	let carried: ReturnType<typeof carriedIssuanceWidthRowFacts>;
@@ -1678,11 +1809,35 @@ export function issuanceOrdinaryFinishingCapacityWidths(
 		carried = undefined;
 	}
 	if (carried === undefined) return full();
+	for (const key of [...issuanceWidthAnswers.keys()])
+		if (!issuanceWidthRowTables.has(key)) issuanceWidthAnswers.delete(key);
+	// Delta Q4b (issuance-widths-answer-carry.qnt): the remembered answer, only for an identical input.
+	const remembered = issuanceWidthAnswers.get(carried.tableKey);
 	let answer: ReturnType<typeof issuanceOrdinaryWidthsBody>;
-	try {
-		answer = issuanceOrdinaryWidthsBody(input, carried.facts);
-	} catch {
-		return full();
+	if (
+		remembered !== undefined &&
+		remembered.sequence.length === carried.sequence.length &&
+		remembered.sequence.every((facts, index) => facts === carried.sequence[index]) &&
+		issuanceExactInputEqual(input.rows.plans, remembered.plans, 1) &&
+		issuanceExactInputEqual(input, remembered.input, 0, "rows")
+	) {
+		answer = remembered.answer;
+		work.answersCarried++;
+	} else {
+		issuanceWidthAnswers.delete(carried.tableKey);
+		try {
+			work.bodies++;
+			answer = issuanceOrdinaryWidthsBody(input, carried.facts);
+		} catch {
+			return full();
+		}
+		const plans = issuanceExactInputSnapshot(input.rows.plans, 1),
+			exact = issuanceExactInputSnapshot(input, 0, "rows");
+		if (plans !== undefined && exact !== undefined && issuanceDeepFrozen(answer))
+			issuanceWidthAnswers.set(
+				carried.tableKey,
+				Object.freeze({ sequence: carried.sequence, plans, input: exact, answer })
+			);
 	}
 	work.rowsDerived += carried.derived;
 	if (issuanceQuoteStateDebug()) {
