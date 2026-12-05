@@ -50,7 +50,7 @@ const value = fc.letrec<{ value: unknown }>((tie) => ({
 		number,
 		text,
 		bytes,
-		fc.bigInt({ min: -10n, max: 10n }),
+		fc.bigInt({ min: BigInt(-10), max: BigInt(10) }),
 		fc.constantFrom(Symbol("s"), () => 1, new Date(0), /x/u, new ArrayBuffer(2), new DataView(new ArrayBuffer(2))),
 		fc.array(fc.oneof(fc.double(), fc.constant(NaN)), { maxLength: 3 }).map((items) => Float32Array.from(items)),
 		fc.array(fc.integer(), { maxLength: 3 }).map((items) => Int32Array.from(items)),
