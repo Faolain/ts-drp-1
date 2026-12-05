@@ -47,7 +47,11 @@ export const SHIPPING_CHAT_SHARE_HOLDERS = 16;
 
 /** The shares state versions: 5 (artifact v5) and 6 (artifact v6, which carries the window's charges). */
 export type ShippingChatSharesStateVersion = 5 | 6;
-/** The share record version of each state version: 2 for state 5, 3 for state 6. */
+/**
+ * The share record version of each state version: 2 for state 5, 3 for state 6.
+ * @param version - The shares state version.
+ * @returns The share record version.
+ */
 const capacityVersionOf = (version: ShippingChatSharesStateVersion): 2 | 3 => (version === 6 ? 3 : 2);
 
 /** One share row: the holder, its guarantee, and the first checkpoint whose base holds the row. */
@@ -602,7 +606,7 @@ export function continueShippingChatSharesCapture(
  *     otherwise, or when the state could approach the byte or item limit, the full capture decides.
  * Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1 or TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1): the full capture also runs, and a
  * different result throws.
- * @param capacity - A share record (version 3) a capture produced.
+ * @param prior - The prior projection's captured messages and its share record (version 3), both from a capture.
  * @param value - The untrusted next state.
  * @returns The captured, frozen state.
  */
