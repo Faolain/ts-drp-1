@@ -26,8 +26,8 @@
 		"docs/protocol/attested-hard-epochs-v5.md": "a2d1c818eecf4524aac60d102aded73eafdab8cb613e7a53a91d79fff9ac9db8",
 		"packages/protocol-v3/conformance/vectors/registry-v1.json": "8b84504ae98b37beae2d91ef8fa29f9a61299a236d32a12b63f24cb2757da741",
 		"packages/protocol-v3/formal/registry-model-signoff.json": "9b93fd6d843817a2e59309f11cba049d129ed5e862e26bc3706d3f4d1fdc5749",
-		"packages/protocol-v3/registry/registry-v1.json": "2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9",
-		"packages/protocol-v3/registry/registry-v1.schema.json": "6ab6f377457cbe43d79c0aee4b766683c7c202cd308481db66f04e723787fbdc"
+		"packages/protocol-v3/registry/registry-v1.json": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e",
+		"packages/protocol-v3/registry/registry-v1.schema.json": "e5c6f80f4e2229075b90dae514368f712ed106a618c509ec0dc995837eb56e29"
 	},
 	"supplement": {
 		"checker": "packages/protocol-v3/supplements/seal-digest-identity-v1/check-freeze.mjs",
