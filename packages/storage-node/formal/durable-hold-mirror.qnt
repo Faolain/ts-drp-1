@@ -171,7 +171,10 @@ module durableHoldMirror {
   }
   // Row 251: another store's close. The fix keeps this hold's grant; the head before it dropped every grant; the
   // wrongStore mutant drops this one (the drop it owed its own store's close).
+  // Enabled in the modes row 251 is about (the push-timing mutants involve no other store, and an extra action only
+  // dilutes their random walks).
   action jsCloseOther = all {
+    Set("fix", "remote", "dropAllOnClose", "wrongStore").contains(mode),
     not(otherClosed), jsPost("closeOther"), otherClosed' = true,
     grant' = (if (mode == "dropAllOnClose" or mode == "wrongStore") false else grant),
     localOk' = localOk, notPlaced' = notPlaced, afterOwnRevoke' = afterOwnRevoke,
