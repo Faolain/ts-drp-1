@@ -22453,6 +22453,13 @@ async function republishRetained(
 						async (): Promise<
 							Readonly<{ kind: "paused"; ready: Promise<void> }> | Readonly<{ kind: "read"; value: T }>
 						> => {
+							// A FIFO job starts when its predecessor settles, and node:sqlite answers in
+							// the caller's task: without a turn here every queued read (a burst of
+							// targets, a broadcast whose sends resolve at once, or streams resumed
+							// together after a closing phase) ran in one host turn. Each read takes a
+							// host turn of its own, holding its FIFO place but no custody, and checks
+							// the phase after it (retained-replay-read-turns.qnt).
+							await yieldToHost();
 							const entered = registration.retainedReplayReadPhase;
 							// Close sets its phase synchronously before draining the FIFO. A
 							// queued turn must yield without taking custody or waiting in it.
@@ -29523,7 +29530,12 @@ export function queryV3RetainedHashes(handle: V3PlaneHandle, input: V3RetainedHa
 		registration,
 		() => {
 			const captured = captureRetainedHashQuery(input);
-			return () => queryRetainedHashPage(registration, captured);
+			// A retained read job takes a host turn of its own, as the replay reads do;
+			// the read rechecks the phase and the owner after it.
+			return async () => {
+				await yieldToHost();
+				return queryRetainedHashPage(registration, captured);
+			};
 		},
 		{
 			pool: "read-control",
@@ -29554,8 +29566,10 @@ export function requestV3RetainedRepair(
 						targetPeerId.length > MAX_TARGETED_REPLAY_PEER_ID_CHARS))
 			)
 				throw new TypeError("v3 retained repair target is invalid");
-			return () =>
-				withCurrentRetainedRead(registration, async ({ check }) => {
+			return async () => {
+				// Its own host turn, as every retained read job (retained-replay-read-turns.qnt).
+				await yieldToHost();
+				return withCurrentRetainedRead(registration, async ({ check }) => {
 					if (
 						targetPeerId !== undefined &&
 						(targetPeerId === registration.networkNode.peerId ||
@@ -29567,6 +29581,7 @@ export function requestV3RetainedRepair(
 					await check();
 					return ObjectFreeze({ kind: "scheduled" as const });
 				});
+			};
 		},
 		{
 			pool: "read-control",
