@@ -39,6 +39,17 @@
 //   memoPreGrant - (row 208) a pure read posted before the snapshot (its answer may predate the lock: a writer can
 //                  commit between it and the acquisition) is kept in the memo [localExact: stale game-thread read].
 //
+// Row 252 (revision seed): the worker brackets each pure read with the store connection's revision (SQLite
+// data_version, total_changes and schema_version, read before the read and after it settles; attached only when the
+// two are equal, so no connection committed while it read), and reads the same revision in a granted acquisition's
+// own turn, under the lock. A pure read answered ok BEFORE the acquisition whose revision equals the acquisition's
+// read exactly the state the hold froze (data_version moves on every other connection's commit, total_changes on every
+// own change), so the host seeds the new snapshot's memo with it. Here the revision is the file version ver; own-
+// connection commits are counted apart (ownVer) for the mutant.
+//   seedNoRevision - a pre-acquisition read seeds the memo without the revision comparison [localExact].
+//   ownBlind       - the revision misses own-connection commits (data_version alone: it moves only on OTHER
+//                    connections' commits), so an own write between the read and the lock goes unseen [localExact].
+//
 // Invariants:
 //   localExact  - every local answer equals the native answer at a valid placement.
 //   lockExcludes - (control) the file never changes while the worker holds the lock.
@@ -73,6 +84,13 @@ module durableHoldSnapshot {
   var memoVer: int
   var pureVer: int
   var pureGen: int
+  // Row 252: own-connection commits (ownVer), the in-flight read's revision, and the last ok pure read received
+  // (seen: its answer reflects seenVer, its revision seenRev).
+  var ownVer: int
+  var pureRev: int
+  var seen: bool
+  var seenVer: int
+  var seenRev: int
   // Observations.
   var bad: bool
   var localImages: int
@@ -85,7 +103,7 @@ module durableHoldSnapshot {
     deathToken' = -1, deathPoisoned' = false, posts' = 0, grant' = false, snap' = false, snapVer' = 0, snapTok' = -1,
     quiet' = false, pureInflight' = false, pureOk' = true, knowsDead' = false, bad' = false, localImages' = 0,
     localChecks' = 0, changedUnderLock' = false, gen' = 0, memo' = false, memoVer' = 0, pureVer' = 0, pureGen' = -1,
-    localReads' = 0,
+    localReads' = 0, ownVer' = 0, pureRev' = 0, seen' = false, seenVer' = 0, seenRev' = 0,
   }
   action init = initWith("fix")
   action initRemote = initWith("remote")
@@ -94,6 +112,8 @@ module durableHoldSnapshot {
   action initPureBlind = initWith("pureBlind")
   action initSplitHold = initWith("splitHold")
   action initMemoPreGrant = initWith("memoPreGrant")
+  action initSeedNoRevision = initWith("seedNoRevision")
+  action initOwnBlind = initWith("ownBlind")
 
   action keepFile = all {
     ver' = ver, held' = held, holdVer' = holdVer, token' = token, poisoned' = poisoned, dead' = dead,
@@ -103,7 +123,11 @@ module durableHoldSnapshot {
     posts' = posts, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
     pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepMemo, gen' = gen,
   }
-  action keepMemo = all { memo' = memo, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen }
+  action keepMemo = all { memo' = memo, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, keepSeed }
+  action keepSeed = all { ownVer' = ownVer, pureRev' = pureRev, seen' = seen, seenVer' = seenVer, seenRev' = seenRev }
+  // Row 252: the revision the worker reads at file version v with o own-connection commits (ownBlind: data_version
+  // alone, blind to own commits).
+  def revisionAt(v: int, o: int): int = if (mode == "ownBlind") v - o else v
   action keepObs = all {
     bad' = bad, localImages' = localImages, localChecks' = localChecks, localReads' = localReads,
     changedUnderLock' = changedUnderLock,
@@ -140,10 +164,15 @@ module durableHoldSnapshot {
       posts' = posts + 1, grant' = true,
       // The image read in the acquisition's turn fails on a poisoned store: no snapshot then.
       snap' = (mode != "remote" and not(poisoned)), snapVer' = ver, snapTok' = posts + 1, quiet' = true,
+      // Row 252: the new snapshot's memo is seeded with the last ok read received before the acquisition whose
+      // revision equals the revision read under the lock (seedNoRevision: whatever it is).
+      val seeds = mode != "remote" and not(poisoned) and seen and
+        (mode == "seedNoRevision" or seenRev == revisionAt(if (lead) ver + 1 else ver, ownVer))
+      all { memo' = seeds, memoVer' = if (seeds) seenVer else memoVer },
     },
     poisoned' = poisoned, dead' = dead, deathVer' = deathVer, deathToken' = deathToken, deathPoisoned' = deathPoisoned,
     mode' = mode, pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
-    gen' = gen + 1, memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
+    gen' = gen + 1, pureVer' = pureVer, pureGen' = pureGen, keepSeed,
   }
   // A pure read (readiness, readPage, ...): its reply arrives later; it poisons only when it answers a failure.
   action jsPureWith(ok: bool): bool = all {
@@ -157,6 +186,8 @@ module durableHoldSnapshot {
     // Row 208: the read's posting version, and its snapshot generation when the snapshot answered at the post.
     pureVer' = ver, pureGen' = if (grant and snap and quiet and not(knowsDead)) gen else -1,
     gen' = gen, memo' = memo, memoVer' = memoVer,
+    // Row 252: the read's bracketed revision (the model runs the read at its post, so no commit falls inside it).
+    pureRev' = revisionAt(ver, ownVer), ownVer' = ownVer, seen' = seen, seenVer' = seenVer, seenRev' = seenRev,
   }
   action jsPure = {
     nondet ok = Set(false, true).oneOf()
@@ -172,6 +203,9 @@ module durableHoldSnapshot {
     val record = pureOk and grant and snap and quiet and not(knowsDead) and (pureGen == gen or mode == "memoPreGrant")
     all { memo' = (memo or record), memoVer' = if (record) pureVer else memoVer },
     gen' = gen, pureVer' = pureVer, pureGen' = pureGen,
+    // Row 252: an ok reply is the host's latest seed candidate (its answer at pureVer, its revision pureRev).
+    seen' = (if (pureOk) true else seen), seenVer' = if (pureOk) pureVer else seenVer,
+    seenRev' = if (pureOk) pureRev else seenRev, ownVer' = ownVer, pureRev' = pureRev,
   }
   // Row 208: the same pure read again, answered from the memo while the snapshot answers.
   action jsPureLocal = all {
@@ -210,7 +244,7 @@ module durableHoldSnapshot {
       deathToken' = deathToken, deathPoisoned' = deathPoisoned,
       grant' = grant, pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
       // A re-armed snapshot starts an empty memo.
-      gen' = gen + 1, memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
+      gen' = gen + 1, memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, keepSeed,
     },
     mode' = mode,
   }
@@ -236,17 +270,27 @@ module durableHoldSnapshot {
     mode' = mode, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet, pureInflight' = pureInflight,
     pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
     memo' = (mode == "noReleaseDrop" and memo), memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, gen' = gen,
+    keepSeed,
   }
 
   // ---- Environment ----------------------------------------------------------------------------------------------
 
   // A writer (this process's own, after the hold, or a foreign connection) commits; never while the lock is held.
-  action writer = all {
+  // Row 252: own (the store's own connection: moves total_changes) or foreign (moves data_version).
+  action writerWith(own: bool): bool = all {
     not(held), ver' = ver + 1,
     changedUnderLock' = changedUnderLock,
     held' = held, holdVer' = holdVer, token' = token, poisoned' = poisoned, dead' = dead, deathVer' = deathVer,
     deathToken' = deathToken, deathPoisoned' = deathPoisoned,
-    mode' = mode, keepJs, bad' = bad, localImages' = localImages, localChecks' = localChecks, localReads' = localReads,
+    mode' = mode, bad' = bad, localImages' = localImages, localChecks' = localChecks, localReads' = localReads,
+    posts' = posts, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
+    pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, gen' = gen,
+    memo' = memo, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
+    ownVer' = if (own) ownVer + 1 else ownVer, pureRev' = pureRev, seen' = seen, seenVer' = seenVer, seenRev' = seenRev,
+  }
+  action writer = {
+    nondet own = Set(false, true).oneOf()
+    writerWith(own)
   }
   // The worker dies: SQLite releases the lock with the thread; nothing is posted after it.
   action die = all {
@@ -258,7 +302,7 @@ module durableHoldSnapshot {
     dead, not(knowsDead), knowsDead' = true, grant' = false, snap' = false,
     mode' = mode, keepFile, posts' = posts, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
     pureInflight' = pureInflight, pureOk' = pureOk, keepObs,
-    memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, gen' = gen,
+    memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, gen' = gen, keepSeed,
   }
   action stutter = all { mode' = mode, keepFile, keepJs, keepObs }
 
@@ -291,6 +335,17 @@ module durableHoldSnapshot {
     .expect(not(memo) and safety)
   run memoPreGrantStaleTest = initWith("memoPreGrant").then(jsPureWith(true)).then(writer).then(jsAcquire)
     .then(jsPureReply).then(jsPureLocal).expect(not(localExact))
+  // Row 252.
+  run seedHitTest = initWith("fix").then(jsPureWith(true)).then(jsPureReply).then(jsAcquire).then(jsPureLocal)
+    .expect(localReads == 1 and posts == 2 and safety)
+  run seedAfterWriterNotKeptTest = initWith("fix").then(jsPureWith(true)).then(jsPureReply).then(writerWith(true))
+    .then(jsAcquire).expect(not(memo) and safety)
+  run seedNoRevisionStaleTest = initWith("seedNoRevision").then(jsPureWith(true)).then(jsPureReply)
+    .then(writerWith(false)).then(jsAcquire).then(jsPureLocal).expect(not(localExact))
+  run ownBlindStaleTest = initWith("ownBlind").then(jsPureWith(true)).then(jsPureReply).then(writerWith(true))
+    .then(jsAcquire).then(jsPureLocal).expect(not(localExact))
+  run ownBlindForeignSeenTest = initWith("ownBlind").then(jsPureWith(true)).then(jsPureReply).then(writerWith(false))
+    .then(jsAcquire).expect(not(memo) and safety)
   run noReleaseDropStaleTest = initWith("noReleaseDrop").then(jsAcquire).then(jsRelease).then(writer).then(jsImage)
     .expect(not(localExact))
 }

@@ -13258,7 +13258,12 @@
 						"memoHitTest",
 						"preGrantNotKeptTest",
 						"memoPreGrantStaleTest",
-						"noReleaseDropStaleTest"
+						"noReleaseDropStaleTest",
+						"seedHitTest",
+						"seedAfterWriterNotKeptTest",
+						"seedNoRevisionStaleTest",
+						"ownBlindStaleTest",
+						"ownBlindForeignSeenTest"
 					],
 					"checks": [
 						{
@@ -13274,7 +13279,7 @@
 								"localReadWitness"
 							],
 							"maxSteps": 12,
-							"claim": "rows 204 and 208: under a granted hold the retirement image read in the acquisition's worker turn, the probe's checkCurrent and (row 208) a repeated pure read kept from an ok reply posted under the snapshot, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot)"
+							"claim": "rows 204 and 208: under a granted hold the retirement image read in the acquisition's worker turn, the probe's checkCurrent and (row 208) a repeated pure read kept from an ok reply posted under the snapshot, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot); row 252: a pure read answered ok before a granted acquisition seeds the new snapshot's memo only when its bracketed store revision equals the revision read under the lock (no connection committed in between)"
 						},
 						{
 							"kind": "hold",
@@ -13329,6 +13334,24 @@
 							],
 							"maxSteps": 12,
 							"claim": "row 208: a pure read posted before the snapshot (outside the held transaction) kept in the hold's read memo: a writer commits between it and the lock, a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initSeedNoRevision",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 252 without the revision comparison: a read before a writer's commit seeds the hold's memo, a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnBlind",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 252 with a revision blind to own-connection commits (data_version alone): an own write between the read and the lock seeds a stale read"
 						},
 						{
 							"kind": "verify",
