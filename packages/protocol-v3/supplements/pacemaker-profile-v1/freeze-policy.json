@@ -22,6 +22,6 @@
 		"packages/protocol-v3/supplements/pacemaker-profile-v1/vectors.json": "09086c6019e336452080e02035a09893e5445fa3dff171c0fe29ba62ab9d6336",
 		".github/workflows/protocol-v3-pacemaker-profile.yml": "43a50936f950aeb63bfe20b6078bc0f16e52b76c3a609518eea7c97d9e0fa03f",
 		"tests/phase-5d-pacemaker-law-red.test.ts": "2cf0636e4a02593e631e7d2612c164433a4cecc2b496f813482fff8fa65791d5",
-		"tests/fixtures/phase-5d-v3/pacemaker-law-contract.json": "c5b2f711e206cb111c7115340560918dd754b7cd4e42abb2d930bbc2d494b822"
+		"tests/fixtures/phase-5d-v3/pacemaker-law-contract.json": "21e592977737e1a026a07ac3e1a67c62bd2f4e4645bd43d93447b5586cbf0982"
 	}
 }
