@@ -104,6 +104,23 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(room.match(/maintainCreatorRecipientRecoveryPool\(/gu)?.length).toBe(1);
 	});
 
+	it("reconciles each received-turnover pass with the registration trust that binds its hold (decision row 233)", () => {
+		const data = readFileSync(new URL("internal/creator-closed-rollback-data.ts", root), "utf8");
+		const pass = adoption.slice(adoption.indexOf("async function runReceivedRecoveryTurnoverPassScoped("));
+		const passBody = pass.slice(0, pass.indexOf("\n}\n"));
+		// The same capability resolves the sealed hold and goes to the reconciliation.
+		expect(passBody).toContain("currentTrust: source.currentTrust});");
+		expect(passBody).toContain("input.settle === true, source.currentTrust);");
+		const received = data.slice(data.indexOf("export async function reconcileCreatorReceivedSnapshotRecoveryRoles("));
+		const receivedBody = received.slice(0, received.indexOf("\n}\n"));
+		expect(receivedBody).toContain("currentTrust, undefined, true))");
+		// The received pass stays the recipient for retention although it supplies a trust.
+		expect(data).toContain(
+			'const retentionRole = currentTrust === undefined || drainSuppressedJournalPrefixes ? "recipient" as const : "creator" as const;'
+		);
+		expect(data.match(/currentTrust === undefined \? "recipient"/gu)).toBeNull();
+	});
+
 	it("keeps install-path cuts bound to the same owners", () => {
 		// Hot handoff resumes publication only over the same original store and scope.
 		const handoff = live.slice(live.indexOf("registration.hotPredecessor = new WeakRefConstructor(existing);"));
