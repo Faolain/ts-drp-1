@@ -1453,7 +1453,7 @@ class NodeIssuanceImplementation {
 			if (captured.objectId !== enrolled.input.objectId || captured.limits.maxRows !== enrolled.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrolled.input.limits.maxBytes ||
 				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
-				!issuanceRetirementBytesEqual(encodeCanonical(observation), enrolled.exactValueBytes) ||
+				!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), enrolled.exactValueBytes) ||
 				this.#censusEnrollment !== basis || this.#censusLease !== lease || lease.releasing ||
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
