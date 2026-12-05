@@ -494,13 +494,13 @@ module durableOffThread {
 // Assumption (the base's own): no holder awaits a later journal writer before it releases. A nested
 // acquisition on the base was refused at once by the owner's single slot, so no shipped path does it.
 // Encoding (for Apalache; the semantics are those of 970a51148's list/set version): every set over writer ids is a
-// fixed-domain int -> bool map (hold, releasing, journal); the worker's inbox and its parked queue are tickets
-// (msgT: when the id's one outstanding message was posted; parkT: when it parked, 0 = not parked) taken from one
-// counter, so "the head" is the live id with the smallest ticket and no list is kept. Each id has at most one
-// outstanding message (a room flow awaits each reply before its next journal call), so one ticket per id is
-// exact. The granted/arrived lists are replaced by carried tickets (arrT, grantT) and one carried flag
-// (obs.overtook: a grant while an earlier arrival was still ungranted), which is exactly "granted is a prefix of
-// arrived". singleHolder and noSelfWait are straight-line expressions over the four acquirers; nothing folds and
+// fixed-domain int -> bool map (hold, releasing, journal); the worker's inbox and its parked queue are consecutive
+// sequence numbers (msgT: the id's one outstanding message, numbered by n.sent; parkT: its place in the parked
+// queue, numbered by n.parkIn, 0 = not parked), so the head is the id numbered one past what was taken (n.taken,
+// n.parkOut) and no list or minimum is kept. Each id has at most one outstanding message (a room flow awaits each
+// reply before its next journal call), so one number per id is exact. The granted/arrived lists are replaced by
+// arrival and grant numbers (arrT by n.arr, grantT by n.grant) and one carried flag (obs.overtook: the k-th grant
+// is not the k-th arrival), which is exactly "granted is a prefix of arrived". singleHolder and noSelfWait are straight-line expressions over the four acquirers; nothing folds and
 // no invariant quantifies.
 module durableOffThreadInterleave {
   pure val FLOWS = Set(1, 2)       // reservation flows
@@ -515,11 +515,11 @@ module durableOffThreadInterleave {
   var hold: int -> bool          // the worker's native reservation holders (ACQS)
   var releasing: int -> bool     // release message taken, native ROLLBACK not yet run (ACQS)
   var msg: int -> str            // the id's outstanding message to the worker ("" none): acq, app, chk, rel
-  var msgT: int -> int           // its post ticket
-  var parkT: int -> int          // parked behind a holder: its arrival ticket (0 = not parked)
-  var arrT: int -> int           // when the worker took the id's acq/app (0 = not arrived)
-  var grantT: int -> int         // when it was granted (0 = not granted)
-  var tick: int
+  var msgT: int -> int           // its send number (n.sent)
+  var parkT: int -> int          // parked behind a holder: its place in the parked queue (n.parkIn; 0 = not parked)
+  var arrT: int -> int           // the id's arrival number at the worker (n.arr; 0 = not arrived)
+  var grantT: int -> int         // its grant number (n.grant; 0 = not granted)
+  var n: { sent: int, taken: int, arr: int, parkIn: int, parkOut: int, grant: int }  // sequence counters
   var journal: int -> bool       // committed appends (APPENDS)
   var foreignDone: bool          // another process committed
   var phase: int -> str          // JS-side state per writer id
@@ -539,7 +539,8 @@ module durableOffThreadInterleave {
     mode' = m,
     hold' = ACQS.mapBy(_ => false), releasing' = ACQS.mapBy(_ => false),
     msg' = IDS.mapBy(_ => ""), msgT' = IDS.mapBy(_ => 0), parkT' = IDS.mapBy(_ => 0),
-    arrT' = IDS.mapBy(_ => 0), grantT' = IDS.mapBy(_ => 0), tick' = 0,
+    arrT' = IDS.mapBy(_ => 0), grantT' = IDS.mapBy(_ => 0),
+    n' = { sent: 0, taken: 0, arr: 0, parkIn: 0, parkOut: 0, grant: 0 },
     journal' = APPENDS.mapBy(_ => false), foreignDone' = false,
     phase' = IDS.mapBy(_ => "idle"),
     reply' = IDS.mapBy(_ => ""),
@@ -565,10 +566,9 @@ module durableOffThreadInterleave {
   val anyHolder = hold.get(1) or hold.get(2) or hold.get(21) or hold.get(22)
   val anyParked = parkT.get(1) > 0 or parkT.get(2) > 0 or parkT.get(11) > 0 or parkT.get(12) > 0 or parkT.get(21) > 0 or
     parkT.get(22) > 0
-  // An id that arrived before i and is not granted (parked, or refused/expired after arriving): granting i now
-  // breaks arrival order.
-  def earlierUngranted(i: int): bool =
-    IDS.exists(j => j != i and arrT.get(j) > 0 and arrT.get(j) < arrT.get(i) and grantT.get(j) == 0)
+  // Granting i now breaks arrival order: it is not the next arrival in grant order (an earlier arrival is parked,
+  // or was refused/expired after arriving).
+  def outOfOrder(i: int): bool = arrT.get(i) != n.grant + 1
 
   // Unchanged-variable groups.
   action keepWorker: bool = all {
@@ -581,7 +581,7 @@ module durableOffThreadInterleave {
   action inlineHold(f: int, nested: bool): bool = all {
     mode == "inline", phase.get(f) == "idle", not(anyHolder),
     phase' = (if (nested) phase.set(f, "done").set(f + 20, "done") else phase.set(f, "done")),
-    arrT' = arrT.set(f, tick + 1), grantT' = grantT.set(f, tick + 1), tick' = tick + 1,
+    arrT' = arrT.set(f, n.arr + 1), grantT' = grantT.set(f, n.grant + 1), n' = n.with("arr", n.arr + 1).with("grant", n.grant + 1),
     hold' = hold, releasing' = releasing, parkT' = parkT, journal' = journal, foreignDone' = foreignDone,
     msg' = msg, msgT' = msgT,
     reply' = reply, foreignSince' = foreignSince, obs' = (if (nested) obs.with("nestedBusy", true) else obs), mode' = mode,
@@ -590,7 +590,7 @@ module durableOffThreadInterleave {
     mode == "inline", phase.get(a) == "idle", not(anyHolder),
     phase' = phase.set(a, "done"),
     journal' = journal.set(a, true),
-    arrT' = arrT.set(a, tick + 1), grantT' = grantT.set(a, tick + 1), tick' = tick + 1,
+    arrT' = arrT.set(a, n.arr + 1), grantT' = grantT.set(a, n.grant + 1), n' = n.with("arr", n.arr + 1).with("grant", n.grant + 1),
     hold' = hold, releasing' = releasing, parkT' = parkT, foreignDone' = foreignDone, msg' = msg, msgT' = msgT,
     foreignSince' = FLOWS.mapBy(f => foreignSince.get(f) or hold.get(f)),
     reply' = reply, obs' = obs, mode' = mode,
@@ -598,7 +598,7 @@ module durableOffThreadInterleave {
 
   // ---- JS thread: every journal await is a hop ----------------------------------------------------
   action post(i: int, k: str, nextPhase: str): bool = all {
-    msg' = msg.set(i, k), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
+    msg' = msg.set(i, k), msgT' = msgT.set(i, n.sent + 1), n' = n.with("sent", n.sent + 1),
     phase' = phase.set(i, nextPhase),
     keepWorker,
     reply' = reply, foreignSince' = foreignSince, obs' = obs, mode' = mode,
@@ -612,7 +612,7 @@ module durableOffThreadInterleave {
     if (borrows(mode, n)) all {
       // The borrowed view runs under the parent's native hold; its release leaves that hold to the parent.
       phase' = phase.set(n, "done"), obs' = obs.with("borrowed", true),
-      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, reply' = reply, foreignSince' = foreignSince, mode' = mode,
+      keepWorker, msg' = msg, msgT' = msgT, n' = n, reply' = reply, foreignSince' = foreignSince, mode' = mode,
     } else post(n, "acq", "acqWait"),
   }
 
@@ -625,32 +625,33 @@ module durableOffThreadInterleave {
     if (r == "busy") all {
       phase' = phase.set(i, "done"), reply' = rest,
       obs' = if (isFlow(i)) obs.with("busy", true) else if (NESTED.contains(i)) obs.with("nestedBusy", true) else obs.with("appendBusy", true),
-      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, foreignSince' = foreignSince, mode' = mode,
+      keepWorker, msg' = msg, msgT' = msgT, n' = n, foreignSince' = foreignSince, mode' = mode,
     } else if (p == "acqWait") all {
-      msg' = msg.set(i, "chk"), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
+      msg' = msg.set(i, "chk"), msgT' = msgT.set(i, n.sent + 1), n' = n.with("sent", n.sent + 1),
       phase' = phase.set(i, "chkWait"), reply' = rest,
       keepWorker, foreignSince' = foreignSince, obs' = obs, mode' = mode,
     } else if (p == "chkWait") all {
       not(isFlow(i)) or phase.get(i + 20) != "acqWait",
-      msg' = msg.set(i, "rel"), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
+      msg' = msg.set(i, "rel"), msgT' = msgT.set(i, n.sent + 1), n' = n.with("sent", n.sent + 1),
       phase' = phase.set(i, "relWait"), reply' = rest,
       keepWorker, foreignSince' = foreignSince, obs' = (if (r == "lost") obs.with("lost", true) else obs), mode' = mode,
     } else all {
       phase' = phase.set(i, "done"), reply' = rest,
-      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, foreignSince' = foreignSince, obs' = obs, mode' = mode,
+      keepWorker, msg' = msg, msgT' = msgT, n' = n, foreignSince' = foreignSince, obs' = obs, mode' = mode,
     },
   }
 
   // ---- durable worker: messages in arrival order --------------------------------------------------
-  // The inbox head: the outstanding message with the smallest post ticket.
-  def inboxHead(i: int): bool = msg.get(i) != "" and IDS.forall(j => msg.get(j) == "" or msgT.get(j) >= msgT.get(i))
-  // The parked queue's head: the parked id with the smallest arrival ticket.
-  def parkedHead(i: int): bool = parkT.get(i) > 0 and IDS.forall(j => parkT.get(j) == 0 or parkT.get(j) >= parkT.get(i))
+  // The inbox head: the outstanding message numbered one past the last one taken.
+  def inboxHead(i: int): bool = msg.get(i) != "" and msgT.get(i) == n.taken + 1
+  // The parked queue's head: the parked id numbered one past the last one that left the queue.
+  def parkedHead(i: int): bool = parkT.get(i) > 0 and parkT.get(i) == n.parkOut + 1
 
   action wReceive(i: int): bool = all {
     inboxHead(i),
     val k = msg.get(i)
-    val t = tick + 1
+    val nt = n.with("taken", n.taken + 1)
+    val na = nt.with("arr", n.arr + 1)
     val waiting = anyHolder or anyParked
     all {
       msg' = msg.set(i, ""), msgT' = msgT,
@@ -658,42 +659,44 @@ module durableOffThreadInterleave {
         if (mode == "fifoOwned" and NESTED.contains(i) and hold.get(parentOf(i))) all {
           // The holder's own nested acquisition: refused at once, as the owner's single slot did (needs the flow).
           // It never joins the queue, so it is not an arrival the order property waits for.
-          keepWorker, tick' = tick, reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
+          keepWorker, n' = nt, reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
         } else if (queued(mode) and waiting) all {
-          parkT' = parkT.set(i, t), arrT' = arrT.set(i, t), tick' = t,
+          parkT' = parkT.set(i, n.parkIn + 1), arrT' = arrT.set(i, n.arr + 1), n' = na.with("parkIn", n.parkIn + 1),
           hold' = hold, releasing' = releasing, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
           // A nested acquisition parked behind its own parent's hold waits forever (noSelfWait).
           reply' = reply, foreignSince' = foreignSince, obs' = obs,
         } else if (anyHolder) all {
           // busy: the owner's single slot refuses at once.
-          arrT' = arrT.set(i, t), tick' = t,
+          arrT' = arrT.set(i, n.arr + 1), n' = na,
           hold' = hold, releasing' = releasing, parkT' = parkT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
           reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
         } else all {
-          hold' = hold.set(i, true), arrT' = arrT.set(i, t), grantT' = grantT.set(i, t), tick' = t,
+          hold' = hold.set(i, true), arrT' = arrT.set(i, n.arr + 1), grantT' = grantT.set(i, n.grant + 1),
+          n' = na.with("grant", n.grant + 1),
           releasing' = releasing, parkT' = parkT, journal' = journal, foreignDone' = foreignDone,
-          reply' = reply.set(i, "ok"), obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+          reply' = reply.set(i, "ok"), obs' = (if (n.arr != n.grant) obs.with("overtook", true) else obs),
           foreignSince' = (if (isFlow(i)) foreignSince.set(i, false) else foreignSince),
         }
       ) else if (k == "app") (
         if (gatedWrites(mode) and waiting) all {
-          parkT' = parkT.set(i, t), arrT' = arrT.set(i, t), tick' = t,
+          parkT' = parkT.set(i, n.parkIn + 1), arrT' = arrT.set(i, n.arr + 1), n' = na.with("parkIn", n.parkIn + 1),
           hold' = hold, releasing' = releasing, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
           reply' = reply, obs' = obs, foreignSince' = foreignSince,
         } else if (anyHolder) all {
           // The store connection's BEGIN IMMEDIATE meets this thread's own reservation: the busy handler
           // sleeps the worker for busy_timeout (nothing else runs, so the holder cannot release), then fails.
-          arrT' = arrT.set(i, t), tick' = t,
+          arrT' = arrT.set(i, n.arr + 1), n' = na,
           hold' = hold, releasing' = releasing, parkT' = parkT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
           reply' = reply.set(i, "busy"), obs' = obs.with("slept", true), foreignSince' = foreignSince,
         } else all {
-          journal' = journal.set(i, true), arrT' = arrT.set(i, t), grantT' = grantT.set(i, t), tick' = t,
+          journal' = journal.set(i, true), arrT' = arrT.set(i, n.arr + 1), grantT' = grantT.set(i, n.grant + 1),
+          n' = na.with("grant", n.grant + 1),
           hold' = hold, releasing' = releasing, parkT' = parkT, foreignDone' = foreignDone,
-          reply' = reply.set(i, "ok"), obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+          reply' = reply.set(i, "ok"), obs' = (if (n.arr != n.grant) obs.with("overtook", true) else obs),
           foreignSince' = foreignSince,
         }
       ) else if (k == "chk") all {
-        keepWorker, tick' = tick,
+        keepWorker, n' = nt,
         reply' = reply.set(i, if (isAcq(i) and hold.get(i) and not(releasing.get(i))) "ok" else "lost"),
         obs' = (if (isFlow(i) and hold.get(i) and foreignSince.get(i)) obs.with("torn", true) else obs),
         foreignSince' = foreignSince,
@@ -701,7 +704,7 @@ module durableOffThreadInterleave {
         // rel: the release message; its native ROLLBACK is the next worker step (wRollback).
         releasing' = releasing.set(i, true),
         hold' = hold, parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
-        tick' = tick, reply' = reply, obs' = obs, foreignSince' = foreignSince,
+        n' = nt, reply' = reply, obs' = obs, foreignSince' = foreignSince,
       },
     },
     phase' = phase, mode' = mode,
@@ -711,7 +714,7 @@ module durableOffThreadInterleave {
     releasing.get(f),
     releasing' = releasing.set(f, false), hold' = hold.set(f, false),
     parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
-    msg' = msg, msgT' = msgT, tick' = tick,
+    msg' = msg, msgT' = msgT, n' = n,
     reply' = reply.set(f, "ok"),
     phase' = phase, obs' = obs, foreignSince' = foreignSince, mode' = mode,
   }
@@ -724,13 +727,13 @@ module durableOffThreadInterleave {
       (not(hold.get(1)) or releasing.get(1)) and (not(hold.get(2)) or releasing.get(2)) and
       (not(hold.get(21)) or releasing.get(21)) and (not(hold.get(22)) or releasing.get(22))
     else not(anyHolder),
-    val t = tick + 1
     all {
-      parkT' = parkT.set(i, 0), grantT' = grantT.set(i, t), tick' = t,
+      parkT' = parkT.set(i, 0), grantT' = grantT.set(i, n.grant + 1),
+      n' = n.with("parkOut", n.parkOut + 1).with("grant", n.grant + 1),
       if (isAcq(i)) all { hold' = hold.set(i, true), journal' = journal }
       else all { hold' = hold, journal' = journal.set(i, true) },
       foreignSince' = (if (isFlow(i)) foreignSince.set(i, false) else foreignSince),
-      obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+      obs' = (if (outOfOrder(i)) obs.with("overtook", true) else obs),
     },
     reply' = reply.set(i, "ok"),
     releasing' = releasing, arrT' = arrT, foreignDone' = foreignDone, msg' = msg, msgT' = msgT,
@@ -744,7 +747,7 @@ module durableOffThreadInterleave {
     parkT' = parkT.set(i, 0),
     reply' = reply.set(i, "busy"),
     hold' = hold, releasing' = releasing, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
-    msg' = msg, msgT' = msgT, tick' = tick,
+    msg' = msg, msgT' = msgT, n' = n.with("parkOut", n.parkOut + 1),
     phase' = phase, obs' = (if (NESTED.contains(i)) obs.with("nestedLate", true) else obs), foreignSince' = foreignSince,
     mode' = mode,
   }
@@ -755,7 +758,7 @@ module durableOffThreadInterleave {
     foreignDone' = true,
     foreignSince' = FLOWS.mapBy(f => true),
     hold' = hold, releasing' = releasing, parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal,
-    msg' = msg, msgT' = msgT, tick' = tick,
+    msg' = msg, msgT' = msgT, n' = n,
     phase' = phase, reply' = reply, obs' = obs, mode' = mode,
   }
 
@@ -788,7 +791,7 @@ module durableOffThreadInterleave {
   val allDoneWitness = allDone and journal.get(11) and journal.get(12)
 
   // ---- runs ----------------------------------------------------------------------------------------
-  // The worker's inbox head and the parked head are the smallest tickets; the runs name the id that is the head.
+  // The runs name the id that is the inbox head or the parked head at each worker step.
   // Two flows whose holds overlap in time: the first-built worker refuses the second.
   run busySecondFlowRefusedTest = initBusy.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(flowStart(2))
     .then(wReceive(1)).then(wReceive(2)).then(handle(2)).expect(not(noRoomBusy) and singleHolder)
