@@ -14,7 +14,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { createSqliteAheDurableStore } from "../src/index.js";
 import type * as Revision from "../src/internal/sqlite-revision.js";
+import { RevisionReadMemo } from "../src/internal/sqlite-revision.js";
 
 // Delta OQ2b debug mode (coordinator decision B, 2026-12-03): with TS_DRP_REVISION_CROSS_CHECK=1 every
 // revision-proven answer is cross-checked by the whole read it replaces and refuses on divergence. A sound
@@ -32,9 +34,6 @@ vi.mock("../src/internal/sqlite-revision.js", async (importOriginal) => {
 			state.frozen ? "frozen-revision" : actual.connectionRevision(database),
 	};
 });
-
-const { createSqliteAheDurableStore } = await import("../src/index.js");
-const { RevisionReadMemo } = await import("../src/internal/sqlite-revision.js");
 
 type Result<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: string; cause?: unknown }>;
 type Store = AheDurableStore & {

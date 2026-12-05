@@ -92,7 +92,7 @@ async function nativeIssue(store: DurableIssuanceStore, issueScope: DurableIssue
 	const census = await maintenance.readBoundedRecoveryCensus!({ objectId: issueScope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
 	const expected = {
 		expectedIssuanceImageDigest: census.image.imageDigest,
-		expectedIssuanceControlBytes: census.control === null ? null : encodeIssuanceRetirementControl(census.control),
+		expectedIssuanceControlBytes: census.control == null ? null : encodeIssuanceRetirementControl(census.control),
 	};
 	const commit = await store.transactIssue(issueScope, async (sequence, admission) => {
 		const fixture = d109bCommit(issueScope, sequence, epoch);

@@ -60,6 +60,13 @@ function must<T>(result: StoreResult<T> | Readonly<{ ok: false }> | Readonly<{ o
 	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
 	return result.value;
 }
+/**
+ * For the journal results that carry their fields beside `ok` instead of in `value` (install).
+ * @param result - The journal result; throws unless it is ok.
+ */
+function mustOk(result: Readonly<{ ok: boolean }>): void {
+	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
+}
 
 let fixtureSeed = 0;
 async function fixture() {
@@ -234,7 +241,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			const current = anchorMaterial(0),
 				selector = { objectId: current.scope.objectId };
 			if (!store.readRetirementImage || !store.acquireRetirementControl) throw new Error("journal retirement unavailable");
-			must(await store.installGenesis(current.install));
+			mustOk(await store.installGenesis(current.install));
 			const born = must(await store.acquireRetirementControl(selector));
 			await born.release();
 			const first = must(await store.readRetirementImage(selector));
