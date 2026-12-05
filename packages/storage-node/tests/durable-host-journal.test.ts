@@ -529,7 +529,9 @@ describe("row 260: a retirement control read's release takes no round trip; ever
 			const control = between.control;
 			await between.release();
 			// A foreign connection on this thread commits a changed control (no durable call is posted).
-			const foreign = new DatabaseSync(join(root, store === inline ? "inline.sqlite" : "remote.sqlite"));
+			const foreign = new DatabaseSync(
+				join(root, `${store === inline ? "inline" : "remote"}.sqlite.drp-live-journal-v1.sqlite`)
+			);
 			try {
 				foreign
 					.prepare("UPDATE retirement_controls SET record=? WHERE object_id=?")
