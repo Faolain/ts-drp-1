@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterAll, describe, expect, test } from "vitest";
 
+import { encodeCanonical } from "@ts-drp/canonical";
+import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
+
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import {
@@ -307,6 +310,48 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		expect((await durableHostStatistics()).calls - s3.calls).toBe(1);
 		must(await remote.appendAccepted(append(1)));
 		expect(await remote.readiness({ scope })).not.toEqual(first);
+		await remote.close();
+	});
+});
+
+describe("row 208: the closed-membership image read and its CAS record are one durable operation", () => {
+	// Model: packages/storage-node/formal/durable-membership-cas.qnt (casHolds, fresh; noCas and early violate).
+	test("one round trip, answering as the inline store's image read then CAS record", async () => {
+		const root = await directory("membership-cas");
+		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+		const remote = await roomJournal(root, "room", "create");
+		const fused = (remote as unknown as { recordClosedMembershipAtImage?: (input: unknown) => Promise<unknown> })
+			.recordClosedMembershipAtImage;
+		expect(typeof fused).toBe("function");
+		const results: unknown[][] = [[], []];
+		for (const [index, store] of [inline, remote].entries()) {
+			must(await store.installGenesis(material.install));
+			must(await store.appendAccepted(append(0)));
+			for (const round of [0, 1]) {
+				const input = {
+					scope: material.scope,
+					exactCanonicalMembershipBytes: encodeCanonical({ kind: "row-208-test", round }),
+				};
+				if (store === inline) {
+					const image = must(await store.readRetirementImage(selector));
+					const recorded = await store.recordClosedMembership!({
+						...input,
+						expectedNativeImage: {
+							imageDigest: image.image.imageDigest,
+							controlBytes: image.control === null ? null : encodeJournalRetirementControl(image.control),
+						},
+					});
+					results[index]!.push({ image: { ok: true }, recorded });
+				} else {
+					const before = await durableHostStatistics();
+					results[index]!.push(await fused!.call(remote, { objectId: selector.objectId, ...input }));
+					expect((await durableHostStatistics()).calls - before.calls).toBe(1);
+				}
+				results[index]!.push(must(await store.readRetirementImage(selector)).image.imageDigest);
+			}
+		}
+		expect(results[1]).toEqual(results[0]);
+		await inline.close();
 		await remote.close();
 	});
 });

@@ -216,7 +216,7 @@ import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/cre
 import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
-	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
+	rewriteCreatorCloseMembershipWitnesses, recordClosedMembershipAtCurrentImage } from "./internal/creator-close-membership.js";
 import { encodeReceivedCloseMembership, openReceivedCloseMembership, verifyReceivedClosedJournalAuthority,
 	type ReceivedCloseAuthorityRecords } from "./internal/creator-received-close-membership.js";
 import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
@@ -26723,15 +26723,14 @@ async function recordCreatorReceivedClosedMembership(
 			exactCanonicalMembershipBytes: membershipBytes, exactCanonicalCutValueBytes: cutBytes,
 			...receivedAuthority,
 		});
-		const before = await journal.readRetirementImage({ objectId: scope.objectId });
-		if (!before.ok || !available()) return false;
-		const recorded = await journal.recordClosedMembership({
-			scope,
-			exactCanonicalMembershipBytes: membershipBytes,
-			expectedNativeImage: { imageDigest: before.value.image.imageDigest,
-				controlBytes: before.value.control === null ? null : encodeJournalRetirementControl(before.value.control) },
+		// Row 208: the image read and the CAS record on exactly that image as one durable operation (a stop observed
+		// after it is the schedule where the stop arrived during the record).
+		const membershipAt = await recordClosedMembershipAtCurrentImage(journal, scope.objectId, {
+			scope, exactCanonicalMembershipBytes: membershipBytes,
 		});
-		if (!recorded.ok || !available()) return false;
+		if (!membershipAt.image.ok || !available()) return false;
+		const recorded = membershipAt.recorded;
+		if (recorded === undefined || !recorded.ok || !available()) return false;
 		return ObjectFreeze({registration, payload, authorization, graphVersion,
 			exactCanonicalCutValueBytes: cutBytes, exactCanonicalReceivedMembershipBytes: membershipBytes, members: memberDigests});
 	} catch {

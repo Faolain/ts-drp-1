@@ -1,9 +1,58 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { buildMerkleTree, inclusionProof, verifyInclusion, type CloseSetHistoryCommitment } from "@ts-drp/compaction";
-import { LIVE_JOURNAL_RETIREMENT_LIMITS, type LiveJournalScope } from "@ts-drp/live-journal";
+import {
+	type DurableLiveJournalStore,
+	encodeJournalRetirementControl,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	type LiveJournalScope,
+} from "@ts-drp/live-journal";
 import { openReceivedCloseMembership, RECEIVED_CLOSE_MEMBERSHIP_KIND } from "./creator-received-close-membership.js";
 
 export const CREATOR_CLOSE_MEMBERSHIP_KIND = "creator-close-membership-1" as const;
+
+const ReflectApplyMembership = Reflect.apply;
+const ObjectFreezeMembership = Object.freeze;
+type MembershipImageResult = Awaited<ReturnType<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>>;
+type MembershipRecordResult = Awaited<ReturnType<NonNullable<DurableLiveJournalStore["recordClosedMembership"]>>>;
+/** The image read's outcome (its failure as answered) and, when it answered ok, the CAS record's. */
+export type ClosedMembershipAtImage = Readonly<{
+	image: Readonly<{ ok: true }> | Extract<MembershipImageResult, { ok: false }>;
+	recorded?: MembershipRecordResult;
+}>;
+
+/**
+ * Row 208 (formal/durable-membership-cas.qnt): reads the journal's retirement image and records the closed membership
+ * with recordClosedMembership's CAS on exactly that image (its digest and its control's canonical bytes). A durable
+ * store that offers `recordClosedMembershipAtImage` (the durable worker's journal mirror) runs both as one durable
+ * operation: the record is the read's continuation, still ordered behind the store's writers and still carrying the
+ * CAS, so a writer between the two is refused as before; nothing of this thread ran between them in either form.
+ * @param journal - The journal store (both members present).
+ * @param objectId - The room object.
+ * @param input - The record's scope and exact membership bytes.
+ * @returns Both outcomes.
+ */
+export async function recordClosedMembershipAtCurrentImage(
+	journal: DurableLiveJournalStore,
+	objectId: string,
+	input: Readonly<{ scope: LiveJournalScope; exactCanonicalMembershipBytes: Uint8Array }>
+): Promise<ClosedMembershipAtImage> {
+	const fused = (journal as unknown as { recordClosedMembershipAtImage?: unknown }).recordClosedMembershipAtImage;
+	if (typeof fused === "function")
+		return (await ReflectApplyMembership(fused, journal, [
+			ObjectFreezeMembership({ objectId, scope: input.scope, exactCanonicalMembershipBytes: input.exactCanonicalMembershipBytes }),
+		])) as ClosedMembershipAtImage;
+	const image = await journal.readRetirementImage!({ objectId });
+	if (!image.ok) return ObjectFreezeMembership({ image });
+	const recorded = await journal.recordClosedMembership!({
+		scope: input.scope,
+		exactCanonicalMembershipBytes: input.exactCanonicalMembershipBytes,
+		expectedNativeImage: {
+			imageDigest: image.value.image.imageDigest,
+			controlBytes: image.value.control === null ? null : encodeJournalRetirementControl(image.value.control),
+		},
+	});
+	return ObjectFreezeMembership({ image: ObjectFreezeMembership({ ok: true as const }), recorded });
+}
 export const CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
 /** The original full-PRE membership schema. Resource slots do not commit a
  * close set, verify original signatures, or authorize journal retirement. */

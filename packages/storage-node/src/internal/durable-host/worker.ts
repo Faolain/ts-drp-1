@@ -15,6 +15,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
+import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
+
 import { decodeImage, encodeImage, type Image } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
@@ -45,6 +47,7 @@ type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 const TURN_METHODS = new Set([
 	"readPage",
 	"readReplay",
+	"recordClosedMembershipAtImage",
 	"readClosedMembership",
 	"readRetirementImage",
 	"acquireRetirementControl",
@@ -279,6 +282,38 @@ async function readReplay(store: JournalFacade, input: unknown): Promise<unknown
 }
 
 /**
+ * Row 208 (formal/durable-membership-cas.qnt): the retirement image read, then, when it answered ok, the store's
+ * ordered recordClosedMembership with the expected image derived from that answer alone (its digest and its control's
+ * canonical bytes), as the JS sites compute it. The record still waits in the writer FIFO and still carries the CAS,
+ * so a writer between the two is refused exactly as in the two-call form; only the JS turn between them (in which the
+ * sites run nothing) is gone.
+ * @param store - The journal store (its own image reader).
+ * @param record - The FIFO-ordered recordClosedMembership.
+ * @param input - {objectId, scope, exactCanonicalMembershipBytes}.
+ * @returns {image: {ok: true} or the image failure, recorded?}.
+ */
+async function recordClosedMembershipAtImage(store: JournalFacade, record: Function, input: unknown): Promise<unknown> {
+	const { objectId, scope, exactCanonicalMembershipBytes } = (input ?? {}) as {
+		objectId?: unknown;
+		scope?: unknown;
+		exactCanonicalMembershipBytes?: unknown;
+	};
+	const image = await store.readRetirementImage!({ objectId } as Parameters<NonNullable<JournalFacade["readRetirementImage"]>>[0]);
+	if (image.ok !== true) return Object.freeze({ image });
+	const recorded: unknown = await Reflect.apply(record, undefined, [
+		{
+			scope,
+			exactCanonicalMembershipBytes,
+			expectedNativeImage: {
+				imageDigest: image.value.image.imageDigest,
+				controlBytes: image.value.control === null ? null : encodeJournalRetirementControl(image.value.control),
+			},
+		},
+	]);
+	return Object.freeze({ image: Object.freeze({ ok: true }), recorded });
+}
+
+/**
  * The journal facade with its writers ordered by `queue`: read reservation acquisitions and the
  * always-writing members. Everything else is the store's own frozen facade member.
  * @param store
@@ -294,6 +329,9 @@ function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): J
 	const acquire = store.acquireNativeReadReservation;
 	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
 	ordered.readReplay = (input: unknown) => readReplay(store, input);
+	const record = ordered.recordClosedMembership;
+	if (typeof store.readRetirementImage === "function" && typeof record === "function")
+		ordered.recordClosedMembershipAtImage = (input: unknown) => recordClosedMembershipAtImage(store, record, input);
 	return Object.freeze(ordered) as unknown as JournalFacade;
 }
 

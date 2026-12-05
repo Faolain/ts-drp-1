@@ -22,7 +22,7 @@ import {
 	issuanceUnsignedPostimageWidths,
 } from "@ts-drp/issuance-store/maintenance";
 import { type FinalitySigner, signCreatorIssuanceRetirementRequest } from "@ts-drp/keychain/finality";
-import { encodeJournalRetirementControl, type DurableLiveJournalStore } from "@ts-drp/live-journal";
+import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import { ANCHOR_TRUST_STATE_MAX_RECORD_BYTES, type CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
 	completeCreatorAuthorIssuanceFrontiers,
@@ -216,7 +216,7 @@ import {
 	type CreatorRecoveryPoolOptions,
 	type CreatorRecoveryPoolResult,
 } from "./internal/creator-recovery-pool.js";
-import { encodeCreatorCloseMembership } from "./internal/creator-close-membership.js";
+import { encodeCreatorCloseMembership, recordClosedMembershipAtCurrentImage } from "./internal/creator-close-membership.js";
 
 const PROFILE: SnapshotTransferProfile = Object.freeze({
 	maxManifestBytes: 212_387,
@@ -4472,15 +4472,14 @@ export async function bindCreatorLiveClose(
 				// below re-establish currency after this scheduling boundary.
 				await yieldToHost();
 				if (stopping) throw new TypeError("creator close authority is unavailable");
-				const beforeMembership = await journal.readRetirementImage({ objectId: registration.objectId });
-				if (!beforeMembership.ok) throw new TypeError("creator close native membership image unavailable", { cause: beforeMembership });
-				const recordedMembership = await journal.recordClosedMembership({
+				// Row 208: the image read and the CAS record on exactly that image as one durable operation.
+				const membershipAt = await recordClosedMembershipAtCurrentImage(journal, registration.objectId, {
 					scope: { objectId: registration.objectId, epoch, anchorDigest: registration.currentTrust.currentAnchorDigest },
 					exactCanonicalMembershipBytes: membershipBytes,
-					expectedNativeImage: { imageDigest: beforeMembership.value.image.imageDigest,
-						controlBytes: beforeMembership.value.control === null ? null : encodeJournalRetirementControl(beforeMembership.value.control) },
 				});
-				if (!recordedMembership.ok) throw new TypeError("creator close native membership persistence refused", { cause: recordedMembership });
+				if (!membershipAt.image.ok) throw new TypeError("creator close native membership image unavailable", { cause: membershipAt.image });
+				const recordedMembership = membershipAt.recorded;
+				if (recordedMembership === undefined || !recordedMembership.ok) throw new TypeError("creator close native membership persistence refused", { cause: recordedMembership });
 				// The membership write has joined and no source reader is held yet.
 				// The replay and source reads below re-establish currency afresh.
 				await yieldToHost();
