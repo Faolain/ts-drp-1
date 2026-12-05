@@ -45,8 +45,8 @@ const BOUND = Object.freeze({
 	// Rows 251 (a store's close keeps another store's granted holds) and 252 (a pure read just before a granted hold
 	// seeds its memo when the store revision is unchanged): 199 -> 135-139 (box n8 135 in 4 of 4 runs, box eb 139 in 4 of 5
 	// and 137 once, 19c3acb6c; a read whose revision moved before the hold seeds nothing and is posted). Row 260:
-	// BOUNDS-PENDING.
-	closedRetirementExport: 130,
+	// 98-102 (boxes n8 and eb, a88b8f990).
+	closedRetirementExport: 110,
 });
 
 it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {

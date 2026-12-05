@@ -27,15 +27,16 @@ afterEach(async () => {
 const ROLLOVERS = 6;
 
 /**
- * One bound per operation, for every epoch (rows 260-263; the first move after a retirement carries that member's
- * retirement pass, every later move is 3/1/1/5). BOUNDS-PENDING: set from the worst of the box runs at this head.
+ * One bound per operation, for every epoch (rows 260-263; the worst of 5 runs on boxes n8 and eb at a88b8f990 was
+ * creator move 9, Writer admits it 25, Writer move 27, creator admits it 6, creator rollover 142, member 17; the
+ * first move after a retirement carries that member's retirement pass, every later move is 3/1/1/5).
  */
 const BOUND = Object.freeze({
 	creatorMove: 10,
-	writerAdmitsCreatorMove: 30,
-	writerMove: 35,
+	writerAdmitsCreatorMove: 28,
+	writerMove: 30,
 	creatorAdmitsWriterMove: 6,
-	creatorRollover: 155,
+	creatorRollover: 150,
 	memberRollover: 17,
 });
 type Op = keyof typeof BOUND;
