@@ -219,8 +219,9 @@ describe("Track P2-a package and preservation boundaries", () => {
 		const toolchain = readManifest(TOOLCHAIN_DIRECTORY);
 		expect(catalog).toMatchObject({ name: "@ts-drp/blueprint-catalog", version: "0.11.0" });
 		expect(catalog?.private).not.toBe(true);
-		expect(Object.keys(catalog?.exports ?? {})).toEqual(["."]);
+		expect(Object.keys(catalog?.exports ?? {})).toEqual([".", "./bytes"]);
 		expect(catalog?.dependencies).toEqual({
+			"@noble/hashes": "^1.7.1",
 			"@ts-drp/canonical": "0.11.0",
 			"@ts-drp/errors": "0.11.0",
 			"@ts-drp/protocol-v3": "0.11.0",
