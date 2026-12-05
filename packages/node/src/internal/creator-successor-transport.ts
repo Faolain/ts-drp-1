@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { type SnapshotChunkProtocolPort, type SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import type { SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
 import type { OwnedIdentityChallengeAdmission, OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
@@ -46,7 +47,7 @@ export function captureCreatorSuccessorPeers(value: unknown): readonly string[] 
 			throw new TypeError("creator recipient peer identity is invalid");
 		peers.push(peer);
 	}
-	encodeCanonical(peers, REQUEST_LIMITS);
+	canonicalWidth(peers, REQUEST_LIMITS);
 	return Object.freeze([...new Set(peers)]);
 }
 
@@ -453,7 +454,7 @@ export function createCreatorSuccessorMaterialServer(
 			// Reserve the whole signed response before entering its signing turn.
 			// The separately requested checkpoint never consumes membership space.
 			const responseLimits = checkpointRequested ? REQUEST_LIMITS : FRAME_LIMITS;
-			encodeCanonical({ ...response, signature: new Uint8Array(64) }, responseLimits);
+			canonicalWidth({ ...response, signature: new Uint8Array(64) }, responseLimits);
 			const controller = new AbortController();
 			const timer = setTimeout(
 				() => controller.abort(new Error("creator material response timed out")),
@@ -869,7 +870,7 @@ async function serveDeparted(
 		departedEpoch: scope.epoch,
 		departedAnchor: scope.anchorDigest,
 	};
-	encodeCanonical({ ...response, signature: new Uint8Array(64) }, FRAME_LIMITS);
+	canonicalWidth({ ...response, signature: new Uint8Array(64) }, FRAME_LIMITS);
 	const controller = new AbortController();
 	const timer = setTimeout(
 		() => controller.abort(new Error("creator departed response timed out")),

@@ -11594,7 +11594,7 @@ async function retainCreatorAcceptedSourceCustody(registration: V3PlaneRegistrat
 		);
 		if (plan == null) throw new TypeError("creator source custody plan is invalid");
 		const future = {...before.rows, plans: [...before.rows.plans.filter(value => !sameScope(value.scope, scope)), plan]};
-		encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
+		canonicalWidth(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 		const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 			future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
 			future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
@@ -12641,7 +12641,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 		// A lease's storage probe is that lease's currency only, never the hold's.
 		const nativeCurrent = preparedHeld === undefined ? undefined : captured.nativeCurrent;
 		const expectedNative = nativeCurrent !== undefined ? undefined :
-			encodeCanonical((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
+			canonicalWidth((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
 		// Each active source keyed by its exact row bytes: the census's own native issued row (read in the
 		// same complete native census the cell compares byte for byte on every use) must equal the source's
 		// row: digest, preimage and signature. The source's own bytes join the carriers, so a changed one
@@ -22910,7 +22910,7 @@ function extendApplicationProjectionOrder(
 			for (let right = left + 1; right < dependencies.length; right++)
 				if (index.areRelated(dependencies[left] as string, dependencies[right] as string)) return undefined;
 		try {
-			encodeCanonical(projectedVertex);
+			canonicalWidth(projectedVertex);
 		} catch {
 			return undefined;
 		}
@@ -29963,7 +29963,7 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 	);
 	if (plan == null) throw new TypeError("creator source abandonment plan is invalid");
 	const future = {...second.read.rows, plans: [...second.read.rows.plans.filter(value => !sameScope(value.scope, scope)), plan]};
-	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
+	canonicalWidth(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
 		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
@@ -30247,7 +30247,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 	);
 	if (plan == null) throw new TypeError("creator source frontier resolution plan is invalid");
 	const future = {...second.read.rows, plans: [...second.read.rows.plans.filter(value => !sameScope(value.scope, scope)), plan]};
-	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
+	canonicalWidth(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
 		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
@@ -30547,7 +30547,7 @@ async function resolveCreatorReplacedSources(registration: V3PlaneRegistration, 
 	);
 	if (plan == null) throw new TypeError("creator replaced source resolution plan is invalid");
 	const future = {...second.read.rows, plans: [...second.read.rows.plans.filter(value => !sameScope(value.scope, scope)), plan]};
-	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
+	canonicalWidth(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
 		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);

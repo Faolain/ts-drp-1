@@ -566,7 +566,7 @@ export function captureJournalRetirementDrainPlan(value: unknown): LiveJournalRe
 	const plan = Object.freeze({ baseControl, sourceImage, prefixes: Object.freeze(prefixes), ...(hasHeaders ? {
 		retiredEmptyHeaders: Object.freeze(retiredEmptyHeaders), protectedHeaderScopes: Object.freeze(protectedHeaderScopes)
 	} : {}) });
-	encodeCanonical(plan, { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 });
+	canonicalWidth(plan, { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 });
 	return plan;
 }
 function captureJournalRetirementDrainState(

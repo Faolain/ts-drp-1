@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3RoomAcceptedVertex, V3RoomRolloverBudget } from "@ts-drp/example-v3-room";
 
 import { shippingChatSharesAllowanceBytes } from "./v3-chat-shares.js";
@@ -24,12 +24,12 @@ export const SHIPPING_CHAT_ROLLOVER_IDLE_MS = 15_000;
 const recordBytes = (author: string, operation: unknown): number => {
 	if (operation === null || typeof operation !== "object") return 0;
 	if (Reflect.get(operation, "action") !== "message") return 0;
-	return encodeCanonical({
+	return canonicalWidth({
 		author,
 		clientOperationId: Reflect.get(operation, "clientOperationId") as string,
 		displayTimeMs: Reflect.get(operation, "displayTimeMs") as number,
 		text: Reflect.get(operation, "text") as string,
-	}).byteLength;
+	});
 };
 
 /**

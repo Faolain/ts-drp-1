@@ -233,7 +233,7 @@ export function captureIssuancePendingUnsignedIntent(
 		authorSequence: captured.sequence, canonicalPreimageBytes: captured.bytes, digest: captured.digest, phase: input.phase,
 		...(planEffect === undefined ? {} : {planEffect, exactCanonicalPlanBytes: planBytes!}),
 		...(followingIntents === undefined ? {} : { followingIntents }) };
-	encodeCanonical(detached, {maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes, maxDepth: 16, maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32});
+	canonicalWidth(detached, {maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes, maxDepth: 16, maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32});
 	return Object.freeze(detached);
 }
 
@@ -2420,7 +2420,7 @@ export function captureIssuanceRetirementPreparation(input: unknown): DurableIss
 		protectedRecords: Object.freeze(holes),
 		...(planRewrite === undefined ? {} : { planRewrite }),
 	});
-	encodeCanonical(result, {
+	canonicalWidth(result, {
 		maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
 		maxDepth: 9,
 		maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 8,

@@ -612,7 +612,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		const held = await this.#reads.acquire({ objectId });
 		try {
@@ -684,7 +684,7 @@ export class SigningRetirementOwner {
 			scope.signerId.includes("\0")
 		)
 			throw new TypeError("INVALID_SIGNING_SCOPE");
-		encodeCanonical(scope, controlLimits);
+		canonicalWidth(scope, controlLimits);
 		await held.check();
 		const result = await this.#reads.runRead(async () => {
 			const transaction = this.#reads.readTransaction(stores);
@@ -788,7 +788,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0") ||
 			(role !== "vote" && role !== "evidence")) throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		let group = this.#sharedGroup;
 		if (group === undefined) {
@@ -904,7 +904,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || copied.objectId.length === 0 || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		const held = await this.#reads.acquire({ objectId });
 		let captured: Image;
@@ -1133,7 +1133,7 @@ export async function acquireBrowserRoomSigningRetirement(
 	if (typeof copied.objectId !== "string" || copied.objectId.length === 0 || copied.objectId.includes("\0"))
 		throw new TypeError("INVALID_SIGNING_ADDRESS");
 	const objectId = copied.objectId;
-	encodeCanonical(objectId, controlLimits);
+	canonicalWidth(objectId, controlLimits);
 	const { incarnation, captured } = await session.run(async (transaction) => {
 		let incarnation = expectedIncarnation;
 		if (incarnation === undefined) {
@@ -1213,7 +1213,7 @@ export async function acquireBrowserRoomSigningRetirement(
 				scope.signerId.includes("\0")
 			)
 				throw new TypeError("INVALID_SIGNING_SCOPE");
-			encodeCanonical(scope, controlLimits);
+			canonicalWidth(scope, controlLimits);
 			return Object.freeze(
 				await session.run(async (transaction) => {
 					const refusal = await signingMutationRefusal(transaction, objectId, scope.epoch as number, incarnation);

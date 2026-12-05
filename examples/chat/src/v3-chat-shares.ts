@@ -1,5 +1,6 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
 import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
@@ -118,9 +119,9 @@ function objectId(value: unknown): string {
 }
 const identityOf = (message: Readonly<{ author: string; clientOperationId: string }>): string =>
 	`${message.author}\u0000${message.clientOperationId}`;
-const recordBytes = (message: ShippingChatMessage): number => encodeCanonical(message).byteLength;
+const recordBytes = (message: ShippingChatMessage): number => canonicalWidth(message);
 const sameValue = (left: unknown, right: unknown): boolean =>
-	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+	canonicalValuesEqual(left, right);
 
 // The window budget depends only on the basis and the row count; cached per (count, basis).
 const budgets = new Map<string, number>();
@@ -137,7 +138,7 @@ export function shippingChatSharesWindowBytes(basisObjectId: string, holders: nu
 	const key = `${holders}\u0000${basisObjectId}`;
 	const cached = budgets.get(key);
 	if (cached !== undefined) return cached;
-	const empty = encodeCanonical(
+	const empty = canonicalWidth(
 		{
 			version: 5,
 			messages: [],
@@ -150,7 +151,7 @@ export function shippingChatSharesWindowBytes(basisObjectId: string, holders: nu
 			},
 		},
 		LIMITS
-	).byteLength;
+	);
 	const budget = SHIPPING_CHAT_RETAINED_BYTES - 2 - empty;
 	if (budgets.size > 256) budgets.clear();
 	budgets.set(key, budget);
@@ -262,7 +263,7 @@ export function captureShippingChatSharesState(value: unknown): ShippingChatShar
 	}
 	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
 	const result: ShippingChatSharesState = Object.freeze({ version: 5, messages: Object.freeze(messages), capacity });
-	encodeCanonical(result, LIMITS);
+	canonicalWidth(result, LIMITS);
 	return result;
 }
 /**
@@ -511,7 +512,7 @@ export function createShippingChatSharesAdmissionPolicy(
 			context?: Readonly<{ author: string }>
 		): V3OperationAdmissionReservation {
 			try {
-				encodeCanonical(operation, OPERATION_LIMITS);
+				canonicalWidth(operation, OPERATION_LIMITS);
 				if (operation.action === "causalJoin") {
 					if (operation.capacity !== undefined && !sameValue(operation.capacity, capacity)) return rejected();
 					return fresh(() => undefined);

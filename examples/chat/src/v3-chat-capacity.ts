@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
 
 import { captureShippingChatOperation, type ShippingChatMessage } from "./v3-chat-message.js";
@@ -96,7 +97,7 @@ export function shippingChatWriters(exactCanonicalLatchedAclBytes: Uint8Array): 
 export function shippingChatMessageCharges(messages: readonly ShippingChatMessage[]): ReadonlyMap<string, number> {
 	const charges = new Map<string, number>();
 	for (const message of messages)
-		charges.set(message.author, (charges.get(message.author) ?? 0) + encodeCanonical(message).byteLength);
+		charges.set(message.author, (charges.get(message.author) ?? 0) + canonicalWidth(message));
 	return charges;
 }
 /**
@@ -156,10 +157,10 @@ export function captureShippingChatCapacityState(value: unknown): ShippingChatSt
 			throw new TypeError("Chat retained capacity entitlement is exceeded");
 	// Charge the complete ledger and reserve the largest possible messages-array
 	// count framing under the unchanged canonical item limit (two extra bytes).
-	const emptyBytes = encodeCanonical({ ...result, messages: [] }, LIMITS).byteLength;
+	const emptyBytes = canonicalWidth({ ...result, messages: [] }, LIMITS);
 	if (emptyBytes + 2 + allocations.reduce((sum, row) => sum + row[1], 0) > SHIPPING_CHAT_RETAINED_BYTES)
 		throw new TypeError("Chat capacity entitlements are overbooked");
-	encodeCanonical(result, LIMITS);
+	canonicalWidth(result, LIMITS);
 	return result;
 }
 /**
@@ -196,10 +197,10 @@ export function createShippingChatGenesisStateBytes(
 	const maximumRows = writers.map((author) => [author, SHIPPING_CHAT_RETAINED_BYTES, 0] as const);
 	const basisObjectId = objectId(acl.objectId);
 	const overhead =
-		encodeCanonical(
+		canonicalWidth(
 			{ version: 3, messages: [], capacity: { version: 1, basisObjectId, allocations: maximumRows } },
 			LIMITS
-		).byteLength + 2;
+		) + 2;
 	const available = SHIPPING_CHAT_RETAINED_BYTES - overhead;
 	if (available < 0) throw new TypeError("Chat capacity metadata exceeds retained budget");
 	const quotient = writers.length === 0 ? 0 : Math.floor(available / writers.length);
@@ -269,14 +270,14 @@ export function reallocateShippingChatCapacity(
 	]);
 	const available =
 		SHIPPING_CHAT_RETAINED_BYTES -
-		encodeCanonical(
+		canonicalWidth(
 			{
 				version: 3,
 				messages: [],
 				capacity: { version: 1, basisObjectId: state.capacity.basisObjectId, allocations: maximumRows },
 			},
 			LIMITS
-		).byteLength -
+		) -
 		2 -
 		rows.reduce((sum, row) => sum + row[1], 0);
 	if (available < 0) throw new TypeError("Chat capacity has no allocation metadata headroom");
@@ -368,7 +369,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 			context?: Readonly<{ author: string }>
 		): V3OperationAdmissionReservation {
 			try {
-				encodeCanonical(operation, { maxBytes: 65_536, maxDepth: 16, maxItems: 16_384 });
+				canonicalWidth(operation, { maxBytes: 65_536, maxDepth: 16, maxItems: 16_384 });
 				if (operation.action === "capacityAllocation") {
 					const candidate = record(operation, ["action", "capacity", "epoch", "aclDigest"]);
 					const members = dense(acl.members) as readonly Readonly<Record<string, unknown>>[];
@@ -381,8 +382,8 @@ export function createShippingChatCapacityAdmissionPolicy(
 					if ([...entries.values()].some((entry) => !entry.committed)) return Object.freeze({ kind: "rejected" });
 					const exactClosedAllocation =
 						closedPostimage !== undefined &&
-						compareBytes(encodeCanonical(closedPostimage.capacity), encodeCanonical(candidate.capacity)) === 0 &&
-						compareBytes(encodeCanonical(capacity), encodeCanonical(candidate.capacity)) === 0;
+						canonicalValuesEqual(closedPostimage.capacity, candidate.capacity) &&
+						canonicalValuesEqual(capacity, candidate.capacity);
 					const expected = exactClosedAllocation
 						? capacity
 						: reallocateShippingChatCapacity({
@@ -390,7 +391,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 								exactCanonicalLatchedAclBytes: aclBytes,
 								authenticatedSettlementFrontiers: input.authenticatedSettlementFrontiers ?? [],
 							});
-					if (compareBytes(encodeCanonical(expected), encodeCanonical(candidate.capacity)) !== 0)
+					if (!canonicalValuesEqual(expected, candidate.capacity))
 						return Object.freeze({ kind: "rejected" });
 					let released = false;
 					return Object.freeze({
@@ -409,7 +410,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 				if (operation.action === "causalJoin") {
 					if (
 						operation.capacity !== undefined &&
-						compareBytes(encodeCanonical(operation.capacity), encodeCanonical(capacity)) !== 0
+						!canonicalValuesEqual(operation.capacity, capacity)
 					)
 						return Object.freeze({ kind: "rejected" });
 					return Object.freeze({ kind: "fresh", commit: () => "committed", release: () => undefined });
@@ -425,7 +426,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 					if (entries.size !== 0) {
 						const exactClosedInheritance =
 							closedPostimage !== undefined &&
-							compareBytes(encodeCanonical(inherited.capacity), encodeCanonical(closedPostimage.capacity)) === 0 &&
+							canonicalValuesEqual(inherited.capacity, closedPostimage.capacity) &&
 							inherited.messages.every((message) => {
 								const retained = entries.get(`${message.author}\u0000${message.clientOperationId}`);
 								return retained?.committed === true && compareBytes(retained.bytes, encodeCanonical(message)) === 0;
@@ -485,12 +486,12 @@ export function createShippingChatCapacityAdmissionPolicy(
 						}),
 						key = `${author}\u0000${message.clientOperationId}`,
 						prior = planned.get(key) ?? entries.get(key)?.message;
-					if (prior !== undefined && compareBytes(encodeCanonical(prior), encodeCanonical(message)) !== 0)
+					if (prior !== undefined && !canonicalValuesEqual(prior, message))
 						return Object.freeze({ kind: "conflict" });
 					planned.set(key, message);
 					outputs.push(message);
 				}
-				encodeCanonical(outputs, LIMITS);
+				canonicalWidth(outputs, LIMITS);
 				const retained = new Map([...entries].map(([key, entry]) => [key, entry.message]));
 				for (const [key, message] of planned) retained.set(key, message);
 				const ceiling = capacity.allocations.find((row) => row[0] === author)?.[1];

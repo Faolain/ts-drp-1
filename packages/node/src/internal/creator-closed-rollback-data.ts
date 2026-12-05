@@ -5641,7 +5641,7 @@ function creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing(journal: Cre
 			if (value.kind !== "drp-vertex" || typeof value.anchor !== "string" || typeof value.objectId !== "string" ||
 				typeof value.epoch !== "number" || !Array.isArray(value.dependencies) || value.operation === null ||
 				typeof value.operation !== "object" || Array.isArray(value.operation)) throw new TypeError("readiness PRE geometry");
-			encodeCanonical(creatorAuthenticatedEpochVertexFields({anchor: value.anchor, objectId: value.objectId,
+			canonicalWidth(creatorAuthenticatedEpochVertexFields({anchor: value.anchor, objectId: value.objectId,
 				epoch: value.epoch, dependencies: value.dependencies as string[], hash: digest, kind: "drp-vertex",
 				operation: value.operation as Record<string, unknown>}));
 		};
@@ -25655,7 +25655,7 @@ async function reconcileSnapshotRecoveryRoles(
 			const key = (scope: SnapshotQuarantineScopeKey): string =>
 				JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]);
 			const canonicalRows = (rows: typeof after.scopes): Uint8Array =>
-				encodeCanonical([...rows].sort((a, b) => key(a.scope).localeCompare(key(b.scope))));
+				canonicalWidth([...rows].sort((a, b) => key(a.scope).localeCompare(key(b.scope))));
 			const survivors = inventory.scopes.filter((row) => protectedKeys.has(key(row.scope)));
 			requireLaw(
 				compareBytes(canonicalRows(after.scopes), canonicalRows(survivors)) === 0 &&
