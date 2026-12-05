@@ -34,7 +34,7 @@
 		"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "b9ee858aa6c24735eb743db615e5fb6337ca84d8cd41440b525588668b0d9131",
 		"tests/track-p2-a-opus-corrective-red.test.ts": "f2195c945f0bc7bf8f494f4ba9316cb3f088f8fe851d7f3e605a334e817abe7f",
 		"tests/fixtures/track-p2-a/no-ambient-lint-v2.json": "5be07a8ce05d6e81000514df2d974b1d6aeaa504df597247bd6a76df854c02e3",
-		"tests/fixtures/track-p2-a/preservation.json": "add9e13c21d7133c090cdd89b7525f619e8fc20860559c77b7ce938eed64c20f",
+		"tests/fixtures/track-p2-a/preservation.json": "37997027727b1a5117b7ea6966c0cab55bd8f58fc9925ad6d33b02174ea8e5d2",
 		"tests/fixtures/track-p2-d/fixture-metadata.json": "ebf00effd42acaff49e4758a6cf77d2496688581baf3b3d0b7bd0c7b47529f11",
 		"packages/protocol-v3/package.json": "df801a268c6eede58660687a656caf787aa12bd798b5410081a1e2a712f6d4c2",
 		".prettierignore": "1e4aca6505cef8ec51ad7da0db7b51b16f57de3c68fe0b3466c41b028c019633"
