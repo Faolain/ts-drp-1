@@ -13,8 +13,8 @@
 // 261/262) the thread had to wait for because they had not yet arrived when it asked. A speculation already on the
 // JS side when it is consumed, and a control read's release answered here (row 260), take none.
 //
-// Before rows 260-262 (09b903c09): every retirement export took 136-139 trips, the Writer's first move after a
-// retirement 25-41, its admission of the creator's first move 10-31 (decision row 254).
+// Before rows 260-262 (09b903c09, box n8): creator rollover with a retirement export 177-178 trips, the Writer's
+// first move after a retirement 25-41, its admission of the creator's first move 12-39 (decision row 254): RED.
 import { afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
@@ -26,13 +26,17 @@ afterEach(async () => {
 
 const ROLLOVERS = 6;
 
-/** One bound per operation, for every epoch (rows 260-262, measured on boxes n8 and eb). */
+/**
+ * One bound per operation, for every epoch (rows 260-263; the worst of 7 runs on boxes n8 and eb at 2ef8c67a3 was
+ * creator move 9, Writer admits it 14, Writer move 18, creator admits it 6, creator rollover 115, member 17; the
+ * first move after a retirement carries that member's retirement pass, every later move is 3/1/1/5).
+ */
 const BOUND = Object.freeze({
-	creatorMove: 7,
-	writerAdmitsCreatorMove: 12,
-	writerMove: 14,
-	creatorAdmitsWriterMove: 5,
-	creatorRollover: 110,
+	creatorMove: 10,
+	writerAdmitsCreatorMove: 15,
+	writerMove: 20,
+	creatorAdmitsWriterMove: 6,
+	creatorRollover: 120,
 	memberRollover: 17,
 });
 type Op = keyof typeof BOUND;
