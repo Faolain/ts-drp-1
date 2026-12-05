@@ -26,6 +26,9 @@
  *   worker read in the acquisition's own turn (or a posted image read's reply under the grant) answers that store's
  *   readRetirementImage (same object) and its probe's checkCurrent here, success only, while the grant stands and the
  *   store is quiet: no call posted on it since other than pure reads, none in flight, none answered but ok.
+ * - row 208 (same model, memo): a pure read posted while the snapshot answers whose reply is ok is kept in the
+ *   snapshot's read memo; the same member called the same way with the same arguments is answered from it, a fresh
+ *   decode, under the same rule. A re-armed snapshot starts an empty memo; a read posted before it is never kept.
  *
  * Worker death (crash, OOM, terminate) rejects every pending operation with
  * DurableHostUnknownOutcomeError and poisons every store of that worker: its outcome is unknown,
@@ -78,7 +81,13 @@ type Pending = {
 	epoch?: number;
 	/** Row 204: a posted image read's captured object id (its reply may re-arm the store's snapshot). */
 	objectId?: string;
+	/** Row 208: a pure read posted while the store's snapshot answered (its ok reply enters that snapshot's memo). */
+	memo?: MemoRead;
 };
+/** Row 208: one pure read (member, receiver, arguments) and, once kept, its ok answer. */
+type MemoRead = { readonly gen: number; readonly handle: number; readonly self: boolean; readonly args: Image; value?: Image };
+/** Row 208: at most this many reads kept per snapshot. */
+const SNAPSHOT_MEMO_MAX = 32;
 /** Row 204: a store's posting state: non-pure calls posted (epoch) and pure reads awaiting their reply. */
 type StoreState = { epoch: number; pureInflight: number };
 /** Row 204: a hold's image snapshot (the hold's check handle, the store epoch it was taken at, its result). */
@@ -91,6 +100,8 @@ type Snapshot = {
 	readonly probe: Readonly<{ checkCurrent: Function }> | undefined;
 	/** The acquisition's probe is handed out with the first local answer; later answers get forwarding probes. */
 	probeDelivered: boolean;
+	/** Row 208: pure reads kept from ok replies posted under this snapshot. */
+	readonly reads: MemoRead[];
 };
 type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
 type RowsState = { inflight: number; alive: boolean };
@@ -287,6 +298,16 @@ function pureAnsweredOk(value: unknown): boolean {
 	);
 }
 
+/**
+ * Row 208: whether an image is plain data (no function, capability reference or error node), so a fresh decode of it
+ * is exactly what a reply decode would give.
+ * @param image - The image.
+ * @returns True when plain.
+ */
+function plainImage(image: Image): boolean {
+	return image.nodes.every((node) => node.k !== "fn" && node.k !== "ref" && node.k !== "e");
+}
+
 function sameImage(left: unknown, right: unknown): boolean {
 	if (left === right) return true;
 	if (left instanceof Uint8Array && right instanceof Uint8Array)
@@ -324,6 +345,7 @@ class DurableHost {
 		unholds: 0,
 		localImages: 0,
 		localProbeChecks: 0,
+		localReads: 0,
 	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
@@ -555,6 +577,71 @@ class DurableHost {
 	}
 
 	/**
+	 * Row 208: the memo entry a pure read would use or fill: its store's snapshot answers when `answering`, else only
+	 * the grant and the store's epoch are checked (a read may be posted while others are in flight).
+	 * @param handle - The member's handle.
+	 * @param self - Whether it is called on its own facade.
+	 * @param args - The call's arguments.
+	 * @returns The read (with the snapshot) or undefined.
+	 */
+	private memoRead(
+		handle: number,
+		self: boolean,
+		args: readonly unknown[]
+	): Readonly<{ snapshot: Snapshot; store: number; read: MemoRead }> | undefined {
+		if (!this.pureHandles.has(handle) || this.imageHandles.has(handle)) return undefined;
+		const store = this.storeOf.get(handle);
+		const snapshot = store === undefined ? undefined : this.snapshots.get(store);
+		const state = store === undefined ? undefined : this.storeStates.get(store);
+		if (
+			store === undefined ||
+			snapshot === undefined ||
+			state === undefined ||
+			this.dead !== undefined ||
+			!this.grants.has(snapshot.check) ||
+			state.epoch !== snapshot.epoch
+		)
+			return undefined;
+		let image: Image;
+		try {
+			image = encodeImage(args);
+		} catch {
+			return undefined;
+		}
+		if (!plainImage(image)) return undefined;
+		const kept = snapshot.reads.find(
+			(read) => read.handle === handle && read.self === self && sameImage(read.args, image)
+		);
+		return { snapshot, store, read: kept ?? { gen: snapshot.gen, handle, self, args: image } };
+	}
+
+	/**
+	 * Row 208: answers a pure read from its store's snapshot memo when the snapshot still answers.
+	 * @param handle - The member's handle.
+	 * @param self - Whether it is called on its own facade.
+	 * @param args - The call's arguments.
+	 * @returns The answer (a fresh decode, as a reply gives), or undefined (the call is posted).
+	 */
+	localRead(handle: number, self: boolean, args: readonly unknown[]): Promise<unknown> | undefined {
+		if (this.snapshots.size === 0) return undefined;
+		const found = this.memoRead(handle, self, args);
+		if (found === undefined || found.read.value === undefined || !this.snapshotAnswers(found.store, found.snapshot))
+			return undefined;
+		let value: unknown;
+		try {
+			value = decodeImage(found.read.value, {
+				fn: () => {
+					throw new TypeError("DURABLE_SNAPSHOT_FUNCTION");
+				},
+			});
+		} catch {
+			return undefined;
+		}
+		this.statistics.localReads++;
+		return Promise.resolve(value);
+	}
+
+	/**
 	 * Row 204: takes a snapshot for a store from an acquisition's or a posted image read's reply.
 	 * @param store - The store.
 	 * @param check - The granted hold's check handle.
@@ -583,7 +670,7 @@ class DurableHost {
 		const checkCurrent = (probe as { checkCurrent?: unknown } | null | undefined)?.checkCurrent;
 		const gen = ++this.snapshotGen;
 		const usable = typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent: Function }>) : undefined;
-		this.snapshots.set(store, { check, epoch, gen, objectId, image, probe: usable, probeDelivered });
+		this.snapshots.set(store, { check, epoch, gen, objectId, image, probe: usable, probeDelivered, reads: [] });
 		const probeHandle = usable === undefined ? undefined : this.handleOf.get(usable.checkCurrent);
 		if (probeHandle !== undefined) this.probeChecks.set(probeHandle, { store, gen });
 	}
@@ -737,6 +824,11 @@ class DurableHost {
 			if (store === undefined) return;
 			pending.store = store;
 			pending.pure = this.pureHandles.has(handle);
+			// Row 208: a pure read posted while the snapshot stands may fill its memo from an ok reply.
+			if (pending.pure && rows === undefined && this.snapshots.has(store)) {
+				const found = this.memoRead(handle, self, args);
+				if (found !== undefined && found.read.value === undefined) pending.memo = found.read;
+			}
 			if (this.imageHandles.has(handle))
 				try {
 					pending.objectId = captureJournalRetirementObject(args[0]);
@@ -810,6 +902,31 @@ class DurableHost {
 			settledStore.pureInflight--;
 			// A pure read that answered anything but ok may have poisoned the store: its snapshot ends.
 			if (!message.ok || !pureAnsweredOk(root.v)) settledStore.epoch++;
+			// Row 208: an ok reply of a read posted under the snapshot that still stands enters its memo.
+			const memo = pending.memo;
+			const snapshot = this.snapshots.get(pending.store!);
+			if (
+				memo !== undefined &&
+				message.ok &&
+				message.rows === undefined &&
+				root.p === undefined &&
+				snapshot !== undefined &&
+				snapshot.gen === memo.gen &&
+				snapshot.reads.length < SNAPSHOT_MEMO_MAX &&
+				this.dead === undefined &&
+				this.grants.has(snapshot.check) &&
+				settledStore.epoch === snapshot.epoch &&
+				!snapshot.reads.some((read) => read.handle === memo.handle && read.self === memo.self && sameImage(read.args, memo.args))
+			)
+				try {
+					const value = encodeImage(root.v);
+					if (plainImage(value)) {
+						memo.value = value;
+						snapshot.reads.push(memo);
+					}
+				} catch {
+					/* Not kept: the next read is posted. */
+				}
 		}
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
@@ -917,8 +1034,11 @@ class DurableHost {
 			// Close is one stable promise per store; a native close failure (an idle connection's,
 			// rule C1) crosses as the close reply's error and rejects it, as the inline store's close does.
 			if (close) return (closing ??= send().then(() => undefined));
-			// Row 204: the image reader answers from the store's snapshot when it still answers (after the host turn).
-			const answer = image ? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send() : send;
+			// Row 204: the image reader answers from the store's snapshot when it still answers (after the host turn);
+			// row 208: a pure read from the snapshot's memo.
+			const answer = image
+				? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send()
+				: (): Promise<unknown> => host.localRead(handle, self, args) ?? send();
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(answer);
@@ -975,6 +1095,7 @@ export async function durableHostStatistics(): Promise<
 		unholds: number;
 		localImages: number;
 		localProbeChecks: number;
+		localReads: number;
 		workerUrl: string;
 		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
 	}>

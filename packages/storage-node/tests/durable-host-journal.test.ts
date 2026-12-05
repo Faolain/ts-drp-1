@@ -278,6 +278,39 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 // Row 202 (formal/durable-birth-gate.qnt): the retirement control's birth write is a FIFO writer in the worker. Behind
 // another flow's hold it waits for the ROLLBACK; before, its BEGIN IMMEDIATE slept the worker in the busy handler for
 // the whole busy budget and failed.
+describe("row 208: a pure read repeated under a granted hold is answered from the hold's memo", () => {
+	// Model: packages/storage-node/formal/durable-hold-snapshot.qnt (localExact; memoPreGrant and noReleaseDrop
+	// violate). The hold freezes the file, so a repeated pure read under it answers what the native read answers.
+	test("the repeat posts nothing and equals the native answer; reads before the hold and after its release are posted", async () => {
+		const root = await directory("hold-memo");
+		const remote = await roomJournal(root, "room", "create");
+		const scope = material.scope;
+		must(await remote.installGenesis(material.install));
+		must(await remote.appendAccepted(append(0)));
+		const early = await remote.readiness({ scope });
+		const lease = await remote.acquireNativeReadReservation(selector);
+		const s0 = await durableHostStatistics();
+		const first = await remote.readiness({ scope });
+		const s1 = await durableHostStatistics();
+		// Posted before the hold: never kept, so the first read under the hold is posted.
+		expect(s1.calls - s0.calls).toBe(1);
+		const second = await remote.readiness({ scope });
+		const s2 = await durableHostStatistics();
+		expect(s2.calls - s1.calls).toBe(0);
+		expect(s2.localReads - s1.localReads).toBe(1);
+		expect(second).toEqual(first);
+		expect(second).not.toBe(first);
+		expect(early).toEqual(first);
+		await lease.release();
+		const s3 = await durableHostStatistics();
+		expect(await remote.readiness({ scope })).toEqual(first);
+		expect((await durableHostStatistics()).calls - s3.calls).toBe(1);
+		must(await remote.appendAccepted(append(1)));
+		expect(await remote.readiness({ scope })).not.toEqual(first);
+		await remote.close();
+	});
+});
+
 describe("row 202: a retirement control birth behind a hold waits; the worker never sleeps", () => {
 	test("RED: the birth resolves after the hold's release, and another store answers meanwhile", async () => {
 		const root = await directory("birth-gate");

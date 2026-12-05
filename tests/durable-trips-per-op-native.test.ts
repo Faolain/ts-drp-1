@@ -118,6 +118,7 @@ it("durable worker round trips per operation are the designed minimum (move and 
 	}
 	const worst = Object.fromEntries(Object.entries(counts).map(([name, values]) => [name, Math.max(...values)]));
 	const report = JSON.stringify(counts);
+	console.info(`DURABLE_TRIPS ${report}`);
 	for (const [name, bound] of Object.entries(BOUND)) {
 		expect(counts[name]?.length ?? 0, `${name} measured: ${report}`).toBeGreaterThan(0);
 		expect(worst[name], `${name} round trips per operation (all: ${report})`).toBeLessThanOrEqual(bound);
