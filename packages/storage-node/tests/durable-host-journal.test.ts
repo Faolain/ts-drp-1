@@ -457,6 +457,13 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 					rows: read.value.readExactCanonicalRows().map((bytes) => Buffer.from(bytes).toString("hex")),
 				}
 			: read;
+	// A CAS member's answer, its control's random incarnation masked.
+	const cas = (value: unknown): unknown =>
+		Array.isArray(value)
+			? value.map(cas)
+			: value !== null && typeof value === "object" && !(value instanceof Uint8Array)
+				? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === "incarnation" ? "*" : cas(item)]))
+				: value;
 	const stats = async () => {
 		const value = await durableHostStatistics();
 		return { calls: value.calls, localReleases: value.localReleases, specConsumed: value.specConsumed };
@@ -498,7 +505,7 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 		for (const [index, store] of [inline, remote].entries()) {
 			const first = must(await store.acquireRetirementControl(selector));
 			const before = await stats();
-			outcomes[index]!.push(await first.prepareFence(preparation));
+			outcomes[index]!.push(cas(await first.prepareFence(preparation)));
 			await first.release();
 			const readback = await store.acquireRetirementControl(selector);
 			outcomes[index]!.push(shape(readback));
@@ -508,7 +515,7 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 				expect(after.specConsumed - before.specConsumed).toBe(1);
 			}
 			// The consumed view is a live one-use view: its CAS commits on the store.
-			outcomes[index]!.push(await must(readback).commitPrepared());
+			outcomes[index]!.push(cas(await must(readback).commitPrepared()));
 			await must(readback).release();
 			const inspected = must(await store.acquireRetirementControl(selector));
 			outcomes[index]!.push(shape({ ok: true, value: inspected } as never));
@@ -535,7 +542,7 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 		const outcomes: unknown[][] = [[], []];
 		for (const [index, store] of [inline, remote].entries()) {
 			const first = must(await store.acquireRetirementControl(selector));
-			outcomes[index]!.push(await first.prepareFence(preparation));
+			outcomes[index]!.push(cas(await first.prepareFence(preparation)));
 			await first.release();
 			// Another flow's write between the CAS and the readback.
 			must(await store.appendAccepted(append(9, 9, epochs[1].scope)) as never);
@@ -571,9 +578,9 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 					for (const op of ops) {
 						const view = read?.ok === true ? read.value : undefined;
 						if (op === "acquire") outcomes[index]!.push(shape((read = await store.acquireRetirementControl(selector))));
-						else if (op === "prepare") outcomes[index]!.push(view === undefined ? null : await view.prepareFence(preparation));
-						else if (op === "commit") outcomes[index]!.push(view === undefined ? null : await view.commitPrepared());
-						else if (op === "abort") outcomes[index]!.push(view === undefined ? null : await view.abortPrepared());
+						else if (op === "prepare") outcomes[index]!.push(view === undefined ? null : cas(await view.prepareFence(preparation)));
+						else if (op === "commit") outcomes[index]!.push(view === undefined ? null : cas(await view.commitPrepared()));
+						else if (op === "abort") outcomes[index]!.push(view === undefined ? null : cas(await view.abortPrepared()));
 						else if (op === "release") outcomes[index]!.push(view === undefined ? null : await view.release());
 						else if (op === "rows")
 							outcomes[index]!.push(view === undefined ? null : (() => {

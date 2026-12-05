@@ -15,8 +15,9 @@
 // without a reply, ahead of every later message (one ordered port), so a later member call on the view answers
 // "released" exactly as before.
 // Rows 261/262: the acquisition that follows is a pure read of the store. The worker runs it, without the birth
-// write, right after the CAS settled (261) or when an unused view's release arrives (262), in the same worker turn,
-// and ships the result. The JS host consumes it only for the same member called the same way with the same
+// write, right after the CAS settled (261: its result is posted ahead of the CAS's own reply, so the JS side holds
+// it when the reply arrives and the next acquisition waits for nothing) or when an unused view's release arrives
+// (262), in the same worker turn, and ships the result. The JS host consumes it only for the same member called the same way with the same
 // arguments, and only when no message that can change the store was posted since the trigger and no call was in
 // flight when the trigger was posted: the worker then ran nothing between the trigger and the point where a posted
 // acquisition would run, so the answer is the one a posted acquisition returns. Otherwise it is discarded and the
@@ -56,7 +57,7 @@ module durableControlRead {
   type Js = { pc: int, waiting: str, cur: int, nextView: int, lateDone: bool }
   type Ghost = {
     expA: int, expB: int, expKnown: bool, foreign: bool, badSpec: bool, badJoin: bool, badReleased: bool,
-    specWrote: bool, consumed: int,
+    specWrote: bool, consumed: int, instant: int,
   }
 
   // The program: acquire, CAS, release (a step and its readback), then two unused views (inspect, readState).
@@ -92,7 +93,7 @@ module durableControlRead {
     js' = { pc: 0, waiting: "", cur: 0, nextView: 1, lateDone: false },
     g' = {
       expA: 0, expB: 0, expKnown: false, foreign: false, badSpec: false, badJoin: false, badReleased: false,
-      specWrote: false, consumed: 0,
+      specWrote: false, consumed: 0, instant: 0,
     },
   }
   action init = initWith("fast")
@@ -113,7 +114,8 @@ module durableControlRead {
 
   // A CAS member: refused on a released view; otherwise it commits iff the store still holds the view's capture.
   // Row 261: with spec, the next acquisition runs as its continuation in the same worker turn (no birth needed: the
-  // control exists once a view of it was delivered; a deleted one declines, as in the release trigger).
+  // control exists once a view of it was delivered; a deleted one declines, as in the release trigger), and its
+  // "spec" is posted ahead of the CAS's own reply (one ordered port), so it is on the JS side when the reply is.
   pure def doCas(wk: Worker, m: Msg): (Worker, List[Rep]) =
     val rel = wk.state.get(m.v) == "released"
     val ok = not(rel) and wk.cap.get(m.v) == (wk.ctl, wk.img)
@@ -123,9 +125,9 @@ module durableControlRead {
     val reply = { k: "cas", v: m.v, a: c, b: wk.img, ok: ok, declined: false }
     if (runs)
       ({ ...wk, ctl: c, state: used.set(m.sv, "fresh"), cap: wk.cap.set(m.sv, (c, wk.img)) },
-       [reply, { k: "spec", v: m.sv, a: c, b: wk.img, ok: true, declined: false }])
+       [{ k: "spec", v: m.sv, a: c, b: wk.img, ok: true, declined: false }, reply])
     else if (m.spec)
-      ({ ...wk, ctl: c, state: used }, [reply, { k: "spec", v: m.sv, a: 0, b: 0, ok: false, declined: true }])
+      ({ ...wk, ctl: c, state: used }, [{ k: "spec", v: m.sv, a: 0, b: 0, ok: false, declined: true }, reply])
     else ({ ...wk, ctl: c, state: used }, [reply])
 
   // Row 260: the release, no reply. Row 262: an unused view's release triggers the next acquisition, which never
@@ -248,7 +250,7 @@ module durableControlRead {
       js' = { ...js, cur: s.view, pc: js.pc + 1 }, s' = SLOT0,
       h' = { ...h, alive: h.alive.set(s.view, true), delivered: h.delivered.set(s.view, true) },
       g' = {
-        ...g, consumed: g.consumed + 1,
+        ...g, consumed: g.consumed + 1, instant: g.instant + 1,
         badSpec: g.badSpec or (not(g.foreign) and not(known and s.a == w.ctl and s.b == w.img)),
       },
       q' = q,
@@ -348,6 +350,8 @@ module durableControlRead {
   val safety = releaseJoined and releasedExact and rowsExact and specFresh and noSpecWrite
 
   val consumedWitness = g.consumed >= 2
+  // A speculation already on the JS side when its acquisition is called (no wait at all).
+  val instantWitness = g.instant >= 2
   val doneWitness = js.pc == PROG.length()
 
   // ---- Runs -------------------------------------------------------------------------------------------------------
@@ -359,7 +363,7 @@ module durableControlRead {
     .then(jsRelease).then(workerStep).then(jsAcquire)
     .then(jsRelease).then(workerStep).then(hostReply).then(jsAcquire)
     .then(jsRelease)
-    .expect(g.consumed == 2 and js.pc == PROG.length() and safety)
+    .expect(g.consumed == 2 and g.instant == 2 and js.pc == PROG.length() and safety)
   // Another flow's write posted after the CAS: the shipped readback is discarded and the acquisition posted.
   run writeAfterTriggerTest = init
     .then(jsAcquire).then(workerStep).then(hostReply)

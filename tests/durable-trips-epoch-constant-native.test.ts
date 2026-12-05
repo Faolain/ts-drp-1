@@ -17,8 +17,8 @@
 // retirement 25-41, its admission of the creator's first move 10-31 (decision row 254).
 import { afterEach, expect, it } from "vitest";
 
-import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
 
 afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
@@ -50,7 +50,14 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		const value = await durableHostStatistics();
 		return value.calls + value.specWaited;
 	};
-	const roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
+	const roles = await openLongRoom({
+		app: "grid",
+		host: "node",
+		recipient: "writer",
+		creatorLull: true,
+		epochs: 1,
+		moves: 1,
+	});
 	const { creator, recipient } = roles;
 	type Role = "creator" | "writer";
 	const endpoint = (role: Role): RoleEndpoint => (role === "creator" ? creator : recipient);
@@ -83,10 +90,10 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		return rows.map((row) => row.digest);
 	};
 	const visible = async (role: Role, digest: string | undefined) => {
-		expect(digest).toBeDefined();
+		if (digest === undefined) throw new Error("no move was published");
 		const until = performance.now() + 10_000;
 		while (performance.now() < until) {
-			const [at] = (await other(role).acceptedAt?.([digest!])) ?? [null];
+			const [at] = (await other(role).acceptedAt?.([digest])) ?? [null];
 			if (at !== null && at !== undefined) return;
 			await sleep(1);
 		}
@@ -98,8 +105,9 @@ it("durable worker round trips per operation are bounded by one constant in ever
 			endpoint(role).issue(epoch, ordinals[role]++)
 		);
 		await sleep(30);
-		await count(counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined, async () =>
-			visible(role, (await deliver(role)).at(-1))
+		await count(
+			counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined,
+			async () => visible(role, (await deliver(role)).at(-1))
 		);
 		await sleep(30);
 	};

@@ -687,7 +687,7 @@ function start(): void {
 		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras; snapshot?: HoldSnapshot }>,
 		fault: DurableFaultPoint | undefined,
 		revision?: RevisionReader,
-		follow?: () => void
+		follow?: () => Promise<void>
 	): void => {
 		// Row 252: a pure read bracketed by its store's revision (read now, before it runs, and again when it settled).
 		let before: readonly [number, number, number] | undefined;
@@ -696,17 +696,21 @@ function start(): void {
 		} catch {
 			before = undefined;
 		}
+		// Row 261: a CAS on a control read runs its continuation (the view's acquisition again) before its reply is
+		// posted, and the continuation's "spec" is posted first: the reply that announces it finds it already on the JS
+		// side, so the next acquisition there waits for nothing. The CAS's own outcome and value are fixed before.
+		const send = (post: () => void): void => {
+			if (follow === undefined) return post();
+			void follow().then(post, post);
+		};
 		const finish = (ok: boolean, value: unknown): void => {
 			midArmed = false;
 			slowMs = 0;
 			if (fault === "afterCommit") process.exit(72);
-			// Row 261: a CAS on a control read announces its continuation, which runs right after the reply is posted, in
-			// this same turn (no message is dispatched between them).
-			if (!ok) {
-				reply(id, false, value, undefined, follow === undefined ? undefined : (): Extras => ({ spec: true }));
-				follow?.();
-				return;
-			}
+			if (!ok)
+				return send(() =>
+					reply(id, false, value, undefined, follow === undefined ? undefined : (): Extras => ({ spec: true }))
+				);
 			let rev: readonly [number, number, number] | undefined;
 			if (before !== undefined)
 				try {
@@ -721,22 +725,24 @@ function start(): void {
 			} catch {
 				/* as above */
 			}
+			// `late` runs at the post, after the image registered the value's members (the rows capture reads them).
 			const late = captured.late;
-			reply(
-				id,
-				true,
-				value,
-				captured.probe,
-				rev === undefined && follow === undefined
-					? late
-					: (): Extras => ({
-							...(late?.() ?? {}),
-							...(rev === undefined ? {} : { rev }),
-							...(follow === undefined ? {} : { spec: true as const }),
-						}),
-				captured.snapshot
+			send(() =>
+				reply(
+					id,
+					true,
+					value,
+					captured.probe,
+					rev === undefined && follow === undefined
+						? late
+						: (): Extras => ({
+								...(late?.() ?? {}),
+								...(rev === undefined ? {} : { rev }),
+								...(follow === undefined ? {} : { spec: true as const }),
+							}),
+					captured.snapshot
+				)
 			);
-			follow?.();
 		};
 		let result: unknown;
 		try {
@@ -789,7 +795,8 @@ function start(): void {
 		for (const member of Object.values(read))
 			if (typeof member === "function") {
 				viewOfMember.set(member as Function, read);
-				if (owner !== undefined && member !== read.readExactCanonicalRows) controlWriters.set(member as Function, owner);
+				if (owner !== undefined && member !== read.readExactCanonicalRows)
+					controlWriters.set(member as Function, owner);
 			}
 		controlViews.set(read, {
 			acquire,
@@ -813,16 +820,22 @@ function start(): void {
 	/**
 	 * Rows 261/262 (formal/durable-control-read.qnt): runs the call that delivered `view` again, now, as the
 	 * continuation of the event that triggered it (a CAS on the view settled, or its unused release arrived), and posts
-	 * the result as "spec". It runs before any later message is dispatched, never writes (a needed birth declines it),
-	 * and is skipped while a test fault is armed (the armed call must be the posted one). The JS side consumes it only
-	 * when nothing that can change a store was posted since the trigger and nothing was in flight at it.
+	 * the result as "spec" (after a CAS, before the CAS's own reply). It starts before any later message is dispatched,
+	 * never writes (a needed birth declines it), and is skipped while a test fault is armed (the armed call must be the
+	 * posted one). The JS side consumes it only when nothing that can change a store was posted since the trigger and
+	 * nothing was in flight at it.
 	 * @param id - The trigger's id.
 	 * @param view - The delivered control read.
+	 * @returns Settles once the "spec" is posted.
 	 */
-	const speculate = (id: number, view: object): void => {
-		const declined = (): void => port.postMessage({ t: "spec", s: session, id, ok: false, declined: true } satisfies WorkerMessage);
+	const speculate = (id: number, view: object): Promise<void> => {
+		const declined = (): void =>
+			port.postMessage({ t: "spec", s: session, id, ok: false, declined: true } satisfies WorkerMessage);
 		const control = controlViews.get(view);
-		if (control === undefined || armed !== undefined) return declined();
+		if (control === undefined || armed !== undefined) {
+			declined();
+			return Promise.resolve();
+		}
 		const scope = { birth: false };
 		const post = (ok: boolean, value: unknown, late?: () => Extras): void => {
 			let image: Image;
@@ -850,9 +863,10 @@ function start(): void {
 				);
 			result = callContext === undefined ? run() : callContext.run(id, run);
 		} catch {
-			return declined();
+			declined();
+			return Promise.resolve();
 		}
-		result.then(
+		return result.then(
 			(value) => {
 				if (scope.birth) return declined();
 				const answer = value as { ok?: unknown; value?: unknown } | null | undefined;
@@ -1095,8 +1109,15 @@ function start(): void {
 					}
 				// Row 262: an unused view's release triggers its acquisition again.
 				if (message.spec !== undefined) {
-					if (known && !control.used) speculate(message.spec, view!);
-					else port.postMessage({ t: "spec", s: session, id: message.spec, ok: false, declined: true } satisfies WorkerMessage);
+					if (known && !control.used) void speculate(message.spec, view!);
+					else
+						port.postMessage({
+							t: "spec",
+							s: session,
+							id: message.spec,
+							ok: false,
+							declined: true,
+						} satisfies WorkerMessage);
 				}
 				return;
 			}

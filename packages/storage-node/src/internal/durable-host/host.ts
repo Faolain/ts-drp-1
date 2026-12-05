@@ -459,6 +459,8 @@ class DurableHost {
 	private readonly controlViews = new Map<number, ControlView>();
 	private postSeq = 0;
 	private slot: SpecSlot | undefined;
+	// Row 261: a CAS's speculation, posted before the CAS's own reply, kept until that reply decides its slot.
+	private early: SpecMessage | undefined;
 	private drops: (readonly [number, number])[] = [];
 	private dropTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly finalizer = new FinalizationRegistry<Readonly<{ handle: number; entry: MirrorEntry }>>(
@@ -824,9 +826,16 @@ class DurableHost {
 	 * @param argsImage - Its encoded arguments.
 	 * @param store - Its store.
 	 */
-	private registerView(result: unknown, acquire: number, self: boolean, argsImage: Image | undefined, store: number | undefined): void {
+	private registerView(
+		result: unknown,
+		acquire: number,
+		self: boolean,
+		argsImage: Image | undefined,
+		store: number | undefined
+	): void {
 		const answer = result as { ok?: unknown; value?: unknown } | null | undefined;
-		const read = answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
+		const read =
+			answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
 		const rows = read === undefined ? undefined : this.rowsStates.get(read);
 		const releaseFn = (read as { release?: unknown } | undefined)?.release;
 		const release = typeof releaseFn === "function" ? this.handleOf.get(releaseFn) : undefined;
@@ -906,9 +915,20 @@ class DurableHost {
 	 * @param view - The view the CAS ran on.
 	 */
 	private trigger(id: number, seq: number | undefined, quiet: boolean, view: ControlView | undefined): void {
-		if (view === undefined || !quiet || seq !== this.postSeq || this.dead !== undefined || this.slot?.waiter !== undefined)
+		const early = this.early?.id === id ? this.early : undefined;
+		if (early !== undefined) this.early = undefined;
+		if (
+			view === undefined ||
+			!quiet ||
+			seq !== this.postSeq ||
+			this.dead !== undefined ||
+			this.slot?.waiter !== undefined
+		) {
+			if (early !== undefined) this.discardSpec(early);
 			return;
+		}
 		this.setSlot({ id, seq, view });
+		if (early !== undefined) this.onSpec(early);
 	}
 
 	private setSlot(slot: SpecSlot): void {
@@ -925,6 +945,12 @@ class DurableHost {
 	 */
 	private onSpec(message: SpecMessage): void {
 		const slot = this.slot;
+		// Row 261: posted ahead of its CAS's reply; that reply (next on the port) decides.
+		if (slot?.id !== message.id && this.pending.has(message.id)) {
+			if (this.early !== undefined) this.discardSpec(this.early);
+			this.early = message;
+			return;
+		}
 		if (slot !== undefined && slot.id === message.id && slot.waiter !== undefined) {
 			this.slot = undefined;
 			return slot.waiter.take(message);
@@ -942,7 +968,8 @@ class DurableHost {
 		if (message.image === undefined) return;
 		this.statistics.specDiscarded++;
 		const tally = new Map<number, number>();
-		for (const node of message.image.nodes) if (node.k === "fn" && node.h > 0) tally.set(node.h, (tally.get(node.h) ?? 0) + 1);
+		for (const node of message.image.nodes)
+			if (node.k === "fn" && node.h > 0) tally.set(node.h, (tally.get(node.h) ?? 0) + 1);
 		for (const [handle, count] of tally) this.queueDrop(handle, count);
 	}
 
@@ -1030,6 +1057,7 @@ class DurableHost {
 		if (this.dead !== undefined) return;
 		const error = new DurableHostUnknownOutcomeError(reason);
 		this.dead = error;
+		this.early = undefined;
 		this.ungrantAll();
 		if (current === this) current = undefined;
 		this.dying(reason);
@@ -1206,17 +1234,15 @@ class DurableHost {
 						pending.seedHandle = handle;
 						pending.seedSelf = self;
 					}
-				} catch {
-					/* Not a seed candidate. */
 				}
+				if (this.imageHandles.has(handle))
+					try {
+						pending.objectId = captureJournalRetirementObject(args[0]);
+					} catch {
+						/* A malformed input: its reply never re-arms a snapshot. */
+					}
 			}
-			if (this.imageHandles.has(handle))
-				try {
-					pending.objectId = captureJournalRetirementObject(args[0]);
-				} catch {
-					/* A malformed input: its reply never re-arms a snapshot. */
-				}
-		});
+		);
 	}
 
 	private encode(value: unknown): Image {
@@ -1279,6 +1305,7 @@ class DurableHost {
 			this.decodingStore = pending.store ?? message.id;
 			root = this.decode(message.image, message.rows) as { v?: unknown; p?: unknown };
 		} catch (error) {
+			if (message.spec === true) this.trigger(message.id, undefined, false, undefined);
 			return pending.reject(error);
 		} finally {
 			this.decodingStore = undefined;
@@ -1464,7 +1491,8 @@ class DurableHost {
 			// row 208: a pure read from the snapshot's memo.
 			const answer = image
 				? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send()
-				: (): Promise<unknown> => host.localAcquire(handle, self, args, send) ?? host.localRead(handle, self, args) ?? send();
+				: (): Promise<unknown> =>
+						host.localAcquire(handle, self, args, send) ?? host.localRead(handle, self, args) ?? send();
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(answer);

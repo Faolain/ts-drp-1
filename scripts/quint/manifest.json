@@ -13597,10 +13597,11 @@
 							],
 							"witnesses": [
 								"consumedWitness",
+								"instantWitness",
 								"doneWitness"
 							],
 							"maxSteps": 45,
-							"claim": "rows 260-262: a control read's release answered on the JS thread (sent to the worker ahead of later messages) and the next acquisition taken as the continuation of a CAS or of an unused view's release, consumed only when quiet, answer exactly what the posted calls answer"
+							"claim": "rows 260-262: a control read's release answered on the JS thread (sent to the worker ahead of later messages) and the next acquisition taken as the continuation of a CAS (posted ahead of the CAS reply) or of an unused view's release, consumed only when quiet, answer exactly what the posted calls answer"
 						},
 						{
 							"kind": "hold",
