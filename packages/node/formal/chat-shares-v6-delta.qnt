@@ -17,8 +17,8 @@
 //                         recomputation, within the budget), or refused.
 //   snapshot            - a digest-authenticated import: the held state becomes exactly an honest replica's state
 //                         (the digest binds the bytes, carried charges included), in fresh nodes.
-//   write(nd, sz)       - a retained reference writes into a message node after it was captured (only possible on
-//                         an unfrozen node).
+//   write(i, sz)        - a retained reference writes into the message node at window position i after it was
+//                         captured (only possible on an unfrozen node).
 //
 // The reference is the full path (the reducer before this change, and the debug cross-check's full capture): the held
 // state is re-validated on every operation and every charge is recomputed from the messages. The delta path (fix):
@@ -29,7 +29,9 @@
 //   - the migration record keeps its full check;
 //   - the projection's capture memo is keyed by frozen message nodes (immutable): a known node keeps its measured size;
 //     a new node is measured and its identity checked against the window; the carried charges are compared with the
-//     sizes.
+//     sizes. A node is a message record instance: a new message, a migration row and a snapshot row are fresh nodes;
+//     a retry or a removal moves nodes. The memo entry of a node rides in its record (`ms`, -1 when unknown), which is
+//     a node-keyed map that Apalache can check (nodes never return once they leave the window).
 //
 // Modes (mutants):
 //   fix                - as above.
@@ -51,7 +53,8 @@
 //   memoEqualsFull    - the capture continuation accepts exactly when the full capture does, with the same total;
 //   workBounded       - an operation checks at most its own new rows (its message, or the record's rows).
 module chatSharesV6Delta {
-  type Msg = { au: int, id: int, sz: int, nd: int }
+  // ms: the capture memo's entry for this node (its measured size, or -1).
+  type Msg = { au: int, id: int, sz: int, nd: int, ms: int }
   type St = { w: int -> Msg, n: int, total: int, held: int -> int, ok: bool }
   // A migration record: two messages (or one twice), with carried charges, honest or not.
   type MigRec = { a: Msg, b: Msg, n: int, total: int, h1: int, h2: int }
@@ -62,9 +65,8 @@ module chatSharesV6Delta {
   pure val SIZES = Set(1, 2)
   pure val ROWSETS = Set(Set(1, 2), Set(1), Set(2, 3))
   pure val MAXN = 40
-  pure val NODES = 0.to(MAXN)
   pure val KEYS = Set(11, 12, 21, 22, 31, 32)
-  pure val NONE: Msg = { au: 0, id: 0, sz: 0, nd: 0 }
+  pure val NONE: Msg = { au: 0, id: 0, sz: 0, nd: 0, ms: -1 }
   pure val EMPTYW: int -> Msg = POS.mapBy(_ => NONE)
   pure val ZERO: int -> int = AUTHORS.mapBy(_ => 0)
 
@@ -127,12 +129,14 @@ module chatSharesV6Delta {
   }
 
   // The migration records the model offers.
-  pure val REC_OK: MigRec = { a: { au: 1, id: 1, sz: 2, nd: 0 }, b: { au: 2, id: 1, sz: 1, nd: 0 }, n: 2, total: 3, h1: 2, h2: 1 }
+  pure val REC_OK: MigRec = {
+    a: { au: 1, id: 1, sz: 2, nd: 0, ms: -1 }, b: { au: 2, id: 1, sz: 1, nd: 0, ms: -1 }, n: 2, total: 3, h1: 2, h2: 1
+  }
   pure val RECORDS: Set[MigRec] = Set(
     REC_OK,
     { ...REC_OK, total: 2 },
     { ...REC_OK, h1: 1, h2: 2 },
-    { a: { au: 1, id: 1, sz: 1, nd: 0 }, b: { au: 1, id: 1, sz: 1, nd: 0 }, n: 2, total: 2, h1: 2, h2: 0 }
+    { a: { au: 1, id: 1, sz: 1, nd: 0, ms: -1 }, b: { au: 1, id: 1, sz: 1, nd: 0, ms: -1 }, n: 2, total: 2, h1: 2, h2: 0 }
   )
 
   var mode: str
@@ -144,8 +148,7 @@ module chatSharesV6Delta {
   var nextNode: int
   var rowChecks: int
   var newRows: int
-  // The capture continuation's memo: node -> measured size (-1: unknown); staleMemo keys it by identity instead.
-  var memo: int -> int
+  // staleMemo's capture memo, keyed by identity (au * 10 + id) instead of node; the node-keyed memo rides in `Msg.ms`.
   var memoById: int -> int
   var pOk: bool
   var fOk: bool
@@ -162,7 +165,6 @@ module chatSharesV6Delta {
     nextNode' = 1,
     rowChecks' = 0,
     newRows' = 0,
-    memo' = NODES.mapBy(_ => -1),
     memoById' = KEYS.mapBy(_ => -1),
     pOk' = true,
     fOk' = true,
@@ -176,17 +178,19 @@ module chatSharesV6Delta {
   action initMissedDelta = initWith("missedDelta")
   action initSkipMigrationCheck = initWith("skipMigrationCheck")
 
-  // The projection's capture of the delta path's state (after every committed operation).
+  // The projection's capture of the delta path's state (after every committed operation): the memo hit of each row,
+  // the size it uses, and the window with every row's node now known.
+  pure def provedAt(md: str, byId: int -> int, st: St, i: int): bool =
+    i <= st.n and (if (md == "staleMemo") byId.get(keyOf(st.w.get(i))) >= 0 else st.w.get(i).ms >= 0)
+  pure def sizeAt(md: str, byId: int -> int, st: St, i: int): int =
+    if (not(provedAt(md, byId, st, i))) st.w.get(i).sz
+    else if (md == "staleMemo") byId.get(keyOf(st.w.get(i)))
+    else st.w.get(i).ms
   action captureWith(st: St, r: Set[int]): bool = {
-    val proved = POS.mapBy(i => i <= st.n and (
-      if (mode == "staleMemo") memoById.get(keyOf(st.w.get(i))) >= 0 else memo.get(st.w.get(i).nd) >= 0))
-    val sizeOf = POS.mapBy(i =>
-      if (not(proved.get(i))) st.w.get(i).sz
-      else if (mode == "staleMemo") memoById.get(keyOf(st.w.get(i)))
-      else memo.get(st.w.get(i).nd))
+    val sizeOf = POS.mapBy(i => sizeAt(mode, memoById, st, i))
     val pt = POS.fold(0, (acc, i) => if (i <= st.n) acc + sizeOf.get(i) else acc)
     // A new row's identity is checked against the whole window; known rows came unique from the prior capture.
-    val newUnique = POS.forall(i => i > st.n or proved.get(i) or
+    val newUnique = POS.forall(i => i > st.n or provedAt(mode, memoById, st, i) or
       POS.forall(j => j == i or j > st.n or keyOf(st.w.get(j)) != keyOf(st.w.get(i))))
     val ft = sumW(st.w, st.n)
     all {
@@ -196,10 +200,7 @@ module chatSharesV6Delta {
       fOk' = (uniqueW(st.w, st.n) and ft <= budgetOf(r) and heldOk(st, r)),
       // Every row of the captured window is now known: by node (fix: adopted nodes are frozen; unfrozenKey takes any
       // node, which is what lets a later write go unnoticed), or by identity (staleMemo).
-      memo' = NODES.mapBy(nd =>
-        if (POS.exists(i => i <= st.n and st.w.get(i).nd == nd))
-          sizeOf.get(minIdx(POS.filter(i => i <= st.n and st.w.get(i).nd == nd)))
-        else memo.get(nd)),
+      del' = { ...st, w: POS.mapBy(i => if (i <= st.n) { ...st.w.get(i), ms: sizeOf.get(i) } else st.w.get(i)) },
       memoById' = KEYS.mapBy(k =>
         if (POS.exists(i => i <= st.n and keyOf(st.w.get(i)) == k))
           sizeOf.get(minIdx(POS.filter(i => i <= st.n and keyOf(st.w.get(i)) == k)))
@@ -214,7 +215,6 @@ module chatSharesV6Delta {
     val dKept = if (dOk) dNext else del
     all {
       ref' = if (rOk) rNext else ref,
-      del' = dKept,
       refRefused' = not(rOk),
       delRefused' = not(dOk),
       rows' = if (rOk) r2 else rows,
@@ -227,7 +227,7 @@ module chatSharesV6Delta {
   }
 
   action message(au: int, id: int, sz: int): bool = {
-    val m = { au: au, id: id, sz: sz, nd: nextNode }
+    val m = { au: au, id: id, sz: sz, nd: nextNode, ms: -1 }
     // Full path.
     val rIdx = minIdx(POS.filter(i => i <= ref.n and keyOf(ref.w.get(i)) == keyOf(m)))
     val rNext =
@@ -264,7 +264,7 @@ module chatSharesV6Delta {
   }
 
   action migration(rec: MigRec): bool = {
-    val w = EMPTYW.set(1, { ...rec.a, nd: nextNode }).set(2, { ...rec.b, nd: nextNode + 1 })
+    val w = EMPTYW.set(1, { ...rec.a, nd: nextNode, ms: -1 }).set(2, { ...rec.b, nd: nextNode + 1, ms: -1 })
     val held = AUTHORS.mapBy(a => if (a == 1) rec.h1 else if (a == 2) rec.h2 else 0)
     val candidate: St = { w: w, n: rec.n, total: rec.total, held: held, ok: true }
     val checked = uniqueW(w, rec.n) and heldOk(candidate, rows) and rec.total <= budgetOf(rows)
@@ -275,19 +275,18 @@ module chatSharesV6Delta {
 
   // A digest-authenticated import of an honest replica's state (the full path's), in fresh nodes.
   action snapshot: bool = {
-    val w = POS.mapBy(i => if (i <= ref.n) { ...ref.w.get(i), nd: nextNode + i } else NONE)
+    val w = POS.mapBy(i => if (i <= ref.n) { ...ref.w.get(i), nd: nextNode + i, ms: -1 } else NONE)
     val st: St = { w: w, n: ref.n, total: sumW(ref.w, ref.n), held: recomputed(ref.w, ref.n, rows), ok: true }
     commitWith(rows, ref, st, 0, 0, 6)
   }
 
   // A retained write into a captured message node: a frozen (adopted) node refuses it; only unfrozenKey's nodes take it.
-  action write(nd: int, sz: int): bool = all {
+  action write(i: int, sz: int): bool = all {
     mode == "unfrozenKey",
-    nd > 0,
-    del' = { ...del, w: POS.mapBy(i => if (i <= del.n and del.w.get(i).nd == nd) { ...del.w.get(i), sz: sz } else del.w.get(i)) },
+    i <= del.n,
+    del' = { ...del, w: del.w.set(i, { ...del.w.get(i), sz: sz }) },
     mode' = mode, rows' = rows, ref' = ref, refRefused' = refRefused, delRefused' = delRefused, nextNode' = nextNode,
-    rowChecks' = 0, newRows' = 0, memo' = memo, memoById' = memoById, pOk' = pOk, fOk' = fOk, pTotal' = pTotal,
-    fTotal' = fTotal,
+    rowChecks' = 0, newRows' = 0, memoById' = memoById, pOk' = pOk, fOk' = fOk, pTotal' = pTotal, fTotal' = fTotal,
   }
 
   action step = all {
@@ -297,7 +296,7 @@ module chatSharesV6Delta {
       { nondet r2 = ROWSETS.oneOf() capacity(r2) },
       { nondet rec = RECORDS.oneOf() migration(rec) },
       snapshot,
-      { nondet nd = 1.to(MAXN).oneOf() nondet sz = SIZES.oneOf() write(nd, sz) },
+      { nondet i = POS.oneOf() nondet sz = SIZES.oneOf() write(i, sz) },
     },
   }
 
