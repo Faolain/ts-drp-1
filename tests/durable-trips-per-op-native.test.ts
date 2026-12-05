@@ -16,7 +16,7 @@
 // (row 208).
 //
 // Four rollovers: the fourth export is the first closed-retirement export (K=3 retained epochs), bounded on its own
-// (closedRetirementExport). Rows 251/252 brought it from 199 to 139 round trips; what remains is the retirement-control
+// (closedRetirementExport). Rows 251/252 brought it from 199 to 135 round trips; what remains is the retirement-control
 // state machine (an acquisition, one operation and a release per step, for each of the retired epochs) and the replay
 // reads before each reconciliation hold. The third and fourth rollovers' other phases and the moves after the third
 // rollover are reported (observed), not bounded: they grow with the epoch (decision row 254).
@@ -41,8 +41,8 @@ const BOUND = Object.freeze({
 	creatorRollover: 30,
 	memberRollover: 17,
 	// Rows 251 (a store's close keeps another store's granted holds) and 252 (a pure read just before a granted hold
-	// seeds its memo when the store revision is unchanged): 199 -> 139 (box n8, 977bd287c).
-	closedRetirementExport: 139,
+	// seeds its memo when the store revision is unchanged): 199 -> 135 (box n8, ac8ffe5ba: 135 in 3 of 3 runs).
+	closedRetirementExport: 135,
 });
 
 it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {
