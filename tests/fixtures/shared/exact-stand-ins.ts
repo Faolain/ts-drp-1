@@ -1,9 +1,10 @@
 // Source-extraction harnesses evaluate original function bodies with an explicit binding map. Since
-// fix/minimum-encodes, those bodies measure with canonicalWidth and compare with canonicalValuesEqual
-// (@ts-drp/canonical/exact) where they used to encode for a length or encode both sides to compare. A harness that
-// binds the real codec binds the real exact primitives; a harness that binds an observing encode stand-in (to count
-// encodes) binds these, which measure through that stand-in exactly as the bodies did before, so every count it
-// keeps means what it meant.
+// fix/minimum-encodes, those bodies measure with canonicalWidth / closedRetirementWidth and compare with
+// canonicalValuesEqual (@ts-drp/canonical/exact) where they used to encode for a length or encode both sides to
+// compare. A harness that binds an observing encode stand-in (to count encodes) gets these primitives measured
+// through that stand-in, exactly as the bodies measured before, so every count it keeps means what it meant; a
+// harness without one gets the real primitives.
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 
 type Encode = (value: unknown, limits?: never) => Uint8Array;
 
@@ -21,4 +22,27 @@ export function exactStandIns(encode: (value: unknown, limits?: any) => Uint8Arr
 		canonicalValuesEqual: (left, right, limits) =>
 			Buffer.compare(Buffer.from(run(left, limits as never)), Buffer.from(run(right, limits as never))) === 0,
 	};
+}
+
+const extended = new WeakMap<object, Record<string, unknown>>();
+
+/**
+ * The binding map with the exact primitives the bodies may name (see the module comment), each defined only where
+ * the map does not already bind it: canonicalWidth and canonicalValuesEqual through the map's encodeCanonical (else
+ * the real ones), closedRetirementWidth through its closedRetirementBytes. The same map always gives the same
+ * object, so `Object.keys` and `Object.values` of it agree.
+ * @param bindings - The harness's binding map.
+ * @returns The extended map.
+ */
+export function withExactStandIns<T extends Record<string, unknown>>(bindings: T): T {
+	const known = extended.get(bindings);
+	if (known !== undefined) return known as T;
+	const encode = bindings.encodeCanonical as Encode | undefined;
+	const closed = bindings.closedRetirementBytes as Encode | undefined;
+	const derived: Record<string, unknown> = encode === undefined ? { canonicalWidth, canonicalValuesEqual } : exactStandIns(encode);
+	if (closed !== undefined) derived.closedRetirementWidth = (value: unknown) => closed(value).byteLength;
+	for (const name of Object.keys(derived)) if (Object.hasOwn(bindings, name)) delete derived[name];
+	const result = { ...derived, ...bindings };
+	extended.set(bindings, result);
+	return result as T;
 }

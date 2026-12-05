@@ -3,6 +3,7 @@ import ts from "typescript";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
 import { describe, expect, it } from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Track X, decision row 60 (R5, piece 2): the room's merged settlement plan carries prior entries
 // that the current rebase scan no longer meets, so their intent/source/replacement link survives
@@ -78,10 +79,10 @@ async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, sca
 	const current = Object.freeze({ entries: Object.freeze([...entries]), fenceSequence: null, revision: 4, scope });
 	const sources = scan.map((sequence) => ({ authorSequence: sequence, intents: [], vertexDigest: digest(sequence) }));
 	const result = (await Function(
-		...Object.keys(context),
+		...Object.keys(withExactStandIns(context)),
 		"data",
 		`"use strict";return eval(${JSON.stringify(js)});`
-	)(...Object.values(context), { current, scan: sources })) as {
+	)(...Object.values(withExactStandIns(context)), { current, scan: sources })) as {
 		dropped: ReadonlySet<number>;
 		plan: { entries: readonly Entry[]; revision: number };
 	};

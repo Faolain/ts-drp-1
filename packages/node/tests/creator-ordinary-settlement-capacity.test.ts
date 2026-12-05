@@ -12,6 +12,7 @@ import {CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE} from "../src/internal/creator
 import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // The close's own per-carrier encode cap (CLOSED_RETIREMENT_BYTES.maxBytes = AHE maxUnionBytes).
 const CLOSED_OBSERVATION_CARRIER_CAP = AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
@@ -48,7 +49,7 @@ function execute<T>(requested: readonly string[], result: string, requestedBindi
 	const {names, bindings} = withReserveHelpers(requested, requestedBindings);
 	const js = ts.transpileModule(names.map(declaration).join("\n"),
 		{compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
-	return new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings;\n${js}\nreturn ${result};`)(bindings) as T;
+	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}} = bindings;\n${js}\nreturn ${result};`)(withExactStandIns(bindings)) as T;
 }
 function builderExpression(name: string, firstRootChild?: number): string {
 	const owner = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "buildCreatorOrdinaryFinishingResourceProgramForSizing");
@@ -129,7 +130,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			closedRetirementBytes:encodeCanonical,closedRetirementSourceCarrierFields:fields};
 		const nativeJs=ts.transpileModule(["journalPrefixes","draining","sourceBytes"].map(name=>`const ${name}=${originalOwner("installClosedRetirementSource",name)};`).join("\n"),
 			{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-			native=new Function("bindings",`const {${Object.keys(scopeBindings).join(",")}}=bindings;${nativeJs};return {journalPrefixes,sourceBytes};`)(scopeBindings);
+			native=new Function("bindings",`const {${Object.keys(withExactStandIns(scopeBindings)).join(",")}}=bindings;${nativeJs};return {journalPrefixes,sourceBytes};`)(withExactStandIns(scopeBindings));
 		expect(native.journalPrefixes).toEqual([]);const decoded=decodeCanonical(native.sourceBytes) as any;
 		expect(decoded.journalPrefixes).toEqual([]);expect(decoded.journalHeaders).toEqual(headers);expect(decoded).not.toHaveProperty("signingDetails");
 		const footprint=(value:unknown)=>canonicalValueResourceForSizing(value,128,limits,"exact"),
@@ -139,7 +140,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				record:(value:any)=>canonicalRecordResourceForSizing(value,limits),tuple:(values:any)=>canonicalArrayResourcesForSizing(values,limits),sum:(...values:number[])=>sum(values)};
 		const resourceBody=["generationSourceCarrier","generationDecisionCarrier","generationSourceAndDecision"].map(name=>`const ${name}=${builderExpression(name)};`).join("\n"),
 			resourceJs=ts.transpileModule(resourceBody,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-			resource=new Function("bindings",`const {${Object.keys(bindings).join(",")}}=bindings;${resourceJs};return {generationSourceCarrier,generationDecisionCarrier,generationSourceAndDecision};`)(bindings),
+			resource=new Function("bindings",`const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${resourceJs};return {generationSourceCarrier,generationDecisionCarrier,generationSourceAndDecision};`)(withExactStandIns(bindings)),
 			decisionBytes=encodeCanonical(decision({cut:{epoch:1},sourceProofDigest:digest,generationSource:true,summarySource:false,evidenceDraining:false,journalDraining:true}));
 		expect(resource.generationSourceAndDecision).toBe(native.sourceBytes.byteLength+decisionBytes.byteLength);
 		const fullEvidenceSource=fields({...decoded,journalPrefixes:prefixes,signingDetails:[{fullEvidence:new Uint8Array(512)}]});
@@ -147,7 +148,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		const serialEmitted:any[]=[],completeBindings={boundPreparedFields,boundCompletedFields,boundCompletionPayload,sourceEpoch:1,digest,snapshotScopes:[],lHead:ordinary.head,
 			maintenanceCanonicalWidth:(value:unknown)=>encodeCanonical(value).byteLength,aheControls:(value:any)=>serialEmitted.push(value),add:()=>{}};
 		const completeJs=ts.transpileModule(`return ${originalOwner("composeProspectiveCreatorMaintenancePrefixesForSizing","completeAhe")};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-		new Function("bindings",`const {${Object.keys(completeBindings).join(",")}}=bindings;${completeJs}`)(completeBindings)(old,ordinary,partition);
+		new Function("bindings",`const {${Object.keys(withExactStandIns(completeBindings)).join(",")}}=bindings;${completeJs}`)(withExactStandIns(completeBindings))(old,ordinary,partition);
 		expect(serialEmitted).toHaveLength(3);expect(serialEmitted[1].completed).toEqual(oldCompletion);
 		expect(serialEmitted[1].active.preparation).not.toHaveProperty("generationSource");expect(serialEmitted[2].completed).not.toHaveProperty("generationDrain");
 		const controlBindings={boundPreparedFields,boundCompletedFields,boundCompletionPayload,aheBase:Object.fromEntries(Object.entries(old).map(([key,value])=>[key,footprint(value)])),
@@ -155,7 +156,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			snapshotHoles:footprint([]),recordDigests:footprint(partition.recordDigests),identities:footprint(partition.identities),domains:footprint([]),record:bindings.record};
 		const controlJs=ts.transpileModule(["serialAhePreparedFields","serialAhePrepared","serialAheCompleted"].map(name=>`const ${name}=${builderExpression(name)};`).join("\n"),
 			{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-			controls=new Function("bindings",`const {${Object.keys(controlBindings).join(",")}}=bindings;${controlJs};return {serialAhePrepared,serialAheCompleted};`)(controlBindings);
+			controls=new Function("bindings",`const {${Object.keys(withExactStandIns(controlBindings)).join(",")}}=bindings;${controlJs};return {serialAhePrepared,serialAheCompleted};`)(withExactStandIns(controlBindings));
 		expect(controls.serialAhePrepared.byteLength).toBeGreaterThanOrEqual(encodeCanonical(serialEmitted[1]).byteLength);
 		expect(controls.serialAheCompleted.byteLength).toBeGreaterThanOrEqual(encodeCanonical(serialEmitted[2]).byteLength);
 		const metadataBindings={...bindings,...controls,participantBounds:[footprint(old),footprint(old),footprint(old),footprint(old)],
@@ -166,7 +167,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			generationSourceAndDecision:resource.generationSourceAndDecision};
 		const metadataJs=ts.transpileModule(["metadataControlBytes","metadataEpisode","generationMetadataEpisode"].map(name=>`const ${name}=${builderExpression(name)};`).join("\n"),
 			{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-			measure=(value:typeof metadataBindings)=>new Function("bindings",`const {${Object.keys(value).join(",")}}=bindings;${metadataJs};return [metadataEpisode,generationMetadataEpisode];`)(value),
+			measure=(value:typeof metadataBindings)=>new Function("bindings",`const {${Object.keys(withExactStandIns(value)).join(",")}}=bindings;${metadataJs};return [metadataEpisode,generationMetadataEpisode];`)(withExactStandIns(value)),
 			baseline=measure(metadataBindings),changed=measure({...metadataBindings,sourceAndDecision:metadataBindings.sourceAndDecision+8334});
 		expect(changed).toEqual([baseline[0]+8334,baseline[1]]); // No evidence source occurs in GEN metadata.
 		const widerPreparation = measure({...metadataBindings, participantPreps: metadataBindings.participantPreps.map((value: ReturnType<typeof footprint>, index: number) =>
@@ -177,7 +178,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			generationSourceCarrier:resource.generationSourceCarrier,generationDecisionCarrier:resource.generationDecisionCarrier};
 		const metadataTermJs=ts.transpileModule(["metadataControlTerm","metadataTerm","generationMetadataTerm"].map(name=>`const ${name}=${builderExpression(name)};`).join("\n"),
 			{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-			terms=new Function("bindings",`const {${Object.keys(compiledBindings).join(",")}}=bindings;${metadataTermJs};return [metadataTerm,generationMetadataTerm];`)(compiledBindings);
+			terms=new Function("bindings",`const {${Object.keys(withExactStandIns(compiledBindings)).join(",")}}=bindings;${metadataTermJs};return [metadataTerm,generationMetadataTerm];`)(withExactStandIns(compiledBindings));
 		terms.forEach((term:any,index:number)=>compiler.outputNumber(`metadata.${index}`,term));const program=compiler.finish();
 		for(const extra of [0,8334]){const values=evaluateCreatorNoneResourceProgramForSizing(program,new Map([["test.evidenceSource",metadataBindings.sourceAndDecision+extra]]));
 			expect([values?.get("metadata.0"),values?.get("metadata.1")]).toEqual([baseline[0]+extra,baseline[1]]);}
@@ -204,7 +205,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			const bindings = {...base, journalWrapper: footprint(wrapperBytes), journalRawSupplement: supplement, sum: (...parts: number[]) => sum(parts),
 				lifetimeBase: closeDominates ? base.lifetimeBase : (phase: string) => (phase === "currentTurnover" ? 4000 : 300) + 74};
 			const js = ts.transpileModule(scalarBody, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-			return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js};return {rawSourcePhysical,envelopes,closeEnvelope,currentEnvelope};`)(bindings);
+			return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js};return {rawSourcePhysical,envelopes,closeEnvelope,currentEnvelope};`)(withExactStandIns(bindings));
 		};
 		for (const supplement of [0, 127, 128]) {
 			const expected = scalar(1000, supplement), changed = scalar(2000, supplement);
@@ -228,7 +229,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			const body = ["rawSourcePhysicalTerm", "roots"].map(name => `const ${name}=${builderExpression(name)};`).join("\n") +
 				`\nconst closeEnvelope=${builderExpression("roots", 0)}, currentEnvelope=${builderExpression("roots", 1)};`,
 				js = ts.transpileModule(body, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-				compiled = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js};return {roots,closeEnvelope,currentEnvelope};`)(bindings);
+				compiled = new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js};return {roots,closeEnvelope,currentEnvelope};`)(withExactStandIns(bindings));
 			compiled.roots.forEach((root: any, index: number) => compiler.outputNumber(`test.${index}`, root));
 			compiler.outputNumber("test.close", compiled.closeEnvelope); compiler.outputNumber("test.current", compiled.currentEnvelope);
 			const parameters = new Map(compiler.captureParameters()), programme = compiler.finish(), result = evaluateCreatorNoneResourceProgramForSizing(programme, parameters);
@@ -334,7 +335,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			 return (sourceControl, controls) => {const maintenanceParticipants=[null,sourceControl]; ${originalCapture}
 			 journalNativeCarriers.forEach(add); controls.forEach(addJournalNativeControl);};`,
 				js = ts.transpileModule(body, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-			new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings)(sourceControl, controls);
+			new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js}`)(withExactStandIns(bindings))(sourceControl, controls);
 			expect(emitted.filter(value => value === plan)).toHaveLength(1); // Fresh evidence OR later summary source, not both books added.
 		}
 		const headerPlan = {...plan, prefixes: [], retiredEmptyHeaders: [{scope: {objectId: "room", epoch: 1, anchorDigest: digest},
@@ -360,7 +361,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				journalPlan: footprint(planBytes.byteLength), journalHeaderPlan: footprint(headerPlanBytes.byteLength), journalBatches: native.length, nativeProgress: footprint(maxProgress), evidenceEntries: zero,
 				summarySource: zero, sum: (...parts: number[]) => sum(parts)};
 		const scalarJs = ts.transpileModule(`const headerOnlyDrain=${builderExpression("headerOnlyDrain")};const drain=${builderExpression("drain")};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-			scalar = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${scalarJs};return drain;`)(bindings);
+			scalar = new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${scalarJs};return drain;`)(withExactStandIns(bindings));
 		expect(headerPlanBytes.byteLength).toBeGreaterThan(0); expect(headerPlanBytes.byteLength).toBeLessThan(planBytes.byteLength);
 		expect(scalar).toBe(headerPlanBytes.byteLength + native.length * maxProgress); // No second full row-plan in drain; independent headers remain.
 		expect(unknown + oldNative.planBytes!.byteLength + planBytes.byteLength + scalar).toBeGreaterThanOrEqual(book.chargedBytes);
@@ -373,13 +374,13 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			record: (fields: any) => canonicalRecordResourceForSizing(fields, limits), tuple: (children: any) => canonicalArrayResourcesForSizing(children, limits)},
 			schemaJs = ts.transpileModule(["journalPlanFields", "journalPlan", "journalHeaderPlan"].map(name => `const ${name}=${builderExpression(name)};`).join("\n"),
 				{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-			schemas = new Function("bindings", `const {${Object.keys(schemaBindings).join(",")}}=bindings;${schemaJs};return {journalPlan,journalHeaderPlan};`)(schemaBindings);
+			schemas = new Function("bindings", `const {${Object.keys(withExactStandIns(schemaBindings)).join(",")}}=bindings;${schemaJs};return {journalPlan,journalHeaderPlan};`)(withExactStandIns(schemaBindings));
 		expect(schemas.journalHeaderPlan.byteLength).toBeGreaterThanOrEqual(headerPlanBytes.byteLength);
 		expect(schemas.journalPlan.byteLength).toBeGreaterThan(schemas.journalHeaderPlan.byteLength);
 		const compiler = createCreatorNoneResourceProgramCompiler(), width = (value: {byteLength: number}) => compiler.number(value.byteLength),
 			compiledBindings = {...bindings, compiler, width, signingBatchTerm: compiler.number(1), journalBatchTerm: compiler.number(native.length)},
 			compiledJs = ts.transpileModule(`const headerOnlyDrainTerm=${builderExpression("headerOnlyDrainTerm")};const drainTerm=${builderExpression("drainTerm")};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-			compiled = new Function("bindings", `const {${Object.keys(compiledBindings).join(",")}}=bindings;${compiledJs};return drainTerm;`)(compiledBindings);
+			compiled = new Function("bindings", `const {${Object.keys(withExactStandIns(compiledBindings)).join(",")}}=bindings;${compiledJs};return drainTerm;`)(withExactStandIns(compiledBindings));
 		compiler.outputNumber("drain", compiled);
 		expect(evaluateCreatorNoneResourceProgramForSizing(compiler.finish(), new Map())?.get("drain")).toBe(scalar);
 		expect(builderExpression("journalHeaderPlan")).toBe("record({...journalPlanFields, prefixes: tuple([])})");
@@ -389,7 +390,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			metadataEpisode: 0, generationMetadataEpisode: 0, generationSource: footprint(1_000_000), aheFrame: zero, headerOnlyDrain: scalar, drain: scalar,
 			currentTurnover: 0, generationTransitions: 0, floorImage: zero, aheControl: zero, successorJobs: [], futureInventory: zero, newFact: zero},
 			generationJs = ts.transpileModule(`const envelopes=${builderExpression("envelopes")};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-			generation = new Function("bindings", `const {${Object.keys(generationBindings).join(",")}}=bindings;${generationJs};return envelopes[2];`)(generationBindings);
+			generation = new Function("bindings", `const {${Object.keys(withExactStandIns(generationBindings)).join(",")}}=bindings;${generationJs};return envelopes[2];`)(withExactStandIns(generationBindings));
 		expect(generation).toBe(unknown + oldNative.planBytes!.byteLength + planBytes.byteLength + 1_000_000 + scalar);
 	});
 	it("retains every distinct reconstructed close/CURRENT/serial RAW header, row and native resume-control carrier", () => {
@@ -596,7 +597,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				selectCreatorOrdinaryFinishingWindowForSizing: () => {events.push("select"); return selected;},
 				check: async () => {events.push("fresh-check"); if (outcome === "revoked") frame.alive = false;
 					if (outcome === "native-failure") throw Error("original-native-delivery-failure");}};
-			const run = new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings;\n${code}`)(bindings);
+			const run = new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}} = bindings;\n${code}`)(withExactStandIns(bindings));
 			// The owner now stages its publication and returns it; the caller
 			// publishes only after its own complete delivery. Nothing is visible before.
 			let publish: unknown;
@@ -754,7 +755,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			baseFields:[undefined,fields],integer:backend.primitive(Number.MAX_SAFE_INTEGER),controls:[undefined,old],
 			fields:(value:object)=>Object.fromEntries(Object.entries(value).map(([key,field])=>[key,actual(field)])),closedJournalObservationControl};
 		const js=ts.transpileModule(`return ${builderExpression("journalControl")};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-		const width=new Function("bindings",`const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
+		const width=new Function("bindings",`const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js}`)(withExactStandIns(bindings));
 		// Every old field survives, the old drain's plan by digest; its exact bytes stay the native carriers charged apart.
 		const completeOld=actual({...closedJournalObservationControl(old) as object,revision:Number.MAX_SAFE_INTEGER,sequence:Number.MAX_SAFE_INTEGER});
 		expect(width).toEqual(completeOld);
@@ -778,7 +779,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				inputResource: (name: string, value: any) => compiler.inputResource(name, value)};
 		const js = ts.transpileModule(["journalWrapper"].map(name => `const ${name}=${builderExpression(name)};`).join("\n"),
 			{compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
-			wrapper = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js};return journalWrapper;`)(bindings);
+			wrapper = new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;${js};return journalWrapper;`)(withExactStandIns(bindings));
 		compiler.limit(compiler.references(wrapper).byteLength, 2_097_152, 1);
 		compiler.outputResource("wrapper", wrapper); const program = compiler.finish();
 		expect(evaluateCreatorNoneResourceProgramForSizing(program, parameters(seed))?.get("wrapper.bytes")).toBeLessThan(2_097_152);

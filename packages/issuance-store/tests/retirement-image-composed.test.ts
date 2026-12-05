@@ -26,7 +26,10 @@ const outcome = (run: () => unknown): Outcome => {
 	try {
 		return { ok: run() };
 	} catch (error) {
-		return { error: (error as Error).name, message: (error as Error).message };
+		// An engine TypeError names the transpiled local that held the value ("rows2.plans is not iterable"):
+		// the refusal is the same, the binding name is not part of it.
+		const message = (error as Error).message.replace(/^[\w$]+(?=\.[\w$]+ is not iterable$)/u, "<rows>");
+		return { error: (error as Error).name, message };
 	}
 };
 const all = (rows: IssuanceRetirementRows): unknown[] => [...rows.lineages, ...rows.issued, ...rows.outbox, ...rows.plans];

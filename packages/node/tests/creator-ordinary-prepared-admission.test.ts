@@ -3,6 +3,7 @@ import {encodeCanonical} from "@ts-drp/canonical";
 import {copyCanonicalForAdmittedView} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Controlled extraction of ORIGINAL private numerical owners. No signature,
 // source proof, native exclusion or portable admission capability is minted.
@@ -16,7 +17,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(body, {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
-	return new Function("bindings", "const {" + Object.keys(bindings).join(",") + "} = bindings;\n" + code)(bindings) as T;
+	return new Function("bindings", "const {" + Object.keys(withExactStandIns(bindings)).join(",") + "} = bindings;\n" + code)(withExactStandIns(bindings)) as T;
 }
 type Owner = (...args: unknown[]) => unknown;
 function fixture(operation: unknown = Object.freeze({action: "app", bytes: Uint8Array.of(7)}), sourcePositive = false) {

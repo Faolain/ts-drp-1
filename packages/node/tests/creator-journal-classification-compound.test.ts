@@ -4,6 +4,7 @@ import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { describe, expect, it } from "vitest";
 import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the private production classifier and SAME-source owner statements.
 // Authenticated source custody and native ports are controlled premises here;
@@ -55,7 +56,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		requireLaw: (ok: unknown, reason = "chain-invalid") => { if (!ok) throw Error(reason); },
 		Refusal: class extends Error { constructor(reason: string) { super(reason); } }, failure: (kind: string) => kind,
 		...context };
-	return Function(...Object.keys(imports), `"use strict";return eval(${JSON.stringify(js)});`)(...Object.values(imports)) as T;
+	return Function(...Object.keys(withExactStandIns(imports)), `"use strict";return eval(${JSON.stringify(js)});`)(...Object.values(withExactStandIns(imports))) as T;
 }
 function gate() {
 	let open!: () => void;

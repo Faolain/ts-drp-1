@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 2). A batched drain chunk
 // (issueReplacementBatch) reads its recovery census once and derives every row's sign context from it
@@ -56,9 +57,9 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		transpiled.set(code, js);
 	}
 	return Function(
-		...Object.keys(context),
+		...Object.keys(withExactStandIns(context)),
 		`"use strict"; return eval(${JSON.stringify(js)});`
-	)(...Object.values(context)) as T;
+	)(...Object.values(withExactStandIns(context))) as T;
 }
 
 type Bytes = Uint8Array;
