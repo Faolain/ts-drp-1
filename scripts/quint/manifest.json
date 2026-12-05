@@ -12227,28 +12227,130 @@
 							"timeoutMs": 1800000,
 							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (fixed-domain maps, consecutive sequence numbers for the inbox, parked queue, arrivals and grants, a carried order flag; no lists, folds or quantifiers; stepBorrow: the step restricted to the disjuncts enabled in fifoBorrow mode, exactness pinned by borrowNestedSilent in the simulator)"
 						},
-					{
-						"kind": "verify",
-						"init": "initFifo",
-						"invariants": [
-							"noSelfWait"
-						],
-						"maxSteps": 12,
-						"expect": "violation",
-						"timeoutMs": 1800000,
-						"claim": "Apalache pins the FIFO-without-the-flow self-wait (the grid-migrated hang) at the same depth"
-					},
-					{
-						"kind": "verify",
-						"init": "initFifoBorrowMissed",
-						"invariants": [
-							"noSelfWait"
-						],
-						"maxSteps": 12,
-						"expect": "violation",
-						"timeoutMs": 1800000,
-						"claim": "Apalache pins the one-path-missed mutant's self-wait at the same depth"
-					}
+						{
+							"kind": "verify",
+							"init": "initFifo",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the FIFO-without-the-flow self-wait (the grid-migrated hang) at the same depth"
+						},
+						{
+							"kind": "verify",
+							"init": "initFifoBorrowMissed",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the one-path-missed mutant's self-wait at the same depth"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-hold-mirror.qnt",
+			"modules": [
+				{
+					"main": "durableHoldMirror",
+					"step": "step",
+					"tests": [
+						"acquireGrantsTest",
+						"remoteNeverGrantsTest",
+						"releaseDropsGrantTest",
+						"pushPrecedesLaterReplyTest",
+						"deathKeepsPlacementTest",
+						"latePushOvertakenTest",
+						"noSyncInvalidateTest",
+						"grantAfterRevokeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"localAnsweredWitness",
+								"localAfterDeathWitness",
+								"pushReceivedWitness"
+							],
+							"maxSteps": 20,
+							"claim": "route A (row 201): a proven hold's check() answered on the JS thread is exact: placed before any revocation the JS thread could know of (no message posted after it received, no own release or close posted), and every read reply received before it was produced under the hold"
+						},
+						{
+							"kind": "hold",
+							"init": "initRemote",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"claim": "the head before route A: every check is one message"
+						},
+						{
+							"kind": "violate",
+							"init": "initLatePush",
+							"invariants": [
+								"localPlaced"
+							],
+							"maxSteps": 20,
+							"claim": "the worker posts the hold's push after a later reply: the JS thread answers a check locally after receiving a message produced after the revocation"
+						},
+						{
+							"kind": "violate",
+							"init": "initLatePush",
+							"invariants": [
+								"readsUnderHold"
+							],
+							"maxSteps": 20,
+							"claim": "late push: a read reply produced after the revocation is followed by a local check success"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSyncInvalidate",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "the JS thread keeps the grant until the push arrives: a check after its own release answers success (inline it was refused)"
+						},
+						{
+							"kind": "violate",
+							"init": "initGrantAfterRevoke",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "a grant carried by a check reply in flight across the JS thread's release is accepted"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: route A exact to 12 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initLatePush",
+							"invariants": [
+								"localPlaced"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the late-push violation"
+						}
 					]
 				}
 			]
