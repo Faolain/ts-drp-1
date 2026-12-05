@@ -1234,15 +1234,17 @@ class DurableHost {
 						pending.seedHandle = handle;
 						pending.seedSelf = self;
 					}
+				} catch {
+					/* Not a seed candidate. */
 				}
-				if (this.imageHandles.has(handle))
-					try {
-						pending.objectId = captureJournalRetirementObject(args[0]);
-					} catch {
-						/* A malformed input: its reply never re-arms a snapshot. */
-					}
 			}
-		);
+			if (this.imageHandles.has(handle))
+				try {
+					pending.objectId = captureJournalRetirementObject(args[0]);
+				} catch {
+					/* A malformed input: its reply never re-arms a snapshot. */
+				}
+		});
 	}
 
 	private encode(value: unknown): Image {
