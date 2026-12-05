@@ -12459,6 +12459,244 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/protocol-v3/formal/reducer-shared-state.qnt",
+			"modules": [
+				{
+					"main": "reducerSharedState",
+					"step": "step",
+					"tests": [
+						"fixPureTest",
+						"fixMutateRefusedTest",
+						"fixRetainTest",
+						"fixUnstableTest",
+						"fixOversizeTest",
+						"fixIntrospectTest",
+						"fixDupIdentityTest",
+						"cloneWorkTest",
+						"unfrozenMutatedRefusedTest",
+						"unfrozenCloneTest",
+						"oldPeerTest",
+						"keepAliasTest",
+						"keepReducerNodeTest",
+						"trustUnbrandedTest",
+						"staleSizeTest",
+						"fixDriftTest",
+						"brandDriftTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"sharedTwice",
+								"mutateRefused",
+								"retainedHarmless",
+								"oversizeRefused",
+								"introspected",
+								"dupCopied",
+								"identityChecked",
+								"driftRecloned"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initClone",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozen",
+							"invariants": [
+								"isolation"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozenClone",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initOldPeer",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepAlias",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepReducerNode",
+							"invariants": [
+								"isolation"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustUnbranded",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleSize",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBrandDrift",
+							"invariants": [
+								"resultEqualsClone"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/protocol-v3/formal/successor-blueprint-digest.qnt",
+			"modules": [
+				{
+					"main": "successorBlueprintDigest",
+					"step": "step",
+					"tests": [
+						"fixHonestTest",
+						"fixHostileTest",
+						"noCheckTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"honestAdopted",
+								"hostileRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCheck",
+							"invariants": [
+								"digestKept"
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chat-shares-v6-delta.qnt",
+			"modules": [
+				{
+					"main": "chatSharesV6Delta",
+					"step": "step",
+					"tests": [
+						"fixAppendReclaimTest",
+						"fixRetryTest",
+						"fixConflictTest",
+						"fixDepartedFirstTest",
+						"fixReturningHolderTest",
+						"fixMigrationTest",
+						"fixMigrationRefusedTest",
+						"fixSnapshotTest",
+						"fullTest",
+						"staleMemoTest",
+						"unfrozenKeyTest",
+						"missedDeltaTest",
+						"skipMigrationCheckTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reclaimedSurplus",
+								"migrationRefused",
+								"departedKept"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleMemo",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnfrozenKey",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedDelta",
+							"invariants": [
+								"carriedEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipMigrationCheck",
+							"invariants": [
+								"carriedEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"jvmArgs": "-Xmx12g",
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

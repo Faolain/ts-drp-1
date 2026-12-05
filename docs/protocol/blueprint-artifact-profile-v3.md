@@ -19,11 +19,21 @@ closed profile; the loader admits no module-resolution seam.
 
 ## Runtime profile
 
-The sole supported runtime profile is `ecmascript-2024-sync-v1`. It defines export schema 1: the module
+Two runtime profiles are supported: `ecmascript-2024-sync-v1` and `ecmascript-2024-sync-shared-state-v1`.
+Both define export schema 1: the module
 exports only `blueprint`, a closed own-data envelope containing `exportSchemaVersion`, `artifactId`,
 `runtimeProfile`, and `reducers`. The reducer table exactly matches the canonical package operation
 names and contains synchronous, non-generator own-data functions. Runtime preparation validates and
 freezes the table but does not invoke a reducer.
+
+`ecmascript-2024-sync-shared-state-v1` (realtime-latency row 183, owner decisions #30 and #32) runs the same
+module under one more rule, on every application path: the reducer's state input is deep-frozen, and the
+application state is plain data (null, booleans, finite numbers, well-formed strings, dense arrays and plain
+objects). A write to the input throws, so the reducer is refused; a state outside plain data is refused as an
+invalid result. A runtime may then hold an adopted state and share its unchanged subtrees between operations,
+because no reducer under this profile can change or observe the difference. The artifact declares its profile,
+so a build that does not list `ecmascript-2024-sync-shared-state-v1` refuses the artifact when it opens the
+catalog and when it prepares the runtime, before evaluating it.
 
 This capability proves exact package/artifact identity, supported local profile, and package-owned
 export provenance. It does not prove arbitrary JavaScript deterministic or isolate hostile code.
@@ -47,7 +57,7 @@ transcendental and locale-sensitive restrictions.
 
 ## Frozen lineage
 
-The supplement pins checkpoint `907fae437e558145f63614cd6b5de925ea4bd8c2`, base policy
+The supplement pins checkpoint `e5f0aad285d44058a56bc7acb95585d4231e0e01`, base policy
 `packages/protocol-v3/conformance/freeze-policy-v3.json` with SHA-256
 `fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3`, 47 protected base paths,
-and protected-state digest `023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637`.
+and protected-state digest `506dea74ab040b0e2a2c5a073cb989582fc22f25fee7dcc0adb815ec5d9effd0`.

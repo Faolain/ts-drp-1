@@ -34,11 +34,28 @@ interface StoredEntry extends CatalogEntry {
 	readonly engines: readonly { readonly name: (typeof ENGINE_NAMES)[number]; readonly build: string }[];
 }
 
+/**
+ * The runtime profiles a trusted catalog accepts (row 183, owner decisions #30 and #32). An artifact declares its
+ * profile; `ecmascript-2024-sync-shared-state-v1` runs the same module with a deep-frozen, plain-data state input.
+ * A build that does not list a profile refuses the artifact when it opens the catalog.
+ */
+export const BLUEPRINT_RUNTIME_PROFILES = Object.freeze([
+	"ecmascript-2024-sync-shared-state-v1",
+	"ecmascript-2024-sync-v1",
+] as const);
+
+/** One of {@link BLUEPRINT_RUNTIME_PROFILES}. */
+export type BlueprintRuntimeProfile = (typeof BLUEPRINT_RUNTIME_PROFILES)[number];
+
+function isBlueprintRuntimeProfile(value: string | undefined): value is BlueprintRuntimeProfile {
+	return (BLUEPRINT_RUNTIME_PROFILES as readonly (string | undefined)[]).includes(value);
+}
+
 export interface ResolvedBlueprintBytes {
 	readonly artifactDigest: string;
 	readonly artifactId: string;
 	readonly blueprintDigest: string;
-	readonly runtimeProfile: "ecmascript-2024-sync-v1";
+	readonly runtimeProfile: BlueprintRuntimeProfile;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly exactArtifactBytes: Uint8Array;
 	readonly evidence: {
@@ -537,7 +554,7 @@ function resolveValue(stored: StoredEntry, catalogDigest: string): ResolvedBluep
 		artifactDigest: stored.artifactDigest,
 		artifactId: stored.artifactId,
 		blueprintDigest: stored.blueprintDigest,
-		runtimeProfile: "ecmascript-2024-sync-v1" as const,
+		runtimeProfile: stored.runtimeProfile as BlueprintRuntimeProfile,
 		canonicalBlueprintPackageBytes: new Uint8Array(stored.packageBytes),
 		exactArtifactBytes: new Uint8Array(stored.artifactBytes),
 		evidence,
@@ -597,9 +614,9 @@ export function readTrustedBlueprintCatalog(
 				fail("BLUEPRINT_ARTIFACT_PACKAGE_CROSS_PAIR", "artifact identity does not match package and catalog");
 			}
 			if (
-				packageInfo.runtimeProfile !== "ecmascript-2024-sync-v1" ||
-				entry.runtimeProfile !== "ecmascript-2024-sync-v1" ||
-				embeddedArtifact.runtimeProfile !== "ecmascript-2024-sync-v1"
+				!isBlueprintRuntimeProfile(entry.runtimeProfile) ||
+				packageInfo.runtimeProfile !== entry.runtimeProfile ||
+				embeddedArtifact.runtimeProfile !== entry.runtimeProfile
 			) {
 				fail("BLUEPRINT_RUNTIME_PROFILE_UNSUPPORTED", "blueprint runtime profile is unsupported");
 			}

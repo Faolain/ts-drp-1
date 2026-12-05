@@ -77,7 +77,7 @@ for (const app of apps)
 			creatorLull: false,
 			epochs,
 			moves,
-			chatFormat: "shares",
+			chatFormat: "shared",
 			...(rollover === "app" ? { rollover: "app" } : {}),
 		};
 		const metadata = {

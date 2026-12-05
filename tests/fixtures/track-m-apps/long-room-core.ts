@@ -341,11 +341,16 @@ async function applicationFor(
 		return { application, genesis, admission: undefined, catalog: canvas.catalog };
 	}
 	// Track W: "window" measures the rolling-window format (v4); "lifetime" the version-3 format
-	// rooms created before it keep. Track W2: "shares" measures the membership-aware format (v5)
-	// the shipped Chat now signs into new rooms.
+	// rooms created before it keep. Track W2: "shares" measures the membership-aware format (v5).
+	// Row 183: "shared" measures v6, the v5 rules under the shared-state runtime profile, which the
+	// shipped Chat now signs into new rooms.
 	const catalogs = openShippingChatCatalogs();
-	const { catalog, blueprintDigest } =
-		chatFormat === "lifetime" ? catalogs.lifetime : chatFormat === "shares" ? catalogs.shares : catalogs.window;
+	const { catalog, blueprintDigest } = {
+		lifetime: catalogs.lifetime,
+		shared: catalogs.shared,
+		shares: catalogs.shares,
+		window: catalogs.window,
+	}[chatFormat];
 	const chat = await createShippingV3ChatApplication({
 		catalog,
 		blueprintDigest,
@@ -359,9 +364,12 @@ async function applicationFor(
 		genesis:
 			chatFormat === "lifetime"
 				? createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes })
-				: chatFormat === "shares"
-				? createShippingChatSharesGenesisStateBytes({ exactCanonicalLatchedAclBytes })
-				: createShippingChatWindowGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
+				: chatFormat === "shares" || chatFormat === "shared"
+					? createShippingChatSharesGenesisStateBytes({
+							exactCanonicalLatchedAclBytes,
+							version: chatFormat === "shared" ? 6 : 5,
+						})
+					: createShippingChatWindowGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
 		admission: chat.createOperationAdmissionPolicy,
 		catalog,
 	};
@@ -451,12 +459,10 @@ function appRolloverPolicy(
 	hooks: V3RoomRolloverHooks
 ): V3RoomRolloverPolicy {
 	const chat = app === "chat";
-	const shipped =
-		app === "canvas"
-			? CANVAS_ROLLOVER_BUDGET
-			: app === "grid"
-			? GRID_ROLLOVER_BUDGET
-			: shippingChatRolloverBudget({ objectId: context.objectId, shares: context.chatFormat === "shares" });
+	const shares = context.chatFormat === "shares" || context.chatFormat === "shared";
+	const chatBudget = (): ReturnType<typeof shippingChatRolloverBudget> =>
+		shippingChatRolloverBudget({ objectId: context.objectId, shares });
+	const shipped = app === "canvas" ? CANVAS_ROLLOVER_BUDGET : app === "grid" ? GRID_ROLLOVER_BUDGET : chatBudget();
 	return createV3RoomRolloverPolicy({
 		role,
 		budget: context.override ?? shipped,
@@ -667,7 +673,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 				hooks: {
 					onRefused: (error) => deliveryRefusals.push(describeError(error)),
 				},
-		  })
+			})
 		: undefined;
 	const rolloverEvents: (V3RoomRolloverEvent & Readonly<{ endedAt: number }>)[] = [];
 	const rolloverErrors: string[] = [];
@@ -696,7 +702,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 					// A given-back move offered again and refused for good (row 97): the page is told only here.
 					onDeclined: (declined) => rolloverDeclined.push(declinedMove(declined)),
 				}
-		  )
+			)
 		: undefined;
 	if (appMode && index === 0)
 		// The creator's successor material host: a fresh scripted port per serving (the seal and the
@@ -916,7 +922,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 						: {
 								epoch: value.authenticatedBase.epoch,
 								state: hex(value.authenticatedBase.exactCanonicalApplicationStateBytes),
-						  },
+							},
 				operations: value.currentEpochOperations.map(({ author, operation }) => ({ author, operation })),
 				acceptedCount,
 				lastAcceptedAt,

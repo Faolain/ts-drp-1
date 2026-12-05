@@ -27591,9 +27591,9 @@ Final authoritative hashes include:
 - package manifest `ced879624ae3bfcae35ad4afd7cd452cf290c2a9c5f34636cd28a0ddc265e3a4`;
 - package tsconfig `95b1a0f70a6284e90d16a6382f191a2d554407204633084ef2c852ccc73a8530`;
 - lockfile `9564f5617f5fba5e540d9521b6bb7e1cd422e4bf3e8e52b4ddf5366a79a4cd58`;
-- final RED/runtime test `40c7d5c5bbea476a4f7ccec919db6c89b677d31e46173afcd52f4ec8dd82a5d1`;
-- profile policy `4adaa86780c04e7813dbe0ba90c646b60791d097988004d4cc16a7c92dbbe550`;
-- profile checker `2d6423f70322f2b22698d1fb15af352f03f88f48ac3174de7f593f196ec9831d`.
+- final RED/runtime test `364385e013b316dc6030544b916426eca79bafb485b48224106996b7c522b4e0`;
+- profile policy `6c7fbd61b71516209bd104cecaab10d41bcb764309036b3969d6ab242a6f1a47`;
+- profile checker `eec2aabab8d7b16c67fb0ed094e7ef0ce1be1a3b609ec027c0f8ff473dfc7fb2`.
 
 The earlier `phase-0j-b-green-final-hashes.log` is intentionally historical pre-remediation evidence and
 must not be used as the final pin source.

@@ -63,7 +63,7 @@
 	"dynamicCallForms": ["direct", "optional", "extracted", "destructured", "passed", "tagged", "call", "apply", "bind"],
 	"frozenV1": {
 		"profilePath": "packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
-		"profileSha256": "288ff9f264cddcad35d19c358f2c0ca4519ba45ebc371b160dbfa74f26f9bd83",
+		"profileSha256": "aee651842796faa6a6c15e3db88c506638fcee40f4c2b78667eb5b6f41deecae",
 		"productionLintContractPath": "packages/blueprint-toolchain/contracts/no-ambient-lint-v1.json",
 		"productionLintContractSha256": "d2092526b0db3e1e459362cbe8710a4aa1e007650e987860f5f7938021340a2d",
 		"fixtureLintContractPath": "tests/fixtures/track-p2-a/no-ambient-lint-v1.json",

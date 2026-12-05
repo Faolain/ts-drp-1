@@ -7,7 +7,7 @@
 		"packages/protocol-v3/package.json"
 	],
 	"replacementAuthorities": {
-		".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "canonical workflow bytes and structural same-job routing",
+		".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "canonical workflow bytes and the governed head checker (decision row 187)",
 		"packages/protocol-v3/package.json": "numeric-determinism semantic projection"
 	},
 	"nonClaims": [

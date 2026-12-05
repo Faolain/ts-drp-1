@@ -1,0 +1,82 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-blueprint-numeric-determinism",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 3,
+	"protected": {
+		".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "7042b5c6482fbd2b158c1a186af74c5b383bdd20b30c3416f5042e7bd2ff8bda",
+		".prettierignore": "1e4aca6505cef8ec51ad7da0db7b51b16f57de3c68fe0b3466c41b028c019633",
+		"docs/protocol/blueprint-numeric-determinism-v1.md": "3ece061a2121357faabdba62b489e1ab87fca97f7af739b9dd2d8c94bf956bd4",
+		"packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json": "5be07a8ce05d6e81000514df2d974b1d6aeaa504df597247bd6a76df854c02e3",
+		"packages/blueprint-toolchain/src/index.js": "046b699bb8de83588c43a772e76f4703652e483ee2d060bf4542bbd57faf3024",
+		"packages/eslint-plugin-ts-drp/src/index.ts": "1d80e3117a574fe24ff41c763c70c5132d49014f36b04e4ea25491558d95a0a0",
+		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs": "07b3495303e4a9e48e1d8438f5ca0402f91e6fce17fbdf224991d717f7623814",
+		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json": "056c895560f44a3b7100af4fb22e884dd14ed50fdc0b8febf2b9792d8e3b2d85",
+		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/profile.json": "a35df747060ac622bf3f1c747d3514ee7140f91f2fa0a344ba47140d0e3ca91c",
+		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/spec.md": "9193340f546605445439eb596779092f41e38dcdc3b0085620bc7154bb0ad481",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json": "44fb4ea109e074b766e259a129859ccc0a2723ec1fb52bb062b5dc1efcfde948",
+		"packages/protocol-v3/package.json": "df801a268c6eede58660687a656caf787aa12bd798b5410081a1e2a712f6d4c2",
+		"packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs": "1d54337b247ef7c74e361c136dc5d763f2da529555881118ecbd04336d6ff31b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json": "48d6d45c73e531c3b0213e8f6bc6005946140b804c287dd00e27a7b59d1444d3",
+		"tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts": "a1cd3f34ee7a2b5858a7ed7b34f28b9bd6c010e528531b4a6575db11fddd12d2",
+		"tests/fixtures/phase-0n-a-v3/numeric-determinism-contract.json": "50ded55cebc5e69d776e67fd9747d9c1a2a14e1008f7335127e089cd18aca4c2",
+		"tests/fixtures/track-p2-a/no-ambient-lint-v2.json": "5be07a8ce05d6e81000514df2d974b1d6aeaa504df597247bd6a76df854c02e3",
+		"tests/fixtures/track-p2-a/preservation.json": "18b9e7dc3e40e3ef3be12fdf2b4a7899562ff1baf5ed94d0fd13efd3623dc5b3",
+		"tests/fixtures/track-p2-d/fixture-metadata.json": "c75e3438b913846e1546b2fd3de1ed07636f913f281b40c3076c1b760424e534",
+		"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "0931aeb31afbbafb1fe439d28354f1427c70bf9c556e39bcd543afcf94e63659",
+		"tests/track-p2-a-opus-corrective-red.test.ts": "f2195c945f0bc7bf8f494f4ba9316cb3f088f8fe851d7f3e605a334e817abe7f"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 186,
+			"paths": [
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
+				"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json"
+			],
+			"reason": "Re-baseline: pins that were already stale on the merge base move to the bytes the tree has (frozen tuple, numeric v1 workflow/toolchain/opus RED/package pins and their mirrors)."
+		},
+		{
+			"version": 2,
+			"row": 187,
+			"paths": [
+				".github/workflows/protocol-v3-blueprint-numeric-determinism.yml",
+				".prettierignore",
+				"docs/protocol/blueprint-numeric-determinism-v1.md",
+				"packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json",
+				"packages/blueprint-toolchain/src/index.js",
+				"packages/eslint-plugin-ts-drp/src/index.ts",
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs",
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json",
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/profile.json",
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/spec.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
+				"packages/protocol-v3/package.json",
+				"packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json",
+				"tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts",
+				"tests/fixtures/phase-0n-a-v3/numeric-determinism-contract.json",
+				"tests/fixtures/track-p2-a/no-ambient-lint-v2.json",
+				"tests/fixtures/track-p2-a/preservation.json",
+				"tests/fixtures/track-p2-d/fixture-metadata.json",
+				"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
+				"tests/track-p2-a-opus-corrective-red.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the head checker runs, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker)."
+		},
+		{
+			"version": 3,
+			"row": 183,
+			"paths": [
+				"packages/blueprint-toolchain/src/index.js",
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
+				"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json"
+			],
+			"reason": "Shared-state runtime profile: the toolchain takes each artifact's runtime profile and the artifact profile lists ecmascript-2024-sync-shared-state-v1 (owner decisions #30, #32)."
+		}
+	]
+}

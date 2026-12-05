@@ -1,4 +1,4 @@
-import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
+import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -424,8 +424,17 @@ export const ROOM_APPLICATION_STATE_BYTES = ROOM_APPLICATION_STATE_DEFAULT_BYTES
 const SUPPORTED_PARAMETER_PROFILE = ObjectFreeze({
 	legacyParametersDigest: "cd31923f2f1928daab3a6943fa361f7cf40516ba3c4929abbd3109ee65cdc669",
 	parametersDigest: "c92ee60718d7a593e0809e56ddef0c9d55a3015c27ecba8d54dd16547553044a",
-	runtimeProfile: "ecmascript-2024-sync-v1" as const,
 });
+/** The runtime profiles a trusted catalog may resolve (row 183; the catalog refuses any other). */
+type BlueprintRuntimeProfile = ResolvedBlueprintBytes["runtimeProfile"];
+/** The runtime profiles the catalog opens (row 183); the catalog's own type keeps this list from naming another. */
+const BLUEPRINT_RUNTIME_PROFILES = Object.freeze([
+	"ecmascript-2024-sync-shared-state-v1",
+	"ecmascript-2024-sync-v1",
+] as const satisfies readonly BlueprintRuntimeProfile[]);
+function supportedRuntimeProfile(value: unknown): value is BlueprintRuntimeProfile {
+	return (BLUEPRINT_RUNTIME_PROFILES as readonly unknown[]).includes(value);
+}
 const ACTIVATION_INPUT_KEYS = ["capability", "messageQueueManager", "networkNode", "onAdmittedVertex"] as const;
 const SNAPSHOT_ACTIVATION_INPUT_KEYS = [
 	"capability",
@@ -571,7 +580,7 @@ export interface V3LiveDescriptor {
 	readonly artifactDigest: string;
 	readonly artifactId: string;
 	readonly catalogDigest: string;
-	readonly runtimeProfile: "ecmascript-2024-sync-v1";
+	readonly runtimeProfile: BlueprintRuntimeProfile;
 	readonly trustProfile: "creator-only";
 	readonly trustRef: GenerationRef;
 	readonly maxEpochVertices: number;
@@ -1288,7 +1297,7 @@ interface CatalogSnapshot {
 	readonly blueprintDigest: string;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly exactArtifactBytes: Uint8Array;
-	readonly runtimeProfile: "ecmascript-2024-sync-v1";
+	readonly runtimeProfile: BlueprintRuntimeProfile;
 	readonly catalogDigest: string;
 	readonly evidence: Readonly<{
 		readonly catalogDigest: string;
@@ -1828,7 +1837,7 @@ function snapshotCatalog(catalog: TrustedBlueprintCatalog, value: unknown): Cata
 		typeof record.artifactId !== "string" ||
 		record.artifactId.length === 0 ||
 		!isDigestHex(record.blueprintDigest) ||
-		record.runtimeProfile !== SUPPORTED_PARAMETER_PROFILE.runtimeProfile ||
+		!supportedRuntimeProfile(record.runtimeProfile) ||
 		!isDigestHex(catalogDigest) ||
 		evidence.catalogDigest !== catalogDigest ||
 		evidence.conformanceTier !== "nightly" ||
@@ -1858,7 +1867,7 @@ function snapshotCatalog(catalog: TrustedBlueprintCatalog, value: unknown): Cata
 		blueprintDigest: record.blueprintDigest,
 		canonicalBlueprintPackageBytes,
 		exactArtifactBytes,
-		runtimeProfile: SUPPORTED_PARAMETER_PROFILE.runtimeProfile,
+		runtimeProfile: record.runtimeProfile,
 		catalogDigest,
 		evidence: ObjectFreeze({
 			catalogDigest,
@@ -2936,7 +2945,7 @@ async function prepareV3LiveGeneration(input: PrepareV3LiveGenerationInput): Pro
 		if (
 			snapshot === undefined ||
 			snapshot.blueprintDigest !== provenance.blueprintDigest ||
-			snapshot.runtimeProfile !== SUPPORTED_PARAMETER_PROFILE.runtimeProfile
+			!supportedRuntimeProfile(snapshot.runtimeProfile)
 		) {
 			return failure("blueprint-unresolved", "trusted blueprint could not be resolved");
 		}
