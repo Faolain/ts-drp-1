@@ -87,6 +87,14 @@ type Pending = {
 	seedArgs?: Image;
 	seedHandle?: number;
 	seedSelf?: boolean;
+	/** Rows 260-262: whether nothing was in flight when it was posted, the post sequence after it, its member and
+	 * receiver, its encoded arguments, and the control read view it is a member call on. */
+	quiet?: boolean;
+	seq?: number;
+	handle?: number;
+	self?: boolean;
+	argsImage?: Image;
+	view?: ControlView;
 };
 /** Row 252: a pure read's ok answer with the store revision the worker bracketed it with. */
 type SeedRead = Readonly<{ handle: number; self: boolean; args: Image; value: Image; rev: readonly number[] }>;
@@ -121,6 +129,35 @@ type Snapshot = {
 };
 type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
 type RowsState = { inflight: number; alive: boolean };
+/**
+ * Rows 260-262 (formal/durable-control-read.qnt): a delivered retirement control read (a one-use view): its rows, its
+ * release member, the call that delivered it (member, receiver, plain arguments), its member calls in flight, and
+ * whether a member other than its release (a CAS) or its release was called.
+ */
+type ControlView = {
+	readonly rows: RowsState;
+	readonly release: number;
+	readonly acquire: number;
+	readonly self: boolean;
+	readonly args: unknown;
+	readonly store: number | undefined;
+	calls: number;
+	used: boolean;
+	released: boolean;
+};
+type SpecMessage = Extract<WorkerMessage, { t: "spec" }>;
+/**
+ * Rows 261/262: the latest trigger whose speculation may be consumed: its id, the post sequence at it (nothing that
+ * can change a store may be posted after it), the view whose delivering call it repeats, and its result once it
+ * arrived (or the consumer waiting for it).
+ */
+type SpecSlot = {
+	readonly id: number;
+	readonly seq: number;
+	readonly view: ControlView;
+	arrived?: SpecMessage;
+	waiter?: Readonly<{ take: (message: SpecMessage) => void; reject: (error: unknown) => void }>;
+};
 
 let testControls = false;
 const opStatsOn = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
@@ -143,6 +180,8 @@ export type DurableTraceRecord = {
 	store?: number;
 	/** Open calls: the store's file name. */
 	file?: string;
+	/** Rows 260-262: answered without a round trip (a local release, a consumed speculation). */
+	local?: "release" | "spec";
 };
 const traceRecords: DurableTraceRecord[] = [];
 const traceById = new Map<number, DurableTraceRecord>();
@@ -379,6 +418,11 @@ class DurableHost {
 		localReads: 0,
 		/** Row 252: memo entries seeded from revision-stamped reads at an acquisition. */
 		seededReads: 0,
+		/** Rows 260-262: control-read releases answered here; speculations consumed, waited for, discarded. */
+		localReleases: 0,
+		specConsumed: 0,
+		specWaited: 0,
+		specDiscarded: 0,
 	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
@@ -411,6 +455,10 @@ class DurableHost {
 	private readonly probeCaptures = new Set<number>();
 	private readonly probes = new WeakMap<object, Readonly<{ probe: unknown; snapshot: unknown }>>();
 	private readonly rowsStates = new WeakMap<object, RowsState>();
+	/** Rows 260-262: delivered control read views by member handle, the posts that can change a store, the slot. */
+	private readonly controlViews = new Map<number, ControlView>();
+	private postSeq = 0;
+	private slot: SpecSlot | undefined;
 	private drops: (readonly [number, number])[] = [];
 	private dropTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly finalizer = new FinalizationRegistry<Readonly<{ handle: number; entry: MirrorEntry }>>(
@@ -478,6 +526,7 @@ class DurableHost {
 				);
 				return;
 			}
+			if (message.t === "spec") return this.onSpec(message);
 			this.onReply(message);
 		});
 		this.worker.on("error", (error: unknown) => this.die(error instanceof Error ? error.message : "worker error"));
@@ -507,6 +556,8 @@ class DurableHost {
 
 	private post(message: HostMessage): void {
 		this.statistics.posted++;
+		// Rows 261/262: every message but a local release or a drop can change a store (or a test control).
+		if (message.t !== "release" && message.t !== "drop") this.postSeq++;
 		this.worker.postMessage(message);
 	}
 
@@ -764,6 +815,217 @@ class DurableHost {
 		}
 	}
 
+	/**
+	 * Rows 260-262: registers a delivered control read (`{ok: true, value: read}` whose rows the reply delivered) as a
+	 * view: every member handle maps to it. Only plain arguments are kept (a speculation repeats them exactly).
+	 * @param result - The decoded acquisition result.
+	 * @param acquire - The member that delivered it.
+	 * @param self - Whether it was called on its own facade.
+	 * @param argsImage - Its encoded arguments.
+	 * @param store - Its store.
+	 */
+	private registerView(result: unknown, acquire: number, self: boolean, argsImage: Image | undefined, store: number | undefined): void {
+		const answer = result as { ok?: unknown; value?: unknown } | null | undefined;
+		const read = answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
+		const rows = read === undefined ? undefined : this.rowsStates.get(read);
+		const releaseFn = (read as { release?: unknown } | undefined)?.release;
+		const release = typeof releaseFn === "function" ? this.handleOf.get(releaseFn) : undefined;
+		if (read === undefined || rows === undefined || release === undefined || argsImage === undefined) return;
+		if (!plainImage(argsImage)) return;
+		let args: unknown;
+		try {
+			args = decodeImage(argsImage, {
+				fn: () => {
+					throw new TypeError("DURABLE_SPEC_FUNCTION");
+				},
+			});
+		} catch {
+			return;
+		}
+		const view: ControlView = { rows, release, acquire, self, args, store, calls: 0, used: false, released: false };
+		for (const member of Object.values(read)) {
+			const handle = typeof member === "function" ? this.handleOf.get(member) : undefined;
+			if (handle !== undefined) this.controlViews.set(handle, view);
+		}
+	}
+
+	/**
+	 * Row 260 (formal/durable-control-read.qnt): answers a control read's release here. The store's release marks the
+	 * view released (its rows unreadable) and joins its CAS, which has settled (no member call on the view is in
+	 * flight); it never fails and touches no file. The release still runs in the worker, sent now without a reply, so
+	 * it precedes every later message (a later member call on the view answers "released" as before). Row 262: an
+	 * unused view's release with nothing in flight is a trigger (the worker runs the view's acquisition again).
+	 * @param view - The view.
+	 * @param self - Whether the release was called on its own view.
+	 * @returns The release's answer.
+	 */
+	localRelease(view: ControlView, self: boolean): Promise<undefined> {
+		const again = view.released;
+		view.released = true;
+		view.rows.alive = false;
+		this.statistics.localReleases++;
+		if (again) return Promise.resolve(undefined);
+		const trigger = !view.used && this.inFlight === 0 && this.slot?.waiter === undefined;
+		const spec = trigger ? this.nextId++ : undefined;
+		if (spec !== undefined) {
+			this.setSlot({ id: spec, seq: this.postSeq, view });
+			if (sqlListener !== undefined) {
+				sqlCallStacks.set(spec, deepDiagnosticStack());
+				if (sqlPostTag !== undefined) sqlCallTags.set(spec, sqlPostTag());
+			}
+		}
+		if (traceOn)
+			traceRecords.push({
+				id: spec ?? 0,
+				op: "release",
+				local: "release",
+				post: performance.timeOrigin + performance.now(),
+				inflight: this.inFlight,
+				phase: String((globalThis as { __durTracePhase?: unknown }).__durTracePhase ?? ""),
+				store: view.store,
+				...traceSite(),
+			});
+		const drops = this.takeDrops();
+		this.post({
+			t: "release",
+			s: this.session,
+			h: view.release,
+			self,
+			...(spec === undefined ? {} : { spec }),
+			...(drops === undefined ? {} : { drops }),
+		});
+		return Promise.resolve(undefined);
+	}
+
+	/**
+	 * Row 261: a CAS reply announced its view's acquisition as its continuation. It becomes the slot only when the CAS
+	 * was posted with nothing in flight and nothing was posted since (otherwise its result is discarded on arrival).
+	 * @param id - The CAS call's id (the spec's).
+	 * @param seq - The post sequence right after the CAS.
+	 * @param quiet - Whether nothing was in flight when it was posted.
+	 * @param view - The view the CAS ran on.
+	 */
+	private trigger(id: number, seq: number | undefined, quiet: boolean, view: ControlView | undefined): void {
+		if (view === undefined || !quiet || seq !== this.postSeq || this.dead !== undefined || this.slot?.waiter !== undefined)
+			return;
+		this.setSlot({ id, seq, view });
+	}
+
+	private setSlot(slot: SpecSlot): void {
+		const prior = this.slot;
+		if (prior?.waiter !== undefined) return;
+		if (prior?.arrived !== undefined) this.discardSpec(prior.arrived);
+		this.slot = slot;
+	}
+
+	/**
+	 * Rows 261/262: a speculation arrived: delivered to a consumer waiting for it, kept while it may still be consumed,
+	 * else discarded (its handles are returned to the worker).
+	 * @param message - The worker's "spec".
+	 */
+	private onSpec(message: SpecMessage): void {
+		const slot = this.slot;
+		if (slot !== undefined && slot.id === message.id && slot.waiter !== undefined) {
+			this.slot = undefined;
+			return slot.waiter.take(message);
+		}
+		if (slot === undefined || slot.id !== message.id || this.postSeq !== slot.seq || this.dead !== undefined) {
+			if (slot?.id === message.id) this.slot = undefined;
+			return this.discardSpec(message);
+		}
+		slot.arrived = message;
+	}
+
+	private discardSpec(message: SpecMessage): void {
+		sqlCallStacks.delete(message.id);
+		sqlCallTags.delete(message.id);
+		if (message.image === undefined) return;
+		this.statistics.specDiscarded++;
+		const tally = new Map<number, number>();
+		for (const node of message.image.nodes) if (node.k === "fn" && node.h > 0) tally.set(node.h, (tally.get(node.h) ?? 0) + 1);
+		for (const [handle, count] of tally) this.queueDrop(handle, count);
+	}
+
+	/**
+	 * Rows 261/262 (formal/durable-control-read.qnt): answers an acquisition with the slot's speculation when it is the
+	 * call the speculation repeated (same member, receiver and arguments as the call that delivered the slot's view),
+	 * nothing that can change a store was posted since the trigger, and nothing is in flight (none was at the trigger,
+	 * and none was posted since): the worker then ran nothing between the trigger and where this call would run, so
+	 * the speculation is this call's answer. A declined speculation posts the call. Otherwise the slot is dropped and
+	 * the call posted (undefined).
+	 * @param handle - The called member.
+	 * @param self - Whether it is called on its own facade.
+	 * @param args - Its arguments.
+	 * @param send - Posts the call.
+	 * @returns The answer, or undefined.
+	 */
+	localAcquire(
+		handle: number,
+		self: boolean,
+		args: readonly unknown[],
+		send: () => Promise<unknown>
+	): Promise<unknown> | undefined {
+		const slot = this.slot;
+		if (slot === undefined || slot.view.acquire !== handle) return undefined;
+		this.slot = undefined;
+		if (
+			this.dead !== undefined ||
+			this.postSeq !== slot.seq ||
+			this.inFlight !== 0 ||
+			slot.view.self !== self ||
+			!sameImage(args, slot.view.args)
+		) {
+			if (slot.arrived !== undefined) this.discardSpec(slot.arrived);
+			return undefined;
+		}
+		const take = (message: SpecMessage): Promise<unknown> => {
+			sqlCallStacks.delete(message.id);
+			sqlCallTags.delete(message.id);
+			if (message.declined === true || message.image === undefined) return send();
+			this.statistics.specConsumed++;
+			const store = slot.view.store;
+			// A non-pure call, as if posted: it ends the store's row 204 snapshot.
+			if (store !== undefined) this.stateOf(store).epoch++;
+			if (traceOn)
+				traceRecords.push({
+					id: message.id,
+					op: "acquireRetirementControl",
+					local: "spec",
+					post: performance.timeOrigin + performance.now(),
+					inflight: this.inFlight,
+					phase: String((globalThis as { __durTracePhase?: unknown }).__durTracePhase ?? ""),
+					store,
+					...traceSite(),
+				});
+			let root: { v?: unknown };
+			try {
+				this.decodingStore = store;
+				root = this.decode(message.image, message.rows) as { v?: unknown };
+			} catch (error) {
+				return Promise.reject(error);
+			} finally {
+				this.decodingStore = undefined;
+			}
+			if (!message.ok) return Promise.reject(root.v);
+			if (message.rows !== undefined) {
+				let argsImage: Image | undefined;
+				try {
+					argsImage = encodeImage(slot.view.args);
+				} catch {
+					argsImage = undefined;
+				}
+				this.registerView(root.v, handle, self, argsImage, store);
+			}
+			return Promise.resolve(root.v);
+		};
+		if (slot.arrived !== undefined) return take(slot.arrived);
+		this.statistics.specWaited++;
+		return new Promise<unknown>((resolve, reject) => {
+			slot.waiter = Object.freeze({ take: (message: SpecMessage) => take(message).then(resolve, reject), reject });
+			this.slot = slot;
+		});
+	}
+
 	die(reason: string): void {
 		if (this.dead !== undefined) return;
 		const error = new DurableHostUnknownOutcomeError(reason);
@@ -776,12 +1038,16 @@ class DurableHost {
 		this.inFlight = 0;
 		for (const entry of pending) entry.reject(error);
 		if (this.dropTimer !== undefined) clearTimeout(this.dropTimer);
+		const waiter = this.slot?.waiter;
+		this.slot = undefined;
+		waiter?.reject(error);
 	}
 
 	private report(handle: number, entry: MirrorEntry): void {
 		if (entry.reported) return;
 		entry.reported = true;
 		this.ungrant(handle); // a collected check mirror can no longer be called
+		this.controlViews.delete(handle);
 		this.storeOf.delete(handle);
 		this.probeChecks.delete(handle);
 		if (this.mirrors.get(handle) === entry) this.mirrors.delete(handle);
@@ -835,7 +1101,7 @@ class DurableHost {
 			traceById.set(id, record);
 		}
 		return new Promise<unknown>((resolve, reject) => {
-			const entry: Pending = { resolve, reject, rows };
+			const entry: Pending = { resolve, reject, rows, quiet: this.inFlight === 0 };
 			mark?.(entry);
 			this.pending.set(id, entry);
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
@@ -843,6 +1109,11 @@ class DurableHost {
 			const sent = performance.now();
 			try {
 				send(id);
+				entry.seq = this.postSeq;
+				if (entry.view !== undefined) {
+					entry.view.calls++;
+					if (entry.handle !== entry.view.release) entry.view.used = true;
+				}
 				if (entry.store !== undefined) {
 					// Row 204: a non-pure call moves the store's epoch (ends its snapshot); a pure read is awaited.
 					const state = this.stateOf(entry.store);
@@ -901,6 +1172,8 @@ class DurableHost {
 				if (record !== undefined) record.store = this.storeOf.get(handle);
 			}
 			const image = this.encode(args);
+			const posted = this.pending.get(id);
+			if (posted !== undefined) posted.argsImage = image;
 			const drops = this.takeDrops();
 			this.post({
 				t: "call",
@@ -912,6 +1185,9 @@ class DurableHost {
 				...(drops === undefined ? {} : { drops }),
 			});
 		}, (pending) => {
+			pending.handle = handle;
+			pending.self = self;
+			pending.view = this.controlViews.get(handle);
 			const store = this.storeOf.get(handle);
 			if (store === undefined) return;
 			pending.store = store;
@@ -981,11 +1257,15 @@ class DurableHost {
 			}
 		}
 		const pending = this.pending.get(message.id);
-		sqlCallStacks.delete(message.id);
-		sqlCallTags.delete(message.id);
+		// Row 261: the continuation's statements (after this reply) are still this call's.
+		if (message.spec !== true) {
+			sqlCallStacks.delete(message.id);
+			sqlCallTags.delete(message.id);
+		}
 		if (pending === undefined) return;
 		this.pending.delete(message.id);
 		this.settled(pending.rows);
+		if (pending.view !== undefined) pending.view.calls--;
 		if (pending.rows !== undefined && message.alive !== undefined) pending.rows.alive = message.alive;
 		if (message.adapt !== undefined) {
 			for (const handle of message.adapt.turns) this.turns.add(handle);
@@ -1063,8 +1343,13 @@ class DurableHost {
 					/* Not a seed candidate. */
 				}
 		}
+		// Row 261: a CAS on a control read; its view's acquisition follows as its continuation.
+		if (message.spec === true) this.trigger(message.id, pending.seq, pending.quiet === true, pending.view);
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
+		// Rows 260-262: a delivered control read becomes a view with the call that delivered it.
+		if (message.rows !== undefined && pending.handle !== undefined)
+			this.registerView(root.v, pending.handle, pending.self === true, pending.argsImage, pending.store);
 		if (root.p !== undefined && result?.ok === true && typeof result.value === "object" && result.value !== null)
 			this.probes.set(result.value, Object.freeze({ probe: root.p, snapshot: encodeImage(result.value) }));
 		// Route A: only an acquisition's reply grants, so no release of this hold can have been posted before it.
@@ -1149,6 +1434,10 @@ class DurableHost {
 			image = this.imageHandles.has(handle);
 		let closing: Promise<undefined> | undefined;
 		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
+			// Row 260: a control read's release with no member call on its view in flight answers here.
+			const view = host.controlViews.get(handle);
+			if (view !== undefined && handle === view.release && host.dead === undefined && view.calls === 0)
+				return host.localRelease(view, this !== undefined && this === home());
 			// Route A: a granted hold's check answers success here; its release or the store's close drops grants first.
 			if (host.dead === undefined) {
 				if (host.grants.has(handle)) {
@@ -1175,7 +1464,7 @@ class DurableHost {
 			// row 208: a pure read from the snapshot's memo.
 			const answer = image
 				? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send()
-				: (): Promise<unknown> => host.localRead(handle, self, args) ?? send();
+				: (): Promise<unknown> => host.localAcquire(handle, self, args, send) ?? host.localRead(handle, self, args) ?? send();
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(answer);
@@ -1234,6 +1523,10 @@ export async function durableHostStatistics(): Promise<
 		localProbeChecks: number;
 		localReads: number;
 		seededReads: number;
+		localReleases: number;
+		specConsumed: number;
+		specWaited: number;
+		specDiscarded: number;
 		workerUrl: string;
 		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
 	}>
