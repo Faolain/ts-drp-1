@@ -493,34 +493,58 @@ module durableOffThread {
 //   fifoOrder         - writers are granted in arrival order (no starvation of ingress appends).
 // Assumption (the base's own): no holder awaits a later journal writer before it releases. A nested
 // acquisition on the base was refused at once by the owner's single slot, so no shipped path does it.
+// Encoding (for Apalache; the semantics are those of 970a51148's list/set version): every set over writer ids is a
+// fixed-domain int -> bool map (hold, releasing, journal); the worker's inbox and its parked queue are tickets
+// (msgT: when the id's one outstanding message was posted; parkT: when it parked, 0 = not parked) taken from one
+// counter, so "the head" is the live id with the smallest ticket and no list is kept. Each id has at most one
+// outstanding message (a room flow awaits each reply before its next journal call), so one ticket per id is
+// exact. The granted/arrived lists are replaced by carried tickets (arrT, grantT) and one carried flag
+// (obs.overtook: a grant while an earlier arrival was still ungranted), which is exactly "granted is a prefix of
+// arrived". singleHolder and noSelfWait are straight-line expressions over the four acquirers; nothing folds and
+// no invariant quantifies.
 module durableOffThreadInterleave {
   pure val FLOWS = Set(1, 2)       // reservation flows
   pure val APPENDS = Set(11, 12)   // ingress appends (writer ids)
   pure val NESTED = Set(21, 22)    // a flow's nested acquisition of the same journal while it holds (flow n - 20)
+  pure val ACQS = Set(1, 2, 21, 22)
 
-  type W = { holders: Set[int], releasing: Set[int], inbox: List[(str, int)], parked: List[int],
-             journal: Set[int], granted: List[int], arrived: List[int] }
-  type Obs = { busy: bool, appendBusy: bool, slept: bool, torn: bool, lost: bool, nestedBusy: bool, nestedLate: bool, borrowed: bool }
+  type Obs = { busy: bool, appendBusy: bool, slept: bool, torn: bool, lost: bool, nestedBusy: bool, nestedLate: bool,
+               borrowed: bool, overtook: bool }
 
   var mode: str
-  var w: W
+  var hold: int -> bool          // the worker's native reservation holders (ACQS)
+  var releasing: int -> bool     // release message taken, native ROLLBACK not yet run (ACQS)
+  var msg: int -> str            // the id's outstanding message to the worker ("" none): acq, app, chk, rel
+  var msgT: int -> int           // its post ticket
+  var parkT: int -> int          // parked behind a holder: its arrival ticket (0 = not parked)
+  var arrT: int -> int           // when the worker took the id's acq/app (0 = not arrived)
+  var grantT: int -> int         // when it was granted (0 = not granted)
+  var tick: int
+  var journal: int -> bool       // committed appends (APPENDS)
+  var foreignDone: bool          // another process committed
   var phase: int -> str          // JS-side state per writer id
   var reply: int -> str          // posted, not yet handled replies per writer id ("" none)
   var foreignSince: int -> bool  // a commit landed since this flow's grant
   var obs: Obs
 
-  pure val IDS = FLOWS.union(APPENDS).union(NESTED)
+  pure val IDS = Set(1, 2, 11, 12, 21, 22)
   pure def isFlow(i: int): bool = FLOWS.contains(i)
-  pure def isAcq(i: int): bool = FLOWS.contains(i) or NESTED.contains(i)
+  pure def isAcq(i: int): bool = ACQS.contains(i)
   pure def parentOf(n: int): int = n - 20
+  pure val NOOBS: Obs = { busy: false, appendBusy: false, slept: false, torn: false, lost: false, nestedBusy: false,
+                          nestedLate: false, borrowed: false, overtook: false }
+  pure def b2i(b: bool): int = if (b) 1 else 0
 
   action initWith(m: str): bool = all {
     mode' = m,
-    w' = { holders: Set(), releasing: Set(), inbox: List(), parked: List(), journal: Set(), granted: List(), arrived: List() },
+    hold' = ACQS.mapBy(_ => false), releasing' = ACQS.mapBy(_ => false),
+    msg' = IDS.mapBy(_ => ""), msgT' = IDS.mapBy(_ => 0), parkT' = IDS.mapBy(_ => 0),
+    arrT' = IDS.mapBy(_ => 0), grantT' = IDS.mapBy(_ => 0), tick' = 0,
+    journal' = APPENDS.mapBy(_ => false), foreignDone' = false,
     phase' = IDS.mapBy(_ => "idle"),
     reply' = IDS.mapBy(_ => ""),
     foreignSince' = FLOWS.mapBy(_ => false),
-    obs' = { busy: false, appendBusy: false, slept: false, torn: false, lost: false, nestedBusy: false, nestedLate: false, borrowed: false },
+    obs' = NOOBS,
   }
   action init = initWith("fifoOwned")
   action initFifo = initWith("fifo")
@@ -538,26 +562,45 @@ module durableOffThreadInterleave {
   // acquires again (no message, no worker knowledge of flows). fifoBorrowMissed: one path still re-acquires.
   pure def borrows(m: str, n: int): bool = m == "fifoBorrow" or (m == "fifoBorrowMissed" and n == 21)
 
+  val anyHolder = hold.get(1) or hold.get(2) or hold.get(21) or hold.get(22)
+  val anyParked = parkT.get(1) > 0 or parkT.get(2) > 0 or parkT.get(11) > 0 or parkT.get(12) > 0 or parkT.get(21) > 0 or
+    parkT.get(22) > 0
+  // An id that arrived before i and is not granted (parked, or refused/expired after arriving): granting i now
+  // breaks arrival order.
+  def earlierUngranted(i: int): bool =
+    IDS.exists(j => j != i and arrT.get(j) > 0 and arrT.get(j) < arrT.get(i) and grantT.get(j) == 0)
+
+  // Unchanged-variable groups.
+  action keepWorker: bool = all {
+    hold' = hold, releasing' = releasing, parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal,
+    foreignDone' = foreignDone,
+  }
+
   // ---- base: the whole hold, or the whole append, is one job --------------------------------------
   // A nested acquisition inside the hold meets the owner's single slot: refused at once (the base's form).
   action inlineHold(f: int, nested: bool): bool = all {
-    mode == "inline", phase.get(f) == "idle", w.holders == Set(),
+    mode == "inline", phase.get(f) == "idle", not(anyHolder),
     phase' = (if (nested) phase.set(f, "done").set(f + 20, "done") else phase.set(f, "done")),
-    w' = w.with("granted", w.granted.append(f)).with("arrived", w.arrived.append(f)),
+    arrT' = arrT.set(f, tick + 1), grantT' = grantT.set(f, tick + 1), tick' = tick + 1,
+    hold' = hold, releasing' = releasing, parkT' = parkT, journal' = journal, foreignDone' = foreignDone,
+    msg' = msg, msgT' = msgT,
     reply' = reply, foreignSince' = foreignSince, obs' = (if (nested) obs.with("nestedBusy", true) else obs), mode' = mode,
   }
   action inlineAppend(a: int): bool = all {
-    mode == "inline", phase.get(a) == "idle", w.holders == Set(),
+    mode == "inline", phase.get(a) == "idle", not(anyHolder),
     phase' = phase.set(a, "done"),
-    w' = w.with("journal", w.journal.union(Set(a))).with("granted", w.granted.append(a)).with("arrived", w.arrived.append(a)),
-    foreignSince' = FLOWS.mapBy(f => foreignSince.get(f) or w.holders.contains(f)),
+    journal' = journal.set(a, true),
+    arrT' = arrT.set(a, tick + 1), grantT' = grantT.set(a, tick + 1), tick' = tick + 1,
+    hold' = hold, releasing' = releasing, parkT' = parkT, foreignDone' = foreignDone, msg' = msg, msgT' = msgT,
+    foreignSince' = FLOWS.mapBy(f => foreignSince.get(f) or hold.get(f)),
     reply' = reply, obs' = obs, mode' = mode,
   }
 
   // ---- JS thread: every journal await is a hop ----------------------------------------------------
   action post(i: int, k: str, nextPhase: str): bool = all {
-    w' = w.with("inbox", w.inbox.append((k, i))),
+    msg' = msg.set(i, k), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
     phase' = phase.set(i, nextPhase),
+    keepWorker,
     reply' = reply, foreignSince' = foreignSince, obs' = obs, mode' = mode,
   }
   action flowStart(f: int): bool = all { mode != "inline", phase.get(f) == "idle", post(f, "acq", "acqWait") }
@@ -569,7 +612,7 @@ module durableOffThreadInterleave {
     if (borrows(mode, n)) all {
       // The borrowed view runs under the parent's native hold; its release leaves that hold to the parent.
       phase' = phase.set(n, "done"), obs' = obs.with("borrowed", true),
-      w' = w, reply' = reply, foreignSince' = foreignSince, mode' = mode,
+      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, reply' = reply, foreignSince' = foreignSince, mode' = mode,
     } else post(n, "acq", "acqWait"),
   }
 
@@ -582,175 +625,205 @@ module durableOffThreadInterleave {
     if (r == "busy") all {
       phase' = phase.set(i, "done"), reply' = rest,
       obs' = if (isFlow(i)) obs.with("busy", true) else if (NESTED.contains(i)) obs.with("nestedBusy", true) else obs.with("appendBusy", true),
-      w' = w, foreignSince' = foreignSince, mode' = mode,
+      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, foreignSince' = foreignSince, mode' = mode,
     } else if (p == "acqWait") all {
-      w' = w.with("inbox", w.inbox.append(("chk", i))), phase' = phase.set(i, "chkWait"), reply' = rest,
-      foreignSince' = foreignSince, obs' = obs, mode' = mode,
+      msg' = msg.set(i, "chk"), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
+      phase' = phase.set(i, "chkWait"), reply' = rest,
+      keepWorker, foreignSince' = foreignSince, obs' = obs, mode' = mode,
     } else if (p == "chkWait") all {
       not(isFlow(i)) or phase.get(i + 20) != "acqWait",
-      w' = w.with("inbox", w.inbox.append(("rel", i))), phase' = phase.set(i, "relWait"), reply' = rest,
-      foreignSince' = foreignSince, obs' = (if (r == "lost") obs.with("lost", true) else obs), mode' = mode,
+      msg' = msg.set(i, "rel"), msgT' = msgT.set(i, tick + 1), tick' = tick + 1,
+      phase' = phase.set(i, "relWait"), reply' = rest,
+      keepWorker, foreignSince' = foreignSince, obs' = (if (r == "lost") obs.with("lost", true) else obs), mode' = mode,
     } else all {
-      phase' = phase.set(i, "done"), reply' = rest, w' = w, foreignSince' = foreignSince, obs' = obs, mode' = mode,
+      phase' = phase.set(i, "done"), reply' = rest,
+      keepWorker, msg' = msg, msgT' = msgT, tick' = tick, foreignSince' = foreignSince, obs' = obs, mode' = mode,
     },
   }
 
   // ---- durable worker: messages in arrival order --------------------------------------------------
-  pure def commitApp(ww: W, a: int): W = ww.with("journal", ww.journal.union(Set(a))).with("granted", ww.granted.append(a))
-  pure def grantAcq(ww: W, f: int): W = ww.with("holders", ww.holders.union(Set(f))).with("granted", ww.granted.append(f))
+  // The inbox head: the outstanding message with the smallest post ticket.
+  def inboxHead(i: int): bool = msg.get(i) != "" and IDS.forall(j => msg.get(j) == "" or msgT.get(j) >= msgT.get(i))
+  // The parked queue's head: the parked id with the smallest arrival ticket.
+  def parkedHead(i: int): bool = parkT.get(i) > 0 and IDS.forall(j => parkT.get(j) == 0 or parkT.get(j) >= parkT.get(i))
 
-  action wReceive: bool = all {
-    w.inbox.length() > 0,
-    val msg = w.inbox.head()
-    val k = msg._1
-    val i = msg._2
-    val ww = w.with("inbox", w.inbox.tail())
-    val waiting = w.holders != Set() or w.parked.length() > 0
-    if (k == "acq") (
-      if (mode == "fifoOwned" and NESTED.contains(i) and w.holders.contains(parentOf(i))) all {
-        // The holder's own nested acquisition: refused at once, as the owner's single slot did (needs the flow).
-        // It never joins the queue, so it is not an arrival the order property waits for.
-        w' = ww, reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
-      } else if (queued(mode) and waiting) all {
-        w' = ww.with("parked", ww.parked.append(i)).with("arrived", ww.arrived.append(i)),
-        reply' = reply, obs' = obs, foreignSince' = foreignSince,
-      } else if (w.holders != Set()) all {
-        // busy: the owner's single slot refuses at once.
-        w' = ww.with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
-      } else all {
-        w' = grantAcq(ww, i).with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "ok"), obs' = obs,
-        foreignSince' = foreignSince.set(i, false),
-      }
-    ) else if (k == "app") (
-      if (gatedWrites(mode) and waiting) all {
-        w' = ww.with("parked", ww.parked.append(i)).with("arrived", ww.arrived.append(i)),
-        reply' = reply, obs' = obs, foreignSince' = foreignSince,
-      } else if (w.holders != Set()) all {
-        // The store connection's BEGIN IMMEDIATE meets this thread's own reservation: the busy handler
-        // sleeps the worker for busy_timeout (nothing else runs, so the holder cannot release), then fails.
-        w' = ww.with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "busy"),
-        obs' = obs.with("slept", true), foreignSince' = foreignSince,
-      } else all {
-        w' = commitApp(ww, i).with("arrived", ww.arrived.append(i)), reply' = reply.set(i, "ok"), obs' = obs,
+  action wReceive(i: int): bool = all {
+    inboxHead(i),
+    val k = msg.get(i)
+    val t = tick + 1
+    val waiting = anyHolder or anyParked
+    all {
+      msg' = msg.set(i, ""), msgT' = msgT,
+      if (k == "acq") (
+        if (mode == "fifoOwned" and NESTED.contains(i) and hold.get(parentOf(i))) all {
+          // The holder's own nested acquisition: refused at once, as the owner's single slot did (needs the flow).
+          // It never joins the queue, so it is not an arrival the order property waits for.
+          keepWorker, tick' = tick, reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
+        } else if (queued(mode) and waiting) all {
+          parkT' = parkT.set(i, t), arrT' = arrT.set(i, t), tick' = t,
+          hold' = hold, releasing' = releasing, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+          // A nested acquisition parked behind its own parent's hold waits forever (noSelfWait).
+          reply' = reply, foreignSince' = foreignSince, obs' = obs,
+        } else if (anyHolder) all {
+          // busy: the owner's single slot refuses at once.
+          arrT' = arrT.set(i, t), tick' = t,
+          hold' = hold, releasing' = releasing, parkT' = parkT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+          reply' = reply.set(i, "busy"), obs' = obs, foreignSince' = foreignSince,
+        } else all {
+          hold' = hold.set(i, true), arrT' = arrT.set(i, t), grantT' = grantT.set(i, t), tick' = t,
+          releasing' = releasing, parkT' = parkT, journal' = journal, foreignDone' = foreignDone,
+          reply' = reply.set(i, "ok"), obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+          foreignSince' = (if (isFlow(i)) foreignSince.set(i, false) else foreignSince),
+        }
+      ) else if (k == "app") (
+        if (gatedWrites(mode) and waiting) all {
+          parkT' = parkT.set(i, t), arrT' = arrT.set(i, t), tick' = t,
+          hold' = hold, releasing' = releasing, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+          reply' = reply, obs' = obs, foreignSince' = foreignSince,
+        } else if (anyHolder) all {
+          // The store connection's BEGIN IMMEDIATE meets this thread's own reservation: the busy handler
+          // sleeps the worker for busy_timeout (nothing else runs, so the holder cannot release), then fails.
+          arrT' = arrT.set(i, t), tick' = t,
+          hold' = hold, releasing' = releasing, parkT' = parkT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+          reply' = reply.set(i, "busy"), obs' = obs.with("slept", true), foreignSince' = foreignSince,
+        } else all {
+          journal' = journal.set(i, true), arrT' = arrT.set(i, t), grantT' = grantT.set(i, t), tick' = t,
+          hold' = hold, releasing' = releasing, parkT' = parkT, foreignDone' = foreignDone,
+          reply' = reply.set(i, "ok"), obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+          foreignSince' = foreignSince,
+        }
+      ) else if (k == "chk") all {
+        keepWorker, tick' = tick,
+        reply' = reply.set(i, if (isAcq(i) and hold.get(i) and not(releasing.get(i))) "ok" else "lost"),
+        obs' = (if (isFlow(i) and hold.get(i) and foreignSince.get(i)) obs.with("torn", true) else obs),
         foreignSince' = foreignSince,
-      }
-    ) else if (k == "chk") all {
-      w' = ww,
-      reply' = reply.set(i, if (w.holders.contains(i) and not(w.releasing.contains(i))) "ok" else "lost"),
-      obs' = (if (w.holders.contains(i) and foreignSince.get(i)) obs.with("torn", true) else obs),
-      foreignSince' = foreignSince,
-    } else all {
-      // rel: the release message; its native ROLLBACK is the next worker step (wRollback).
-      w' = ww.with("releasing", ww.releasing.union(Set(i))),
-      reply' = reply, obs' = obs, foreignSince' = foreignSince,
+      } else all {
+        // rel: the release message; its native ROLLBACK is the next worker step (wRollback).
+        releasing' = releasing.set(i, true),
+        hold' = hold, parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+        tick' = tick, reply' = reply, obs' = obs, foreignSince' = foreignSince,
+      },
     },
     phase' = phase, mode' = mode,
   }
 
   action wRollback(f: int): bool = all {
-    w.releasing.contains(f),
-    w' = w.with("releasing", w.releasing.exclude(Set(f))).with("holders", w.holders.exclude(Set(f))),
+    releasing.get(f),
+    releasing' = releasing.set(f, false), hold' = hold.set(f, false),
+    parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+    msg' = msg, msgT' = msgT, tick' = tick,
     reply' = reply.set(f, "ok"),
     phase' = phase, obs' = obs, foreignSince' = foreignSince, mode' = mode,
   }
 
   // The next parked writer starts once no reservation is held (grantEarly: once the holder's release
   // message arrived, before its ROLLBACK).
-  action wGrant: bool = all {
-    queued(mode), w.parked.length() > 0,
-    if (mode == "grantEarly") w.holders.forall(h => w.releasing.contains(h)) else w.holders == Set(),
-    val i = w.parked.head()
-    val ww = w.with("parked", w.parked.tail())
-    if (isFlow(i)) all { w' = grantAcq(ww, i), reply' = reply.set(i, "ok"), foreignSince' = foreignSince.set(i, false) }
-    else if (NESTED.contains(i)) all { w' = grantAcq(ww, i), reply' = reply.set(i, "ok"), foreignSince' = foreignSince }
-    else all { w' = commitApp(ww, i), reply' = reply.set(i, "ok"), foreignSince' = foreignSince },
-    phase' = phase, obs' = obs, mode' = mode,
+  action wGrant(i: int): bool = all {
+    queued(mode), parkedHead(i),
+    if (mode == "grantEarly")
+      (not(hold.get(1)) or releasing.get(1)) and (not(hold.get(2)) or releasing.get(2)) and
+      (not(hold.get(21)) or releasing.get(21)) and (not(hold.get(22)) or releasing.get(22))
+    else not(anyHolder),
+    val t = tick + 1
+    all {
+      parkT' = parkT.set(i, 0), grantT' = grantT.set(i, t), tick' = t,
+      if (isAcq(i)) all { hold' = hold.set(i, true), journal' = journal }
+      else all { hold' = hold, journal' = journal.set(i, true) },
+      foreignSince' = (if (isFlow(i)) foreignSince.set(i, false) else foreignSince),
+      obs' = (if (earlierUngranted(i)) obs.with("overtook", true) else obs),
+    },
+    reply' = reply.set(i, "ok"),
+    releasing' = releasing, arrT' = arrT, foreignDone' = foreignDone, msg' = msg, msgT' = msgT,
+    phase' = phase, mode' = mode,
   }
 
   // timedWait: a parked acquisition's busy-budget timer fires while the hold is still open; it then
   // tries the owner, whose single slot refuses it.
-  action wTimeout: bool = all {
-    mode == "timedWait", w.parked.length() > 0, w.holders != Set(),
-    val i = w.parked.head()
-    all {
-      isAcq(i),
-      w' = w.with("parked", w.parked.tail()),
-      reply' = reply.set(i, "busy"),
-    },
-    phase' = phase, obs' = (if (NESTED.contains(w.parked.head())) obs.with("nestedLate", true) else obs), foreignSince' = foreignSince, mode' = mode,
+  action wTimeout(i: int): bool = all {
+    mode == "timedWait", parkedHead(i), anyHolder, isAcq(i),
+    parkT' = parkT.set(i, 0),
+    reply' = reply.set(i, "busy"),
+    hold' = hold, releasing' = releasing, arrT' = arrT, grantT' = grantT, journal' = journal, foreignDone' = foreignDone,
+    msg' = msg, msgT' = msgT, tick' = tick,
+    phase' = phase, obs' = (if (NESTED.contains(i)) obs.with("nestedLate", true) else obs), foreignSince' = foreignSince,
+    mode' = mode,
   }
 
   // Another process commits whenever no native writer holds the file.
   action foreignCommit: bool = all {
-    w.holders == Set(), not(w.journal.contains(99)),
-    w' = w.with("journal", w.journal.union(Set(99))),
+    not(anyHolder), not(foreignDone),
+    foreignDone' = true,
     foreignSince' = FLOWS.mapBy(f => true),
+    hold' = hold, releasing' = releasing, parkT' = parkT, arrT' = arrT, grantT' = grantT, journal' = journal,
+    msg' = msg, msgT' = msgT, tick' = tick,
     phase' = phase, reply' = reply, obs' = obs, mode' = mode,
   }
 
   action step = any {
-    nondet f = FLOWS.oneOf() any { nondet nested = Set(false, true).oneOf() inlineHold(f, nested), flowStart(f), wRollback(f) },
+    nondet f = FLOWS.oneOf() any { nondet nested = Set(false, true).oneOf() inlineHold(f, nested), flowStart(f) },
     nondet n = NESTED.oneOf() nestedStart(n),
     nondet a = APPENDS.oneOf() any { inlineAppend(a), appendStart(a) },
-    nondet i = IDS.oneOf() handle(i),
-    wReceive, wGrant, wTimeout, foreignCommit,
+    nondet h = FLOWS.oneOf() wRollback(h),
+    nondet i = IDS.oneOf() any { handle(i), wReceive(i), wGrant(i), wTimeout(i) },
+    foreignCommit,
   }
 
   // ---- properties --------------------------------------------------------------------------------
-  val singleHolder = w.holders.size() <= 1
+  val singleHolder = b2i(hold.get(1)) + b2i(hold.get(2)) + b2i(hold.get(21)) + b2i(hold.get(22)) <= 1
   val exclusionHolds = not(obs.torn)
   val noRoomBusy = not(obs.busy) and not(obs.appendBusy)
   val workerNeverSleeps = not(obs.slept)
   // Every granted writer was granted in the order it arrived (no overtaking of a parked writer).
-  pure def prefixOf(a: List[int], b: List[int]): bool = a.length() <= b.length() and a.indices().forall(j => a[j] == b[j])
-  val fifoOrder = not(queued(mode)) or prefixOf(w.granted, w.arrived)
+  val fifoOrder = not(queued(mode)) or not(obs.overtook)
   // The holder's nested acquisition never waits behind its own hold (it would wait forever) ...
-  val noSelfWait = not(w.parked.indices().exists(j => NESTED.contains(w.parked[j]) and w.holders.contains(parentOf(w.parked[j]))))
+  val noSelfWait = not((parkT.get(21) > 0 and hold.get(1)) or (parkT.get(22) > 0 and hold.get(2)))
   // ... and is refused at once, as on the base, not after a bound expired.
   val nestedRefusedAtOnce = not(obs.nestedLate)
   val interleaveSafety = and { singleHolder, exclusionHolds, noRoomBusy, workerNeverSleeps, fifoOrder, noSelfWait, nestedRefusedAtOnce, not(obs.lost) }
 
   val allDone = IDS.forall(i => phase.get(i) == "done")
   val borrowedWitness = obs.borrowed and allDone
-  val bothFlowsHeldWitness = w.granted.length() >= 2 and FLOWS.forall(f => w.granted.indices().exists(j => w.granted[j] == f))
-  val appendParkedWitness = w.parked.indices().exists(j => APPENDS.contains(w.parked[j]))
-  val allDoneWitness = allDone and w.journal.contains(11) and w.journal.contains(12)
+  val bothFlowsHeldWitness = grantT.get(1) > 0 and grantT.get(2) > 0
+  val appendParkedWitness = parkT.get(11) > 0 or parkT.get(12) > 0
+  val allDoneWitness = allDone and journal.get(11) and journal.get(12)
 
   // ---- runs ----------------------------------------------------------------------------------------
+  // The worker's inbox head and the parked head are the smallest tickets; the runs name the id that is the head.
   // Two flows whose holds overlap in time: the first-built worker refuses the second.
-  run busySecondFlowRefusedTest = initBusy.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2))
-    .then(wReceive).then(wReceive).then(handle(2)).expect(not(noRoomBusy) and singleHolder)
+  run busySecondFlowRefusedTest = initBusy.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(flowStart(2))
+    .then(wReceive(1)).then(wReceive(2)).then(handle(2)).expect(not(noRoomBusy) and singleHolder)
   // An ingress append arrives during a hold: the worker sleeps in the busy handler and the append fails.
-  run busyAppendSleepsTest = initBusy.then(flowStart(1)).then(wReceive).then(appendStart(11)).then(wReceive)
+  run busyAppendSleepsTest = initBusy.then(flowStart(1)).then(wReceive(1)).then(appendStart(11)).then(wReceive(11))
     .expect(not(workerNeverSleeps))
   // af8f6dcb9's bounded wait still refuses when the bound expires during the hold, and its writes still sleep.
-  run timedWaitExpiresTest = initTimedWait.then(flowStart(1)).then(wReceive).then(flowStart(2)).then(wReceive)
-    .then(wTimeout).then(handle(2)).expect(not(noRoomBusy))
-  run timedWaitAppendSleepsTest = initTimedWait.then(flowStart(1)).then(wReceive).then(appendStart(11)).then(wReceive)
+  run timedWaitExpiresTest = initTimedWait.then(flowStart(1)).then(wReceive(1)).then(flowStart(2)).then(wReceive(2))
+    .then(wTimeout(2)).then(handle(2)).expect(not(noRoomBusy))
+  run timedWaitAppendSleepsTest = initTimedWait.then(flowStart(1)).then(wReceive(1)).then(appendStart(11)).then(wReceive(11))
     .expect(not(workerNeverSleeps))
   // The fix: the second flow and the append park behind the hold and run, in arrival order, after its ROLLBACK.
-  run fifoParksAndGrantsTest = init.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2)).then(wReceive)
-    .then(appendStart(11)).then(wReceive).then(wReceive).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
-    .then(wGrant).then(handle(2)).then(wReceive).then(handle(2)).then(wReceive).then(wRollback(2)).then(handle(2))
-    .then(wGrant).then(handle(11))
-    .expect(phase.get(1) == "done" and phase.get(2) == "done" and phase.get(11) == "done" and w.granted == List(1, 2, 11)
-            and interleaveSafety)
+  run fifoParksAndGrantsTest = init.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(flowStart(2)).then(wReceive(1))
+    .then(appendStart(11)).then(wReceive(2)).then(wReceive(11)).then(handle(1)).then(wReceive(1)).then(wRollback(1)).then(handle(1))
+    .then(wGrant(2)).then(handle(2)).then(wReceive(2)).then(handle(2)).then(wReceive(2)).then(wRollback(2)).then(handle(2))
+    .then(wGrant(11)).then(handle(11))
+    .expect(phase.get(1) == "done" and phase.get(2) == "done" and phase.get(11) == "done" and grantT.get(1) > 0 and
+            grantT.get(1) < grantT.get(2) and grantT.get(2) < grantT.get(11) and grantT.get(12) == 0 and
+            grantT.get(21) == 0 and grantT.get(22) == 0 and interleaveSafety)
   // The shipped creator path: the holder acquires the same journal again. FIFO without the flow parks it
   // behind its own hold (forever: the grid-migrated hang); the bounded wait refuses it only after the bound;
   // with the flow known (fifoOwned) it is refused at once, as on the base.
-  run fifoNestedSelfWaitTest = initFifo.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21)).then(wReceive)
-    .then(wReceive).expect(not(noSelfWait))
-  run timedWaitNestedLateTest = initTimedWait.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21))
-    .then(wReceive).then(wReceive).then(wTimeout).expect(not(nestedRefusedAtOnce))
-  run fifoOwnedNestedRefusedTest = init.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21)).then(wReceive)
-    .then(wReceive).then(handle(21)).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
+  run fifoNestedSelfWaitTest = initFifo.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(nestedStart(21)).then(wReceive(1))
+    .then(wReceive(21)).expect(not(noSelfWait))
+  run timedWaitNestedLateTest = initTimedWait.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(nestedStart(21))
+    .then(wReceive(1)).then(wReceive(21)).then(wTimeout(21)).expect(not(nestedRefusedAtOnce))
+  run fifoOwnedNestedRefusedTest = init.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(nestedStart(21)).then(wReceive(1))
+    .then(wReceive(21)).then(handle(21)).then(handle(1)).then(wReceive(1)).then(wRollback(1)).then(handle(1))
     .expect(obs.nestedBusy and phase.get(1) == "done" and interleaveSafety)
   // The fix: the nested need borrows the holder's handle; the one-path-missed mutant still self-waits.
-  run fifoBorrowNestedTest = initFifoBorrow.then(flowStart(1)).then(wReceive).then(handle(1)).then(nestedStart(21))
-    .then(wReceive).then(handle(1)).then(wReceive).then(wRollback(1)).then(handle(1))
+  run fifoBorrowNestedTest = initFifoBorrow.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(nestedStart(21))
+    .then(wReceive(1)).then(handle(1)).then(wReceive(1)).then(wRollback(1)).then(handle(1))
     .expect(obs.borrowed and phase.get(1) == "done" and phase.get(21) == "done" and interleaveSafety)
-  run fifoBorrowMissedSelfWaitTest = initFifoBorrowMissed.then(flowStart(2)).then(wReceive).then(handle(2)).then(nestedStart(22))
-    .then(wReceive).then(wReceive).expect(not(noSelfWait))
-  run grantEarlyTwoHoldersTest = initGrantEarly.then(flowStart(1)).then(wReceive).then(handle(1)).then(flowStart(2))
-    .then(wReceive).then(wReceive).then(handle(1)).then(wReceive).then(wGrant).expect(not(singleHolder))
+  run fifoBorrowMissedSelfWaitTest = initFifoBorrowMissed.then(flowStart(2)).then(wReceive(2)).then(handle(2)).then(nestedStart(22))
+    .then(wReceive(2)).then(wReceive(22)).expect(not(noSelfWait))
+  run grantEarlyTwoHoldersTest = initGrantEarly.then(flowStart(1)).then(wReceive(1)).then(handle(1)).then(flowStart(2))
+    .then(wReceive(1)).then(wReceive(2)).then(handle(1)).then(wReceive(1)).then(wGrant(2)).expect(not(singleHolder))
 }

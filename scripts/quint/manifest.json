@@ -12223,8 +12223,30 @@
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps"
-						}
+							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (fixed-domain maps, tickets for the inbox and parked queue, carried order flag; no lists, folds or quantified invariants)"
+						},
+					{
+						"kind": "verify",
+						"init": "initFifo",
+						"invariants": [
+							"noSelfWait"
+						],
+						"maxSteps": 12,
+						"expect": "violation",
+						"timeoutMs": 1800000,
+						"claim": "Apalache pins the FIFO-without-the-flow self-wait (the grid-migrated hang) at the same depth"
+					},
+					{
+						"kind": "verify",
+						"init": "initFifoBorrowMissed",
+						"invariants": [
+							"noSelfWait"
+						],
+						"maxSteps": 12,
+						"expect": "violation",
+						"timeoutMs": 1800000,
+						"claim": "Apalache pins the one-path-missed mutant's self-wait at the same depth"
+					}
 					]
 				}
 			]
