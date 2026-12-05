@@ -1039,8 +1039,27 @@ export function createShippingChatSharesAdmissionPolicy(
 	// amendment, admission): every reservation's joined window is the account plus its own steps.
 	let window = [...base.messages];
 	let account = accountOf(window);
-	// Every identity reserved in this checkpoint, pending or committed.
+	// Every identity reserved in this checkpoint, pending or committed, and each author's checkpoint charge: the bytes
+	// of its entries, moved when an entry is created or removed (row 183 amendment, admission), so the allowance check
+	// reads one number instead of every reservation made so far in the checkpoint.
 	const entries = new Map<string, EpochEntry>();
+	const checkpointCharges = new Map<string, number>();
+	const charge = (author: string, bytes: number): void => {
+		const next = (checkpointCharges.get(author) ?? 0) + bytes;
+		if (next === 0) checkpointCharges.delete(author);
+		else checkpointCharges.set(author, next);
+	};
+	const checkCharges = (): void => {
+		if (!debugFull()) return;
+		const full = new Map<string, number>();
+		for (const entry of entries.values())
+			full.set(entry.message.author, (full.get(entry.message.author) ?? 0) + entry.bytes.byteLength);
+		if (
+			full.size !== checkpointCharges.size ||
+			[...full].some(([author, bytes]) => checkpointCharges.get(author) !== bytes)
+		)
+			throw new Error("Chat shares checkpoint charges diverged from the checkpoint's entries");
+	};
 	const fresh = (commit: () => void, release: () => void = () => undefined): V3OperationAdmissionReservation =>
 		Object.freeze({
 			kind: "fresh",
@@ -1137,11 +1156,12 @@ export function createShippingChatSharesAdmissionPolicy(
 					const since = holders.get(author);
 					if (since === undefined || since > input.epoch) return rejected("capacity");
 					// This checkpoint's charge: every distinct identity of this author reserved in the
-					// checkpoint (pending or committed), exact retries of window messages included.
-					let charge = 0;
-					for (const entry of entries.values()) if (entry.message.author === author) charge += entry.bytes.byteLength;
-					for (const [key, value] of planned) if (!entries.has(key)) charge += value.bytes.byteLength;
-					if (charge > allowance) return rejected("capacity");
+					// checkpoint (pending or committed), exact retries of window messages included. The
+					// carried charge holds the entries' part; the reservation adds its identities new to it.
+					checkCharges();
+					let used = checkpointCharges.get(author) ?? 0;
+					for (const [key, value] of planned) if (!entries.has(key)) used += value.bytes.byteLength;
+					if (used > allowance) return rejected("capacity");
 				}
 				// The joined window (committed work plus this reservation) passes the state check under
 				// LIMITS before anything is admitted. It is the account plus this reservation's steps; for a
@@ -1178,6 +1198,7 @@ export function createShippingChatSharesAdmissionPolicy(
 					if (entry === undefined) {
 						entry = { message: value.message, bytes: value.bytes, committed: false, owners: 0 };
 						entries.set(key, entry);
+						charge(entry.message.author, entry.bytes.byteLength);
 					}
 					entry.owners++;
 					return [key, entry] as const;
@@ -1209,8 +1230,12 @@ export function createShippingChatSharesAdmissionPolicy(
 						released = true;
 						for (const [key, entry] of owned) {
 							entry.owners--;
-							if (!entry.committed && entry.owners === 0) entries.delete(key);
+							if (!entry.committed && entry.owners === 0) {
+								entries.delete(key);
+								charge(entry.message.author, -entry.bytes.byteLength);
+							}
 						}
+						checkCharges();
 					}
 				);
 			} catch {
