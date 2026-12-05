@@ -12225,7 +12225,7 @@
 							"maxSteps": 12,
 							"expect": "hold",
 							"timeoutMs": 1800000,
-							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (fixed-domain maps, consecutive sequence numbers for the inbox, parked queue, arrivals and grants, a carried order flag; no lists, folds or quantifiers; stepBorrow: the step restricted to the disjuncts enabled in fifoBorrow mode, exactness pinned by borrowNestedSilent in the simulator)"
+							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (one small integer status per id for its phase and unhandled reply, the outstanding message implied by the inbox head; fixed-domain maps, consecutive sequence numbers for the inbox, parked queue, arrivals and grants, a carried order flag; no lists, folds or quantifiers; stepBorrow: the step restricted to the disjuncts enabled in fifoBorrow mode, exactness pinned by borrowNestedSilent in the simulator)"
 						},
 						{
 							"kind": "verify",
