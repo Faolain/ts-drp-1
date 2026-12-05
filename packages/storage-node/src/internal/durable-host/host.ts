@@ -269,7 +269,18 @@ class DurableHost {
 	/**
 	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
 	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 200). */
-	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0, localChecks: 0, unholds: 0 };
+	statistics = {
+		/** Round trips: requests that take a reply (calls, opens, test arms). */
+		calls: 0,
+		posted: 0,
+		received: 0,
+		crossings: 0,
+		drops: 0,
+		postMs: 0,
+		replyMs: 0,
+		localChecks: 0,
+		unholds: 0,
+	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
 	private readonly postCost = new Map<number, number>();
@@ -447,6 +458,7 @@ class DurableHost {
 		if (this.dead !== undefined) return Promise.reject(this.dead);
 		if (this.inFlight >= DURABLE_HOST_MAX_IN_FLIGHT) return Promise.reject(new RangeError("DURABLE_HOST_QUEUE_FULL"));
 		const id = this.nextId++;
+		this.statistics.calls++;
 		if (debugWaits) debugStacks.set(id, deepDiagnosticStack());
 		if (sqlListener !== undefined) sqlCallStacks.set(id, deepDiagnosticStack());
 		if (traceOn) {
@@ -720,6 +732,7 @@ export async function terminateDurableHost(): Promise<void> {
 /** Test and measurement seam: message counts of the current host and the module its worker runs. */
 export async function durableHostStatistics(): Promise<
 	Readonly<{
+		calls: number;
 		posted: number;
 		received: number;
 		crossings: number;

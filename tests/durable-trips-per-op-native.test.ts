@@ -1,0 +1,125 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- native capability inference in a scenario test. */
+// Durability E, minimum trips per operation (decision rows 204-206; design note durable-off-thread.md section 9).
+//
+// The owner's bar: the bare minimum number of durable worker round trips per operation. One Node room (Grid, the
+// product's createNodeV3RoomStorageHost, creator + one Writer, harness rollovers), every phase timed on its own with
+// quiet gaps between, and the durable host's round trips (requests that take a reply) counted per phase. Both peers
+// share the process's one durable worker; a phase runs one peer's operation (an own move is the issuing peer's issue,
+// a received move the other peer's admission, the creator's rollover its seal, adoption and export, the member's
+// its install).
+//
+// The bounds are the designed minimum (section 9): a creator move is its hold's acquisition (with the retirement image
+// read in the same worker turn, row 204), the hold's release and the journal append; the creator's admission of a
+// Writer move is two such holds and the append; a Writer move and its admission are the append alone; a replay's
+// readiness and first page are one operation (row 205) and recovery reads 128 rows per page (row 206).
+import { afterEach, expect, it } from "vitest";
+
+import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
+import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+
+afterEach(async () => {
+	expect(await closeLongRooms()).toEqual([]);
+}, 300_000);
+
+/** Designed round trips per operation (section 9). */
+const BOUND = Object.freeze({
+	creatorMove: 3,
+	writerAdmitsCreatorMove: 1,
+	writerMove: 1,
+	creatorAdmitsWriterMove: 5,
+	creatorRollover: 35,
+	memberRollover: 18,
+});
+
+it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {
+	const counts: Record<string, number[]> = {};
+	const calls = async () => (await durableHostStatistics()).calls;
+	const roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
+	const { creator, recipient } = roles;
+	type Role = "creator" | "writer";
+	const endpoint = (role: Role): RoleEndpoint => (role === "creator" ? creator : recipient);
+	const other = (role: Role): RoleEndpoint => (role === "creator" ? recipient : creator);
+	const cursor: Record<Role, number | null> = { creator: null, writer: null };
+	const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
+	let epoch = 0;
+	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	const count = async <R>(name: string | undefined, work: () => Promise<R>): Promise<R> => {
+		const before = await calls();
+		const result = await work();
+		if (name !== undefined) (counts[name] ??= []).push((await calls()) - before);
+		return result;
+	};
+	const deliver = async (from: Role, again = false) => {
+		let rows = await endpoint(from).published(again ? null : cursor[from]);
+		const last = rows.at(-1);
+		if (last === undefined) return [] as string[];
+		cursor[from] = Math.max(cursor[from] ?? -1, last.authorSequence);
+		if (again) {
+			const accepted = (await other(from).acceptedAt?.(rows.map((row) => row.digest))) ?? [];
+			rows = rows.filter((_row, index) => accepted[index] === null || accepted[index] === undefined);
+			if (rows.length === 0) return [];
+		}
+		await other(from).inject(rows);
+		return rows.map((row) => row.digest);
+	};
+	const visible = async (role: Role, digest: string | undefined) => {
+		expect(digest).toBeDefined();
+		const until = performance.now() + 10_000;
+		while (performance.now() < until) {
+			const [at] = (await other(role).acceptedAt?.([digest!])) ?? [null];
+			if (at !== null && at !== undefined) return;
+			await sleep(1);
+		}
+		throw new Error(`move ${digest} never became visible on the other peer`);
+	};
+	// The first round of the room warms its caches (first admissions, first maintenance proofs): not counted.
+	const move = async (role: Role, counted: boolean) => {
+		await count(counted ? (role === "creator" ? "creatorMove" : "writerMove") : undefined, () =>
+			endpoint(role).issue(epoch, ordinals[role]++)
+		);
+		await sleep(30);
+		await count(counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined, async () =>
+			visible(role, (await deliver(role)).at(-1))
+		);
+		await sleep(30);
+	};
+	try {
+		for (let roll = 0; roll < 2; roll++) {
+			for (let round = 0; round < 3; round++) {
+				await move("creator", roll > 0 || round > 0);
+				await move("writer", roll > 0 || round > 0);
+			}
+			const before = await calls();
+			await creator.lull();
+			await sleep(30);
+			await creator.seal(epoch);
+			await sleep(30);
+			await creator.adopt();
+			await sleep(30);
+			const exported = await creator.exportOffer();
+			const creatorRollover = (await calls()) - before;
+			(counts.creatorRollover ??= []).push(creatorRollover);
+			await sleep(30);
+			await count("memberRollover", () => recipient.install(exported.offer));
+			epoch += 1;
+			await sleep(30);
+			await deliver("creator", true);
+			await deliver("writer", true);
+			await sleep(100);
+		}
+		for (let round = 0; round < 3; round++) {
+			await move("creator", true);
+			await move("writer", true);
+		}
+	} finally {
+		await recipient.close();
+		await creator.close();
+		roles.restore();
+	}
+	const worst = Object.fromEntries(Object.entries(counts).map(([name, values]) => [name, Math.max(...values)]));
+	const report = JSON.stringify(counts);
+	for (const [name, bound] of Object.entries(BOUND)) {
+		expect(counts[name]?.length ?? 0, `${name} measured: ${report}`).toBeGreaterThan(0);
+		expect(worst[name], `${name} round trips per operation (all: ${report})`).toBeLessThanOrEqual(bound);
+	}
+}, 600_000);
