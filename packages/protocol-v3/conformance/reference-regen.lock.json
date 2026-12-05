@@ -23,7 +23,7 @@
 		},
 		"registry": {
 			"path": "packages/protocol-v3/registry/registry-v1.json",
-			"sha256": "2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9"
+			"sha256": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e"
 		},
 		"vectors": {
 			"path": "packages/protocol-v3/conformance/vectors/registry-v1.json",

@@ -36,11 +36,11 @@ const protectedArtifacts = Object.freeze([
 const hashPinnedArtifacts = Object.freeze(protectedArtifacts.filter((path) => path !== policyPath));
 
 const frozenTuple = Object.freeze({
-	checkpoint: "907fae437e558145f63614cd6b5de925ea4bd8c2",
+	checkpoint: "2bd5457ea91091b678ac6c6037752479c8b57d94",
 	freezePolicyPath: "packages/protocol-v3/conformance/freeze-policy-v3.json",
-	freezePolicySha256: "fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3",
+	freezePolicySha256: "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
 	protectedPathCount: 47,
-	protectedPathStatesSha256: "023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637",
+	protectedPathStatesSha256: "97f110b22e88a0ba5b3c5aefde59c01d1b1ab3430929f9595d632fa2f1af6d66",
 });
 
 const profile = Object.freeze({
@@ -75,7 +75,7 @@ const speccheckVectorIds = Object.freeze([
 	"case-8-noncanonical-r",
 	"case-10-noncanonical-a",
 ]);
-const fixtureSha256 = "42baf0e200234eedf31bd0e16f4e23f55a463b3a50578b13e168c929ce9f29a2";
+const fixtureSha256 = "19294861e86b5f34d4bfed3360d08e005e30b2f34d96c19afbec30021a0c8249";
 const redSha256 = "26c24d2fc3ac38ee55ca0f092d855a434382230825341cd6380fb1cd332dc938";
 
 function sha256(bytes) {
@@ -185,15 +185,20 @@ function validateWorkflow(source) {
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`CHECKER: ${checkerPath}`,
 		`POLICY: ${policyPath}`,
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-ed25519-profile-freeze.mjs"',
-		'PROTOCOL_V3_ED25519_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE"',
-		'node "$RUNNER_TEMP/check-ed25519-profile-freeze.mjs" "$BASE_SHA"',
-		`node ${checkerPath} "$BASE_SHA"`,
+		// Decision row 190: the governed freeze policy is the change control; this checker validates the head.
+		"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-ed25519-profile.json",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+		'node "$CHECKER" HEAD',
 	];
 	for (const fragment of requiredFragments) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		/RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}
 }

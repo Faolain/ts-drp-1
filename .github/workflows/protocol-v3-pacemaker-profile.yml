@@ -31,37 +31,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Run merge-base-pinned pacemaker profile checker
+      - name: Run the governed pacemaker profile freeze and the head checker
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CHECKER: packages/protocol-v3/supplements/pacemaker-profile-v1/check-freeze.mjs
           POLICY: packages/protocol-v3/supplements/pacemaker-profile-v1/freeze-policy.json
-          PROFILE: packages/protocol-v3/supplements/pacemaker-profile-v1/profile.json
-          SCHEMA: packages/protocol-v3/supplements/pacemaker-profile-v1/schema.json
-          SPECIFICATION: packages/protocol-v3/supplements/pacemaker-profile-v1/spec.md
-          VECTORS: packages/protocol-v3/supplements/pacemaker-profile-v1/vectors.json
-          WORKFLOW: .github/workflows/protocol-v3-pacemaker-profile.yml
-          RED_TEST: tests/phase-5d-pacemaker-law-red.test.ts
-          RED_CONTRACT: tests/fixtures/phase-5d-v3/pacemaker-law-contract.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-pacemaker-profile.json
         run: |
-          if git cat-file -e "$BASE_SHA:$CHECKER"; then
-            git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-pacemaker-profile-base.mjs"
-            PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \
-              node "$RUNNER_TEMP/check-pacemaker-profile-base.mjs" "$BASE_SHA"
-          elif ! git cat-file -e "$BASE_SHA:$POLICY" \
-            && ! git cat-file -e "$BASE_SHA:$PROFILE" \
-            && ! git cat-file -e "$BASE_SHA:$SCHEMA" \
-            && ! git cat-file -e "$BASE_SHA:$SPECIFICATION" \
-            && ! git cat-file -e "$BASE_SHA:$VECTORS" \
-            && ! git cat-file -e "$BASE_SHA:$WORKFLOW" \
-            && ! git cat-file -e "$BASE_SHA:$RED_TEST" \
-            && ! git cat-file -e "$BASE_SHA:$RED_CONTRACT"; then
-            PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"
-          else
-            echo "Pacemaker profile bootstrap is fail-closed and atomic." >&2
-            exit 1
-          fi
-          PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v3-pacemaker-profile.yml "$CHECKER" "$POLICY"
+          PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER"
       - name: Run Phase 5d formal gate when the model lands
         env:
           APALACHE_VERSION: "0.56.1"

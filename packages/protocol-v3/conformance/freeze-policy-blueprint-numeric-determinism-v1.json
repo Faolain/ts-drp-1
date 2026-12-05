@@ -23,7 +23,7 @@
 	"checkerSha256": "1d54337b247ef7c74e361c136dc5d763f2da529555881118ecbd04336d6ff31b",
 	"artifactSha256": {
 		"docs/protocol/blueprint-numeric-determinism-v1.md": "3ece061a2121357faabdba62b489e1ab87fca97f7af739b9dd2d8c94bf956bd4",
-		"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json": "48d6d45c73e531c3b0213e8f6bc6005946140b804c287dd00e27a7b59d1444d3",
+		"packages/protocol-v3/supplements/blueprint-numeric-determinism-v1/profile.json": "e42bcae0235dabb699a3d470cb16a4fe4ff5261a2ba465028afd655163bc4d35",
 		"packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs": "1d54337b247ef7c74e361c136dc5d763f2da529555881118ecbd04336d6ff31b",
 		".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "7042b5c6482fbd2b158c1a186af74c5b383bdd20b30c3416f5042e7bd2ff8bda",
 		"tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts": "a1cd3f34ee7a2b5858a7ed7b34f28b9bd6c010e528531b4a6575db11fddd12d2",

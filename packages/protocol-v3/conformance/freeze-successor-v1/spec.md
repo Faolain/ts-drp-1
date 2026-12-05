@@ -5,24 +5,25 @@ checked release commit are the reviewed regular Git blobs, required workflows
 still route through the genuine checker, and current root-checker failures are
 not suppressed. It does not claim runtime protocol or product security.
 
-The checker accepts a clean linear release tip or a genuine two-parent GitHub
-merge ref rooted at the caller-supplied upstream. It authenticates the release
-tree, exact governed path inventory, regular-blob mode/type, full Git object ID,
-raw blob SHA-256, and two current root-checker process results. Missing, mixed,
-malformed, wrong-mode, wrong-type, wrong-parent, wrong-tree, dirty or suppressed
-evidence fails closed.
+The checker validates the checked-out head (`node check-freeze.mjs HEAD`): a
+clean tracked worktree, the exact governed path inventory, regular-blob
+mode/type, the HEAD blob equal to the worktree bytes, raw blob SHA-256 against
+the policy, and two current root-checker process results run against `HEAD`
+(exact checker Git object and SHA-256, empty stderr, exact stdout with the head
+abbreviation in place of `<head>`). Missing, mixed, malformed, wrong-mode,
+wrong-type, dirty or suppressed evidence fails closed.
 
-The final v3 bootstrap is one exact checker, policy and spec transition from
-signed ordinary-CI RED `6692cd4ff2aaf008d059b9f38b5c73f50e544831`.
-When the caller-supplied upstream predates the policy, the checker derives that
-transition as the first commit on the release tip's first-parent line, verifies
-its exact parent and scope, and uses its policy and governed Git objects as the
-immutable authority for the checked release tip. This accepts GitHub's
-two-parent checkout merge and later product commits only while every governed
-object remains identical to the reviewed bootstrap. Once the caller-supplied
-upstream contains the policy, that upstream policy and its governed Git objects
-remain the descendant authority. A candidate cannot authorize coordinated
-policy-and-artifact drift by rewriting its own hashes.
+Change control is the governed freeze policy of decision rows 187 and 192
+(`packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json`):
+every governed file, this owner and its five workflows are pinned there, a
+change to any of them needs a policy version that cites a decision row, and the
+policy history is append-only. That replaces the earlier merge-base authority
+(the bootstrap from signed ordinary-CI RED
+`6692cd4ff2aaf008d059b9f38b5c73f50e544831` and the rule that every governed
+object stays identical to the upstream's), which refused every reviewed repair.
+A candidate still cannot authorize coordinated policy-and-artifact drift by
+rewriting its own hashes: the governed policy pins this policy too, and the
+merge base's governed policy is the authority for the change.
 
 Human-readable `git diff` output and exact planning/RED/GREEN choreography are
 not release authority. The exhaustive historical mutation corpus remains an

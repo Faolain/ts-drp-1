@@ -9,5 +9,6 @@
 		"rootDir": "../../..",
 		"tsBuildInfoFile": "../../../packages/compaction/node_modules/.tmp/phase-0p3-built-package.tsbuildinfo"
 	},
+	"include": [],
 	"files": ["built-package-type-audit.ts"]
 }

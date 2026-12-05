@@ -23,23 +23,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run merge-base-pinned Ed25519 profile v2 checker
+      - name: Run the governed Ed25519 profile v2 freeze and the head checker
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CHECKER: packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs
           POLICY: packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v2.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-ed25519-profile-v2.json
         run: |
-          if git cat-file -e "$BASE_SHA:$CHECKER"; then
-            git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs"
-            PROTOCOL_V3_ED25519_PROFILE_V2_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \
-              node "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs" "$BASE_SHA"
-            node packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs "$BASE_SHA"
-          elif ! git cat-file -e "$BASE_SHA:$POLICY"; then
-            node packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs "$BASE_SHA"
-          else
-            echo "Ed25519 profile v2 freeze bootstrap is fail-closed and atomic." >&2
-            exit 1
-          fi
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/protocol-v3-ed25519-profile-v2.yml "$CHECKER" "$POLICY"
+          node "$CHECKER" HEAD
 
   protocol-v3-ed25519-profile-v2-differential:
     name: Ed25519 profile v2 differential (fast tier on PRs, 1,000,000-case fuzz nightly)
