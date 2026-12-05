@@ -431,11 +431,12 @@ describe("row 208: the closed-membership image read and its CAS record are one d
 	});
 });
 
-describe("rows 260-262: retirement control reads take no round trip for their release or the next acquisition", () => {
-	// Model: packages/storage-node/formal/durable-control-read.qnt (releaseJoined, releasedExact, rowsExact, specFresh,
-	// noSpecWrite; releaseInflight, noForward, keepRows, noSeq, noQuiet and specBirth violate).
+describe("row 260: a retirement control read's release takes no round trip; every acquisition is posted", () => {
+	// Model: packages/storage-node/formal/durable-control-read.qnt (releaseJoined, releasedExact, rowsExact, acqFresh;
+	// releaseInflight, noForward, keepRows and speculate (rows 261/262, reverted) violate).
+	let root = "";
 	async function pair(label: string): Promise<readonly [Store, Store]> {
-		const root = await directory(label);
+		root = await directory(label);
 		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
 		const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, "remote.sqlite") });
 		for (const store of [inline, remote]) {
@@ -470,9 +471,9 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 			: value !== null && typeof value === "object" && !(value instanceof Uint8Array)
 				? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === "incarnation" ? "*" : cas(item)]))
 				: value;
-	const stats = async (): Promise<{ calls: number; localReleases: number; specConsumed: number }> => {
+	const stats = async (): Promise<{ calls: number; localReleases: number }> => {
 		const value = await durableHostStatistics();
-		return { calls: value.calls, localReleases: value.localReleases, specConsumed: value.specConsumed };
+		return { calls: value.calls, localReleases: value.localReleases };
 	};
 
 	test("row 260: the release posts nothing and answers as the store's: rows unreadable, a later change refused", async () => {
@@ -515,71 +516,30 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 		await remote.close();
 	});
 
-	test("row 261: the readback after a CAS rides on the CAS; row 262: the acquisition after an unused release starts with the release", async () => {
-		const [inline, remote] = await pair("speculation");
+	test("rows 261/262 (reverted): a write a connection on this thread commits between a CAS and the next acquisition is seen by it", async () => {
+		const [inline, remote] = await pair("foreign-between");
 		const outcomes: unknown[][] = [];
 		for (const store of [inline, remote]) {
 			const out: unknown[] = [];
 			outcomes.push(out);
 			const first = must(await store.acquireRetirementControl(selector));
-			const before = await stats();
 			out.push(cas(await first.prepareFence(preparation)));
 			await first.release();
-			const readback = await store.acquireRetirementControl(selector);
-			out.push(shape(readback));
-			if (store === remote) {
-				const after = await stats();
-				expect(after.calls - before.calls).toBe(1); // the CAS alone
-				expect(after.specConsumed - before.specConsumed).toBe(1);
+			const between = must(await store.acquireRetirementControl(selector));
+			const control = between.control;
+			await between.release();
+			// A foreign connection on this thread commits a changed control (no durable call is posted).
+			const foreign = new DatabaseSync(join(root, store === inline ? "inline.sqlite" : "remote.sqlite"));
+			try {
+				foreign
+					.prepare("UPDATE retirement_controls SET record=? WHERE object_id=?")
+					.run(encodeJournalRetirementControl({ ...control, revision: control.revision + 1 }), selector.objectId);
+			} finally {
+				foreign.close();
 			}
-			// The consumed view is a live one-use view: its CAS commits on the store.
-			out.push(cas(await must(readback).commitPrepared()));
-			await must(readback).release();
-			const inspected = must(await store.acquireRetirementControl(selector));
-			out.push(shape({ ok: true, value: inspected } as never));
-			const unused = await stats();
-			await inspected.release();
-			// A host turn between the release and the next acquisition (as the sequencer's checkpoint takes).
-			await new Promise((resolve) => setImmediate(resolve));
 			const next = await store.acquireRetirementControl(selector);
 			out.push(shape(next));
-			if (store === remote) {
-				const after = await stats();
-				expect(after.calls - unused.calls).toBe(0);
-				expect(after.specConsumed - unused.specConsumed).toBe(1);
-			}
-			await must(next).release();
-		}
-		expect(outcomes[1]).toEqual(outcomes[0]);
-		await inline.close();
-		await remote.close();
-	});
-
-	test("rows 261/262: a call posted after the trigger discards the speculation; the acquisition is posted and sees that call", async () => {
-		const [inline, remote] = await pair("speculation-discard");
-		const outcomes: unknown[][] = [];
-		for (const store of [inline, remote]) {
-			const out: unknown[] = [];
-			outcomes.push(out);
-			const first = must(await store.acquireRetirementControl(selector));
-			out.push(cas(await first.prepareFence(preparation)));
-			await first.release();
-			// Another flow's write between the CAS and the readback.
-			must((await store.appendAccepted(append(9, 9, epochs[1].scope))) as never);
-			const before = await stats();
-			const readback = await store.acquireRetirementControl(selector);
-			out.push(shape(readback));
-			if (store === remote) {
-				const after = await stats();
-				expect(after.calls - before.calls).toBe(1);
-				expect(after.specConsumed - before.specConsumed).toBe(0);
-			}
-			await must(readback).release();
-			// An unused release, then another flow's write, then the acquisition: posted.
-			must((await store.appendAccepted(append(10, 10, epochs[1].scope))) as never);
-			const third = await store.acquireRetirementControl(selector);
-			out.push(shape(third));
-			await must(third).release();
+			if (next.ok) await next.value.release();
 		}
 		expect(outcomes[1]).toEqual(outcomes[0]);
 		await inline.close();
@@ -595,7 +555,7 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 					maxLength: 24,
 				}),
 				async (ops): Promise<void> => {
-					const [inline, remote] = await pair("speculation-random");
+					const [inline, remote] = await pair("control-random");
 					const outcomes: unknown[][] = [];
 					for (const store of [inline, remote]) {
 						const out: unknown[] = [];

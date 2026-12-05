@@ -16,12 +16,12 @@
 // (row 208).
 //
 // Four rollovers: the fourth export is the first closed-retirement export (K=3 retained epochs), bounded on its own
-// (closedRetirementExport). Rows 251/252 brought it from 199 to 135-139 round trips, rows 260-262 (a control read's
-// release answered here, the next acquisition the worker's continuation) to 66-73; what remains is the reconciliation
-// holds, the replay reads before them and one operation per retirement step. The third and fourth rollovers' other
+// (closedRetirementExport). Rows 251/252 brought it from 199 to 135-139 round trips, row 260 (a control read's
+// release answered here) lower still; what remains is the reconciliation holds, the replay reads before them and
+// an acquisition, CAS and readback per retirement step (rows 261/262 took the acquisitions ahead of the call and
+// were reverted: an acquisition must read the store where it is called). The third and fourth rollovers' other
 // phases and the moves after the third rollover are reported (observed) here and bounded in every epoch by
-// tests/durable-trips-epoch-constant-native.test.ts (rows 254, 263). A round trip is a posted call or a speculation
-// the thread waited for (rows 261/262).
+// tests/durable-trips-epoch-constant-native.test.ts (rows 254, 263). A round trip is a posted call.
 import { afterEach, expect, it } from "vitest";
 
 import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
@@ -44,9 +44,9 @@ const BOUND = Object.freeze({
 	memberRollover: 17,
 	// Rows 251 (a store's close keeps another store's granted holds) and 252 (a pure read just before a granted hold
 	// seeds its memo when the store revision is unchanged): 199 -> 135-139 (box n8 135 in 4 of 4 runs, box eb 139 in 4 of 5
-	// and 137 once, 19c3acb6c; a read whose revision moved before the hold seeds nothing and is posted). Rows 260-262:
-	// 66-73 (boxes n8 and eb, 2ef8c67a3).
-	closedRetirementExport: 80,
+	// and 137 once, 19c3acb6c; a read whose revision moved before the hold seeds nothing and is posted). Row 260:
+	// BOUNDS-PENDING.
+	closedRetirementExport: 130,
 });
 
 it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {
@@ -54,7 +54,7 @@ it("durable worker round trips per operation are the designed minimum (move and 
 	const observed: Record<string, number[]> = {};
 	const calls = async () => {
 		const value = await durableHostStatistics();
-		return value.calls + value.specWaited;
+		return value.calls;
 	};
 	const roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
 	const { creator, recipient } = roles;

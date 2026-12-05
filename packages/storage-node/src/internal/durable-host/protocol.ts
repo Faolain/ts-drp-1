@@ -70,17 +70,8 @@ export type HostMessage =
 	 * Row 260 (formal/durable-control-read.qnt): a delivered retirement control read's release, answered on the JS
 	 * thread. No reply: the store's release only marks its view released and joins its CAS (settled: no member call on
 	 * the view is in flight), never fails and touches no file; it reaches the worker ahead of every later message.
-	 * `spec` (row 262): the view was unused and nothing was in flight, so the worker runs the call that delivered the
-	 * view again, as this message's continuation, and posts its result as "spec" with this id.
 	 */
-	| Readonly<{
-			t: "release";
-			s: string;
-			h: number;
-			self: boolean;
-			spec?: number;
-			drops?: readonly (readonly [number, number])[];
-	  }>
+	| Readonly<{ t: "release"; s: string; h: number; self: boolean; drops?: readonly (readonly [number, number])[] }>
 	/** Test controls only: start or stop reporting this worker's SQL calls (observeDurableWorkerSql). */
 	| Readonly<{ t: "observe"; s: string; on: boolean }>
 	/** Test controls only: fail matching SQL statements on worker connections (faultDurableWorkerSql); null clears. */
@@ -114,20 +105,6 @@ export type WorkerMessage =
 			overlap?: boolean;
 			grantedMs?: number;
 	  }>
-	/**
-	 * Rows 261/262: the result of a delivered control read's acquisition run again by the worker as the continuation of
-	 * a CAS on that read (id: the CAS call's) or of its unused release (id: the release's `spec`), in the same worker
-	 * turn and without the birth write (declined: not run, or it would have written). Encoded as a reply's image.
-	 */
-	| Readonly<{
-			t: "spec";
-			s: string;
-			id: number;
-			ok: boolean;
-			declined?: true;
-			image?: Image;
-			rows?: Readonly<{ fn: number; rows: readonly Uint8Array[] | null }>;
-	  }>
 	| Readonly<{
 			t: "reply";
 			s: string;
@@ -158,8 +135,6 @@ export type WorkerMessage =
 			 * two were equal (no connection committed while it read): [data_version, total_changes, schema_version].
 			 */
 			rev?: readonly [number, number, number];
-			/** Row 261: a CAS on a delivered control read; a "spec" message with this id follows. */
-			spec?: true;
 			/** Measurement only (TS_DRP_DURABLE_OPSTATS=1): the called member's name. */
 			op?: string;
 			/** Measurement only (TS_DRP_DURABLE_TRACE=1): absolute worker dispatch and settle times (ms). */

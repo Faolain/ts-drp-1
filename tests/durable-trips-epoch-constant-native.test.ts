@@ -9,12 +9,12 @@
 // phases), and each operation's count in EVERY epoch is bounded by one constant: the same bound before the first
 // retirement, at it, and after it.
 //
-// A round trip is a durable worker request the JS thread waited a reply for: posted calls, plus speculations (rows
-// 261/262) the thread had to wait for because they had not yet arrived when it asked. A speculation already on the
-// JS side when it is consumed, and a control read's release answered here (row 260), take none.
+// A round trip is a durable worker request the JS thread waited a reply for (a posted call); a control read's
+// release answered here (row 260) takes none.
 //
-// Before rows 260-262 (09b903c09, box n8): creator rollover with a retirement export 177-178 trips, the Writer's
-// first move after a retirement 25-41, its admission of the creator's first move 12-39 (decision row 254): RED.
+// Before row 260 (09b903c09, box n8): creator rollover with a retirement export 177-178 trips, the Writer's first
+// move after a retirement 25-41, its admission of the creator's first move 12-39 (decision row 254): RED. Every
+// count rises until K=3 closed epochs are retained and then stays (nothing grows past K).
 import { afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
@@ -27,16 +27,15 @@ afterEach(async () => {
 const ROLLOVERS = 6;
 
 /**
- * One bound per operation, for every epoch (rows 260-263; the worst of 7 runs on boxes n8 and eb at 2ef8c67a3 was
- * creator move 9, Writer admits it 14, Writer move 18, creator admits it 6, creator rollover 115, member 17; the
- * first move after a retirement carries that member's retirement pass, every later move is 3/1/1/5).
+ * One bound per operation, for every epoch (rows 260-263; the first move after a retirement carries that member's
+ * retirement pass, every later move is 3/1/1/5). BOUNDS-PENDING: set from the worst of the box runs at this head.
  */
 const BOUND = Object.freeze({
 	creatorMove: 10,
-	writerAdmitsCreatorMove: 15,
-	writerMove: 20,
+	writerAdmitsCreatorMove: 30,
+	writerMove: 35,
 	creatorAdmitsWriterMove: 6,
-	creatorRollover: 120,
+	creatorRollover: 155,
 	memberRollover: 17,
 });
 type Op = keyof typeof BOUND;
@@ -52,7 +51,7 @@ it("durable worker round trips per operation are bounded by one constant in ever
 	};
 	const trips = async () => {
 		const value = await durableHostStatistics();
-		return value.calls + value.specWaited;
+		return value.calls;
 	};
 	const roles = await openLongRoom({
 		app: "grid",
@@ -146,14 +145,7 @@ it("durable worker round trips per operation are bounded by one constant in ever
 	}
 	const statistics = await durableHostStatistics();
 	const report = JSON.stringify(perEpoch);
-	console.info(
-		`DURABLE_EPOCH_TRIPS ${report} local ${JSON.stringify({
-			localReleases: statistics.localReleases,
-			specConsumed: statistics.specConsumed,
-			specWaited: statistics.specWaited,
-			specDiscarded: statistics.specDiscarded,
-		})}`
-	);
+	console.info(`DURABLE_EPOCH_TRIPS ${report} local ${JSON.stringify({ localReleases: statistics.localReleases })}`);
 	// Seven epochs measured; the retirement exports (rollovers 4-6) and the moves after them included.
 	expect(perEpoch.creatorRollover.length).toBe(ROLLOVERS);
 	expect(perEpoch.creatorMove.length).toBe(ROLLOVERS + 1);

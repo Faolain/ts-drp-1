@@ -32,7 +32,7 @@ import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op" | "rev" | "spec">>;
+type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op" | "rev">>;
 /** Row 252: a store connection's revision reader (LiveJournalWorkerHooks.exposeRevision). */
 type RevisionReader = () => readonly [number, number, number] | undefined;
 const sameRevision = (a: readonly number[] | undefined, b: readonly number[] | undefined): boolean =>
@@ -409,20 +409,8 @@ function start(): void {
 	// for each delivered observation) and a control read's exact rows (captured at delivery; after
 	// each call on that read, `alive` reports whether they are still readable).
 	const kinds = new Map<Function, "readImage" | "acquireControl" | "acquireHold">();
-	// Rows 260-262 (formal/durable-control-read.qnt): each delivered retirement control read (a one-use view), the call
-	// that delivered it (member, receiver, input: what a speculation runs again) and whether a member that writes (a
-	// CAS) was dispatched on it; the view each of its members belongs to. A speculative acquisition runs inside
-	// `speculation`, where the birth gate declines instead of writing.
-	type ControlView = {
-		readonly acquire: Function;
-		readonly receiver: unknown;
-		readonly input: unknown;
-		readonly release: unknown;
-		used: boolean;
-	};
-	const controlViews = new WeakMap<object, ControlView>();
-	const viewOfMember = new WeakMap<Function, object>();
-	const speculation = new AsyncLocalStorage<{ birth: boolean }>();
+	// Row 260 (formal/durable-control-read.qnt): the release member of each delivered retirement control read.
+	const controlReleases = new WeakSet<Function>();
 	// Route A (row 201): ids of granted holds, each pushed ("unhold") at its first state-changing event.
 	let nextHold = 1;
 	// Each journal store's writers in FIFO order (one queue per store: a hold excludes writers of its own file
@@ -686,8 +674,7 @@ function start(): void {
 		operation: () => unknown,
 		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras; snapshot?: HoldSnapshot }>,
 		fault: DurableFaultPoint | undefined,
-		revision?: RevisionReader,
-		follow?: () => Promise<void>
+		revision?: RevisionReader
 	): void => {
 		// Row 252: a pure read bracketed by its store's revision (read now, before it runs, and again when it settled).
 		let before: readonly [number, number, number] | undefined;
@@ -696,21 +683,11 @@ function start(): void {
 		} catch {
 			before = undefined;
 		}
-		// Row 261: a CAS on a control read runs its continuation (the view's acquisition again) before its reply is
-		// posted, and the continuation's "spec" is posted first: the reply that announces it finds it already on the JS
-		// side, so the next acquisition there waits for nothing. The CAS's own outcome and value are fixed before.
-		const send = (post: () => void): void => {
-			if (follow === undefined) return post();
-			void follow().then(post, post);
-		};
 		const finish = (ok: boolean, value: unknown): void => {
 			midArmed = false;
 			slowMs = 0;
 			if (fault === "afterCommit") process.exit(72);
-			if (!ok)
-				return send(() =>
-					reply(id, false, value, undefined, follow === undefined ? undefined : (): Extras => ({ spec: true }))
-				);
+			if (!ok) return reply(id, false, value);
 			let rev: readonly [number, number, number] | undefined;
 			if (before !== undefined)
 				try {
@@ -725,23 +702,14 @@ function start(): void {
 			} catch {
 				/* as above */
 			}
-			// `late` runs at the post, after the image registered the value's members (the rows capture reads them).
 			const late = captured.late;
-			send(() =>
-				reply(
-					id,
-					true,
-					value,
-					captured.probe,
-					rev === undefined && follow === undefined
-						? late
-						: (): Extras => ({
-								...(late?.() ?? {}),
-								...(rev === undefined ? {} : { rev }),
-								...(follow === undefined ? {} : { spec: true as const }),
-							}),
-					captured.snapshot
-				)
+			reply(
+				id,
+				true,
+				value,
+				captured.probe,
+				rev === undefined ? late : (): Extras => ({ ...(late?.() ?? {}), rev }),
+				captured.snapshot
 			);
 		};
 		let result: unknown;
@@ -780,113 +748,6 @@ function start(): void {
 		return fault.point;
 	};
 
-	/**
-	 * A delivered control read: its rows (answered on the JS side), its members ordered as writers of the store's FIFO,
-	 * and (rows 260-262) its registration as a view with the call that delivered it.
-	 * @param read - The delivered read.
-	 * @param acquire - The acquisition member that delivered it.
-	 * @param receiver - That call's receiver.
-	 * @param input - That call's input.
-	 * @returns The reply extras' capture.
-	 */
-	const deliverControl = (read: RowsView, acquire: Function, receiver: unknown, input: unknown): (() => Extras) => {
-		rowViews.add(read);
-		const owner = memberQueues.get(acquire);
-		for (const member of Object.values(read))
-			if (typeof member === "function") {
-				viewOfMember.set(member as Function, read);
-				if (owner !== undefined && member !== read.readExactCanonicalRows)
-					controlWriters.set(member as Function, owner);
-			}
-		controlViews.set(read, {
-			acquire,
-			receiver,
-			input,
-			release: (read as unknown as { release?: unknown }).release,
-			used: false,
-		});
-		let rows: readonly Uint8Array[] | null;
-		try {
-			rows = read.readExactCanonicalRows.call(read);
-		} catch {
-			rows = null;
-		}
-		return () => {
-			const fn = byFn.get(read.readExactCanonicalRows);
-			return fn === undefined ? {} : { rows: { fn, rows } };
-		};
-	};
-
-	/**
-	 * Rows 261/262 (formal/durable-control-read.qnt): runs the call that delivered `view` again, now, as the
-	 * continuation of the event that triggered it (a CAS on the view settled, or its unused release arrived), and posts
-	 * the result as "spec" (after a CAS, before the CAS's own reply). It starts before any later message is dispatched,
-	 * never writes (a needed birth declines it), and is skipped while a test fault is armed (the armed call must be the
-	 * posted one). The JS side consumes it only when nothing that can change a store was posted since the trigger and
-	 * nothing was in flight at it.
-	 * @param id - The trigger's id.
-	 * @param view - The delivered control read.
-	 * @returns Settles once the "spec" is posted.
-	 */
-	const speculate = (id: number, view: object): Promise<void> => {
-		const declined = (): void =>
-			port.postMessage({ t: "spec", s: session, id, ok: false, declined: true } satisfies WorkerMessage);
-		const control = controlViews.get(view);
-		if (control === undefined || armed !== undefined) {
-			declined();
-			return Promise.resolve();
-		}
-		const scope = { birth: false };
-		const post = (ok: boolean, value: unknown, late?: () => Extras): void => {
-			let image: Image;
-			let extras: Extras = {};
-			try {
-				image = encodeImage({ v: value }, { fn: register });
-				extras = late?.() ?? {};
-			} catch {
-				return declined();
-			}
-			port.postMessage({
-				t: "spec",
-				s: session,
-				id,
-				ok,
-				image,
-				...(extras.rows === undefined ? {} : { rows: extras.rows }),
-			} satisfies WorkerMessage);
-		};
-		let result: Promise<unknown>;
-		try {
-			const run = (): Promise<unknown> =>
-				speculation.run(scope, () =>
-					Promise.resolve(Reflect.apply(control.acquire, control.receiver, [control.input]) as unknown)
-				);
-			result = callContext === undefined ? run() : callContext.run(id, run);
-		} catch {
-			declined();
-			return Promise.resolve();
-		}
-		return result.then(
-			(value) => {
-				if (scope.birth) return declined();
-				const answer = value as { ok?: unknown; value?: unknown } | null | undefined;
-				const delivered =
-					answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
-				let late: (() => Extras) | undefined;
-				try {
-					late =
-						delivered === undefined
-							? undefined
-							: deliverControl(delivered as RowsView, control.acquire, control.receiver, control.input);
-				} catch {
-					return declined();
-				}
-				post(true, value, late);
-			},
-			(error: unknown) => (scope.birth ? declined() : post(false, error))
-		);
-	};
-
 	const openJournal = (id: number, args: Image): void => {
 		const writers = new JournalWriterQueue();
 		let opened: RevisionReader | undefined;
@@ -895,14 +756,7 @@ function start(): void {
 			() => {
 				const [options] = decode(args) as [Parameters<typeof createNodeDurableLiveJournalStore>[0]];
 				const hooks = {
-					birthGate: <T>(write: () => T): Promise<T> => {
-						// Rows 261/262: a speculative acquisition never writes; needing the birth declines it (the posted
-						// acquisition then runs the birth exactly as before).
-						const speculating = speculation.getStore();
-						if (speculating === undefined) return writers.birth(write);
-						speculating.birth = true;
-						return Promise.reject(new Error("DURABLE_SPECULATIVE_BIRTH"));
-					},
+					birthGate: <T>(write: () => T): Promise<T> => writers.birth(write),
 					exposeRevision: (read: RevisionReader): void => {
 						opened = read;
 					},
@@ -965,15 +819,6 @@ function start(): void {
 		let decoded: unknown[] | undefined;
 		const invoke = (): unknown => entry.fn.apply(receiver, (decoded = decode(args) as unknown[]));
 		const writers = controlWriters.get(entry.fn);
-		// Rows 260/261: a member of a delivered control read other than its release and rows is a CAS: it uses the view,
-		// and the view's acquisition runs again as its continuation.
-		const controlView = viewOfMember.get(entry.fn);
-		const control = controlView === undefined ? undefined : controlViews.get(controlView);
-		const cas =
-			control !== undefined &&
-			entry.fn !== control.release &&
-			entry.fn !== (controlView as unknown as RowsView).readExactCanonicalRows;
-		if (cas) control.used = true;
 		// Row 204 (formal/durable-hold-snapshot.qnt): a proven hold freezes the journal file (the writer lock excludes
 		// foreign connections; this FIFO parks our own writers until the ROLLBACK), so the retirement image read now,
 		// in the acquisition's own turn after its BEGIN IMMEDIATE and first check, is the image every read inside the
@@ -1056,14 +901,35 @@ function start(): void {
 					}
 					return {};
 				}
-				if (delivered !== undefined && kind === "acquireControl")
-					return { late: deliverControl(delivered as RowsView, entry.fn, receiver, decoded?.[0]) };
+				if (delivered !== undefined && kind === "acquireControl") {
+					const read = delivered as RowsView;
+					rowViews.add(read);
+					const owner = memberQueues.get(entry.fn);
+					if (owner !== undefined)
+						for (const member of Object.values(read))
+							if (typeof member === "function" && member !== read.readExactCanonicalRows)
+								controlWriters.set(member as Function, owner);
+					// Row 260: its release may arrive as a "release" message.
+					const release = (read as unknown as { release?: unknown }).release;
+					if (typeof release === "function") controlReleases.add(release as Function);
+					let rows: readonly Uint8Array[] | null;
+					try {
+						rows = read.readExactCanonicalRows.call(read);
+					} catch {
+						rows = null;
+					}
+					return {
+						late: () => {
+							const fn = byFn.get(read.readExactCanonicalRows);
+							return fn === undefined ? {} : { rows: { fn, rows } };
+						},
+					};
+				}
 				return { late: () => (alive === undefined ? {} : { alive }) };
 			},
 			fault,
 			// Row 252: only a pure read on its own facade is bracketed (an acquisition reads its revision under the lock).
-			PURE_READ_METHODS.has(methodNames.get(entry.fn) ?? "") ? revisionOf.get(entry.fn) : undefined,
-			cas && controlView !== undefined ? (): Promise<void> => speculate(id, controlView) : undefined
+			PURE_READ_METHODS.has(methodNames.get(entry.fn) ?? "") ? revisionOf.get(entry.fn) : undefined
 		);
 	};
 
@@ -1098,27 +964,12 @@ function start(): void {
 				// message. The store's release marks the view released and joins its settled CAS; it never rejects.
 				drop(message.drops);
 				const entry = handles.get(message.h);
-				const view = entry === undefined ? undefined : viewOfMember.get(entry.fn);
-				const control = view === undefined ? undefined : controlViews.get(view);
-				const known = entry !== undefined && control !== undefined && entry.fn === control.release;
-				if (known)
+				if (entry !== undefined && controlReleases.has(entry.fn))
 					try {
 						void Promise.resolve(entry.fn.apply(message.self ? entry.home : undefined, [])).catch(() => undefined);
 					} catch {
 						/* The store's release does not throw. */
 					}
-				// Row 262: an unused view's release triggers its acquisition again.
-				if (message.spec !== undefined) {
-					if (known && view !== undefined && !control.used) void speculate(message.spec, view);
-					else
-						port.postMessage({
-							t: "spec",
-							s: session,
-							id: message.spec,
-							ok: false,
-							declined: true,
-						} satisfies WorkerMessage);
-				}
 				return;
 			}
 			case "observe":

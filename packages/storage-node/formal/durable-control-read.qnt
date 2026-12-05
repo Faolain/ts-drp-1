@@ -1,6 +1,5 @@
-// Durability E, trips that follow the retirement state machine (decision rows 260-262): a retirement control read's
-// release answered on the JS thread, and the next acquisition of the same control taken by the worker as the
-// continuation of the event that precedes it.
+// Durability E, decision rows 260-262: a retirement control read's release answered on the JS thread (row 260,
+// shipped), and why the next acquisition must not be taken ahead of the call (rows 261/262, built and reverted).
 // Design note: .logs/realtime-resume-2026-11-10/delta-program/design/durable-off-thread.md section 10.
 //
 // The closed-epoch retirement sequencer works on one-use control reads: acquireRetirementControl (a fresh native
@@ -14,33 +13,28 @@
 // member call on the view is in flight, marks the view's rows unreadable, and sends the release to the worker
 // without a reply, ahead of every later message (one ordered port), so a later member call on the view answers
 // "released" exactly as before.
-// Rows 261/262: the acquisition that follows is a pure read of the store. The worker runs it, without the birth
-// write, right after the CAS settled (261: its result is posted ahead of the CAS's own reply, so the JS side holds
-// it when the reply arrives and the next acquisition waits for nothing) or when an unused view's release arrives
-// (262), in the same worker turn, and ships the result. The JS host consumes it only for the same member called the same way with the same
-// arguments, and only when no message that can change the store was posted since the trigger and no call was in
-// flight when the trigger was posted: the worker then ran nothing between the trigger and the point where a posted
-// acquisition would run, so the answer is the one a posted acquisition returns. Otherwise it is discarded and the
-// acquisition is posted.
+// Rows 261/262 (reverted, mode speculate): the worker ran the next acquisition ahead of the call, as the continuation
+// of a CAS or of an unused view's release, and the JS host consumed its result when no message that can change the
+// store was posted since. A connection on the JS thread itself (another store handle, a test's tamper, a repair
+// tool) commits without posting anything, so a consumed result can predate a write the posted acquisition would
+// see: the acquisition's read point moved. creator-maintenance-host-turn-native (foreign-native-control) caught it.
 //
 // Modes:
-//   fast            - the fix. Holds.
+//   fast            - the fix (row 260 only). Holds.
 //   sequential      - the reference: every member call and release posted. Holds.
 //   releaseInflight - a release answered locally while a CAS on its view is still in the worker [releaseJoined].
 //   noForward       - a local release is never sent to the worker [releasedExact].
 //   keepRows        - a local release leaves the view's rows readable on the JS side [rowsExact].
-//   noSeq           - a speculation consumed although another call was posted after its trigger [specFresh].
-//   noQuiet         - a speculation consumed although a call was in flight when its trigger was posted [specFresh].
-//   specBirth       - the speculation runs the control's birth write when no control exists [noSpecWrite].
+//   speculate       - rows 261/262: the acquisition taken ahead of the call and consumed when nothing was posted
+//                     since its trigger [acqFresh].
 //
 // Invariants:
 //   releaseJoined - a release resolves only after its view's CAS settled in the worker.
 //   releasedExact - a member call posted after the view's release answers "released".
 //   rowsExact     - with nothing in flight on a delivered view, its rows are readable on the JS side iff it is
 //                   unused and unreleased (what the store's readExactCanonicalRows answers).
-//   specFresh     - a consumed speculation equals what a posted acquisition placed at the consumption would answer
-//                   (writes of foreign connections, which have no channel to this thread, aside).
-//   noSpecWrite   - a speculation never writes the store.
+//   acqFresh      - an acquisition answers the store as it is where the call is made, writes committed by any
+//                   connection before that point included.
 module durableControlRead {
   // Host -> worker: "acq" (posted acquisition of view v), "cas" (a CAS member on v; spec: its continuation is
   // shipped as view sv), "rel" (posted release), "fire" (row 260 local release; spec: row 262 trigger, view sv),
@@ -57,7 +51,7 @@ module durableControlRead {
   type Js = { pc: int, waiting: str, cur: int, nextView: int, lateDone: bool }
   type Ghost = {
     expA: int, expB: int, expKnown: bool, foreign: bool, badSpec: bool, badJoin: bool, badReleased: bool,
-    specWrote: bool, consumed: int, instant: int,
+    consumed: int, locals: int,
   }
 
   // The program: acquire, CAS, release (a step and its readback), then two unused views (inspect, readState).
@@ -75,6 +69,8 @@ module durableControlRead {
   var g: Ghost
 
   pure def fastFamily(m: str): bool = m != "sequential"
+  // Rows 261/262 (reverted): only the speculate mutant takes acquisitions ahead of the call.
+  pure def specOn(m: str): bool = m == "speculate"
   pure def callMsgs(l: List[Msg]): int = l.foldl(0, (n, m) => if (m.k == "fire") n else n + 1)
   pure def casPendingFor(l: List[Msg], v: int): bool = l.foldl(false, (b, m) => b or (m.k == "cas" and m.v == v))
   pure def msgFor(l: List[Msg], v: int): bool = l.foldl(false, (b, m) => b or (m.v == v and m.k != "fire"))
@@ -93,7 +89,7 @@ module durableControlRead {
     js' = { pc: 0, waiting: "", cur: 0, nextView: 1, lateDone: false },
     g' = {
       expA: 0, expB: 0, expKnown: false, foreign: false, badSpec: false, badJoin: false, badReleased: false,
-      specWrote: false, consumed: 0, instant: 0,
+      consumed: 0, locals: 0,
     },
   }
   action init = initWith("fast")
@@ -101,9 +97,7 @@ module durableControlRead {
   action initReleaseInflight = initWith("releaseInflight")
   action initNoForward = initWith("noForward")
   action initKeepRows = initWith("keepRows")
-  action initNoSeq = initWith("noSeq")
-  action initNoQuiet = initWith("noQuiet")
-  action initSpecBirth = initWith("specBirth")
+  action initSpeculate = initWith("speculate")
 
   // ---- Worker -----------------------------------------------------------------------------------------------------
   // A posted acquisition (it may run the birth write: a control is created when none exists).
@@ -130,20 +124,18 @@ module durableControlRead {
       ({ ...wk, ctl: c, state: used }, [{ k: "spec", v: m.sv, a: 0, b: 0, ok: false, declined: true }, reply])
     else ({ ...wk, ctl: c, state: used }, [reply])
 
-  // Row 260: the release, no reply. Row 262: an unused view's release triggers the next acquisition, which never
-  // runs the birth write (specBirth: it does).
-  pure def doFire(wk: Worker, m: Msg, md: str): (Worker, List[Rep], bool) =
+  // Row 260: the release, no reply. speculate (row 262, reverted): an unused view's release triggers the next
+  // acquisition (without the birth write: a deleted control declines).
+  pure def doFire(wk: Worker, m: Msg): (Worker, List[Rep]) =
     val unused = wk.state.get(m.v) == "fresh"
-    val birth = wk.ctl == -1
-    val runs = m.spec and unused and (not(birth) or md == "specBirth")
-    val c = if (runs and birth) 0 else wk.ctl
+    val runs = m.spec and unused and wk.ctl != -1
     val released = wk.state.set(m.v, "released")
     if (runs)
-      ({ ...wk, ctl: c, state: released.set(m.sv, "fresh"), cap: wk.cap.set(m.sv, (c, wk.img)) },
-       [{ k: "spec", v: m.sv, a: c, b: wk.img, ok: true, declined: false }], birth)
+      ({ ...wk, state: released.set(m.sv, "fresh"), cap: wk.cap.set(m.sv, (wk.ctl, wk.img)) },
+       [{ k: "spec", v: m.sv, a: wk.ctl, b: wk.img, ok: true, declined: false }])
     else if (m.spec)
-      ({ ...wk, state: released }, [{ k: "spec", v: m.sv, a: 0, b: 0, ok: false, declined: true }], false)
-    else ({ ...wk, state: released }, [], false)
+      ({ ...wk, state: released }, [{ k: "spec", v: m.sv, a: 0, b: 0, ok: false, declined: true }])
+    else ({ ...wk, state: released }, [])
 
   action workerStep = all {
     q.length() > 0,
@@ -163,8 +155,8 @@ module durableControlRead {
         w' = { ...w, state: w.state.set(m.v, "released") },
         r' = r.append({ k: "rel", v: m.v, a: 0, b: 0, ok: true, declined: false }), g' = g,
       } else if (m.k == "fire") {
-        val out = doFire(w, m, mode)
-        all { w' = out._1, r' = r.concat(out._2), g' = { ...g, specWrote: g.specWrote or out._3 } }
+        val out = doFire(w, m)
+        all { w' = out._1, r' = r.concat(out._2), g' = g }
       } else all {
         // Another flow's write, committed in this turn.
         w' = { ...w, img: w.img + 1 }, r' = r.append({ k: "env", v: 0, a: 0, b: 0, ok: true, declined: false }),
@@ -193,6 +185,13 @@ module durableControlRead {
     q.length() > 0, q.head().k == "fire", w.ctl != -1, not(g.foreign),
     w' = { ...w, ctl: -1 }, g' = { ...g, foreign: true },
     mode' = mode, q' = q, r' = r, h' = h, s' = s, js' = js,
+  }
+
+  // A connection on the JS thread commits a write now, posting nothing (another store handle, a tamper, a repair).
+  action foreignWrite = all {
+    w.img < MAXIMG,
+    w' = { ...w, img: w.img + 1 },
+    mode' = mode, q' = q, r' = r, h' = h, s' = s, js' = js, g' = g,
   }
 
   // ---- Host: take a reply -----------------------------------------------------------------------------------------
@@ -243,14 +242,13 @@ module durableControlRead {
   // in the worker (otherwise the posted acquisition would see their effects).
   action jsAcquire = all {
     js.waiting == "", js.pc < PROG.length(), PROG[js.pc] == "acq", js.nextView < 8,
-    val consumable = fastFamily(mode) and s.on and (mode == "noSeq" or s.seq == h.postSeq) and h.inFlight == 0 and
-      (mode == "noQuiet" or s.quiet)
+    val consumable = specOn(mode) and s.on and s.seq == h.postSeq and h.inFlight == 0 and s.quiet
     val known = callMsgs(q) == 0 and not(w.asyncEnv)
     if (consumable and s.arrived and not(s.declined)) all {
       js' = { ...js, cur: s.view, pc: js.pc + 1 }, s' = SLOT0,
       h' = { ...h, alive: h.alive.set(s.view, true), delivered: h.delivered.set(s.view, true) },
       g' = {
-        ...g, consumed: g.consumed + 1, instant: g.instant + 1,
+        ...g, consumed: g.consumed + 1,
         badSpec: g.badSpec or (not(g.foreign) and not(known and s.a == w.ctl and s.b == w.img)),
       },
       q' = q,
@@ -265,10 +263,10 @@ module durableControlRead {
     mode' = mode, w' = w, r' = r,
   }
 
-  // The view's CAS. In the fix it is a trigger (row 261): the slot records the post and whether it was quiet.
+  // The view's CAS. speculate (row 261, reverted): a trigger; the slot records the post and whether it was quiet.
   action jsCas = all {
     js.waiting == "", js.pc < PROG.length(), PROG[js.pc] == "cas", js.cur > 0, js.nextView < 8,
-    val fast = fastFamily(mode)
+    val fast = specOn(mode)
     all {
       q' = q.append({ k: "cas", v: js.cur, sv: js.nextView, spec: fast, afterRel: h.released.get(js.cur) }),
       h' = {
@@ -289,17 +287,17 @@ module durableControlRead {
     js.cur > 0, js.nextView < 8,
     val v = js.cur
     val local = fastFamily(mode) and (h.calls.get(v) == 0 or mode == "releaseInflight")
-    val trigger = local and not(h.used.get(v)) and h.inFlight == 0 and mode != "noForward"
+    val trigger = local and specOn(mode) and not(h.used.get(v)) and h.inFlight == 0
     if (h.released.get(v)) all {
       js' = { ...js, pc: js.pc + 1 }, q' = q, h' = h, s' = s, g' = g,
     } else if (local) all {
       // Resolved now: the CAS on this view must have settled in the worker (no CAS message for it still queued).
-      g' = { ...g, badJoin: g.badJoin or casPendingFor(q, v) },
+      g' = { ...g, badJoin: g.badJoin or casPendingFor(q, v), locals: g.locals + 1 },
       h' = {
         ...h, released: h.released.set(v, true), alive: h.alive.set(v, mode == "keepRows" and h.alive.get(v)),
       },
       q' = if (mode == "noForward") q else q.append({ k: "fire", v: v, sv: js.nextView, spec: trigger, afterRel: false }),
-      // Row 262: an unused view's local release is a trigger (no message that changes the store is posted).
+      // speculate (row 262, reverted): an unused view's local release is a trigger.
       s' = if (trigger) { ...SLOT0, on: true, seq: h.postSeq, quiet: true, view: js.nextView } else s,
       js' = { ...js, pc: if (during) js.pc else js.pc + 1, nextView: if (trigger) js.nextView + 1 else js.nextView },
     } else all {
@@ -335,7 +333,7 @@ module durableControlRead {
   action stutter = all { mode' = mode, w' = w, q' = q, r' = r, h' = h, s' = s, js' = js, g' = g }
 
   action step = any {
-    workerStep, workerDispatchAsync, asyncCommit, foreignReset, hostReply, jsAcquire, jsCas, jsRelease,
+    workerStep, workerDispatchAsync, asyncCommit, foreignReset, foreignWrite, hostReply, jsAcquire, jsCas, jsRelease,
     jsReleaseDuringCas, jsLateCall, envPost, stutter,
   }
 
@@ -345,82 +343,54 @@ module durableControlRead {
   val rowsExact = VIEWS.forall(v =>
     (h.delivered.get(v) and h.calls.get(v) == 0 and not(msgFor(q, v)) and not(repFor(r, v))) implies
       (h.alive.get(v) == not(h.used.get(v) or h.released.get(v))))
-  val specFresh = not(g.badSpec)
-  val noSpecWrite = not(g.specWrote)
-  val safety = releaseJoined and releasedExact and rowsExact and specFresh and noSpecWrite
+  val acqFresh = not(g.badSpec)
+  val safety = releaseJoined and releasedExact and rowsExact and acqFresh
 
-  val consumedWitness = g.consumed >= 2
-  // A speculation already on the JS side when its acquisition is called (no wait at all).
-  val instantWitness = g.instant >= 1
+  // Three releases answered on the JS thread, and the program finished.
+  val localWitness = g.locals >= 3
   val doneWitness = js.pc == PROG.length()
 
   // ---- Runs -------------------------------------------------------------------------------------------------------
-  // The fix, quiet: acquire, CAS (its continuation shipped), local release, the readback consumed, an unused
-  // release (its continuation shipped), the next acquisition consumed.
-  run fastQuietTest = init
+  // The fix: acquire, CAS, local release, the readback posted, an unused view's local release, the next acquisition
+  // posted, a local release: three releases answered here, every acquisition posted.
+  run fastLocalTest = init
     .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(jsRelease).then(workerStep).then(jsAcquire)
-    .then(jsRelease).then(workerStep).then(hostReply).then(jsAcquire)
+    .then(jsCas).then(workerStep).then(hostReply)
+    .then(jsRelease).then(jsAcquire).then(workerStep).then(workerStep).then(hostReply)
+    .then(jsRelease).then(jsAcquire).then(workerStep).then(workerStep).then(hostReply)
     .then(jsRelease)
-    .expect(g.consumed == 2 and g.instant == 2 and js.pc == PROG.length() and safety)
-  // Another flow's write posted after the CAS: the shipped readback is discarded and the acquisition posted.
-  run writeAfterTriggerTest = init
+    .expect(g.locals == 3 and g.consumed == 0 and js.pc == PROG.length() and safety)
+  // A JS-thread connection commits after the CAS: the posted readback sees it.
+  run foreignWriteTest = init
     .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(envPost).then(workerStep).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .expect(g.consumed == 0 and js.waiting == "acq" and safety)
-  // A deleted control: the release trigger declines and the posted acquisition runs the birth.
-  run declinedBirthTest = init
-    .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .then(jsRelease).then(foreignReset).then(workerStep).then(workerStep).then(hostReply).then(jsAcquire)
-    .expect(g.consumed == 1 and js.waiting == "acq" and safety)
+    .then(jsCas).then(workerStep).then(hostReply)
+    .then(foreignWrite).then(jsRelease).then(jsAcquire).then(workerStep).then(workerStep).then(hostReply)
+    .expect(w.img == 1 and w.cap.get(js.cur) == (w.ctl, 1) and safety)
   // The sequential reference posts every release.
   run sequentialTest = initSequential
     .then(jsAcquire).then(workerStep).then(hostReply)
     .then(jsCas).then(workerStep).then(hostReply)
     .then(jsRelease).then(workerStep).then(hostReply)
-    .expect(g.consumed == 0 and js.pc == 3 and safety)
-  run noSeqTest = initNoSeq
+    .expect(g.locals == 0 and js.pc == 3 and safety)
+  // Rows 261/262 as built: the readback shipped with the CAS reply is consumed after a JS-thread write.
+  run speculateTest = initSpeculate
     .then(jsAcquire).then(workerStep).then(hostReply)
     .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(envPost).then(workerStep).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .expect(not(specFresh))
-  run noQuietTest = initNoQuiet
-    .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(envPost).then(workerDispatchAsync)
-    .then(jsCas).then(workerStep).then(asyncCommit).then(hostReply).then(hostReply).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .expect(not(specFresh))
-  run quietGuardTest = init
-    .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(envPost).then(workerDispatchAsync)
-    .then(jsCas).then(workerStep).then(asyncCommit).then(hostReply).then(hostReply).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .expect(g.consumed == 0 and js.waiting == "acq" and safety)
+    .then(foreignWrite).then(jsRelease).then(jsAcquire)
+    .expect(g.consumed == 1 and not(acqFresh))
   run releaseInflightTest = initReleaseInflight
     .then(jsAcquire).then(workerStep).then(hostReply)
     .then(jsCas).then(jsReleaseDuringCas)
     .expect(not(releaseJoined))
   run noForwardTest = initNoForward
     .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
+    .then(jsCas).then(workerStep).then(hostReply)
     .then(jsRelease).then(jsLateCall).then(workerStep)
     .expect(not(releasedExact))
   run keepRowsTest = initKeepRows
     .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
+    .then(jsCas).then(workerStep).then(hostReply)
+    .then(jsRelease).then(jsAcquire).then(workerStep).then(workerStep).then(hostReply)
     .then(jsRelease)
     .expect(not(rowsExact))
-  run specBirthTest = initSpecBirth
-    .then(jsAcquire).then(workerStep).then(hostReply)
-    .then(jsCas).then(workerStep).then(hostReply).then(hostReply)
-    .then(jsRelease).then(jsAcquire)
-    .then(jsRelease).then(foreignReset).then(workerStep).then(workerStep)
-    .expect(not(noSpecWrite))
 }

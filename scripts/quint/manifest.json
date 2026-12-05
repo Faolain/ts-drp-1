@@ -13576,17 +13576,13 @@
 					"main": "durableControlRead",
 					"step": "step",
 					"tests": [
-						"fastQuietTest",
-						"writeAfterTriggerTest",
-						"declinedBirthTest",
+						"fastLocalTest",
+						"foreignWriteTest",
 						"sequentialTest",
-						"noSeqTest",
-						"noQuietTest",
-						"quietGuardTest",
+						"speculateTest",
 						"releaseInflightTest",
 						"noForwardTest",
-						"keepRowsTest",
-						"specBirthTest"
+						"keepRowsTest"
 					],
 					"checks": [
 						{
@@ -13596,13 +13592,12 @@
 								"safety"
 							],
 							"witnesses": [
-								"consumedWitness",
-								"instantWitness",
+								"localWitness",
 								"doneWitness"
 							],
 							"maxSteps": 45,
 							"samples": 20000,
-							"claim": "rows 260-262: a control read's release answered on the JS thread (sent to the worker ahead of later messages) and the next acquisition taken as the continuation of a CAS (posted ahead of the CAS reply) or of an unused view's release, consumed only when quiet, answer exactly what the posted calls answer"
+							"claim": "row 260: a control read's release answered on the JS thread (sent to the worker ahead of later messages) answers exactly what the posted release answers; every acquisition is posted, so it reads the store where it is called"
 						},
 						{
 							"kind": "hold",
@@ -13645,31 +13640,13 @@
 						},
 						{
 							"kind": "violate",
-							"init": "initNoSeq",
+							"init": "initSpeculate",
 							"invariants": [
-								"specFresh"
+								"acqFresh"
 							],
 							"maxSteps": 45,
 							"samples": 20000,
-							"claim": "a speculation consumed after another flow's write was posted since its trigger answers a stale image"
-						},
-						{
-							"kind": "violate",
-							"init": "initNoQuiet",
-							"invariants": [
-								"specFresh"
-							],
-							"maxSteps": 45,
-							"claim": "a speculation consumed although a write was in the worker when its trigger was posted answers a stale image"
-						},
-						{
-							"kind": "violate",
-							"init": "initSpecBirth",
-							"invariants": [
-								"noSpecWrite"
-							],
-							"maxSteps": 45,
-							"claim": "a speculation that runs the birth write writes the store without a posted call"
+							"claim": "rows 261/262 as built (reverted): an acquisition taken ahead of the call and consumed when nothing was posted since its trigger misses a write a JS-thread connection committed in between"
 						}
 					]
 				}
