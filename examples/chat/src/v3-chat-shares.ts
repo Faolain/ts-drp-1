@@ -494,7 +494,7 @@ const emptySharesBytesByCapacity = new WeakMap<ShippingChatShares, number>();
 function emptySharesBytes(capacity: ShippingChatShares): number {
 	const known = emptySharesBytesByCapacity.get(capacity);
 	if (known !== undefined) return known;
-	const bytes = encodeCanonical(
+	const bytes = canonicalWidth(
 		capacity.version === 3
 			? {
 					version: 6,
@@ -504,7 +504,7 @@ function emptySharesBytes(capacity: ShippingChatShares): number {
 				}
 			: { version: 5, messages: [], capacity },
 		LIMITS
-	).byteLength;
+	);
 	emptySharesBytesByCapacity.set(capacity, bytes);
 	return bytes;
 }
@@ -585,7 +585,7 @@ export function continueShippingChatSharesCapture(
 	sharesCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
 	if (debugFull()) {
 		const expected = full();
-		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
 	return result;
@@ -688,7 +688,7 @@ function continueSharedCapture(
 	});
 	if (debugFull()) {
 		const expected = full();
-		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
 	return result;

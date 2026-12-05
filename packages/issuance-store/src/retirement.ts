@@ -1503,11 +1503,11 @@ function issuanceWidthRowContentEqual(row: object, entry: IssuanceWidthRowEntry)
  * @returns The row's facts. Throws where those expressions throw.
  */
 function deriveIssuanceWidthRowFacts(kind: "lineage" | "issued" | "outbox", row: object): IssuanceWidthRowFacts {
-	const charge = encodeCanonical(row, ISSUANCE_RETIREMENT_ROW_LIMITS).byteLength;
+	const charge = canonicalWidth(row, ISSUANCE_RETIREMENT_ROW_LIMITS);
 	const width =
 		kind === "outbox"
 			? issuanceOutboxRowWidth(row as IssuanceRetirementRows["outbox"][number])
-			: encodeCanonical(row, unsignedEncodingLimits).byteLength;
+			: canonicalWidth(row, unsignedEncodingLimits);
 	const shape = unsignedCanonicalShape(row);
 	if (kind !== "issued") return Object.freeze({ width, shape, charge, preimageDecodes: false, epoch: undefined });
 	const issued = row as IssuanceRetirementRows["issued"][number];
@@ -1591,7 +1591,7 @@ function carriedIssuanceWidthRowFacts(
 	// Plans are few and nested: each derives in full (its census encode, within the whole image's depth).
 	try {
 		for (const plan of plans)
-			charge += encodeCanonical(plan, { ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxDepth: 14 }).byteLength;
+			charge += canonicalWidth(plan, { ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxDepth: 14 });
 	} catch {
 		return undefined;
 	}
