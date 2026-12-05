@@ -638,16 +638,6 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 	}, 120_000);
 });
 
-toEqual(outcomes[0]);
-					await inline.close();
-					await remote.close();
-				}
-			),
-			{ numRuns: 25 }
-		);
-	}, 120_000);
-});
-
 describe("row 202: a retirement control birth behind a hold waits; the worker never sleeps", () => {
 	test("RED: the birth resolves after the hold's release, and another store answers meanwhile", async () => {
 		const root = await directory("birth-gate");
