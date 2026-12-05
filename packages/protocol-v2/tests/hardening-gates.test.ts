@@ -109,14 +109,15 @@ describe("B4 executable hardening gates", () => {
 		);
 	}, 15_000);
 
-	it("has an every-PR workflow caller for the base-governed protocol freeze", () => {
+	it("has an every-PR workflow caller for the governed protocol freeze (row 188)", () => {
 		const workflowUrl = new URL("../../../.github/workflows/protocol-v2-registry.yml", import.meta.url);
 		expect(existsSync(workflowUrl)).toBe(true);
 		const workflow = readFileSync(workflowUrl, "utf8");
 		expect(workflow).toContain("pull_request");
-		expect(workflow).toContain("git show");
-		expect(workflow).toContain("PROTOCOL_FREEZE_REPOSITORY_ROOT");
-		expect(workflow).toContain("node packages/protocol-v2/scripts/check-protocol-freeze.mjs");
+		expect(workflow).toContain("packages/protocol-v3/scripts/governed-freeze-job.mjs");
+		expect(workflow).toContain("CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs");
+		expect(workflow).toContain('node "$CHECKER" HEAD');
+		expect(workflow).not.toContain("git show");
 		expect(workflow).not.toContain("pnpm install");
 	});
 

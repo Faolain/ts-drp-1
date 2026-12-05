@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+/* eslint-disable @typescript-eslint/explicit-function-return-type */
+
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -156,9 +158,23 @@ function validateBundle() {
 		"protocol-v3-current-epoch-author-authorization-p6-red.test.ts",
 		"check-protocol-v3-freeze.mjs",
 		"check-protocol-freeze.mjs",
+		// Decision row 196: the change control is the governed freeze gate (row 187); the checkers run on HEAD.
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+		"packages/protocol-v3/conformance/governed-freeze/protocol-v3-author-authorization.json",
+		"packages/protocol-v3/conformance/governed-freeze/protocol-v3-registry.json",
+		"packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json",
+		"node packages/protocol-v3/supplements/author-authorization-v1/check-freeze.mjs\n",
+		"node packages/protocol-v3/scripts/check-protocol-v3-freeze.mjs HEAD\n",
+		"node packages/protocol-v2/scripts/check-protocol-freeze.mjs HEAD\n",
 	])
 		if (!workflow.includes(phrase)) fail(`workflow omits ${phrase}`);
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /contents:\s*write/u])
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/contents:\s*write/u,
+		/RUNNER_TEMP/u,
+		/check-freeze\.mjs"? "\$\{\{/u,
+	])
 		if (forbidden.test(workflow)) fail(`workflow has forbidden structure: ${forbidden}`);
 	const source = bytes("packages/protocol-v3/src/index.ts").toString("utf8");
 	for (const phrase of [

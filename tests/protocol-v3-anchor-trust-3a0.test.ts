@@ -228,6 +228,42 @@ function sharedCopy(bytes: Uint8Array): Uint8Array {
 	return shared;
 }
 
+const AMBIENT_AUTHORITY =
+	/\b(?:globalThis|fetch|setTimeout|setInterval|Date\.now|Math\.random|Worker|WebSocket|indexedDB)\b/u;
+const RELATIVE_OR_AUTHORITY_IMPORT = /(?:from\s+|import\s*\(?)["']([^"']+)/gu;
+
+// Decision row 196: approved ambient reads, each one exact snippet in one file with the row that approved it. The snippet
+// is removed before the ambient scan, so any other ambient use in the same file still fails.
+const APPROVED_AMBIENT_READS: ReadonlyMap<string, { readonly row: number; readonly snippet: string }> = new Map([
+	[
+		// Row 180 (E1): the strict Ed25519 wrapper probes for a Node/OpenSSL host before using the native fast path.
+		resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/internal/ed25519-strict-native.ts"),
+		{ row: 180, snippet: "(globalThis as typeof globalThis & { process?: HostProcess }).process" },
+	],
+]);
+
+/**
+ * Reads the implementation import graph reachable from the entries: every relative non-JSON import, transitively.
+ * @param entries - Absolute paths of the entry sources.
+ * @returns Every reachable source by absolute path; a missing file is left out (and reported as missing).
+ */
+function implementationGraph(entries: readonly string[]): Map<string, string> {
+	const graph = new Map<string, string>();
+	const pending = [...entries];
+	while (pending.length > 0) {
+		const path = pending.pop() as string;
+		if (graph.has(path) || !existsSync(path)) continue;
+		const source = readFileSync(path, "utf8");
+		graph.set(path, source);
+		for (const match of source.matchAll(RELATIVE_OR_AUTHORITY_IMPORT)) {
+			const dependency = match[1] as string;
+			if (dependency.startsWith(".") && !dependency.endsWith(".json"))
+				pending.push(resolve(dirname(path), dependency.replace(/\.js$/u, ".ts")));
+		}
+	}
+	return graph;
+}
+
 function authorityViolations(entry: string, sources: ReadonlyMap<string, string>): readonly string[] {
 	const violations: string[] = [];
 	const visited = new Set<string>();
@@ -239,12 +275,12 @@ function authorityViolations(entry: string, sources: ReadonlyMap<string, string>
 			violations.push(`missing:${path}`);
 			return;
 		}
-		if (
-			/\b(?:globalThis|fetch|setTimeout|setInterval|Date\.now|Math\.random|Worker|WebSocket|indexedDB)\b/u.test(source)
-		) {
+		const approved = APPROVED_AMBIENT_READS.get(path);
+		if (approved !== undefined && !source.includes(approved.snippet)) violations.push(`approved-read-absent:${path}`);
+		if (AMBIENT_AUTHORITY.test(approved === undefined ? source : source.split(approved.snippet).join(""))) {
 			violations.push(`ambient:${path}`);
 		}
-		for (const match of source.matchAll(/(?:from\s+|import\s*\(?)["']([^"']+)/gu)) {
+		for (const match of source.matchAll(RELATIVE_OR_AUTHORITY_IMPORT)) {
 			const dependency = match[1] as string;
 			if (/^(?:node:|@ts-drp\/(?:storage|control-plane|blueprint-catalog))/u.test(dependency)) {
 				violations.push(`authority-import:${dependency}`);
@@ -284,8 +320,10 @@ describe("Phase 3a-0-A creator trust independent controls", () => {
 	it("[control-3] keeps the local trust-state domain absent from both consensus registries", () => {
 		expect(readFileSync(REGISTRY_V3, "utf8")).not.toContain(contract.anchorTrustStateDomain);
 		expect(readFileSync(REGISTRY_V2, "utf8")).not.toContain(contract.anchorTrustStateDomain);
-		expect(sha256File(REGISTRY_V3)).toBe("2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9");
-		expect(sha256File(REGISTRY_V2)).toBe("d073c5b01dc31c121de5fcd0925697a8a3f0839bf9fcf2c7ddde15489b49f724");
+		// Decision row 196: the registries' bytes as they stand (v3: 0d6e38c21, 7a8b475c4, 261a23e04, ea4eb1582; v2:
+		// b136a603d); the trust-state domain stays absent from both.
+		expect(sha256File(REGISTRY_V3)).toBe("8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e");
+		expect(sha256File(REGISTRY_V2)).toBe("8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964");
 	});
 
 	it("[control-4] pins the frozen sixteen-field anchor and active identity suite", () => {
@@ -927,14 +965,19 @@ describe("Phase 3a-0-A creator trust causal RED", () => {
 		])
 			expect(source).not.toContain(forbidden);
 		const publicPath = resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/public.ts");
-		const cleanGraph = new Map([
-			[publicPath, publicSource],
-			[PROTOCOL_V3_INDEX, indexSource],
-			[ANCHOR_TRUST_SINGLETON, singletonSource],
-			[ANCHOR_TRUST_CUSTODY, custodySource],
-			[AUTHOR_AUTHORIZATION_ENTRY, authorizationSource],
-		]);
+		// Decision row 196: the graph is every source reachable from the public entry and the author authorization
+		// subpath (the index now imports the verification, owned signing request and shared-state modules), so no
+		// reachable module escapes the scan; both entries are scanned.
+		const cleanGraph = implementationGraph([publicPath, AUTHOR_AUTHORIZATION_ENTRY]);
+		for (const governed of [
+			PROTOCOL_V3_INDEX,
+			ANCHOR_TRUST_SINGLETON,
+			ANCHOR_TRUST_CUSTODY,
+			AUTHOR_AUTHORIZATION_ENTRY,
+		])
+			expect(cleanGraph.has(governed), governed).toBe(true);
 		expect(authorityViolations(publicPath, cleanGraph)).toEqual([]);
+		expect(authorityViolations(AUTHOR_AUTHORIZATION_ENTRY, cleanGraph)).toEqual([]);
 		expect(
 			auditAuthorAuthorizationSourceGraph({
 				index: indexSource,
@@ -949,6 +992,10 @@ describe("Phase 3a-0-A creator trust causal RED", () => {
 			new Map(cleanGraph)
 				.set(publicPath, `${publicSource}\nexport { authority } from "./authority.js";`)
 				.set(resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/authority.ts"), 'import "@ts-drp/control-plane";'),
+			...[...APPROVED_AMBIENT_READS.keys()].flatMap((path) => [
+				new Map(cleanGraph).set(path, `${cleanGraph.get(path) ?? ""}\nDate.now();`),
+				new Map(cleanGraph).set(path, `${cleanGraph.get(path) ?? ""}\nglobalThis.fetch;`),
+			]),
 		])
 			expect(authorityViolations(publicPath, mutant)).not.toEqual([]);
 	});

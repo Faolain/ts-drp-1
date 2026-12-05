@@ -34,8 +34,11 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // AHE store (k = 0: that commit; k = n: the n-th creator commit after it while the preparation is still
 // active, any store; if that preparation ends first, the count goes on in the next active window).
 // Nothing native is mocked. The same directory reopens; the creator must resume or
-// redo the interrupted retirement, keep closing epochs, the member must follow, and every member move
-// must be admitted by the creator exactly once with equal states. No rule-R deferral is set up: the
+// redo the interrupted retirement, keep closing epochs, the member must follow, and every acknowledged
+// member move must be admitted by the creator exactly once (counted by admitted row, not by move id) with
+// equal states. The kill takes the whole process, the writer too: a move whose issue() had not settled is
+// expected once if its row is committed in the writer's outbox and never otherwise
+// (packages/node/formal/creator-crash-admission-accounting.qnt, the FIXED oracle). No rule-R deferral is set up: the
 // member is plain, so the outcome does not depend on the cold-reopen settlement path.
 const INNER = process.env.RUN_CREATOR_RETIREMENT_CRASH === "1";
 const EDGES = [0, 1, 2, 3, 4, 5] as const;
@@ -108,7 +111,7 @@ async function openPair(directory: string, reopen: boolean) {
 		creatorLull: false,
 		epochs: 1,
 		moves: 1,
-		chatFormat: "shares" as const,
+		chatFormat: "shared" as const,
 		rollover: "app" as const,
 	};
 	const env = {
@@ -179,6 +182,14 @@ type Death = {
 	ordinal: number;
 	preparation: { sourceProofDigest: string; decisionDigest: string; throughEpoch: unknown };
 	creatorAdmitted: string[];
+	// The child's in-memory record of the creator's admissions as [move id, row digest] pairs (stale by
+	// design: admission is asynchronous).
+	creatorAdmittedRows: [string, string][];
+	// Member moves whose writer.issue() settled before the kill (acknowledged).
+	resolved: string[];
+	// The member move whose writer.issue() was called and had not settled at the kill, if any: the kill
+	// takes the whole process, so its row is either committed in the writer's outbox or never signed.
+	inFlight: string | null;
 };
 
 /**
@@ -275,6 +286,9 @@ it.runIf(INNER)(
 		let writerAuthor = "";
 		let armed = false;
 		let admitted: string[] = [];
+		let admittedRows: [string, string][] = [];
+		const resolved: string[] = [];
+		let inFlight: string | null = null;
 		const unhook = installCommitHook(
 			edge,
 			() => armed,
@@ -291,6 +305,9 @@ it.runIf(INNER)(
 						ordinal: ordinal.next,
 						preparation,
 						creatorAdmitted: admitted,
+						creatorAdmittedRows: admittedRows,
+						resolved,
+						inFlight,
 					} satisfies Death)
 				);
 				process.kill(process.pid, "SIGKILL");
@@ -301,24 +318,32 @@ it.runIf(INNER)(
 			const { creator, writer } = await openPair(directory, false);
 			const wire = successorWire(() => [creator, writer] as const);
 			const rows = rowWire(creator, writer);
-			const creatorMoves = async () =>
+			const creatorRows = async () =>
 				((await creator.acceptedVertices?.()) ?? [])
 					.filter((vertex) => vertex.author === writerAuthor)
-					.flatMap((vertex) => movesOf(JSON.parse(vertex.operation)));
+					.flatMap((vertex) =>
+						movesOf(JSON.parse(vertex.operation)).map((id) => [id, vertex.digest] as [string, string])
+					);
 			for (let n = 0; n < MAX_EPOCHS; n++) {
 				if (n === WARM) armed = true;
 				creatorEpoch = await rollCreator(creator, rows.toWriter, ordinal);
 				await wire.caughtUp(creatorEpoch);
 				await rows.toWriter();
-				ids.push(`block-1-${nextMove}`);
+				// The id is listed before the issue is called; only a settled issue acknowledges the move.
+				const id = `block-1-${nextMove}`;
+				ids.push(id);
+				inFlight = id;
 				await writer.issue(creatorEpoch, nextMove++);
+				resolved.push(id);
+				inFlight = null;
 				await rows.toCreator();
 				if (writerAuthor === "") {
 					const [firstOwn] = await writer.published(null);
 					if (firstOwn !== undefined) writerAuthor = rowValue(firstOwn).author;
 				}
 				// What the creator admitted so far (its in-memory record does not survive the kill).
-				admitted = await creatorMoves();
+				admittedRows = await creatorRows();
+				admitted = admittedRows.map(([id]) => id);
 			}
 			await wire.stop();
 			throw Error(`CREATOR_RETIREMENT_EDGE_NOT_REACHED ${JSON.stringify({ edge, creatorEpoch })}`);
@@ -362,35 +387,75 @@ it.runIf(INNER)(
 		const restore = await installEnvironment("node", () => undefined);
 		try {
 			const { creator, writer } = await openPair(directory, true);
-			const wire = successorWire(() => [creator, writer] as const);
-			const rows = rowWire(creator, writer);
-			const ordinal = { next: death.ordinal + 1_000 };
-			const ids = [...death.ids];
-			let nextMove = death.nextMove + 1_000;
 			// What the creator admitted before the kill, from its DURABLE state (the reopened projection), read
 			// before anything reaches it. The child's record (death.creatorAdmitted) is in memory and can be
 			// stale: the creator admits received rows asynchronously, so a kill can land after an admission and
-			// before the record (box m46: move 2 admitted durably, never in the record), and the reopened
-			// creator's acceptedVertices only sees admissions after the reopen.
+			// before the record (box m46: move 2 admitted durably, never in the record). The reopened creator's
+			// acceptedVertices lists every admission since the reopen AND the replay of the open epoch's durable
+			// rows (diag 2026-12-04: the replayed row was counted twice, once from this state and once listed).
 			const durable = await creatorBlocks(creator);
 			expect(
 				death.creatorAdmitted.filter((id) => !durable.includes(id)),
 				"every admission the child recorded before the kill is in the reopened creator's durable state"
 			).toEqual([]);
-			const admittedBeforeKill = new Set(death.ids.filter((id) => durable.includes(id)));
-			process.stdout.write(
-				`CREATOR_RETIREMENT_REOPEN ${JSON.stringify({ edge, durableBeforeKill: [...admittedBeforeKill], recorded: death.creatorAdmitted })}\n`
+			// Admission identity is the row (its digest), never the move id: one move with two admitted rows is
+			// a double. The child's record already shows any double it saw before the kill.
+			const rowsByMove = (pairs: readonly (readonly [string, string])[]) => {
+				const map = new Map<string, Set<string>>();
+				for (const [id, digest] of pairs) map.set(id, (map.get(id) ?? new Set()).add(digest));
+				return map;
+			};
+			expect(
+				[...rowsByMove(death.creatorAdmittedRows)].filter(([, digests]) => digests.size > 1).map(([id]) => id),
+				"no member move had two admitted rows before the kill"
+			).toEqual([]);
+			// The writer's durable outbox, read before anything is carried: the rows the member signed.
+			const outbox = rowsByMove(
+				(await writer.published(null)).flatMap((row) =>
+					movesOf(rowValue(row).operation).map((id) => [id, row.digest] as [string, string])
+				)
 			);
-			const admitted = async () =>
+			expect(
+				death.resolved.filter((id) => !outbox.has(id)),
+				"every acknowledged member move has a row in the writer's durable outbox"
+			).toEqual([]);
+			// The reopen replays the open epoch's durable journal: those rows are listed again with their
+			// original digests (packages/node/src/v3-room.ts startup commit -> onAcceptedVertex). They are the
+			// same admissions as the durable state's, not new ones.
+			const writerRows = async () =>
 				((await creator.acceptedVertices?.()) ?? [])
 					.filter((vertex) => vertex.author === death.writerAuthor)
-					.flatMap((vertex) => movesOf(JSON.parse(vertex.operation)));
-			// A move admitted before the kill counts once from durable state and must not be admitted again;
-			// every other move must be admitted after the reopen exactly once.
+					.flatMap((vertex) =>
+						movesOf(JSON.parse(vertex.operation)).map((id) => [id, vertex.digest] as [string, string])
+					);
+			const replayed = await writerRows();
+			expect(
+				replayed.filter(([id, digest]) => !durable.includes(id) || outbox.get(id)?.has(digest) !== true),
+				"every replayed admission is a durable move's own signed row"
+			).toEqual([]);
+			const replayedMoves = new Set(replayed.map(([id]) => id));
+			// What each move must reach: an acknowledged move and every move issued after the reopen once; the
+			// move in flight at the kill once if its row is committed in the writer's outbox, else never.
+			const inFlightSigned = death.inFlight !== null && outbox.has(death.inFlight);
+			const expected = (id: string) => (id === death.inFlight && !inFlightSigned ? 0 : 1);
+			const ids = [...death.ids];
+			expect(
+				ids.filter((id) => id !== death.inFlight && !death.resolved.includes(id)),
+				"every listed pre-kill move is acknowledged or the one in flight"
+			).toEqual([]);
+			process.stdout.write(
+				`CREATOR_RETIREMENT_REOPEN ${JSON.stringify({ edge, durable: ids.filter((id) => durable.includes(id)), replayed: [...replayedMoves], recorded: death.creatorAdmitted, resolved: death.resolved, inFlight: death.inFlight, inFlightSigned })}\n`
+			);
+			// Admissions per move: once from the durable state when no replayed row carries it (an epoch closed
+			// before the kill), plus every distinct row admitted since the reopen (replays included).
 			const counts = async () => {
-				const moves = await admitted();
-				return ids.map((id) => (admittedBeforeKill.has(id) ? 1 : 0) + moves.filter((move) => move === id).length);
+				const listed = rowsByMove(await writerRows());
+				return ids.map((id) => (durable.includes(id) && !replayedMoves.has(id) ? 1 : 0) + (listed.get(id)?.size ?? 0));
 			};
+			const wire = successorWire(() => [creator, writer] as const);
+			const rows = rowWire(creator, writer);
+			const ordinal = { next: death.ordinal + 1_000 };
+			let nextMove = death.nextMove + 1_000;
 			try {
 				let epoch = (await creator.rollover?.())?.epoch ?? 0;
 				const reopenedAt = epoch;
@@ -413,16 +478,20 @@ it.runIf(INNER)(
 						await rows.toCreator();
 						return { counts: await counts(), creator: epoch, member: await writer.authorityEpoch() };
 					},
-					(state) => state.counts.every((count) => count >= 1),
+					(state) => state.counts.every((count, index) => count >= expected(ids[index])),
 					300_000
 				);
-				expect(await counts(), "each member move admitted by the creator once").toEqual(ids.map(() => 1));
-				// The durable outcome: every move is in the creator's state exactly once.
+				expect(
+					await counts(),
+					"each acknowledged member move admitted by the creator once, an unsigned one never"
+				).toEqual(ids.map(expected));
+				// The durable outcome: every expected move is in the creator's state (once: blocks are kept by id),
+				// and a move never signed is not.
 				const finalBlocks = await creatorBlocks(creator);
 				expect(
 					ids.map((id) => finalBlocks.filter((block) => block === id).length),
-					"each member move in the creator's state exactly once"
-				).toEqual(ids.map(() => 1));
+					"each acknowledged member move in the creator's state, an unsigned one absent"
+				).toEqual(ids.map(expected));
 				expect(await writer.state()).toBe(await creator.state());
 			} finally {
 				await wire.stop();

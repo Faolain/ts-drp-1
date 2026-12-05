@@ -56,7 +56,7 @@ const hashPinnedArtifacts = Object.freeze(protectedArtifacts.filter((path) => pa
 const predecessor = Object.freeze({
 	profileId: "ts-drp-ed25519-acceptance-v1",
 	policyPath: "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
-	policySha256: "d7ad1f6442b04cdfeb993cecd0e96435c27149b175071a019ee60456b27de6e0",
+	policySha256: "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519",
 });
 
 const profile = Object.freeze({
@@ -156,17 +156,22 @@ function validateWorkflow(source) {
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`CHECKER: ${checkerPath}`,
 		`POLICY: ${policyPath}`,
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs"',
-		'PROTOCOL_V3_ED25519_PROFILE_V2_REPOSITORY_ROOT="$GITHUB_WORKSPACE"',
-		'node "$RUNNER_TEMP/check-ed25519-profile-v2-freeze.mjs" "$BASE_SHA"',
-		`node ${checkerPath} "$BASE_SHA"`,
+		// Decision row 190: the governed freeze policy is the change control; this checker validates the head.
+		"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-ed25519-profile-v2.json",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+		'node "$CHECKER" HEAD',
 		`npx vitest run ${differentialPath} ${nativeTestPath}`,
 		"ED25519_DIFFERENTIAL_FUZZ: 1000000",
 	];
 	for (const fragment of requiredFragments) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /^\s+[A-Za-z-]+:\s+write\s*$/mu]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		/RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}
 }

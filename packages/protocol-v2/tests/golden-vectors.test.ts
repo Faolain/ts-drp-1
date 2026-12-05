@@ -569,7 +569,7 @@ describe("Phase -1e(ii) golden-vector and oracle-freeze gates", () => {
 		).toThrow(/registry is closed/);
 	});
 
-	it("runs the base-governed freeze checker on every pull request with Node alone", () => {
+	it("runs the governed freeze gate and the head checker on every pull request with Node alone (row 188)", () => {
 		const workflow = readFileSync(workflowPath, "utf8");
 		expect(workflow).toContain("pull_request");
 		expect(workflow).toContain("types: [opened, synchronize, reopened, edited, ready_for_review]");
@@ -581,11 +581,16 @@ describe("Phase -1e(ii) golden-vector and oracle-freeze gates", () => {
 		expect(workflow).toContain("ref: ${{ github.sha }}");
 		expect(workflow).toContain("registry-version:");
 		expect(workflow).toContain("name: Require protocol-v2 registryVersion bump");
-		expect(workflow).toContain('git cat-file -e "$BASE_SHA:$REGISTRY"');
-		expect(workflow).toContain('git cat-file -e "$BASE_SHA:$ORIGINAL_REFERENCE"');
-		expect(workflow).toContain('git cat-file -e "$BASE_SHA:$POLICY"');
-		expect(workflow).toContain("exit 1");
-		expect(workflow).toContain("node packages/protocol-v2/scripts/check-protocol-freeze.mjs");
+		expect(workflow).toContain(
+			'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"'
+		);
+		expect(workflow).toContain(
+			"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v2-registry.json"
+		);
+		expect(workflow).toContain("CHECKER: packages/protocol-v2/scripts/check-protocol-freeze.mjs");
+		expect(workflow).toContain('node "$CHECKER" HEAD');
+		expect(workflow).not.toContain("git show");
+		expect(workflow).not.toContain("RUNNER_TEMP");
 		expect(workflow).not.toContain("pnpm install");
 		expect(workflow).not.toContain("pnpm --filter");
 	});

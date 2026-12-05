@@ -782,3 +782,70 @@ it("a recipient lull step deferred on an orphan at its boundary runs once the or
 		Reflect.set(globalThis, "__warmProofEvent", previous);
 	}
 }, 900_000);
+
+// Decision row 198 (the recipient side of row 118): a move received during a recipient lull step waits for
+// that step only. The transport hands the plane one received move at a time, the next only when the prior
+// one's job settles, so the lull's next step must wait until the moves received during the previous one are
+// all admitted; admitted at once, it entered ahead of the moves still waiting in the transport and each of
+// them waited one more step (measured before the fix: 3 moves gossiped mid step 1 waited 1, 2 and 2 steps).
+// Model: packages/node/formal/recipient-lull-received-wait.qnt.
+// The shared scenario module is also loaded under four rollovers (recipient-lull-reopen-four-epochs): the lull
+// this scenario needs (two steps, at the fifth rollover) is the five-rollover one.
+const gossipedDuringStep =
+	"moves gossiped during a recipient lull step are all admitted before the lull admits its next step";
+it.skipIf(EPOCHS !== 5)(gossipedDuringStep, { timeout: 900_000 }, async () => {
+	const ROWS = 3;
+	const fixture = await lullFixture();
+	const creator = await fixture.open("creator", fixture.creator);
+	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
+	for (let epoch = 0; epoch < EPOCHS - 1; epoch++) await rollover(fixture, creator, recipient, epoch);
+	const epoch = EPOCHS - 1;
+	await creator.room.issue(paint(`paint-${epoch}-a`, [1, 2, 3]));
+	await creator.room.issue(paint(`paint-${epoch}-b`, [3, 2, 1]));
+	await deliverEpoch(fixture, recipient, epoch);
+	expect(await creator.room.sealEpoch()).toMatchObject({ ok: true, epoch, successorEpoch: epoch + 1 });
+	await creator.room.adoptCreatorSuccessor();
+	const transfer = await delivery(fixture, creator);
+	Reflect.set(recipient.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers });
+	await creator.room.maintainRecoveryPool();
+	for (let index = 0; index < ROWS; index++) await creator.room.issue(paint(`gossiped-${index}`, [index, 1, 1]));
+	const rows = (await fixture.issued()).slice(-ROWS).map((row) => row.envelope);
+	const digests = rows.map((envelope) => hex(envelope.digest));
+	// Each step as the lull admits it: whether the moves were already gossiped, and how many were not yet admitted.
+	const steps: { injected: boolean; unadmitted: number }[] = [];
+	let running = false;
+	let injectedDuringStep: boolean | undefined;
+	Reflect.set(globalThis, "__warmProofEvent", (event: { kind?: string; reason?: string; answer?: string }) => {
+		if (event.kind !== "lull-step" || event.reason !== "recipient-turnover") return;
+		running = event.answer === "admit";
+		if (event.answer !== "admit") return;
+		steps.push({
+			injected: injectedDuringStep !== undefined,
+			unadmitted: digests.filter((digest) => !recipient.hasAccepted(digest)).length,
+		});
+		// The moves are gossiped 20 ms into the lull's first step, in one burst.
+		if (steps.length === 1)
+			setTimeout(() => {
+				injectedDuringStep = running;
+				recipient.inject(rows, 1);
+			}, 20);
+	});
+	try {
+		expect(await recipient.room.maintainRecoveryPool()).toEqual({ kind: "maintained" });
+		const deadline = performance.now() + 30_000;
+		while (digests.some((digest) => !recipient.hasAccepted(digest)) && performance.now() < deadline)
+			await new Promise((resolve) => setTimeout(resolve, 5));
+	} finally {
+		Reflect.deleteProperty(globalThis, "__warmProofEvent");
+	}
+	expect(injectedDuringStep, "the moves were gossiped while the lull's first step ran").toBe(true);
+	const later = steps.filter((step) => step.injected);
+	expect(later.length, `the lull ran a step after the moves arrived: ${JSON.stringify(steps)}`).toBeGreaterThan(0);
+	expect(
+		later.map((step) => step.unadmitted),
+		"every move gossiped during a step is admitted before the lull admits its next step"
+	).toEqual(later.map(() => 0));
+	expect(digests.every((digest) => recipient.hasAccepted(digest))).toBe(true);
+	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
+});

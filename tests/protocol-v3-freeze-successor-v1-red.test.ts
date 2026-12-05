@@ -47,8 +47,6 @@ const ordinaryClassBMutations = [
 	"post-bootstrap-owner-drift",
 	"wrong-type-descendant",
 	"wrong-mode-descendant",
-	"swapped-merge-parents",
-	"merge-tree-drift",
 	"suppressed-root-exit",
 	"coordinated-policy-artifact-rewrite",
 ] as const;
@@ -516,8 +514,21 @@ describe("D.93.35.15 freeze-successor controls", () => {
 			const source = readFileSync(resolve(ANALYZER_ROOT, name), "utf8");
 			expect(auditSuccessorWorkflowRouting(source, operation, legacyCheckers), name).toEqual(violations);
 		}
-		for (const identity of [operation, work]) {
+		// Decision row 192: the real workflows route through the governed freeze policy and the head checker; the
+		// analyzer accepts that routing, and its controls above keep the pre-row-192 merge-base semantics.
+		for (const identity of successorContract.workflowIdentities) {
 			const actual = readFileSync(resolve(REPOSITORY_ROOT, identity.path), "utf8");
+			expect(actual, identity.path).toContain(
+				identity.jobName === null ? `  ${identity.jobKey}:\n` : `  ${identity.jobKey}:\n    name: ${identity.jobName}\n`
+			);
+			expect(actual, identity.path).toContain(
+				"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json"
+			);
+			expect(actual, identity.path).toContain(
+				`node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \\\n            ${identity.path} "$SUCCESSOR" "$SUCCESSOR_POLICY"\n          node "$SUCCESSOR" HEAD\n`
+			);
+			expect(actual, identity.path).not.toMatch(/RUNNER_TEMP|merge-base --all|base-freeze-successor/u);
+			for (const legacy of legacyCheckers) expect(actual, `${identity.path} runs ${legacy}`).not.toContain(legacy);
 			expect(auditSuccessorWorkflowRouting(actual, identity, legacyCheckers), identity.path).toEqual([]);
 		}
 	});
@@ -707,7 +718,13 @@ describe("D.93.35.15 genuine repository candidate", () => {
 				expect(result.signal, name).toBeNull();
 				expect(typeof result.status, name).toBe("number");
 				expect(result.status, `${name}\n${normalizedChildOutput(result)}`).not.toBe(0);
-				expect(result.output, name).toContain("protocol-v3 freeze successor violation:");
+				// Decision row 192: a coordinated policy-and-artifact rewrite passes the head checker by construction and
+				// is refused by the governed freeze policy that every successor job runs first.
+				expect(result.output, name).toContain(
+					name === "coordinated-policy-artifact-rewrite"
+						? "governed freeze violation"
+						: "protocol-v3 freeze successor violation:"
+				);
 			}
 		}, 600_000);
 

@@ -715,7 +715,9 @@ export async function runOrdinaryClassBMutations(repositoryRoot, contract, readi
 			const result =
 				name === "suppressed-root-exit"
 					? await executeWithRootChildPreload(repositoryRoot, state.root, contract, upstream, name)
-					: await executeRepositoryCandidate(state.root, contract, upstream);
+					: name === "coordinated-policy-artifact-rewrite"
+						? await executeGovernedSuccessorJob(state.root, contract, upstream)
+						: await executeRepositoryCandidate(state.root, contract, upstream);
 			results.push({ name, result });
 		} finally {
 			rmSync(state.parent, { force: true, recursive: true });
@@ -1051,13 +1053,31 @@ function copyCandidateCorrection(repositoryRoot, root, contract) {
 	}
 }
 
-async function executeRepositoryCandidate(root, contract, upstream, options = {}) {
+// Decision row 192: the production checker is a head checker (`check-freeze.mjs HEAD`); change control against the
+// upstream moved to the governed freeze policy, run here by executeGovernedSuccessorJob. The upstream argument is kept
+// so every topology still names the base it models.
+async function executeRepositoryCandidate(root, contract, _upstream, options = {}) {
 	const result = await commandAsync(
 		root,
 		process.execPath,
-		[resolve(root, contract.ownerDirectory, "check-freeze.mjs"), upstream],
+		[resolve(root, contract.ownerDirectory, "check-freeze.mjs"), "HEAD"],
 		options
 	);
+	return { output: `${result.stdout}\n${result.stderr}`, signal: result.signal, status: result.status };
+}
+
+export const GOVERNED_SUCCESSOR_POLICY =
+	"packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json";
+
+/** Runs the row 192 governed freeze job of the successor's workflows for HEAD against <upstream>. */
+async function executeGovernedSuccessorJob(root, contract, upstream) {
+	const result = await commandAsync(root, process.execPath, [
+		resolve(root, "packages/protocol-v3/scripts/governed-freeze-job.mjs"),
+		GOVERNED_SUCCESSOR_POLICY,
+		upstream,
+		`${contract.ownerDirectory}/check-freeze.mjs`,
+		`${contract.ownerDirectory}/freeze-policy.json`,
+	]);
 	return { output: `${result.stdout}\n${result.stderr}`, signal: result.signal, status: result.status };
 }
 
@@ -1069,7 +1089,9 @@ async function executeWithRootChildPreload(repositoryRoot, root, contract, upstr
 	).href;
 	writeFileSync(
 		preload,
-		`import { registerRootCheckerFault } from ${JSON.stringify(registrationOwner)};\nregisterRootCheckerFault(${JSON.stringify(mutation)});\n`
+		`import { registerRootCheckerFault } from ${JSON.stringify(
+			registrationOwner
+		)};\nregisterRootCheckerFault(${JSON.stringify(mutation)});\n`
 	);
 	try {
 		return {

@@ -183,7 +183,7 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 			...(ROLLOVER === "app" ? { rollover: "app" as const } : {}),
 			...(env.LIVE_CHAT_FORMAT === undefined
 				? {}
-				: { chatFormat: env.LIVE_CHAT_FORMAT as "window" | "shares" | "lifetime" }),
+				: { chatFormat: env.LIVE_CHAT_FORMAT as "window" | "shares" | "shared" | "lifetime" }),
 		},
 		(creator, writer) => [wrap("creator", creator), wrap("writer", writer)]
 	);

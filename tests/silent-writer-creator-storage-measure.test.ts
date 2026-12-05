@@ -48,7 +48,7 @@ it.skipIf(MODE !== "silent" && MODE !== "delivered")(
 		const samples: unknown[] = [];
 		try {
 			const options = { app: "grid" as const, host: "node" as const, recipient: "writer" as const, creatorLull: false,
-				epochs: 1, moves: 1, chatFormat: "shares" as const, rollover: "app" as const };
+				epochs: 1, moves: 1, chatFormat: "shared" as const, rollover: "app" as const };
 			const env = {
 				host: nodeHostFor("node", directory),
 				unique: directory,

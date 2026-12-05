@@ -24,13 +24,17 @@ jobs:
       - name: Freeze provenance
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CAPACITY_CHECKER: packages/compaction/conformance/epoch-capacity-v1/check-freeze.mjs
+          CAPACITY_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/compaction-epoch-capacity.json
+          CHECKER: packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs
+          POLICY: packages/compaction/conformance/epoch-byte-capacity-v1/freeze-policy.json
+          GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/compaction-epoch-byte-capacity.json
         run: |
-          node packages/compaction/conformance/epoch-capacity-v1/check-freeze.mjs "$BASE_SHA"
-          if git cat-file -e "$BASE_SHA:packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs" 2>/dev/null; then
-            git show "$BASE_SHA:packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs" > "$RUNNER_TEMP/compaction-epoch-byte-capacity-base-check-freeze.mjs"
-            COMPACTION_EPOCH_BYTE_CAPACITY_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$RUNNER_TEMP/compaction-epoch-byte-capacity-base-check-freeze.mjs" "$BASE_SHA"
-          fi
-          node packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs "$BASE_SHA"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$CAPACITY_GOVERNED_POLICY" "$BASE_SHA" "$CAPACITY_CHECKER"
+          node "$CAPACITY_CHECKER"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \
+            .github/workflows/compaction-epoch-byte-capacity.yml "$CHECKER" "$POLICY"
+          node "$CHECKER"
       - name: Controlled and production byte-capacity contract serially
         run: |
           PHASE_0P3_IMPLEMENTATION_MODULE=tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts pnpm exec vitest run tests/compaction-epoch-byte-capacity-0p3.test.ts --no-coverage --maxWorkers=1 --minWorkers=1
@@ -64,6 +68,7 @@ jobs:
                   PHASE_0P3_IMPLEMENTATION_MODULE:
                     "tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts",
                   PHASE_0P3_MUTANT: mutant,
+                  NO_COLOR: "1",
                 },
                 maxBuffer: 16 * 1024 * 1024,
               }

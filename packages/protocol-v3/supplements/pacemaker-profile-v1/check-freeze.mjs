@@ -118,25 +118,11 @@ function normalizedShellLines(source) {
 }
 
 function expectedFreezeShellLines() {
+	// Decision row 193: the governed freeze policy is the change control; this checker validates the head.
 	return [
-		'if git cat-file -e "$BASE_SHA:$CHECKER"; then',
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-pacemaker-profile-base.mjs"',
-		'PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \\',
-		'node "$RUNNER_TEMP/check-pacemaker-profile-base.mjs" "$BASE_SHA"',
-		'elif ! git cat-file -e "$BASE_SHA:$POLICY" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$PROFILE" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SCHEMA" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SPECIFICATION" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$VECTORS" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$WORKFLOW" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_TEST" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_CONTRACT"; then',
-		'PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"',
-		"else",
-		'echo "Pacemaker profile bootstrap is fail-closed and atomic." >&2',
-		"exit 1",
-		"fi",
-		'PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"',
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \\',
+		'.github/workflows/protocol-v3-pacemaker-profile.yml "$CHECKER" "$POLICY"',
+		'PROTOCOL_V3_PACEMAKER_PROFILE_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER"',
 	];
 }
 
@@ -235,18 +221,12 @@ function validateWorkflow(source, contract) {
 	const expectedEnvironment = {
 		BASE_SHA: contract.workflowContract.baseSha,
 		CHECKER: checkerPath,
+		GOVERNED_POLICY: "packages/protocol-v3/conformance/governed-freeze/protocol-v3-pacemaker-profile.json",
 		POLICY: policyPath,
-		PROFILE: profilePath,
-		RED_CONTRACT: redContractPath,
-		RED_TEST: redTestPath,
-		SCHEMA: schemaPath,
-		SPECIFICATION: specificationPath,
-		VECTORS: vectorsPath,
-		WORKFLOW: workflowPath,
 	};
 	if (!isDeepStrictEqual(freeze.env, expectedEnvironment)) fail("WORKFLOW_ENVIRONMENT", "freeze environment differs");
 	if (!isDeepStrictEqual(normalizedShellLines(freeze.run ?? ""), expectedFreezeShellLines())) {
-		fail("WORKFLOW_ROUTING", "base-then-current checker routing differs");
+		fail("WORKFLOW_ROUTING", "governed-then-head checker routing differs");
 	}
 	if (
 		!isDeepStrictEqual(formal.env, {
@@ -263,7 +243,12 @@ function validateWorkflow(source, contract) {
 	) {
 		fail("WORKFLOW_FORMAL_GATE", "conditional formal gate differs");
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /contents:\s*write/u]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/contents:\s*write/u,
+		/RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail("WORKFLOW_FORBIDDEN_AUTHORITY", String(forbidden));
 	}
 }

@@ -59,9 +59,9 @@ const baseTupleSha256 = Object.freeze({
 		"8b84504ae98b37beae2d91ef8fa29f9a61299a236d32a12b63f24cb2757da741",
 	"packages/protocol-v3/formal/registry-model-signoff.json":
 		"9b93fd6d843817a2e59309f11cba049d129ed5e862e26bc3706d3f4d1fdc5749",
-	"packages/protocol-v3/registry/registry-v1.json": "2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9",
+	"packages/protocol-v3/registry/registry-v1.json": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e",
 	"packages/protocol-v3/registry/registry-v1.schema.json":
-		"6ab6f377457cbe43d79c0aee4b766683c7c202cd308481db66f04e723787fbdc",
+		"e5c6f80f4e2229075b90dae514368f712ed106a618c509ec0dc995837eb56e29",
 });
 const expectedProfile = Object.freeze({
 	decisionId: "PH-P5-D01",
@@ -150,25 +150,11 @@ function normalizedShellLines(source) {
 }
 
 function expectedFreezeShellLines() {
+	// Decision row 194: the governed freeze policy is the change control; this checker validates the head.
 	return [
-		'if git cat-file -e "$BASE_SHA:$CHECKER"; then',
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-seal-digest-identity-base.mjs"',
-		'PROTOCOL_V3_SEAL_DIGEST_IDENTITY_REPOSITORY_ROOT="$GITHUB_WORKSPACE" \\',
-		'node "$RUNNER_TEMP/check-seal-digest-identity-base.mjs" "$BASE_SHA"',
-		'elif ! git cat-file -e "$BASE_SHA:$POLICY" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$PROFILE" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SCHEMA" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SPECIFICATION" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$VECTORS" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$WORKFLOW" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_TEST" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_CONTRACT"; then',
-		'PROTOCOL_V3_SEAL_DIGEST_IDENTITY_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"',
-		"else",
-		'echo "Seal digest identity bootstrap is fail-closed and atomic." >&2',
-		"exit 1",
-		"fi",
-		'PROTOCOL_V3_SEAL_DIGEST_IDENTITY_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"',
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \\',
+		'.github/workflows/protocol-v3-seal-digest-identity.yml "$CHECKER" "$POLICY"',
+		'PROTOCOL_V3_SEAL_DIGEST_IDENTITY_REPOSITORY_ROOT="$GITHUB_WORKSPACE" node "$CHECKER"',
 	];
 }
 
@@ -196,22 +182,21 @@ function validateWorkflow(source) {
 	const expectedEnvironment = {
 		BASE_SHA: "${{ github.event.pull_request.base.sha }}",
 		CHECKER: checkerPath,
+		GOVERNED_POLICY: "packages/protocol-v3/conformance/governed-freeze/protocol-v3-seal-digest-identity.json",
 		POLICY: policyPath,
-		PROFILE: profilePath,
-		RED_CONTRACT: redContractPath,
-		RED_TEST: redTestPath,
-		SCHEMA: schemaPath,
-		SPECIFICATION: specificationPath,
-		VECTORS: vectorsPath,
-		WORKFLOW: workflowPath,
 	};
 	if (!isRecord(freeze) || !isDeepStrictEqual(freeze.env, expectedEnvironment)) {
 		fail("WORKFLOW_ENVIRONMENT", "freeze environment differs");
 	}
 	if (!isDeepStrictEqual(normalizedShellLines(freeze.run ?? ""), expectedFreezeShellLines())) {
-		fail("WORKFLOW_ROUTING", "base-then-current checker routing differs");
+		fail("WORKFLOW_ROUTING", "governed-then-head checker routing differs");
 	}
-	for (const forbidden of [/\bpull_request_target\b/u, /\bcontinue-on-error\b/u, /contents:\s*write/u]) {
+	for (const forbidden of [
+		/\bpull_request_target\b/u,
+		/\bcontinue-on-error\b/u,
+		/contents:\s*write/u,
+		/RUNNER_TEMP/u,
+	]) {
 		if (forbidden.test(source)) fail("WORKFLOW_FORBIDDEN_AUTHORITY", String(forbidden));
 	}
 }

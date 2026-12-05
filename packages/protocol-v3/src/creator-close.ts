@@ -1241,6 +1241,9 @@ function openSuccessorTrust(
 				(cut.blueprintDigest !== currentAnchor.blueprintDigest ||
 					(!Object.hasOwn(cut, "archiveAppend") && cut.archiveIndexRoot !== currentAnchor.archiveIndexRoot))) ||
 			(Object.hasOwn(cut, "archiveAppend") && !archiveAppendMatchesCut(cut.archiveAppend, cut, currentAnchor.archiveIndexRoot)) ||
+			// Row 183: an ordinary close never changes the room's blueprint (so neither its runtime profile); the
+			// close preparation refuses it, and so does opening its successor (defense in depth).
+			cut.blueprintDigest !== currentAnchor.blueprintDigest ||
 			cut.epoch !== material.currentEpoch ||
 			cut.previousAnchor !== material.currentAnchorDigest ||
 			cut.previousCutDigest !== currentAnchor.cutDigest ||

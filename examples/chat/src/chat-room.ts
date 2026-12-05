@@ -561,11 +561,11 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			let objectId: string;
 			let invite: string | V3RoomCreatorInviteMaterial;
 			let exactCanonicalLatchedAclBytes: Uint8Array;
-			// The room's format: new rooms sign the shares catalog; a joined room is whichever catalog its
-			// signed genesis names.
+			// The room's format: new rooms sign the shared catalog (v6); a joined room is whichever
+			// catalog its signed genesis names.
 			let format: ShippingChatCatalog;
 			if (operation === "create") {
-				format = catalogs.shares;
+				format = catalogs.shared;
 				objectId = started.networkNode.peerId + ":" + hex(crypto.getRandomValues(new Uint8Array(16)));
 				exactCanonicalLatchedAclBytes = encodeCanonical({
 					epoch: 0,
@@ -581,6 +581,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 					blueprintDigest: format.blueprintDigest,
 					exactCanonicalApplicationStateBytes: createShippingChatSharesGenesisStateBytes({
 						exactCanonicalLatchedAclBytes,
+						version: 6,
 					}),
 					exactCanonicalLatchedAclBytes,
 					exactCanonicalParametersCarrierBytes: encodeCanonical({
@@ -619,9 +620,12 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						return undefined;
 					}
 				};
-				const sharesIdentity = authenticate(catalogs.shares);
-				const windowIdentity = sharesIdentity === undefined ? authenticate(catalogs.window) : undefined;
+				const sharedIdentity = authenticate(catalogs.shared);
+				const sharesIdentity = sharedIdentity === undefined ? authenticate(catalogs.shares) : undefined;
+				const windowIdentity =
+					sharedIdentity === undefined && sharesIdentity === undefined ? authenticate(catalogs.window) : undefined;
 				const identity =
+					sharedIdentity ??
 					sharesIdentity ??
 					windowIdentity ??
 					authenticateV3RoomCreatorInvite({
@@ -633,11 +637,13 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 						},
 					});
 				format =
-					sharesIdentity !== undefined
-						? catalogs.shares
-						: windowIdentity !== undefined
-							? catalogs.window
-							: catalogs.lifetime;
+					sharedIdentity !== undefined
+						? catalogs.shared
+						: sharesIdentity !== undefined
+							? catalogs.shares
+							: windowIdentity !== undefined
+								? catalogs.window
+								: catalogs.lifetime;
 				objectId = identity.objectId;
 				const material = decodeCanonical(bytes(invite)) as Record<string, unknown>;
 				if (!(material.exactCanonicalLatchedAclBytes instanceof Uint8Array))
@@ -665,7 +671,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 				objectId,
 				invite,
 				application,
-				shares: format === catalogs.shares,
+				shares: format === catalogs.shared || format === catalogs.shares,
 				databaseName,
 				archive: openedArchive,
 			});

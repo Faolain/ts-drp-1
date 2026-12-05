@@ -63,7 +63,7 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 			creatorLull: false,
 			epochs: 5,
 			moves: 2,
-			chatFormat: "shares" as const,
+			chatFormat: "shared" as const,
 		};
 		const host = nodeHostFor("node", directory, false);
 		const env = {

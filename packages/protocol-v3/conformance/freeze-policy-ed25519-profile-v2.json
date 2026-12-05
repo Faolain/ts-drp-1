@@ -4,7 +4,7 @@
 	"predecessor": {
 		"profileId": "ts-drp-ed25519-acceptance-v1",
 		"policyPath": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
-		"policySha256": "d7ad1f6442b04cdfeb993cecd0e96435c27149b175071a019ee60456b27de6e0"
+		"policySha256": "4d303714c6e5ef31fdabcbd37f4840d2ac8c4738a4b4b49fb3c735f90b9fb519"
 	},
 	"protectedArtifacts": [
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md",
@@ -23,12 +23,12 @@
 		"tests/fixtures/ed25519-differential/zip215.json",
 		"tests/fixtures/ed25519-differential/edge-cases.json"
 	],
-	"checkerSha256": "cfb4a42e639b0adc0d32d7de5435e29be56582d1ab7887d36e4ceb8bf1c4e0bd",
+	"checkerSha256": "9b619798aa81042c9f7bee92736dd5fabd31c72ef464f192550d86a0a04fa086",
 	"artifactSha256": {
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.md": "89af2aaf487d634a4b0f1895c5679022ffba50b580cc02f0cbac7aaec97e0558",
 		"docs/protocol/ed25519-acceptance-profile-v3-successor-v2.json": "eaebbd4732eb9a714f4954de63d080689ad06224a467da04af894c3fb8ceaab7",
-		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "cfb4a42e639b0adc0d32d7de5435e29be56582d1ab7887d36e4ceb8bf1c4e0bd",
-		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "96219df5599060a3feb52d6fbd021fec39c2c65f5267f7c9d0d1642ee540c406",
+		"packages/protocol-v3/scripts/check-ed25519-profile-v2-freeze.mjs": "9b619798aa81042c9f7bee92736dd5fabd31c72ef464f192550d86a0a04fa086",
+		".github/workflows/protocol-v3-ed25519-profile-v2.yml": "a3d8519abedf40cd27e4eb6117e5c824f3d9a2c4be92813f47543e5dc6043d2b",
 		"packages/protocol-v3/src/internal/ed25519-strict-native.ts": "ac2d01325abcff6be50c560f6933279de38787f76ca6ceab3fafce4a1268dd87",
 		"tests/protocol-v3-ed25519-strict-native-differential.test.ts": "215e39a6ffffe7476669df81d3f9853f4ea50c44b6fe707a82c74a360bec278a",
 		"tests/protocol-v3-ed25519-strict-native.test.ts": "3f48afd3a245da23af6ea18fc801058c8ca87228ca64f65d0d696c1c663d08b3",
