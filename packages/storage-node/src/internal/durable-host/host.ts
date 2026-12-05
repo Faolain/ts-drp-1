@@ -269,6 +269,24 @@ function workerUrl(): URL {
 	return pathToFileURL(createRequire(import.meta.url).resolve(DURABLE_WORKER_SPECIFIER));
 }
 
+/**
+ * Row 204: whether a pure read answered ok (then it poisoned nothing): `{ok: true, ...}`, or readReplay's
+ * `{readiness, firstPage?}` whose parts are each ok.
+ * @param value - The decoded answer.
+ * @returns True when every part answered ok.
+ */
+function pureAnsweredOk(value: unknown): boolean {
+	const answer = value as { ok?: unknown; readiness?: { ok?: unknown }; firstPage?: { ok?: unknown } } | null | undefined;
+	if (answer?.ok === true) return true;
+	return (
+		answer !== null &&
+		typeof answer === "object" &&
+		!("ok" in answer) &&
+		answer.readiness?.ok === true &&
+		(answer.firstPage === undefined || answer.firstPage.ok === true)
+	);
+}
+
 function sameImage(left: unknown, right: unknown): boolean {
 	if (left === right) return true;
 	if (left instanceof Uint8Array && right instanceof Uint8Array)
@@ -791,7 +809,7 @@ class DurableHost {
 		if (settledStore !== undefined && pending.pure === true) {
 			settledStore.pureInflight--;
 			// A pure read that answered anything but ok may have poisoned the store: its snapshot ends.
-			if (!message.ok || (root.v as { ok?: unknown } | null | undefined)?.ok !== true) settledStore.epoch++;
+			if (!message.ok || !pureAnsweredOk(root.v)) settledStore.epoch++;
 		}
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
