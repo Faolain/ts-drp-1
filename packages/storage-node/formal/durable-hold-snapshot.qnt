@@ -115,7 +115,8 @@ module durableHoldSnapshot {
       held' = true, holdVer' = if (lead) ver + 1 else ver,
       token' = posts + 1,
       posts' = posts + 1, grant' = true,
-      snap' = mode != "remote", snapVer' = ver, snapTok' = posts + 1, quiet' = true,
+      // The image read in the acquisition's turn fails on a poisoned store: no snapshot then.
+      snap' = (mode != "remote" and not(poisoned)), snapVer' = ver, snapTok' = posts + 1, quiet' = true,
     },
     poisoned' = poisoned, dead' = dead, deathVer' = deathVer, deathToken' = deathToken, deathPoisoned' = deathPoisoned,
     mode' = mode, pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
@@ -172,7 +173,7 @@ module durableHoldSnapshot {
   }
   // The snapshot probe's checkCurrent: local success, or posted (a read: no worker state change).
   action jsCheck = all {
-    snap,
+    snapTok >= 0,
     if (eligible) all {
       bad' = (bad or not(nativeCheckOk(snapTok))), localChecks' = localChecks + 1, localImages' = localImages,
       changedUnderLock' = changedUnderLock, keepFile, keepJs,
