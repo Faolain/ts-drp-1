@@ -288,10 +288,13 @@ module durableHoldSnapshot {
     memo' = memo, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
     ownVer' = if (own) ownVer + 1 else ownVer, pureRev' = pureRev, seen' = seen, seenVer' = seenVer, seenRev' = seenRev,
   }
-  action writer = {
+  // The fix explores both kinds. Every other mode draws nothing here, so the pre-252 mutants keep their seeded walks
+  // (a new draw shifted them and their pr-tier counterexamples went stale, 2026-12-05); ownBlind's environment
+  // commits on the store's own connection only (the commits it is blind to), seedNoRevision's on a foreign one.
+  action writer = if (mode == "fix") {
     nondet own = Set(false, true).oneOf()
     writerWith(own)
-  }
+  } else writerWith(mode == "ownBlind")
   // The worker dies: SQLite releases the lock with the thread; nothing is posted after it.
   action die = all {
     not(dead), dead' = true, held' = false, deathVer' = ver, deathToken' = token, deathPoisoned' = poisoned,

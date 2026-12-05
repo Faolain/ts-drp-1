@@ -171,10 +171,9 @@ module durableHoldMirror {
   }
   // Row 251: another store's close. The fix keeps this hold's grant; the head before it dropped every grant; the
   // wrongStore mutant drops this one (the drop it owed its own store's close).
-  // Enabled in the modes row 251 is about (the push-timing mutants involve no other store, and an extra action only
-  // dilutes their random walks).
+  // Enabled (and in the step) only in the modes row 251 is about; the push-timing mutants involve no other store.
   action jsCloseOther = all {
-    Set("fix", "remote", "dropAllOnClose", "wrongStore").contains(mode),
+    ROW251_MODES.contains(mode),
     not(otherClosed), jsPost("closeOther"), otherClosed' = true,
     grant' = (if (mode == "dropAllOnClose" or mode == "wrongStore") false else grant),
     localOk' = localOk, notPlaced' = notPlaced, afterOwnRevoke' = afterOwnRevoke,
@@ -246,8 +245,15 @@ module durableHoldMirror {
     knowsDead' = knowsDead, badRead' = badRead,
   }
 
-  action step = any {
+  // The push-timing mutants (latePush, noSyncInvalidate, grantAfterRevoke) step exactly as before row 251: an extra
+  // branch in their `any`, even a disabled one, shifts the simulator's seeded walk and their pr-tier counterexamples
+  // went stale (2026-12-05).
+  pure val ROW251_MODES = Set("fix", "remote", "dropAllOnClose", "wrongStore")
+  action step = if (ROW251_MODES.contains(mode)) any {
     jsAcquire, jsRead, jsCheck, jsRevoke("release"), jsRevoke("close"), jsCloseOther, jsReceive, jsObserveDeath,
+    wTake, wRevokeAsync, wLatePush, wDeath,
+  } else any {
+    jsAcquire, jsRead, jsCheck, jsRevoke("release"), jsRevoke("close"), jsReceive, jsObserveDeath,
     wTake, wRevokeAsync, wLatePush, wDeath,
   }
 
