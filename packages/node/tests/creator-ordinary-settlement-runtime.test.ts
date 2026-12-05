@@ -12,6 +12,7 @@ import {captureIssuanceNativeSignInput, issuanceUnsignedSuccessorFenceRevisionDe
 	issuanceUnsignedSuccessorFenceWidths} from "../../issuance-store/src/retirement.js";
 import {readCreatorOrdinaryPreimageCapacityForSizing} from "../src/internal/creator-closed-rollback-data.js";
 import * as ts from "typescript";
+import {canonicalValuesEqual, canonicalWidth} from "@ts-drp/canonical/exact";
 import {describe, expect, it} from "vitest";
 
 // Actual owner bodies, controlled lifetime/current-registration responses and
@@ -44,6 +45,7 @@ function method(): string {
 	return found.initializer.getText(tree);
 }
 const common = {ObjectFreeze: Object.freeze, NumberIsSafeInteger: Number.isSafeInteger, encodeCanonical, decodeCanonical,
+	canonicalWidth, canonicalValuesEqual,
 	AUTHOR_FENCE_ACTION: "$drp.author-fence.v1", copySettlementPlan,
 	sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a,b) === 0};
 const shared = execute<{frontier: Function; preview: Function}>(`${declaration("deriveCreatorAuthorSettlementFrontier")}

@@ -2817,6 +2817,24 @@ const { closedJournalObservationControl } = compileClosedJournalObservationOwner
 const detachClosedCaptureJournal = Function("decodeCanonical", "closedWarmSourceBytes", "closedJournalObservationControl",
 	`"use strict"; ${ts.transpile(declaration("detachClosedCaptureJournal"), { target: ts.ScriptTarget.ES2022 })}; return detachClosedCaptureJournal;`)(
 	decodeCanonical, encodeCanonical, closedJournalObservationControl);
+/**
+ * The source's exact width/equality primitives (fix/minimum-encodes) as this harness's own encode stand-ins measure
+ * them: a width is the stand-in encoding's length, equality its bytes, so every count the harness keeps is unchanged.
+ * A context that names one of them keeps its own.
+ */
+function exactStandIns(imports: Record<string, unknown>, context: Record<string, unknown>): Record<string, unknown> {
+	type Encode = (value: unknown, limits?: unknown) => Uint8Array;
+	const encode = (value: unknown, limits?: unknown) => (imports.encodeCanonical as Encode)(value, limits);
+	const closed = (value: unknown) => (imports.closedRetirementBytes as Encode)(value);
+	return {
+		canonicalWidth: (value: unknown, limits?: unknown) => encode(value, limits).byteLength,
+		canonicalValuesEqual: (left: unknown, right: unknown, limits?: unknown) =>
+			Buffer.compare(Buffer.from(encode(left, limits)), Buffer.from(encode(right, limits))) === 0,
+		closedRetirementWidth: (value: unknown) => closed(value).byteLength,
+		...Object.fromEntries(["canonicalWidth", "canonicalValuesEqual", "closedRetirementWidth"]
+			.filter((name) => Object.hasOwn(context, name)).map((name) => [name, context[name]])),
+	};
+}
 function execute<T>(code: string, context: Record<string, unknown>): T {
 	let js = transpiled.get(code);
 	if (js === undefined) {
@@ -2828,6 +2846,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		closedJournalObservationControl,
 		CREATOR_ORDINARY_PROOF_MAX_BYTES, CREATOR_MAINTENANCE_PROOF_MAX_BYTES: maintenanceProofMaxBytes(),
 		compareBytes: (a: Uint8Array, b: Uint8Array) => Buffer.compare(Buffer.from(a), Buffer.from(b)), ...context };
+	Object.assign(imports, exactStandIns(imports, context));
 	// Execute in the codec's realm. A separate VM realm would produce foreign
 	// Object prototypes rejected by the genuine canonical plain-object guard.
 	return Function(...Object.keys(imports), `"use strict"; return eval(${JSON.stringify(js)});`)(...Object.values(imports)) as T;
