@@ -254,6 +254,7 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 			"maintenanceWidthSum",
 			"maintenanceVarUintWidth",
 			"closedRetirementBytes",
+			"closedRetirementWidth",
 		],
 		{
 			decodeCanonical,

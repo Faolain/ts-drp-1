@@ -2826,13 +2826,17 @@ function exactStandIns(imports: Record<string, unknown>, context: Record<string,
 	type Encode = (value: unknown, limits?: unknown) => Uint8Array;
 	const encode = (value: unknown, limits?: unknown) => (imports.encodeCanonical as Encode)(value, limits);
 	const closed = (value: unknown) => (imports.closedRetirementBytes as Encode)(value);
+	// A body that names the close's cap (closedRetirementEqual) measures through this harness's closedRetirementBytes.
+	const CLOSED_RETIREMENT_BYTES = Object.freeze({});
+	const run = (value: unknown, limits?: unknown) => limits === CLOSED_RETIREMENT_BYTES ? closed(value) : encode(value, limits);
 	return {
-		canonicalWidth: (value: unknown, limits?: unknown) => encode(value, limits).byteLength,
+		CLOSED_RETIREMENT_BYTES,
+		canonicalWidth: (value: unknown, limits?: unknown) => run(value, limits).byteLength,
 		canonicalValuesEqual: (left: unknown, right: unknown, limits?: unknown) =>
-			Buffer.compare(Buffer.from(encode(left, limits)), Buffer.from(encode(right, limits))) === 0,
+			Buffer.compare(Buffer.from(run(left, limits)), Buffer.from(run(right, limits))) === 0,
 		closedRetirementWidth: (value: unknown) => closed(value).byteLength,
-		encodeCanonicalSized: encode,
-		...Object.fromEntries(["canonicalWidth", "canonicalValuesEqual", "closedRetirementWidth", "encodeCanonicalSized"]
+		encodeCanonicalSized: run,
+		...Object.fromEntries(["CLOSED_RETIREMENT_BYTES", "canonicalWidth", "canonicalValuesEqual", "closedRetirementWidth", "encodeCanonicalSized"]
 			.filter((name) => Object.hasOwn(context, name)).map((name) => [name, context[name]])),
 	};
 }
@@ -6437,7 +6441,7 @@ describe("same-hold issuance census data and joined lifetime affected controls",
 		const wrongScope = planOwner("held"); await wrongScope.read({...scope, objectId: "other-room"}); await wrongScope.read({...scope, objectId: "other-room"}); expect(wrongScope.reads()).toBe(2);
 		const text = s.census.getText(s.file);
 		expect(text).toContain("const rawPlan = await registration.issuanceStore.readSettlementPlan(scope)");
-		expect(text).toContain("plan === undefined || !sameBytes(encodeCanonical(plans.get(scope.author)), encodeCanonical(plan))");
+		expect(text).toContain("plan === undefined || !canonicalValuesEqual(plans.get(scope.author), plan)");
 		expect(text).toContain("const issued = await registration.issuanceStore.readIssued(scope, chunk.replacementSequence)");
 		expect(text).toContain("await replay.verify()");
 	});
