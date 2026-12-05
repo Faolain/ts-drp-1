@@ -131,7 +131,7 @@ function signWithNonce(message: Uint8Array, nonce: bigint): Uint8Array {
 	scalarBytes[0] = (scalarBytes[0] as number) & 248;
 	scalarBytes[31] = ((scalarBytes[31] as number) & 63) | 64;
 	const secretScalar = littleEndianInteger(scalarBytes);
-	const encodedR = ed25519.ExtendedPoint.BASE.multiply(nonce).toRawBytes();
+	const encodedR = ed25519.Point.BASE.multiply(nonce).toBytes();
 	const challenge =
 		littleEndianInteger(createHash("sha512").update(encodedR).update(publicKey).update(message).digest()) %
 		ED25519_ORDER;
