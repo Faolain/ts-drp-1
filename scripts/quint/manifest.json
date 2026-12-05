@@ -12354,6 +12354,75 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-birth-gate.qnt",
+			"modules": [
+				{
+					"main": "durableBirthGate",
+					"step": "step",
+					"tests": [
+						"freeBirthAtOnceTest",
+						"parkedBirthAfterRollbackTest",
+						"parkedBehindAppendStaleTest",
+						"sleepBehindHoldTest",
+						"noRecheckBornOverChangedImageTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"bornAfterParkWitness",
+								"staleAfterParkWitness"
+							],
+							"maxSteps": 20,
+							"claim": "row 202: the retirement control's birth write is a FIFO writer: behind a hold it parks and runs after the ROLLBACK with its own recheck; the worker never sleeps, no birth commits under a hold, a control is born once and only over the image its read validated"
+						},
+						{
+							"kind": "violate",
+							"init": "initSleep",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 202: the birth's BEGIN IMMEDIATE meets another flow's hold and sleeps the worker in the busy handler"
+						},
+						{
+							"kind": "violate",
+							"init": "initSleep",
+							"invariants": [
+								"birthNotRefusedByHold"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 202: the birth fails SQLITE_BUSY only because another flow's hold was open"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"bornOverReadImage"
+							],
+							"maxSteps": 20,
+							"claim": "a parked birth that skips its recheck at grant time is born over an image a writer ahead of it changed"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the birth gate to 12 steps"
+						}
+					]
+				}
+			]
 		}
 	]
 }

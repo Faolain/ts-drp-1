@@ -798,7 +798,9 @@ module durableOffThreadInterleave {
   val noSelfWait = not((parkT.get(21) > 0 and hold.get(1)) or (parkT.get(22) > 0 and hold.get(2)))
   // ... and is refused at once, as on the base, not after a bound expired.
   val nestedRefusedAtOnce = not(obs.nestedLate)
-  val interleaveSafety = and { singleHolder, exclusionHolds, noRoomBusy, workerNeverSleeps, fifoOrder, noSelfWait, nestedRefusedAtOnce, not(obs.lost) }
+  // A held flow's check never finds its reservation lost.
+  val noLost = not(obs.lost)
+  val interleaveSafety = and { singleHolder, exclusionHolds, noRoomBusy, workerNeverSleeps, fifoOrder, noSelfWait, nestedRefusedAtOnce, noLost }
 
   val allDone = IDS.forall(i => phase.get(i) == "done")
   val borrowedWitness = obs.borrowed and allDone
