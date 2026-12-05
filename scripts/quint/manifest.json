@@ -13568,6 +13568,109 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-control-read.qnt",
+			"modules": [
+				{
+					"main": "durableControlRead",
+					"step": "step",
+					"tests": [
+						"fastQuietTest",
+						"writeAfterTriggerTest",
+						"declinedBirthTest",
+						"sequentialTest",
+						"noSeqTest",
+						"noQuietTest",
+						"quietGuardTest",
+						"releaseInflightTest",
+						"noForwardTest",
+						"keepRowsTest",
+						"specBirthTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"consumedWitness",
+								"doneWitness"
+							],
+							"maxSteps": 45,
+							"claim": "rows 260-262: a control read's release answered on the JS thread (sent to the worker ahead of later messages) and the next acquisition taken as the continuation of a CAS or of an unused view's release, consumed only when quiet, answer exactly what the posted calls answer"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"doneWitness"
+							],
+							"maxSteps": 45,
+							"claim": "the sequential reference: every member call and release posted"
+						},
+						{
+							"kind": "violate",
+							"init": "initReleaseInflight",
+							"invariants": [
+								"releaseJoined"
+							],
+							"maxSteps": 45,
+							"claim": "a release answered locally while its view's CAS is still in the worker resolves before the CAS it must join"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoForward",
+							"invariants": [
+								"releasedExact"
+							],
+							"maxSteps": 45,
+							"claim": "a local release never sent to the worker lets a later member call on the released view run"
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRows",
+							"invariants": [
+								"rowsExact"
+							],
+							"maxSteps": 45,
+							"claim": "a local release that leaves the rows readable answers rows the store refuses"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSeq",
+							"invariants": [
+								"specFresh"
+							],
+							"maxSteps": 45,
+							"claim": "a speculation consumed after another flow's write was posted since its trigger answers a stale image"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoQuiet",
+							"invariants": [
+								"specFresh"
+							],
+							"maxSteps": 45,
+							"claim": "a speculation consumed although a write was in the worker when its trigger was posted answers a stale image"
+						},
+						{
+							"kind": "violate",
+							"init": "initSpecBirth",
+							"invariants": [
+								"noSpecWrite"
+							],
+							"maxSteps": 45,
+							"claim": "a speculation that runs the birth write writes the store without a posted call"
+						}
+					]
+				}
+			]
 		}
 	]
 }
