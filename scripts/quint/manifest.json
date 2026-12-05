@@ -9978,9 +9978,11 @@
 						"fixReusesUnchangedTest",
 						"fixMeasuresChangedTest",
 						"fixWideRowRefusedTest",
+						"fixWideRowNotKeptTest",
 						"originalMeasuresAllTest",
 						"keyOnlyStaleTest",
 						"someColumnsStaleTest",
+						"keepWideHoldsWideTest",
 						"anyLimitLosesRefusalTest"
 					],
 					"checks": [
@@ -10018,6 +10020,13 @@
 							"init": "initAnyLimit",
 							"invariants": [
 								"factSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepWide",
+							"invariants": [
+								"wideNeverKept"
 							]
 						},
 						{

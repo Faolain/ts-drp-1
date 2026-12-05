@@ -831,10 +831,31 @@ function registerRetirementConnection(database: DatabaseSync): void {
 // equal and the fact is within that read's byte limit (a wider row is measured again, so its refusal stays the
 // encoder's own). Each complete read replaces its object's entries (a removed row leaves); a failed read changes
 // nothing. TS_DRP_DEBUG_QUOTE_STATE=1 also measures every reused row and refuses a divergence.
+// Memory: only a fact WITH its bytes (one an image needs) of a row at most ROW_FACT_MEMO_MAX_ROW_BYTES wide is kept,
+// and each kept binary column value is a view into those bytes (a stored BYTES value appears in its row's encoding
+// verbatim), so the memo holds about one copy of the rows it keeps. A wider row is measured on every read: its
+// encode is dominated by copying its bytes, and keeping a second copy of it would cost more than it saves.
 type RowFactMemoEntry = Readonly<{ columns: string; values: readonly unknown[]; fact: IssuanceRetirementRowFact }>;
 const rowFactMemo = new WeakMap<DatabaseSync, Map<string, Map<string, RowFactMemoEntry>>>();
 /** Objects whose row facts one connection keeps (each at most the census byte bound). */
 const ROW_FACT_MEMO_OBJECTS = 4;
+/** The widest row whose fact the memo keeps. */
+const ROW_FACT_MEMO_MAX_ROW_BYTES = 16 * 1024;
+
+/**
+ * @param values - A row's stored column values, as read.
+ * @param bytes - The row's exact canonical bytes.
+ * @returns The values, each binary value of 32 bytes or more replaced by an equal view into `bytes` (when found).
+ */
+function rowFactMemoValues(values: readonly unknown[], bytes: Uint8Array): readonly unknown[] {
+	let haystack: Buffer | undefined;
+	return values.map((value) => {
+		if (!(value instanceof Uint8Array) || value.byteLength < 32) return value;
+		haystack ??= Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const at = haystack.indexOf(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+		return at < 0 ? value : bytes.subarray(at, at + value.byteLength);
+	});
+}
 
 /**
  * @param left - Stored column values.
@@ -942,8 +963,12 @@ function retirementRows(
 					: undefined;
 			if (fact !== undefined && debug && !sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes)))
 				throw new Error("ISSUANCE_ROW_FACT_MEMO_DIVERGED");
-			fact ??= issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes);
-			seen.set(key, { columns, values, fact });
+			if (fact !== undefined) seen.set(key, prior!);
+			else {
+				fact = issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes);
+				if (fact.bytes !== undefined && fact.width <= ROW_FACT_MEMO_MAX_ROW_BYTES)
+					seen.set(key, { columns, values: rowFactMemoValues(values, fact.bytes), fact });
+			}
 			bytes += fact.width;
 			if (bytes > limits.maxBytes) throw issuanceRetirementRefusal("issuance retirement rows exceed bound");
 			facts?.push(fact);
