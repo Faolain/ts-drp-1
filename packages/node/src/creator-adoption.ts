@@ -1373,7 +1373,7 @@ async function runReceivedRecoveryTurnoverPassScoped(
 			catalog: input.catalog,
 			objectId: source.objectId, store: source.store, snapshotStore: input.snapshotStore,
 			liveJournalStore: source.liveJournalStore}, sealed.hold, input.requireClosedWorkflowCompletion === true,
-			input.settle === true);
+			input.settle === true, source.currentTrust);
 		state.retired.push(...sealed.readRetiredGenerations());
 	} catch (error) {retirementFailed = true; retirementPrimary = error; throw error;}
 	finally {await releaseCreatorRecoveryReader(lifetime, retirementFailed, retirementPrimary, "creator recipient retirement dependencies cleanup failed");}

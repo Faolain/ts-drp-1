@@ -24883,6 +24883,9 @@ async function reconcileSnapshotRecoveryRoles(
 	const input = ownedMaintenance?.input ?? capture(value);
 	if (input === undefined) throw new Refusal(failure("malformed-input"));
 	checkAbort(input.signal);
+	// Decision row 233: the received-turnover pass (the only caller that drains suppressed journal
+	// prefixes) is the recipient even when it supplies its registration's current trust.
+	const retentionRole = currentTrust === undefined || drainSuppressedJournalPrefixes ? "recipient" as const : "creator" as const;
 	const inventoryRead = bindMethod<
 		NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
 	>(input.snapshotStore, "captureRecoveryRoleInventory");
@@ -25349,7 +25352,7 @@ async function reconcileSnapshotRecoveryRoles(
 				retentionOpen = undefined;
 				// Slice 14b stage 2 (shadow evidence): stage 1 declined a boundary the ledger planned.
 				compareRoomRetentionShadow(input.store as object, floor.state.stable.epoch,
-					currentTrust === undefined ? "recipient" : "creator", undefined);
+					retentionRole, undefined);
 			} else retentionDeferred = retentionMode === "apply";
 			if (retentionOpen !== undefined && retiring.length !== 0 && authorizedTurnover !== undefined)
 				// The existing turnover's facts; when deferred, its writes move into step B.
@@ -26175,7 +26178,6 @@ async function reconcileSnapshotRecoveryRoles(
 				census, unclassifiedSigning, unclassifiedGenerationReplay, journalDetails, journal: journal.value, retiring,
 				turnover: retentionTurnover, journalHeaders, signingEntries: signingDetails.entries, signingRows, generationData,
 				aheControl: aheControl.value, snapshotImage, classificationTrusts });
-			const retentionRole = currentTrust === undefined ? "recipient" as const : "creator" as const;
 			if ("declined" in built) {
 				observeRoomRetention({ kind: "room-retention-declined", epoch: roles.floor.stable.epoch, reason: built.declined });
 				if (retentionDeferred) roomRetentionFallbacks.set(input.store as object, built.declined);
@@ -26272,12 +26274,18 @@ export async function reconcileCreatorSnapshotRecoveryRoles(
  * @param acknowledgeCompletedJournalDrain - A recipient lull acknowledges its completed
  * journal drain, as the creator's readiness and pool boundaries do, so its next pass
  * decides afresh on the drained journal instead of resuming the drain's reconstruction.
+ * @param currentTrust - Decision row 233: the registration's genuine current trust, the same capability
+ * that binds `closeHold`. As on the creator's lull, it replaces the preliminary acquisition that derived
+ * this trust outside the hold; the complete protected acquisition inside the hold must expose the same
+ * latest epoch and anchor (chain-invalid otherwise) and the hold's lifetime is re-checked before commit
+ * (recipient-lull-registration-trust.qnt). Nothing is carried across passes.
  */
 export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 	value: CreatorClosedRollbackDataInput,
 	closeHold: CreatorSnapshotRecoveryCloseHold,
 	requireClosedWorkflowCompletion = false,
-	acknowledgeCompletedJournalDrain = false
+	acknowledgeCompletedJournalDrain = false,
+	currentTrust?: CurrentAnchorTrust
 ): Promise<"complete" | "fresh-summary-required"> {
 	try {
 		// Slice 14b stage 2: an opted-in room host's ledger decision on this same sealed hold;
@@ -26287,7 +26295,7 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 			if (ledger !== undefined) return ledger;
 		}
 		return (await reconcileSnapshotRecoveryRoles(value, closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion,
-			undefined, undefined, true))
+			currentTrust, undefined, true))
 			? "fresh-summary-required" : "complete";
 	} catch (error) {
 		throwCreatorSnapshotRecoveryFailure(error);

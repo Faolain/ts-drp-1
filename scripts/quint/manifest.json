@@ -12697,6 +12697,165 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/recipient-lull-registration-trust.qnt",
+			"modules": [
+				{
+					"main": "recipientLullRegistrationTrust",
+					"step": "stepTrust",
+					"tests": [
+						"trustCommitsSameTrustTest",
+						"deriveCommitsTest",
+						"trustRefusesWriteBeforeHoldTest",
+						"outsideCommitsStaleTest",
+						"staleCommitsStaleTest",
+						"revokedCommitsTest",
+						"trustRefusesRevokedTest",
+						"supersededCommitsTest",
+						"trustRefusesSupersededTest",
+						"trustSecondPassAfterSupersedeTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"commitAfterWrite",
+								"refusedThenCommitted"
+							],
+							"maxSteps": 16
+						},
+						{
+							"kind": "hold",
+							"init": "init",
+							"step": "stepDerive",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStale",
+							"invariants": [
+								"trustCurrent"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOutside",
+							"invariants": [
+								"trustCurrent"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOutside",
+							"invariants": [
+								"checkedInHold"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRevoked",
+							"invariants": [
+								"liveAtCommit"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSuperseded",
+							"invariants": [
+								"boundToHold"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDerive",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStale",
+							"invariants": [
+								"trustCurrent"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepOutside",
+							"invariants": [
+								"trustCurrent"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRevoked",
+							"invariants": [
+								"liveAtCommit"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSuperseded",
+							"invariants": [
+								"boundToHold"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
