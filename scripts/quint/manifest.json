@@ -600,7 +600,13 @@
 							"kind": "hold",
 							"init": "init",
 							"invariants": [
-								"safety"
+								"safety",
+								"eligibleCellAnswers"
+							],
+							"witnesses": [
+								"keyedSourceReused",
+								"keyedPendingReused",
+								"foreignSourceComplete"
 							]
 						},
 						{
@@ -634,12 +640,157 @@
 							"maxSteps": 30
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOldRule",
+							"invariants": [
+								"eligibleCellAnswers"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepForeignKeyed",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSourceUnkeyed",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPendingIdentityOnly",
+							"invariants": [
+								"exactDecision"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"eligibleCellAnswers"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/verified-vertex-carry.qnt",
+			"modules": [
+				{
+					"main": "verifiedVertexCarry",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"noCarry",
+								"noCarryAfterInstall",
+								"noShortCircuit",
+								"noFresh"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoAnchor",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoParams",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyNoAcl",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepKeyAclEpochLabel",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoCustodyRecheck",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAcrossReopen",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoProvenAdmission",
+							"invariants": [
+								"exactCarry"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"invariants": [
 								"safety"
 							],
-							"maxSteps": 12,
+							"maxSteps": 6,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
@@ -1997,6 +2148,130 @@
 							],
 							"maxSteps": 12,
 							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-ordinary-carried-charge.qnt",
+			"modules": [
+				{
+					"main": "creatorOrdinaryCarriedCharge",
+					"step": "step",
+					"tests": [
+						"fixOverlapWithBlobTest",
+						"fixReversedReaderTest",
+						"fixControlEqualsCarrierTest",
+						"fixControlChangesTest",
+						"fixWriteDoesNotReachPlanTest",
+						"fixDuplicateCarriersTest",
+						"fullPaysEveryQuoteTest",
+						"mutableCarrierWriteReachesBookTest",
+						"staleLengthAcrossControlTest",
+						"missedDedupeOverpaysTest",
+						"skippedUsesLosesRefTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMutableCarrier",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleLength",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedDedupe",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkippedUses",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMutableCarrier",
+							"inductiveInvariant": "inductiveMutableCarrier",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleLength",
+							"inductiveInvariant": "inductiveStaleLength",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initMissedDedupe",
+							"inductiveInvariant": "inductiveMissedDedupe",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initSkippedUses",
+							"inductiveInvariant": "inductiveSkippedUses",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "violation",
+							"timeoutMs": 1800000
 						}
 					]
 				}
@@ -6200,7 +6475,10 @@
 						"answerReplacedViolatesTest",
 						"todayHeldRequestServedAtSettleTest",
 						"failedTailRetriesHeldRequestTest",
-						"stopReturnsPooledRowsTest"
+						"stopReturnsPooledRowsTest",
+						"admitBeforePredecessorStopTest",
+						"releaseAtFenceViolatesTest",
+						"custodyAtStopViolatesTest"
 					],
 					"checks": [
 						{
@@ -6219,7 +6497,8 @@
 								"neverLocalDuringTail",
 								"neverReturned",
 								"neverRequestServed",
-								"neverRequestRetried"
+								"neverRequestRetried",
+								"neverAdmittedBeforePredecessorStop"
 							]
 						},
 						{
@@ -6263,6 +6542,22 @@
 							"step": "stepPendingHold",
 							"invariants": [
 								"creatorOwnMovesAccepted"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReleaseAtFence",
+							"invariants": [
+								"noAdmissionBeforeReady"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepCustodyAtStop",
+							"invariants": [
+								"noAdmissionUnderPredecessorCustody"
 							]
 						},
 						{
@@ -11263,6 +11558,410 @@
 								"safety"
 							],
 							"maxSteps": 3,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/recipient-lull-ingress-wake.qnt",
+			"modules": [
+				{
+					"main": "recipientLullIngressWake",
+					"step": "step",
+					"tests": [
+						"orphanAtBoundarySettlesOnSignalTest",
+						"orphanAtBoundaryFixedTimerIdlesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"deferredThenSettled",
+								"wokeBySignal"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFixedTimer",
+							"invariants": [
+								"idleBound"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLostWake",
+							"invariants": [
+								"idleBound"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoRecheck",
+							"invariants": [
+								"boundaryExact"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/room-order-tail.qnt",
+			"modules": [
+				{
+					"main": "roomOrderTail",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateRebuildsTest",
+						"fixBatchSortedTest",
+						"fixRefusedSkippedTest",
+						"fixEpochTest",
+						"fixReopenTest",
+						"fixRederiveTest",
+						"fullWorkTest",
+						"tailOnlyTest",
+						"tailUnsortedTest",
+						"ignoreLineageTest",
+						"keepRefusedTest",
+						"carryAcrossEpochTest",
+						"staleAfterReopenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"exactCarried"
+							],
+							"witnesses": [
+								"fastAppended",
+								"lateRebuilt",
+								"refusedSkipped",
+								"epochChanged",
+								"reopened",
+								"rederived"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailOnly",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initTailUnsorted",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnoreLineage",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleAfterReopen",
+							"invariants": [
+								"orderEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initTailOnly",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initTailUnsorted",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initIgnoreLineage",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initKeepRefused",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initStaleAfterReopen",
+							"invariants": [
+								"orderEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/projection-fold.qnt",
+			"modules": [
+				{
+					"main": "projectionFold",
+					"step": "step",
+					"tests": [
+						"fixInOrderTest",
+						"fixLateArrivalReplaysTest",
+						"fullAppliesEverythingTest",
+						"missOpTest",
+						"baseTwiceTest",
+						"appendLateTest",
+						"keepRefusedTest",
+						"fixRefusedStepReplaysTest",
+						"fixEpochChangeTest",
+						"carryAcrossEpochTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"foldedThree",
+								"lateReplayed",
+								"refusedDropped",
+								"epochChanged"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"applyBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissOp",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initBaseTwice",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initAppendLate",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRefused",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCarryAcrossEpoch",
+							"invariants": [
+								"incEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chat-window-capture-delta.qnt",
+			"modules": [
+				{
+					"main": "chatWindowCaptureDelta",
+					"step": "step",
+					"tests": [
+						"fixKeepsAndAppendsTest",
+						"fixEvictedIsNotChargedTest",
+						"fixEditedTextIsMeasuredTest",
+						"fixCapacityChangeDelegatesTest",
+						"fullMeasuresEverythingTest",
+						"reuseByIdTest",
+						"skipUniqueTest",
+						"staleCapacityTest",
+						"chargesFromMemoTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reusedSome",
+								"refusedOverCeiling"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseById",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipUnique",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCapacity",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initChargesFromMemo",
+							"invariants": [
+								"deltaEqualsFull"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 5,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}

@@ -302,6 +302,7 @@ import {
 	moveTraced,
 	type MoveTraceMark,
 } from "./internal/move-trace.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";
 import { consumeRecoveredV3LiveAuthority, installRecoveredV3LiveAuthority } from "./v3-live-recovered-authority.js";
 
@@ -323,6 +324,8 @@ const Uint8ArrayConstructor = Uint8Array;
 const WeakRefConstructor = WeakRef;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
+const ObjectHasOwn = Object.hasOwn;
+const MathImul = Math.imul;
 const IntrinsicMap = Map;
 const MapPrototype = Map.prototype;
 const MapPrototypeDelete = Map.prototype.delete;
@@ -8281,6 +8284,74 @@ function releasePendingIngress(registration: V3PlaneRegistration, digest: string
 	if (pending === undefined) return;
 	registration.pendingIngress.delete(digest);
 	registration.pendingIngressBytes -= pending.pendingByteCharge;
+	settlePendingIngressWaiters(registration);
+}
+
+/**
+ * Wakes for a deferrable recipient boundary that found only the transient ingress terms unavailable:
+ * pending ingress held (a row waiting for a missing parent) or its drain running. Each resolves once the
+ * plane holds no pending ingress and runs no drain. Scheduling only: a woken lull step re-checks its
+ * whole boundary and grants nothing. Model: packages/node/formal/recipient-lull-ingress-wake.qnt.
+ */
+const pendingIngressSettleWaiters = new WeakMap<V3PlaneRegistration, (() => void)[]>();
+
+/**
+ * Whether the plane holds no pending ingress and runs no pending-ingress drain.
+ * @param registration - The plane.
+ * @returns True when settled.
+ */
+function pendingIngressSettled(registration: V3PlaneRegistration): boolean {
+	return (
+		registration.pendingIngress.size === 0 &&
+		registration.pendingIngressBytes === 0 &&
+		!registration.drainingPendingIngress
+	);
+}
+
+/**
+ * Resolves every settle waiter of the plane once its pending ingress is empty and no drain runs.
+ * A revoked plane's waiters are not woken: no lull step runs on it again, and the room's retry
+ * timer (the backstop) still fires and checks the epoch.
+ * @param registration - The plane.
+ */
+function settlePendingIngressWaiters(registration: V3PlaneRegistration): void {
+	const waiters = pendingIngressSettleWaiters.get(registration);
+	if (waiters === undefined || !pendingIngressSettled(registration)) return;
+	pendingIngressSettleWaiters.delete(registration);
+	for (const wake of waiters) wake();
+}
+
+/**
+ * Registers a settle waiter in the same synchronous turn as the check that found the ingress terms
+ * unavailable, so a settle that follows cannot be missed (stepLostWake in the model).
+ * @param registration - The plane.
+ * @returns Resolves once the plane's pending ingress is empty and no drain runs.
+ */
+function waitPendingIngressSettled(registration: V3PlaneRegistration): Promise<void> {
+	if (pendingIngressSettled(registration)) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const waiters = pendingIngressSettleWaiters.get(registration);
+		if (waiters === undefined) pendingIngressSettleWaiters.set(registration, [resolve]);
+		else waiters.push(resolve);
+	});
+}
+
+/** The wake a recipient lull's last deferral left for this plane (taken once by the room's retry). */
+const recipientBoundaryIngressWakes = new WeakMap<V3PlaneRegistration, Promise<void>>();
+
+/**
+ * Takes the wake the plane's last deferred recipient lull boundary left, if that deferral was on the
+ * transient ingress terms alone. The room retries its lull on whichever comes first: this wake or its
+ * backstop timer. Scheduling only: the retried step re-checks the whole boundary.
+ * @param plane - The recipient's live plane.
+ * @returns The wake, or undefined when the deferral was on any other term (or none is left).
+ */
+export function takeCreatorRecipientBoundaryIngressWake(plane: V3PlaneHandle): Promise<void> | undefined {
+	const registration = v3HandleRegistrations.get(plane);
+	if (registration === undefined) return undefined;
+	const wake = recipientBoundaryIngressWakes.get(registration);
+	recipientBoundaryIngressWakes.delete(registration);
+	return wake;
 }
 
 /**
@@ -8415,6 +8486,7 @@ async function drainPendingIngress(registration: V3PlaneRegistration): Promise<v
 		}
 	} finally {
 		registration.drainingPendingIngress = false;
+		settlePendingIngressWaiters(registration);
 	}
 }
 
@@ -8424,7 +8496,8 @@ function extractAuthorizedV3Vertex(
 	signature: Uint8Array,
 	resolveAuthorPublicKey: AdmitReceivedVertexInput["resolveAuthorPublicKey"],
 	vertexFacts?: CreatorCensusVertexFacts,
-	retained?: RetainedCloseSignedAdmissionCapture
+	retained?: RetainedCloseSignedAdmissionCapture,
+	acl?: object
 ): ReturnType<typeof extractAdmittedReceivedVertex> | undefined {
 	if (V3_VERTEX_DOMAIN !== vertexRegistry.domain || typeof V3_VERTEX_SUITE_ID !== "string") return undefined;
 	const domain = V3_VERTEX_DOMAIN;
@@ -8447,7 +8520,7 @@ function extractAuthorizedV3Vertex(
 		observedAuthor = author; observedKey = bytes; observedFormat = key.format;
 		return key;
 	};
-	const extracted = (vertexFacts?.extract ?? extractAdmittedReceivedVertex)({
+	const input = {
 		domain,
 		expectedAnchor,
 		preparedBlueprintAdmission,
@@ -8455,7 +8528,12 @@ function extractAuthorizedV3Vertex(
 		resolveAuthorPublicKey: originalResolve,
 		signature: exactSignature,
 		suiteId,
-	});
+	};
+	// Row 156: the ACL snapshot key skip never applies while a retained capture observes the resolver.
+	const extracted =
+		vertexFacts === undefined
+			? extractAdmittedReceivedVertex(input)
+			: vertexFacts.extract(input, retained === undefined ? acl : undefined);
 	if (!extracted.ok) return extracted;
 	const classification = classifyV3EnvelopeScope(
 		ObjectFreeze({
@@ -10406,9 +10484,16 @@ function journalRowSnapshot(
 
 interface CreatorCensusVertexFacts {
 	decode(bytes: Uint8Array): unknown;
-	extract(input: AdmitReceivedVertexInput): ReturnType<typeof extractAdmittedReceivedVertex>;
-	verify(input: Parameters<typeof verifyReceivedVertex>[0]): ReturnType<typeof verifyReceivedVertex>;
-	/** A detached successor owner. Carries signature facts, never admitted views or authority. */
+	/**
+	 * acl: the caller's genuine opened latched-ACL snapshot when its resolver is exactly
+	 * resolveV3AuthorizedAuthor over that snapshot (decision row 156); otherwise omitted.
+	 */
+	extract(input: AdmitReceivedVertexInput, acl?: object): ReturnType<typeof extractAdmittedReceivedVertex>;
+	verify(input: Parameters<typeof verifyReceivedVertex>[0], acl?: object): ReturnType<typeof verifyReceivedVertex>;
+	/**
+	 * A detached successor owner in the same session (R3, row 156): carries this owner's used
+	 * verification and extraction tuples and its proven admissions, never its lifetime.
+	 */
 	forkVerification(): CreatorCensusVertexFacts;
 	/** Called only after the original private retained-admission matcher succeeds. */
 	retainVerification(fact: RetainedCloseSignedAdmission): void;
@@ -10416,39 +10501,108 @@ interface CreatorCensusVertexFacts {
 	release(): void;
 }
 
-/** One existing replay/close hold's exact-byte syntax and cryptographic facts.
- * Native reads, pairing, frontier/plan/role decisions and admission remain fresh.
- * Captured bytes are isolated even from private callers, so a handoff cannot
- * associate an old successful fact with subsequently mutated input. Raw native
- * hidden rows do not use this owner. A successor copies only successful pure
- * verification tuples, not the predecessor's ABI, admitted views or owner, and
- * only for rows the predecessor itself used: a row handed forward and never
- * read again belongs to history, not to the retention window, so it is not
- * carried. Without that, every handoff re-carried all prior epochs' rows until
- * the finite caps saturated, after which no new vertex could be retained and
- * each census repeated full extraction for the rest of the process.
- * Only genuine bounded decoder/admission output reaches the existing cloner.
- * Saturation falls back to the original functions, never capacity refusal. */
-function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
-	bytes: Uint8Array; domain: string; anchor: string; suite: string;
-	key: string; format: string; signature: string; digest: Uint8Array;
-}>[] = []): CreatorCensusVertexFacts {
+/**
+ * Debug mode (TS_DRP_DEBUG_VERTEX_CARRY=1, decision row 156): every carried vertex answer that
+ * the pre-row-156 owner would have computed (an admission matched by blueprint digest, an ACL
+ * snapshot key skip, an anchor short-circuit) is also computed by the original kernel and
+ * compared byte for byte; a divergence throws.
+ * @returns Whether debug mode is on.
+ */
+function vertexCarryDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_VERTEX_CARRY === "1";
+}
+
+/**
+ * Narrows exact-byte lookups to a bucket (FNV-1a over the bytes and their length). It is not a
+ * digest and decides nothing: every candidate in the bucket is compared byte for byte.
+ * @param bytes - The exact bytes.
+ * @returns The bucket key.
+ */
+function vertexFactFingerprint(bytes: Uint8Array): string {
+	let hash = 0x811c9dc5;
+	const length = bytes.byteLength;
+	for (let index = 0; index < length; index += 1) hash = MathImul(hash ^ (bytes[index] as number), 0x01000193);
+	return `${length}:${hash >>> 0}`;
+}
+
+/** The exact result extractAdmittedReceivedVertex returns when authentication fails. */
+const VERTEX_NOT_AUTHENTICATED = ObjectFreeze({ ok: false as const, reason: "not-authenticated" as const });
+
+/**
+ * One room session's exact-byte syntax, cryptographic and extraction facts (decision row 156,
+ * under R3: a live install/adopt is not an open). Native reads, pairing, frontier/plan/role
+ * decisions and admission remain fresh. Captured bytes are isolated even from private callers, so
+ * a handoff cannot associate an old successful fact with subsequently mutated input. Raw native
+ * hidden rows do not use this owner. A successor in the same session copies the successful pure
+ * tuples of the rows the predecessor itself used, never its ABI objects' authority or lifetime: a
+ * row handed forward and never read again belongs to history, not to the retention window.
+ * A fact answers only under its whole tuple:
+ * - the exact bytes (looked up by a fingerprint bucket, decided by a byte-for-byte comparison;
+ *   callers pass bytes they have just read from native custody);
+ * - domain, anchor, suite, signature, and the resolved key and format;
+ * - for extraction, the prepared admission: the same object, or one with the same blueprint
+ *   digest that this session has itself seen succeed in a fresh extraction (the digest covers the
+ *   whole canonical blueprint package the admission compiles: kind, protocol major, schema
+ *   version, implementation artifact id, digest and runtime profile, and the manifest's
+ *   discriminator and operation schemas; prepareBlueprintAdmission is its only producer);
+ * - the key resolution: re-resolved on every use, except under the SAME genuine opened
+ *   latched-ACL snapshot the fact was resolved under (resolution is a pure function of that
+ *   frozen snapshot and the author the exact bytes name; any ACL change is a new snapshot).
+ * A row whose own anchor differs from the expected anchor fails authentication before any key or
+ * signature is consulted; that exact failure is answered from the bytes.
+ * A reopen starts a new owner. Saturation falls back to the original functions, never refusal.
+ * @param seeds - The predecessor's carried tuples (forkVerification), none for a new session.
+ * @returns The owner.
+ */
+function createCreatorCensusVertexFacts(
+	seeds: readonly Readonly<{
+		bytes: Uint8Array;
+		domain: string;
+		anchor: string;
+		suite: string;
+		key: string;
+		format: string;
+		signature: string;
+		digest: Uint8Array;
+		extract?: Readonly<{ admission: object; admissionDigest: string; acl: object | undefined; result: unknown }>;
+	}>[] = []
+): CreatorCensusVertexFacts {
 	type Input = AdmitReceivedVertexInput | Parameters<typeof verifyReceivedVertex>[0];
-	type Fact = Readonly<{ purpose: "extract" | "verify"; domain: string; anchor: string; suite: string;
-		admission: unknown; key: string; format: string; signature: string; result: unknown }>;
+	type Fact = Readonly<{
+		purpose: "extract" | "verify";
+		domain: string;
+		anchor: string;
+		suite: string;
+		admission: unknown;
+		admissionDigest: string | undefined;
+		acl: object | undefined;
+		key: string;
+		format: string;
+		signature: string;
+		result: unknown;
+	}>;
 	// used: read by this owner (not merely seeded by a handoff); only used rows fork.
 	type Source = { bytes: Uint8Array; parsed: unknown; facts: Fact[]; used: boolean };
-	const sources = new IntrinsicMap<string, Source>();
+	const sources = new IntrinsicMap<string, Source[]>();
+	// Admissions this session has seen succeed in a fresh extraction (row 156).
+	const genuine = new IntrinsicSet<object>();
 	let retainedBytes = 0, retainedFacts = 0, released = false;
+	const admissionDigest = (admission: unknown): string | undefined => {
+		if (!isObject(admission) || ReflectApply(SetPrototypeHas, genuine, [admission]) !== true) return undefined;
+		const digest = Reflect.get(admission, "blueprintDigest");
+		return typeof digest === "string" ? digest : undefined;
+	};
 	const source = (bytes: Uint8Array, use = true): Source | undefined => {
 		if (released) return undefined;
-		const digest = bytesToLowerHex(hashDomain(V3_VERTEX_DOMAIN, bytes));
-		const old = ReflectApply(MapPrototypeGet, sources, [digest]) as Source | undefined;
-		if (old !== undefined) {
-			if (!sameBytes(old.bytes, bytes)) return undefined;
-			if (use) old.used = true;
-			return old;
-		}
+		const print = vertexFactFingerprint(bytes);
+		const bucket = ReflectApply(MapPrototypeGet, sources, [print]) as Source[] | undefined;
+		if (bucket !== undefined)
+			for (const old of bucket) {
+				if (!sameBytes(old.bytes, bytes)) continue;
+				if (use) old.used = true;
+				return old;
+			}
 		if (retainedFacts >= ISSUANCE_RETIREMENT_LIMITS.maxRows ||
 			bytes.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) return undefined;
 		const captured = copyDetachedBytes(bytes);
@@ -10456,7 +10610,8 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		let parsed: unknown;
 		try { parsed = decodeCanonical(captured); } catch { return undefined; }
 		const added = { bytes: captured, parsed, facts: [], used: use };
-		ReflectApply(MapPrototypeSet, sources, [digest, added]);
+		if (bucket === undefined) ReflectApply(MapPrototypeSet, sources, [print, [added]]);
+		else bucket.push(added);
 		retainedBytes += captured.byteLength;
 		retainedFacts++;
 		return added;
@@ -10465,55 +10620,176 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 	// supplies tuples, never a wire format or a caller's claimed acceptance.
 	const retainVerification = (seed: typeof seeds[number], use: boolean): void => {
 		const row = source(seed.bytes, use);
+		const extract = seed.extract;
 		// Extraction under more than one ABI can prove the SAME pure tuple.
 		// Do not multiply that fact across successive epoch handoffs.
-		if (row?.facts.some(fact => fact.domain === seed.domain && fact.anchor === seed.anchor && fact.suite === seed.suite &&
-			fact.key === seed.key && fact.format === seed.format && fact.signature === seed.signature)) return;
-		const result = {accepted: true, digest: new Uint8ArrayConstructor(seed.digest)};
-		const cost = seed.key.length + seed.signature.length + encodeCanonical(result).byteLength;
-		if (row === undefined || retainedFacts >= ISSUANCE_RETIREMENT_LIMITS.maxRows ||
-			cost > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) return;
-		row.facts.push(ObjectFreeze({purpose: "verify", domain: seed.domain, anchor: seed.anchor,
-			suite: seed.suite, admission: undefined, key: seed.key, format: seed.format,
-			signature: seed.signature, result}));
+		if (
+			row?.facts.some(
+				(fact) =>
+					fact.domain === seed.domain &&
+					fact.anchor === seed.anchor &&
+					fact.suite === seed.suite &&
+					fact.key === seed.key &&
+					fact.format === seed.format &&
+					fact.signature === seed.signature &&
+					(extract === undefined
+						? fact.purpose === "verify" || (fact.purpose === "extract" && fact.admissionDigest !== undefined)
+						: fact.purpose === "extract" &&
+							fact.admissionDigest === extract.admissionDigest &&
+							fact.acl === extract.acl)
+			)
+		)
+			return;
+		const result =
+			extract === undefined
+				? { accepted: true, digest: new Uint8ArrayConstructor(seed.digest) }
+				: copyCanonicalForAdmittedView(extract.result);
+		let cost: number;
+		try {
+			cost = seed.key.length + seed.signature.length + encodeCanonical(result).byteLength;
+		} catch {
+			return;
+		}
+		if (
+			row === undefined ||
+			retainedFacts >= ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+			cost > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+		)
+			return;
+		// A carried extraction's admission was proven by a fresh success earlier in this session.
+		if (extract !== undefined) ReflectApply(SetPrototypeAdd, genuine, [extract.admission]);
+		row.facts.push(
+			ObjectFreeze({
+				purpose: extract === undefined ? ("verify" as const) : ("extract" as const),
+				domain: seed.domain,
+				anchor: seed.anchor,
+				suite: seed.suite,
+				admission: extract?.admission,
+				admissionDigest: extract?.admissionDigest,
+				acl: extract?.acl,
+				key: seed.key,
+				format: seed.format,
+				signature: seed.signature,
+				result,
+			})
+		);
 		retainedBytes += cost;
 		retainedFacts++;
 	};
 	for (const seed of seeds) retainVerification(seed, false);
-	const reuse = <T>(purpose: Fact["purpose"], input: Input, run: () => T): T => {
+	// The original kernel's answer, compared with a carried one in debug mode.
+	const crossCheck = <T>(carried: T, run: () => T): T => {
+		if (!vertexCarryDebug()) return carried;
+		const fresh = run();
+		let same: boolean;
+		try {
+			same = sameBytes(encodeCanonical(carried), encodeCanonical(fresh));
+		} catch {
+			same = false;
+		}
+		if (!same) throw new TypeError("creator vertex fact carry diverged from the original kernel");
+		return carried;
+	};
+	// The row's own anchor differs from the expected one: the original kernel returns its
+	// not-authenticated failure before any key resolution or signature. Only an input the kernel's
+	// own closed-input snapshot accepts reaches that check; anything else runs the kernel.
+	const anchorMismatch = (input: AdmitReceivedVertexInput, row: Source): boolean => {
+		const anchor = isObject(row.parsed) ? Reflect.get(row.parsed, "anchor") : undefined;
+		if (typeof anchor !== "string" || typeof input.expectedAnchor !== "string" || anchor === input.expectedAnchor)
+			return false;
+		try {
+			if (ObjectGetPrototypeOf(input) !== ObjectPrototype) return false;
+			const keys = ReflectOwnKeys(input);
+			if (keys.length !== VERTEX_EXTRACT_INPUT_KEYS.length) return false;
+			for (const key of VERTEX_EXTRACT_INPUT_KEYS) {
+				const descriptor = ObjectGetOwnPropertyDescriptor(input, key);
+				if (descriptor === undefined || !descriptor.enumerable || !ObjectHasOwn(descriptor, "value")) return false;
+			}
+			const plainBytes = (bytes: unknown): boolean =>
+				bytes instanceof Uint8ArrayConstructor &&
+				bytes.buffer instanceof ArrayBuffer &&
+				(bytes.buffer as { resizable?: boolean }).resizable !== true;
+			return (
+				typeof input.domain === "string" &&
+				typeof input.suiteId === "string" &&
+				plainBytes(input.receivedCanonicalPreimageBytes) &&
+				input.receivedCanonicalPreimageBytes.byteLength > 0 &&
+				plainBytes(input.signature) &&
+				input.signature.byteLength === 64 &&
+				typeof input.resolveAuthorPublicKey === "function"
+			);
+		} catch {
+			return false;
+		}
+	};
+	const reuse = <T>(purpose: Fact["purpose"], input: Input, run: () => T, acl: object | undefined): T => {
 		const row = source(input.receivedCanonicalPreimageBytes);
 		const author = isObject(row?.parsed) ? Reflect.get(row.parsed, "author") : undefined;
 		if (row === undefined || typeof author !== "string") return run();
+		if (purpose === "extract" && anchorMismatch(input as AdmitReceivedVertexInput, row))
+			return crossCheck(VERTEX_NOT_AUTHENTICATED as unknown as T, run);
+		const signature = bytesToLowerHex(input.signature);
+		const admission =
+			purpose === "extract" && "preparedBlueprintAdmission" in input ? input.preparedBlueprintAdmission : undefined;
+		const digest = purpose === "extract" ? admissionDigest(admission) : undefined;
+		const sameAdmission = (fact: Fact): boolean =>
+			fact.admission === admission || (digest !== undefined && fact.admissionDigest === digest);
+		// The same genuine opened ACL snapshot: its resolution for this exact author is the fact's.
+		if (acl !== undefined)
+			for (const fact of row.facts) {
+				if (
+					fact.acl !== acl ||
+					fact.domain !== input.domain ||
+					fact.anchor !== input.expectedAnchor ||
+					fact.suite !== input.suiteId ||
+					fact.signature !== signature
+				)
+					continue;
+				if (fact.purpose === purpose && (purpose === "verify" || sameAdmission(fact))) {
+					return crossCheck(copyCanonicalForAdmittedView(fact.result) as T, run);
+				}
+			}
 		// Resolve the real key every time. A cached signature cannot confer ACL
 		// membership, nor cross an ABI, anchor, suite, key or signature boundary.
 		let resolved: ReturnType<Input["resolveAuthorPublicKey"]>;
 		try { resolved = input.resolveAuthorPublicKey(author); } catch { return run(); }
 		const key = resolved === undefined ? undefined : copyDetachedBytes(resolved.bytes);
-		const signature = bytesToLowerHex(input.signature);
 		if (resolved === undefined || key === undefined) return run();
 		// Resolving a key is an external boundary even though production resolvers
 		// are private. It must not change which bytes the successful fact proves.
 		if (!sameBytes(row.bytes, input.receivedCanonicalPreimageBytes)) return run();
-		const admission = purpose === "extract" && "preparedBlueprintAdmission" in input ? input.preparedBlueprintAdmission : undefined;
+		const keyHex = bytesToLowerHex(key);
 		for (const fact of row.facts) {
-			if (fact.domain !== input.domain || fact.anchor !== input.expectedAnchor || fact.suite !== input.suiteId ||
-				fact.format !== resolved.format || fact.key !== bytesToLowerHex(key) || fact.signature !== signature) continue;
-			if (fact.purpose === purpose && fact.admission === admission)
-				return copyCanonicalForAdmittedView(fact.result) as T;
+			if (
+				fact.domain !== input.domain ||
+				fact.anchor !== input.expectedAnchor ||
+				fact.suite !== input.suiteId ||
+				fact.format !== resolved.format ||
+				fact.key !== keyHex ||
+				fact.signature !== signature
+			)
+				continue;
+			if (fact.purpose === purpose && (purpose === "verify" || sameAdmission(fact))) {
+				const carried = copyCanonicalForAdmittedView(fact.result) as T;
+				return purpose === "verify" || fact.admission === admission ? carried : crossCheck(carried, run);
+			}
 			// A successful ORIGINAL extraction includes exact-byte signature and
 			// registered-syntax verification. Only that pure result is reusable
 			// under a fresh closed-ACL resolver. Never turn verify into admission,
 			// or reuse an admitted view across another prepared ABI.
 			if (purpose === "verify" && fact.purpose === "extract" && isObject(fact.result) && Reflect.get(fact.result, "ok") === true) {
 				const vertex = Reflect.get(fact.result, "vertex");
-				const digest = isObject(vertex) ? Reflect.get(vertex, "digest") : undefined;
-				if (digest instanceof Uint8ArrayConstructor && digest.byteLength === 32)
-					return {accepted: true, digest: new Uint8ArrayConstructor(digest)} as unknown as T;
+				const vertexDigest = isObject(vertex) ? Reflect.get(vertex, "digest") : undefined;
+				if (vertexDigest instanceof Uint8ArrayConstructor && vertexDigest.byteLength === 32)
+					return { accepted: true, digest: new Uint8ArrayConstructor(vertexDigest) } as unknown as T;
 			}
 		}
 		const result = run();
 		let after: ReturnType<Input["resolveAuthorPublicKey"]>;
 		try { after = input.resolveAuthorPublicKey(author); } catch { return result; }
+		// A fresh successful extraction proves its prepared admission genuine for this session.
+		if (purpose === "extract" && isObject(admission) && isObject(result) && Reflect.get(result, "ok") === true)
+			ReflectApply(SetPrototypeAdd, genuine, [admission]);
 		// The encoded size bounds only private parsed-fact retention. It is not
 		// a new proof carrier or a refund. Unrepresentable extra wrapper depth
 		// simply leaves this result uncached; original validation is unchanged.
@@ -10522,17 +10798,36 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 		if (after !== undefined && after.format === resolved.format && sameBytes(after.bytes, key) &&
 			sameBytes(row.bytes, input.receivedCanonicalPreimageBytes) && signature === bytesToLowerHex(input.signature) &&
 			retainedFacts < ISSUANCE_RETIREMENT_LIMITS.maxRows &&
-			key.byteLength * 2 + signature.length + resultBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
-			row.facts.push(ObjectFreeze({ purpose, domain: input.domain, anchor: input.expectedAnchor,
-				suite: input.suiteId, admission, key: bytesToLowerHex(key), format: resolved.format, signature,
-				result: copyCanonicalForAdmittedView(result) }));
+			key.byteLength * 2 + signature.length + resultBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+		) {
+			row.facts.push(
+				ObjectFreeze({
+					purpose,
+					domain: input.domain,
+					anchor: input.expectedAnchor,
+					suite: input.suiteId,
+					admission,
+					admissionDigest: purpose === "extract" ? admissionDigest(admission) : undefined,
+					acl,
+					key: keyHex,
+					format: resolved.format,
+					signature,
+					result: copyCanonicalForAdmittedView(result),
+				})
+			);
 			retainedFacts++;
 			retainedBytes += key.byteLength * 2 + signature.length + resultBytes;
 		}
 		return result;
 	};
 	return ObjectFreeze({
-		release: (): void => { released = true; ReflectApply(MapPrototypeClear, sources, []); retainedBytes = 0; retainedFacts = 0; },
+		release: (): void => {
+			released = true;
+			ReflectApply(MapPrototypeClear, sources, []);
+			ReflectApply(SetPrototypeClear, genuine, []);
+			retainedBytes = 0;
+			retainedFacts = 0;
+		},
 		retainVerification: (fact: RetainedCloseSignedAdmission): void => {
 			if (released) return;
 			retainVerification({bytes: fact.preimage, domain: fact.domain, anchor: fact.payload.provenance.anchorDigest,
@@ -10540,33 +10835,73 @@ function createCreatorCensusVertexFacts(seeds: readonly Readonly<{
 				signature: bytesToLowerHex(fact.signature), digest: fact.originalAdmitted.digest}, true);
 		},
 		forkVerification: (): CreatorCensusVertexFacts => {
-			const seeds: {bytes: Uint8Array; domain: string; anchor: string; suite: string;
-				key: string; format: string; signature: string; digest: Uint8Array}[] = [];
-			for (const [, row] of ReflectApply(MapPrototypeEntries, sources, []) as Iterable<[string, Source]>) {
-				if (!row.used) continue;
-				for (const fact of row.facts) {
-					if (!isObject(fact.result)) continue;
-					const vertex = fact.purpose === "extract" && Reflect.get(fact.result, "ok") === true
-						? Reflect.get(fact.result, "vertex") : undefined;
-					const digest = fact.purpose === "verify" && Reflect.get(fact.result, "accepted") === true
-						? Reflect.get(fact.result, "digest") : isObject(vertex) ? Reflect.get(vertex, "digest") : undefined;
-					if (!(digest instanceof Uint8ArrayConstructor) || digest.byteLength !== 32) continue;
-					seeds.push({bytes: row.bytes, domain: fact.domain, anchor: fact.anchor, suite: fact.suite,
-						key: fact.key, format: fact.format, signature: fact.signature, digest});
+			const forked: (typeof seeds)[number][] = [];
+			for (const [, bucket] of ReflectApply(MapPrototypeEntries, sources, []) as Iterable<[string, Source[]]>) {
+				for (const row of bucket) {
+					if (!row.used) continue;
+					for (const fact of row.facts) {
+						if (!isObject(fact.result)) continue;
+						const vertex =
+							fact.purpose === "extract" && Reflect.get(fact.result, "ok") === true
+								? Reflect.get(fact.result, "vertex")
+								: undefined;
+						const digest =
+							fact.purpose === "verify" && Reflect.get(fact.result, "accepted") === true
+								? Reflect.get(fact.result, "digest")
+								: isObject(vertex)
+									? Reflect.get(vertex, "digest")
+									: undefined;
+						if (!(digest instanceof Uint8ArrayConstructor) || digest.byteLength !== 32) continue;
+						const base = {
+							bytes: row.bytes,
+							domain: fact.domain,
+							anchor: fact.anchor,
+							suite: fact.suite,
+							key: fact.key,
+							format: fact.format,
+							signature: fact.signature,
+							digest,
+						};
+						forked.push(base);
+						// Row 156: a successful extraction under a proven admission also carries, detached.
+						if (fact.purpose === "extract" && fact.admissionDigest !== undefined && isObject(fact.admission))
+							forked.push({
+								...base,
+								extract: ObjectFreeze({
+									admission: fact.admission,
+									admissionDigest: fact.admissionDigest,
+									acl: fact.acl,
+									result: fact.result,
+								}),
+							});
+					}
 				}
 			}
 			// The new factory captures its own bytes/digests and applies the SAME
 			// finite caps. Saturation/release always falls back to real validation.
-			return createCreatorCensusVertexFacts(seeds);
+			return createCreatorCensusVertexFacts(forked);
 		},
 		decode: (bytes: Uint8Array): unknown => {
 			const row = source(bytes);
 			return row === undefined ? decodeCanonical(bytes) : copyCanonicalForAdmittedView(row.parsed, true);
 		},
-		extract: (input: AdmitReceivedVertexInput) => reuse("extract", input, () => extractAdmittedReceivedVertex(input)),
-		verify: (input: Parameters<typeof verifyReceivedVertex>[0]) => reuse("verify", input, () => verifyReceivedVertex(input)),
+		extract: (input: AdmitReceivedVertexInput, acl?: object) =>
+			reuse("extract", input, () => extractAdmittedReceivedVertex(input), acl),
+		verify: (input: Parameters<typeof verifyReceivedVertex>[0], acl?: object) =>
+			reuse("verify", input, () => verifyReceivedVertex(input), acl),
 	});
 }
+
+/** The kernel's closed extraction input keys (protocol-v3 ADMIT_RECEIVED_VERTEX_INPUT_KEYS). */
+const VERTEX_EXTRACT_INPUT_KEYS = [
+	"domain",
+	"expectedAnchor",
+	"preparedBlueprintAdmission",
+	"receivedCanonicalPreimageBytes",
+	"resolveAuthorPublicKey",
+	"signature",
+	"suiteId",
+] as const;
 
 function authenticateRecoveryVertex(
 	payload: PreparedV3LivePayload,
@@ -10576,10 +10911,18 @@ function authenticateRecoveryVertex(
 	vertexFacts?: CreatorCensusVertexFacts,
 	retained?: RetainedCloseSignedAdmissionCapture
 ): AuthenticatedRecoveryVertex | undefined {
-	const extracted = extractAuthorizedV3Vertex(payload, canonicalPreimageBytes, signature, (author) => {
-		return resolveV3AuthorizedAuthor(authorization, author);
-	}, vertexFacts, retained);
-	if (retained?.value !== undefined) retained.value = ObjectFreeze({...retained.value, authorization});
+	const extracted = extractAuthorizedV3Vertex(
+		payload,
+		canonicalPreimageBytes,
+		signature,
+		(author) => {
+			return resolveV3AuthorizedAuthor(authorization, author);
+		},
+		vertexFacts,
+		retained,
+		authorization.kind === "latched-acl" ? authorization.value : undefined
+	);
+	if (retained?.value !== undefined) retained.value = ObjectFreeze({ ...retained.value, authorization });
 	if (extracted === undefined || !extracted.ok) return undefined;
 	return authenticatedRecoveryVertex(extracted.vertex, canonicalPreimageBytes.byteLength);
 }
@@ -14807,14 +15150,20 @@ function authenticatedSettlementSourceRow(
 		) {
 			return undefined;
 		}
-		const verification = (vertexFacts?.verify ?? verifyReceivedVertex)({
+		const verifyInput = {
 			domain: V3_VERTEX_DOMAIN,
 			expectedAnchor: anchor,
 			receivedCanonicalPreimageBytes: canonicalPreimageBytes,
-			resolveAuthorPublicKey: (author) => resolveV3AuthorizedAuthor(authorization, author),
+			resolveAuthorPublicKey: (author: string): ReturnType<typeof resolveV3AuthorizedAuthor> =>
+				resolveV3AuthorizedAuthor(authorization, author),
 			signature,
 			suiteId,
-		});
+		};
+		// Row 156: this resolver is exactly resolveV3AuthorizedAuthor over the latched snapshot.
+		const verification =
+			vertexFacts === undefined
+				? verifyReceivedVertex(verifyInput)
+				: vertexFacts.verify(verifyInput, authorization.kind === "latched-acl" ? authorization.value : undefined);
 		if (
 			verification.digest === undefined ||
 			!verification.accepted ||
@@ -22488,10 +22837,20 @@ type ApplicationProjectionOrderMemo = Readonly<{
 	closeSize: number;
 	controlVertices: ReadonlySet<string>;
 	controlSize: number;
-	result: V3ApplicationProjectionOrderResult;
+	// The detached-order answer. An extended memo leaves it undefined (P3, row 184): it is materialized from
+	// `derived` only when a full reader asks, so an extension costs the appended vertices, not a copy of the order.
+	result: V3ApplicationProjectionOrderResult | undefined;
 	// For an order derived ok (delta program S5): the projected graph, the order without the anchor and
 	// each digest's position in it. Private to the memo; extended in place by extendApplicationProjectionOrder.
-	derived?: Readonly<{ projected: Map<string, EpochVertex>; digests: string[]; ranks: Map<string, number> }>;
+	// P3: one `derived` object is one derivation lineage. Inside it the order changes only by insertion (old
+	// digests keep their relative order), and `inserted` logs every inserted digest in insertion order.
+	derived?: Readonly<{
+		projected: Map<string, EpochVertex>;
+		digests: string[];
+		ranks: Map<string, number>;
+		inserted: string[];
+		order: Readonly<{ objectId: string; epoch: number; anchorDigest: string; controlDigests: readonly string[] }>;
+	}>;
 }>;
 const applicationProjectionOrderMemo = new WeakMap<V3PlaneRegistration, ApplicationProjectionOrderMemo>();
 
@@ -22515,9 +22874,8 @@ function extendApplicationProjectionOrder(
 	registration: V3PlaneRegistration,
 	memo: ApplicationProjectionOrderMemo
 ): ApplicationProjectionOrderMemo | undefined {
-	const derived = memo.derived,
-		result = memo.result;
-	if (derived === undefined || !result.ok) return undefined;
+	const derived = memo.derived;
+	if (derived === undefined) return undefined;
 	const index = registration.index,
 		source = registration.closeVertices,
 		controls = registration.controlVertices;
@@ -22585,13 +22943,14 @@ function extendApplicationProjectionOrder(
 		for (let position = at; position < order.length; position++)
 			ReflectApply(MapPrototypeSet, ranks, [order[position] as string, position]);
 		ReflectApply(MapPrototypeSet, projected, [digest, projectedVertex]);
+		derived.inserted.push(digest);
 	}
 	const extended: ApplicationProjectionOrderMemo = {
 		...memo,
 		graphVersion: registration.graphVersion,
 		indexSize: index.size,
 		closeSize: source.size,
-		result: ObjectFreeze({ ok: true, order: ObjectFreeze({ ...result.order, digests: ObjectFreeze([...order]) }) }),
+		result: undefined,
 	};
 	// Debug cross-check (`globalThis.__projectionOrderDeltaCheck`, a function): derive in full as well and
 	// report both; a difference refuses the read.
@@ -22602,8 +22961,8 @@ function extendApplicationProjectionOrder(
 			full !== undefined &&
 			full.order.digests.length === order.length &&
 			full.order.digests.every((digest, position) => digest === order[position]) &&
-			full.order.controlDigests.length === result.order.controlDigests.length &&
-			full.order.controlDigests.every((digest, position) => digest === result.order.controlDigests[position]);
+			full.order.controlDigests.length === derived.order.controlDigests.length &&
+			full.order.controlDigests.every((digest, position) => digest === derived.order.controlDigests[position]);
 		(check as (report: unknown) => void)({ equal, appended, size: order.length });
 		if (!equal) throw new Error("PROJECTION_ORDER_DELTA_DIVERGED");
 	}
@@ -22616,6 +22975,7 @@ function detachedApplicationProjectionOrder(
 ): V3ApplicationProjectionOrderResult {
 	if (!result.ok) return ObjectFreeze({ ...result });
 	const order = result.order;
+	noteRoomOrderWork("copied", order.digests.length + order.controlDigests.length);
 	return ObjectFreeze({
 		ok: true,
 		order: ObjectFreeze({
@@ -22652,58 +23012,167 @@ export function readV3ApplicationProjectionOrder(
 		// causality index. Those only grow (append, each with a graphVersion bump) or are replaced
 		// whole (a new index object); the memo key carries every one of them, so a hit proves the
 		// derivation inputs are the ones the memoized order was derived from.
-		const memo = applicationProjectionOrderMemo.get(registration);
-		if (
-			memo !== undefined &&
-			memo.payload === registration.payload &&
-			memo.graphVersion === registration.graphVersion &&
-			memo.index === registration.index &&
-			memo.indexSize === registration.index.size &&
-			memo.closeVertices === registration.closeVertices &&
-			memo.closeSize === registration.closeVertices.size &&
-			memo.controlVertices === registration.controlVertices &&
-			memo.controlSize === registration.controlVertices.size
-		)
-			return detachedApplicationProjectionOrder(memo.result);
-		const extended = memo === undefined ? undefined : extendApplicationProjectionOrder(registration, memo);
-		if (extended !== undefined) {
-			applicationProjectionOrderMemo.set(registration, extended);
-			return detachedApplicationProjectionOrder(extended.result);
-		}
-		const projection = deriveApplicationProjectionOrder(
-			registration.payload,
-			registration.closeVertices,
-			registration.controlVertices,
-			registration.index
-		);
-		const result: V3ApplicationProjectionOrderResult =
-			projection === undefined
-				? ObjectFreeze({ ok: false, kind: "graph-rejected", detail: "v3 application order graph is unavailable" })
-				: ObjectFreeze({ ok: true, order: projection.order });
-		const digests = projection === undefined ? undefined : [...projection.order.digests];
-		applicationProjectionOrderMemo.set(registration, {
-			...(projection === undefined || digests === undefined
-				? {}
-				: {
-						derived: {
-							projected: projection.vertices,
-							digests,
-							ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
-						},
-					}),
-			payload: registration.payload,
-			graphVersion: registration.graphVersion,
-			index: registration.index,
-			indexSize: registration.index.size,
-			closeVertices: registration.closeVertices,
-			closeSize: registration.closeVertices.size,
-			controlVertices: registration.controlVertices,
-			controlSize: registration.controlVertices.size,
-			result,
-		});
-		return detachedApplicationProjectionOrder(result);
+		const memo = currentApplicationProjectionOrderMemo(registration);
+		return detachedApplicationProjectionOrder(materializedApplicationProjectionOrder(registration, memo));
 	} catch {
 		return ObjectFreeze({ ok: false, kind: "malformed-input", detail: "v3 application order input is invalid" });
+	}
+}
+
+/**
+ * The memo of a plane's application order, brought current: a hit, an extension by the appended vertices, or a
+ * full derivation (a new lineage).
+ * @param registration - The plane.
+ * @returns The current memo.
+ */
+function currentApplicationProjectionOrderMemo(registration: V3PlaneRegistration): ApplicationProjectionOrderMemo {
+	const memo = applicationProjectionOrderMemo.get(registration);
+	if (
+		memo !== undefined &&
+		memo.payload === registration.payload &&
+		memo.graphVersion === registration.graphVersion &&
+		memo.index === registration.index &&
+		memo.indexSize === registration.index.size &&
+		memo.closeVertices === registration.closeVertices &&
+		memo.closeSize === registration.closeVertices.size &&
+		memo.controlVertices === registration.controlVertices &&
+		memo.controlSize === registration.controlVertices.size
+	)
+		return memo;
+	const extended = memo === undefined ? undefined : extendApplicationProjectionOrder(registration, memo);
+	if (extended !== undefined) {
+		applicationProjectionOrderMemo.set(registration, extended);
+		return extended;
+	}
+	const projection = deriveApplicationProjectionOrder(
+		registration.payload,
+		registration.closeVertices,
+		registration.controlVertices,
+		registration.index
+	);
+	const result: V3ApplicationProjectionOrderResult =
+		projection === undefined
+			? ObjectFreeze({ ok: false, kind: "graph-rejected", detail: "v3 application order graph is unavailable" })
+			: ObjectFreeze({ ok: true, order: projection.order });
+	const digests = projection === undefined ? undefined : [...projection.order.digests];
+	const derivedMemo: ApplicationProjectionOrderMemo = {
+		...(projection === undefined || digests === undefined
+			? {}
+			: {
+					derived: {
+						projected: projection.vertices,
+						digests,
+						ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
+						inserted: [],
+						order: ObjectFreeze({
+							objectId: projection.order.objectId,
+							epoch: projection.order.epoch,
+							anchorDigest: projection.order.anchorDigest,
+							controlDigests: projection.order.controlDigests,
+						}),
+					},
+				}),
+		payload: registration.payload,
+		graphVersion: registration.graphVersion,
+		index: registration.index,
+		indexSize: registration.index.size,
+		closeVertices: registration.closeVertices,
+		closeSize: registration.closeVertices.size,
+		controlVertices: registration.controlVertices,
+		controlSize: registration.controlVertices.size,
+		result,
+	};
+	applicationProjectionOrderMemo.set(registration, derivedMemo);
+	return derivedMemo;
+}
+
+/**
+ * The memo's detached-order answer, materialized from its lineage once (an extended memo defers it).
+ * @param registration - The plane whose current memo this is.
+ * @param memo - The current memo.
+ * @returns The order result.
+ */
+function materializedApplicationProjectionOrder(
+	registration: V3PlaneRegistration,
+	memo: ApplicationProjectionOrderMemo
+): V3ApplicationProjectionOrderResult {
+	if (memo.result !== undefined) return memo.result;
+	const derived = memo.derived as NonNullable<ApplicationProjectionOrderMemo["derived"]>;
+	const result: V3ApplicationProjectionOrderResult = ObjectFreeze({
+		ok: true,
+		order: ObjectFreeze({ ...derived.order, digests: ObjectFreeze([...derived.digests]) }),
+	});
+	applicationProjectionOrderMemo.set(registration, { ...memo, result });
+	return result;
+}
+
+/** An opaque position in one plane's order lineage: the lineage and how many insertions it had covered. */
+export type V3ApplicationProjectionOrderCursor = Readonly<{ readonly lineage: object; readonly inserted: number }>;
+
+/**
+ * P3 (row 184): what one plane's application order changed since a cursor, without copying the order.
+ * `continued` is true only when the cursor is in the current lineage: the order is then the cursor's order with
+ * exactly `inserted` inserted (old digests keep their relative order), and `rank` answers each digest's position
+ * in the current order. Otherwise the caller reads the whole order. `rank` and `isControl` read the plane's live
+ * tables: they are valid until the plane admits again, so a caller uses them synchronously.
+ */
+export type V3ApplicationProjectionOrderTailResult =
+	| Readonly<{
+			readonly ok: true;
+			readonly objectId: string;
+			readonly epoch: number;
+			readonly anchorDigest: string;
+			readonly cursor: V3ApplicationProjectionOrderCursor;
+			readonly continued: boolean;
+			readonly size: number;
+			readonly inserted: readonly string[];
+			rank(digest: string): number | undefined;
+			isControl(digest: string): boolean;
+	  }>
+	| Readonly<{ readonly ok: false }>;
+
+/**
+ * Reads what a plane's canonical application order changed since `since` (P3, row 184). A cursor from another
+ * lineage, or none, answers `continued: false` with no insertions; the caller then reads the whole order with
+ * readV3ApplicationProjectionOrder, under the cursor returned here.
+ * @param input - Exact capability-bearing request and the caller's cursor, if any.
+ * @returns The change since the cursor, or `ok: false` when the order is unavailable.
+ */
+export function readV3ApplicationProjectionOrderTail(
+	input: Readonly<{ readonly plane: V3PlaneHandle; readonly since: V3ApplicationProjectionOrderCursor | undefined }>
+): V3ApplicationProjectionOrderTailResult {
+	try {
+		const registration = v3HandleRegistrations.get(input.plane);
+		if (registration === undefined || !currentRegistration(registration)) return ObjectFreeze({ ok: false });
+		const memo = currentApplicationProjectionOrderMemo(registration);
+		const derived = memo.derived;
+		if (derived === undefined) return ObjectFreeze({ ok: false });
+		const since = input.since;
+		const continued =
+			since !== undefined &&
+			since.lineage === derived &&
+			NumberIsSafeInteger(since.inserted) &&
+			since.inserted >= 0 &&
+			since.inserted <= derived.inserted.length;
+		const ranks = derived.ranks,
+			controls = registration.controlVertices;
+		const inserted = continued ? derived.inserted.slice(since.inserted) : [];
+		noteRoomOrderWork("copied", inserted.length);
+		return ObjectFreeze({
+			ok: true,
+			objectId: derived.order.objectId,
+			epoch: derived.order.epoch,
+			anchorDigest: derived.order.anchorDigest,
+			cursor: ObjectFreeze({ lineage: derived, inserted: derived.inserted.length }),
+			continued,
+			size: derived.digests.length,
+			inserted: ObjectFreeze(inserted),
+			rank: (digest: string): number | undefined =>
+				ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
+			isControl: (digest: string): boolean => ReflectApply(SetPrototypeHas, controls, [digest]) as boolean,
+		});
+	} catch {
+		return ObjectFreeze({ ok: false });
 	}
 }
 
@@ -22926,6 +23395,7 @@ function stageClosedBlueprintEpoch(
 				// received close; model: member-received-close-pending-release.qnt).
 				registration.pendingIngress.clear();
 				registration.pendingIngressBytes = 0;
+				settlePendingIngressWaiters(registration);
 				return ObjectFreeze({ kind: "adopted" as const, ok: true as const, snapshot });
 			} catch {
 				return blueprintAdoptFailure("adopt-rejected", "v3 blueprint fold adoption was rejected");
@@ -26285,25 +26755,58 @@ async function runCreatorReceivedRecoveryMaintenance(registration: V3PlaneRegist
 			registration.operationAdmissionHalted && requestMatches();
 	let entered = false, accepting = false, finished = false;
 	let enteredGraph: Readonly<{version: number; index: V3PlaneRegistration["index"]}> | undefined;
-	const available = (): boolean => !finished && currentRegistration(registration) &&
-		registration.mode === "genesis-active" && registration.payload === payload && registration.authorization === authorization &&
-		authorization.kind === "latched-acl" && payload.trust.trust === trust && trust.currentEpoch >= 2 &&
-		registration.payload.input.store === owners[0] && registration.liveJournalStore === owners[1] &&
-		registration.issuanceStore === owners[2] && registration.terminalState === "active" && admissionStateCurrent() &&
-		registration.blueprintClosing === entered && (registration.receivedTransition === true) === entered &&
-		!registration.blueprintFolded && !registration.terminalTransitionQueued && !registration.terminalPublicationEntered &&
-		registration.terminalBarrier === undefined && !registration.retainedBootstrapHold && !registration.drainingPendingIngress &&
-		registration.displacedSource === displacedSource && registration.currentReplacementCustody === undefined &&
-		!preparedMigrationTargetFloors.has(registration) && registration.pendingIngress.size === 0 && registration.pendingIngressBytes === 0 &&
-		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) && registration.rebaseCursor === undefined &&
-		(enteredGraph === undefined || registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index);
+	// Every boundary term but the transient ingress ones (pending ingress held, its drain running).
+	const availableBesideIngress = (): boolean =>
+		!finished &&
+		currentRegistration(registration) &&
+		registration.mode === "genesis-active" &&
+		registration.payload === payload &&
+		registration.authorization === authorization &&
+		authorization.kind === "latched-acl" &&
+		payload.trust.trust === trust &&
+		trust.currentEpoch >= 2 &&
+		registration.payload.input.store === owners[0] &&
+		registration.liveJournalStore === owners[1] &&
+		registration.issuanceStore === owners[2] &&
+		registration.terminalState === "active" &&
+		admissionStateCurrent() &&
+		registration.blueprintClosing === entered &&
+		(registration.receivedTransition === true) === entered &&
+		!registration.blueprintFolded &&
+		!registration.terminalTransitionQueued &&
+		!registration.terminalPublicationEntered &&
+		registration.terminalBarrier === undefined &&
+		!registration.retainedBootstrapHold &&
+		registration.displacedSource === displacedSource &&
+		registration.currentReplacementCustody === undefined &&
+		!preparedMigrationTargetFloors.has(registration) &&
+		(registration.rebaseSnapshot === undefined || registration.rebaseSnapshot.length === 0) &&
+		registration.rebaseCursor === undefined &&
+		(enteredGraph === undefined ||
+			(registration.graphVersion === enteredGraph.version && registration.index === enteredGraph.index));
+	const available = (): boolean => availableBesideIngress() && pendingIngressSettled(registration);
+	// A deferrable lull deferred on the transient ingress terms alone leaves a wake, registered in this same
+	// synchronous turn, that fires once they clear (an orphan's parent admitted and drained). The room retries
+	// on it or on its backstop timer, whichever comes first; the retried step re-checks this whole boundary.
+	const noteBoundaryDeferral = (): void => {
+		if (!deferrable) return;
+		if (availableBesideIngress() && !pendingIngressSettled(registration))
+			recipientBoundaryIngressWakes.set(registration, waitPendingIngressSettled(registration));
+		else recipientBoundaryIngressWakes.delete(registration);
+	};
 	if (!available()) {
+		noteBoundaryDeferral();
 		if (deferrable) return "deferred";
 		throw new TypeError("creator recipient maintenance boundary is unavailable");
 	}
 	let deferred = false;
 	await enqueueRegistrationTask(registration, () => async () => {
-		if (deferrable && !available()) { finished = true; deferred = true; return; }
+		if (deferrable && !available()) {
+			noteBoundaryDeferral();
+			finished = true;
+			deferred = true;
+			return;
+		}
 		const lifetimes: CreatorSnapshotRecoveryCloseLifetime[] = [];
 		const pending: Promise<unknown>[] = [];
 		const track = <T>(task: Promise<T>): Promise<T> => {
@@ -26417,6 +26920,7 @@ function creatorCloseRegistration(
 					// member-received-close-pending-release.qnt).
 					registration.pendingIngress.clear();
 					registration.pendingIngressBytes = 0;
+					settlePendingIngressWaiters(registration);
 				}
 				return Promise.resolve(current);
 			});

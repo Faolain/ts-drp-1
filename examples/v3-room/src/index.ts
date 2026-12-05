@@ -61,6 +61,7 @@ export type {
 	V3RoomMigrationRehearsalInput,
 	V3RoomMigrationRehearsalReceipt,
 	V3RoomProjectionAuthority,
+	V3RoomProjectionFoldInput,
 	V3RoomProjectionInput,
 	V3RoomSession,
 	V3RoomSettlementStatus,

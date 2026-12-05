@@ -44,6 +44,23 @@ export interface CanvasProjectionInput {
 	readonly epoch: number;
 	readonly operations: readonly CanvasAcceptedOperation[];
 	readonly base?: Readonly<{ epoch: number; state: unknown }>;
+	/**
+	 * Optional: an empty ledger the projection records each applied operation's retry key in, so that
+	 * `continueAcceptedOperations` can continue this exact fold later.
+	 */
+	readonly retries?: CanvasRetryLedger;
+}
+
+/** The retry keys (`vertexDigest:operationIndex`) a fold has seen, with their exact {author, operation} bytes. */
+export type CanvasRetryLedger = Map<string, Uint8Array>;
+
+export interface CanvasContinuationInput {
+	readonly epoch: number;
+	/** The state a projection (or continuation) with the same epoch returned. */
+	readonly state: CanvasState;
+	readonly operations: readonly CanvasAcceptedOperation[];
+	/** That fold's ledger; the continuation extends it in place. */
+	readonly retries: CanvasRetryLedger;
 }
 
 export interface V3CanvasDescriptor {
@@ -55,6 +72,12 @@ export interface V3CanvasDescriptor {
 	canonicalStateBytes(state: unknown): Uint8Array;
 	restoreState(bytes: Uint8Array): CanvasState;
 	projectAcceptedOperations(input: CanvasProjectionInput): CanvasState;
+	/**
+	 * One left-fold step: `continueAcceptedOperations({ epoch, state: projectAcceptedOperations({ ..., operations: a,
+	 * retries }), operations: b, retries })` equals `projectAcceptedOperations({ ..., operations: [...a, ...b] })`, and
+	 * throws exactly where that projection would.
+	 */
+	continueAcceptedOperations(input: CanvasContinuationInput): CanvasState;
 }
 
 /**
@@ -79,23 +102,28 @@ export function createV3CanvasDescriptor(width: number, height: number): V3Canva
 			throw new TypeError("canvas snapshot is not canonical");
 		return state;
 	};
-	const projectAcceptedOperations = (input: CanvasProjectionInput): CanvasState => {
-		if (
-			!Number.isSafeInteger(input.epoch) ||
-			input.epoch < 0 ||
-			(input.epoch === 0 ? input.base !== undefined : input.base?.epoch !== input.epoch - 1)
-		)
-			throw new TypeError("canvas snapshot/current epoch boundary differs");
-		let state = kernel.captureState(input.base?.state ?? initialState);
-		if (state.width !== width || state.height !== height) throw new TypeError("canvas projection dimensions differ");
-		const seen = new Map<string, Uint8Array>();
-		for (const row of input.operations) {
+	/**
+	 * The projection's fold over `operations` from `initial`, recording retry keys in `seen`.
+	 * @param initial - The captured state the fold starts from.
+	 * @param epoch - The epoch every operation must carry.
+	 * @param operations - Authenticated operations in the room's order.
+	 * @param seen - The fold's retry ledger so far.
+	 * @returns The folded state.
+	 */
+	const applyOperations = (
+		initial: CanvasState,
+		epoch: number,
+		operations: readonly CanvasAcceptedOperation[],
+		seen: CanvasRetryLedger
+	): CanvasState => {
+		let state = initial;
+		for (const row of operations) {
 			if (
 				typeof row.vertexDigest !== "string" ||
 				!/^[0-9a-f]{64}$/u.test(row.vertexDigest) ||
 				typeof row.author !== "string" ||
 				!/^[0-9a-f]{64}$/u.test(row.author) ||
-				row.epoch !== input.epoch ||
+				row.epoch !== epoch ||
 				!Number.isSafeInteger(row.operationIndex) ||
 				row.operationIndex < 0
 			)
@@ -114,6 +142,26 @@ export function createV3CanvasDescriptor(width: number, height: number): V3Canva
 		}
 		return state;
 	};
+	const projectAcceptedOperations = (input: CanvasProjectionInput): CanvasState => {
+		if (
+			!Number.isSafeInteger(input.epoch) ||
+			input.epoch < 0 ||
+			(input.epoch === 0 ? input.base !== undefined : input.base?.epoch !== input.epoch - 1)
+		)
+			throw new TypeError("canvas snapshot/current epoch boundary differs");
+		const state = kernel.captureState(input.base?.state ?? initialState);
+		if (state.width !== width || state.height !== height) throw new TypeError("canvas projection dimensions differ");
+		const retries = input.retries ?? new Map<string, Uint8Array>();
+		if (!(retries instanceof Map) || retries.size !== 0) throw new TypeError("canvas retry ledger must start empty");
+		return applyOperations(state, input.epoch, input.operations, retries);
+	};
+	const continueAcceptedOperations = (input: CanvasContinuationInput): CanvasState => {
+		if (!Number.isSafeInteger(input.epoch) || input.epoch < 0) throw new TypeError("canvas continuation epoch differs");
+		if (!(input.retries instanceof Map)) throw new TypeError("canvas retry ledger is invalid");
+		const state = kernel.captureState(input.state);
+		if (state.width !== width || state.height !== height) throw new TypeError("canvas projection dimensions differ");
+		return applyOperations(state, input.epoch, input.operations, input.retries);
+	};
 	return Object.freeze({
 		artifactId: blueprint.artifactId,
 		initialState,
@@ -123,5 +171,6 @@ export function createV3CanvasDescriptor(width: number, height: number): V3Canva
 		canonicalStateBytes,
 		restoreState,
 		projectAcceptedOperations,
+		continueAcceptedOperations,
 	});
 }

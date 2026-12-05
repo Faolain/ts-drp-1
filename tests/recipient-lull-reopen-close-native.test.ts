@@ -698,3 +698,87 @@ it("a recipient lull queues behind a read turn holding its native AHE custody in
 	await deliverEpoch(fixture, recipient, 2);
 	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
 }, 900_000);
+
+// fix/lull-ingress-wake (model packages/node/formal/recipient-lull-ingress-wake.qnt). Measured at every member
+// round change (legs ldef-a1/a2): a child row queued ahead of its re-delivered parents is held in pending
+// ingress when the next lull step is admitted, so that step defers on exactly that boundary term; the
+// orphan drains ~50 ms later, but the lull waited the 500 ms retry timer. A step deferred on pending ingress
+// alone now wakes once that ingress drains (the timer kept as backstop). The bound is far below the timer.
+const LULL_WAKE_BOUND_MS = 100;
+type ProofEvent = { kind: string; answer?: string; at?: number; epoch?: number | null; settled?: boolean };
+
+it("a recipient lull step deferred on an orphan at its boundary runs once the orphan's parent drains, not after the retry timer", async () => {
+	const fixture = await lullFixture();
+	const creator = await fixture.open("creator", fixture.creator);
+	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
+	for (let epoch = 0; epoch < EPOCHS - 1; epoch++) await rollover(fixture, creator, recipient, epoch);
+	// The last rollover up to the creator's lull (the recipient's lull is due from the third rollover on).
+	const epoch = EPOCHS - 1;
+	await creator.room.issue(paint(`paint-${epoch}-a`, [1, 2, 3]));
+	await creator.room.issue(paint(`paint-${epoch}-b`, [3, 2, 1]));
+	await deliverEpoch(fixture, recipient, epoch);
+	expect(await creator.room.sealEpoch()).toMatchObject({ ok: true, epoch, successorEpoch: epoch + 1 });
+	await creator.room.adoptCreatorSuccessor();
+	const transfer = await delivery(fixture, creator);
+	Reflect.set(recipient.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers });
+	await creator.room.maintainRecoveryPool();
+	// Two creator moves of the new epoch: the child arrives first and alone, as when its parent was dropped
+	// at the install's closing gate and is re-delivered behind it.
+	await creator.room.issue(paint("orphan-parent", [5, 5, 5]));
+	await creator.room.issue(paint("orphan-child", [6, 6, 6]));
+	const [parent, child] = (await fixture.issued()).slice(-2).map((row) => row.envelope);
+	const childDigest = hex(required(child).digest);
+	const events: ProofEvent[] = [];
+	const previous: unknown = Reflect.get(globalThis, "__warmProofEvent");
+	Reflect.set(globalThis, "__warmProofEvent", (event: ProofEvent) => {
+		events.push(event);
+		if (typeof previous === "function") Reflect.apply(previous, undefined, [event]);
+	});
+	const until = async <T>(find: () => T | undefined, timeoutMs: number, what: string): Promise<T> => {
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const found = find();
+			if (found !== undefined) return found;
+			if (Date.now() > deadline) throw new TypeError(`LULL_WAKE_TIMEOUT_${what}`);
+			await new Promise((resolve) => setTimeout(resolve, 2));
+		}
+	};
+	try {
+		recipient.inject([required(child)], 1);
+		// The child is authenticated and held in pending ingress for its missing parent.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(recipient.hasAccepted(childDigest), "the child waits for its parent").toBe(false);
+		const deferred = await recipient.room.maintainRecoveryPool();
+		expect(deferred, "the lull step finds the orphan at its boundary").toEqual({ kind: "deferred", reason: "busy" });
+		const steps = events.filter((event) => event.kind === "recipient-lull-step");
+		expect(
+			steps.map((event) => event.answer),
+			"one step ran and deferred"
+		).toEqual(["start", "deferred"]);
+		const from = events.length;
+		await recipient.receive([required(parent)], childDigest);
+		const drained = performance.now();
+		const retried = await until(
+			() => events.slice(from).find((event) => event.kind === "recipient-lull-step" && event.answer === "start"),
+			10_000,
+			"RETRIED_STEP"
+		);
+		expect(
+			required(retried.at) - drained,
+			`the retried lull step starts within ${LULL_WAKE_BOUND_MS} ms of the orphan draining, not after the retry timer`
+		).toBeLessThan(LULL_WAKE_BOUND_MS);
+		const settle = await until(
+			() =>
+				events
+					.slice(from)
+					.find((event) => event.kind === "recipient-lull-turnover-settle" && event.epoch === epoch + 1),
+			120_000,
+			"SETTLE"
+		);
+		expect(settle.settled, "the woken lull settles its turnover").toBe(true);
+		expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
+	} finally {
+		Reflect.set(globalThis, "__warmProofEvent", previous);
+	}
+}, 900_000);
