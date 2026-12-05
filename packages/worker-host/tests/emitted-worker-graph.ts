@@ -10,6 +10,8 @@ const MAX_EMITTED_BYTES = 4 * 1024 * 1024;
 const APPROVED_BARE_IMPORTS = new Set([
 	"@ts-drp/canonical",
 	"@ts-drp/compaction",
+	"@ts-drp/compaction/ct-merkle",
+	"@ts-drp/compaction/linearize",
 	"@ts-drp/worker-host",
 	"@ts-drp/worker-host/host",
 	"@ts-drp/worker-host/worker",

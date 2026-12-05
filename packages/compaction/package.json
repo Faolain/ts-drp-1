@@ -19,6 +19,14 @@
 			"types": "./dist/src/index.d.ts",
 			"import": "./dist/src/index.js"
 		},
+		"./ct-merkle": {
+			"types": "./dist/src/ct-merkle.d.ts",
+			"import": "./dist/src/ct-merkle.js"
+		},
+		"./linearize": {
+			"types": "./dist/src/linearize.d.ts",
+			"import": "./dist/src/linearize.js"
+		},
 		"./blueprint-fold": {
 			"types": "./dist/src/blueprint-fold.d.ts",
 			"import": "./dist/src/blueprint-fold.js"

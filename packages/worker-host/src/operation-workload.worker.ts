@@ -1,5 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
-import { CompactMerkleAccumulator, type EpochVertex, topologicalOrder } from "@ts-drp/compaction";
+import type { EpochVertex } from "@ts-drp/compaction";
+import { CompactMerkleAccumulator } from "@ts-drp/compaction/ct-merkle";
+import { topologicalOrder } from "@ts-drp/compaction/linearize";
 import { executeBounded } from "@ts-drp/worker-host";
 import { serveWorkerTasks } from "@ts-drp/worker-host/worker";
 
