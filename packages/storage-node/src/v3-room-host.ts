@@ -88,7 +88,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			const { filename: primaryFilename, initialization } = storeOptions(name, "issuance");
 			return createNodeDurableIssuanceStore({ primaryFilename, initialization });
 		},
-		// Durability E (row 190): the journal lives in the durable worker, so its FULL commits (and
+		// Durability E (row 200): the journal lives in the durable worker, so its FULL commits (and
 		// their fsyncs) never block this thread; an append still resolves only once durable.
 		openJournal: async (name: string) => {
 			const { filename: primaryFilename, initialization } = storeOptions(name, "journal");

@@ -20,7 +20,7 @@ import {
 } from "../src/test-instrumentation.js";
 import { createNodeV3RoomStorageHost } from "../src/v3-room-host.js";
 
-// Durability E, decision row 190 (approved by the owner 2026-12-04 (durability E; B and D under standing
+// Durability E, decision row 200 (approved by the owner 2026-12-04 (durability E; B and D under standing
 // rule #28)). The room host's live journal lives in the durable worker: its synchronous FULL commits, and
 // their fsyncs, run off the JS thread, and an append still resolves only once its COMMIT returned
 // (durable). Model: packages/storage-node/formal/durable-off-thread.qnt (ackedDurable, noDoubleIssue,

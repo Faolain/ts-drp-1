@@ -1,5 +1,5 @@
 /**
- * The durable host's wire protocol (durability E, decision row 190).
+ * The durable host's wire protocol (durability E, decision row 200).
  *
  * One worker thread per process owns every durable SQLite connection the host opens, so each
  * synchronous FULL commit (and its fsync) runs off the JS thread. The JS thread posts one message
@@ -20,7 +20,7 @@ export const DURABLE_HOST_PROTOCOL = 2;
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
 
-/** Store families the worker can open (row 190: the live journal; later slices add the rest). */
+/** Store families the worker can open (row 200: the live journal; later slices add the rest). */
 export type DurableFamily = "journal";
 
 /** Fault points the test seam may arm (never armed unless the host enabled test controls). */

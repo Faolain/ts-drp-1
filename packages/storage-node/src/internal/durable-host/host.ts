@@ -1,5 +1,5 @@
 /**
- * The durable host, JS-thread side (durability E, decision row 190).
+ * The durable host, JS-thread side (durability E, decision row 200).
  *
  * A store opened through the host lives in the durable worker; the JS thread holds a mirror of its
  * frozen facade whose methods post one message each and resolve with the worker's reply, so the
@@ -214,7 +214,7 @@ class DurableHost {
 	testControls = false;
 	/**
 	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
-	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 190). */
+	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 200). */
 	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0 };
 	private nextId = 1;
 	private inFlight = 0;

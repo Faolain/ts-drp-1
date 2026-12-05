@@ -37,7 +37,7 @@
 //   journalUnique     - no move holds two journal rows (no double apply).
 //   noLostCloseFailure - a native close failure is never reported as a clean close (rule C1).
 //   closeJoins        - a clean close is observed only after every earlier journal operation replied.
-//   reservedExcludes  - (S1, row 190) a read reservation is a worker capability: its native writer lock
+//   reservedExcludes  - (S1, row 200) a read reservation is a worker capability: its native writer lock
 //                       lives on the worker's connection, and a successful check() proves no foreign
 //                       writer committed since acquire. The JS thread holds only a session-scoped id; a
 //                       dead session's capability is poisoned locally and never answers.

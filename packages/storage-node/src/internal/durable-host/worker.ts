@@ -1,5 +1,5 @@
 /**
- * The durable worker (durability E, decision row 190): the one thread per process that owns every
+ * The durable worker (durability E, decision row 200): the one thread per process that owns every
  * SQLite connection the durable host opens, so a synchronous FULL commit and its fsync never run on
  * the JS thread.
  *

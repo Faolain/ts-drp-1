@@ -32,7 +32,7 @@ import {
 	faultDurableWorkerSql,
 } from "../packages/storage-node/src/test-instrumentation.js";
 
-// Durability E (row 190): the live journal runs in the durable worker; this file faults its statements there.
+// Durability E (row 200): the live journal runs in the durable worker; this file faults its statements there.
 enableDurableHostTestControls();
 
 const planes = vi.hoisted(() => new Map<string, V3LiveModule.V3PlaneHandle>());
@@ -730,7 +730,7 @@ it("a failed suffix capture preserves only the prior validated prefix", async ()
 		const prefixBytes = sender.census().retainedReplayPrefixBytes;
 		expect(sender.census().retainedReplayPrefixRows).toBe(2);
 		await place(sender.creator, "new-suffix", 2, 10);
-		// The live journal runs in the durable worker (row 190): the same statement fault, armed there.
+		// The live journal runs in the durable worker (row 200): the same statement fault, armed there.
 		let failed = false;
 		await faultDurableWorkerSql(
 			{

@@ -6,7 +6,7 @@ import {
 	observeDurableWorkerSql,
 } from "../packages/storage-node/src/test-instrumentation.js";
 
-// Durability E (row 190): the live journal runs in the durable worker. Its statements reach the same counters as the
+// Durability E (row 200): the live journal runs in the durable worker. Its statements reach the same counters as the
 // JS thread's (the issuance store's) through the worker's statement observer, in the order the worker made them and
 // each before its operation's reply; worker connections are counted as stable per-connection stand-ins.
 

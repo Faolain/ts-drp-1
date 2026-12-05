@@ -12070,7 +12070,7 @@
 								"reservedExcludes"
 							],
 							"maxSteps": 25,
-							"claim": "S1 (row 190): a read reservation's check() answered on the JS thread from its capability id instead of the worker's native check: after a worker death released the lock, a foreign write lands under a held reservation"
+							"claim": "S1 (row 200): a read reservation's check() answered on the JS thread from its capability id instead of the worker's native check: after a worker death released the lock, a foreign write lands under a held reservation"
 						},
 						{
 							"kind": "verify",

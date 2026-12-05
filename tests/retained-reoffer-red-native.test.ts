@@ -33,7 +33,7 @@ import { ingressWarnings, openAll, type OpenedPeer, place } from "./fixtures/tra
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { observeV3RetainedCoverLookups } from "../packages/node/src/v3-live.js";
 
-// Durability E (row 190): the live journal runs in the durable worker; installSqliteCountSeams also counts the
+// Durability E (row 200): the live journal runs in the durable worker; installSqliteCountSeams also counts the
 // worker's statements, each attributed (callSite) to the JS stack of the journal call it ran under.
 
 const { warnings } = vi.hoisted(() => {

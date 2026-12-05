@@ -24,7 +24,7 @@ import {
 	observeDurableWorkerSql,
 } from "../../../packages/storage-node/src/test-instrumentation.js";
 
-// Durability E (row 190): the live journal's statements run in the durable worker. A test that counts statements
+// Durability E (row 200): the live journal's statements run in the durable worker. A test that counts statements
 // spawns its worker with test controls (here, at import, before any store opens), and the seams below also count
 // the worker's statements, reported by the worker with the JS stack of the call they ran under (callSite reads it).
 enableDurableHostTestControls();

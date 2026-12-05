@@ -23,7 +23,7 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 
 import { takeDurableWorkerCommit, watchDurableWorkerCommits } from "../packages/storage-node/src/test-instrumentation.js";
 
-// Durability E (row 190): the creator's live journal commits on the durable worker. Its commits reach the commit
+// Durability E (row 200): the creator's live journal commits on the durable worker. Its commits reach the commit
 // hook through the worker's commit watch (the worker pauses right after each COMMIT until the hook ran on this
 // thread), and this thread's hook takes any paused worker commit before it runs a statement, so k counts the
 // same creator commits, in their true order, and the kill lands right after the k-th whichever thread ran it.

@@ -9,7 +9,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { createNodeV3RoomStorageHost } from "../src/v3-room-host.js";
 
-// Durability E, decision row 190 (approved by the owner 2026-12-04 (durability E; B and D under standing
+// Durability E, decision row 200 (approved by the owner 2026-12-04 (durability E; B and D under standing
 // rule #28)). RED: the room host's live journal runs its native transactions on the JS thread, so a commit
 // (and its fsync) or a native lock wait blocks the event loop. Only public package surfaces are used, so
 // this file runs unchanged on the base (cand/int7-c8), where both tests fail, and on the slice, where the
@@ -47,7 +47,7 @@ function committedRows(filename: string): number {
 	}
 }
 
-describe("RED (row 190): the room host's journal never runs a native transaction on the JS thread", () => {
+describe("RED (row 200): the room host's journal never runs a native transaction on the JS thread", () => {
 	test("an append has not committed when the call returns (the commit runs elsewhere); it has once it resolves", async () => {
 		const { journal, file } = await roomJournal("visibility");
 		expect(committedRows(file)).toBe(0);

@@ -3962,7 +3962,7 @@ interface RecoveryCloseHoldFacts {
 	/** Cross-object native exclusions survive target writes until the parent joins. */
 	releaseSourceDependencies?(): Promise<void>;
 	/** A view of the native reservation the hold's source dependencies already hold for `owner`, if any
-	 * (durability E row 190: a nested need borrows the hold, never acquires the same store again). */
+	 * (durability E row 200: a nested need borrows the hold, never acquires the same store again). */
 	borrowSourceDependency?(owner: object): Promise<NativeReadReservation | undefined>;
 	check(): Promise<void>;
 	/** Enrolls this hold's actually acquired target issuance exclusion. */
@@ -4531,7 +4531,7 @@ function resolveRecoveryCloseHold(
 								? facts.context.payload.input.settlementFloor
 								: undefined;
 				if (nativeOwner === undefined) throw new TypeError("replacement native borrow role is unavailable");
-				// Row 190: a store the hold's source dependencies already hold is borrowed from them; acquiring it
+				// Row 200: a store the hold's source dependencies already hold is borrowed from them; acquiring it
 				// again would wait behind this very hold (the base's owner slot refused it at once).
 				return (await facts.replacementCustody?.borrow(nativeOwner)) ?? (await facts.borrowSourceDependency?.(nativeOwner));
 			});
@@ -12177,7 +12177,7 @@ async function acquireCreatorDisplacedSourceDependencies(
 	if (!parsed.ok) throw new TypeError("migration source object is invalid");
 	const floorScope = ObjectFreeze({ objectId, pinnedGenesisAnchorDigest: source.pinnedGenesisAnchorDigest });
 	const reservations: NativeReadReservation[] = [];
-	// The reservation held for each native owner, which a nested need of the same hold borrows (row 190).
+	// The reservation held for each native owner, which a nested need of the same hold borrows (row 200).
 	const byOwner = new Map<object, NativeReadReservation>();
 	let reader: AheBoundedActiveRead | undefined,
 		released = false;
