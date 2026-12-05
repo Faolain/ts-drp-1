@@ -27,13 +27,25 @@
 //                    in between).
 //   keepsDeparted  - an author whose last message leaves keeps its (zero) entry in the account's author map, so the map
 //                    grows with every author the room ever saw (violates authorsBounded).
+//   scanEntries    - the checkpoint allowance check sums every identity reserved so far in the checkpoint (pending or
+//                    committed) on each reservation: work grows within the checkpoint (violates workBounded).
+//   staleCharge    - the carried per-author checkpoint charge is not reduced when a released reservation's identity
+//                    leaves the checkpoint's entries, so the author is refused below its allowance (violates
+//                    chargeEqualsFull).
+//
+// Checkpoint charge (item 2): every identity reserved in the checkpoint (pending or committed) is an entry (key ->
+// size, owners, committed); an entry is removed when its last owner releases it uncommitted. Each author's charge is
+// the sum of its entries' sizes; the fix carries it per author (q1, q2), moved when an entry is created or removed,
+// and decides the allowance from the carried charge plus the reservation's new identity.
 //
 // Invariants (carried monitors, set at the step):
 //   joinedEqualsFull  - every reservation's joined total and charges equal their full recomputation;
 //   accountEqualsFull - the committed account equals the full recomputation of the committed window;
 //   workBounded       - a reservation checks only its own new row;
 //   authorsBounded    - the account's author map (k1, k2: whether each author has an entry) holds exactly the authors
-//                       with a message in the window, in every joined and committed account.
+//                       with a message in the window, in every joined and committed account;
+//   chargeEqualsFull  - each author's carried checkpoint charge equals the sum of its entries, and every allowance
+//                       decision equals the decision from that sum.
 module chatSharesAdmissionDelta {
   pure val POS = Set(1, 2, 3, 4, 5)
   pure val AUTHORS = Set(1, 2)
@@ -42,6 +54,7 @@ module chatSharesAdmissionDelta {
   pure val SLOTS = Set(1, 2)
   pure val KEYS = Set(11, 12, 21, 22)
   pure val BUDGET = 4
+  pure val ALLOW = 3
   pure val EMPTY: int -> int = POS.mapBy(_ => 0)
 
   pure def slotSz(sz: int -> int, n: int, i: int): int = if (i <= n) sz.get(i) else 0
@@ -59,6 +72,11 @@ module chatSharesAdmissionDelta {
     if (sameAt(au, id, n, a, d, 1)) 1 else if (sameAt(au, id, n, a, d, 2)) 2 else if (sameAt(au, id, n, a, d, 3)) 3
     else if (sameAt(au, id, n, a, d, 4)) 4 else if (sameAt(au, id, n, a, d, 5)) 5 else 0
   pure def keyOf(a: int, d: int): int = a * 10 + d
+  // An author's checkpoint charge recomputed from the entries.
+  pure def entrySz(on: int -> bool, es: int -> int, k: int): int = if (on.get(k)) es.get(k) else 0
+  pure def fullQ(on: int -> bool, es: int -> int, a: int): int = entrySz(on, es, keyOf(a, 1)) + entrySz(on, es, keyOf(a, 2))
+  pure def entryCount(on: int -> bool): int =
+    (if (on.get(11)) 1 else 0) + (if (on.get(12)) 1 else 0) + (if (on.get(21)) 1 else 0) + (if (on.get(22)) 1 else 0)
 
   // A joined window: true sizes (sz), the memo's sizes (ms), the delta path's account (t, h1, h2) and the full path's
   // total (tf); bad records a reclaim decision on which the two paths differ.
@@ -109,26 +127,38 @@ module chatSharesAdmissionDelta {
   var pT: int -> int
   var p1: int -> int
   var p2: int -> int
-  var lastOp: int           // 1 reserved, 2 refused, 3 committed, 4 released
+  // The checkpoint's entries (by identity key) and the carried per-author checkpoint charges.
+  var eOn: int -> bool
+  var eSz: int -> int
+  var eOw: int -> int
+  var eCm: int -> bool
+  var q1: int
+  var q2: int
+  var lastOp: int           // 1 reserved, 2 refused, 3 committed, 4 released, 5 refused at the allowance
   var lastEvicted: bool
   var joinBad: bool
   var accBad: bool
   var workBad: bool
   var authBad: bool
-  var anyBad: bool          // the four monitors' disjunction: safety is one invariant (one Apalache check per state)
+  var chgBad: bool
+  var anyBad: bool          // the five monitors' disjunction: safety is one invariant (one Apalache check per state)
 
   action initWith(m: str): bool = all {
     mode' = m, cau' = EMPTY, cid' = EMPTY, csz' = EMPTY, cms' = EMPTY, cn' = 0, ct' = 0, c1' = 0, c2' = 0,
     ck1' = false, ck2' = false, byId' = KEYS.mapBy(_ => -1), pOn' = SLOTS.mapBy(_ => false), pAu' = SLOTS.mapBy(_ => 0), pId' = SLOTS.mapBy(_ => 0),
     pSz' = SLOTS.mapBy(_ => 0), pT' = SLOTS.mapBy(_ => 0), p1' = SLOTS.mapBy(_ => 0), p2' = SLOTS.mapBy(_ => 0),
+    eOn' = KEYS.mapBy(_ => false), eSz' = KEYS.mapBy(_ => 0), eOw' = KEYS.mapBy(_ => 0), eCm' = KEYS.mapBy(_ => false),
+    q1' = 0, q2' = 0,
     lastOp' = 0, lastEvicted' = false, joinBad' = false, accBad' = false, workBad' = false, authBad' = false,
-    anyBad' = false,
+    chgBad' = false, anyBad' = false,
   }
   action init = initWith("fix")
   action initFull = initWith("full")
   action initStaleMemo = initWith("staleMemo")
   action initSkippedRecheck = initWith("skippedRecheck")
   action initKeepsDeparted = initWith("keepsDeparted")
+  action initScanEntries = initWith("scanEntries")
+  action initStaleCharge = initWith("staleCharge")
 
   // The joined window of the committed state plus message (a, d, z), before reclaim. The new row is measured; under
   // staleMemo an identity the memo remembers is taken as proved with the remembered size.
@@ -162,17 +192,35 @@ module chatSharesAdmissionDelta {
     nondet j0 = Set(joinedOf(mode, byId, cau, cid, csz, cms, cn, ct, c1, c2, ck1, ck2, a, d, z)).oneOf()
     nondet j1 = Set(evict(j0, keep)).oneOf()
     nondet j2 = Set(evict(j1, keep)).oneOf()
-    val checks = 1 + (if (mode == "full") cn else 0)
+    // The allowance: the author's carried checkpoint charge plus the reservation's identity if it is new to the
+    // checkpoint (scanEntries sums the entries instead, reading every one).
+    val key = keyOf(a, d)
+    val adds = if (eOn.get(key)) 0 else z
+    val carried = if (a == 1) q1 else q2
+    val summed = fullQ(eOn, eSz, a)
+    val used = if (mode == "scanEntries") summed else carried
+    val overAllowance = not(refuse) and used + adds > ALLOW
+    val decisionBad = not(refuse) and (used + adds > ALLOW) != (summed + adds > ALLOW)
+    val admit = not(refuse) and not(overAllowance)
+    val checks = 1 + (if (mode == "full") cn else 0) + (if (mode == "scanEntries") entryCount(eOn) else 0)
+    // An admitted reservation owns its identity's entry, creating it (and charging the author) if new.
+    nondet nOn = Set(if (admit) eOn.set(key, true) else eOn).oneOf()
+    nondet nSz = Set(if (admit and not(eOn.get(key))) eSz.set(key, z) else eSz).oneOf()
+    nondet nq1 = Set(if (admit and a == 1) q1 + adds else q1).oneOf()
+    nondet nq2 = Set(if (admit and a == 2) q2 + adds else q2).oneOf()
+    val chargeOk = nq1 == fullQ(nOn, nSz, 1) and nq2 == fullQ(nOn, nSz, 2) and not(decisionBad)
     all {
       not(pOn.get(p)), cn < 5,
-      pOn' = if (refuse) pOn else pOn.set(p, true),
+      pOn' = if (admit) pOn.set(p, true) else pOn,
       pAu' = pAu.set(p, a), pId' = pId.set(p, d), pSz' = pSz.set(p, z),
       pT' = pT.set(p, j2.t), p1' = p1.set(p, j2.h1), p2' = p2.set(p, j2.h2),
-      lastOp' = if (refuse) 2 else 1, lastEvicted' = false,
-      joinBad' = (joinBad or (not(refuse) and not(exactJ(j2)))),
-      workBad' = (workBad or (not(refuse) and checks > 1)),
-      authBad' = (authBad or (not(refuse) and not(authorsJ(j2)))),
-      anyBad' = (anyBad or (not(refuse) and (not(exactJ(j2)) or checks > 1 or not(authorsJ(j2))))),
+      eOn' = nOn, eSz' = nSz, eOw' = if (admit) eOw.set(key, eOw.get(key) + 1) else eOw, eCm' = eCm, q1' = nq1, q2' = nq2,
+      lastOp' = if (refuse) 2 else if (overAllowance) 5 else 1, lastEvicted' = false,
+      joinBad' = (joinBad or (admit and not(exactJ(j2)))),
+      workBad' = (workBad or (admit and checks > 1)),
+      authBad' = (authBad or (admit and not(authorsJ(j2)))),
+      chgBad' = (chgBad or not(chargeOk)),
+      anyBad' = (anyBad or (admit and (not(exactJ(j2)) or checks > 1 or not(authorsJ(j2)))) or not(chargeOk)),
       mode' = mode, cau' = cau, cid' = cid, csz' = csz, cms' = cms, cn' = cn, ct' = ct, c1' = c1, c2' = c2, ck1' = ck1,
       ck2' = ck2, byId' = byId, accBad' = accBad,
     }
@@ -204,6 +252,7 @@ module chatSharesAdmissionDelta {
         else if (4 <= j2.n and keyOf(j2.au.get(4), j2.id.get(4)) == k) j2.ms.get(4)
         else if (5 <= j2.n and keyOf(j2.au.get(5), j2.id.get(5)) == k) j2.ms.get(5) else byId.get(k)),
       pOn' = pOn.set(p, false),
+      eOn' = eOn, eSz' = eSz, eOw' = eOw, eCm' = eCm.set(keyOf(a, d), true), q1' = q1, q2' = q2, chgBad' = chgBad,
       lastOp' = 3, lastEvicted' = j2.n <= cn,
       accBad' = (accBad or not(exactAcc)),
       authBad' = (authBad or not(authorsJ(j2))),
@@ -212,12 +261,28 @@ module chatSharesAdmissionDelta {
     }
   }
 
-  action release(p: int): bool = all {
-    pOn.get(p),
-    pOn' = pOn.set(p, false), lastOp' = 4, lastEvicted' = false,
-    mode' = mode, cau' = cau, cid' = cid, csz' = csz, cms' = cms, cn' = cn, ct' = ct, c1' = c1, c2' = c2, ck1' = ck1,
-    ck2' = ck2, byId' = byId, pAu' = pAu, pId' = pId, pSz' = pSz, pT' = pT, p1' = p1, p2' = p2, joinBad' = joinBad,
-    accBad' = accBad, workBad' = workBad, authBad' = authBad, anyBad' = anyBad,
+  // A release drops its ownership; the identity leaves the checkpoint's entries when its last owner releases it
+  // uncommitted, and its author's carried charge falls by its size (staleCharge keeps it).
+  action release(p: int): bool = {
+    val a = pAu.get(p)
+    // (A slot with no pending reservation names no entry; the action is disabled there, its key is any valid one.)
+    val key = if (pOn.get(p)) keyOf(a, pId.get(p)) else 11
+    val owners = eOw.get(key) - 1
+    val leaves = owners == 0 and not(eCm.get(key))
+    val drop = if (leaves and mode != "staleCharge") eSz.get(key) else 0
+    nondet nOn = Set(if (leaves) eOn.set(key, false) else eOn).oneOf()
+    nondet nq1 = Set(if (a == 1) q1 - drop else q1).oneOf()
+    nondet nq2 = Set(if (a == 2) q2 - drop else q2).oneOf()
+    val chargeOk = nq1 == fullQ(nOn, eSz, 1) and nq2 == fullQ(nOn, eSz, 2)
+    all {
+      pOn.get(p),
+      pOn' = pOn.set(p, false), lastOp' = 4, lastEvicted' = false,
+      eOn' = nOn, eSz' = eSz, eOw' = eOw.set(key, owners), eCm' = eCm, q1' = nq1, q2' = nq2,
+      chgBad' = (chgBad or not(chargeOk)), anyBad' = (anyBad or not(chargeOk)),
+      mode' = mode, cau' = cau, cid' = cid, csz' = csz, cms' = cms, cn' = cn, ct' = ct, c1' = c1, c2' = c2, ck1' = ck1,
+      ck2' = ck2, byId' = byId, pAu' = pAu, pId' = pId, pSz' = pSz, pT' = pT, p1' = p1, p2' = p2, joinBad' = joinBad,
+      accBad' = accBad, workBad' = workBad, authBad' = authBad,
+    }
   }
 
   action step = any {
@@ -230,12 +295,15 @@ module chatSharesAdmissionDelta {
   val accountEqualsFull = not(accBad)
   val workBounded = not(workBad)
   val authorsBounded = not(authBad)
+  val chargeEqualsFull = not(chgBad)
   val safety = not(anyBad)
 
   // Witnesses.
   val bothPending = pOn.get(1) and pOn.get(2)
   val committedEvicting = lastOp == 3 and lastEvicted
   val refusedConflict = lastOp == 2
+  val refusedAllowance = lastOp == 5
+  val releasedEntry = lastOp == 4 and (q1 + q2) < (eSz.get(11) + eSz.get(12) + eSz.get(21) + eSz.get(22))
 
   run fixReserveCommitTest = init.then(reserve(1, 1, 1, 1)).then(commit(1)).expect(safety and cn == 1 and ct == 1)
   run fixConcurrentTest = init
@@ -268,6 +336,20 @@ module chatSharesAdmissionDelta {
     .then(reserve(1, 1, 1, 2)).then(commit(1)).then(reserve(1, 2, 1, 2)).then(commit(1))
     .then(reserve(1, 2, 2, 1)).then(commit(1))
     .expect(not(authorsBounded))
+  // The checkpoint charge: author 1 reserves 2 bytes and releases it, then 2 more fit (allowance 3); a third
+  // identity of 2 bytes would exceed it.
+  run fixChargeReleaseTest = init
+    .then(reserve(1, 1, 1, 2)).then(release(1)).then(reserve(1, 1, 2, 2)).then(commit(1))
+    .expect(safety and q1 == 2 and not(eOn.get(11)) and eOn.get(12))
+  run fixAllowanceTest = init
+    .then(reserve(1, 1, 1, 2)).then(commit(1)).then(reserve(1, 1, 2, 2))
+    .expect(safety and lastOp == 5 and q1 == 2 and not(pOn.get(1)))
+  run scanEntriesTest = initScanEntries
+    .then(reserve(1, 1, 1, 1)).then(commit(1)).then(reserve(1, 2, 1, 1))
+    .expect(not(workBounded))
+  run staleChargeTest = initStaleCharge
+    .then(reserve(1, 1, 1, 2)).then(release(1))
+    .expect(not(chargeEqualsFull))
   run skippedRecheckTest = initSkippedRecheck
     .then(reserve(1, 1, 1, 1)).then(reserve(2, 2, 1, 1)).then(commit(2)).then(commit(1))
     .expect(not(accountEqualsFull))
