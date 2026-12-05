@@ -1376,7 +1376,17 @@ export function createNodeDurableLiveJournalStore(
  * per-store FIFO of journal writers, so it waits for an open read reservation's ROLLBACK instead of sleeping the
  * worker thread in SQLite's busy handler. Without hooks (the JS-thread store) the birth runs at once, as before.
  */
-export type LiveJournalWorkerHooks = Readonly<{ birthGate?: <T>(write: () => T) => Promise<T> }>;
+export type LiveJournalWorkerHooks = Readonly<{
+	birthGate?: <T>(write: () => T) => Promise<T>;
+	/**
+	 * Row 252 (formal/durable-hold-snapshot.qnt, revision seed): receives the store connection's revision reader:
+	 * [data_version, total_changes(), schema_version] read outside every transaction of that connection (undefined
+	 * inside one, or when the runtime cannot tell). Two equal readings on the connection prove no connection committed
+	 * a change to the file in between: data_version moves on every other connection's commit, total_changes on every
+	 * row change this connection makes, schema_version on DDL.
+	 */
+	exposeRevision?: (read: () => readonly [number, number, number] | undefined) => void;
+}>;
 
 /**
  * The journal factory with the durable worker's hooks (internal: the worker's open only).
@@ -1417,6 +1427,15 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				deletingScope = undefined;
 			}
 		});
+	hooks?.exposeRevision?.(() => {
+		if ((database as { isTransaction?: unknown }).isTransaction !== false) return undefined;
+		try {
+			const currency = journalConnectionCurrency(database);
+			return Object.freeze([currency.dataVersion, currency.totalChanges, currency.schemaVersion] as const);
+		} catch {
+			return undefined;
+		}
+	});
 	try {
 		enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {

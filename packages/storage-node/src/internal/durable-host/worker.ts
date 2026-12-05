@@ -32,9 +32,13 @@ import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op">>;
+type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op" | "rev">>;
+/** Row 252: a store connection's revision reader (LiveJournalWorkerHooks.exposeRevision). */
+type RevisionReader = () => readonly [number, number, number] | undefined;
+const sameRevision = (a: readonly number[] | undefined, b: readonly number[] | undefined): boolean =>
+	a !== undefined && b !== undefined && a.length === 3 && b.length === 3 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 /** Row 204: the retirement image read in a granted acquisition's own worker turn (result and captured probe). */
-type HoldSnapshot = Readonly<{ objectId: string; value: unknown; probe: unknown }>;
+type HoldSnapshot = Readonly<{ objectId: string; value: unknown; probe: unknown; rev?: readonly [number, number, number] }>;
 // Measurement only: name each call's member in its reply (the host aggregates its messaging cost by member).
 const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
 // Measurement only: absolute dispatch and settle times of each call in its reply.
@@ -403,6 +407,8 @@ function start(): void {
 	const memberQueues = new WeakMap<Function, JournalWriterQueue>();
 	// Row 204: the facade each acquisition member belongs to (its image reader runs in the acquisition's turn).
 	const facadeOf = new WeakMap<Function, JournalFacade>();
+	// Row 252: each store's revision reader, by its pure-read members and its hold acquisition.
+	const revisionOf = new WeakMap<Function, RevisionReader>();
 	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
 	// TS_DRP_DURABLE_DEBUG_WAITS=1: report long waits and every acquisition that meets an open hold (both stacks);
 	// =2 (inventory): also refuse such an acquisition at once, as the base's owner slot did.
@@ -600,7 +606,16 @@ function start(): void {
 				{
 					v: value,
 					...(probe === undefined ? {} : { p: probe }),
-					...(snapshot === undefined ? {} : { s: { o: snapshot.objectId, v: snapshot.value, p: snapshot.probe } }),
+					...(snapshot === undefined
+						? {}
+						: {
+								s: {
+									o: snapshot.objectId,
+									v: snapshot.value,
+									p: snapshot.probe,
+									...(snapshot.rev === undefined ? {} : { r: snapshot.rev }),
+								},
+							}),
 				},
 				{ fn: register }
 			);
@@ -645,20 +660,44 @@ function start(): void {
 		id: number,
 		operation: () => unknown,
 		after: (value: unknown) => Readonly<{ probe?: unknown; late?(): Extras; snapshot?: HoldSnapshot }>,
-		fault: DurableFaultPoint | undefined
+		fault: DurableFaultPoint | undefined,
+		revision?: RevisionReader
 	): void => {
+		// Row 252: a pure read bracketed by its store's revision (read now, before it runs, and again when it settled).
+		let before: readonly [number, number, number] | undefined;
+		try {
+			before = revision?.();
+		} catch {
+			before = undefined;
+		}
 		const finish = (ok: boolean, value: unknown): void => {
 			midArmed = false;
 			slowMs = 0;
 			if (fault === "afterCommit") process.exit(72);
 			if (!ok) return reply(id, false, value);
+			let rev: readonly [number, number, number] | undefined;
+			if (before !== undefined)
+				try {
+					const settled = revision?.();
+					if (sameRevision(before, settled)) rev = before;
+				} catch {
+					rev = undefined;
+				}
 			let captured: ReturnType<typeof after> = {};
 			try {
 				captured = after(value);
 			} catch {
 				/* as above */
 			}
-			reply(id, true, value, captured.probe, captured.late, captured.snapshot);
+			const late = captured.late;
+			reply(
+				id,
+				true,
+				value,
+				captured.probe,
+				rev === undefined ? late : (): Extras => ({ ...(late?.() ?? {}), rev }),
+				captured.snapshot
+			);
 		};
 		let result: unknown;
 		try {
@@ -698,11 +737,17 @@ function start(): void {
 
 	const openJournal = (id: number, args: Image): void => {
 		const writers = new JournalWriterQueue();
+		let opened: RevisionReader | undefined;
 		settle(
 			id,
 			() => {
 				const [options] = decode(args) as [Parameters<typeof createNodeDurableLiveJournalStore>[0]];
-				const hooks = { birthGate: <T>(write: () => T): Promise<T> => writers.birth(write) };
+				const hooks = {
+					birthGate: <T>(write: () => T): Promise<T> => writers.birth(write),
+					exposeRevision: (read: RevisionReader): void => {
+						opened = read;
+					},
+				};
 				return orderJournalWriters(createNodeDurableLiveJournalStoreWithHooks(options, undefined, hooks), writers);
 			},
 			(value) => {
@@ -714,6 +759,8 @@ function start(): void {
 					methodNames.set(member, name);
 					memberQueues.set(member, writers);
 					if (TURN_METHODS.has(name)) turnMembers.push(member);
+					if (opened !== undefined && (PURE_READ_METHODS.has(name) || name === "acquireNativeReadReservation"))
+						revisionOf.set(member, opened);
 				}
 				if (facade.readRetirementImage !== undefined) kinds.set(facade.readRetirementImage, "readImage");
 				if (facade.acquireRetirementControl !== undefined) kinds.set(facade.acquireRetirementControl, "acquireControl");
@@ -783,7 +830,14 @@ function start(): void {
 									} catch {
 										probe = undefined;
 									}
-									snapshot = { objectId, value: read, probe };
+									// Row 252: the store's revision under the lock (the file is frozen from the BEGIN IMMEDIATE on).
+									let rev: readonly [number, number, number] | undefined;
+									try {
+										rev = revisionOf.get(entry.fn)?.();
+									} catch {
+										rev = undefined;
+									}
+									snapshot = { objectId, value: read, probe, ...(rev === undefined ? {} : { rev }) };
 								}
 							} catch {
 								/* No snapshot: the JS side posts its own read. */
@@ -857,7 +911,9 @@ function start(): void {
 				}
 				return { late: () => (alive === undefined ? {} : { alive }) };
 			},
-			fault
+			fault,
+			// Row 252: only a pure read on its own facade is bracketed (an acquisition reads its revision under the lock).
+			PURE_READ_METHODS.has(methodNames.get(entry.fn) ?? "") ? revisionOf.get(entry.fn) : undefined
 		);
 	};
 

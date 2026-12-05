@@ -83,7 +83,17 @@ type Pending = {
 	objectId?: string;
 	/** Row 208: a pure read posted while the store's snapshot answered (its ok reply enters that snapshot's memo). */
 	memo?: MemoRead;
+	/** Row 252: a pure read's plain arguments, member and receiver (its ok, revision-stamped reply is a seed candidate). */
+	seedArgs?: Image;
+	seedHandle?: number;
+	seedSelf?: boolean;
 };
+/** Row 252: a pure read's ok answer with the store revision the worker bracketed it with. */
+type SeedRead = Readonly<{ handle: number; self: boolean; args: Image; value: Image; rev: readonly number[] }>;
+/** Row 252: seed candidates kept per store (the latest per read). */
+const SEED_CANDIDATES_MAX = 8;
+const sameRevision = (a: readonly number[] | undefined, b: unknown): boolean =>
+	a !== undefined && Array.isArray(b) && a.length === 3 && b.length === 3 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 /** Row 208: one pure read (member, receiver, arguments) and, once kept, its ok answer. */
 type MemoRead = { readonly gen: number; readonly handle: number; readonly self: boolean; readonly args: Image; value?: Image };
 /** Row 208: at most this many reads kept per snapshot. */
@@ -361,6 +371,8 @@ class DurableHost {
 		localImages: 0,
 		localProbeChecks: 0,
 		localReads: 0,
+		/** Row 252: memo entries seeded from revision-stamped reads at an acquisition. */
+		seededReads: 0,
 	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
@@ -381,6 +393,8 @@ class DurableHost {
 	private readonly storeStates = new Map<number, StoreState>();
 	private readonly holdOfStore = new Map<number, number>();
 	private readonly snapshots = new Map<number, Snapshot>();
+	/** Row 252: each store's latest revision-stamped pure reads (seed candidates for its next granted snapshot). */
+	private readonly seeds = new Map<number, SeedRead[]>();
 	private readonly probeChecks = new Map<number, Readonly<{ store: number; gen: number }>>();
 	private snapshotGen = 0;
 	private readonly pending = new Map<number, Pending>();
@@ -513,6 +527,7 @@ class DurableHost {
 		if (store === undefined) return this.ungrantAll();
 		for (const [check, grant] of [...this.grants]) if (grant.store === undefined || grant.store === store) this.ungrant(check);
 		this.snapshots.delete(store);
+		this.seeds.delete(store);
 		this.holdOfStore.delete(store);
 		for (const [handle, entry] of [...this.probeChecks]) if (entry.store === store) this.probeChecks.delete(handle);
 	}
@@ -523,6 +538,7 @@ class DurableHost {
 		this.grantByHold.clear();
 		this.grantByRelease.clear();
 		this.snapshots.clear();
+		this.seeds.clear();
 		this.probeChecks.clear();
 	}
 
@@ -714,6 +730,27 @@ class DurableHost {
 		if (probeHandle !== undefined) this.probeChecks.set(probeHandle, { store, gen });
 	}
 
+	/**
+	 * Row 252 (formal/durable-hold-snapshot.qnt, revision seed): seeds a fresh acquisition snapshot's memo with the
+	 * store's revision-stamped pure reads whose revision equals the one the worker read under the hold's lock. Equal
+	 * readings on the store connection prove no connection committed between that read and the lock, so the read
+	 * answered exactly what the hold froze; the memo then answers it under row 208's rules (grant, quiet, nothing in
+	 * flight). Reads of any other revision are not seeded (they are posted).
+	 * @param store - The store.
+	 * @param rev - The acquisition's revision under the lock, as shipped.
+	 */
+	private seedSnapshot(store: number, rev: unknown): void {
+		const snapshot = this.snapshots.get(store);
+		const candidates = this.seeds.get(store);
+		if (snapshot === undefined || candidates === undefined || snapshot.reads.length !== 0) return;
+		for (const seed of candidates) {
+			if (snapshot.reads.length >= SNAPSHOT_MEMO_MAX) break;
+			if (!sameRevision(seed.rev, rev)) continue;
+			snapshot.reads.push({ gen: snapshot.gen, handle: seed.handle, self: seed.self, args: seed.args, value: seed.value });
+			this.statistics.seededReads++;
+		}
+	}
+
 	die(reason: string): void {
 		if (this.dead !== undefined) return;
 		const error = new DurableHostUnknownOutcomeError(reason);
@@ -871,6 +908,18 @@ class DurableHost {
 				const found = this.memoRead(handle, self, args);
 				if (found !== undefined && found.read.value === undefined) pending.memo = found.read;
 			}
+			// Row 252: a pure read's plain arguments, kept for its reply's seed candidate.
+			if (pending.pure && rows === undefined && !this.imageHandles.has(handle))
+				try {
+					const image = encodeImage(args);
+					if (plainImage(image)) {
+						pending.seedArgs = image;
+						pending.seedHandle = handle;
+						pending.seedSelf = self;
+					}
+				} catch {
+					/* Not a seed candidate. */
+				}
 			if (this.imageHandles.has(handle))
 				try {
 					pending.objectId = captureJournalRetirementObject(args[0]);
@@ -970,6 +1019,31 @@ class DurableHost {
 				} catch {
 					/* Not kept: the next read is posted. */
 				}
+			// Row 252: an ok answer the worker bracketed with an unchanged revision is a seed candidate for this store's
+			// next granted snapshot (used only when the acquisition's revision under the lock equals it).
+			const args = pending.seedArgs;
+			if (
+				args !== undefined &&
+				message.ok &&
+				message.rev !== undefined &&
+				message.rows === undefined &&
+				root.p === undefined &&
+				this.dead === undefined &&
+				pureAnsweredOk(root.v)
+			)
+				try {
+					const value = encodeImage(root.v);
+					if (plainImage(value)) {
+						const handle = pending.seedHandle!;
+						const kept = (this.seeds.get(pending.store!) ?? []).filter(
+							(seed) => !(seed.handle === handle && seed.self === pending.seedSelf && sameImage(seed.args, args))
+						);
+						kept.push(Object.freeze({ handle, self: pending.seedSelf === true, args, value, rev: [...message.rev] }));
+						this.seeds.set(pending.store!, kept.slice(-SEED_CANDIDATES_MAX));
+					}
+				} catch {
+					/* Not a seed candidate. */
+				}
 		}
 		if (!message.ok) return pending.reject(root.v);
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
@@ -987,8 +1061,10 @@ class DurableHost {
 			const shipped = (root as { s?: { o?: unknown; v?: unknown; p?: unknown } }).s;
 			if (message.hold !== undefined) {
 				this.holdOfStore.set(pending.store, message.hold.check);
-				if (shipped !== undefined && typeof shipped.o === "string")
+				if (shipped !== undefined && typeof shipped.o === "string") {
 					this.takeSnapshot(pending.store, message.hold.check, pending.epoch, shipped.o, shipped.v, shipped.p, false);
+					this.seedSnapshot(pending.store, (shipped as { r?: unknown }).r);
+				}
 			} else if (pending.objectId !== undefined) {
 				const check = this.holdOfStore.get(pending.store);
 				if (check !== undefined && this.grants.has(check))
@@ -1139,6 +1215,7 @@ export async function durableHostStatistics(): Promise<
 		localImages: number;
 		localProbeChecks: number;
 		localReads: number;
+		seededReads: number;
 		workerUrl: string;
 		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
 	}>

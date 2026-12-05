@@ -62,6 +62,10 @@ const append = (sequence: number, digestSeed = sequence, scope: AnchorScope = ma
 function journalFile(root: string, name: string): string {
 	return join(root, `${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`);
 }
+/** The journal's primary filename (its file is this plus ".drp-live-journal-v1.sqlite"), for a second store on it. */
+function journalPrimary(root: string, name: string): string {
+	return journalFile(root, name).replace(/\.drp-live-journal-v1\.sqlite$/u, "");
+}
 /** Rows a separate connection sees committed right now. */
 function committedRows(filename: string): number {
 	const raw = new DatabaseSync(filename, { readOnly: true });
@@ -231,7 +235,7 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 		const image = must(await remote.readRetirementImage(selector));
 		// A second store on the same journal file (a successor export opens and closes one), opened and closed while
 		// the hold stands: its close ends none of this hold's native state.
-		const other = await openDurableJournalStore<Store>({ primaryFilename: journalFile(root, "room") });
+		const other = await openDurableJournalStore<Store>({ primaryFilename: journalPrimary(root, "room"), initialization: "reopen" });
 		const otherRead = await other.readRetirementImage(selector);
 		await other.close();
 		const before = await durableHostStatistics();
@@ -310,8 +314,42 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 describe("row 208: a pure read repeated under a granted hold is answered from the hold's memo", () => {
 	// Model: packages/storage-node/formal/durable-hold-snapshot.qnt (localExact; memoPreGrant and noReleaseDrop
 	// violate). The hold freezes the file, so a repeated pure read under it answers what the native read answers.
-	test("the repeat posts nothing and equals the native answer; reads before the hold and after its release are posted", async () => {
+	test("the repeat posts nothing and equals the native answer; reads before the hold (after a commit) and after its release are posted", async () => {
 		const root = await directory("hold-memo");
+		const remote = await roomJournal(root, "room", "create");
+		const scope = material.scope;
+		must(await remote.installGenesis(material.install));
+		must(await remote.appendAccepted(append(0)));
+		const early = await remote.readiness({ scope });
+		// An own commit after the early read (row 252: its revision no longer equals the lock's, so it seeds nothing).
+		must(await remote.appendAccepted(append(1)));
+		const lease = await remote.acquireNativeReadReservation(selector);
+		const s0 = await durableHostStatistics();
+		const first = await remote.readiness({ scope });
+		const s1 = await durableHostStatistics();
+		// Posted before the hold, with a commit between it and the lock: not kept, so the first read under the hold is posted.
+		expect(s1.calls - s0.calls).toBe(1);
+		expect(first).not.toEqual(early);
+		const second = await remote.readiness({ scope });
+		const s2 = await durableHostStatistics();
+		expect(s2.calls - s1.calls).toBe(0);
+		expect(s2.localReads - s1.localReads).toBe(1);
+		expect(second).toEqual(first);
+		expect(second).not.toBe(first);
+		await lease.release();
+		const s3 = await durableHostStatistics();
+		expect(await remote.readiness({ scope })).toEqual(first);
+		expect((await durableHostStatistics()).calls - s3.calls).toBe(1);
+		must(await remote.appendAccepted(append(2)));
+		expect(await remote.readiness({ scope })).not.toEqual(first);
+		await remote.close();
+	});
+
+	// Row 252 (formal/durable-hold-snapshot.qnt revision seed; seedNoRevision and ownBlind violate): the worker brackets
+	// a pure read with the store connection's revision and reads it again under a granted hold's lock; an equal revision
+	// proves no connection committed in between, so the read seeds the hold's memo.
+	test("row 252: a read before the hold with no commit before the lock seeds the hold's memo; a foreign commit between does not", async () => {
+		const root = await directory("hold-seed");
 		const remote = await roomJournal(root, "room", "create");
 		const scope = material.scope;
 		must(await remote.installGenesis(material.install));
@@ -321,21 +359,24 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		const s0 = await durableHostStatistics();
 		const first = await remote.readiness({ scope });
 		const s1 = await durableHostStatistics();
-		// Posted before the hold: never kept, so the first read under the hold is posted.
-		expect(s1.calls - s0.calls).toBe(1);
-		const second = await remote.readiness({ scope });
-		const s2 = await durableHostStatistics();
-		expect(s2.calls - s1.calls).toBe(0);
-		expect(s2.localReads - s1.localReads).toBe(1);
-		expect(second).toEqual(first);
-		expect(second).not.toBe(first);
-		expect(early).toEqual(first);
+		expect(s1.calls - s0.calls).toBe(0);
+		expect(s1.seededReads - s0.seededReads).toBeGreaterThanOrEqual(1);
+		expect(s1.localReads - s0.localReads).toBe(1);
+		expect(first).toEqual(early);
+		expect(first).not.toBe(early);
 		await lease.release();
-		const s3 = await durableHostStatistics();
-		expect(await remote.readiness({ scope })).toEqual(first);
-		expect((await durableHostStatistics()).calls - s3.calls).toBe(1);
-		must(await remote.appendAccepted(append(1)));
-		expect(await remote.readiness({ scope })).not.toEqual(first);
+		// A commit by another connection to the same file (data_version moves on store connection) between the read and
+		// the next hold: the read seeds nothing, and the first read under that hold is posted (the native answer).
+		const before = await remote.readiness({ scope });
+		const other = await openDurableJournalStore<Store>({ primaryFilename: journalPrimary(root, "room"), initialization: "reopen" });
+		must(await other.appendAccepted(append(1)));
+		await other.close();
+		const again = await remote.acquireNativeReadReservation(selector);
+		const s2 = await durableHostStatistics();
+		const fresh = await remote.readiness({ scope });
+		expect((await durableHostStatistics()).calls - s2.calls).toBe(1);
+		expect(fresh).not.toEqual(before);
+		await again.release();
 		await remote.close();
 	});
 });

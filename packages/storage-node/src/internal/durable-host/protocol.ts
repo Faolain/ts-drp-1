@@ -15,7 +15,7 @@
 import type { Image } from "./codec.js";
 
 /** Bumped whenever a message shape or an adapter contract changes. */
-export const DURABLE_HOST_PROTOCOL = 4;
+export const DURABLE_HOST_PROTOCOL = 5;
 
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
@@ -124,6 +124,11 @@ export type WorkerMessage =
 			 * posts the hold's release or the store's close, receives this hold's "unhold", or the worker dies.
 			 */
 			hold?: Readonly<{ id: number; check: number; release: number }>;
+			/**
+			 * Row 252: a pure read's store revision, read before the read and after it settled and attached only when the
+			 * two were equal (no connection committed while it read): [data_version, total_changes, schema_version].
+			 */
+			rev?: readonly [number, number, number];
 			/** Measurement only (TS_DRP_DURABLE_OPSTATS=1): the called member's name. */
 			op?: string;
 			/** Measurement only (TS_DRP_DURABLE_TRACE=1): absolute worker dispatch and settle times (ms). */
