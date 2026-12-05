@@ -74,18 +74,26 @@ describe("D.93.35.3 p6 packed public surfaces RED", () => {
 					readFileSync(join(scope, "protocol-v3/dist/src/author-authorization.d.ts"), "utf8")
 				)
 			).toEqual([]);
-			symlinkSync(resolve(ROOT, "packages/canonical"), join(scope, "canonical"), "dir");
-			mkdirSync(join(consumer, "node_modules/@noble"), { recursive: true });
-			symlinkSync(
-				realpathSync(resolve(ROOT, "packages/protocol-v3/node_modules/@noble/curves")),
-				join(consumer, "node_modules/@noble/curves"),
-				"dir"
-			);
-			symlinkSync(
-				realpathSync(resolve(ROOT, "packages/protocol-v3/node_modules/es-module-lexer")),
-				join(consumer, "node_modules/es-module-lexer"),
-				"dir"
-			);
+			// Decision row 196: the consumer gets exactly the archive's declared runtime dependencies (de2500395 added
+			// @ts-drp/errors): workspace packages from the tree, the others from protocol-v3's installed copies. An
+			// import the archive does not declare still fails to resolve.
+			const archived = JSON.parse(readFileSync(join(scope, "protocol-v3/package.json"), "utf8")) as {
+				readonly dependencies: Readonly<Record<string, string>>;
+			};
+			expect(Object.keys(archived.dependencies).sort()).toEqual([
+				"@noble/curves",
+				"@ts-drp/canonical",
+				"@ts-drp/errors",
+				"es-module-lexer",
+			]);
+			for (const name of Object.keys(archived.dependencies)) {
+				const target = join(consumer, "node_modules", name);
+				mkdirSync(dirname(target), { recursive: true });
+				const source = name.startsWith("@ts-drp/")
+					? resolve(ROOT, "packages", name.slice("@ts-drp/".length))
+					: realpathSync(resolve(ROOT, "packages/protocol-v3/node_modules", name));
+				symlinkSync(source, target, "dir");
+			}
 			cpSync(resolve(FIXTURES, "built-type-audit.ts"), join(consumer, "consumer.ts"));
 			writeFileSync(
 				join(consumer, "tsconfig.json"),
