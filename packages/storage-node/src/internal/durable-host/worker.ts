@@ -30,7 +30,9 @@ import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold">>;
+type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op">>;
+// Measurement only: name each call's member in its reply (the host aggregates its messaging cost by member).
+const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1";
 type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
@@ -334,6 +336,7 @@ function start(): void {
 		}, 1000).unref();
 	const rowViews = new WeakSet<object>();
 	const methodNames = new Map<Function, string>();
+	const opNames = new Map<number, string>();
 
 	// Test controls only (observeDurableWorkerSql): every SQL call on this thread's connections is reported to the
 	// JS thread, tagged with the durable call it ran under (an AsyncLocalStorage context entered only with test
@@ -505,7 +508,9 @@ function start(): void {
 		} catch {
 			/* An adapter capture failure leaves that member unavailable, never the result. */
 		}
-		port.postMessage({ t: "reply", s: session, id, ok, image, ...extras } satisfies WorkerMessage);
+		const op = opStats ? opNames.get(id) : undefined;
+		if (op !== undefined) opNames.delete(id);
+		port.postMessage({ t: "reply", s: session, id, ok, image, ...extras, ...(op === undefined ? {} : { op }) } satisfies WorkerMessage);
 	};
 
 	/**
@@ -615,6 +620,7 @@ function start(): void {
 	};
 
 	const call = (id: number, entry: Entry, self: boolean, args: Image): void => {
+		if (opStats) opNames.set(id, methodNames.get(entry.fn) ?? entry.fn.name ?? "?");
 		const receiver = self ? entry.home : undefined;
 		const fault = faultFor(entry.fn);
 		const kind = kinds.get(entry.fn);

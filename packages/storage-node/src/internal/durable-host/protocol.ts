@@ -117,4 +117,6 @@ export type WorkerMessage =
 			 * posts the hold's release or the store's close, receives this hold's "unhold", or the worker dies.
 			 */
 			hold?: Readonly<{ id: number; check: number; release: number }>;
+			/** Measurement only (TS_DRP_DURABLE_OPSTATS=1): the called member's name. */
+			op?: string;
 	  }>;

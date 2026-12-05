@@ -72,6 +72,7 @@ type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported
 type RowsState = { inflight: number; alive: boolean };
 
 let testControls = false;
+const opStatsOn = process.env.TS_DRP_DURABLE_OPSTATS === "1";
 // Diagnostics only: the JS stack of every durable call, printed when the worker reports a long-parked writer.
 const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
 const debugStacks = new Map<number, string>();
@@ -222,6 +223,9 @@ class DurableHost {
 	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
 	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 200). */
 	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0, localChecks: 0, unholds: 0 };
+	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
+	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
+	private readonly postCost = new Map<number, number>();
 	/** Route A: granted holds by their check handle; their release handle and hold id map back to it. */
 	readonly grants = new Map<number, Readonly<{ hold: number; release: number }>>();
 	private readonly grantByHold = new Map<number, number>();
@@ -402,7 +406,9 @@ class DurableHost {
 			const sent = performance.now();
 			try {
 				send(id);
-				this.statistics.postMs += performance.now() - sent;
+				const cost = performance.now() - sent;
+				this.statistics.postMs += cost;
+				if (opStatsOn) this.postCost.set(id, cost);
 			} catch (error) {
 				this.pending.delete(id);
 				this.settled(rows);
@@ -462,7 +468,17 @@ class DurableHost {
 		try {
 			this.takeReply(message);
 		} finally {
-			this.statistics.replyMs += performance.now() - taken;
+			const cost = performance.now() - taken;
+			this.statistics.replyMs += cost;
+			if (message.op !== undefined) {
+				const entry = this.opStatistics.get(message.op) ?? { calls: 0, postMs: 0, replyMs: 0, nodes: 0 };
+				entry.calls++;
+				entry.postMs += this.postCost.get(message.id) ?? 0;
+				entry.replyMs += cost;
+				entry.nodes += message.image.nodes.length;
+				this.opStatistics.set(message.op, entry);
+			}
+			this.postCost.delete(message.id);
 		}
 	}
 
@@ -625,9 +641,11 @@ export async function durableHostStatistics(): Promise<
 		localChecks: number;
 		unholds: number;
 		workerUrl: string;
+		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
 	}>
 > {
 	const target = host();
 	const workerUrl = await target.ready;
-	return Object.freeze({ ...target.statistics, workerUrl });
+	const ops = Object.fromEntries([...target.opStatistics].map(([op, entry]) => [op, { ...entry }]));
+	return Object.freeze({ ...target.statistics, workerUrl, ops });
 }
