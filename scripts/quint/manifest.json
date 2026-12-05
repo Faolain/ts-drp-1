@@ -12158,6 +12158,87 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/recipient-lull-received-wait.qnt",
+			"modules": [
+				{
+					"main": "recipientLullReceivedWait",
+					"step": "stepSettled",
+					"tests": [
+						"todayWaitsTwoStepsTest",
+						"settledWaitsOneStepTest",
+						"planeOnlyWaitsTwoStepsTest",
+						"enteredWaitsOneStepTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"waitedOne",
+								"allAdmittedAfterLull"
+							],
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"oneStep"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPlaneOnly",
+							"invariants": [
+								"oneStep"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepToday",
+							"invariants": [
+								"oneStep"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepPlaneOnly",
+							"invariants": [
+								"oneStep"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
