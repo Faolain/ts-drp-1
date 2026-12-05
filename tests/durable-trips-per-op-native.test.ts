@@ -11,7 +11,9 @@
 // The bounds are the designed minimum (section 9): a creator move is its hold's acquisition (with the retirement image
 // read in the same worker turn, row 204), the hold's release and the journal append; the creator's admission of a
 // Writer move is two such holds and the append; a Writer move and its admission are the append alone; a replay's
-// readiness and first page are one operation (row 205) and recovery reads 128 rows per page (row 206).
+// readiness and first page are one operation (row 205), recovery reads 128 rows per page (row 206), a pure read repeated
+// under a hold is answered from the hold's memo and the closed-membership image read and CAS record are one operation
+// (row 208).
 import { afterEach, expect, it } from "vitest";
 
 import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
@@ -27,8 +29,11 @@ const BOUND = Object.freeze({
 	writerAdmitsCreatorMove: 1,
 	writerMove: 1,
 	creatorAdmitsWriterMove: 5,
-	creatorRollover: 35,
-	memberRollover: 18,
+	// Rows 204-206 brought them to 35/18; row 208 (pure reads repeated under the adoption hold answered from the
+	// hold's memo, the closed-membership image read and CAS record as one operation) to 30/17 (box eb, 2d84d6204:
+	// creator 27 and 30, member 17 and 16).
+	creatorRollover: 30,
+	memberRollover: 17,
 });
 
 it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {
