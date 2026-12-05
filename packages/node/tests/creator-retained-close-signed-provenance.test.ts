@@ -91,7 +91,7 @@ function fixture(profile = "creator-trusted-v1") {
 	}>(`
 		${projection.getText(runtimeTree).replace(/^export /, "")}
 		${["extractAuthorizedV3Vertex", "authenticateRecoveryVertex", "authenticatedRecoveryVertex", "retainedCloseSignedCurrentAdmission",
-			"readRetainedCloseSignedCurrentAdmission", "retainCloseVertex", "copyCloseAuthors", "readCreatorReplayRows"].map(declaration).join("\n")}
+			"readRetainedCloseSignedCurrentAdmission", "retainCloseVertex", "copyCloseAuthors", "readLiveJournalReplay", "readCreatorReplayRows"].map(declaration).join("\n")}
 		const lifetime = {checkCurrentOrdinaryWork: ${properties[0]!.initializer.getText(tree)}};
 		return {authenticate: authenticateRecoveryVertex, retain: retainCloseVertex, read: readRetainedCloseSignedCurrentAdmission,
 			copy: copyCloseAuthors, replay: readCreatorReplayRows, work: row => lifetime.checkCurrentOrdinaryWork(row)};`, {
@@ -110,6 +110,7 @@ function fixture(profile = "creator-trusted-v1") {
 		sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
 		IntrinsicMap: Map, MapPrototypeGet: Map.prototype.get, MapPrototypeSet: Map.prototype.set, MapPrototypeEntries: Map.prototype.entries,
 		ReflectApply: Reflect.apply, ObjectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+		PromiseResolve: <T,>(value: T) => Promise.resolve(value), LIVE_JOURNAL_REPLAY_PAGE_ROWS: 128,
 		isObject: (value: unknown) => value !== null && typeof value === "object",
 		ArrayIsArray: Array.isArray,
 		nextCapturedMapIterator: (iterator: Iterator<unknown>) => iterator.next(),
