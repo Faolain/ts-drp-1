@@ -1063,7 +1063,7 @@ function start(): void {
 			fault,
 			// Row 252: only a pure read on its own facade is bracketed (an acquisition reads its revision under the lock).
 			PURE_READ_METHODS.has(methodNames.get(entry.fn) ?? "") ? revisionOf.get(entry.fn) : undefined,
-			cas ? () => speculate(id, controlView!) : undefined
+			cas && controlView !== undefined ? (): Promise<void> => speculate(id, controlView) : undefined
 		);
 	};
 
@@ -1109,7 +1109,7 @@ function start(): void {
 					}
 				// Row 262: an unused view's release triggers its acquisition again.
 				if (message.spec !== undefined) {
-					if (known && !control.used) void speculate(message.spec, view!);
+					if (known && view !== undefined && !control.used) void speculate(message.spec, view);
 					else
 						port.postMessage({
 							t: "spec",

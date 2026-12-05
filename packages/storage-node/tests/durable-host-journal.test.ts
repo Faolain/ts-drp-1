@@ -441,13 +441,19 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 		for (const store of [inline, remote]) {
 			must(await store.installGenesis(material.install));
 			for (const later of epochs.slice(1)) must(await store.installEpochAnchor(later.install));
-			for (let sequence = 0; sequence < 2; sequence++) must(await store.appendAccepted(append(sequence, sequence, epochs[1].scope)) as never);
+			for (let sequence = 0; sequence < 2; sequence++)
+				must((await store.appendAccepted(append(sequence, sequence, epochs[1].scope))) as never);
 		}
 		return [inline, remote];
 	}
-	const preparation = { throughEpoch: 1, protectedScopes: [epochs[1].scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) };
+	const preparation = {
+		throughEpoch: 1,
+		protectedScopes: [epochs[1].scope],
+		decisionDigest: "e".repeat(64),
+		sourceProofDigest: "f".repeat(64),
+	};
 	// The control's incarnation is random per store: compare what does not carry it.
-	const shape = (read: Awaited<ReturnType<Store["acquireRetirementControl"]>>) =>
+	const shape = (read: Awaited<ReturnType<Store["acquireRetirementControl"]>>): unknown =>
 		read.ok
 			? {
 					revision: read.value.control.revision,
@@ -464,67 +470,79 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 			: value !== null && typeof value === "object" && !(value instanceof Uint8Array)
 				? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === "incarnation" ? "*" : cas(item)]))
 				: value;
-	const stats = async () => {
+	const stats = async (): Promise<{ calls: number; localReleases: number; specConsumed: number }> => {
 		const value = await durableHostStatistics();
 		return { calls: value.calls, localReleases: value.localReleases, specConsumed: value.specConsumed };
 	};
 
 	test("row 260: the release posts nothing and answers as the store's: rows unreadable, a later change refused", async () => {
 		const [inline, remote] = await pair("local-release");
-		const outcomes: unknown[][] = [[], []];
-		for (const [index, store] of [inline, remote].entries()) {
+		const outcomes: unknown[][] = [];
+		for (const store of [inline, remote]) {
+			const out: unknown[] = [];
+			outcomes.push(out);
 			const read = must(await store.acquireRetirementControl(selector));
-			outcomes[index]!.push(read.readExactCanonicalRows().length);
+			out.push(read.readExactCanonicalRows().length);
 			const before = await stats();
-			outcomes[index]!.push(await read.release());
+			out.push(await read.release());
 			if (store === remote) {
 				const after = await stats();
 				expect(after.calls - before.calls).toBe(0);
 				expect(after.localReleases - before.localReleases).toBe(1);
 			}
-			outcomes[index]!.push((() => {
-				try {
-					return read.readExactCanonicalRows().length;
-				} catch (error) {
-					return (error as Error).message;
-				}
-			})());
+			out.push(
+				((): number | string => {
+					try {
+						return read.readExactCanonicalRows().length;
+					} catch (error) {
+						return (error as Error).message;
+					}
+				})()
+			);
 			// The worker ran the release before this call: the store answers "released".
-			outcomes[index]!.push(await read.prepareFence(preparation));
-			outcomes[index]!.push(await read.release());
+			out.push(await read.prepareFence(preparation));
+			out.push(await read.release());
 		}
 		expect(outcomes[1]).toEqual(outcomes[0]);
-		expect(outcomes[0]).toEqual([epochs.length + 2, undefined, "retirement-released", { ok: false, kind: "retirement-released" }, undefined]);
+		expect(outcomes[0]).toEqual([
+			epochs.length + 2,
+			undefined,
+			"retirement-released",
+			{ ok: false, kind: "retirement-released" },
+			undefined,
+		]);
 		await inline.close();
 		await remote.close();
 	});
 
 	test("row 261: the readback after a CAS rides on the CAS; row 262: the acquisition after an unused release starts with the release", async () => {
 		const [inline, remote] = await pair("speculation");
-		const outcomes: unknown[][] = [[], []];
-		for (const [index, store] of [inline, remote].entries()) {
+		const outcomes: unknown[][] = [];
+		for (const store of [inline, remote]) {
+			const out: unknown[] = [];
+			outcomes.push(out);
 			const first = must(await store.acquireRetirementControl(selector));
 			const before = await stats();
-			outcomes[index]!.push(cas(await first.prepareFence(preparation)));
+			out.push(cas(await first.prepareFence(preparation)));
 			await first.release();
 			const readback = await store.acquireRetirementControl(selector);
-			outcomes[index]!.push(shape(readback));
+			out.push(shape(readback));
 			if (store === remote) {
 				const after = await stats();
 				expect(after.calls - before.calls).toBe(1); // the CAS alone
 				expect(after.specConsumed - before.specConsumed).toBe(1);
 			}
 			// The consumed view is a live one-use view: its CAS commits on the store.
-			outcomes[index]!.push(cas(await must(readback).commitPrepared()));
+			out.push(cas(await must(readback).commitPrepared()));
 			await must(readback).release();
 			const inspected = must(await store.acquireRetirementControl(selector));
-			outcomes[index]!.push(shape({ ok: true, value: inspected } as never));
+			out.push(shape({ ok: true, value: inspected } as never));
 			const unused = await stats();
 			await inspected.release();
 			// A host turn between the release and the next acquisition (as the sequencer's checkpoint takes).
 			await new Promise((resolve) => setImmediate(resolve));
 			const next = await store.acquireRetirementControl(selector);
-			outcomes[index]!.push(shape(next));
+			out.push(shape(next));
 			if (store === remote) {
 				const after = await stats();
 				expect(after.calls - unused.calls).toBe(0);
@@ -539,16 +557,18 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 
 	test("rows 261/262: a call posted after the trigger discards the speculation; the acquisition is posted and sees that call", async () => {
 		const [inline, remote] = await pair("speculation-discard");
-		const outcomes: unknown[][] = [[], []];
-		for (const [index, store] of [inline, remote].entries()) {
+		const outcomes: unknown[][] = [];
+		for (const store of [inline, remote]) {
+			const out: unknown[] = [];
+			outcomes.push(out);
 			const first = must(await store.acquireRetirementControl(selector));
-			outcomes[index]!.push(cas(await first.prepareFence(preparation)));
+			out.push(cas(await first.prepareFence(preparation)));
 			await first.release();
 			// Another flow's write between the CAS and the readback.
-			must(await store.appendAccepted(append(9, 9, epochs[1].scope)) as never);
+			must((await store.appendAccepted(append(9, 9, epochs[1].scope))) as never);
 			const before = await stats();
 			const readback = await store.acquireRetirementControl(selector);
-			outcomes[index]!.push(shape(readback));
+			out.push(shape(readback));
 			if (store === remote) {
 				const after = await stats();
 				expect(after.calls - before.calls).toBe(1);
@@ -556,9 +576,9 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 			}
 			await must(readback).release();
 			// An unused release, then another flow's write, then the acquisition: posted.
-			must(await store.appendAccepted(append(10, 10, epochs[1].scope)) as never);
+			must((await store.appendAccepted(append(10, 10, epochs[1].scope))) as never);
 			const third = await store.acquireRetirementControl(selector);
-			outcomes[index]!.push(shape(third));
+			out.push(shape(third));
 			await must(third).release();
 		}
 		expect(outcomes[1]).toEqual(outcomes[0]);
@@ -569,36 +589,60 @@ describe("rows 260-262: retirement control reads take no round trip for their re
 	test("random sequences of acquisitions, CAS members, releases, rows reads, late calls and other writes answer as the inline store", async () => {
 		type Op = "acquire" | "prepare" | "commit" | "abort" | "release" | "rows" | "append" | "turn";
 		await fc.assert(
-			fc.asyncProperty(fc.array(fc.constantFrom<Op>("acquire", "prepare", "commit", "abort", "release", "rows", "append", "turn"), { minLength: 4, maxLength: 24 }), async (ops) => {
-				const [inline, remote] = await pair("speculation-random");
-				const outcomes: unknown[][] = [[], []];
-				for (const [index, store] of [inline, remote].entries()) {
-					let read: Awaited<ReturnType<Store["acquireRetirementControl"]>> | undefined;
-					let sequence = 20;
-					for (const op of ops) {
-						const view = read?.ok === true ? read.value : undefined;
-						if (op === "acquire") outcomes[index]!.push(shape((read = await store.acquireRetirementControl(selector))));
-						else if (op === "prepare") outcomes[index]!.push(view === undefined ? null : cas(await view.prepareFence(preparation)));
-						else if (op === "commit") outcomes[index]!.push(view === undefined ? null : cas(await view.commitPrepared()));
-						else if (op === "abort") outcomes[index]!.push(view === undefined ? null : cas(await view.abortPrepared()));
-						else if (op === "release") outcomes[index]!.push(view === undefined ? null : await view.release());
-						else if (op === "rows")
-							outcomes[index]!.push(view === undefined ? null : (() => {
-								try {
-									return view.readExactCanonicalRows().length;
-								} catch (error) {
-									return (error as Error).message;
-								}
-							})());
-						else if (op === "append") outcomes[index]!.push((await store.appendAccepted(append(sequence, sequence++, epochs[1].scope))).ok);
-						else await new Promise((resolve) => setImmediate(resolve));
+			fc.asyncProperty(
+				fc.array(fc.constantFrom<Op>("acquire", "prepare", "commit", "abort", "release", "rows", "append", "turn"), {
+					minLength: 4,
+					maxLength: 24,
+				}),
+				async (ops): Promise<void> => {
+					const [inline, remote] = await pair("speculation-random");
+					const outcomes: unknown[][] = [];
+					for (const store of [inline, remote]) {
+						const out: unknown[] = [];
+						outcomes.push(out);
+						let read: Awaited<ReturnType<Store["acquireRetirementControl"]>> | undefined;
+						let sequence = 20;
+						for (const op of ops) {
+							const view = read?.ok === true ? read.value : undefined;
+							if (op === "acquire") out.push(shape((read = await store.acquireRetirementControl(selector))));
+							else if (op === "prepare")
+								out.push(view === undefined ? null : cas(await view.prepareFence(preparation)));
+							else if (op === "commit") out.push(view === undefined ? null : cas(await view.commitPrepared()));
+							else if (op === "abort") out.push(view === undefined ? null : cas(await view.abortPrepared()));
+							else if (op === "release") out.push(view === undefined ? null : await view.release());
+							else if (op === "rows")
+								out.push(
+									view === undefined
+										? null
+										: ((): number | string => {
+												try {
+													return view.readExactCanonicalRows().length;
+												} catch (error) {
+													return (error as Error).message;
+												}
+											})()
+								);
+							else if (op === "append")
+								out.push((await store.appendAccepted(append(sequence, sequence++, epochs[1].scope))).ok);
+							else await new Promise((resolve) => setImmediate(resolve));
+						}
+						if (read?.ok === true) await read.value.release();
 					}
-					if (read?.ok === true) await read.value.release();
+					expect(outcomes[1]).toEqual(outcomes[0]);
+					await inline.close();
+					await remote.close();
 				}
-				expect(outcomes[1]).toEqual(outcomes[0]);
-				await inline.close();
-				await remote.close();
-			}),
+			),
+			{ numRuns: 25 }
+		);
+	}, 120_000);
+});
+
+toEqual(outcomes[0]);
+					await inline.close();
+					await remote.close();
+				}
+			),
 			{ numRuns: 25 }
 		);
 	}, 120_000);

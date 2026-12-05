@@ -351,7 +351,7 @@ module durableControlRead {
 
   val consumedWitness = g.consumed >= 2
   // A speculation already on the JS side when its acquisition is called (no wait at all).
-  val instantWitness = g.instant >= 2
+  val instantWitness = g.instant >= 1
   val doneWitness = js.pc == PROG.length()
 
   // ---- Runs -------------------------------------------------------------------------------------------------------

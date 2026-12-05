@@ -87,8 +87,10 @@ type Pending = {
 	seedArgs?: Image;
 	seedHandle?: number;
 	seedSelf?: boolean;
-	/** Rows 260-262: whether nothing was in flight when it was posted, the post sequence after it, its member and
-	 * receiver, its encoded arguments, and the control read view it is a member call on. */
+	/**
+	 * Rows 260-262: whether nothing was in flight when it was posted, the post sequence after it, its member and
+	 * receiver, its encoded arguments, and the control read view it is a member call on.
+	 */
 	quiet?: boolean;
 	seq?: number;
 	handle?: number;
@@ -156,7 +158,7 @@ type SpecSlot = {
 	readonly seq: number;
 	readonly view: ControlView;
 	arrived?: SpecMessage;
-	waiter?: Readonly<{ take: (message: SpecMessage) => void; reject: (error: unknown) => void }>;
+	waiter?: Readonly<{ take(message: SpecMessage): void; reject(error: unknown): void }>;
 };
 
 let testControls = false;
@@ -953,11 +955,13 @@ class DurableHost {
 		}
 		if (slot !== undefined && slot.id === message.id && slot.waiter !== undefined) {
 			this.slot = undefined;
-			return slot.waiter.take(message);
+			slot.waiter.take(message);
+			return;
 		}
 		if (slot === undefined || slot.id !== message.id || this.postSeq !== slot.seq || this.dead !== undefined) {
 			if (slot?.id === message.id) this.slot = undefined;
-			return this.discardSpec(message);
+			this.discardSpec(message);
+			return;
 		}
 		slot.arrived = message;
 	}
