@@ -55,7 +55,7 @@ module retainedSummarySettled {
 
   // The settled signal B's transport reads. fix: the plane's ingress-settled (no job queued or running). The
   // mutant: the network alone (what a delivery completing in `route` tells).
-  def settled: bool = if (mode == "fix") (net.length() == 0 and ingest.length() == 0) else net.length() == 0
+  def settled: bool = net.length() == 0 and (mode != "fix" or ingest.length() == 0)
 
   // The network delivers one copy: `route` queues the ingress job and returns.
   action deliver = all {
@@ -82,7 +82,7 @@ module retainedSummarySettled {
   // The room reports idle (the signal a lull, a harness or the exchange below waits for).
   action reportIdle = all {
     settled,
-    idleWhilePending' = idleWhilePending or ingest.length() > 0,
+    idleWhilePending' = (idleWhilePending or ingest.length() > 0),
     mode' = mode, net' = net, ingest' = ingest, admitted' = admitted, delivered' = delivered, expired' = expired,
     exchanged' = exchanged, resent' = resent, heldResent' = heldResent,
   }
@@ -103,7 +103,7 @@ module retainedSummarySettled {
     val sent = ROWS.exclude(admitted)
     all {
       resent' = sent,
-      heldResent' = heldResent or (settled and not(expired) and sent.intersect(delivered) != Set()),
+      heldResent' = (heldResent or (settled and not(expired) and sent.intersect(delivered) != Set())),
       exchanged' = true,
     },
     mode' = mode, net' = net, ingest' = ingest, admitted' = admitted, delivered' = delivered, expired' = expired,

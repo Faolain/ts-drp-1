@@ -16,7 +16,16 @@ afterEach(() => {
 
 const ROOM = "creator:00112233445566778899aabbccddeeff";
 
-function open(localPeerId: string, creatorPeerId: string) {
+type Opened = Readonly<{
+	adapter: NodeRoomNetworkAdapter;
+	port: NodeRoomNetworkPort;
+	sent: string[];
+	published: (string | undefined)[];
+	state: { settled: boolean };
+	topics: string[];
+}>;
+
+function open(localPeerId: string, creatorPeerId: string): Opened {
 	const network = fakeNetwork(localPeerId, false);
 	const sent: string[] = [];
 	const topics: string[] = [];
@@ -47,7 +56,7 @@ function open(localPeerId: string, creatorPeerId: string) {
 	return { adapter, port, sent, published, state, topics };
 }
 
-const request = (topic: string) =>
+const request = (topic: string): Message =>
 	Message.create({
 		type: MessageType.MESSAGE_TYPE_CUSTOM,
 		objectId: topic,
