@@ -14,6 +14,12 @@
 // readiness and first page are one operation (row 205), recovery reads 128 rows per page (row 206), a pure read repeated
 // under a hold is answered from the hold's memo and the closed-membership image read and CAS record are one operation
 // (row 208).
+//
+// Four rollovers: the fourth export is the first closed-retirement export (K=3 retained epochs), bounded on its own
+// (closedRetirementExport). Rows 251/252 brought it from 199 to 139 round trips; what remains is the retirement-control
+// state machine (an acquisition, one operation and a release per step, for each of the retired epochs) and the replay
+// reads before each reconciliation hold. The third and fourth rollovers' other phases and the moves after the third
+// rollover are reported (observed), not bounded: they grow with the epoch (decision row 254).
 import { afterEach, expect, it } from "vitest";
 
 import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
@@ -34,10 +40,14 @@ const BOUND = Object.freeze({
 	// creator 27 and 30, member 17 and 16).
 	creatorRollover: 30,
 	memberRollover: 17,
+	// Rows 251 (a store's close keeps another store's granted holds) and 252 (a pure read just before a granted hold
+	// seeds its memo when the store revision is unchanged): 199 -> 139 (box n8, 977bd287c).
+	closedRetirementExport: 139,
 });
 
 it("durable worker round trips per operation are the designed minimum (move and rollover, creator and member)", async () => {
 	const counts: Record<string, number[]> = {};
+	const observed: Record<string, number[]> = {};
 	const calls = async () => (await durableHostStatistics()).calls;
 	const roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
 	const { creator, recipient } = roles;
@@ -48,10 +58,12 @@ it("durable worker round trips per operation are the designed minimum (move and 
 	const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
 	let epoch = 0;
 	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	// Rollovers 0 and 1 and the moves of epochs 0-2 are bounded (counts); later ones are reported only (observed).
+	let bounded = true;
 	const count = async <R>(name: string | undefined, work: () => Promise<R>): Promise<R> => {
 		const before = await calls();
 		const result = await work();
-		if (name !== undefined) (counts[name] ??= []).push((await calls()) - before);
+		if (name !== undefined) ((bounded ? counts : observed)[name] ??= []).push((await calls()) - before);
 		return result;
 	};
 	const deliver = async (from: Role, again = false) => {
@@ -89,7 +101,8 @@ it("durable worker round trips per operation are the designed minimum (move and 
 		await sleep(30);
 	};
 	try {
-		for (let roll = 0; roll < 2; roll++) {
+		for (let roll = 0; roll < 4; roll++) {
+			bounded = roll < 3;
 			for (let round = 0; round < 3; round++) {
 				await move("creator", roll > 0 || round > 0);
 				await move("writer", roll > 0 || round > 0);
@@ -101,11 +114,16 @@ it("durable worker round trips per operation are the designed minimum (move and 
 			await sleep(30);
 			await creator.adopt();
 			await sleep(30);
+			const beforeExport = await calls();
 			const exported = await creator.exportOffer();
-			const creatorRollover = (await calls()) - before;
-			(counts.creatorRollover ??= []).push(creatorRollover);
+			const after = await calls();
+			if (roll < 2) (counts.creatorRollover ??= []).push(after - before);
+			else (observed.creatorRollover ??= []).push(after - before);
+			if (roll === 3) (counts.closedRetirementExport ??= []).push(after - beforeExport);
 			await sleep(30);
+			bounded = true;
 			await count("memberRollover", () => recipient.install(exported.offer));
+			bounded = roll < 2;
 			epoch += 1;
 			await sleep(30);
 			await deliver("creator", true);
@@ -123,7 +141,7 @@ it("durable worker round trips per operation are the designed minimum (move and 
 	}
 	const worst = Object.fromEntries(Object.entries(counts).map(([name, values]) => [name, Math.max(...values)]));
 	const report = JSON.stringify(counts);
-	console.info(`DURABLE_TRIPS ${report}`);
+	console.info(`DURABLE_TRIPS ${report} observed ${JSON.stringify(observed)}`);
 	for (const [name, bound] of Object.entries(BOUND)) {
 		expect(counts[name]?.length ?? 0, `${name} measured: ${report}`).toBeGreaterThan(0);
 		expect(worst[name], `${name} round trips per operation (all: ${report})`).toBeLessThanOrEqual(bound);
