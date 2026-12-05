@@ -1,0 +1,48 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-pacemaker-profile",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"protected": {
+		".github/workflows/protocol-v3-pacemaker-profile.yml": "43a50936f950aeb63bfe20b6078bc0f16e52b76c3a609518eea7c97d9e0fa03f",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/check-freeze.mjs": "3f1f5fb135b0627dd8ce007eb8401bca236f18c7f186dacfffd8eff65804b28b",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/freeze-policy.json": "c0f26509a47a4dd9c8496c1b6fadfba937738f761c189f5c2ae2441d972e14c1",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/profile.json": "a3db1f1bbffc19c1339f14a520c373966958bf6ad5cddca7104ff1a0e707a28e",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/schema.json": "445d7f74a0a7cef6e602d92671e12f1f9e5abf7d07fdbd0f1ebaef8bd059d38d",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/spec.md": "09c195481e1faba36ed0fdbdbf9935f4eac47e1ae4a5d2fb51c69b34850e5c1d",
+		"packages/protocol-v3/supplements/pacemaker-profile-v1/vectors.json": "09086c6019e336452080e02035a09893e5445fa3dff171c0fe29ba62ab9d6336",
+		"tests/fixtures/phase-5d-v3/pacemaker-law-contract.json": "c5b2f711e206cb111c7115340560918dd754b7cd4e42abb2d930bbc2d494b822",
+		"tests/phase-5d-pacemaker-law-red.test.ts": "2cf0636e4a02593e631e7d2612c164433a4cecc2b496f813482fff8fa65791d5"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 193,
+			"paths": [
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/freeze-policy.json",
+				"tests/fixtures/phase-5d-v3/pacemaker-law-contract.json"
+			],
+			"reason": "Re-baseline: the RED contract's base tuple re-pins registry-v1.json and its schema to the tree's bytes (stale since 0d6e38c21, 7a8b475c4, 261a23e04, ea4eb1582); the supplement policy re-pins the contract."
+		},
+		{
+			"version": 2,
+			"row": 193,
+			"paths": [
+				".github/workflows/protocol-v3-pacemaker-profile.yml",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/freeze-policy.json",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/profile.json",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/schema.json",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/spec.md",
+				"packages/protocol-v3/supplements/pacemaker-profile-v1/vectors.json",
+				"tests/fixtures/phase-5d-v3/pacemaker-law-contract.json",
+				"tests/phase-5d-pacemaker-law-red.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the pacemaker head checker runs after this policy, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker and its no-change transition rule)."
+		}
+	]
+}

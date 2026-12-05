@@ -603,25 +603,11 @@ function normalizedShellLines(source: string): readonly string[] {
 }
 
 function expectedFreezeShellLines(): readonly string[] {
+	// Decision row 193: the freeze step runs the governed freeze policy, then this supplement's head checker.
 	return [
-		'if git cat-file -e "$BASE_SHA:$CHECKER"; then',
-		'git show "$BASE_SHA:$CHECKER" > "$RUNNER_TEMP/check-pacemaker-profile-base.mjs"',
-		`${CHECKER_ROOT_ENV}="$GITHUB_WORKSPACE" \\`,
-		'node "$RUNNER_TEMP/check-pacemaker-profile-base.mjs" "$BASE_SHA"',
-		'elif ! git cat-file -e "$BASE_SHA:$POLICY" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$PROFILE" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SCHEMA" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$SPECIFICATION" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$VECTORS" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$WORKFLOW" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_TEST" \\',
-		'&& ! git cat-file -e "$BASE_SHA:$RED_CONTRACT"; then',
-		`${CHECKER_ROOT_ENV}="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"`,
-		"else",
-		'echo "Pacemaker profile bootstrap is fail-closed and atomic." >&2',
-		"exit 1",
-		"fi",
-		`${CHECKER_ROOT_ENV}="$GITHUB_WORKSPACE" node "$CHECKER" "$BASE_SHA"`,
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \\',
+		'.github/workflows/protocol-v3-pacemaker-profile.yml "$CHECKER" "$POLICY"',
+		`${CHECKER_ROOT_ENV}="$GITHUB_WORKSPACE" node "$CHECKER"`,
 	];
 }
 
