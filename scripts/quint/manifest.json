@@ -329,6 +329,81 @@
 			]
 		},
 		{
+			"file": "packages/issuance-store/formal/issuance-row-width-carry.qnt",
+			"modules": [
+				{
+					"main": "issuanceRowWidthCarry",
+					"step": "step",
+					"tests": [
+						"fixIssueChangeDrainTest",
+						"fixForeignContentChangeTest",
+						"fixReopenRederivesTest",
+						"fixUnchangedReusesTest",
+						"fullRecomputesEveryQuoteTest",
+						"staleEntryAfterStatusChangeTest",
+						"lengthKeyedSameSizeChangeTest",
+						"removedRowStillCountedTest",
+						"missedOwnNewRowTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleEntry",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initRemovedCounted",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedOwnRow",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initLengthKeyed",
+							"invariants": [
+								"quoteSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"workBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/issuance-store/formal/settlement-reserve-width.qnt",
 			"modules": [
 				{

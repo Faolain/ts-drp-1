@@ -269,7 +269,10 @@ export interface IssuanceSourceCustodyGeometry {
  * widest own preimage bounds a hand-back record's operation bytes. */
 export function issuancePotentialSourceCustody(rows: Readonly<{issued: readonly Readonly<{
 	objectId: string; author: string; authorSequence: number; canonicalPreimageBytes: Uint8Array;
-}>[]; plans: readonly SettlementPlan[]}>, scope: DurableIssueScope, geometry: IssuanceSourceCustodyGeometry | undefined):
+}>[]; plans: readonly SettlementPlan[]}>, scope: DurableIssueScope, geometry: IssuanceSourceCustodyGeometry | undefined,
+	/** Delta Q4a: the row's decoded epoch when a caller already derived it from this exact row. */
+	epochOf?: (row: Readonly<{objectId: string; author: string; authorSequence: number; canonicalPreimageBytes: Uint8Array}>) =>
+		number | undefined):
 	Readonly<{count: number; maxPreimageByteLength: number}> {
 	const own = rows.plans.find(plan => plan.scope.objectId === scope.objectId && plan.scope.author === scope.author);
 	// Only an entry for this room's own row covers it: a source-room entry may share the ordinal (decision row 119).
@@ -279,7 +282,7 @@ export function issuancePotentialSourceCustody(rows: Readonly<{issued: readonly 
 		if (row.objectId !== scope.objectId || row.author !== scope.author) continue;
 		maxPreimageByteLength = Math.max(maxPreimageByteLength, row.canonicalPreimageBytes.byteLength);
 		if (entered.has(row.authorSequence)) continue;
-		const epoch = geometry?.minSourceEpoch === undefined ? undefined :
+		const epoch = geometry?.minSourceEpoch === undefined ? undefined : epochOf !== undefined ? epochOf(row) :
 			decodeDurableIssuancePreimage(row.canonicalPreimageBytes, row, row.authorSequence)?.epoch;
 		if (geometry?.minSourceEpoch !== undefined && epoch !== undefined && epoch < geometry.minSourceEpoch) continue;
 		count++;
@@ -1377,6 +1380,326 @@ export function issuanceUnsignedOwnMaterialByteLength(
 }
 
 /**
+ * Delta Q4a (packages/issuance-store/formal/issuance-row-width-carry.qnt): the ordinary capacity widths' row work.
+ * calls: widths calls; rowsSeen: retained rows those calls sized; rowsDerived: rows whose per-row facts a call derived
+ * itself (encode, classify, shape); imageEncodes: whole rows images encoded; crossChecked: debug-mode full derivations
+ * compared with a remembered-facts answer (TS_DRP_DEBUG_QUOTE_STATE=1). Tests and diagnostics only; no authority.
+ */
+export const issuanceOrdinaryWidthWork = { calls: 0, rowsSeen: 0, rowsDerived: 0, imageEncodes: 0, crossChecked: 0 };
+
+/** @returns Whether the D-Q debug cross-check is on (TS_DRP_DEBUG_QUOTE_STATE=1). */
+function issuanceQuoteStateDebug(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
+/** One census row's facts for the ordinary capacity widths, derived from its exact content (delta Q4a). */
+interface IssuanceWidthRowFacts {
+	/** The widths' own per-row width (lineage/issued: the row's canonical width; outbox: its published-state width). */
+	readonly width: number;
+	readonly shape: IssuanceUnsignedCanonicalShape;
+	/** The census row encode's width (classification's running charge). */
+	readonly charge: number;
+	/** Issued rows: whether the preimage decodes for the row, and its decoded epoch. */
+	readonly preimageDecodes: boolean;
+	readonly epoch: number | undefined;
+}
+/** A remembered row: the exact content its facts were derived from (own data properties, in order). */
+interface IssuanceWidthRowEntry {
+	readonly prototype: object | null;
+	readonly keys: readonly string[];
+	readonly values: readonly unknown[];
+	readonly facts: IssuanceWidthRowFacts;
+}
+// Remembered rows per (object, issuing author), most recently used last. Entries are keyed by row identity and answer
+// only for identical content (the verified-once rule): any writer, any connection, a reopen or a drain is sound without
+// invalidation; bounds only cap memory. Values never escape: a call reads numbers and shapes from them.
+const issuanceWidthRowTables = new Map<string, Map<string, IssuanceWidthRowEntry>>();
+const ISSUANCE_WIDTH_ROW_TABLES = 16;
+
+/**
+ * An outbox row's width in the ordinary capacity widths: its fields with the publish state at its published width.
+ * @param row - A census outbox row.
+ * @returns The width.
+ */
+function issuanceOutboxRowWidth(row: IssuanceRetirementRows["outbox"][number]): number {
+	const { publishState: _publish, ...fields } = row;
+	return unsignedRecordWidth(fields, { publishState: encodeCanonical("published").byteLength });
+}
+
+/**
+ * A private copy of a flat row's content: its own enumerable string-keyed data properties, holding primitives or plain
+ * Uint8Arrays.
+ * @param row - A census row.
+ * @returns The copy, or undefined when the row is not such a record (the call then derives in full).
+ */
+function issuanceWidthRowSnapshot(row: object): Omit<IssuanceWidthRowEntry, "facts"> | undefined {
+	const prototype = Object.getPrototypeOf(row) as object | null;
+	if (prototype !== Object.prototype && prototype !== null) return undefined;
+	const own = Reflect.ownKeys(row),
+		keys: string[] = [],
+		values: unknown[] = [];
+	for (const key of own) {
+		if (typeof key !== "string") return undefined;
+		const descriptor = Object.getOwnPropertyDescriptor(row, key);
+		if (descriptor === undefined || descriptor.enumerable !== true || !Object.hasOwn(descriptor, "value"))
+			return undefined;
+		const value: unknown = descriptor.value;
+		if (value instanceof Uint8Array) {
+			if (Object.getPrototypeOf(value) !== Uint8Array.prototype) return undefined;
+			values.push(value.slice());
+		} else if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+			values.push(value);
+		else return undefined;
+		keys.push(key);
+	}
+	return { prototype, keys, values };
+}
+
+/**
+ * Whether a row's content is exactly the remembered content: same prototype, own keys in order, equal values (bytes by
+ * value, primitives by Object.is).
+ * @param row - A census row.
+ * @param entry - The remembered entry for the row's identity.
+ * @returns Whether the entry's facts are the row's facts.
+ */
+function issuanceWidthRowContentEqual(row: object, entry: IssuanceWidthRowEntry): boolean {
+	if (Object.getPrototypeOf(row) !== entry.prototype) return false;
+	const own = Reflect.ownKeys(row);
+	if (own.length !== entry.keys.length) return false;
+	for (let index = 0; index < own.length; index++) {
+		const key = own[index];
+		if (key !== entry.keys[index]) return false;
+		const descriptor = Object.getOwnPropertyDescriptor(row, key as string);
+		if (descriptor === undefined || descriptor.enumerable !== true || !Object.hasOwn(descriptor, "value")) return false;
+		const value: unknown = descriptor.value,
+			remembered = entry.values[index];
+		if (remembered instanceof Uint8Array) {
+			if (
+				!(value instanceof Uint8Array) ||
+				Object.getPrototypeOf(value) !== Uint8Array.prototype ||
+				!issuanceExactBytesEqual(value, remembered)
+			)
+				return false;
+		} else if (!Object.is(value, remembered)) return false;
+	}
+	return true;
+}
+
+/**
+ * The facts of one row, by the same expressions the full derivation evaluates.
+ * @param kind - The row's kind.
+ * @param row - A census row.
+ * @returns The row's facts. Throws where those expressions throw.
+ */
+function deriveIssuanceWidthRowFacts(kind: "lineage" | "issued" | "outbox", row: object): IssuanceWidthRowFacts {
+	const charge = encodeCanonical(row, ISSUANCE_RETIREMENT_ROW_LIMITS).byteLength;
+	const width =
+		kind === "outbox"
+			? issuanceOutboxRowWidth(row as IssuanceRetirementRows["outbox"][number])
+			: encodeCanonical(row, unsignedEncodingLimits).byteLength;
+	const shape = unsignedCanonicalShape(row);
+	if (kind !== "issued") return Object.freeze({ width, shape, charge, preimageDecodes: false, epoch: undefined });
+	const issued = row as IssuanceRetirementRows["issued"][number];
+	const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, issued, issued.authorSequence);
+	return Object.freeze({ width, shape, charge, preimageDecodes: Boolean(decoded), epoch: decoded?.epoch });
+}
+
+/**
+ * The census rows' width facts for one widths call, reusing every row whose content equals its remembered entry and
+ * deriving only the others (delta Q4a; issuance-row-width-carry.qnt). It answers only when the full derivation's
+ * census classification (issuanceRetirementImage: row bound, per-row encodes and running charge, object scope,
+ * lineage counts, issued/outbox pairing, preimage decoding, plans) and its whole-image encode would both pass;
+ * otherwise undefined, and the call takes the full derivation, which then refuses exactly as before.
+ * @param rows - The census rows the call sizes.
+ * @param scope - The issuing scope.
+ * @returns Each row's facts by row object, and how many rows this call derived (plans always derive), or undefined.
+ */
+function carriedIssuanceWidthRowFacts(
+	rows: IssuanceRetirementRows,
+	scope: DurableIssueScope
+): Readonly<{ facts: ReadonlyMap<object, IssuanceWidthRowFacts>; derived: number }> | undefined {
+	if (!issuanceRetirementRowsRecordPlain(rows)) return undefined;
+	const { lineages, issued, outbox, plans } = rows,
+		objectId = scope.objectId;
+	if (lineages.length + issued.length + outbox.length + plans.length > ISSUANCE_RETIREMENT_LIMITS.maxRows)
+		return undefined;
+	const tableKey = `${String(objectId.length)}:${objectId}${scope.author}`;
+	const table = issuanceWidthRowTables.get(tableKey) ?? new Map<string, IssuanceWidthRowEntry>();
+	issuanceWidthRowTables.delete(tableKey);
+	issuanceWidthRowTables.set(tableKey, table);
+	for (const key of issuanceWidthRowTables.keys()) {
+		if (issuanceWidthRowTables.size <= ISSUANCE_WIDTH_ROW_TABLES) break;
+		issuanceWidthRowTables.delete(key);
+	}
+	const facts = new Map<object, IssuanceWidthRowFacts>(),
+		seen = new Set<string>();
+	let derived = 0,
+		charge = 0;
+	const visit = (kind: "lineage" | "issued" | "outbox", row: unknown): boolean => {
+		if (row === null || typeof row !== "object" || facts.has(row)) return false;
+		const { author, authorSequence } = row as { author?: unknown; authorSequence?: unknown };
+		if (typeof author !== "string" || (kind !== "lineage" && !Number.isSafeInteger(authorSequence))) return false;
+		const identity =
+			kind === "lineage"
+				? `l${String(author.length)}:${author}`
+				: `${kind === "issued" ? "i" : "o"}${String(author.length)}:${author}:${String(authorSequence)}`;
+		if (seen.has(identity)) return false;
+		seen.add(identity);
+		const entry = table.get(identity);
+		let rowFacts: IssuanceWidthRowFacts;
+		if (entry !== undefined && issuanceWidthRowContentEqual(row, entry)) rowFacts = entry.facts;
+		else {
+			const snapshot = issuanceWidthRowSnapshot(row);
+			if (snapshot === undefined) return false;
+			try {
+				rowFacts = deriveIssuanceWidthRowFacts(kind, row);
+			} catch {
+				return false;
+			}
+			table.set(identity, Object.freeze({ ...snapshot, facts: rowFacts }));
+			derived++;
+		}
+		facts.set(row, rowFacts);
+		charge += rowFacts.charge;
+		return true;
+	};
+	for (const row of lineages) if (!visit("lineage", row)) return undefined;
+	for (const row of issued) if (!visit("issued", row)) return undefined;
+	for (const row of outbox) if (!visit("outbox", row)) return undefined;
+	if (table.size !== seen.size) for (const key of [...table.keys()]) if (!seen.has(key)) table.delete(key);
+	// Plans are few and nested: each derives in full (its census encode, within the whole image's depth).
+	try {
+		for (const plan of plans)
+			charge += encodeCanonical(plan, { ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxDepth: 14 }).byteLength;
+	} catch {
+		return undefined;
+	}
+	if (
+		charge > ISSUANCE_RETIREMENT_LIMITS.maxBytes ||
+		issuanceRetirementImageWidth(rows, charge) > ISSUANCE_RETIREMENT_LIMITS.maxBytes
+	)
+		return undefined;
+	// Classification, by the census's own checks over the same rows (each identity occurs once per kind above).
+	if (
+		lineages.some((l) => l.objectId !== objectId) ||
+		issued.some((r) => r.objectId !== objectId) ||
+		outbox.some((r) => r.objectId !== objectId) ||
+		plans.some((p) => p.scope.objectId !== objectId)
+	)
+		return undefined;
+	const issuedBy = new Map<string, number>(),
+		outboxBy = new Map<string, number>();
+	const lineageBy = new Map<string, IssuanceRetirementRows["lineages"][number]>();
+	const outboxAt = new Map<string, IssuanceRetirementRows["outbox"][number]>();
+	const issuedAt = new Map<string, IssuanceRetirementRows["issued"][number]>();
+	const address = (author: string, sequence: number): string =>
+		`${String(author.length)}:${author}:${String(sequence)}`;
+	for (const r of issued) {
+		issuedBy.set(r.author, (issuedBy.get(r.author) ?? 0) + 1);
+		issuedAt.set(address(r.author, r.authorSequence), r);
+	}
+	for (const o of outbox) {
+		outboxBy.set(o.author, (outboxBy.get(o.author) ?? 0) + 1);
+		outboxAt.set(address(o.author, o.authorSequence), o);
+	}
+	for (const l of lineages) {
+		if (l.pendingUnsigned !== undefined) return undefined;
+		lineageBy.set(l.author, l);
+		const count =
+			l.next + (l.exhausted ? 1 : 0) - (l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1);
+		const held = issuedBy.get(l.author) ?? 0;
+		if (count !== held || (outboxBy.get(l.author) ?? 0) !== held) return undefined;
+	}
+	for (const r of issued) {
+		const l = lineageBy.get(r.author),
+			out = outboxAt.get(address(r.author, r.authorSequence));
+		if (
+			!l ||
+			!out ||
+			!durableIssuanceLineageConsumed(l, r.authorSequence) ||
+			durableIssuanceAddressIsPruned(l.prunedThroughAuthorSequence, r.authorSequence) ||
+			!issuanceRetirementBytesEqual(r.digest, out.digest) ||
+			facts.get(r)?.preimageDecodes !== true
+		)
+			return undefined;
+	}
+	try {
+		classifyIssuanceRetirementPlans(
+			plans,
+			objectId,
+			(author) => lineageBy.get(author),
+			(author, sequence) => (Number.isSafeInteger(sequence) ? issuedAt.get(address(author, sequence)) : undefined)
+		);
+	} catch {
+		return undefined;
+	}
+	return { facts, derived: derived + plans.length };
+}
+
+/**
+ * Positive scalar capacity for a finite ordinary-work rectangle (see {@link issuanceOrdinaryWidthsBody}). Each call
+ * reuses the per-row facts of every census row whose content equals the row it remembered from an earlier call and
+ * derives only the others (delta Q4a, D-Q; issuance-row-width-carry.qnt): the same numbers by the same expressions,
+ * and the same refusals (any census or row the remembered path cannot answer, and any throw on it, take the full
+ * derivation). TS_DRP_DEBUG_QUOTE_STATE=1 also runs the full derivation and refuses on any difference.
+ * @param input - As {@link issuanceOrdinaryWidthsBody}.
+ * @returns The widths, number for number those of the full derivation.
+ */
+export function issuanceOrdinaryFinishingCapacityWidths(
+	input: Parameters<typeof issuanceOrdinaryWidthsBody>[0]
+): ReturnType<typeof issuanceOrdinaryWidthsBody> {
+	const work = issuanceOrdinaryWidthWork;
+	const rows = (input as { rows?: Partial<IssuanceRetirementRows> } | null)?.rows;
+	const retained = [rows?.lineages, rows?.issued, rows?.outbox, rows?.plans].reduce(
+		(sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+		0
+	);
+	work.calls++;
+	work.rowsSeen += retained;
+	const full = (): ReturnType<typeof issuanceOrdinaryWidthsBody> => {
+		work.rowsDerived += retained;
+		work.imageEncodes++;
+		return issuanceOrdinaryWidthsBody(input, undefined);
+	};
+	let carried: ReturnType<typeof carriedIssuanceWidthRowFacts>;
+	try {
+		carried =
+			input !== null &&
+			typeof input === "object" &&
+			input.scope !== null &&
+			typeof input.scope === "object" &&
+			typeof input.scope.objectId === "string" &&
+			typeof input.scope.author === "string" &&
+			rows !== undefined
+				? carriedIssuanceWidthRowFacts(input.rows, input.scope)
+				: undefined;
+	} catch {
+		carried = undefined;
+	}
+	if (carried === undefined) return full();
+	let answer: ReturnType<typeof issuanceOrdinaryWidthsBody>;
+	try {
+		answer = issuanceOrdinaryWidthsBody(input, carried.facts);
+	} catch {
+		return full();
+	}
+	work.rowsDerived += carried.derived;
+	if (issuanceQuoteStateDebug()) {
+		work.crossChecked++;
+		let reference: Uint8Array | undefined;
+		try {
+			reference = encodeCanonical(issuanceOrdinaryWidthsBody(input, undefined));
+		} catch {
+			reference = undefined;
+		}
+		if (reference === undefined || !issuanceExactBytesEqual(reference, encodeCanonical(answer)))
+			throw issuanceRetirementRefusal("native issuance carried widths diverged from a full derivation");
+	}
+	return answer;
+}
+
+/**
  * Positive scalar capacity for a finite ordinary-work rectangle in this SAME
  * codec. This does not prepare an unsigned intent, merge a plan, authenticate a
  * frontier, or reserve a proof book. The caller must independently prove the
@@ -1389,7 +1712,7 @@ export function issuanceUnsignedOwnMaterialByteLength(
  * retains the complete final-row allowance as well as its full unsigned intent:
  * this positive overlap is intentional, never identity or refund credit.
  */
-export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
+function issuanceOrdinaryWidthsBody(input: Readonly<{
 	rows: IssuanceRetirementRows;
 	scope: DurableIssueScope;
 	control: DurableIssuanceRetirementControl | null;
@@ -1412,7 +1735,9 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 	adoptionReserveFenceCount?: 0 | 1 | 2;
 	/** Named future custody-plan alternative; leaves existing phase defaults exact. */
 	sourceCustody?: IssuanceSourceCustodyGeometry;
-}>): Readonly<{
+}>,
+/** Delta Q4a: each census row's facts, from rows whose content equals what was remembered; undefined derives in full. */
+carried: ReadonlyMap<object, IssuanceWidthRowFacts> | undefined): Readonly<{
 	ordinaryPending: IssuanceUnsignedPhaseWidths;
 	ordinaryFinal: IssuanceUnsignedPhaseWidths;
 	successorPending: IssuanceUnsignedPhaseWidths;
@@ -1441,7 +1766,8 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 		...(Object.hasOwn(input, "successorFenceCount") ? ["successorFenceCount"] : []),
 		...(Object.hasOwn(input, "adoptionReserveFenceCount") ? ["adoptionReserveFenceCount"] : [])])) throw invalid();
 	assertDurableIssueScope(input.scope);
-	issuanceRetirementImage(input.rows, input.scope.objectId);
+	// The remembered path already proved the census classification and whole-image encode would pass.
+	if (carried === undefined) issuanceRetirementImage(input.rows, input.scope.objectId);
 	const count = input.maxAdditionalCurrentIssued, preimage = input.maxCanonicalPreimageByteLength;
 	const ordinaryPreimage = input.maxOrdinaryPreimageByteLength ?? preimage;
 	const fenceCount = input.successorFenceCount ?? 1;
@@ -1487,7 +1813,7 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 	const lineageIndex = lineage === undefined ? rows.lineages.length : rows.lineages.indexOf(lineage);
 	const lineageWidths = rows.lineages.map(row => row === lineage
 		? unsignedRecordWidth(lineageFields, { next: integerWidth })
-		: encodeCanonical(row, unsignedEncodingLimits).byteLength);
+		: carried?.get(row)?.width ?? encodeCanonical(row, unsignedEncodingLimits).byteLength);
 	if (lineage === undefined) lineageWidths.push(unsignedRecordWidth(lineageFields, {next: integerWidth}));
 	const rowWidth = unsignedRecordWidth({ ...scope }, {
 		authorSequence: integerWidth, canonicalPreimageBytes: preimageWidth,
@@ -1496,11 +1822,8 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 	const outboxWidth = unsignedRecordWidth({ ...scope, publishState: "published" }, {
 		authorSequence: integerWidth, digest: digestWidth,
 	});
-	const issued = rows.issued.map(row => encodeCanonical(row, unsignedEncodingLimits).byteLength);
-	const outbox = rows.outbox.map(row => {
-		const { publishState: _publish, ...fields } = row;
-		return unsignedRecordWidth(fields, { publishState: encodeCanonical("published").byteLength });
-	});
+	const issued = rows.issued.map(row => carried?.get(row)?.width ?? encodeCanonical(row, unsignedEncodingLimits).byteLength);
+	const outbox = rows.outbox.map(row => carried?.get(row)?.width ?? issuanceOutboxRowWidth(row));
 	// Only the SUM of these numerical widths enters the native ARRAY encoder.
 	// Keep the full maximum per-BYTES tag/count header at every row, but count
 	// the jointly bounded RAW payload only once. Allocation among numeric slots
@@ -1516,7 +1839,9 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 		authorSequence: integerWidth, canonicalPreimageBytes: preimageWidth, digest: digestWidth,
 		incarnation: control === null ? signatureWidth : encodeCanonical(control.incarnation).byteLength,
 	});
-	const potentialSources = issuancePotentialSourceCustody(rows, scope, input.sourceCustody);
+	const potentialSources = issuancePotentialSourceCustody(rows, scope, input.sourceCustody, carried === undefined ? undefined :
+		(row): number | undefined => { const known = carried.get(row); return known !== undefined ? known.epoch :
+			decodeDurableIssuancePreimage(row.canonicalPreimageBytes, row, row.authorSequence)?.epoch; });
 	const custodySourceCount = potentialSources.count + count;
 	const handBackOperationBytes = Math.max(potentialSources.maxPreimageByteLength, preimage);
 	const custody = sourceCustodyPlanWidths(rows.plans, scope,
@@ -1582,14 +1907,16 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 		planEffect: { kind: "fence" } }, { authorSequence: leaf, canonicalPreimageBytes: leaf,
 		digest: leaf, incarnation: leaf, exactCanonicalPlanBytes: leaf });
 	const finalLineageShapes = rows.lineages.map(row => row === lineage
-		? unsignedRecordShape(lineageFields, { next: leaf }) : unsignedCanonicalShape(row));
+		? unsignedRecordShape(lineageFields, { next: leaf }) : carried?.get(row)?.shape ?? unsignedCanonicalShape(row));
 	if (lineage === undefined) finalLineageShapes.push(unsignedRecordShape(lineageFields, {next: leaf}));
 	const pendingLineageShapes = finalLineageShapes.map((shape, index) => index === lineageIndex
 		? unsignedRecordShape(lineageFields, {next: leaf, pendingUnsigned: intentShape}) : shape);
 	const fenceLineageShapes = finalLineageShapes.map((shape, index) => fenceCount === 1 && index === lineageIndex
 		? unsignedRecordShape(lineageFields, {next: leaf, pendingUnsigned: fenceIntentShape}) : shape);
-	const issuedShapes = [...rows.issued.map(unsignedCanonicalShape), ...Array.from({ length: count }, () => rowShape)];
-	const outboxShapes = [...rows.outbox.map(unsignedCanonicalShape), ...Array.from({ length: count }, () => outboxShape)];
+	const issuedShapes = [...rows.issued.map(row => carried?.get(row)?.shape ?? unsignedCanonicalShape(row)),
+		...Array.from({ length: count }, () => rowShape)];
+	const outboxShapes = [...rows.outbox.map(row => carried?.get(row)?.shape ?? unsignedCanonicalShape(row)),
+		...Array.from({ length: count }, () => outboxShape)];
 	const planShapes = custody.shapes;
 	let successorPlanShapes: readonly IssuanceUnsignedCanonicalShape[] = ownPlan === undefined && successorPlan !== undefined
 		? [...planShapes, successorPlan] : rows.plans.map(row => row === ownPlan && successorPlan !== undefined
@@ -2647,24 +2974,49 @@ const CANONICAL_DEPTH_MESSAGE = "canonical value exceeds maximum nesting depth";
  */
 export function issuanceRetirementImageBound(rows: IssuanceRetirementRows, objectId: string): number {
 	const { charge, deep } = classifyIssuanceRetirementRows(rows, objectId, true);
+	if (!issuanceRetirementRowsRecordPlain(rows)) return encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS).byteLength;
+	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
+	const width = issuanceRetirementImageWidth(rows, charge);
+	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
+	return width;
+}
+
+/**
+ * Whether the census record is the plain record of exactly the four row arrays (the compositional width applies).
+ * @param rows - The census rows.
+ * @returns Whether the record is plain.
+ */
+function issuanceRetirementRowsRecordPlain(rows: IssuanceRetirementRows): boolean {
 	const record = rows as unknown as Record<string, unknown>;
 	const keys = Object.keys(record);
-	if (
-		Object.getPrototypeOf(record) !== Object.prototype ||
-		Object.getOwnPropertySymbols(record).length !== 0 ||
-		keys.length !== ISSUANCE_RETIREMENT_ROW_KEYS.length ||
-		!ISSUANCE_RETIREMENT_ROW_KEYS.every((key) => {
+	return (
+		Object.getPrototypeOf(record) === Object.prototype &&
+		Object.getOwnPropertySymbols(record).length === 0 &&
+		keys.length === ISSUANCE_RETIREMENT_ROW_KEYS.length &&
+		ISSUANCE_RETIREMENT_ROW_KEYS.every((key) => {
 			const descriptor = Object.getOwnPropertyDescriptor(record, key);
-			return descriptor !== undefined && descriptor.enumerable === true && Object.hasOwn(descriptor, "value") &&
-				Array.isArray(descriptor.value);
+			return (
+				descriptor !== undefined &&
+				descriptor.enumerable === true &&
+				Object.hasOwn(descriptor, "value") &&
+				Array.isArray(descriptor.value)
+			);
 		})
-	)
-		return encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS).byteLength;
-	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
-	let width = 1 + unsignedVaruintWidth(keys.length) + charge;
+	);
+}
+
+/**
+ * The whole image's canonical width from its rows' summed widths: the record and array headers plus the per-row
+ * widths (canonical encoding is compositional). For a plain census record only.
+ * @param rows - The census rows.
+ * @param charge - The sum of the rows' canonical widths.
+ * @returns The image's canonical byte length.
+ */
+function issuanceRetirementImageWidth(rows: IssuanceRetirementRows, charge: number): number {
+	const record = rows as unknown as Record<string, unknown>;
+	let width = 1 + unsignedVaruintWidth(ISSUANCE_RETIREMENT_ROW_KEYS.length) + charge;
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS)
 		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
-	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
 	return width;
 }
 
@@ -2729,8 +3081,30 @@ function classifyIssuanceRetirementRows(
 		)
 			throw issuanceRetirementRefusal("issuance retirement row is unclassified");
 	}
-	for (const p of rows.plans) {
-		const lineage = rows.lineages.find((l) => l.author === p.scope.author);
+	classifyIssuanceRetirementPlans(
+		rows.plans,
+		objectId,
+		(author) => rows.lineages.find((l) => l.author === author),
+		(author, sequence) => rows.issued.find((r) => r.author === author && r.authorSequence === sequence)
+	);
+	return { charge, deep };
+}
+
+/**
+ * The plan classification of {@link classifyIssuanceRetirementRows}, shared with the remembered width facts (delta Q4a).
+ * @param plans - The census plans.
+ * @param objectId - The addressed object.
+ * @param lineageOf - The first lineage of an author, as the census's own `find` answers it.
+ * @param issuedAt - The first issued row at an address, as the census's own `find` answers it.
+ */
+function classifyIssuanceRetirementPlans(
+	plans: IssuanceRetirementRows["plans"],
+	objectId: string,
+	lineageOf: (author: string) => IssuanceRetirementRows["lineages"][number] | undefined,
+	issuedAt: (author: string, sequence: number) => IssuanceRetirementRows["issued"][number] | undefined
+): void {
+	for (const p of plans) {
+		const lineage = lineageOf(p.scope.author);
 		// Before its first target fence, a migrated author has a plan and no lineage here. Its
 		// entries then name only sources outside this object: an external source, or an
 		// inherited source whose operation the target creator imported into this object.
@@ -2774,7 +3148,7 @@ function classifyIssuanceRetirementRows(
 					throw issuanceRetirementRefusal("issuance inherited source scope is unclassified");
 				continue;
 			}
-			const row = rows.issued.find((r) => r.author === p.scope.author && r.authorSequence === entry.sourceSequence);
+			const row = issuedAt(p.scope.author, entry.sourceSequence);
 			if (
 				row
 					? !issuanceRetirementBytesEqual(row.digest, entry.sourceDigest)
@@ -2785,7 +3159,6 @@ function classifyIssuanceRetirementRows(
 				throw issuanceRetirementRefusal("issuance retirement plan source is unclassified");
 		}
 	}
-	return { charge, deep };
 }
 
 type RetirementIssuedRow = IssuanceRetirementRows["issued"][number];
