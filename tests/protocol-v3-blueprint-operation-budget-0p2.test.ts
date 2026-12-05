@@ -162,6 +162,21 @@ const IMPLEMENTATION =
 		? resolve(HERE, contract.implementationModule)
 		: resolve(ROOT, process.env.PHASE_0P2_IMPLEMENTATION_MODULE);
 const surfaceLoad = import(pathToFileURL(IMPLEMENTATION).href) as Promise<Surface>;
+// Decision row 192: since E1 (fb450dbd5) production verification answers honest signatures through the Node/OpenSSL
+// fast path and an exact-byte memo, so noble's verify no longer counts production authentications. The production
+// count is the measurement observer (one call per verification, whatever answers it); the controlled reference still
+// calls noble directly.
+const { observeEd25519Verifications } = await import("../packages/protocol-v3/src/instrumentation.ts");
+let observedVerifications = 0;
+observeEd25519Verifications(() => {
+	observedVerifications++;
+});
+
+function verifications(): number {
+	return process.env.PHASE_0P2_IMPLEMENTATION_MODULE === undefined
+		? observedVerifications
+		: instrumentation.verifyCalls;
+}
 const packageSurfaceLoad = import(pathToFileURL(resolve(HERE, contract.implementationModule)).href) as Promise<Surface>;
 const encoder = new TextEncoder();
 const VERTEX_DOMAIN = "ts-drp/vertex/v3";
@@ -376,6 +391,7 @@ function resetInstrumentation(): void {
 	instrumentation.encodeCalls = 0;
 	instrumentation.signCalls = 0;
 	instrumentation.verifyCalls = 0;
+	observedVerifications = 0;
 	globalThis.__PHASE_0P2_CONSTRUCTION_WITNESSES__ = { issuedRecords: 0, outboxEntries: 0 };
 }
 
@@ -563,7 +579,7 @@ describe("Phase 0p-2 authenticated whole-operation canonical byte budget causal 
 		resetInstrumentation();
 		const decision = (await surface()).admitReceivedVertex(remoteInput({ ...remote, signature }, prepared));
 		expect(decision).toEqual({ admitted: false });
-		expect(instrumentation.verifyCalls).toBe(1);
+		expect(verifications()).toBe(1);
 		expect(instrumentation.encodeCalls).toBe(0);
 	});
 
@@ -573,7 +589,7 @@ describe("Phase 0p-2 authenticated whole-operation canonical byte budget causal 
 		const remote = signedRemote(operation);
 		resetInstrumentation();
 		expect((await surface()).admitReceivedVertex(remoteInput(remote, prepared))).toEqual({ admitted: false });
-		expect(instrumentation.verifyCalls).toBe(1);
+		expect(verifications()).toBe(1);
 		expect(instrumentation.encodeCalls).toBe(0);
 	});
 

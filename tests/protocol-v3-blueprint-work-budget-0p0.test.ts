@@ -287,6 +287,7 @@ describe("Phase 0p-0 additive blueprint work-budget governance causal RED", () =
 			kinds: { parameters: { fields: Array<{ name: string }> } };
 		};
 		expect(registry.kinds.parameters.fields.map(({ name }) => name)).toEqual([
+			"authorShareMultiplier",
 			"maxEpochVertices",
 			"maxEpochBytes",
 			"maxDependencies",
@@ -295,7 +296,7 @@ describe("Phase 0p-0 additive blueprint work-budget governance causal RED", () =
 			"maxPendingEntries",
 			"maxPendingBytes",
 		]);
-		expect(registry.kinds.parameters.fields).toHaveLength(7);
+		expect(registry.kinds.parameters.fields).toHaveLength(8);
 	});
 
 	it("[public-surface] keeps governance inside the existing preparer with no new runtime helper export", async () => {
