@@ -22458,8 +22458,10 @@ async function republishRetained(
 							// targets, a broadcast whose sends resolve at once, or streams resumed
 							// together after a closing phase) ran in one host turn. Each read takes a
 							// host turn of its own, holding its FIFO place but no custody, and checks
-							// the phase after it (retained-replay-read-turns.qnt).
-							await yieldToHost();
+							// the phase after it (retained-replay-read-turns.qnt). A phase already
+							// closing pauses at once, so a seal's FIFO drain never waits a turn per
+							// queued read.
+							if (registration.retainedReplayReadPhase?.kind !== "closing") await yieldToHost();
 							const entered = registration.retainedReplayReadPhase;
 							// Close sets its phase synchronously before draining the FIFO. A
 							// queued turn must yield without taking custody or waiting in it.

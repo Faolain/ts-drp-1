@@ -8,7 +8,8 @@
 // ~1,000 retained-read statements in one turn on top of the seal's own (1,815 against its 1,600 bound).
 //
 // The fix: a read job, once it holds its FIFO turn, first yields a host turn (yieldToHost), and only then
-// checks the read phase and takes native custody. The model keeps the FIFO, the streams, the closing phase
+// checks the read phase and takes native custody. A phase already closing at entry pauses at once (no
+// turn, no custody), so a seal's FIFO drain does not wait a turn per queued read. The model keeps the FIFO, the streams, the closing phase
 // (a closing phase pauses a job before custody; the stream re-enqueues the same read after the phase ends)
 // and host turns, and checks that the yielding queue serves the same replies in the same order as the
 // unbounded one (each stream's replies are its reads in order, none lost or repeated; the FIFO serves
@@ -29,7 +30,7 @@ module retainedReplayReadTurns {
     dropJob: bool,           // a job leaves the FIFO and its stream moves on without a reply
     reorder: bool,           // a yielded job other than the FIFO head runs first
     duplicate: bool,         // a served job's stream does not move to its next read
-    checkBeforeYield: bool,  // the phase is checked before the yield, custody taken after it
+    checkBeforeYield: bool,  // the phase is checked only before the yield, custody taken after it
   }
   pure val FIX: Mutants = { noYield: false, dropJob: false, reorder: false, duplicate: false, checkBeforeYield: false }
 
@@ -129,7 +130,7 @@ module retainedReplayReadTurns {
     if (m.noYield) {
       // Pre-fix: phase check, custody and the read run now, in the predecessor's host turn.
       if (phase == "closing") pause else serve(m, 0)
-    } else if (m.checkBeforeYield and phase == "closing") pause
+    } else if (phase == "closing") pause
     else all {
       headState' = "yielding",
       unchangedQueueSide, phase' = phase, closes' = closes, turnJobs' = turnJobs, maxTurnJobs' = maxTurnJobs,
@@ -259,7 +260,13 @@ module retainedReplayReadTurns {
       .then(enter(FIX)).then(hostTurn).then(resume(FIX))
       .then(all { assert(served == List((1, 0)) and safety), hostTurn })
 
-  // Checking the phase before the yield takes custody inside the seal's closing phase.
+  // A job that reaches the FIFO head while a seal is already closing pauses at once: no host turn, no custody.
+  run pauseAtEntryTest =
+    init
+      .then(enqueue(1)).then(beginClose).then(enter(FIX))
+      .then(all { assert(headState == "idle" and parked == List(1) and queue == List() and served == List()), hostTurn })
+
+  // Checking the phase only before the yield takes custody inside the seal's closing phase.
   run checkBeforeYieldTest =
     init
       .then(enqueue(1)).then(enter(FIX.with("checkBeforeYield", true))).then(beginClose).then(hostTurn)

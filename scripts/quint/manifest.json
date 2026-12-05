@@ -12709,6 +12709,7 @@
 						"burstTodayTest",
 						"checkBeforeYieldTest",
 						"oneStreamTest",
+						"pauseAtEntryTest",
 						"pauseInsideYieldTest"
 					],
 					"checks": [
