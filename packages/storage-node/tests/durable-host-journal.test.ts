@@ -166,6 +166,115 @@ describe("journal writers are ordered in the worker: no BUSY, no sleeping worker
 	}, 20_000);
 });
 
+// Route A (decision row 201, formal/durable-hold-mirror.qnt): a proven hold's check() is answered on the JS thread
+// from a grant the acquisition's reply carries; the worker pushes "unhold" at the hold's first state-changing event
+// (before any later reply), and the JS side drops the grant when it calls release or close, or the worker dies.
+// Every other check is posted, so each failure is the native one.
+describe("route A: a proven hold's check() is answered on the JS thread", () => {
+	test("checks after the acquisition post nothing; after release the check is the native refusal", async () => {
+		const root = await directory("hold-mirror");
+		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+		const remote = await roomJournal(root, "room", "create");
+		for (const store of [inline, remote]) must(await store.installGenesis(material.install));
+		const lease = await remote.acquireNativeReadReservation(selector);
+		const before = await durableHostStatistics();
+		for (let i = 0; i < 10; i++) await lease.check();
+		const after = await durableHostStatistics();
+		// durableHostStatistics itself posts nothing; ten checks, zero messages.
+		expect(after.posted - before.posted).toBe(0);
+		expect(after.received - before.received).toBe(0);
+		expect(after.localChecks - before.localChecks).toBe(10);
+		// The release is posted; the push for this hold precedes the release's reply.
+		const releasing = lease.release();
+		// Called after release() (inline: synchronously revoked): posted, and refused natively.
+		const late = lease.check();
+		await releasing;
+		expect((await durableHostStatistics()).unholds - after.unholds).toBe(1);
+		const inlineLease = await inline.acquireNativeReadReservation(selector);
+		await inlineLease.check();
+		const inlineReleasing = inlineLease.release();
+		const inlineLate = inlineLease.check();
+		await inlineReleasing;
+		await expect(inlineLate).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
+		await expect(late).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
+		await expect(lease.check()).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
+		await inline.close();
+		await remote.close();
+	});
+
+	test("a store close drops the grant: a later check is posted and refused as inline", async () => {
+		const root = await directory("hold-mirror-close");
+		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
+		const remote = await roomJournal(root, "room", "create");
+		const outcomes: string[] = [];
+		for (const store of [inline, remote]) {
+			must(await store.installGenesis(material.install));
+			const lease = await store.acquireNativeReadReservation(selector);
+			await lease.check();
+			const closing = store.close();
+			outcomes.push(await lease.check().then(() => "ok", (error: unknown) => (error as Error).message));
+			await closing;
+		}
+		expect(outcomes[0]).toBe("NATIVE_READ_RESERVATION_RELEASED");
+		expect(outcomes[1]).toBe(outcomes[0]);
+	});
+
+	test("worker death drops the grant: a later check has an unknown outcome, never a local success", async () => {
+		const root = await directory("hold-mirror-death");
+		const remote = await roomJournal(root, "room", "create");
+		must(await remote.installGenesis(material.install));
+		const lease = await remote.acquireNativeReadReservation(selector);
+		await lease.check();
+		await terminateDurableHost();
+		await expect(lease.check()).rejects.toBeInstanceOf(DurableHostUnknownOutcomeError);
+	});
+
+	test("random interleavings of check, release and close: every check answers as the inline store", async () => {
+		const root = await directory("hold-mirror-fc");
+		let n = 0;
+		await fc.assert(
+			fc.asyncProperty(fc.array(fc.constantFrom("check", "check", "release", "close", "acquire"), { maxLength: 12 }), async (ops) => {
+				const name = `fc-${n++}`;
+				const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, `${name}-inline.sqlite`) }) as Store;
+				const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, `${name}-remote.sqlite`) });
+				const answers: string[][] = [[], []];
+				for (const [side, store] of [inline, remote].entries()) {
+					must(await store.installGenesis(material.install));
+					let lease = await store.acquireNativeReadReservation(selector);
+					let closed = false;
+					const pending: Promise<unknown>[] = [];
+					for (const op of ops) {
+						// Each answer at its call's index: completion order differs between the threads, answers must not.
+						const record = (label: string, run: () => Promise<unknown>) => {
+							const at = answers[side]!.push(`${label}:pending`) - 1;
+							pending.push(run().then(
+								() => (answers[side]![at] = `${label}:ok`),
+								(error: unknown) => (answers[side]![at] = `${label}:${(error as Error).message}`)
+							));
+						};
+						if (op === "check") record("check", () => lease.check());
+						else if (op === "release") record("release", () => lease.release());
+						else if (op === "close") {
+							closed = true;
+							record("close", () => store.close());
+						} else if (!closed) {
+							// A new hold only after this one settles (the owner's slot); awaited, as the room awaits it.
+							await Promise.allSettled(pending);
+							await lease.release();
+							lease = await store.acquireNativeReadReservation(selector);
+						}
+					}
+					await Promise.allSettled(pending);
+					await lease.release().catch(() => undefined);
+					if (!closed) await store.close();
+				}
+				expect(answers[1]).toEqual(answers[0]);
+			}),
+			{ numRuns: 40 }
+		);
+	}, 120_000);
+});
+
 describe("rule C1: an idle connection's close failure surfaces at store close", () => {
 	test("inline and through the worker, the store's close rejects with the native close failure", async () => {
 		const root = await directory("c1");

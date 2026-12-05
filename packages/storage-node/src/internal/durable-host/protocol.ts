@@ -15,7 +15,7 @@
 import type { Image } from "./codec.js";
 
 /** Bumped whenever a message shape or an adapter contract changes. */
-export const DURABLE_HOST_PROTOCOL = 2;
+export const DURABLE_HOST_PROTOCOL = 3;
 
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
@@ -85,6 +85,11 @@ export type WorkerMessage =
 	  }>
 	/** Test controls only: a statement matched the armed SQL fault and threw. */
 	| Readonly<{ t: "sqlFaulted"; s: string }>
+	/**
+	 * Route A (row 201, formal/durable-hold-mirror.qnt): a granted hold changed (released, its owner revoked or
+	 * closed). Posted synchronously at the event, so it precedes every later reply on this port.
+	 */
+	| Readonly<{ t: "unhold"; s: string; hold: number }>
 	/** Diagnostics only (TS_DRP_DURABLE_DEBUG_WAITS=1): writers parked behind one hold for long. */
 	| Readonly<{
 			t: "stuck";
@@ -107,4 +112,9 @@ export type WorkerMessage =
 			rows?: Readonly<{ fn: number; rows: readonly Uint8Array[] | null }>;
 			/** After a call on a control read: whether its rows are still readable (not used/released). */
 			alive?: boolean;
+			/**
+			 * Route A: an acquisition's delivered hold is proven, so the JS side answers its check() locally until it
+			 * posts the hold's release or the store's close, receives this hold's "unhold", or the worker dies.
+			 */
+			hold?: Readonly<{ id: number; check: number; release: number }>;
 	  }>;

@@ -82,7 +82,7 @@ import {
 	ownWriteImageDebug,
 	scopeRowHasMembership,
 } from "./internal/journal-own-append-image.js";
-import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { linkHoldView, SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	beginJournalTransaction,
@@ -3068,11 +3068,14 @@ export function createNodeDurableLiveJournalStore(
 			const lease = await readReservations.acquire();
 			const token = Object.freeze({});
 			retirementLeaseToken = token;
-			return Object.freeze({check: () => lease.check(), release: (): Promise<void> => {
+			const view = Object.freeze({check: () => lease.check(), release: (): Promise<void> => {
 				if (heldRetirementImage?.lease === lease) heldRetirementImage = undefined;
 				if (retirementLeaseToken === token) retirementLeaseToken = undefined;
 				return lease.release();
 			}});
+			// Route A (row 201): the view's check is the lease's own, so the durable worker may watch it.
+			linkHoldView(view, lease);
+			return view;
 		},
 		appendAccepted,
 		appendAcceptedLocalBatch,

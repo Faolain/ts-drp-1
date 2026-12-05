@@ -25,11 +25,12 @@ import {
 	type WorkerMessage,
 } from "./protocol.js";
 import { createNodeDurableLiveJournalStore } from "../../live-journal.js";
+import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 
 type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive">>;
+type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold">>;
 type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
@@ -142,7 +143,7 @@ class JournalWriterQueue {
 				throw error;
 			}
 			let released: Promise<void> | undefined;
-			return Object.freeze({
+			const view = Object.freeze({
 				check: () => lease.check(),
 				release: (): Promise<void> =>
 					(released ??= (async () => {
@@ -152,7 +153,10 @@ class JournalWriterQueue {
 							this.#free();
 						}
 					})()),
-			}) as unknown as L;
+			});
+			// Route A (row 201): release() calls the lease's release synchronously (its first await is on it).
+			linkHoldView(view, lease);
+			return view as unknown as L;
 		});
 	}
 
@@ -279,7 +283,9 @@ function start(): void {
 	// Members the JS side answers synchronously: the facade's probe capture (captured here, eagerly,
 	// for each delivered observation) and a control read's exact rows (captured at delivery; after
 	// each call on that read, `alive` reports whether they are still readable).
-	const kinds = new Map<Function, "readImage" | "acquireControl">();
+	const kinds = new Map<Function, "readImage" | "acquireControl" | "acquireHold">();
+	// Route A (row 201): ids of granted holds, each pushed ("unhold") at its first state-changing event.
+	let nextHold = 1;
 	// Each journal store's writers in FIFO order (one queue per store: a hold excludes writers of its own file
 	// only), the queue of each facade member, and a delivered control read's members that always write (every
 	// member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
@@ -570,6 +576,7 @@ function start(): void {
 				}
 				if (facade.readRetirementImage !== undefined) kinds.set(facade.readRetirementImage, "readImage");
 				if (facade.acquireRetirementControl !== undefined) kinds.set(facade.acquireRetirementControl, "acquireControl");
+				kinds.set(facade.acquireNativeReadReservation, "acquireHold");
 				return {
 					late: () => {
 						const turns = turnMembers
@@ -624,6 +631,24 @@ function start(): void {
 						probe = undefined;
 					}
 					return { probe, late: () => (alive === undefined ? {} : { alive }) };
+				}
+				if (kind === "acquireHold" && typeof value === "object" && value !== null) {
+					// Route A: the hold's first check ran inside acquire. Granted only while proven now; the listener is
+					// registered in this same turn as the reply is posted, so no event falls between them.
+					const watch = provenHoldWatch(value);
+					const lease = value as Readonly<{ check: Function; release: Function }>;
+					if (watch?.provenFree() === true) {
+						const hold = nextHold++;
+						watch.onEnd(() => port.postMessage({ t: "unhold", s: session, hold } satisfies WorkerMessage));
+						return {
+							late: () => {
+								const check = byFn.get(lease.check),
+									release = byFn.get(lease.release);
+								return check === undefined || release === undefined ? {} : { hold: { id: hold, check, release } };
+							},
+						};
+					}
+					return {};
 				}
 				if (delivered !== undefined && kind === "acquireControl") {
 					const read = delivered as RowsView;

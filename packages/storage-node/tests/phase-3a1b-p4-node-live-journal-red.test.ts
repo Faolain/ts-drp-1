@@ -1751,12 +1751,31 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 			types: "./dist/src/live-journal.d.ts",
 		});
 		expect(manifest.dependencies?.["@ts-drp/live-journal"]).toBe("0.11.0");
-		expect(Object.keys(manifest.exports ?? {}).sort()).toEqual([
+		// The subpath list is a governed, versioned pin (fixtures/package-export-pin.json): every change is a new
+		// version with an append-only history entry citing a decision row of the log. Version 1 is this test's
+		// original list; version 2 adds ./durable-worker (durability E, row 201).
+		const pin = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIRECTORY, "tests/fixtures/package-export-pin.json"), "utf8")) as {
+			version: number;
+			exports: string[];
+			optional: string[];
+			entries: Record<string, unknown>;
+			decisionLog: string;
+			history: { version: number; row: number | null; adds: string[]; removes: string[]; reason: string }[];
+		};
+		// Append-only: the earlier entries' bytes are frozen here (a rewrite of history fails); a new version appends.
+		const entryDigest = (entry: unknown) => createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+		expect(pin.history.slice(0, 2).map(entryDigest)).toEqual([
+			"004bd67911a22d0cccee376320bde60e3eea88541a4d2cee870f81dc856114aa",
+			"ddd8babbef6aafecfa06430c16300b3eb056367bb8b1fd476f2f8c8aa655a52a",
+		]);
+		expect(pin.history.map((entry) => entry.version)).toEqual(pin.history.map((_, index) => index + 1));
+		expect(pin.version).toBe(pin.history.length);
+		// Version 1 is exactly this test's original list (before the pin was versioned).
+		expect(pin.history[0]!.adds).toEqual([
 			".",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn(manifest.exports ?? {}, "./maintenance") ? ["./maintenance"] : []),
 			// ea4eb158: room-head, seal evidence/vote and the shared v3 room host.
 			"./room-head",
 			"./seal-evidence",
@@ -1764,6 +1783,24 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 			"./snapshot-transfer",
 			"./v3-room-host",
 		]);
+		expect(pin.optional).toEqual(["./maintenance"]);
+		// The pin is the replay of its history, and every entry after the first cites a decision row in the log.
+		const replayed = new Set<string>();
+		for (const entry of pin.history) {
+			for (const added of entry.adds) replayed.add(added);
+			for (const removed of entry.removes) replayed.delete(removed);
+		}
+		expect([...replayed].sort()).toEqual(pin.exports);
+		const log = fs.readFileSync(path.join(PACKAGE_DIRECTORY, "../..", pin.decisionLog), "utf8");
+		const rows = new Set([...log.matchAll(/^\| (\d+) \|/gmu)].map((match) => Number(match[1])));
+		for (const entry of pin.history.slice(1)) {
+			expect(entry.row, `history entry ${entry.version} cites no decision row`).not.toBeNull();
+			expect(rows.has(entry.row!), `history entry ${entry.version} cites row ${entry.row}, not in ${pin.decisionLog}`).toBe(true);
+		}
+		expect(Object.keys(manifest.exports ?? {}).sort()).toEqual(
+			[...pin.exports, ...pin.optional.filter((name) => Object.hasOwn(manifest.exports ?? {}, name))].sort()
+		);
+		for (const [name, entry] of Object.entries(pin.entries)) expect(manifest.exports?.[name]).toEqual(entry);
 		expect(Object.keys(manifest.dependencies ?? {}).sort()).toEqual([
 			// ea4eb158: canonical, keychain, node, protocol-v3 and seal for the room-head/seal/room-host subpaths.
 			"@ts-drp/canonical",

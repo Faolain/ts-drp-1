@@ -16,6 +16,12 @@
  *   captured for that exact delivered observation, after checking the observation is unchanged;
  *   otherwise undefined ("unavailable optimisation", never current truth). The probe's own
  *   `checkCurrent` rechecks the native lease in the worker.
+ * - route A (row 201, formal/durable-hold-mirror.qnt): a read reservation's `check()` is answered here, as
+ *   success, while its grant stands. The worker grants a hold with the acquisition's reply when the hold's first
+ *   check (run inside acquire) proved it in its open native transaction, and pushes "unhold" at the hold's first
+ *   state-changing event, before any later reply. The grant is dropped synchronously when this thread calls the
+ *   hold's release or its store's close (the inline store revoked synchronously there), on "unhold", and on worker
+ *   death. Every other check is posted, so every failure keeps its exact native error.
  *
  * Worker death (crash, OOM, terminate) rejects every pending operation with
  * DurableHostUnknownOutcomeError and poisons every store of that worker: its outcome is unknown,
@@ -215,7 +221,11 @@ class DurableHost {
 	/**
 	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
 	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 200). */
-	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0 };
+	statistics = { posted: 0, received: 0, crossings: 0, drops: 0, postMs: 0, replyMs: 0, localChecks: 0, unholds: 0 };
+	/** Route A: granted holds by their check handle; their release handle and hold id map back to it. */
+	readonly grants = new Map<number, Readonly<{ hold: number; release: number }>>();
+	private readonly grantByHold = new Map<number, number>();
+	readonly grantByRelease = new Map<number, number>();
 	private nextId = 1;
 	private inFlight = 0;
 	private readonly pending = new Map<number, Pending>();
@@ -255,6 +265,12 @@ class DurableHost {
 				return greet(message.url);
 			}
 			if (message.t === "refused") return this.die(`worker refused: ${message.reason}`);
+			if (message.t === "unhold") {
+				this.statistics.unholds++;
+				const check = this.grantByHold.get(message.hold);
+				if (check !== undefined) this.ungrant(check);
+				return;
+			}
 			if (message.t === "commit") return takeDurableWorkerCommit();
 			if (message.t === "sqlFaulted") {
 				sqlFaultListener?.();
@@ -311,10 +327,30 @@ class DurableHost {
 		this.worker.postMessage(message);
 	}
 
+	/**
+	 * Route A: drops one hold's grant (its check is posted again from now on).
+	 * @param check - The hold's check handle.
+	 */
+	ungrant(check: number): void {
+		const grant = this.grants.get(check);
+		if (grant === undefined) return;
+		this.grants.delete(check);
+		this.grantByHold.delete(grant.hold);
+		this.grantByRelease.delete(grant.release);
+	}
+
+	/** Route A: drops every grant (a store close, worker death). */
+	ungrantAll(): void {
+		this.grants.clear();
+		this.grantByHold.clear();
+		this.grantByRelease.clear();
+	}
+
 	die(reason: string): void {
 		if (this.dead !== undefined) return;
 		const error = new DurableHostUnknownOutcomeError(reason);
 		this.dead = error;
+		this.ungrantAll();
 		if (current === this) current = undefined;
 		this.dying(reason);
 		const pending = [...this.pending.values()];
@@ -327,6 +363,7 @@ class DurableHost {
 	private report(handle: number, entry: MirrorEntry): void {
 		if (entry.reported) return;
 		entry.reported = true;
+		this.ungrant(handle); // a collected check mirror can no longer be called
 		if (this.mirrors.get(handle) === entry) this.mirrors.delete(handle);
 		this.queueDrop(handle, entry.received);
 	}
@@ -452,6 +489,13 @@ class DurableHost {
 		const result = root.v as { ok?: unknown; value?: unknown } | undefined;
 		if (root.p !== undefined && result?.ok === true && typeof result.value === "object" && result.value !== null)
 			this.probes.set(result.value, Object.freeze({ probe: root.p, snapshot: encodeImage(result.value) }));
+		// Route A: only an acquisition's reply grants, so no release of this hold can have been posted before it.
+		if (message.hold !== undefined && this.dead === undefined) {
+			const { id, check, release } = message.hold;
+			this.grants.set(check, Object.freeze({ hold: id, release }));
+			this.grantByHold.set(id, check);
+			this.grantByRelease.set(release, check);
+		}
 		pending.resolve(root.v);
 	}
 
@@ -510,6 +554,16 @@ class DurableHost {
 			close = this.closes.has(handle);
 		let closing: Promise<undefined> | undefined;
 		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
+			// Route A: a granted hold's check answers success here; its release or the store's close drops grants first.
+			if (host.dead === undefined) {
+				if (host.grants.has(handle)) {
+					host.statistics.localChecks++;
+					return Promise.resolve(undefined);
+				}
+				const granted = host.grantByRelease.get(handle);
+				if (granted !== undefined) host.ungrant(granted);
+				if (close) host.ungrantAll();
+			}
 			const owner = home();
 			const self = owner !== undefined && this === owner;
 			const rowsState = self ? host.rowsStates.get(owner) : undefined;
@@ -568,6 +622,8 @@ export async function durableHostStatistics(): Promise<
 		drops: number;
 		postMs: number;
 		replyMs: number;
+		localChecks: number;
+		unholds: number;
 		workerUrl: string;
 	}>
 > {

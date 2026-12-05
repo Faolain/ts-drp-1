@@ -1,0 +1,51 @@
+{
+	"schemaVersion": "ts-drp-storage-node-export-pin-v1",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"exports": [
+		".",
+		"./durable-worker",
+		"./issuance",
+		"./issuance-maintenance",
+		"./live-journal",
+		"./room-head",
+		"./seal-evidence",
+		"./seal-vote",
+		"./snapshot-transfer",
+		"./v3-room-host"
+	],
+	"optional": ["./maintenance"],
+	"entries": {
+		"./durable-worker": {
+			"types": "./dist/src/internal/durable-host/worker.d.ts",
+			"import": "./dist/src/internal/durable-host/worker.js",
+			"default": "./dist/src/internal/durable-host/worker.js"
+		}
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": null,
+			"adds": [
+				".",
+				"./issuance",
+				"./issuance-maintenance",
+				"./live-journal",
+				"./room-head",
+				"./seal-evidence",
+				"./seal-vote",
+				"./snapshot-transfer",
+				"./v3-room-host"
+			],
+			"removes": [],
+			"reason": "the phase-3a1b-p4 pin as it stood at 6fcb6bf4b: the additive ./live-journal subpath, ea4eb158's room-head, seal evidence/vote and v3 room host subpaths, and ./maintenance allowed when present"
+		},
+		{
+			"version": 2,
+			"row": 201,
+			"adds": ["./durable-worker"],
+			"removes": [],
+			"reason": "durability E (rows 200-201): the durable worker thread loads through the package export map, never a file beside the source, so a stale compiled worker.js cannot be the worker that runs; the subpath exposes only the worker entry and is never imported by applications"
+		}
+	]
+}

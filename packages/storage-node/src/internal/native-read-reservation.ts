@@ -88,6 +88,37 @@ export function deepDiagnosticStack(): string {
 	}
 }
 
+/**
+ * Durability E route A (decision row 201, model formal/durable-hold-mirror.qnt): a held reservation's watch, for the
+ * durable worker only. `provenFree()` says whether a later check() of the hold is answered by state alone: its first
+ * check proved it inside its open native transaction, it has no disposable session, the D-Q debug cross-check is off,
+ * and it is neither released, lost nor closed. `onEnd(listener)` runs the listener synchronously, once, at the first
+ * event that changes that answer (release() called, the owner revoked or closed); the private connection runs no
+ * statement but ROLLBACK (inside release), so its native transaction cannot end any other way.
+ */
+export type ProvenHoldWatch = Readonly<{ provenFree(): boolean; onEnd(listener: () => void): void }>;
+const holdWatches = new WeakMap<object, ProvenHoldWatch>();
+
+/**
+ * The watch of a held reservation, or of a view whose check() is exactly the held reservation's check.
+ * @param lease - The held reservation (or a linked view).
+ * @returns Its watch, or undefined.
+ */
+export function provenHoldWatch(lease: object): ProvenHoldWatch | undefined {
+	return holdWatches.get(lease);
+}
+
+/**
+ * Links a view (a store's or queue's lease wrapper) to its held reservation's watch. Only for a view whose check()
+ * is `() => inner.check()` and whose release() releases `inner`: the view adds no state to the answer.
+ * @param view - The wrapper.
+ * @param inner - The held reservation (or an already linked view).
+ */
+export function linkHoldView(view: object, inner: object): void {
+	const watch = holdWatches.get(inner);
+	if (watch !== undefined) holdWatches.set(view, watch);
+}
+
 /** The file a path names now (device and inode), or undefined when it names none. */
 function fileIdentity(filename: string): Readonly<{ dev: number; ino: number }> | undefined {
 	try {
@@ -125,6 +156,8 @@ export class SqliteNativeReadReservationOwner {
 	#closed = false;
 	#close?: Promise<void>;
 	#heldJoin?: Promise<void>;
+	/** Ends the current hold's watch listeners (route A); set while a hold exists. */
+	#endHeld?: () => void;
 	/**
 	 * Opens reservations only over an already installed native owner.
 	 * @param filename - Original owner database path.
@@ -212,8 +245,21 @@ export class SqliteNativeReadReservationOwner {
 		this.#heldJoin = new Promise<void>((resolve, reject) => { resolveJoin = resolve; rejectJoin = reject; });
 		void this.#heldJoin.catch(() => undefined);
 		let terminal: Promise<void> | undefined;
+		// Route A (row 201): listeners of this hold's watch, run once at the first event that changes a proven check.
+		const endListeners = new Set<() => void>();
+		const ended = (): void => {
+			for (const listener of [...endListeners]) {
+				endListeners.delete(listener);
+				try {
+					listener();
+				} catch {
+					/* an observer never alters the hold */
+				}
+			}
+		};
 		const release = (): Promise<void> => {
 			released = true;
+			ended();
 			return (terminal ??= new Promise<void>((resolve, reject) => {
 				const failures: unknown[] = [];
 				const begun = active;
@@ -236,6 +282,7 @@ export class SqliteNativeReadReservationOwner {
 				releaseWriter?.();
 				if (this.#held === held) this.#held = undefined;
 				if (this.#provenNow === provenNow) this.#provenNow = undefined;
+				if (this.#endHeld === ended) this.#endHeld = undefined;
 				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
 				if (!failures.length) joined?.();
 				if (failures.length) {
@@ -275,6 +322,16 @@ export class SqliteNativeReadReservationOwner {
 			!released && active && proven && nativeTransactionOpen(database) === true ? held : undefined;
 		this.#held = held;
 		this.#provenNow = provenNow;
+		this.#endHeld = ended;
+		const session = this.session;
+		holdWatches.set(held, Object.freeze({
+			provenFree: (): boolean =>
+				session === undefined && !heldCheckDebug() && !this.#closed && provenNow() !== undefined,
+			onEnd: (listener: () => void): void => {
+				if (released || this.#closed) listener();
+				else endListeners.add(listener);
+			},
+		}));
 		if (overlapDebug()) this.#holderStack = deepDiagnosticStack();
 		try {
 			if (nativeWriterHeld(this.filename)) {
@@ -319,6 +376,7 @@ export class SqliteNativeReadReservationOwner {
 	/** Revokes new acquisitions and successful checks immediately, retaining exclusion. */
 	revoke(): void {
 		this.#closed = true;
+		this.#endHeld?.();
 	}
 
 	/**
