@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { canonicalRecordResourceForSizing, canonicalBytesResourceForSizing, canonicalArrayResourceForSizing,
 	type CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
 import { isClosedDurableIssuanceRecord, type SettlementSourceContext } from "@ts-drp/issuance-store";
@@ -26,12 +27,12 @@ const REPLACED_KIND = "creator-settlement-replaced-source-1";
 export { creatorReplacedSourceFields, creatorSourceExpiryFields };
 // The parameters record's registered complete domain: every registry field at its maximum and the record's one
 // registered extension (protocol-v3 room-parameters: the room's application state limit) at the library ceiling.
-const MAX_PARAMETERS = encodeCanonical({...Object.fromEntries(registry.kinds.parameters.fields.map(field =>
-	[field.name, field.constraints.maximum])), [ROOM_APPLICATION_STATE_LIMIT_PARAMETER]: ROOM_APPLICATION_STATE_CEILING_BYTES}).byteLength;
+const MAX_PARAMETERS = canonicalWidth({...Object.fromEntries(registry.kinds.parameters.fields.map(field =>
+	[field.name, field.constraints.maximum])), [ROOM_APPLICATION_STATE_LIMIT_PARAMETER]: ROOM_APPLICATION_STATE_CEILING_BYTES});
 // Exact existing anchor, ACL and registered parameter-schema bounds, with canonical field overhead.
-export const CREATOR_SOURCE_CONTEXT_MAX_BYTES = encodeCanonical({kind: KIND, version: 1,
+export const CREATOR_SOURCE_CONTEXT_MAX_BYTES = canonicalWidth({kind: KIND, version: 1,
 	anchorPreimage: new Uint8Array(8192), anchorSignature: new Uint8Array(64), aclBytes: new Uint8Array(65536),
-	parametersBytes: new Uint8Array(MAX_PARAMETERS)}).byteLength;
+	parametersBytes: new Uint8Array(MAX_PARAMETERS)});
 const limits = {maxBytes: CREATOR_SOURCE_CONTEXT_MAX_BYTES, maxDepth: 2, maxItems: 32};
 const completionLimits = {maxBytes: 1_048_640, maxDepth: 4, maxItems: 64};
 const expiryLimits = {maxBytes: 16_384, maxDepth: 4, maxItems: 64};
@@ -145,8 +146,8 @@ export function creatorSourceCustodyGeometryForSizing(trust: CurrentAnchorTrust,
 		detachedSignature: bytes(64)}).byteLength, record({kind: REPLACED_KIND, version: 1,
 		exactCanonicalReceiptBytes: bytes(replaced.byteLength), detachedSignature: bytes(64)}).byteLength);
 	const varuintWidth = (value: number): number => { let width = 1; while (value >= 128) { value = Math.floor(value / 128); width++; } return width; };
-	const emptyParameters = encodeCanonical({kind: KIND, version: 1, ...anchor, aclBytes: exactCanonicalAclBytes,
-		parametersBytes: new Uint8Array()}).byteLength;
+	const emptyParameters = canonicalWidth({kind: KIND, version: 1, ...anchor, aclBytes: exactCanonicalAclBytes,
+		parametersBytes: new Uint8Array()});
 	// The last-member frontier a removing close may persist once: exactly the record this epoch's member
 	// install authenticated (registered below), so its exact width; none when this epoch has none.
 	const maxMemberFrontierByteLength = creatorMemberFrontierWidth(trust);

@@ -1,4 +1,5 @@
-import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { compareBytes } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
 
 import {
@@ -73,7 +74,7 @@ export function createSigningStorageCodec(
 				// A spent remaining-byte allowance must take the original encoder's
 				// refusal, not the capture API's stricter limit-configuration error.
 				if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1)
-					return encodeCanonical(value, limits).byteLength;
+					return canonicalWidth(value, limits);
 				const result = encoding.capture(parts(value), limits);
 				captured.set(value, result);
 				return result.byteLength;
@@ -262,7 +263,7 @@ export function createSigningStorageCodec(
 	}
 
 	function equal(left: unknown, right: unknown): boolean {
-		return compareBytes(encodeCanonical(left, controlLimits), encodeCanonical(right, controlLimits)) === 0;
+		return canonicalValuesEqual(left, right, controlLimits);
 	}
 
 	function evidencePlan(value: unknown, objectId: string, incarnation: string, scope: EncodingScope): SigningEvidenceRetirementPlan {

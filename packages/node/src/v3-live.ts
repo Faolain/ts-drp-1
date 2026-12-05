@@ -1,6 +1,7 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
@@ -3817,7 +3818,7 @@ function advanceCreatorOrdinaryPreparedAdmission(registration: V3PlaneRegistrati
 		issuedCarriers: issued === undefined ? previous.issuedCarriers : ObjectFreeze([...previous.issuedCarriers, encodeCanonical(issued)]), lineages,
 		controls: ObjectFreeze([...registration.controlVertices]),
 		preimageLengths: ObjectFreeze([...previous.preimageLengths, captured.exactCanonicalPreimageBytes.byteLength]),
-		maximumAuthorByteLength: Math.max(previous.maximumAuthorByteLength, encodeCanonical(vertex.identity.author).byteLength)});
+		maximumAuthorByteLength: Math.max(previous.maximumAuthorByteLength, canonicalWidth(vertex.identity.author))});
 }
 
 function advanceCreatorOrdinaryRuntimeCapacityGeometry(registration: V3PlaneRegistration,
@@ -4987,7 +4988,7 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 				return identity !== undefined && identity.author === verified.author &&
 					identity.authorSequence === verified.authorSequence && identity.sourceAuthorized !== true &&
 					registration.closeCharges.get(verified.digest) === verified.byteCharge &&
-					sameBytes(encodeCanonical(retained), encodeCanonical(verified.vertex));
+					canonicalValuesEqual(retained, verified.vertex);
 			}
 			return verified.vertex.dependencies.every(dependency => registration.index.has(dependency));
 		},
@@ -5134,7 +5135,7 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 				if (facts.currentDimensions !== enrolled || nativeIssuanceCapture !== native ||
 					!sameBytes(enrolled.unsignedBytes, unsignedBytes) || enrolled.value.runtime.graphVersion !== registration.graphVersion ||
 					creatorOrdinaryIssuanceSourceIdentity(registration) !== enrolled.sourceIdentity) return undefined;
-				const planChanged = priorPlan === null || !sameBytes(encodeCanonical(priorPlan), encodeCanonical(successor.plan));
+				const planChanged = priorPlan === null || !canonicalValuesEqual(priorPlan, successor.plan);
 				const delta = issuanceUnsignedSuccessorFenceRevisionDeltas({hasImmediateIntent: !received, inheritedPhase: undefined,
 					pendingAcknowledgementCount: rows.outbox.filter(row => sameScope(row, scope) && row.publishState === "pending").length,
 					planChanged});
@@ -5177,7 +5178,7 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 				input.maxCurrentJournalRows !== currentJournalCapture.length || input.maxDependencyAnchors !== 7)
 				throw new TypeError("ordinary runtime numerical counts differ from original source");
 			const pending = ordinaryRuntimePendingIngress(facts);
-			const receivedPendingIngressByteLength = facts.receivedAppend === undefined ? undefined : encodeCanonical(pending).byteLength;
+			const receivedPendingIngressByteLength = facts.receivedAppend === undefined ? undefined : canonicalWidth(pending);
 			if (facts.receivedAppend === undefined && input.receivedPendingIngressByteLength !== undefined ||
 				receivedPendingIngressByteLength !== undefined && input.receivedPendingIngressByteLength !== undefined &&
 				input.receivedPendingIngressByteLength < receivedPendingIngressByteLength)
@@ -5855,10 +5856,10 @@ function d109dReceiptSnapshot(
 		// Fixed-width metadata is bounded by the original closed validators. The
 		// three variable arrays already own their exact canonical array charges.
 		custody.chargeBytes(
-			encodeCanonical({
+			canonicalWidth({
 				ahe: { ...ahe, deletedBlobDigests: [], deletedGenerationIds: [], reclaimedGenerationIds: [] },
 				issuance,
-			}).byteLength - 3
+			}) - 3
 		);
 	}
 	return d109dReceiptsInternallyConsistent(value)
@@ -7067,7 +7068,7 @@ function verifyPortableSettlementSource(
 		if (
 			derived === undefined ||
 			(derived.disposition !== "rebase" && derived.disposition !== "transform") ||
-			!sameBytes(encodeCanonical(derived), encodeCanonical(derive())) ||
+			!canonicalValuesEqual(derived, derive()) ||
 			!ArrayIsArray(derived.operations) ||
 			derived.operations.length < 1 ||
 			derived.operations.length > SETTLEMENT_REPLACEMENT_MAX_INTENTS
@@ -7122,10 +7123,7 @@ function verifyPortableSettlementSource(
 			target.operation,
 		];
 		if (
-			!sameBytes(
-				encodeCanonical(candidate),
-				encodeCanonical(effectiveOperations.slice(record.fromIntent as number, record.throughIntent as number))
-			)
+			!canonicalValuesEqual(candidate, effectiveOperations.slice(record.fromIntent as number, record.throughIntent as number))
 		) {
 			ingressFailureLog("admission-rejected", "settlement-source-candidate");
 			return false;
@@ -8387,11 +8385,11 @@ function evictCreatorPendingIngressForCensus(registration: V3PlaneRegistration):
 	const entries = [...registration.pendingIngress].map(([digest, pending]) => {
 		const evidence = pending.evidence;
 		return { digest, own: evidence.authenticated.author === registration.issuanceScope.author,
-			width: encodeCanonical({ dependencyKind: "authenticated-unadmitted-pending-ingress", digest,
+			width: canonicalWidth({ dependencyKind: "authenticated-unadmitted-pending-ingress", digest,
 				exactCanonicalPreimageBytes: evidence.exactCanonicalPreimageBytes, signature: evidence.signature,
 				wireByteCharge: pending.pendingByteCharge,
 				missingParents: evidence.authenticated.vertex.dependencies.filter((dependency) => !registration.index.has(dependency)),
-				scope }).byteLength };
+				scope }) };
 	});
 	let width = entries.reduce((sum, entry) => sum + entry.width, 0);
 	for (let index = entries.length - 1; index >= 0 && width > CREATOR_ISSUE_PENDING_CENSUS_BYTES; index--) {
@@ -8813,7 +8811,7 @@ async function handleV3IngressWithSource(
 		const custodyImage = await custody?.joinJournalReads(), maintenanceImage = maintenanceAdmission?.journalContext;
 		if (custodyImage !== undefined && maintenanceImage !== undefined &&
 			(custodyImage.imageDigest !== maintenanceImage.imageDigest ||
-				!sameBytes(encodeCanonical(custodyImage.controlBytes), encodeCanonical(maintenanceImage.controlBytes))))
+				!canonicalValuesEqual(custodyImage.controlBytes, maintenanceImage.controlBytes)))
 			throw new TypeError("received journal contexts disagree");
 		const expectedNativeImage = custodyImage ?? maintenanceImage;
 		// A same-epoch recovery revoked this plane after the job's currency check (the custody path
@@ -10646,7 +10644,7 @@ function createCreatorCensusVertexFacts(
 				: copyCanonicalForAdmittedView(extract.result);
 		let cost: number;
 		try {
-			cost = seed.key.length + seed.signature.length + encodeCanonical(result).byteLength;
+			cost = seed.key.length + seed.signature.length + canonicalWidth(result);
 		} catch {
 			return;
 		}
@@ -10683,7 +10681,7 @@ function createCreatorCensusVertexFacts(
 		const fresh = run();
 		let same: boolean;
 		try {
-			same = sameBytes(encodeCanonical(carried), encodeCanonical(fresh));
+			same = canonicalValuesEqual(carried, fresh);
 		} catch {
 			same = false;
 		}
@@ -10794,7 +10792,7 @@ function createCreatorCensusVertexFacts(
 		// a new proof carrier or a refund. Unrepresentable extra wrapper depth
 		// simply leaves this result uncached; original validation is unchanged.
 		let resultBytes: number;
-		try { resultBytes = encodeCanonical(result).byteLength; } catch { return result; }
+		try { resultBytes = canonicalWidth(result); } catch { return result; }
 		if (after !== undefined && after.format === resolved.format && sameBytes(after.bytes, key) &&
 			sameBytes(row.bytes, input.receivedCanonicalPreimageBytes) && signature === bytesToLowerHex(input.signature) &&
 			retainedFacts < ISSUANCE_RETIREMENT_LIMITS.maxRows &&
@@ -11035,7 +11033,7 @@ async function captureCreatorOrdinarySourceLinkedApplicationEffects(registration
 	};
 	for (const [index, row] of journal.entries()) {
 		const data = captured.vertices[index]!;
-		currentJournalMaximumAuthorByteLength = Math.max(currentJournalMaximumAuthorByteLength, encodeCanonical(data.author).byteLength);
+		currentJournalMaximumAuthorByteLength = Math.max(currentJournalMaximumAuthorByteLength, canonicalWidth(data.author));
 		if (!data.hasSettlementSource) continue;
 		currentSignedPreimagesHaveSettlementSource = true;
 		const authenticated = authenticateRecoveryVertex(registration.payload, registration.authorization,
@@ -11599,7 +11597,7 @@ async function retainCreatorAcceptedSourceCustody(registration: V3PlaneRegistrat
 		encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 		const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 			future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
-			future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : encodeCanonical(value.pendingUnsigned).byteLength), 0);
+			future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
 		if (nativeBytes > censusInput.limits.maxBytes) throw new TypeError("creator source custody exceeds reserved native material");
 		selected = await store.transactWriteSettlementPlan({expectedRevision: prior?.revision ?? null, plan, scope});
 	}
@@ -12599,7 +12597,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 				const captured = captureCreatorOrdinaryPreparedVertex(registration, digest);
 				// The existing integrity guard owns an exact encoding and isolated
 				// byte leaves (at most another encoded width), plus the captured key.
-				retainedGraphBytes += encodeCanonical(vertex).byteLength * 2 + (captured.authorKey?.bytes.byteLength ?? 0);
+				retainedGraphBytes += canonicalWidth(vertex) * 2 + (captured.authorKey?.bytes.byteLength ?? 0);
 				if (retainedGraphBytes > AHE_BOUNDED_READ_LIMITS.maxUnionBytes) throw new TypeError("held replay graph is over capacity");
 				return captured;
 			});
@@ -13526,7 +13524,7 @@ async function readCreatorRecoveryDependencyCensus(
 		if (
 			(canReadUnsettled || reusablePlanAuthors.has(scope.author)) &&
 			plans.has(scope.author) &&
-			(plan === undefined || !sameBytes(encodeCanonical(plans.get(scope.author)), encodeCanonical(plan)))
+			(plan === undefined || !canonicalValuesEqual(plans.get(scope.author), plan))
 		)
 			return undefined;
 		observation.stage = `settlement:${plan === null ? "none" : plan === undefined ? "malformed" : "present"}:${Number(historicalScopes.has(scope.author))}`;
@@ -13607,9 +13605,9 @@ async function readCreatorRecoveryDependencyCensus(
 				? lineage.next !== 0 || lineage.exhausted
 				: lineage.next !== nativeLineage.next || lineage.exhausted !== nativeLineage.exhausted) ||
 			plan === undefined ||
-			!sameBytes(encodeCanonical(plan), encodeCanonical(nativePlan))
+			!canonicalValuesEqual(plan, nativePlan)
 		) {
-			observation.stage = `settlement-native-postimage:${Number(nativeLineage !== undefined)}:${Number(plan !== undefined && sameBytes(encodeCanonical(plan), encodeCanonical(nativePlan)))}`;
+			observation.stage = `settlement-native-postimage:${Number(nativeLineage !== undefined)}:${Number(plan !== undefined && canonicalValuesEqual(plan, nativePlan))}`;
 			return undefined;
 		}
 		debt.push({
@@ -14878,12 +14876,12 @@ async function withActiveRebaseDependencies(
 				});
 				if (isObject(decoded)) {
 					const charges: Record<string, number> = {};
-					for (const [key, value] of Object.entries(decoded)) charges[key] = encodeCanonical(value).byteLength;
+					for (const [key, value] of Object.entries(decoded)) charges[key] = canonicalWidth(value);
 					for (const owner of ["nativeIssuance", "currentJournal"]) {
 						const fields = Reflect.get(decoded, owner);
 						if (!isObject(fields)) continue;
 						for (const [key, value] of Object.entries(fields))
-							charges[`${owner}.${key}`] = encodeCanonical(value).byteLength;
+							charges[`${owner}.${key}`] = canonicalWidth(value);
 					}
 					censusFieldByteCharges = ObjectFreeze(charges);
 				}
@@ -15247,7 +15245,7 @@ function previewCreatorOrdinarySuccessorSettlement(input: Readonly<{
 		!NumberIsSafeInteger(readout.fenceLogicalTime) || readout.fenceLogicalTime < lastTime + 2)
 		throw new TypeError("prospective successor settlement requires unresolved room replacement");
 	if (plan.revision !== (priorPlan === null ? 0 : priorPlan.revision + (priorPlan.fenceSequence === null ? 0 : 1)) ||
-		!sameBytes(encodeCanonical(plan.entries), encodeCanonical(priorPlan?.entries ?? [])))
+		!canonicalValuesEqual(plan.entries, priorPlan?.entries ?? []))
 		throw new TypeError("prospective successor settlement plan differs from original merge");
 	// The successor census charges the fence's clock over its whole domain (never this
 	// readout's value), so only the plan is sizing input. The room clock may advance after
@@ -17385,7 +17383,7 @@ async function acquireLocalReplacementCustody(
 					actual.value.control === null ? null : encodeJournalRetirementControl(actual.value.control);
 				if (
 					actual.value.image.imageDigest !== expected.imageDigest ||
-					!sameBytes(encodeCanonical(actualControl), encodeCanonical(expected.controlBytes))
+					!canonicalValuesEqual(actualControl, expected.controlBytes)
 				)
 					throw new TypeError("replacement journal postimage is stale");
 				checkpoint = ObjectFreeze({
@@ -17967,14 +17965,8 @@ async function issueOneVertex(
 													const decoded = decodeCanonical(bytes);
 													if (
 														!isObject(decoded) ||
-														!sameBytes(
-															encodeCanonical(Reflect.get(decoded, "operation")),
-															encodeCanonical(operation)
-														) ||
-														!sameBytes(
-															encodeCanonical(Reflect.get(decoded, "settlementSource") ?? null),
-															encodeCanonical(controlOperation ? null : (input.settlementAuthorization ?? null))
-														)
+														!canonicalValuesEqual(Reflect.get(decoded, "operation"), operation) ||
+														!canonicalValuesEqual(Reflect.get(decoded, "settlementSource") ?? null, controlOperation ? null : (input.settlementAuthorization ?? null))
 													)
 														throw new TypeError("native replacement bytes differ from owned candidate");
 													return sign();
@@ -18005,10 +17997,7 @@ async function issueOneVertex(
 											replacementContext !== undefined &&
 											(maintenanceAdmission.context.expectedIssuanceImageDigest !==
 												replacementContext.expectedIssuanceImageDigest ||
-												!sameBytes(
-													encodeCanonical(maintenanceAdmission.context.expectedIssuanceControlBytes ?? null),
-													encodeCanonical(replacementContext.expectedIssuanceControlBytes ?? null)
-												))
+												!canonicalValuesEqual(maintenanceAdmission.context.expectedIssuanceControlBytes ?? null, replacementContext.expectedIssuanceControlBytes ?? null))
 										)
 											throw new TypeError("replacement/maintenance native currency differs");
 										const maintenanceContext = maintenanceAdmission.context;
@@ -18277,7 +18266,7 @@ async function admitCommittedLocalVertex(
 		const custodyImage = await input.settlementCustody?.joinJournalReads(), maintenanceImage = maintenanceAdmission?.journalContext;
 		if (custodyImage !== undefined && maintenanceImage !== undefined &&
 			(custodyImage.imageDigest !== maintenanceImage.imageDigest ||
-				!sameBytes(encodeCanonical(custodyImage.controlBytes), encodeCanonical(maintenanceImage.controlBytes))))
+				!canonicalValuesEqual(custodyImage.controlBytes, maintenanceImage.controlBytes)))
 			throw new TypeError("local journal contexts disagree");
 		const expectedNativeImage = custodyImage ?? maintenanceImage;
 		appended = await moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.journal-append", "wait", "journal-txn", () =>
@@ -18772,7 +18761,7 @@ async function issueReplacementBatch(
 							const decoded = decodeCanonical(bytes);
 							if (
 								!isObject(decoded) ||
-								!sameBytes(encodeCanonical(Reflect.get(decoded, "operation")), encodeCanonical(row.operation)) ||
+								!canonicalValuesEqual(Reflect.get(decoded, "operation"), row.operation) ||
 								Reflect.get(decoded, "settlementSource") !== undefined
 							)
 								throw new TypeError("native replacement bytes differ from owned candidate");
@@ -19079,7 +19068,7 @@ async function issueAuthorFence(
 				pending.exactCanonicalPlanBytes === undefined ||
 				!sameBytes(pending.exactCanonicalPlanBytes, encodeCanonical(plan)) ||
 				!isObject(preimage) ||
-				!sameBytes(encodeCanonical(Reflect.get(preimage, "operation")), encodeCanonical(fenceOperation)) ||
+				!canonicalValuesEqual(Reflect.get(preimage, "operation"), fenceOperation) ||
 				!NumberIsSafeInteger(Reflect.get(preimage, "logicalTime")) ||
 				(Reflect.get(preimage, "logicalTime") as number) < 0
 			)
@@ -19569,7 +19558,7 @@ function proveReplacementLink(payload: PreparedV3LivePayload, registration: Crea
 	// Every chunk is either portable or not; the signed operations are exactly the permitted ones.
 	if (portable !== 0 && portable !== chunks.length ||
 		portable !== 0 && entry.replacementProgress !== undefined && throughIntent !== entry.replacementProgress.intentCount ||
-		!sameBytes(encodeCanonical(replaced), encodeCanonical(expected))) return undefined;
+		!canonicalValuesEqual(replaced, expected)) return undefined;
 	return ObjectFreeze(steps);
 }
 
@@ -19672,7 +19661,7 @@ async function ownSourceSettlementIsComplete(
 	let derived: ReturnType<typeof derivePolicySettlement>;
 	try {
 		derived = derivePolicySettlement(policy, operations);
-		if (!sameBytes(encodeCanonical(derived), encodeCanonical(derivePolicySettlement(policy, operations)))) return false;
+		if (!canonicalValuesEqual(derived, derivePolicySettlement(policy, operations))) return false;
 	} catch { return false; }
 	// Settlement window (V3_SETTLEMENT_OWN_WINDOW_EPOCHS): the room's drain resolved this displaced
 	// source as expired instead of replacing it again, and handed its operations back to the
@@ -19764,7 +19753,7 @@ async function ownSourceSettlementIsComplete(
 		throughIntent = record.throughIntent as number;
 	}
 	return (entry.replacementProgress === undefined || throughIntent === entry.replacementProgress.intentCount) &&
-		sameBytes(encodeCanonical(completedOperations), encodeCanonical(expected));
+		canonicalValuesEqual(completedOperations, expected);
 }
 
 /** Decision row 60: a non-creator author that the target still authorizes, with no creator
@@ -19827,10 +19816,7 @@ function completedNonportableReplacementChunk(
 	}
 	if (
 		derived.disposition !== entry.disposition ||
-		!sameBytes(
-			encodeCanonical(entry.transformRefusal?.proposedIntentDigest ?? null),
-			encodeCanonical(derived.transformRefusal?.proposedIntentDigest ?? null)
-		)
+		!canonicalValuesEqual(entry.transformRefusal?.proposedIntentDigest ?? null, derived.transformRefusal?.proposedIntentDigest ?? null)
 	)
 		return undefined;
 	return fromIntent + operations.length;
@@ -19884,7 +19870,7 @@ function olderSourcePolicyReplacementChunk(
 			return false;
 		const original = sourceOperations as readonly Readonly<Record<string, unknown>>[];
 		const derived = derivePolicyReplacement(policy, original);
-		if (!sameBytes(encodeCanonical(derived), encodeCanonical(derivePolicyReplacement(policy, original)))) return false;
+		if (!canonicalValuesEqual(derived, derivePolicyReplacement(policy, original))) return false;
 		const refusal = entry.transformRefusal;
 		if (
 			refusal !== undefined &&
@@ -19905,10 +19891,7 @@ function olderSourcePolicyReplacementChunk(
 			fromIntent >= 0 &&
 			end <= expected.length &&
 			end - fromIntent === operations.length &&
-			sameBytes(
-				encodeCanonical(operations.map((value) => value.operation)),
-				encodeCanonical(expected.slice(fromIntent, end))
-			)
+			canonicalValuesEqual(operations.map((value) => value.operation), expected.slice(fromIntent, end))
 		);
 	} catch {
 		return false;
@@ -20241,7 +20224,7 @@ function deriveOwnedReplacement(
 	const derive = (): ReturnType<typeof derivePolicyReplacement> =>
 		derivePolicyReplacement(policy, operations as readonly Readonly<Record<string, unknown>>[]);
 	let derived: NativeReplacementPreparation = derive();
-	if (!sameBytes(encodeCanonical(derived), encodeCanonical(derive())))
+	if (!canonicalValuesEqual(derived, derive()))
 		throw new TypeError("replacement policy is unstable");
 	if (derived.disposition === "transform" && registration.operationAdmissionPolicy !== undefined) {
 		const firstProposed = derived.operations[0];
@@ -20298,10 +20281,7 @@ function deriveOwnedReplacement(
 		start < 0 ||
 		end > derived.operations.length ||
 		end - start !== input.operations.length ||
-		!sameBytes(
-			encodeCanonical(input.operations.map((entry) => entry.operation)),
-			encodeCanonical(derived.operations.slice(start, end))
-		)
+		!canonicalValuesEqual(input.operations.map((entry) => entry.operation), derived.operations.slice(start, end))
 	)
 		throw new TypeError("replacement candidate differs from permitted source operations");
 	return derived;
@@ -20421,10 +20401,7 @@ async function ownedReplacementSignContext(
 		entry.sourceObjectId !== (externalSource ? selected.row.scope.objectId : undefined) ||
 		entry.replacementSequence !== null ||
 		entry.disposition !== derived.disposition ||
-		!sameBytes(
-			encodeCanonical(entry.transformRefusal?.proposedIntentDigest ?? null),
-			encodeCanonical(derived.transformRefusal?.proposedIntentDigest ?? null)
-		) ||
+		!canonicalValuesEqual(entry.transformRefusal?.proposedIntentDigest ?? null, derived.transformRefusal?.proposedIntentDigest ?? null) ||
 		!sameBytes(entry.sourceDigest, selected.row.digest)
 	)
 		throw new TypeError("replacement native source/plan currency differs");
@@ -22489,7 +22466,7 @@ async function publishTerminalIssue(
 	}
 	if (first !== undefined) {
 		try {
-			const operationBytes = encodeCanonical(first.operation).byteLength;
+			const operationBytes = canonicalWidth(first.operation);
 			const remainingBytes = registration.payload.parameters.maxEpochBytes - registration.epochBytes;
 			if (remainingBytes < operationBytes + 256) {
 				return terminalFailure("graph-rejected", "v3 terminal issue graph is at capacity");
@@ -23501,14 +23478,14 @@ function prospectiveCensusRecordWidth(
 		added = Object.keys(unknown);
 	if (added.some((key) => Object.hasOwn(known, key))) throw new TypeError("prospective census fields overlap");
 	let width =
-		encodeCanonical(known).byteLength -
+		canonicalWidth(known) -
 		prospectiveCensusCountWidth(keys.length) +
 		prospectiveCensusCountWidth(keys.length + added.length);
 	for (const key of added) {
 		const length = unknown[key];
 		if (length === undefined || !NumberIsSafeInteger(length) || length < 1)
 			throw new TypeError("prospective census field width is invalid");
-		width += encodeCanonical(key).byteLength + length;
+		width += canonicalWidth(key) + length;
 		if (!NumberIsSafeInteger(width)) throw new TypeError("prospective census width overflow");
 	}
 	return width;
@@ -23604,7 +23581,7 @@ function prospectiveCensusRecordShape(known: Readonly<Record<string, unknown>>,
  * preparation and one accepted-row advancement use this SAME validator. */
 function creatorOrdinaryRuntimeJournalGeometryForSizing(scope: Readonly<{objectId: string; author: string}>,
 	currentJournalRows: readonly unknown[] | undefined, expectedCount: number): CreatorOrdinaryRuntimeJournalGeometry | undefined {
-	const hex = encodeCanonical("0".repeat(64)).byteLength;
+	const hex = canonicalWidth("0".repeat(64));
 	const bytesWidth = (length: number) => 1 + prospectiveCensusCountWidth(length) + length;
 	const existingWidths: number[] = [], existingShapes: CreatorOrdinaryRuntimeCapacityShape[] = [];
 	if (currentJournalRows !== undefined) {
@@ -23714,15 +23691,15 @@ export function creatorOrdinaryRuntimeCapacityWidths(input: CreatorOrdinaryRunti
 	].some(([total, maximum]) => !NumberIsSafeInteger(futureRows.receivedCount * maximum!) ||
 		total! < futureRows.receivedCount || total! > futureRows.receivedCount * maximum!))
 		throw new TypeError("ordinary runtime mixed row payload totals exceed leaf bounds");
-	const atom = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength;
-	const hex = encodeCanonical(currentScope.anchorDigest).byteLength;
-	const emptyArrayWidth = encodeCanonical([]).byteLength;
+	const atom = canonicalWidth(Number.MAX_SAFE_INTEGER);
+	const hex = canonicalWidth(currentScope.anchorDigest);
+	const emptyArrayWidth = canonicalWidth([]);
 	const arrayWidth = (count: number, rowWidth: number): number => {
 		const width = emptyArrayWidth - prospectiveCensusCountWidth(0) + prospectiveCensusCountWidth(count) + count * rowWidth;
 		if (!NumberIsSafeInteger(width)) throw new TypeError("ordinary runtime array width overflow");
 		return width;
 	};
-	const bytesWidth = (length: number): number => encodeCanonical(new Uint8ArrayConstructor()).byteLength -
+	const bytesWidth = (length: number): number => canonicalWidth(new Uint8ArrayConstructor()) -
 		prospectiveCensusCountWidth(0) + prospectiveCensusCountWidth(length) + length;
 	const actualScope = {objectId: scope.objectId, author: scope.author};
 	const active = creatorRuntimeActiveCensusFields({pendingRoots: [], wireByteCharge: 0,
@@ -23735,7 +23712,7 @@ export function creatorOrdinaryRuntimeCapacityWidths(input: CreatorOrdinaryRunti
 	const futureUnsettledCount = successorFenceCount === 0 ? 0 : issuerCount;
 	const activeUnsettledWidth = prospectiveCensusRecordWidth(unsettledFields,
 		{sources: arrayWidth(futureUnsettledCount, manualSourceWidth)});
-	const emptyPendingIngressWidth = encodeCanonical(pendingIngress).byteLength;
+	const emptyPendingIngressWidth = canonicalWidth(pendingIngress);
 	if (input.receivedPendingIngressByteLength !== undefined && input.receivedPendingIngressByteLength < emptyPendingIngressWidth)
 		throw new TypeError("ordinary runtime pending field cannot undercut its complete empty schema");
 	const journalScopeWidth = prospectiveCensusRecordWidth({objectId: scope.objectId}, {epoch: atom, anchorDigest: hex});
@@ -23744,9 +23721,9 @@ export function creatorOrdinaryRuntimeCapacityWidths(input: CreatorOrdinaryRunti
 	// These longest spellings belong to the existing complete classifiers. They
 	// bound bytes only; choosing a width does not classify a retained native row.
 	const longestDependencyKind = CREATOR_ISSUANCE_CENSUS_DEPENDENCY_KINDS.reduce((longest, value) =>
-		encodeCanonical(value).byteLength > encodeCanonical(longest).byteLength ? value : longest);
+		canonicalWidth(value) > canonicalWidth(longest) ? value : longest);
 	const longestClassification = CREATOR_ISSUANCE_CENSUS_CLASSIFICATIONS.reduce((longest, value) =>
-		encodeCanonical(value).byteLength > encodeCanonical(longest).byteLength ? value : longest);
+		canonicalWidth(value) > canonicalWidth(longest) ? value : longest);
 	const issuerWidth = prospectiveCensusRecordWidth(creatorIssuanceCensusFields(
 		longestDependencyKind, actualScope, Number.MAX_SAFE_INTEGER, undefined,
 		longestClassification), {digest: bytesWidth(32)});
@@ -24045,10 +24022,7 @@ function prepareCreatorSettlementContinuation(
 			true
 		);
 		if (
-			!sameBytes(
-				encodeCanonical(entry.transformRefusal?.proposedIntentDigest ?? null),
-				encodeCanonical(derived.transformRefusal?.proposedIntentDigest ?? null)
-			)
+			!canonicalValuesEqual(entry.transformRefusal?.proposedIntentDigest ?? null, derived.transformRefusal?.proposedIntentDigest ?? null)
 		)
 			throw new TypeError("prospective continuation transform refusal differs");
 		if (derived.disposition !== entry.disposition)
@@ -24272,7 +24246,7 @@ function prospectiveCreatorRuntimeCensusOverhead(
 				classification: "current",
 			});
 		}
-	const journalArrayWidth = encodeCanonical(journalRows).byteLength;
+	const journalArrayWidth = canonicalWidth(journalRows);
 	const { rows: _journalRows, ...journalFacts } = census.currentJournal;
 	const currentJournalWidth = prospectiveCensusRecordWidth(journalFacts, { rows: journalArrayWidth });
 	const rows = [
@@ -24330,11 +24304,11 @@ function prospectiveCreatorRuntimeCensusOverhead(
 		throw new TypeError("prospective source custody runtime is unavailable");
 	const sourceCount = census.nativeIssuance.rows.issued.filter(row => prospectiveCensusRecord(row) &&
 		row.author === registration.issuanceScope.author).length + Number(facts.receivedAppend === undefined) + (continuation?.jobs.length ?? 0);
-	const integer = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength;
+	const integer = canonicalWidth(Number.MAX_SAFE_INTEGER);
 	const sourceWidth = prospectiveCensusRecordWidth({scope: registration.issuanceScope,
 		disposition: "manual-review", replacementProgress: null}, {sourceSequence: integer,
 		sourceDigest: 1 + prospectiveCensusCountWidth(32) + 32});
-	const sourceArrayWidth = encodeCanonical(sourceEntries).byteLength - prospectiveCensusCountWidth(sourceEntries.length) +
+	const sourceArrayWidth = canonicalWidth(sourceEntries) - prospectiveCensusCountWidth(sourceEntries.length) +
 		prospectiveCensusCountWidth(sourceEntries.length + sourceCount) + sourceCount * sourceWidth;
 	const custodyActiveWidth = prospectiveCensusRecordWidth(sourceFields, {sources: sourceArrayWidth});
 	const custodyWidth = prospectiveCensusRecordWidth({...rest, pendingIngress, rows, debt,
@@ -24468,7 +24442,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 	const currentNativeRowsByteLength =
 		Math.max(continuation?.widths.final.canonicalRowsBytes ?? 0, final.canonicalRowsBytes) +
 		(continuation === undefined
-			? currentAcknowledgementCount * (encodeCanonical("published").byteLength - encodeCanonical("pending").byteLength)
+			? currentAcknowledgementCount * (canonicalWidth("published") - canonicalWidth("pending"))
 			: 0);
 	if (currentNativeRowsByteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 		throw new TypeError("prospective current published census exceeds original native bound");
@@ -24649,7 +24623,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 										...(receivedAppend ? {pendingIngress} : {}),
 									},
 									{
-										currentJournal: encodeCanonical({ ...currentJournal, rows: journalRows }).byteLength,
+										currentJournal: canonicalWidth({ ...currentJournal, rows: journalRows }),
 										nativeIssuance: 1,
 									}
 								) - 1;
@@ -24789,7 +24763,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 				dependencies: [anchorRead.anchorDigest],
 				operation: fenceOperation,
 			},
-			{ logicalTime: encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength }
+			{ logicalTime: canonicalWidth(Number.MAX_SAFE_INTEGER) }
 		);
 		const unknownFencePreimageWidth =
 			1 + prospectiveCensusCountWidth(fencePreimageByteLength) + fencePreimageByteLength;
@@ -24820,7 +24794,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 					dependencies: [anchorRead.anchorDigest],
 					operation: ObjectFreeze({ action: AUTHOR_FENCE_ACTION, fenceSequence: sequence, version: 1 }),
 				},
-				{ logicalTime: encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength }
+				{ logicalTime: canonicalWidth(Number.MAX_SAFE_INTEGER) }
 			);
 			return { sequence, preimageWidth: 1 + prospectiveCensusCountWidth(byteLength) + byteLength };
 		});
@@ -24849,16 +24823,16 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 		authors.sort();
 		const lineageWidths = authors.map((author) => {
 			const original = nativeRows.lineages.find((row) => row.author === author);
-			if (author !== candidate.scope.author) return encodeCanonical(original).byteLength;
+			if (author !== candidate.scope.author) return canonicalWidth(original);
 			const { pendingUnsigned: _pending, ...fields } = original ?? {
 				...candidate.scope,
 				next: 0,
 				exhausted: false,
 				prunedThroughAuthorSequence: null,
 			};
-			return encodeCanonical({ ...fields, next: fenceSequence + 1 + adoptionReserve, exhausted: false }).byteLength;
+			return canonicalWidth({ ...fields, next: fenceSequence + 1 + adoptionReserve, exhausted: false });
 		});
-		const issuedWidths = nativeRows.issued.map((row) => encodeCanonical(row).byteLength);
+		const issuedWidths = nativeRows.issued.map((row) => canonicalWidth(row));
 		if (!receivedAppend) issuedWidths.push(
 			prospectiveCensusRecordWidth(
 				{
@@ -24890,28 +24864,28 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 		);
 		const outboxWidths = nativeRows.outbox.map(
 			(row) =>
-				encodeCanonical(
+				canonicalWidth(
 					row.objectId === candidate.scope.objectId && row.author === candidate.scope.author
 						? { ...row, publishState: "published" }
 						: row
-				).byteLength
+				)
 		);
 		if (!receivedAppend) outboxWidths.push(
-			encodeCanonical({
+			canonicalWidth({
 				...candidate.scope,
 				authorSequence: candidate.sequence,
 				digest: candidate.digest,
 				publishState: "published",
-			}).byteLength
+			})
 		);
 		for (const job of futureJobs)
 			outboxWidths.push(
-				encodeCanonical({
+				canonicalWidth({
 					...candidate.scope,
 					authorSequence: job.intent.authorSequence,
 					digest: job.intent.digest,
 					publishState: "published",
-				}).byteLength
+				})
 			);
 		outboxWidths.push(
 			prospectiveCensusRecordWidth(
@@ -24922,14 +24896,14 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 		const rowsWidth = (lineages: readonly number[], issuedRows: readonly number[], outboxRows: readonly number[],
 			planRows: readonly SettlementPlan[]): number => prospectiveCensusRecordWidth({}, {
 			lineages: arrayWidth(lineages), issued: arrayWidth(issuedRows), outbox: arrayWidth(outboxRows),
-			plans: arrayWidth(planRows.map((row) => encodeCanonical(row).byteLength)),
+			plans: arrayWidth(planRows.map((row) => canonicalWidth(row))),
 		});
 		const singleFenceRowsByteLength = adoptionReserve === 0 ? 0 : rowsWidth(authors.map((author) => {
 			const original = nativeRows.lineages.find((row) => row.author === author);
-			if (author !== candidate.scope.author) return encodeCanonical(original).byteLength;
+			if (author !== candidate.scope.author) return canonicalWidth(original);
 			const { pendingUnsigned: _pending, ...fields } = original ?? {
 				...candidate.scope, next: 0, exhausted: false, prunedThroughAuthorSequence: null };
-			return encodeCanonical({ ...fields, next: fenceSequence + 1, exhausted: false }).byteLength;
+			return canonicalWidth({ ...fields, next: fenceSequence + 1, exhausted: false });
 		}), issuedWidths, outboxWidths, plansFor(fencedPlan));
 		for (const reserve of reserveFences) {
 			issuedWidths.push(prospectiveCensusRecordWidth({ ...candidate.scope, authorSequence: reserve.sequence },
@@ -25083,7 +25057,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 						prospectiveCensusRecordWidth(runtimeFields, {
 							currentJournal: currentJournalWidth,
 							nativeIssuance: 1,
-							rows: arrayWidth([...rows.map((row) => encodeCanonical(row).byteLength), fenceDescriptorWidth]),
+							rows: arrayWidth([...rows.map((row) => canonicalWidth(row)), fenceDescriptorWidth]),
 						}) - 1,
 					nativeRowsByteLength,
 					...(nativePlanRewriteResource === undefined ? {} : {nativePlanRewriteResource}),
@@ -25136,7 +25110,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 				row.author === candidate.scope.author &&
 				row.publishState === "pending"
 		).length + Number(!receivedAppend);
-	const publicationWidthDelta = encodeCanonical("published").byteLength - encodeCanonical("pending").byteLength;
+	const publicationWidthDelta = canonicalWidth("published") - canonicalWidth("pending");
 	const nativeRowsByteLength = final.canonicalRowsBytes + acknowledgementCount * publicationWidthDelta;
 	const authors = nativeRows.lineages.map((row) => row.author);
 	if (!authors.includes(candidate.scope.author)) authors.push(candidate.scope.author);
@@ -26988,12 +26962,12 @@ function creatorCloseRegistration(
 				if (!NumberIsSafeInteger(sequence) || sequence < 0) throw new TypeError("archive closed continuation sequence is exhausted");
 				// The SAME ordinary native issuer's author-fence schema. Anchor and
 				// clock are scalar unknown widths, never a fabricated target preimage.
-				const hexWidth = encodeCanonical("0".repeat(64)).byteLength;
+				const hexWidth = canonicalWidth("0".repeat(64));
 				const width = prospectiveCensusRecordWidth({author:registration.issuanceScope.author,authorSequence:sequence,
 					epoch:registration.payload.provenance.epoch + 1,kind:"drp-vertex",objectId:registration.payload.provenance.objectId,
 					operation:{action:AUTHOR_FENCE_ACTION,fenceSequence:sequence,version:1},protocolMajor:3}, {
 					anchor:hexWidth,dependencies:1 + prospectiveCensusCountWidth(1) + hexWidth,
-					logicalTime:encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength});
+					logicalTime:canonicalWidth(Number.MAX_SAFE_INTEGER)});
 				await facts.check();
 				return ObjectFreeze([width]);
 			});
@@ -27755,7 +27729,7 @@ async function cleanupCreatorSettlementSuccessor(
 		const support = material.certifiedRecoverySourceGenerations.filter((row) => !top.has(row.generationId));
 		for (const row of support) {
 			const actual = generations.find((candidate) => candidate.generationId === row.generationId);
-			if (actual === undefined || compareBytes(encodeCanonical(actual), encodeCanonical(row)) !== 0)
+			if (actual === undefined || !canonicalValuesEqual(actual, row))
 				throw new TypeError("creator cleanup source generation custody changed");
 		}
 		if (
@@ -28577,7 +28551,7 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 		// copy. Metadata is bounded by native peer identity and this signed topic.
 		const bytes =
 			byteLength * 2 +
-			encodeCanonical({ sender: message.sender, objectId: message.objectId, type: message.type }).byteLength;
+			canonicalWidth({ sender: message.sender, objectId: message.objectId, type: message.type });
 		// Track AA: so the input pool can name this copy's sender if it refuses it.
 		attachDeliveryRepair(registration);
 		if (
@@ -29795,11 +29769,11 @@ export function abandonV3UnresolvedAcceptedWork(plane: V3PlaneHandle, raw: V3Sou
 		const selector = ObjectFreeze({sourceSequence: input.sourceSequence as number, sourceDigest: digestBytesFromHex(input.sourceDigest),
 			sourceContextDigest: digestBytesFromHex(input.sourceContextDigest)});
 		// Exact receipt geometry for this room, plus detached signature and selector.
-		const receiptBound = encodeCanonical(creatorSourceExpiryFields({objectId: scope.objectId,
+		const receiptBound = canonicalWidth(creatorSourceExpiryFields({objectId: scope.objectId,
 			pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest, sourceAuthor: scope.author,
 			sourceSequence: Number.MAX_SAFE_INTEGER, sourceDigest: new Uint8ArrayConstructor(32), sourceContextDigest: new Uint8ArrayConstructor(32),
 			signingEpoch: Number.MAX_SAFE_INTEGER, signingAnchorDigest: "0".repeat(64), signingNativeHeadDigest: new Uint8ArrayConstructor(32),
-			signingFloorDigest: new Uint8ArrayConstructor(32)})).byteLength;
+			signingFloorDigest: new Uint8ArrayConstructor(32)}));
 		inputCustody.chargeBytes(receiptBound + 64 + 72);
 		const sign = input.signRegisteredVertexDigest as SignRegisteredVertexDigest;
 		return async () => {
@@ -29992,14 +29966,14 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
-		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : encodeCanonical(value.pendingUnsigned).byteLength), 0);
+		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
 	if (nativeBytes > censusInput.limits.maxBytes) throw new TypeError("creator source abandonment exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({expectedRevision: prior.revision, plan, scope});
 	const limits = {maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536};
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find(value => sameScope(value.scope, scope)) ?? null;
-	if (written === null || stored === null || !sameBytes(encodeCanonical(written, limits), encodeCanonical(plan, limits)) ||
-		!sameBytes(encodeCanonical(stored, limits), encodeCanonical(plan, limits)))
+	if (written === null || stored === null || !canonicalValuesEqual(written, plan, limits) ||
+		!canonicalValuesEqual(stored, plan, limits))
 		throw new TypeError("creator source abandonment plan readback differs");
 	await custody.check();
 	const recorded = plan.entries.find(entry => settlementEntryNamesOwnRow(entry, selector.sourceSequence));
@@ -30053,11 +30027,11 @@ export function resolveV3RetainedWorkFromFrontier(plane: V3PlaneHandle, raw: Rea
 		}
 		const scope = registration.issuanceScope;
 		// The exact receipt geometry of abandonV3UnresolvedAcceptedWork, charged once per selected row.
-		const receiptBound = encodeCanonical(creatorSourceExpiryFields({objectId: scope.objectId,
+		const receiptBound = canonicalWidth(creatorSourceExpiryFields({objectId: scope.objectId,
 			pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest, sourceAuthor: scope.author,
 			sourceSequence: Number.MAX_SAFE_INTEGER, sourceDigest: new Uint8ArrayConstructor(32), sourceContextDigest: new Uint8ArrayConstructor(32),
 			signingEpoch: Number.MAX_SAFE_INTEGER, signingAnchorDigest: "0".repeat(64), signingNativeHeadDigest: new Uint8ArrayConstructor(32),
-			signingFloorDigest: new Uint8ArrayConstructor(32)})).byteLength;
+			signingFloorDigest: new Uint8ArrayConstructor(32)}));
 		inputCustody.chargeBytes((receiptBound + 64 + 72) * selectors.length);
 		const sign = input.signRegisteredVertexDigest as SignRegisteredVertexDigest;
 		return async () => {
@@ -30276,14 +30250,14 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
-		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : encodeCanonical(value.pendingUnsigned).byteLength), 0);
+		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
 	if (nativeBytes > censusInput.limits.maxBytes) throw new TypeError("creator source frontier resolution exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({expectedRevision: prior.revision, plan, scope});
 	const limits = {maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536};
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find(value => sameScope(value.scope, scope)) ?? null;
-	if (written === null || stored === null || !sameBytes(encodeCanonical(written, limits), encodeCanonical(plan, limits)) ||
-		!sameBytes(encodeCanonical(stored, limits), encodeCanonical(plan, limits)))
+	if (written === null || stored === null || !canonicalValuesEqual(written, plan, limits) ||
+		!canonicalValuesEqual(stored, plan, limits))
 		throw new TypeError("creator source frontier resolution plan readback differs");
 	await custody.check();
 	for (const sequence of resolved.keys()) {
@@ -30359,13 +30333,13 @@ export function resolveV3ReplacedSources(plane: V3PlaneHandle, raw: Readonly<{
 		if (input === undefined || typeof input.signRegisteredVertexDigest !== "function" || inputCustody === undefined)
 			throw new TypeError("creator replaced source resolution input is invalid");
 		const scope = registration.issuanceScope;
-		const receiptBound = encodeCanonical(creatorReplacedSourceFields({objectId: scope.objectId,
+		const receiptBound = canonicalWidth(creatorReplacedSourceFields({objectId: scope.objectId,
 			pinnedGenesisAnchorDigest: registration.payload.input.pinnedGenesisAnchorDigest, sourceAuthor: scope.author,
 			sourceSequence: Number.MAX_SAFE_INTEGER, sourceDigest: new Uint8ArrayConstructor(32), sourceEpoch: Number.MAX_SAFE_INTEGER,
 			replacementSequence: Number.MAX_SAFE_INTEGER, frontierCurrentEpoch: Number.MAX_SAFE_INTEGER,
 			frontierAdmissionEpoch: Number.MAX_SAFE_INTEGER, frontierTerminalThrough: Number.MAX_SAFE_INTEGER,
 			guardSequence: Number.MAX_SAFE_INTEGER, signingEpoch: Number.MAX_SAFE_INTEGER, signingAnchorDigest: "0".repeat(64),
-			signingNativeHeadDigest: new Uint8ArrayConstructor(32), signingFloorDigest: new Uint8ArrayConstructor(32)})).byteLength;
+			signingNativeHeadDigest: new Uint8ArrayConstructor(32), signingFloorDigest: new Uint8ArrayConstructor(32)}));
 		inputCustody.chargeBytes((receiptBound + 64 + 72) * REPLACED_SOURCE_RESOLUTION_BATCH);
 		const sign = input.signRegisteredVertexDigest as SignRegisteredVertexDigest;
 		return async () => {
@@ -30576,14 +30550,14 @@ async function resolveCreatorReplacedSources(registration: V3PlaneRegistration, 
 	encodeCanonical(future, {maxBytes: censusInput.limits.maxBytes, maxDepth: 32, maxItems: 65536});
 	const nativeBytes = future.issued.reduce((sum, row) => sum + row.canonicalPreimageBytes.byteLength + row.signature.byteLength + row.digest.byteLength, 0) +
 		future.plans.reduce((sum, value) => sum + issuanceSettlementPlanStorageByteLength(value), 0) +
-		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : encodeCanonical(value.pendingUnsigned).byteLength), 0);
+		future.lineages.reduce((sum, value) => sum + (value.pendingUnsigned === undefined ? 0 : canonicalWidth(value.pendingUnsigned)), 0);
 	if (nativeBytes > censusInput.limits.maxBytes) throw new TypeError("creator replaced source resolution exceeds reserved native material");
 	const written = await store.transactWriteSettlementPlan({expectedRevision: prior.revision, plan, scope});
 	const limits = {maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes, maxDepth: 32, maxItems: 65536};
 	const after = await census(censusInput);
 	const stored = after.rows.plans.find(value => sameScope(value.scope, scope)) ?? null;
-	if (written === null || stored === null || !sameBytes(encodeCanonical(written, limits), encodeCanonical(plan, limits)) ||
-		!sameBytes(encodeCanonical(stored, limits), encodeCanonical(plan, limits)))
+	if (written === null || stored === null || !canonicalValuesEqual(written, plan, limits) ||
+		!canonicalValuesEqual(stored, plan, limits))
 		throw new TypeError("creator replaced source resolution plan readback differs");
 	await custody?.check();
 	return ObjectFreeze([...committed.keys(), ...signed.keys()]);

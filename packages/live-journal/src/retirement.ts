@@ -6,6 +6,7 @@ import {
 	encodeCanonical,
 	hashDomain,
 } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import {canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing,
 	canonicalArrayResourcesForSizing, canonicalRecordResourceForSizing,
@@ -677,11 +678,11 @@ export function journalRetirementOwedSizingControl(control: LiveJournalRetiremen
 export function journalRetirementOwedSizingMargin(objectId: string, observed: readonly LiveJournalScope[] | undefined): number {
 	const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32 };
 	const entry = (owedScopes: readonly LiveJournalScope[] | undefined): number => owedScopes === undefined ? 0 :
-		encodeCanonical({ owedScopes }, limits).byteLength - encodeCanonical({}, limits).byteLength;
+		canonicalWidth({ owedScopes }, limits) - canonicalWidth({}, limits);
 	return Math.max(0, entry(maximumOwedScopes(objectId)) - entry(observed));
 }
 export const LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES = Math.max(
-	encodeCanonical(maximumControl).byteLength,
+	canonicalWidth(maximumControl),
 	LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
 );
 /**
@@ -1489,7 +1490,7 @@ function futureWidths(
 		const n = Object.keys(f.row).length;
 		const name = Object.hasOwn(f.row, "object_id") ? sqlName : browserName;
 		// Complete BYTES64 / STRING64 field width; no prospective signature or digest value is created.
-		return encodeCanonical(name).length + 1 + varUintWidth(64) + 64 + varUintWidth(n + 1) - varUintWidth(n);
+		return canonicalWidth(name) + 1 + varUintWidth(64) + 64 + varUintWidth(n + 1) - varUintWidth(n);
 	};
 	const signatureIndices = indices(unknownSignatureIndex), digestIndices = indices(unknownLocalDigestIndex);
 	const missingSignatures = signatureIndices.map(index => missingField(index, "detached_anchor_signature", "detachedAnchorSignature"));
@@ -1529,7 +1530,7 @@ function futureWidths(
 		// maxItems bounds each container, not aggregate nodes. Outer arrays have
 		// at most N items against 1+128*N; RAW rows stay at image depth 2. Keeping
 		// maxDepth 14 here therefore preserves the original image maxDepth 16.
-		rawImageBytes = 1 + varUintWidth(2) + encodeCanonical("scopes").length + encodeCanonical("rows").length +
+		rawImageBytes = 1 + varUintWidth(2) + canonicalWidth("scopes") + canonicalWidth("rows") +
 			1 + varUintWidth(scopes.length) + 1 + varUintWidth(rows.length);
 		for (const frame of [...scopes, ...rows]) {
 			const value = measured(frame);
@@ -1562,7 +1563,7 @@ function futureWidths(
 			const value = measured(frame), row = frame.row;
 			const normalized = nativeScopeEncoding(row);
 			value.raw = value.charged! + (normalized === row ? 0 :
-				encodeCanonical("closed_membership_bytes").length + 1 +
+				canonicalWidth("closed_membership_bytes") + 1 +
 				varUintWidth(Object.keys(row as object).length) - varUintWidth(Object.keys(normalized as object).length));
 		}
 		measurements.sourceValidated = true;
@@ -2060,7 +2061,7 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 	const originalScopes = original.scopeCount, originalRows = original.rowCount,
 		originalCanonical = original.canonicalRowsBytes, originalNative = original.nativeImageBytes;
 	const bytesWidth = (length: number): number => 1 + varUintWidth(length) + length;
-	const integerWidth = encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength,
+	const integerWidth = canonicalWidth(Number.MAX_SAFE_INTEGER),
 		digestWidth = 1 + varUintWidth(64) + 64, preimageWidth = bytesWidth(preimage), signatureWidth = bytesWidth(64);
 	const recordWidth = (known: Readonly<Record<string, unknown>>, unknown: Readonly<Record<string, number>>): number => {
 		const knownKeys = Object.keys(known), unknownKeys = Object.keys(unknown);
@@ -2071,7 +2072,7 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 			const length = unknown[key];
 			if (length === undefined || !Number.isSafeInteger(length) || length < 1 || length > limit)
 				throw new TypeError("malformed-input");
-			width += encodeCanonical(key).byteLength + length;
+			width += canonicalWidth(key) + length;
 		}
 		if (!Number.isSafeInteger(width) || width > limit) throw new TypeError("retirement-fenced");
 		return width;
@@ -2099,17 +2100,17 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 			receivedPreimageBytes > receivedCount * preimage) throw new TypeError("malformed-input");
 		futureRows = Object.freeze({localCount, receivedCount, receivedPreimageBytes});
 	}
-	const keyWidth = 1 + varUintWidth(4) + encodeCanonical(current.objectId).byteLength +
-		encodeCanonical(current.epoch).byteLength + encodeCanonical(current.anchorDigest).byteLength + integerWidth;
-	const frameWidth = 1 + varUintWidth(3) + encodeCanonical(table).byteLength + keyWidth + rowWidth;
+	const keyWidth = 1 + varUintWidth(4) + canonicalWidth(current.objectId) +
+		canonicalWidth(current.epoch) + canonicalWidth(current.anchorDigest) + integerWidth;
+	const frameWidth = 1 + varUintWidth(3) + canonicalWidth(table) + keyWidth + rowWidth;
 	if (frameWidth > limit) throw new TypeError("retirement-fenced");
 	// Keep even an old SQL NULL/membership field and reserve its complete new
 	// BYTES field again. This is a positive width bound, never a native overwrite
 	// model or byte identity. At most one header changes. Header column counts
 	// remain <128; only its enclosing BYTES frame-length prefix can widen.
-	const membershipField = membership === 0 ? 0 : encodeCanonical(sql ? "closed_membership_bytes" : "closedMembershipBytes").byteLength +
+	const membershipField = membership === 0 ? 0 : canonicalWidth(sql ? "closed_membership_bytes" : "closedMembershipBytes") +
 		bytesWidth(membership);
-	const headerCounterGrowth = integerWidth - encodeCanonical(ordinal).byteLength;
+	const headerCounterGrowth = integerWidth - canonicalWidth(ordinal);
 	const headerGrowth = membershipField + headerCounterGrowth;
 	const frameLengthPrefixGrowth = headerGrowth === 0 ? 0 : varUintWidth(limit) - 1;
 	const scopes = originalScopes, rows = originalRows + count;
@@ -2374,7 +2375,7 @@ export function prepareJournalOrdinaryFinishingCapacityProjection(input: Readonl
 	const resourceLimits = {maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32};
 	const primitive = (value: string | number) => canonicalPrimitiveResourceForSizing(value, resourceLimits);
 	const headerDescriptors = frames.filter(frame => frame.table === "scopes" && frame.key[1] !== 0).map(frame => {
-		const counterGrowth = frame !== header ? 0 : encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength - encodeCanonical(ordinal).byteLength;
+		const counterGrowth = frame !== header ? 0 : canonicalWidth(Number.MAX_SAFE_INTEGER) - canonicalWidth(ordinal);
 		const descriptorScope = canonicalRecordResourceForSizing({objectId: primitive(String(frame.key[0])),
 			epoch: primitive(Number(frame.key[1])), anchorDigest: primitive(String(frame.key[2]))}, resourceLimits);
 		return canonicalRecordResourceForSizing({scope: descriptorScope,

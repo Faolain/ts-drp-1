@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	type ActiveGenerationSnapshot,
 	type AheBoundedReadAcquisition,
@@ -619,7 +619,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 						mutation.material.blobs.length !== 0)) ||
 					(resuming &&
 						(candidate?.recordDigest !== current.nominee?.recordDigest ||
-							!equalBytes(encodeCanonical(current.nominee), encodeCanonical(control.nominee)))) ||
+							!canonicalValuesEqual(current.nominee, control.nominee))) ||
 					(mutation.kind === "publish" && candidate?.recordDigest !== current.nominee?.recordDigest)
 				) {
 					return { ok: false, refusal: { ok: false, reason: "RETIREMENT_FENCED" }, latch: false };

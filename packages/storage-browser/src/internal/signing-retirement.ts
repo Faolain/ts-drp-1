@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
@@ -267,7 +268,7 @@ async function image(
 			// structured-clone substrate limitation, not a JS preallocation proof.
 			if (
 				count >= 65_536 ||
-				logicalBytes + encodeCanonical([name, key, null], imageLimits).byteLength > LIMITS.maxUnionBytes
+				logicalBytes + canonicalWidth([name, key, null], imageLimits) > LIMITS.maxUnionBytes
 			)
 				throw new Error("SIGNING_IMAGE_FULL");
 			while (issued < keys.length && issued < index + SIGNING_VALUE_WINDOW) {
@@ -1502,7 +1503,7 @@ export function browserRoomSigningRetentionSection(databaseName: string, store?:
 								if (cause instanceof RoomRetentionRefusal) throw cause;
 								return retentionStale("signing:transition");
 							}
-							const width = encodeCanonical(["storageMeta", row.key, row], controlLimits).byteLength;
+							const width = canonicalWidth(["storageMeta", row.key, row], controlLimits);
 							if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes)
 								throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
 							return Object.freeze({

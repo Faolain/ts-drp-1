@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { type FinalitySigner, signCreatorAnchorRequest } from "@ts-drp/keychain/finality";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
@@ -180,12 +181,12 @@ function signingRecordWidth(
 	if (Object.keys(known).length + keys.length >= 128 || keys.some((key) => Object.hasOwn(known, key)))
 		throw new TypeError("invalid signing encoding fields");
 	const width =
-		encodeCanonical(known).byteLength +
+		canonicalWidth(known) +
 		keys.reduce((sum, key) => {
 			const width = unknown[key];
 			if (width === undefined || !Number.isSafeInteger(width) || width < 1)
 				throw new TypeError("invalid signing encoding length");
-			return sum + encodeCanonical(key).byteLength + width;
+			return sum + canonicalWidth(key) + width;
 		}, 0);
 	if (!Number.isSafeInteger(width)) throw new TypeError("signing encoding length overflow");
 	return width;
@@ -362,7 +363,7 @@ export function readCreatorCloseSigningFramesForSizing(
 			rowWidth: number
 		): void => {
 			const frameWidth =
-				encodeCanonical([store, address, null]).byteLength - encodeCanonical(null).byteLength + rowWidth;
+				canonicalWidth([store, address, null]) - canonicalWidth(null) + rowWidth;
 			if (!Number.isSafeInteger(frameWidth)) throw new TypeError("signing frame encoding length overflow");
 			frames.push(
 				Object.freeze({

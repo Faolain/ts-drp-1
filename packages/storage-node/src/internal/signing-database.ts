@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
@@ -539,7 +540,7 @@ export class SqliteSigningDatabase {
 		const meta = this.getMeta("incarnation");
 		if (
 			meta === undefined ||
-			compareBytes(encodeCanonical(meta), encodeCanonical({ key: "incarnation", value: this.incarnation })) !== 0
+			!canonicalValuesEqual(meta, { key: "incarnation", value: this.incarnation })
 		)
 			throw new Error("STORAGE_LOSS");
 		if (this.#memoizable()) this.#currencyAt = revision;

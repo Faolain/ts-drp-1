@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	SigningAdmissionRefusal,
 	type SigningNativeAdmissionFactory,
@@ -486,12 +487,12 @@ export function signingRetirementPrefixWidths(
 						varuint(entries.length) +
 						entries.reduce((sum, [key, d]) => {
 							if (!Object.hasOwn(d, "value")) throw new TypeError("INVALID_SIGNING_PREFIX_ACCESSOR");
-							return sum + encodeCanonical(key, signingFrameLimits).byteLength + width(d.value, depth + 1);
+							return sum + canonicalWidth(key, signingFrameLimits) + width(d.value, depth + 1);
 						}, 0)
 				);
 			}
 		}
-		return encodeCanonical(value, signingFrameLimits).byteLength;
+		return canonicalWidth(value, signingFrameLimits);
 	};
 	if (old.active !== null || !Number.isSafeInteger(old.revision + 2) || old.sequence === Number.MAX_SAFE_INTEGER)
 		throw new TypeError("UNSUPPORTED_SIGNING_PREFIX_CONTROL");
@@ -501,10 +502,7 @@ export function signingRetirementPrefixWidths(
 		old.completed?.summarySource !== undefined &&
 		(prior == null ||
 			!isSigningSummaryRetirementPlan(prior.plan) ||
-			compareBytes(
-				encodeCanonical(prior.plan.baseControl.completed, signingFrameLimits),
-				encodeCanonical(old.completed, signingFrameLimits)
-			) !== 0)
+			!canonicalValuesEqual(prior.plan.baseControl.completed, old.completed, signingFrameLimits))
 	)
 		throw new TypeError("UNJOINED_SIGNING_PREFIX_SUMMARY");
 	const prep = leaf(input.preparationBytes);
@@ -555,9 +553,9 @@ export function signingRetirementPrefixWidths(
 				: length(
 						length(input.drain.sourceBytes) +
 							completedWidth.controlBytes +
-							encodeCanonical("baseControl", signingFrameLimits).byteLength +
-							encodeCanonical("kind", signingFrameLimits).byteLength +
-							encodeCanonical("signing-summary-retirement-plan-2", signingFrameLimits).byteLength +
+							canonicalWidth("baseControl", signingFrameLimits) +
+							canonicalWidth("kind", signingFrameLimits) +
+							canonicalWidth("signing-summary-retirement-plan-2", signingFrameLimits) +
 							varuint(6) -
 							varuint(4)
 					);

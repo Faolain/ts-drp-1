@@ -8,7 +8,7 @@ import {
 	encodeCanonical,
 	hashDomain,
 } from "@ts-drp/canonical";
-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import { canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { DRPError } from "@ts-drp/errors";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "./internal/owned-signing-request.js";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
@@ -2968,7 +2968,7 @@ function operationWithinCanonicalByteBudget(
 ): boolean {
 	return (
 		schema.maxCanonicalOperationBytes === undefined ||
-		encodeCanonical(operation).byteLength <= schema.maxCanonicalOperationBytes
+		canonicalWidth(operation) <= schema.maxCanonicalOperationBytes
 	);
 }
 
