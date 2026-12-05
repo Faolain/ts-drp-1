@@ -817,7 +817,7 @@ describe("mandatory fence immutable source handoff", () => {
 			const state: any = {planEffect: {kind: "fence"}, receivedReceipt: undefined,
 				input: {readOrdinaryApplicationResourceBound: () => {}}};
 			const capture = vi.fn(async () => {events.push("capture-hint"); return hint as object | undefined;});
-			const charge = vi.fn(async () => {events.push("charge-UNKNOWN"); return false;});
+			const charge = vi.fn<(...args: readonly unknown[]) => Promise<boolean>>(async () => {events.push("charge-UNKNOWN"); return false;});
 			const bindings = {state, registration, unsignedBytes,
 				prepareCreatorIssuanceMaintenanceQuote: async () => {events.push("cold-proof"); return {proof};},
 				captureCreatorOrdinaryIssuanceProofSourceForFence: capture,

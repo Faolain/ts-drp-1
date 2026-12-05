@@ -134,14 +134,14 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 		const plan = issuance.copySettlementPlan(
 			{ entries: [own, external], fenceSequence: null, revision: 1, scope },
 			scope
-		) as Plan | undefined;
+		);
 		expect(plan).toBeDefined();
 		const effect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2, sourceObjectId: SOURCE_ROOM });
 		expect(effect).toBeDefined();
-		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7) as Plan | undefined;
+		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7);
 		expect(next?.entries.map((entry) => entry.replacementSequence)).toEqual([null, 7]);
 		const ownEffect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2 });
-		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8) as Plan | undefined;
+		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8);
 		expect(ownNext?.entries.map((entry) => entry.replacementSequence)).toEqual([8, null]);
 	});
 
