@@ -407,7 +407,13 @@ async function run() {
 		for (const j of verifies) out.push(await work(j));
 		return out;
 	})();
-	const results = [...(await pool(list.filter((j) => j.kind !== "verify"), work)), ...(await lane)];
+	// quint downloads and unpacks its Rust evaluator into ~/.quint on the first `quint run`/`quint test`.
+	// Concurrent first uses unpack the same tarball at once and fail ("gzip: stdin: unexpected end of
+	// file"), so the first evaluator job runs alone before the pool starts.
+	const pooled = list.filter((j) => j.kind !== "verify");
+	const first = pooled.findIndex((j) => j.argv[1] === "run" || j.argv[1] === "test");
+	const warm = first >= 0 ? [await work(pooled.splice(first, 1)[0])] : [];
+	const results = [...warm, ...(await pool(pooled, work)), ...(await lane)];
 	const failed = results.filter((r) => !r.pass).length + problems.length;
 	const cpu = results.reduce((s, r) => s + r.ms, 0);
 	console.log(`\nquint-ci ${tier}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`);
