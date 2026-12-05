@@ -113,11 +113,14 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(passBody).toContain("input.settle === true, source.currentTrust);");
 		const received = data.slice(data.indexOf("export async function reconcileCreatorReceivedSnapshotRecoveryRoles("));
 		const receivedBody = received.slice(0, received.indexOf("\n}\n"));
-		expect(receivedBody).toContain("currentTrust, undefined, true))");
-		// The received pass stays the recipient for retention although it supplies a trust.
+		expect(receivedBody).toContain("currentTrust, undefined, true, true))");
+		// The received pass stays the recipient for retention although it supplies a trust. Row 257: it says so
+		// itself (receivedTurnover); the creator's maintenance job also drains suppressed journal prefixes and stays
+		// the creator.
 		expect(data).toContain(
-			'const retentionRole = currentTrust === undefined || drainSuppressedJournalPrefixes ? "recipient" as const : "creator" as const;'
+			'const retentionRole = currentTrust === undefined || receivedTurnover ? "recipient" as const : "creator" as const;'
 		);
+		expect(data).toContain("requireClosedWorkflowCompletion, currentTrust, ownedMaintenance, true)) ?");
 		expect(data.match(/currentTrust === undefined \? "recipient"/gu)).toBeNull();
 	});
 

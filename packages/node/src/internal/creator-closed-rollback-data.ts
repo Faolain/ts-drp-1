@@ -24865,6 +24865,9 @@ async function reconcileCreatorReceivedRoomRetentionFromLedger(
  * Pending and inherited unclassified roles conservatively forbid retirement.
  * @param value - Genuine borrowed owners and independent pinned floor, never caller role lists.
  * @param closeHold - Genuine live close's joined native dependency census, when available.
+ * @param receivedTurnover - Row 257: the recipient's received-turnover pass. It is the recipient for room retention
+ * although it supplies its registration's trust (row 233); every other pass is the creator exactly when it supplies a
+ * trust. Explicit, because drainSuppressedJournalPrefixes is also set by the creator's maintenance job.
  */
 async function reconcileSnapshotRecoveryRoles(
 	value: CreatorClosedRollbackDataInput,
@@ -24873,7 +24876,8 @@ async function reconcileSnapshotRecoveryRoles(
 	requireClosedWorkflowCompletion = false,
 	currentTrust?: CurrentAnchorTrust,
 	ownedMaintenance?: CreatorRecoveryMaintenanceFacts,
-	drainSuppressedJournalPrefixes = false
+	drainSuppressedJournalPrefixes = false,
+	receivedTurnover = false
 ): Promise<boolean> {
 	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
 		left.objectId === right.objectId &&
@@ -24882,9 +24886,10 @@ async function reconcileSnapshotRecoveryRoles(
 	const input = ownedMaintenance?.input ?? capture(value);
 	if (input === undefined) throw new Refusal(failure("malformed-input"));
 	checkAbort(input.signal);
-	// Decision row 233: the received-turnover pass (the only caller that drains suppressed journal
-	// prefixes) is the recipient even when it supplies its registration's current trust.
-	const retentionRole = currentTrust === undefined || drainSuppressedJournalPrefixes ? "recipient" as const : "creator" as const;
+	// Decision row 233: the received-turnover pass is the recipient even when it supplies its registration's current
+	// trust. Row 257: it says so itself; the creator's maintenance job also drains suppressed journal prefixes, with the
+	// creator's trust, and stays the creator (formal/room-retention-pass-role.qnt).
+	const retentionRole = currentTrust === undefined || receivedTurnover ? "recipient" as const : "creator" as const;
 	const inventoryRead = bindMethod<
 		NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
 	>(input.snapshotStore, "captureRecoveryRoleInventory");
@@ -26294,7 +26299,7 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 			if (ledger !== undefined) return ledger;
 		}
 		return (await reconcileSnapshotRecoveryRoles(value, closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion,
-			currentTrust, undefined, true))
+			currentTrust, undefined, true, true))
 			? "fresh-summary-required" : "complete";
 	} catch (error) {
 		throwCreatorSnapshotRecoveryFailure(error);

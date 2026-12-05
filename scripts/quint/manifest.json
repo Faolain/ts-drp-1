@@ -13298,6 +13298,93 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/room-retention-pass-role.qnt",
+			"modules": [
+				{
+					"main": "roomRetentionPassRole",
+					"step": "step",
+					"tests": [
+						"fixMaintenanceIsCreatorTest",
+						"fixEveryPassTest",
+						"drainRuleMaintenanceIsRecipientTest",
+						"drainRuleReceivedIsRecipientTest",
+						"trustRuleReceivedIsCreatorTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"creatorAndRecipientBothRan",
+								"maintenanceSeedsCreator"
+							],
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "initDrainRule",
+							"invariants": [
+								"roleExact"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "initDrainRule",
+							"invariants": [
+								"creatorLedgerSeeded"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "violate",
+							"init": "initTrustRule",
+							"invariants": [
+								"roleExact"
+							],
+							"samples": 500,
+							"maxSteps": 8
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initDrainRule",
+							"invariants": [
+								"roleExact"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initTrustRule",
+							"invariants": [
+								"roleExact"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
