@@ -12996,7 +12996,10 @@
 						"deathKeepsPlacementTest",
 						"latePushOvertakenTest",
 						"noSyncInvalidateTest",
-						"grantAfterRevokeTest"
+						"grantAfterRevokeTest",
+						"otherCloseKeepsGrantTest",
+						"dropAllOnClosePostsTest",
+						"wrongStoreTest"
 					],
 					"checks": [
 						{
@@ -13008,10 +13011,11 @@
 							"witnesses": [
 								"localAnsweredWitness",
 								"localAfterDeathWitness",
-								"pushReceivedWitness"
+								"pushReceivedWitness",
+								"localAfterOtherCloseWitness"
 							],
 							"maxSteps": 20,
-							"claim": "route A (row 201): a proven hold's check() answered on the JS thread is exact: placed before any revocation the JS thread could know of (no message posted after it received, no own release or close posted), and every read reply received before it was produced under the hold"
+							"claim": "route A (row 201): a proven hold's check() answered on the JS thread is exact: placed before any revocation the JS thread could know of (no message posted after it received, no own release or close posted), and every read reply received before it was produced under the hold; row 251: another store's close keeps the grant (it neither ends nor changes this hold), the closed store's grants drop"
 						},
 						{
 							"kind": "hold",
@@ -13021,6 +13025,15 @@
 							],
 							"maxSteps": 20,
 							"claim": "the head before route A: every check is one message"
+						},
+						{
+							"kind": "hold",
+							"init": "initDropAllOnClose",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 251: any store's close drops every grant (exact, posts checks it need not)"
 						},
 						{
 							"kind": "violate",
@@ -13057,6 +13070,15 @@
 							],
 							"maxSteps": 20,
 							"claim": "a grant carried by a check reply in flight across the JS thread's release is accepted"
+						},
+						{
+							"kind": "violate",
+							"init": "initWrongStore",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "row 251 keyed to the wrong store: the hold's own store's close keeps its grant, so a check after that close answers success (inline it was refused)"
 						},
 						{
 							"kind": "verify",

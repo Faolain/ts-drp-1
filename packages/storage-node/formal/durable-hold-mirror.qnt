@@ -38,6 +38,16 @@
 //                      thread accepts it although it posted the release while that check was in flight
 //                      [localAfterOwnRevoke]. (The fix grants from the acquisition reply only: its first check ran
 //                      inside acquire, so no JS call can precede it.)
+//   dropAllOnClose   - the head before row 251: ANY store's close drops every grant (the closeOther action below
+//                      too). Holds; it only posts checks it need not.
+//   wrongStore       - row 251's per-store drop keyed to the wrong store: the hold's own store's close keeps the
+//                      grant and another store's close drops it [localAfterOwnRevoke].
+//
+// Row 251 (closeOther): the JS thread may close ANOTHER store of the same worker (for example a second handle on the
+// same journal file, opened and closed by a successor export) while this hold is granted. Each store has its own
+// read reservation owner, so this hold is a native transaction on a connection that store's close neither ends nor
+// changes: the worker's hold state is unchanged and no push is due. The fix keeps the grant across that close (and
+// with it the row 204 snapshot, which answers only while its grant stands); the closed store's own grants drop.
 //
 // Invariants:
 //   localPlaced         - no local success after the JS thread received a message the worker posted after the
@@ -77,6 +87,8 @@ module durableHoldMirror {
   var notPlaced: bool
   var afterOwnRevoke: bool
   var readBeforeLocalBad: bool
+  var otherClosed: bool    // the JS thread posted another store's close (row 251)
+  var localAfterOther: bool
 
   pure val IDX = 0.to(MAXQ - 1)
 
@@ -85,12 +97,15 @@ module durableHoldMirror {
     wHold' = "none", wDead' = false, pendingPush' = false, revokedAt' = -1, out' = IDX.mapBy(i => NOMSG), posted' = 0,
     recv' = 0, hasHold' = false, acquiring' = false, grant' = false, ownRevoke' = false, knowsDead' = false,
     badRead' = false, localOk' = 0, notPlaced' = false, afterOwnRevoke' = false, readBeforeLocalBad' = false,
+    otherClosed' = false, localAfterOther' = false,
   }
   action init = initWith("fix")
   action initRemote = initWith("remote")
   action initLatePush = initWith("latePush")
   action initNoSyncInvalidate = initWith("noSyncInvalidate")
   action initGrantAfterRevoke = initWith("grantAfterRevoke")
+  action initDropAllOnClose = initWith("dropAllOnClose")
+  action initWrongStore = initWith("wrongStore")
 
   action keepWorker = all {
     wTaken' = wTaken, wHold' = wHold, wDead' = wDead, pendingPush' = pendingPush, revokedAt' = revokedAt,
@@ -98,6 +113,7 @@ module durableHoldMirror {
   }
   action keepObs = all {
     localOk' = localOk, notPlaced' = notPlaced, afterOwnRevoke' = afterOwnRevoke, readBeforeLocalBad' = readBeforeLocalBad,
+    localAfterOther' = localAfterOther, otherClosed' = otherClosed,
   }
 
   // ---- JS thread ---------------------------------------------------------------------------------------------------
@@ -124,6 +140,7 @@ module durableHoldMirror {
       notPlaced' = (notPlaced or (revokedAt >= 0 and recv > revokedAt)),
       afterOwnRevoke' = (afterOwnRevoke or ownRevoke),
       readBeforeLocalBad' = (readBeforeLocalBad or badRead),
+      localAfterOther' = (localAfterOther or otherClosed), otherClosed' = otherClosed,
       req' = req, jsPosted' = jsPosted,
     } else all { jsPost("check"), keepObs },
     mode' = mode, keepWorker, recv' = recv, hasHold' = hasHold, acquiring' = acquiring, grant' = grant,
@@ -132,7 +149,7 @@ module durableHoldMirror {
   // The hold's release or the store's close: the inline store revoked synchronously, so the fix drops the grant now.
   action jsRevoke(k: str): bool = all {
     hasHold, not(ownRevoke), jsPost(k), ownRevoke' = true,
-    grant' = (if (mode == "noSyncInvalidate") grant else false),
+    grant' = (if (mode == "noSyncInvalidate" or (mode == "wrongStore" and k == "close")) grant else false),
     mode' = mode, keepWorker, keepObs, recv' = recv, hasHold' = hasHold, acquiring' = acquiring,
     knowsDead' = knowsDead, badRead' = badRead,
   }
@@ -151,6 +168,16 @@ module durableHoldMirror {
       badRead' = (badRead or (m.k == "read" and not(m.under))),
     },
     mode' = mode, keepWorker, keepObs, req' = req, jsPosted' = jsPosted, ownRevoke' = ownRevoke, knowsDead' = knowsDead,
+  }
+  // Row 251: another store's close. The fix keeps this hold's grant; the head before it dropped every grant; the
+  // wrongStore mutant drops this one (the drop it owed its own store's close).
+  action jsCloseOther = all {
+    not(otherClosed), jsPost("closeOther"), otherClosed' = true,
+    grant' = (if (mode == "dropAllOnClose" or mode == "wrongStore") false else grant),
+    localOk' = localOk, notPlaced' = notPlaced, afterOwnRevoke' = afterOwnRevoke,
+    readBeforeLocalBad' = readBeforeLocalBad, localAfterOther' = localAfterOther,
+    mode' = mode, keepWorker, recv' = recv, hasHold' = hasHold, acquiring' = acquiring,
+    ownRevoke' = ownRevoke, knowsDead' = knowsDead, badRead' = badRead,
   }
   // The worker's exit event (die()): every grant is dropped, and every later call is rejected.
   action jsObserveDeath = all {
@@ -217,7 +244,7 @@ module durableHoldMirror {
   }
 
   action step = any {
-    jsAcquire, jsRead, jsCheck, jsRevoke("release"), jsRevoke("close"), jsReceive, jsObserveDeath,
+    jsAcquire, jsRead, jsCheck, jsRevoke("release"), jsRevoke("close"), jsCloseOther, jsReceive, jsObserveDeath,
     wTake, wRevokeAsync, wLatePush, wDeath,
   }
 
@@ -231,6 +258,8 @@ module durableHoldMirror {
   val localAnsweredWitness = localOk > 0
   val localAfterDeathWitness = localOk > 0 and wDead
   val pushReceivedWitness = revokedAt >= 0 and recv > revokedAt and not(grant) and hasHold
+  // Row 251: the fix answers a check locally after another store's close.
+  val localAfterOtherCloseWitness = localAfterOther
 
   run acquireGrantsTest = init.then(jsAcquire).then(wTake).then(jsReceive).then(jsCheck).then(jsCheck)
     .expect(localOk == 2 and jsPosted == 1 and safety)
@@ -247,6 +276,12 @@ module durableHoldMirror {
     .then(wTake).then(jsReceive).then(jsCheck).expect(not(localPlaced))
   run noSyncInvalidateTest = initNoSyncInvalidate.then(jsAcquire).then(wTake).then(jsReceive).then(jsRevoke("release"))
     .then(jsCheck).expect(not(localAfterOwnRevoke))
+  run otherCloseKeepsGrantTest = init.then(jsAcquire).then(wTake).then(jsReceive).then(jsCloseOther).then(wTake)
+    .then(jsReceive).then(jsCheck).expect(localOk == 1 and localAfterOther and jsPosted == 2 and safety)
+  run dropAllOnClosePostsTest = initDropAllOnClose.then(jsAcquire).then(wTake).then(jsReceive).then(jsCloseOther)
+    .then(jsCheck).expect(localOk == 0 and jsPosted == 3 and safety)
+  run wrongStoreTest = initWrongStore.then(jsAcquire).then(wTake).then(jsReceive).then(jsRevoke("close")).then(jsCheck)
+    .expect(not(localAfterOwnRevoke))
   run grantAfterRevokeTest = initGrantAfterRevoke.then(jsAcquire).then(wTake).then(jsReceive).then(jsCheck)
     .then(jsRevoke("release")).then(wTake).then(wTake).then(jsReceive).then(jsCheck)
     .expect(not(localAfterOwnRevoke))
