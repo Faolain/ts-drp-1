@@ -126,6 +126,37 @@ async function measureReserve(size: number): Promise<{ checks: number; kind: str
 	return { checks, kind: reservation.kind };
 }
 
+/**
+ * Map-iterator steps during one reservation by A after `earlier` committed reservations of B and C in the checkpoint.
+ * @param earlier - How many reservations of B and C (alternating) are committed first.
+ * @returns The steps and the reservation's outcome.
+ */
+async function allowanceWork(earlier: number): Promise<{ steps: number; kind: string }> {
+	const debug = [process.env.TS_DRP_DEBUG_PROJECTION_FOLD, process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT] as const;
+	delete process.env.TS_DRP_DEBUG_PROJECTION_FOLD;
+	delete process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT;
+	try {
+		const policy = await policyOver(20);
+		for (let n = 0; n < earlier; n++) {
+			const reservation = policy.reserve(message(`e${n}`), { author: n % 2 === 0 ? B : C });
+			if (reservation.kind !== "fresh") throw new TypeError(`earlier reservation ${n} was ${reservation.kind}`);
+			reservation.commit();
+		}
+		const warm = policy.reserve(message("warm"), { author: A });
+		if (warm.kind !== "fresh") throw new TypeError(`warm reservation was ${warm.kind}`);
+		warm.commit();
+		const iterator = Object.getPrototypeOf(new Map().values()) as { next(): unknown };
+		const steps = vi.spyOn(iterator, "next");
+		const reservation = policy.reserve(message("measured"), { author: A });
+		const count = steps.mock.calls.length;
+		vi.restoreAllMocks();
+		return { steps: count, kind: reservation.kind };
+	} finally {
+		if (debug[0] !== undefined) process.env.TS_DRP_DEBUG_PROJECTION_FOLD = debug[0];
+		if (debug[1] !== undefined) process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT = debug[1];
+	}
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	delete process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT;
@@ -139,6 +170,18 @@ describe("Chat v6 admission work is flat in the window (row 183 amendment)", () 
 		expect(small.kind).toBe("fresh");
 		expect(large.kind).toBe("fresh");
 		expect(large.checks).toBe(small.checks);
+	});
+
+	it("one reservation's allowance check does not grow with the checkpoint's earlier reservations", async () => {
+		// The checkpoint allowance (row 183 amendment, item 2): an author's charge is the bytes of its distinct identities
+		// reserved in the checkpoint. Measured as map-iterator steps during one reservation by A, after 2 and after 20
+		// committed reservations of B and C in the same checkpoint (same base window and window authors).
+		const small = await allowanceWork(2);
+		const large = await allowanceWork(20);
+		console.info(`ROW183_V6_ALLOWANCE_WORK ${JSON.stringify({ small, large })}`);
+		expect(small.kind).toBe("fresh");
+		expect(large.kind).toBe("fresh");
+		expect(large.steps).toBe(small.steps);
 	});
 
 	it("the delta joined check equals the full joined capture on a seeded run (debug cross-check)", async () => {
