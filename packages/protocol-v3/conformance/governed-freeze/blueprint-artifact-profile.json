@@ -2,16 +2,16 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-blueprint-artifact-profile",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 3,
+	"version": 4,
 	"protected": {
 		".github/workflows/protocol-v3-blueprint-artifact-profile.yml": "a861eaff002e15f04ae1b48696815454efa1d043f9c9293b344349bcc411297b",
-		"docs/protocol/blueprint-artifact-profile-v3.json": "ea43a7117f174a6b9f2a9f359cd1d78f354ec6692f01f2efbc0f8d32b3599021",
-		"docs/protocol/blueprint-artifact-profile-v3.md": "f19f490f272b5a26f9a9bdd9e90dd1eff752a8c81abf389081302bd09d0ede1b",
-		"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json": "c71b4f168e8106e07d84d8f99916f21322900fa37b58200da71fd9318ac9db50",
-		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs": "19eda45f9109ac85a5259df8369f21336a9f6fd75c409fda1a56ec9930a6d37a",
+		"docs/protocol/blueprint-artifact-profile-v3.json": "e1136cd9cb5d24ede01d888255a5914c333da6773e0c13ed31886bce457bfc4f",
+		"docs/protocol/blueprint-artifact-profile-v3.md": "1ffe2ccd8b5416f5d2d63af62f27a7963115247ff6bceebada0d2148022612ce",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json": "bb23ac109cf69b6eb1cf224c75b146a0a7ff492bfebd1ad30cbe9efa36ec4bc0",
+		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs": "ad17d805042ee117aff2cb4105908a1d08e0b11481cdbb84ebb17f3be922652a",
 		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
-		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json": "aee651842796faa6a6c15e3db88c506638fcee40f4c2b78667eb5b6f41deecae",
-		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json": "a34ea2b9a00259ad9788a3f177b52a665af21da87c5c0401f75d93fa00f05efb",
+		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json": "a9231feff5e27a4852ea4672c89b6b5de94ed6ca6b588973052ab66428cb5434",
+		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json": "98a2db6e3df4c77b7efd4ae03c7e610656bd5f5215a3e781d26744dfd640381d",
 		"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs": "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 		"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts": "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
 		"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json": "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",
@@ -63,6 +63,19 @@
 				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
 			],
 			"reason": "Shared-state runtime profile: the toolchain takes each artifact's runtime profile and the artifact profile lists ecmascript-2024-sync-shared-state-v1 (owner decisions #30, #32)."
+		},
+		{
+			"version": 4,
+			"row": 189,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json"
+			],
+			"reason": "Cascade of rows 189 and 190: the frozen tuple moves to checkpoint 2bd5457ea (freeze-policy-v3.json 54aa7e55..., protected-state digest 97f110b2..., 47 paths) and the closure re-pins the shas of the re-baselined protocol-v3 checker and policy and Ed25519 v1 policy, checker and vectors that it names; no artifact profile or numeric rule changes."
 		}
 	]
 }

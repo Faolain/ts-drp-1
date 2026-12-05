@@ -42,11 +42,11 @@ const protectedArtifacts = Object.freeze([
 ]);
 const hashPinnedArtifacts = Object.freeze(protectedArtifacts.filter((path) => path !== policyPath));
 const frozenTuple = Object.freeze({
-	checkpoint: "e5f0aad285d44058a56bc7acb95585d4231e0e01",
+	checkpoint: "2bd5457ea91091b678ac6c6037752479c8b57d94",
 	freezePolicyPath: "packages/protocol-v3/conformance/freeze-policy-v3.json",
-	freezePolicySha256: "fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3",
+	freezePolicySha256: "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
 	protectedPathCount: 47,
-	protectedPathStatesSha256: "506dea74ab040b0e2a2c5a073cb989582fc22f25fee7dcc0adb815ec5d9effd0",
+	protectedPathStatesSha256: "97f110b22e88a0ba5b3c5aefde59c01d1b1ab3430929f9595d632fa2f1af6d66",
 });
 const profileIdentity = Object.freeze({
 	profileId: "ts-drp-blueprint-artifact-profile-v1",
@@ -56,7 +56,7 @@ const profileIdentity = Object.freeze({
 });
 const sealedRedHashes = Object.freeze({
 	[redPath]: "3f1925f7d4f928aad0edc9c4815484d779dec0c98122a76640f7142bf58cd3db",
-	[contractPath]: "a34ea2b9a00259ad9788a3f177b52a665af21da87c5c0401f75d93fa00f05efb",
+	[contractPath]: "98a2db6e3df4c77b7efd4ae03c7e610656bd5f5215a3e781d26744dfd640381d",
 	[artifactPath]: "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 	[typeAuditPath]: "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
 	[typeAuditConfigPath]: "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",
