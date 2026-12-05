@@ -1458,13 +1458,14 @@ importers:
         version: 3.24.2
 
   packages/worker-host:
-    devDependencies:
+    dependencies:
       "@ts-drp/canonical":
         specifier: workspace:*
         version: link:../canonical
       "@ts-drp/compaction":
         specifier: workspace:*
         version: link:../compaction
+    devDependencies:
       esbuild:
         specifier: ^0.25.3
         version: 0.25.3
