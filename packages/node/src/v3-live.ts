@@ -28945,6 +28945,18 @@ export function routeV3Ingress(networkNode: DRPNetworkNode, message: Message): b
 }
 
 /**
+ * Whether no received move is queued or running on a live plane: its ingress jobs have all settled and
+ * no retained pending ingress is draining (the creator's `ingressSettled`, for any live plane handle).
+ * Decision row 198: a lull's next step waits for this. A handle with no registration is settled.
+ * @param handle - The plane.
+ * @returns True when the plane is ingress-settled.
+ */
+export function v3PlaneIngressSettled(handle: V3PlaneHandle): boolean {
+	const registration = v3HandleRegistrations.get(handle);
+	return registration === undefined || (!ingressJobsInFlight.has(registration) && !registration.drainingPendingIngress);
+}
+
+/**
  * Queues one authenticated point-to-point retained envelope through the same
  * signature, ACL, journal and graph admission path as live gossip ingress.
  * @param handle Active v3 plane handle.

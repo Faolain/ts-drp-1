@@ -1,14 +1,24 @@
 import { CreatorRecoveryHoldUnavailable } from "../v3-live.js";
+import { yieldToHost } from "./cooperative-work.js";
 
 /**
  * Lull "A": a session's maintenance passes run as bounded steps, each in its own lifecycle
  * admission. A step does a bounded amount of work and answers:
  * - "done": the pass is finished (it is dropped);
- * - "more": it made progress and has more to do (the next step is admitted at once, AFTER anything
- *   queued meanwhile, so an install or a local move waits for at most one step, never the pass);
+ * - "more": it made progress and has more to do (the next step is admitted AFTER anything queued
+ *   meanwhile, so an install or a local move waits for at most one step, never the pass);
  * - "deferred": its boundary was unavailable and nothing ran (it is kept for the next lull).
  * A step that throws CreatorRecoveryHoldUnavailable is "deferred"; any other failure is the step's
  * own (the pass is dropped and the failure reaches the lull's caller, as before).
+ * Every step after a lull's first is admitted only once the session's plane is ingress-settled
+ * (decision row 198, the recipient side of row 118's creator rule): the transport hands the plane one
+ * received move at a time, the next only when the prior one's job settles, so a step admitted at once
+ * would enter ahead of the moves still waiting in the transport and each would wait one more step. The
+ * check runs at a host turn boundary (the transport's next hand-off happens in the settle's own
+ * microtasks), is retried every LULL_STEP_INGRESS_RETRY_MS and gives up after
+ * LULL_STEP_INGRESS_WAIT_BOUND_MS, after which the step is admitted anyway (a continuous stream of
+ * moves cannot hold the lull off for longer). The wait is outside the plane FIFO and every admission:
+ * it holds nothing and orders nothing.
  * Local scheduling only: it grants and decides nothing.
  */
 export type LullStep = () => Promise<"done" | "more" | "deferred">;
@@ -23,9 +33,30 @@ export type LullPassScheduler = Readonly<{
 
 /**
  * @param input - `admit(step)` runs one step as ONE lifecycle admission (holding what a lull holds);
- * `stopped()` ends the lull before its next step once the session is closing.
+ * `stopped()` ends the lull before its next step once the session is closing; `ingressSettled()` says
+ * whether no received move is queued or running on the session's plane (absent: steps follow at once).
  * @returns The session's pass scheduler.
  */
+/** Decision row 198: the longest a lull's next step waits for the plane to be ingress-settled. */
+export const LULL_STEP_INGRESS_WAIT_BOUND_MS = 2_000;
+/** The interval between those checks. */
+export const LULL_STEP_INGRESS_RETRY_MS = 10;
+
+/**
+ * Waits until `settled()` holds at a host turn boundary, the session stops, or the bound passes.
+ * @param settled - Whether no received move is queued or running on the session's plane.
+ * @param stopped - Whether the session began closing.
+ * @returns Completion when the next step may be admitted.
+ */
+async function awaitIngressSettled(settled: () => boolean, stopped: (() => boolean) | undefined): Promise<void> {
+	const deadline = performance.now() + LULL_STEP_INGRESS_WAIT_BOUND_MS;
+	for (;;) {
+		await yieldToHost();
+		if (stopped?.() === true || settled() || performance.now() >= deadline) return;
+		await new Promise<void>((resolve) => setTimeout(resolve, LULL_STEP_INGRESS_RETRY_MS));
+	}
+}
+
 /**
  * Observation only (the "__warmProofEvent" proof hook): a step as the lull admits it ("admit") and its answer.
  * @param reason - The pass the step belongs to.
@@ -45,6 +76,8 @@ export function createLullPassScheduler(
 		admit(step: LullStep): Promise<"done" | "more" | "deferred">;
 		/** True once the session is closing: no further step is admitted. */
 		stopped?(): boolean;
+		/** True when no received move is queued or running on the session's plane (decision row 198). */
+		ingressSettled?(): boolean;
 	}>
 ): LullPassScheduler {
 	const passes = new Map<string, LullStep>();
@@ -64,6 +97,14 @@ export function createLullPassScheduler(
 					if (input.stopped?.() === true) {
 						deferred = true;
 						break;
+					}
+					// Decision row 198: the moves received during the previous step are admitted first.
+					if (ran && input.ingressSettled !== undefined) {
+						await awaitIngressSettled(input.ingressSettled, input.stopped);
+						if (input.stopped?.() === true) {
+							deferred = true;
+							break;
+						}
 					}
 					let answer: "done" | "more" | "deferred";
 					observeLullStep(reason, "admit");
