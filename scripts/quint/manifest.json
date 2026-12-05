@@ -12504,6 +12504,9 @@
 						"otherEndsSnapshotTest",
 						"releaseThenWriterTest",
 						"remotePostsAllTest",
+						"memoHitTest",
+						"preGrantNotKeptTest",
+						"memoPreGrantStaleTest",
 						"noReleaseDropStaleTest"
 					],
 					"checks": [
@@ -12516,10 +12519,11 @@
 							"witnesses": [
 								"localImageWitness",
 								"localCheckWitness",
-								"localAfterDeathWitness"
+								"localAfterDeathWitness",
+								"localReadWitness"
 							],
 							"maxSteps": 12,
-							"claim": "row 204: under a granted hold the retirement image read in the acquisition's worker turn, and the probe's checkCurrent, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot)"
+							"claim": "rows 204 and 208: under a granted hold the retirement image read in the acquisition's worker turn, the probe's checkCurrent and (row 208) a repeated pure read kept from an ok reply posted under the snapshot, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot)"
 						},
 						{
 							"kind": "hold",
@@ -12565,6 +12569,15 @@
 							],
 							"maxSteps": 12,
 							"claim": "the shipped image read outside the held transaction: a writer commits between the read and the lock (a batch that splits a transaction)"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemoPreGrant",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 208: a pure read posted before the snapshot (outside the held transaction) kept in the hold's read memo: a writer commits between it and the lock, a stale game-thread read"
 						},
 						{
 							"kind": "verify",

@@ -15,6 +15,11 @@
 //       the store only when it answers a failure);
 //   (3) everything else is posted, so every failure keeps its exact native answer.
 // A posted readRetirementImage under the grant re-arms the snapshot from its reply.
+// Row 208 adds (4): a pure read posted while the snapshot answers (grant, snapshot, quiet) whose reply is ok is kept
+// in the snapshot's memo; the same read (same member, same arguments) is answered from the memo while the snapshot
+// still answers. The file is frozen and the store quiet, so the native read now answers what it answered then. A
+// re-armed snapshot starts an empty memo; a read posted before the snapshot (outside the held transaction) is never
+// kept.
 //
 // The worker here runs each posted call when it is posted (its effects are in the worker state at once); replies
 // to pure reads arrive later. A local answer is exact when it equals what the same call posted now would answer:
@@ -31,6 +36,8 @@
 //   pureBlind    - a pure read that answered a failure (it poisoned the store) does not end the snapshot [localExact].
 //   splitHold    - the shipped image is read outside the held transaction (before the BEGIN IMMEDIATE), so a writer
 //                  can commit between the read and the lock [localExact: a batch that splits a transaction].
+//   memoPreGrant - (row 208) a pure read posted before the snapshot (its answer may predate the lock: a writer can
+//                  commit between it and the acquisition) is kept in the memo [localExact: stale game-thread read].
 //
 // Invariants:
 //   localExact  - every local answer equals the native answer at a valid placement.
@@ -59,17 +66,26 @@ module durableHoldSnapshot {
   var pureInflight: bool
   var pureOk: bool
   var knowsDead: bool
+  // Row 208: the snapshot's generation (each snapshot taken or re-armed), its pure-read memo (an ok answer at memoVer),
+  // and the in-flight pure read's posting version and generation (-1: posted while the snapshot did not answer).
+  var gen: int
+  var memo: bool
+  var memoVer: int
+  var pureVer: int
+  var pureGen: int
   // Observations.
   var bad: bool
   var localImages: int
   var localChecks: int
+  var localReads: int
   var changedUnderLock: bool
 
   action initWith(m: str): bool = all {
     mode' = m, ver' = 0, held' = false, holdVer' = 0, token' = -1, poisoned' = false, dead' = false, deathVer' = 0,
     deathToken' = -1, deathPoisoned' = false, posts' = 0, grant' = false, snap' = false, snapVer' = 0, snapTok' = -1,
     quiet' = false, pureInflight' = false, pureOk' = true, knowsDead' = false, bad' = false, localImages' = 0,
-    localChecks' = 0, changedUnderLock' = false,
+    localChecks' = 0, changedUnderLock' = false, gen' = 0, memo' = false, memoVer' = 0, pureVer' = 0, pureGen' = -1,
+    localReads' = 0,
   }
   action init = initWith("fix")
   action initRemote = initWith("remote")
@@ -77,6 +93,7 @@ module durableHoldSnapshot {
   action initNoReleaseDrop = initWith("noReleaseDrop")
   action initPureBlind = initWith("pureBlind")
   action initSplitHold = initWith("splitHold")
+  action initMemoPreGrant = initWith("memoPreGrant")
 
   action keepFile = all {
     ver' = ver, held' = held, holdVer' = holdVer, token' = token, poisoned' = poisoned, dead' = dead,
@@ -84,10 +101,12 @@ module durableHoldSnapshot {
   }
   action keepJs = all {
     posts' = posts, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
-    pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead,
+    pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepMemo, gen' = gen,
   }
+  action keepMemo = all { memo' = memo, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen }
   action keepObs = all {
-    bad' = bad, localImages' = localImages, localChecks' = localChecks, changedUnderLock' = changedUnderLock,
+    bad' = bad, localImages' = localImages, localChecks' = localChecks, localReads' = localReads,
+    changedUnderLock' = changedUnderLock,
   }
 
   // A local answer is allowed (the fix's rule; the mutants weaken one condition each).
@@ -98,6 +117,10 @@ module durableHoldSnapshot {
   def nativeImageOk(v: int): bool =
     if (dead) not(deathPoisoned) and deathVer == v
     else held and not(poisoned) and ver == v
+  // A pure read's native answer now (or at the death): ok over the file version v unless the store is poisoned.
+  def nativePureOk(v: int): bool =
+    if (dead) not(deathPoisoned) and deathVer == v
+    else not(poisoned) and ver == v
   def nativeCheckOk(t: int): bool =
     if (dead) not(deathPoisoned) and deathToken == t
     else held and not(poisoned) and token == t
@@ -120,23 +143,41 @@ module durableHoldSnapshot {
     },
     poisoned' = poisoned, dead' = dead, deathVer' = deathVer, deathToken' = deathToken, deathPoisoned' = deathPoisoned,
     mode' = mode, pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+    gen' = gen + 1, memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
   }
   // A pure read (readiness, readPage, ...): its reply arrives later; it poisons only when it answers a failure.
-  action jsPure = all {
+  action jsPureWith(ok: bool): bool = all {
     not(dead), not(pureInflight), posts < MAXP,
-    nondet ok = Set(false, true).oneOf()
-    all { poisoned' = (poisoned or not(ok)), pureOk' = ok },
+    poisoned' = (poisoned or not(ok)), pureOk' = ok,
     posts' = posts + 1, pureInflight' = true,
     ver' = ver, held' = held, holdVer' = holdVer, token' = token, dead' = dead, deathVer' = deathVer,
     deathToken' = deathToken, deathPoisoned' = deathPoisoned,
     mode' = mode, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
     knowsDead' = knowsDead, keepObs,
+    // Row 208: the read's posting version, and its snapshot generation when the snapshot answered at the post.
+    pureVer' = ver, pureGen' = if (grant and snap and quiet and not(knowsDead)) gen else -1,
+    gen' = gen, memo' = memo, memoVer' = memoVer,
+  }
+  action jsPure = {
+    nondet ok = Set(false, true).oneOf()
+    jsPureWith(ok)
   }
   action jsPureReply = all {
     pureInflight, pureInflight' = false,
     quiet' = (quiet and (pureOk or mode == "pureBlind")),
     mode' = mode, keepFile, posts' = posts, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok,
     pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+    // Row 208: an ok reply of a read posted under this snapshot (memoPreGrant: of any read) enters the memo while the
+    // snapshot still answers.
+    val record = pureOk and grant and snap and quiet and not(knowsDead) and (pureGen == gen or mode == "memoPreGrant")
+    all { memo' = (memo or record), memoVer' = if (record) pureVer else memoVer },
+    gen' = gen, pureVer' = pureVer, pureGen' = pureGen,
+  }
+  // Row 208: the same pure read again, answered from the memo while the snapshot answers.
+  action jsPureLocal = all {
+    eligible, memo,
+    bad' = (bad or not(nativePureOk(memoVer))), localReads' = localReads + 1, localImages' = localImages,
+    localChecks' = localChecks, changedUnderLock' = changedUnderLock, keepFile, keepJs, mode' = mode,
   }
   // Any other call on the store (an image of another object, a control read, a write attempt): it may change the
   // held image token and may poison.
@@ -149,13 +190,13 @@ module durableHoldSnapshot {
     ver' = ver, held' = held, holdVer' = holdVer, dead' = dead, deathVer' = deathVer, deathToken' = deathToken,
     deathPoisoned' = deathPoisoned,
     mode' = mode, grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, pureInflight' = pureInflight,
-    pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+    pureOk' = pureOk, knowsDead' = knowsDead, keepObs, keepMemo, gen' = gen,
   }
   // readRetirementImage (same object): local from the snapshot, or posted (the reply re-arms the snapshot).
   action jsImage = all {
     if (eligible) all {
       bad' = (bad or not(nativeImageOk(snapVer))), localImages' = localImages + 1, localChecks' = localChecks,
-      changedUnderLock' = changedUnderLock, keepFile, keepJs,
+      localReads' = localReads, changedUnderLock' = changedUnderLock, keepFile, keepJs,
     } else all {
       not(dead), posts < MAXP, posts' = posts + 1,
       // The worker reuses its basis (same token) or reads afresh under the lock.
@@ -168,6 +209,8 @@ module durableHoldSnapshot {
       ver' = ver, held' = held, holdVer' = holdVer, poisoned' = poisoned, dead' = dead, deathVer' = deathVer,
       deathToken' = deathToken, deathPoisoned' = deathPoisoned,
       grant' = grant, pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+      // A re-armed snapshot starts an empty memo.
+      gen' = gen + 1, memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen,
     },
     mode' = mode,
   }
@@ -176,11 +219,11 @@ module durableHoldSnapshot {
     snapTok >= 0,
     if (eligible) all {
       bad' = (bad or not(nativeCheckOk(snapTok))), localChecks' = localChecks + 1, localImages' = localImages,
-      changedUnderLock' = changedUnderLock, keepFile, keepJs,
+      localReads' = localReads, changedUnderLock' = changedUnderLock, keepFile, keepJs,
     } else all {
       not(dead), posts < MAXP, posts' = posts + 1, keepFile,
       grant' = grant, snap' = snap, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
-      pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+      pureInflight' = pureInflight, pureOk' = pureOk, knowsDead' = knowsDead, keepObs, keepMemo, gen' = gen,
     },
     mode' = mode,
   }
@@ -192,6 +235,7 @@ module durableHoldSnapshot {
     deathPoisoned' = deathPoisoned,
     mode' = mode, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet, pureInflight' = pureInflight,
     pureOk' = pureOk, knowsDead' = knowsDead, keepObs,
+    memo' = (mode == "noReleaseDrop" and memo), memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, gen' = gen,
   }
 
   // ---- Environment ----------------------------------------------------------------------------------------------
@@ -202,7 +246,7 @@ module durableHoldSnapshot {
     changedUnderLock' = changedUnderLock,
     held' = held, holdVer' = holdVer, token' = token, poisoned' = poisoned, dead' = dead, deathVer' = deathVer,
     deathToken' = deathToken, deathPoisoned' = deathPoisoned,
-    mode' = mode, keepJs, bad' = bad, localImages' = localImages, localChecks' = localChecks,
+    mode' = mode, keepJs, bad' = bad, localImages' = localImages, localChecks' = localChecks, localReads' = localReads,
   }
   // The worker dies: SQLite releases the lock with the thread; nothing is posted after it.
   action die = all {
@@ -214,10 +258,13 @@ module durableHoldSnapshot {
     dead, not(knowsDead), knowsDead' = true, grant' = false, snap' = false,
     mode' = mode, keepFile, posts' = posts, snapVer' = snapVer, snapTok' = snapTok, quiet' = quiet,
     pureInflight' = pureInflight, pureOk' = pureOk, keepObs,
+    memo' = false, memoVer' = memoVer, pureVer' = pureVer, pureGen' = pureGen, gen' = gen,
   }
   action stutter = all { mode' = mode, keepFile, keepJs, keepObs }
 
-  action step = any { jsAcquire, jsPure, jsPureReply, jsOther, jsImage, jsCheck, jsRelease, writer, die, learnDeath, stutter }
+  action step = any {
+    jsAcquire, jsPure, jsPureReply, jsPureLocal, jsOther, jsImage, jsCheck, jsRelease, writer, die, learnDeath, stutter
+  }
 
   val localExact = not(bad)
   val lockExcludes = held implies ver == holdVer
@@ -226,6 +273,7 @@ module durableHoldSnapshot {
   val localImageWitness = localImages > 0
   val localCheckWitness = localChecks > 0
   val localAfterDeathWitness = localChecks > 0 and dead and not(knowsDead)
+  val localReadWitness = localReads > 0
 
   run acquireThenLocalTest = initWith("fix").then(jsAcquire).then(jsImage).then(jsCheck).then(jsCheck)
     .expect(localImages == 1 and localChecks == 2 and posts == 1 and safety)
@@ -237,6 +285,12 @@ module durableHoldSnapshot {
     .expect(not(grant) and not(snap) and safety)
   run remotePostsAllTest = initWith("remote").then(jsAcquire).then(jsImage).then(jsCheck)
     .expect(localImages == 0 and localChecks == 0 and posts == 3 and safety)
+  run memoHitTest = initWith("fix").then(jsAcquire).then(jsPureWith(true)).then(jsPureReply).then(jsPureLocal)
+    .expect(localReads == 1 and posts == 2 and safety)
+  run preGrantNotKeptTest = initWith("fix").then(jsPureWith(true)).then(writer).then(jsAcquire).then(jsPureReply)
+    .expect(not(memo) and safety)
+  run memoPreGrantStaleTest = initWith("memoPreGrant").then(jsPureWith(true)).then(writer).then(jsAcquire)
+    .then(jsPureReply).then(jsPureLocal).expect(not(localExact))
   run noReleaseDropStaleTest = initWith("noReleaseDrop").then(jsAcquire).then(jsRelease).then(writer).then(jsImage)
     .expect(not(localExact))
 }
