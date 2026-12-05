@@ -119,4 +119,6 @@ export type WorkerMessage =
 			hold?: Readonly<{ id: number; check: number; release: number }>;
 			/** Measurement only (TS_DRP_DURABLE_OPSTATS=1): the called member's name. */
 			op?: string;
+			/** Measurement only (TS_DRP_DURABLE_TRACE=1): absolute worker dispatch and settle times (ms). */
+			tw?: readonly [number, number];
 	  }>;

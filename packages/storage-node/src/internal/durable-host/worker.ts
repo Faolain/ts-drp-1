@@ -32,7 +32,11 @@ type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
 type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op">>;
 // Measurement only: name each call's member in its reply (the host aggregates its messaging cost by member).
-const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1";
+const opStats = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
+// Measurement only: absolute dispatch and settle times of each call in its reply.
+const traceTimes = process.env.TS_DRP_DURABLE_TRACE === "1";
+const dispatched = new Map<number, number>();
+const now = (): number => performance.timeOrigin + performance.now();
 type RowsView = { readExactCanonicalRows(): readonly Uint8Array[] };
 
 /** Facade members whose JS-side call first takes the background lane's host turn, as the store does. */
@@ -510,7 +514,18 @@ function start(): void {
 		}
 		const op = opStats ? opNames.get(id) : undefined;
 		if (op !== undefined) opNames.delete(id);
-		port.postMessage({ t: "reply", s: session, id, ok, image, ...extras, ...(op === undefined ? {} : { op }) } satisfies WorkerMessage);
+		const start = traceTimes ? dispatched.get(id) : undefined;
+		if (start !== undefined) dispatched.delete(id);
+		port.postMessage({
+			t: "reply",
+			s: session,
+			id,
+			ok,
+			image,
+			...extras,
+			...(op === undefined ? {} : { op }),
+			...(start === undefined ? {} : { tw: [start, now()] as const }),
+		} satisfies WorkerMessage);
 	};
 
 	/**
@@ -620,6 +635,7 @@ function start(): void {
 	};
 
 	const call = (id: number, entry: Entry, self: boolean, args: Image): void => {
+		if (traceTimes) dispatched.set(id, now());
 		if (opStats) opNames.set(id, methodNames.get(entry.fn) ?? entry.fn.name ?? "?");
 		const receiver = self ? entry.home : undefined;
 		const fault = faultFor(entry.fn);

@@ -72,7 +72,50 @@ type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported
 type RowsState = { inflight: number; alive: boolean };
 
 let testControls = false;
-const opStatsOn = process.env.TS_DRP_DURABLE_OPSTATS === "1";
+const opStatsOn = process.env.TS_DRP_DURABLE_OPSTATS === "1" || process.env.TS_DRP_DURABLE_TRACE === "1";
+// Measurement only (TS_DRP_DURABLE_TRACE=1): one record per call (member, absolute post, worker start and end,
+// reply-taken times, calls in flight at post, the caller's first frame outside storage-node, the test's phase label).
+const traceOn = process.env.TS_DRP_DURABLE_TRACE === "1";
+/** One traced durable call (TS_DRP_DURABLE_TRACE=1, measurement only). */
+export type DurableTraceRecord = {
+	id: number;
+	op?: string;
+	post: number;
+	ws?: number;
+	we?: number;
+	recv?: number;
+	inflight: number;
+	phase: string;
+	site: string;
+	stack?: string;
+};
+const traceRecords: DurableTraceRecord[] = [];
+const traceById = new Map<number, DurableTraceRecord>();
+/**
+ * Measurement seam: takes (and clears) the trace records collected so far.
+ * @returns The records in posting order.
+ */
+export function takeDurableTrace(): DurableTraceRecord[] {
+	const taken = traceRecords.splice(0);
+	traceById.clear();
+	return taken;
+}
+function traceSite(): Readonly<{ site: string; stack: string }> {
+	const limit = Error.stackTraceLimit;
+	Error.stackTraceLimit = 40;
+	const stack = new Error().stack ?? "";
+	Error.stackTraceLimit = limit;
+	const frames: string[] = [];
+	for (const line of stack.split("\n").slice(1)) {
+		if (line.includes("/durable-host/") || line.includes("node:internal")) continue;
+		const match = /at (?:async )?(?:(\S+) )?\(?.*?\/((?:packages|tests)\/[^:]+):(\d+)/u.exec(line);
+		if (match === null) continue;
+		frames.push(`${match[1] ?? "<anon>"}@${match[2]?.replace(/^packages\//u, "")}:${match[3]}`);
+		if (frames.length === 14) break;
+	}
+	const site = frames.find((frame) => !frame.includes("storage-node/src/")) ?? frames[0] ?? "?";
+	return { site, stack: frames.join(" < ") };
+}
 // Diagnostics only: the JS stack of every durable call, printed when the worker reports a long-parked writer.
 const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
 const debugStacks = new Map<number, string>();
@@ -399,6 +442,17 @@ class DurableHost {
 		const id = this.nextId++;
 		if (debugWaits) debugStacks.set(id, deepDiagnosticStack());
 		if (sqlListener !== undefined) sqlCallStacks.set(id, deepDiagnosticStack());
+		if (traceOn) {
+			const record: DurableTraceRecord = {
+				id,
+				post: performance.timeOrigin + performance.now(),
+				inflight: this.inFlight,
+				phase: String((globalThis as { __durTracePhase?: unknown }).__durTracePhase ?? ""),
+				...traceSite(),
+			};
+			traceRecords.push(record);
+			traceById.set(id, record);
+		}
 		return new Promise<unknown>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, rows });
 			if (this.inFlight++ === 0) this.worker.ref(); // an unacknowledged operation keeps the process alive
@@ -484,6 +538,16 @@ class DurableHost {
 
 	private takeReply(message: ReplyMessage): void {
 		this.statistics.received++;
+		if (traceOn) {
+			const record = traceById.get(message.id);
+			if (record !== undefined) {
+				traceById.delete(message.id);
+				record.recv = performance.timeOrigin + performance.now();
+				record.op = message.op;
+				record.ws = message.tw?.[0];
+				record.we = message.tw?.[1];
+			}
+		}
 		const pending = this.pending.get(message.id);
 		sqlCallStacks.delete(message.id);
 		if (pending === undefined) return;
