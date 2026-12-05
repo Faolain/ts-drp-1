@@ -12856,6 +12856,116 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/ahe-retirement-admission-memo.qnt",
+			"modules": [
+				{
+					"main": "aheRetirementAdmissionMemo",
+					"step": "step",
+					"tests": [
+						"passTest",
+						"fullPassReadsEveryTimeTest",
+						"fixForeignCommitReloadsTest",
+						"fixMutationReadsAfterInFullTest",
+						"staleServesRolledBackImageTest",
+						"skipAcceptsMutatedImageTest",
+						"foreignServesOldImageTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"witnesses": [
+								"hitAfterOwnCommit",
+								"reloadAfterRollback"
+							],
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"readsBounded"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initStale",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initSkip",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initForeign",
+							"invariants": [
+								"servedExact"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"readsBounded"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "initStale",
+							"invariants": [
+								"servedExact"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initSkip",
+							"invariants": [
+								"servedExact"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initForeign",
+							"invariants": [
+								"servedExact"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
