@@ -12423,6 +12423,74 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-burst-append.qnt",
+			"modules": [
+				{
+					"main": "durableBurstAppend",
+					"step": "step",
+					"tests": [
+						"batchedMixedTest",
+						"batchedCrashResolvesTest",
+						"perRowReferenceTest",
+						"allOrNothingLosesValidTest",
+						"ackEachBeforeCommitTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"settledWithRefusalWitness"
+							],
+							"maxSteps": 10,
+							"claim": "route C design (row 203): a burst of received rows appended in one worker call (per-row savepoints, one COMMIT, one reply) answers row by row what per-row appends answer, and acknowledges nothing before its COMMIT"
+						},
+						{
+							"kind": "hold",
+							"init": "initPerRow",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"claim": "the per-row reference (today)"
+						},
+						{
+							"kind": "violate",
+							"init": "initAllOrNothing",
+							"invariants": [
+								"batchedEqualsPerRow"
+							],
+							"maxSteps": 10,
+							"claim": "one refused row rolls back the whole batch: later valid rows are lost"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckEach",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 10,
+							"claim": "rows acknowledged as staged, before the batch's COMMIT"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: every 3-row burst (all kinds) to 6 steps, past the batch's last step"
+						}
+					]
+				}
+			]
 		}
 	]
 }
