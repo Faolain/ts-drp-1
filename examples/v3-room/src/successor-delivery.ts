@@ -1,5 +1,4 @@
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type {
 	V3RoomCreatorCurrencyEvidence,
 	V3RoomCreatorMemberView,
@@ -299,7 +298,7 @@ const signedPairBytes = (pair: Readonly<{ preimage: Uint8Array; signature: Uint8
 
 function encodeView(evidence: V3RoomCreatorCurrencyEvidence): Uint8Array {
 	const frame = (vertex: boolean): Uint8Array =>
-		canonicalWidth(
+		encodeCanonical(
 			{
 				kind: VIEW_KIND,
 				version: 1,

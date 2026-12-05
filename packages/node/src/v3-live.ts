@@ -12641,7 +12641,7 @@ function prepareCreatorUnchangedHeldCensusRead(registration: V3PlaneRegistration
 		// A lease's storage probe is that lease's currency only, never the hold's.
 		const nativeCurrent = preparedHeld === undefined ? undefined : captured.nativeCurrent;
 		const expectedNative = nativeCurrent !== undefined ? undefined :
-			canonicalWidth((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
+			encodeCanonical((decodeCanonical(sealed) as {nativeIssuance: unknown}).nativeIssuance);
 		// Each active source keyed by its exact row bytes: the census's own native issued row (read in the
 		// same complete native census the cell compares byte for byte on every use) must equal the source's
 		// row: digest, preimage and signature. The source's own bytes join the carriers, so a changed one

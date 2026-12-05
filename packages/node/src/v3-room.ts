@@ -5554,7 +5554,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				})
 		);
 	const acceptedRowsEvidence = (rows: readonly V3RoomAcceptedOperation[]): Uint8Array =>
-		canonicalWidth(
+		encodeCanonical(
 			rows.map((row) =>
 				Object.freeze({
 					author: row.author,

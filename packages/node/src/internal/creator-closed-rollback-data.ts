@@ -25655,7 +25655,7 @@ async function reconcileSnapshotRecoveryRoles(
 			const key = (scope: SnapshotQuarantineScopeKey): string =>
 				JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]);
 			const canonicalRows = (rows: typeof after.scopes): Uint8Array =>
-				canonicalWidth([...rows].sort((a, b) => key(a.scope).localeCompare(key(b.scope))));
+				encodeCanonical([...rows].sort((a, b) => key(a.scope).localeCompare(key(b.scope))));
 			const survivors = inventory.scopes.filter((row) => protectedKeys.has(key(row.scope)));
 			requireLaw(
 				compareBytes(canonicalRows(after.scopes), canonicalRows(survivors)) === 0 &&

@@ -1,5 +1,4 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 const PHASE_2D_DECISION_LINK_SHA256 = "40f0175e5d7a0c4aa9855e61324639b71045ffbcf197c12caf788824c2d8e19c";
 const PHASE_5C_BLOCKED_OPEN_TIMEOUT_MILLISECONDS = 250;
@@ -569,7 +568,7 @@ const ROOM_LAYOUT_KEY = "layout",
 	ROOM_READY_KEY = "ready";
 const ROOM_LAYOUT_LIMITS = Object.freeze({ maxBytes: 65_536, maxItems: 1_024, maxDepth: 8 });
 const roomLayoutBytes = (): Uint8Array =>
-	canonicalWidth({ version: 1, kind: "room-database-layout-1" }, ROOM_LAYOUT_LIMITS);
+	encodeCanonical({ version: 1, kind: "room-database-layout-1" }, ROOM_LAYOUT_LIMITS);
 /** Ready record. `sources` lists the migrated legacy databases (slice 14d); empty for a room created at version 7. */
 export function roomReadyRecordBytes(
 	sources: readonly Readonly<{ database: string; fencedVersion: number; receiptDigest: string }>[]

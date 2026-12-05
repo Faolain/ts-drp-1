@@ -216,7 +216,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		}
 	};
 	const encodeControl = (control: Control): Uint8Array =>
-		canonicalWidth(control, { maxBytes: c.maxControlBytes, maxDepth: 16, maxItems: 1_000_000 });
+		encodeCanonical(control, { maxBytes: c.maxControlBytes, maxDepth: 16, maxItems: 1_000_000 });
 	const save = (control: Control): void => {
 		const encoded = encodeControl(control);
 		if (
