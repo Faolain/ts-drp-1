@@ -11,14 +11,14 @@ Suite: `ed25519-sha256-v3`
 ## Authority and scope
 
 This addendum closes the Ed25519 verification ambiguity in the frozen protocol-v3 tuple at checkpoint
-`907fae437e558145f63614cd6b5de925ea4bd8c2`. It is additive: it does not replace, restamp, or modify any
+`2bd5457ea91091b678ac6c6037752479c8b57d94`. It is additive: it does not replace, restamp, or modify any
 Phase −1′ registry, specification, amendment, vector, reference, lock, freeze policy, checker, workflow,
 or governance evidence.
 
 The authoritative frozen policy is
 `packages/protocol-v3/conformance/freeze-policy-v3.json`, SHA-256
-`fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3`. Its 47 protected paths have
-the frozen state digest `023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637`
+`54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129`. Its 47 protected paths have
+the frozen state digest `97f110b22e88a0ba5b3c5aefde59c01d1b1ab3430929f9595d632fa2f1af6d66`
 when each row is `path || NUL || sha256-or-ABSENT || LF` in policy order.
 
 This profile governs signature acceptance for a protocol-v3 registered digest. It does not change

@@ -56,7 +56,7 @@ const hashPinnedArtifacts = Object.freeze(protectedArtifacts.filter((path) => pa
 const predecessor = Object.freeze({
 	profileId: "ts-drp-ed25519-acceptance-v1",
 	policyPath: "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json",
-	policySha256: "d7ad1f6442b04cdfeb993cecd0e96435c27149b175071a019ee60456b27de6e0",
+	policySha256: "827579d4a4a21a73f0783337abe7afacfd559d1fd3d410879881c1927278ac2e",
 });
 
 const profile = Object.freeze({

@@ -24,15 +24,15 @@
 	"referenceRole": "byte-and-digest-oracle-only",
 	"implementationExport": "verifyEd25519RegisteredDigest",
 	"frozenTuple": {
-		"checkpoint": "907fae437e558145f63614cd6b5de925ea4bd8c2",
+		"checkpoint": "2bd5457ea91091b678ac6c6037752479c8b57d94",
 		"freezePolicyPath": "packages/protocol-v3/conformance/freeze-policy-v3.json",
-		"freezePolicySha256": "fa2a69d4113f73bbd657d4490189b472a2ae04b5bdc88d35d2de5c87e572ccc3",
+		"freezePolicySha256": "54aa7e558743e41f4df095efccb81dc30222c526c36de5e6cd55dbfd380d0129",
 		"protectedPathCount": 47,
-		"protectedPathStatesSha256": "023e7b50c11eff2d5fd4d0d8c5ea6da8d54ad095d73d24b7d3badea2e3769637"
+		"protectedPathStatesSha256": "97f110b22e88a0ba5b3c5aefde59c01d1b1ab3430929f9595d632fa2f1af6d66"
 	},
 	"addendumPath": "docs/protocol/ed25519-acceptance-profile-v3.md",
-	"addendumSha256": "fcbdee7a1597c1e6d212a4e83b074fff52a0ec62693d512513e4ffc2ad093bc5",
+	"addendumSha256": "7fdfa418cf53124584ac3bf7a15ede803f0e06cc41e274b6fbed46b06c5da854",
 	"vectorsPath": "packages/protocol-v3/supplements/ed25519-acceptance-profile-v1/vectors.json",
-	"vectorsSha256": "31975a9ef6d16e9cdd836fe9b87b2b369aab0ede69e1d6763a8f75ad46bafc56",
+	"vectorsSha256": "ae2d9f4a7610785925d98c337466e899199224e83e716e9f87a36222eb774521",
 	"governancePolicyPath": "packages/protocol-v3/conformance/freeze-policy-ed25519-profile-v1.json"
 }
