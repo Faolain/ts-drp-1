@@ -12491,6 +12491,215 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-hold-snapshot.qnt",
+			"modules": [
+				{
+					"main": "durableHoldSnapshot",
+					"step": "step",
+					"tests": [
+						"acquireThenLocalTest",
+						"pureOkKeepsSnapshotTest",
+						"otherEndsSnapshotTest",
+						"releaseThenWriterTest",
+						"remotePostsAllTest",
+						"noReleaseDropStaleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"localImageWitness",
+								"localCheckWitness",
+								"localAfterDeathWitness"
+							],
+							"maxSteps": 12,
+							"claim": "row 204: under a granted hold the retirement image read in the acquisition's worker turn, and the probe's checkCurrent, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot)"
+						},
+						{
+							"kind": "hold",
+							"init": "initRemote",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the head before row 204: every image read and probe check is posted"
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnorePosts",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "a non-pure call posted under the hold does not end the snapshot: a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoReleaseDrop",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "the JS thread keeps answering after its own release and a writer commits: a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initPureBlind",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "a pure read that answered a failure (it poisoned the store) does not end the snapshot"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitHold",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "the shipped image read outside the held transaction: a writer commits between the read and the lock (a batch that splits a transaction)"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: row 204 exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initSplitHold",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the split-hold violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-pipelined-read.qnt",
+			"modules": [
+				{
+					"main": "durablePipelinedRead",
+					"step": "step",
+					"tests": [
+						"pipelinedOneTripTest",
+						"writerAfterShippedTest",
+						"oneRowPagesTest",
+						"reorderedTest",
+						"splitTurnTest",
+						"lostTest",
+						"oldCursorTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"acceptedWitness",
+								"staleWitness"
+							],
+							"maxSteps": 12,
+							"claim": "rows 205/206: a replay's readiness and first page in one worker turn (the sequential schedule with no writer between them), and recovery pages of many rows, read exactly the snapshot's rows or answer stale, and never reject without a writer"
+						},
+						{
+							"kind": "hold",
+							"init": "initOne",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "one-row pages (the old recovery) under the pipelined first page"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the sequential reference: every call its own message"
+						},
+						{
+							"kind": "violate",
+							"init": "initReordered",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 12,
+							"claim": "the worker runs the shipped page before its readiness: a reordered batch"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitTurn",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation runs in a later worker turn after a writer: a batch that splits its turn"
+						},
+						{
+							"kind": "violate",
+							"init": "initLost",
+							"invariants": [
+								"complete"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation is lost and the replay taken as complete"
+						},
+						{
+							"kind": "violate",
+							"init": "initOldCursor",
+							"invariants": [
+								"noSpuriousReject"
+							],
+							"maxSteps": 12,
+							"claim": "pages of many rows checked with the one-row cursor rule reject a quiet journal"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: rows 205/206 exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initReordered",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the reordered-batch violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }
