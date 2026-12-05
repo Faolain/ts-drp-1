@@ -21,8 +21,9 @@ jobs:
     name: Quint models (PR tier)
     runs-on: ubuntu-latest
     # The PR tier is ~1200 checks: ~70 cpu-minutes, ~17 minutes wall at --jobs 4 on a 4-vCPU runner
-    # (run 47515675368: 1193 checks, wall 1038 s). The precedence lint runs in its own job below.
-    timeout-minutes: 35
+    # (run 47515675368: 1193 checks, wall 1038 s). The precedence lint runs in its own job below. Whether to raise this
+    # timeout is the owner's call (c11 does not relax timeouts).
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
