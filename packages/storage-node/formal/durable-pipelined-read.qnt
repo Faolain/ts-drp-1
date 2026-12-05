@@ -14,7 +14,8 @@
 //
 // Row 206: recovery read its rows one per page (limit 1), so its round trips grew with the rows. It now reads pages
 // of up to 128 rows under the same snapshot token; the cursor check moves from each row to each page (the page's
-// rows are the next sequences and its nextSequence is its last sequence, or null at the end). Without a writer both
+// 1..limit rows are the next sequences and its nextSequence is its last sequence while rows remain, or null at the
+// end; a store may answer a shorter page than asked). Without a writer both
 // forms read exactly the snapshot's rows and accept; with a writer each form either reads exactly the snapshot's rows
 // or answers stale (never a mixed list).
 //
@@ -103,13 +104,15 @@ module durablePipelinedRead {
     wroteSince' = wroteSince, accepted' = accepted,
   }
   // The JS thread takes the next page: the shipped one (first page, exact arguments), or a posted one.
+  // A posted page may be short (1..want rows: a store may stop early; its cursor says where), never empty.
   action page = all {
     phase == "reading",
     val want = min2(limit, snapN - got)
+    nondet short = 1.to(if (want < 1) 1 else want).oneOf()
     val useShipped = shipped and got == 0
     val ok = if (useShipped) shipOk else ver == snapVer
-    val rows = if (useShipped) shipRows else if (ok) want else 0
-    // The cursor check: the page holds the next `want` sequences and its nextSequence is its last (or null at the
+    val rows = if (useShipped) shipRows else if (ok) short else 0
+    // The cursor check: the page holds the next 1..want sequences and its nextSequence is its last (or null at the
     // end). oldCursor applies the one-row rule (nextSequence equals the first row's sequence) to every page.
     val cursorOk = if (mode == "oldCursor") rows <= 1 else true
     if (snapN == 0 or (mode == "lostContinuation" and got == 0)) all {
@@ -118,7 +121,7 @@ module durablePipelinedRead {
     } else if (not(ok)) all {
       phase' = "stale", accepted' = false, got' = got,
       shipped' = false, shipRows' = shipRows, shipOk' = shipOk,
-    } else if (not(cursorOk) or rows != want) all {
+    } else if (not(cursorOk) or rows < 1 or rows > want) all {
       phase' = "done", accepted' = false, got' = got,
       shipped' = false, shipRows' = shipRows, shipOk' = shipOk,
     } else all {

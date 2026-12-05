@@ -16684,8 +16684,8 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		} else {
 			// Row 206 (formal/durable-pipelined-read.qnt): pages of up to LIVE_JOURNAL_REPLAY_PAGE_ROWS rows under the one
 			// snapshot token, not one row per page, so the durable operations grow with the rows / 128, not the rows.
-			// The cursor is checked per page: exactly the requested rows, and nextSequence its last sequence (null at
-			// the end); each row's own sequence is checked by journalRowSnapshot as before.
+			// The cursor is checked per page: 1..limit rows, and nextSequence its last sequence while rows remain (null
+			// at the end); each row's own sequence is checked by journalRowSnapshot as before.
 			let pageRows: readonly LiveJournalAcceptedRow[] = ObjectFreeze([]);
 			let pageIndex = 0;
 			for (let expectedSequence = 0; expectedSequence < readiness.rowCount; expectedSequence += 1) {
@@ -16703,10 +16703,12 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 					} catch {
 						return recoveryFailure("journal-rejected", "v3 journal page read failed");
 					}
-					if (!rawJournalPage.ok || rawJournalPage.rows.length !== limit) {
+					// A page holds 1..limit rows (a store may answer a shorter page; its cursor says where it stopped).
+					const taken = rawJournalPage.ok ? rawJournalPage.rows.length : 0;
+					if (!rawJournalPage.ok || taken < 1 || taken > limit) {
 						return recoveryFailure("journal-rejected", "v3 journal page is incomplete");
 					}
-					const expectedNext = expectedSequence + limit < readiness.rowCount ? expectedSequence + limit - 1 : null;
+					const expectedNext = expectedSequence + taken < readiness.rowCount ? expectedSequence + taken - 1 : null;
 					if (rawJournalPage.nextSequence !== expectedNext) {
 						return recoveryFailure("journal-rejected", "v3 journal cursor is invalid");
 					}
