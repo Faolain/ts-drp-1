@@ -1,4 +1,5 @@
-import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { canonicalEmptyRecordWidth, canonicalKeyWidth, isEmptyCanonicalRecord } from "./canonical-key-width.js";
 import {
@@ -1247,7 +1248,7 @@ export function issuanceUnsignedPostimageWidths(
 	final: IssuanceUnsignedPhaseWidths;
 }> {
 	assertDurableIssueScope(scope);
-	issuanceRetirementImage(rows, scope.objectId);
+	issuanceRetirementImageBound(rows, scope.objectId);
 	const hasEffect = Object.hasOwn(input, "planEffect");
 	if (
 		!isClosedDurableIssuanceRecord(input, [
@@ -1441,7 +1442,7 @@ export function issuanceOrdinaryFinishingCapacityWidths(input: Readonly<{
 		...(Object.hasOwn(input, "successorFenceCount") ? ["successorFenceCount"] : []),
 		...(Object.hasOwn(input, "adoptionReserveFenceCount") ? ["adoptionReserveFenceCount"] : [])])) throw invalid();
 	assertDurableIssueScope(input.scope);
-	issuanceRetirementImage(input.rows, input.scope.objectId);
+	issuanceRetirementImageBound(input.rows, input.scope.objectId);
 	const count = input.maxAdditionalCurrentIssued, preimage = input.maxCanonicalPreimageByteLength;
 	const ordinaryPreimage = input.maxOrdinaryPreimageByteLength ?? preimage;
 	const fenceCount = input.successorFenceCount ?? 1;
@@ -1766,7 +1767,7 @@ export function issuanceUnsignedContinuationWidths(
 	if (first !== undefined) issuanceUnsignedPostimageWidths(rows, scope, first, control);
 	else {
 		assertDurableIssueScope(scope);
-		issuanceRetirementImage(rows, scope.objectId);
+		issuanceRetirementImageBound(rows, scope.objectId);
 		const lineage = rows.lineages.find(row => row.author === scope.author);
 		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined) throw invalid();
 		if (control !== null && captureIssuanceRetirementControl(control).objectId !== scope.objectId) throw invalid();
@@ -2594,17 +2595,57 @@ export function advanceIssuanceRetirementControl(
 	return captureIssuanceRetirementControl({ ...control, revision: control.revision + 1 });
 }
 /**
+ * One retirement row's canonical facts under the row limits (maxDepth 16, maxItems maxRows * 32, the
+ * caller's maxBytes): its width, its exact bytes when asked for, and whether it is nested deeper than
+ * 14 (a whole image, two levels above its rows, then refuses it). Up to its first failure an encode at
+ * depth 14 walks exactly as one at 16, so only a row deeper than 14 is walked again at 16; every refusal
+ * is the depth-16 encode's own. The width form encodes nothing (canonicalWidth).
+ */
+export interface IssuanceRetirementRowFact {
+	readonly width: number;
+	readonly deep: boolean;
+	readonly bytes?: Uint8Array;
+}
+/**
+ * The canonical facts of one retirement row, as the row census charges it.
+ * @param row - One census row.
+ * @param maxBytes - The census's byte limit for the row.
+ * @param bytes - Whether the row's exact bytes are needed (an image follows); else only its width.
+ * @returns The row's width, depth flag and (when asked) bytes.
+ */
+export function issuanceRetirementRowFact(row: unknown, maxBytes: number, bytes: boolean): IssuanceRetirementRowFact {
+	const limits = maxBytes === ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes ? ISSUANCE_RETIREMENT_ROW_LIMITS
+		: { ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxBytes };
+	const probe = maxBytes === ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes ? ISSUANCE_RETIREMENT_ROW_PROBE_LIMITS
+		: { ...limits, maxDepth: 14 };
+	try {
+		if (!bytes) return { width: canonicalWidth(row, probe), deep: false };
+		const encoded = encodeCanonical(row, probe);
+		return { width: encoded.byteLength, deep: false, bytes: encoded };
+	} catch (error) {
+		if (!(error instanceof CanonicalEncodingError) || error.message !== CANONICAL_DEPTH_MESSAGE) throw error;
+	}
+	if (!bytes) return { width: canonicalWidth(row, limits), deep: true };
+	const encoded = encodeCanonical(row, limits);
+	return { width: encoded.byteLength, deep: true, bytes: encoded };
+}
+
+/**
  *
  * @param rows - Complete bounded native issuance image.
  * @param objectId - Exact addressed object.
+ * @param known - Optional facts the row census already took of these very row objects (same order as the
+ *   image: lineages, issued, outbox, plans; issuanceRetirementRowFact with bytes), unchanged since: each is
+ *   used in place of encoding its row again; a missing, wider-than-the-row-limit or misaligned list is not.
  * @returns The detached owner result or a typed refusal.
  */
 export function issuanceRetirementImage(
 	rows: IssuanceRetirementRows,
-	objectId: string
+	objectId: string,
+	known?: readonly IssuanceRetirementRowFact[]
 ): DurableIssuanceRetirementImage {
-	classifyIssuanceRetirementRows(rows, objectId, false);
-	const bytes = encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS);
+	const { facts, deep } = classifyIssuanceRetirementRows(rows, objectId, true, known);
+	const bytes = issuanceRetirementImageBytes(rows, facts, deep);
 	return Object.freeze({
 		imageDigest: issuanceRetirementHex(hashDomain("ts-drp/issuance-retirement-image/v1", bytes)),
 		logicalBytes: bytes.length,
@@ -2620,6 +2661,7 @@ const ISSUANCE_RETIREMENT_ROW_LIMITS = Object.freeze({
 	maxDepth: 16,
 	maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
 });
+const ISSUANCE_RETIREMENT_ROW_PROBE_LIMITS = Object.freeze({ ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxDepth: 14 });
 const ISSUANCE_RETIREMENT_IMAGE_LIMITS = Object.freeze({
 	maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
 	maxDepth: 16,
@@ -2627,73 +2669,126 @@ const ISSUANCE_RETIREMENT_IMAGE_LIMITS = Object.freeze({
 });
 const ISSUANCE_RETIREMENT_ROW_KEYS = ["lineages", "issued", "outbox", "plans"] as const;
 const CANONICAL_DEPTH_MESSAGE = "canonical value exceeds maximum nesting depth";
+/** The image record's keys in canonical (encoded-key byte) order, with their exact key bytes. */
+const ISSUANCE_RETIREMENT_IMAGE_KEYS = ISSUANCE_RETIREMENT_ROW_KEYS
+	.map((key) => ({ key, bytes: encodeCanonical(key) }))
+	.sort((left, right) => compareBytes(left.bytes, right.bytes));
+
+/** Whether the census record is the plain four-array record whose whole-image width and bytes compose
+ * from its rows' own (record and array headers plus row bytes, canonical encoding being compositional). */
+function isComposableRetirementRecord(rows: IssuanceRetirementRows): boolean {
+	const record = rows as unknown as Record<string, unknown>;
+	const keys = Object.keys(record);
+	return Object.getPrototypeOf(record) === Object.prototype &&
+		Object.getOwnPropertySymbols(record).length === 0 &&
+		keys.length === ISSUANCE_RETIREMENT_ROW_KEYS.length &&
+		ISSUANCE_RETIREMENT_ROW_KEYS.every((key) => {
+			const descriptor = Object.getOwnPropertyDescriptor(record, key);
+			return descriptor !== undefined && descriptor.enumerable === true && Object.hasOwn(descriptor, "value") &&
+				Array.isArray(descriptor.value);
+		});
+}
+
+/**
+ * `encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS)` from the rows' own bytes, after the row census
+ * passed: the record header, then each key and its array (header and row bytes) in canonical key order.
+ * Its item limit cannot fail once the census passed (at most maxRows rows, every nested collection
+ * bounded tighter per row); its depth limit fails exactly for a row nested more than 14 deep, which the
+ * encoder reports before its byte limit. Any other record shape encodes the whole image.
+ */
+function issuanceRetirementImageBytes(rows: IssuanceRetirementRows, facts: readonly IssuanceRetirementRowFact[],
+	deep: boolean): Uint8Array {
+	if (!isComposableRetirementRecord(rows)) return encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS);
+	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
+	const record = rows as unknown as Record<string, readonly unknown[]>;
+	const offsets = new Map<string, number>();
+	let offset = 0, width = 1 + unsignedVaruintWidth(ISSUANCE_RETIREMENT_ROW_KEYS.length);
+	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS) {
+		offsets.set(key, offset);
+		const count = record[key]!.length;
+		offset += count;
+		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth(count);
+	}
+	for (const fact of facts) width += fact.width;
+	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
+	const output = new Uint8Array(width);
+	let at = 0;
+	const varuint = (value: number): void => {
+		while (value >= 0x80) {
+			output[at++] = (value % 0x80) | 0x80;
+			value = Math.floor(value / 0x80);
+		}
+		output[at++] = value;
+	};
+	output[at++] = 0x08;
+	varuint(ISSUANCE_RETIREMENT_ROW_KEYS.length);
+	for (const { key, bytes } of ISSUANCE_RETIREMENT_IMAGE_KEYS) {
+		output.set(bytes, at);
+		at += bytes.byteLength;
+		const count = record[key]!.length, first = offsets.get(key)!;
+		output[at++] = 0x07;
+		varuint(count);
+		for (let index = first; index < first + count; index++) {
+			const rowBytes = facts[index]!.bytes!;
+			output.set(rowBytes, at);
+			at += rowBytes.byteLength;
+		}
+	}
+	if (at !== width) throw new TypeError("issuance retirement image composition length changed");
+	return output;
+}
 
 /**
  * The gate form of {@link issuanceRetirementImage} for callers that discard the image: it throws
  * exactly when issuanceRetirementImage throws, with the same message at the same check, and
- * otherwise returns the image's logicalBytes, without encoding the whole image or hashing it.
- *
- * The whole image is a record of the four row arrays. Canonical encoding is compositional: a
- * container's bytes are its tag and varuint count followed by its children's own canonical bytes,
- * so its width is the record and array headers plus the per-row widths the row census already
- * measured. Its item limit (per collection) cannot fail once the row census passed: the four
- * arrays hold at most maxRows rows and every nested collection was bounded tighter per row. Its
- * depth limit fails exactly for a row nested more than 14 deep (rows sit two levels inside the
- * image), and the encoder reports that before the byte limit. Any other record shape takes the
- * whole-image path.
+ * otherwise returns the image's logicalBytes, without encoding anything (row widths only) or hashing.
+ * The whole image's width composes from its rows' (see issuanceRetirementImageBytes); any other
+ * record shape takes the whole-image path.
  * @param rows - The census rows, as for issuanceRetirementImage.
  * @param objectId - The object, as for issuanceRetirementImage.
+ * @param known - Optional census facts of these very rows, as for issuanceRetirementImage (widths suffice).
  * @returns The whole image's canonical byte length.
  */
-export function issuanceRetirementImageBound(rows: IssuanceRetirementRows, objectId: string): number {
-	const { charge, deep } = classifyIssuanceRetirementRows(rows, objectId, true);
-	const record = rows as unknown as Record<string, unknown>;
-	const keys = Object.keys(record);
-	if (
-		Object.getPrototypeOf(record) !== Object.prototype ||
-		Object.getOwnPropertySymbols(record).length !== 0 ||
-		keys.length !== ISSUANCE_RETIREMENT_ROW_KEYS.length ||
-		!ISSUANCE_RETIREMENT_ROW_KEYS.every((key) => {
-			const descriptor = Object.getOwnPropertyDescriptor(record, key);
-			return descriptor !== undefined && descriptor.enumerable === true && Object.hasOwn(descriptor, "value") &&
-				Array.isArray(descriptor.value);
-		})
-	)
-		return encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS).byteLength;
+export function issuanceRetirementImageBound(rows: IssuanceRetirementRows, objectId: string,
+	known?: readonly IssuanceRetirementRowFact[]): number {
+	const { charge, deep } = classifyIssuanceRetirementRows(rows, objectId, false, known);
+	if (!isComposableRetirementRecord(rows)) return encodeCanonical(rows, ISSUANCE_RETIREMENT_IMAGE_LIMITS).byteLength;
 	if (deep) throw new CanonicalEncodingError(CANONICAL_DEPTH_MESSAGE);
-	let width = 1 + unsignedVaruintWidth(keys.length) + charge;
+	let width = 1 + unsignedVaruintWidth(ISSUANCE_RETIREMENT_ROW_KEYS.length) + charge;
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS)
-		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth((record[key] as unknown[]).length);
+		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth((rows as unknown as Record<string, unknown[]>)[key]!.length);
 	if (width > ISSUANCE_RETIREMENT_LIMITS.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
 	return width;
 }
 
 /** The row census and classification shared by the image and its gate form (checks in order:
- * row count, per-row encode with a running byte charge, scope, lineage, issued row and plan
- * classification). `probeDepth` also reports whether some row is nested deeper than the whole
- * image allows; the per-row result and every refusal stay exactly the original's. */
+ * row count, per-row width with a running byte charge, scope, lineage, issued row and plan
+ * classification). Each row is measured once (issuanceRetirementRowFact: bytes when the image needs
+ * them, else its width only), or taken from the census's own facts of the same row objects. Also
+ * reports whether some row is nested deeper than the whole image allows; the per-row result and
+ * every refusal stay exactly the original's (a per-row encode under the row limits). */
 function classifyIssuanceRetirementRows(
 	rows: IssuanceRetirementRows,
 	objectId: string,
-	probeDepth: boolean
-): { charge: number; deep: boolean } {
+	needBytes: boolean,
+	known?: readonly IssuanceRetirementRowFact[]
+): { charge: number; deep: boolean; facts: IssuanceRetirementRowFact[] } {
 	const all = [...rows.lineages, ...rows.issued, ...rows.outbox, ...rows.plans];
 	if (all.length > ISSUANCE_RETIREMENT_LIMITS.maxRows)
 		throw issuanceRetirementRefusal("issuance retirement census exceeds bound");
+	const usable = known !== undefined && known.length === all.length ? known : undefined;
 	let charge = 0, deep = false;
-	for (const row of all) {
-		charge += probeDepth ? (() => {
-			// Up to its first failure, an encode at depth 14 walks exactly as one at depth 16; any
-			// other failure is the original's. Only a row deeper than 14 encodes again at 16.
-			try {
-				return encodeCanonical(row, { ...ISSUANCE_RETIREMENT_ROW_LIMITS, maxDepth: 14 }).byteLength;
-			} catch (error) {
-				if (!(error instanceof CanonicalEncodingError) || error.message !== CANONICAL_DEPTH_MESSAGE) throw error;
-				const width = encodeCanonical(row, ISSUANCE_RETIREMENT_ROW_LIMITS).byteLength;
-				deep = true;
-				return width;
-			}
-		})() : encodeCanonical(row, ISSUANCE_RETIREMENT_ROW_LIMITS).byteLength;
+	const facts: IssuanceRetirementRowFact[] = [];
+	for (let index = 0; index < all.length; index++) {
+		let fact = usable?.[index];
+		// A census fact wider than the row limit, or without bytes the image needs, is measured again: the
+		// row limit's refusal is then the encoder's own.
+		if (fact !== undefined && (fact.width > ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes || (needBytes && fact.bytes === undefined)))
+			fact = undefined;
+		fact ??= issuanceRetirementRowFact(all[index], ISSUANCE_RETIREMENT_ROW_LIMITS.maxBytes, needBytes);
+		facts.push(fact);
+		charge += fact.width;
+		deep ||= fact.deep;
 		if (charge > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 			throw issuanceRetirementRefusal("issuance retirement image exceeds bound");
 	}
@@ -2785,7 +2880,7 @@ function classifyIssuanceRetirementRows(
 				throw issuanceRetirementRefusal("issuance retirement plan source is unclassified");
 		}
 	}
-	return { charge, deep };
+	return { charge, deep, facts };
 }
 
 type RetirementIssuedRow = IssuanceRetirementRows["issued"][number];
