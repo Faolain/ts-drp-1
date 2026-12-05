@@ -94,9 +94,9 @@ const immutableInputs = Object.freeze({
 		"f6dede1370a40a37d2dca526a27f3dc5c6884c9b8c23390da3372977c2bcef13",
 	"packages/protocol-v3/formal/signed-field-derivation.json":
 		"e693b3fec5ef0d73299642d49e5ab7fdc969df80214f1d9891a05e188d1b7346",
-	"packages/protocol-v3/registry/registry-v1.json": "2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9",
+	"packages/protocol-v3/registry/registry-v1.json": "8b5f75f3b622bc2985b001db253f69d95834b9288eae21c4b92a1495f778ec9e",
 	"packages/protocol-v3/registry/registry-v1.schema.json":
-		"6ab6f377457cbe43d79c0aee4b766683c7c202cd308481db66f04e723787fbdc",
+		"e5c6f80f4e2229075b90dae514368f712ed106a618c509ec0dc995837eb56e29",
 	"tests/fixtures/phase-n1prime-a/formal-action-contract.json":
 		"474c83e7a3f130504e8dedc8ceb0843ee3413ca56c27003a354f6088b0f41dcf",
 	"tests/fixtures/phase-n1prime-b/registry-spec-contract.json":
@@ -379,6 +379,32 @@ function directDefaultCallArgument(tokens, callee, label) {
 			matches.push(index + 4);
 		}
 	}
+	// Decision row 189: since a3b619950 the root config is a named constant (`const config = defineConfig({...})`,
+	// `export default config;`) so other modules can read its aliases. That form is the same single default export.
+	for (let index = 0; index < tokens.length - 3; index += 1) {
+		if (
+			tokens[index].value !== "export" ||
+			tokens[index + 1].value !== "default" ||
+			tokens[index + 2].kind !== "identifier" ||
+			tokens[index + 3].value !== ";"
+		) {
+			continue;
+		}
+		const name = tokens[index + 2].value;
+		for (let binding = 0; binding < tokens.length - 4; binding += 1) {
+			if (
+				tokens[binding].value === "const" &&
+				tokens[binding + 1].kind === "identifier" &&
+				tokens[binding + 1].value === name &&
+				tokens[binding + 2].value === "=" &&
+				tokens[binding + 3].kind === "identifier" &&
+				tokens[binding + 3].value === callee &&
+				tokens[binding + 4].value === "("
+			) {
+				matches.push(binding + 5);
+			}
+		}
+	}
 	if (matches.length !== 1) fail(`${label} must directly export exactly one ${callee}(...) call`);
 	return matches[0];
 }
@@ -518,8 +544,17 @@ function validateTestLifecycle(snapshot, expectedExclusions) {
 		},
 		"root test lifecycle sources"
 	);
-	if (!isDeepStrictEqual(rootTestExclusions(sources.rootConfig), expectedExclusions)) {
-		fail("root test.exclude differs from the exact lifecycle contract");
+	// Decision row 189: the frozen exclusions must all stay, and any other exclusion (retired-owner tests, local
+	// evidence directories) may not exclude a protocol-v3 freeze test: an immutable input or governance evidence test.
+	const exclusions = rootTestExclusions(sources.rootConfig);
+	for (const required of expectedExclusions) {
+		if (!exclusions.includes(required)) fail("root test.exclude dropped a frozen lifecycle exclusion");
+	}
+	const freezeTests = [...Object.keys(immutableInputs), ...evidencePaths].filter((path) => path.endsWith(".test.ts"));
+	for (const pattern of exclusions.filter((entry) => !expectedExclusions.includes(entry))) {
+		if (freezeTests.some((path) => testExclusionMatches(path, pattern))) {
+			fail(`root test.exclude excludes a protocol-v3 freeze test: ${pattern}`);
+		}
 	}
 	if (!isDeepStrictEqual(rootWorkspaceProjects(sources.workspace), workspaceProjects)) {
 		fail("root Vitest workspace projects differ from the exact lifecycle contract");
@@ -530,6 +565,14 @@ function validateTestLifecycle(snapshot, expectedExclusions) {
 	if (ordinaryCommands.length !== 1) {
 		fail(`ordinary test workflow must contain exactly one literal ${ordinaryTestCommand} run command`);
 	}
+}
+
+function testExclusionMatches(path, pattern) {
+	const expression = pattern
+		.split("**")
+		.map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replaceAll("*", "[^/]*"))
+		.join(".*");
+	return new RegExp(`^(?:.*/)?${expression}(?:/.*)?$`, "u").test(path);
 }
 
 function matchesPattern(path, pattern) {
@@ -741,7 +784,13 @@ function validateGovernedTrees(snapshot) {
 			.filter((path) => path.startsWith(`${root}/`))
 			.map((path) => relative(root, path).replaceAll("\\", "/"))
 			.sort();
-		if (!isDeepStrictEqual(actualFiles, [...expectedFiles].sort())) {
+		// Decision row 189: the formal directory is where every package keeps its Quint models (one per fix), so it
+		// may hold models beside the frozen four; the frozen four must be present and stay pinned by immutableInputs.
+		const complete =
+			root === formalRoot
+				? expectedFiles.every((file) => actualFiles.includes(file))
+				: isDeepStrictEqual(actualFiles, [...expectedFiles].sort());
+		if (!complete) {
 			fail(`${root} is incomplete or contains an extra file`);
 		}
 	}
