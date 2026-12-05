@@ -1,6 +1,6 @@
 import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
 	applySettlementPlanEffects,
@@ -1405,7 +1405,7 @@ class NodeIssuanceImplementation {
 				const value = observation;
 				if (reserved)
 					try {
-						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonical(value));
+						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonicalSized(value));
 					} catch {
 						/* Optional capture: retried below exactly as before. */
 					}
@@ -1424,7 +1424,7 @@ class NodeIssuanceImplementation {
 					const observations = new WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
 						input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
 					}>>();
-					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonical(observation)});
+					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonicalSized(observation)});
 					this.#censusEnrollment = {leaseToken: lease.token, token: Object.freeze({}), observations};
 				} catch { /* Optional capture cannot narrow the original full read. */ }
 			}
