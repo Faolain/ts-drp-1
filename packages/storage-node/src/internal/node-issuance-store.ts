@@ -1,5 +1,5 @@
 import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
@@ -46,6 +46,7 @@ import {
 	isClosedDurableIssuanceRecord,
 	isValidDurableAuthorSequence,
 	isValidDurableScopeField,
+	IssuanceVerifiedOnceBytes,
 	IssuanceVerifiedOnceText,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 	type SettlementPlan,
@@ -81,6 +82,7 @@ import {
 	type DurableIssuancePruningState,
 	DurableIssuanceRecordPrunedError,
 	type DurableIssuanceRecoveryCensus,
+	type DurableIssuanceRecoveryCensusCarryLimits,
 	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
 	type DurableIssuanceRecoveryCensusReader,
@@ -121,7 +123,7 @@ import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./nat
 import type { NodeNativeReadPort } from "../index.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
+import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { configuredStatement, iterationStatement } from "./sqlite-statement-cache.js";
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
@@ -465,6 +467,70 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 	verifyAuthority(database);
 }
 
+// Fast exact structural equality of a caller-supplied census `left` against our private detached
+// `baseline` (`right`). Invokes zero getters on `left`; falls back to canonicalValuesEqual on any
+// exotic shape, mismatched key order, or deep nesting.
+function samePlainCensusValue(left: unknown, right: unknown, depth = 0): boolean {
+	if (depth > 32) return canonicalValuesEqual(left, right);
+	if (left === right) {
+		if (typeof left === "number") return Number.isFinite(left) && (!Number.isInteger(left) || Number.isSafeInteger(left));
+		if (left === null || typeof left === "boolean" || typeof left === "string") return true;
+		return canonicalValuesEqual(left, right);
+	}
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+	if (left instanceof Uint8Array || right instanceof Uint8Array) {
+		if (
+			!(left instanceof Uint8Array) ||
+			!(right instanceof Uint8Array) ||
+			Object.getPrototypeOf(left) !== Uint8Array.prototype ||
+			Object.hasOwn(left, "buffer") ||
+			Object.hasOwn(left, "byteLength") ||
+			Object.hasOwn(left, "byteOffset") ||
+			Object.hasOwn(left, "length")
+		) {
+			return canonicalValuesEqual(left, right);
+		}
+		return issuanceRetirementBytesEqual(left, right);
+	}
+	if (Array.isArray(right)) {
+		if (!Array.isArray(left) || Object.getPrototypeOf(left) !== Array.prototype) return canonicalValuesEqual(left, right);
+		if (left.length !== right.length) return false;
+		for (let index = 0; index < left.length; index++) {
+			const ld = Reflect.getOwnPropertyDescriptor(left, index);
+			if (ld === undefined || !Object.hasOwn(ld, "value")) return canonicalValuesEqual(left, right);
+			if (!samePlainCensusValue(ld.value, right[index], depth + 1)) return false;
+		}
+		return true;
+	}
+	const leftProto: unknown = Object.getPrototypeOf(left);
+	if (leftProto !== Object.prototype && leftProto !== null) return canonicalValuesEqual(left, right);
+	const leftKeys = Reflect.ownKeys(left);
+	const rightRecord = right as Record<string, unknown>;
+	const rightKeys = Object.keys(rightRecord);
+	if (leftKeys.length !== rightKeys.length) return canonicalValuesEqual(left, right);
+	for (let index = 0; index < leftKeys.length; index++) {
+		const key = leftKeys[index]!;
+		if (typeof key !== "string" || key !== rightKeys[index]) return canonicalValuesEqual(left, right);
+		const ld = Reflect.getOwnPropertyDescriptor(left, key);
+		if (ld === undefined || !ld.enumerable || !Object.hasOwn(ld, "value")) return canonicalValuesEqual(left, right);
+		if (!samePlainCensusValue(ld.value, rightRecord[key], depth + 1)) return false;
+	}
+	return true;
+}
+
+// Verify-once memo for stored pending_unsigned lineage blobs, keyed by exact raw bytes
+// (formal/issuance-census-bytes-carry.qnt). Verification (decode -> captureIssuancePendingUnsignedIntent
+// -> re-encode -> exact compare) is a pure function of (scope, exact rawPending bytes); invalid
+// blobs throw a sentinel so refusals are never memoized, and every hit checks scope and returns
+// a fresh detached frozen copy.
+const INVALID_PENDING_UNSIGNED = Symbol("invalid-pending-unsigned");
+const verifiedPendingUnsigned = new IssuanceVerifiedOnceBytes<
+	Readonly<{ objectId: string; author: string; intent: DurableIssuancePendingUnsignedIntent }>
+>({
+	maxEntries: 64,
+	maxBytes: 4 * 1024 * 1024,
+});
+
 function rawLineage(value: unknown, present: boolean, scope?: DurableIssueScope): NativeLineage | undefined {
 	if (!present) return { exhausted: false, next: 0, present: false, prunedThroughAuthorSequence: null };
 	if (typeof value !== "object" || value === null) return undefined;
@@ -485,11 +551,21 @@ function rawLineage(value: unknown, present: boolean, scope?: DurableIssueScope)
 	if (rawPending !== null && rawPending !== undefined) {
 		if (!(rawPending instanceof Uint8Array) || scope === undefined) return undefined;
 		try {
-			pendingUnsigned = captureIssuancePendingUnsignedIntent(decodeCanonical(rawPending), scope);
+			const verified = verifiedPendingUnsigned.verify(rawPending, () => {
+				let parsed: DurableIssuancePendingUnsignedIntent;
+				try {
+					parsed = captureIssuancePendingUnsignedIntent(decodeCanonical(rawPending), scope);
+				} catch {
+					throw INVALID_PENDING_UNSIGNED;
+				}
+				if (!issuanceRetirementBytesEqual(encodeCanonical(parsed), rawPending)) throw INVALID_PENDING_UNSIGNED;
+				return Object.freeze({ objectId: scope.objectId, author: scope.author, intent: parsed });
+			});
+			if (verified.objectId !== scope.objectId || verified.author !== scope.author) return undefined;
+			pendingUnsigned = Object.freeze(detachIssuanceVerifiedValue(verified.intent));
 		} catch {
 			return undefined;
 		}
-		if (!issuanceRetirementBytesEqual(encodeCanonical(pendingUnsigned), rawPending)) return undefined;
 		if (pendingUnsigned.authorSequence !== next || exhausted === 1) return undefined;
 	}
 	return {
@@ -882,21 +958,691 @@ function sameRowFact(left: IssuanceRetirementRowFact, right: IssuanceRetirementR
 		(right.bytes === undefined || (left.bytes !== undefined && issuanceRetirementBytesEqual(left.bytes, right.bytes)));
 }
 
-/**
- * The complete native issuance image rows of one object, charged row by row under the census limits.
- * @param database - The connection, inside the caller's transaction.
- * @param objectId - The object.
- * @param limits - The census limits.
- * @param facts - When given, receives each row's census fact WITH its exact bytes, in image order, for an
- *   issuanceRetirementImage of these very rows in the same synchronous frame (one encode per row in all);
- *   when omitted, each row is only measured (canonicalWidth: no encode).
- * @returns The rows.
- */
-function retirementRows(
+// Migration-free S6 (formal/issuance-incremental-row-summary.qnt): per-connection revision-bracketed
+// incremental summary of (lineages, issued, outbox, plans) plus validated outbox page index.
+// Keyed strictly by the owning SQLite connection's exact (total_changes, data_version, schema_version)
+// revision. Updated functionally ONLY after own COMMIT succeeds (and handed off synchronously between
+// the store's main connection and parked issue writer only when a post-handoff revision check on the
+// writer proves zero foreign commits intervened). Any foreign commit, DDL, rollback, unexpected
+// total_changes delta, poison, or close drops the summary and falls back to full native SQLite scans.
+type ParsedRevision = Readonly<{
+	raw: string;
+	totalChanges: number;
+	dataVersion: number;
+	schemaVersion: number;
+}>;
+
+type SummaryRowEntry<T> = {
+	readonly row: T;
+	fact: IssuanceRetirementRowFact;
+	readonly nativeBytes: number;
+};
+
+type ObjectRowSummary = Readonly<{
+	objectId: string;
+	lineages: readonly SummaryRowEntry<IssuanceRetirementRows["lineages"][number]>[];
+	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[];
+	outbox: readonly SummaryRowEntry<IssuanceRetirementRows["outbox"][number]>[];
+	plans: readonly SummaryRowEntry<SettlementPlan>[];
+	rowCount: number;
+	nativeBytes: number;
+	canonicalBytes: number;
+	maxRowWidth: number;
+}>;
+
+type OutboxPageEntry = Readonly<{
+	issued: NativeIssuedRow;
+	publishState: "pending" | "published";
+}>;
+
+type OutboxValidatedIndex = Readonly<{
+	records: readonly OutboxPageEntry[];
+	bytes: number;
+}>;
+
+type ConnectionSummaryState = {
+	readonly revision: ParsedRevision;
+	readonly objects: Map<string, ObjectRowSummary>;
+	readonly outbox?: OutboxValidatedIndex;
+};
+
+const incrementalSummaryByConnection = new WeakMap<DatabaseSync, ConnectionSummaryState>();
+const cachedImageBySummary = new WeakMap<ObjectRowSummary, ReturnType<typeof issuanceRetirementImage>>();
+const INCREMENTAL_SUMMARY_MAX_OBJECTS = 4;
+const INCREMENTAL_OUTBOX_MAX_ROWS = ISSUANCE_RETIREMENT_LIMITS.maxRows;
+const INCREMENTAL_OUTBOX_MAX_BYTES = ISSUANCE_RETIREMENT_LIMITS.maxBytes;
+
+function parseRevision(raw: string): ParsedRevision | undefined {
+	const parts = raw.split(":");
+	if (parts.length !== 3) return undefined;
+	const totalChanges = Number(parts[0]);
+	const dataVersion = Number(parts[1]);
+	const schemaVersion = Number(parts[2]);
+	if (
+		!Number.isSafeInteger(totalChanges) ||
+		totalChanges < 0 ||
+		!Number.isSafeInteger(dataVersion) ||
+		dataVersion < 0 ||
+		!Number.isSafeInteger(schemaVersion) ||
+		schemaVersion < 0
+	)
+		return undefined;
+	return { raw, totalChanges, dataVersion, schemaVersion };
+}
+
+function readParsedRevision(database: DatabaseSync, knownRaw?: string): ParsedRevision {
+	const raw = knownRaw ?? connectionRevision(database);
+	const parsed = parseRevision(raw);
+	if (parsed === undefined) throw new Error("SQLITE_REVISION_UNAVAILABLE");
+	return parsed;
+}
+
+function dropConnectionSummary(database: DatabaseSync | undefined): void {
+	if (database !== undefined) incrementalSummaryByConnection.delete(database);
+}
+
+function getValidConnectionSummary(database: DatabaseSync, rev: ParsedRevision): ConnectionSummaryState | undefined {
+	const state = incrementalSummaryByConnection.get(database);
+	if (state === undefined) return undefined;
+	if (state.revision.raw !== rev.raw) {
+		incrementalSummaryByConnection.delete(database);
+		return undefined;
+	}
+	return state;
+}
+
+function setConnectionSummary(database: DatabaseSync, state: ConnectionSummaryState): void {
+	while (state.objects.size > INCREMENTAL_SUMMARY_MAX_OBJECTS) {
+		const oldest = state.objects.keys().next().value;
+		if (oldest === undefined) break;
+		state.objects.delete(oldest);
+	}
+	incrementalSummaryByConnection.set(database, state);
+}
+
+// Exact SQLite BINARY collation order (UTF-8 byte lexicographical order).
+function compareSqliteBinaryText(left: string, right: string): number {
+	if (left === right) return 0;
+	const length = Math.min(left.length, right.length);
+	for (let index = 0; index < length; index++) {
+		const a = left.charCodeAt(index);
+		const b = right.charCodeAt(index);
+		if (a !== b) {
+			if ((a >= 0xd800 && a <= 0xdfff) || (b >= 0xd800 && b <= 0xdfff)) {
+				return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+			}
+			return a < b ? -1 : 1;
+		}
+	}
+	return left.length < right.length ? -1 : 1;
+}
+
+function cloneLineageSummaryRow(
+	row: IssuanceRetirementRows["lineages"][number]
+): IssuanceRetirementRows["lineages"][number] {
+	return {
+		author: row.author,
+		objectId: row.objectId,
+		next: row.next,
+		exhausted: row.exhausted,
+		prunedThroughAuthorSequence: row.prunedThroughAuthorSequence,
+		...(row.pendingUnsigned === undefined
+			? {}
+			: { pendingUnsigned: detachIssuanceVerifiedValue(row.pendingUnsigned) }),
+	};
+}
+
+function cloneIssuedSummaryRow(row: IssuanceRetirementRows["issued"][number]): NativeIssuedRow {
+	return {
+		author: row.author,
+		authorSequence: row.authorSequence,
+		canonicalPreimageBytes: new Uint8Array(row.canonicalPreimageBytes),
+		digest: new Uint8Array(row.digest),
+		objectId: row.objectId,
+		signature: new Uint8Array(row.signature),
+	};
+}
+
+function cloneOutboxSummaryRow(row: IssuanceRetirementRows["outbox"][number]): NativeOutboxRow {
+	return {
+		author: row.author,
+		authorSequence: row.authorSequence,
+		digest: new Uint8Array(row.digest),
+		objectId: row.objectId,
+		publishState: row.publishState,
+	};
+}
+
+function clonePlanSummaryRow(row: SettlementPlan): SettlementPlan {
+	return detachIssuanceVerifiedValue(row);
+}
+
+function cloneSummaryRows(summary: ObjectRowSummary): IssuanceRetirementRows {
+	return {
+		lineages: summary.lineages.map((entry) => cloneLineageSummaryRow(entry.row)),
+		issued: summary.issued.map((entry) => cloneIssuedSummaryRow(entry.row)),
+		outbox: summary.outbox.map((entry) => cloneOutboxSummaryRow(entry.row)),
+		plans: summary.plans.map((entry) => clonePlanSummaryRow(entry.row)),
+	};
+}
+
+function buildObjectRowSummary(
+	objectId: string,
+	lineages: readonly SummaryRowEntry<IssuanceRetirementRows["lineages"][number]>[],
+	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[],
+	outbox: readonly SummaryRowEntry<IssuanceRetirementRows["outbox"][number]>[],
+	plans: readonly SummaryRowEntry<SettlementPlan>[]
+): ObjectRowSummary {
+	let nativeBytes = 0;
+	let canonicalBytes = 0;
+	let maxRowWidth = 0;
+	const accumulate = (entries: readonly SummaryRowEntry<unknown>[]): void => {
+		for (const entry of entries) {
+			nativeBytes += entry.nativeBytes;
+			canonicalBytes += entry.fact.width;
+			if (entry.fact.width > maxRowWidth) maxRowWidth = entry.fact.width;
+		}
+	};
+	accumulate(lineages);
+	accumulate(issued);
+	accumulate(outbox);
+	accumulate(plans);
+	return Object.freeze({
+		objectId,
+		lineages,
+		issued,
+		outbox,
+		plans,
+		rowCount: lineages.length + issued.length + outbox.length + plans.length,
+		nativeBytes,
+		canonicalBytes,
+		maxRowWidth,
+	});
+}
+
+function upsertSortedByAuthor<T extends { readonly author: string }>(
+	entries: readonly SummaryRowEntry<T>[],
+	next: SummaryRowEntry<T>
+): readonly SummaryRowEntry<T>[] {
+	const out: SummaryRowEntry<T>[] = [];
+	let placed = false;
+	for (const entry of entries) {
+		const cmp = compareSqliteBinaryText(entry.row.author, next.row.author);
+		if (cmp === 0) {
+			out.push(next);
+			placed = true;
+		} else if (!placed && cmp > 0) {
+			out.push(next, entry);
+			placed = true;
+		} else {
+			out.push(entry);
+		}
+	}
+	if (!placed) out.push(next);
+	return out;
+}
+
+function upsertSortedPlan(
+	entries: readonly SummaryRowEntry<SettlementPlan>[],
+	next: SummaryRowEntry<SettlementPlan>
+): readonly SummaryRowEntry<SettlementPlan>[] {
+	const out: SummaryRowEntry<SettlementPlan>[] = [];
+	let placed = false;
+	for (const entry of entries) {
+		const cmp = compareSqliteBinaryText(entry.row.scope.author, next.row.scope.author);
+		if (cmp === 0) {
+			out.push(next);
+			placed = true;
+		} else if (!placed && cmp > 0) {
+			out.push(next, entry);
+			placed = true;
+		} else {
+			out.push(entry);
+		}
+	}
+	if (!placed) out.push(next);
+	return out;
+}
+
+function insertSortedByAuthorSeq<T extends { readonly author: string; readonly authorSequence: number }>(
+	entries: readonly SummaryRowEntry<T>[],
+	next: SummaryRowEntry<T>
+): readonly SummaryRowEntry<T>[] {
+	let low = 0;
+	let high = entries.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		const entry = entries[mid];
+		if (entry === undefined) break;
+		const cur = entry.row;
+		const cmp = compareSqliteBinaryText(cur.author, next.row.author) || cur.authorSequence - next.row.authorSequence;
+		if (cmp < 0) low = mid + 1;
+		else high = mid;
+	}
+	const out = entries.slice();
+	const atLow = out[low];
+	if (atLow !== undefined) {
+		const existing = atLow.row;
+		if (existing.author === next.row.author && existing.authorSequence === next.row.authorSequence) {
+			out[low] = next;
+			return out;
+		}
+	}
+	out.splice(low, 0, next);
+	return out;
+}
+
+function makeSummaryEntry<T>(row: T, nativeBytes: number): SummaryRowEntry<T> | undefined {
+	try {
+		const fact = issuanceRetirementRowFact(row, ISSUANCE_RETIREMENT_LIMITS.maxBytes, false);
+		return { row, fact, nativeBytes };
+	} catch {
+		return undefined;
+	}
+}
+
+function summaryUpsertLineage(
+	summary: ObjectRowSummary,
+	scope: DurableIssueScope,
+	lineage: NativeLineage,
+	pendingByteLength: number
+): ObjectRowSummary | undefined {
+	const row = cloneLineageSummaryRow({
+		author: scope.author,
+		objectId: scope.objectId,
+		next: lineage.next,
+		exhausted: lineage.exhausted,
+		prunedThroughAuthorSequence: lineage.prunedThroughAuthorSequence,
+		...(lineage.pendingUnsigned === undefined ? {} : { pendingUnsigned: lineage.pendingUnsigned }),
+	});
+	const entry = makeSummaryEntry(row, pendingByteLength);
+	if (entry === undefined) return undefined;
+	return buildObjectRowSummary(
+		summary.objectId,
+		upsertSortedByAuthor(summary.lineages, entry),
+		summary.issued,
+		summary.outbox,
+		summary.plans
+	);
+}
+
+function summaryApplyCommit(
+	summary: ObjectRowSummary,
+	scope: DurableIssueScope,
+	nextLineage: NativeLineage,
+	commits: readonly DurableIssueCommit[],
+	updatedPlan: SettlementPlan | undefined,
+	updatedPlanJsonBytes: number
+): ObjectRowSummary | undefined {
+	const lineageEntry = makeSummaryEntry(
+		cloneLineageSummaryRow({
+			author: scope.author,
+			objectId: scope.objectId,
+			next: nextLineage.next,
+			exhausted: nextLineage.exhausted,
+			prunedThroughAuthorSequence: nextLineage.prunedThroughAuthorSequence,
+		}),
+		0
+	);
+	if (lineageEntry === undefined) return undefined;
+	let issued = summary.issued;
+	let outbox = summary.outbox;
+	for (const commit of commits) {
+		const issuedRow = cloneIssuedSummaryRow({
+			objectId: scope.objectId,
+			author: scope.author,
+			authorSequence: commit.authorSequence,
+			canonicalPreimageBytes: commit.envelope.canonicalPreimageBytes,
+			digest: commit.envelope.digest,
+			signature: commit.envelope.signature,
+		});
+		const issuedEntry = makeSummaryEntry(
+			issuedRow,
+			issuedRow.canonicalPreimageBytes.byteLength + issuedRow.digest.byteLength + issuedRow.signature.byteLength
+		);
+		if (issuedEntry === undefined) return undefined;
+		const outboxRow = cloneOutboxSummaryRow({
+			objectId: scope.objectId,
+			author: scope.author,
+			authorSequence: commit.authorSequence,
+			digest: commit.envelope.digest,
+			publishState: "pending",
+		});
+		const outboxEntry = makeSummaryEntry(outboxRow, 0);
+		if (outboxEntry === undefined) return undefined;
+		issued = insertSortedByAuthorSeq(issued, issuedEntry);
+		outbox = insertSortedByAuthorSeq(outbox, outboxEntry);
+	}
+	let plans = summary.plans;
+	if (updatedPlan !== undefined) {
+		const planEntry = makeSummaryEntry(clonePlanSummaryRow(updatedPlan), updatedPlanJsonBytes);
+		if (planEntry === undefined) return undefined;
+		plans = upsertSortedPlan(plans, planEntry);
+	}
+	return buildObjectRowSummary(
+		summary.objectId,
+		upsertSortedByAuthor(summary.lineages, lineageEntry),
+		issued,
+		outbox,
+		plans
+	);
+}
+
+function summaryMarkOutboxPublished(
+	summary: ObjectRowSummary,
+	author: string,
+	authorSequence: number
+): ObjectRowSummary | undefined {
+	let low = 0;
+	let high = summary.outbox.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		const entry = summary.outbox[mid];
+		if (entry === undefined) break;
+		const cur = entry.row;
+		const cmp = compareSqliteBinaryText(cur.author, author) || cur.authorSequence - authorSequence;
+		if (cmp < 0) low = mid + 1;
+		else high = mid;
+	}
+	const existing = summary.outbox[low];
+	if (existing === undefined || existing.row.author !== author || existing.row.authorSequence !== authorSequence)
+		return undefined;
+	if (existing.row.publishState === "published") return summary;
+	const updatedRow = cloneOutboxSummaryRow({ ...existing.row, publishState: "published" });
+	const entry = makeSummaryEntry(updatedRow, 0);
+	if (entry === undefined) return undefined;
+	const nextOutbox = summary.outbox.slice();
+	nextOutbox[low] = entry;
+	return buildObjectRowSummary(summary.objectId, summary.lineages, summary.issued, nextOutbox, summary.plans);
+}
+
+function summaryUpsertPlan(
+	summary: ObjectRowSummary,
+	plan: SettlementPlan,
+	entriesJsonBytes: number
+): ObjectRowSummary | undefined {
+	const entry = makeSummaryEntry(clonePlanSummaryRow(plan), entriesJsonBytes);
+	if (entry === undefined) return undefined;
+	return buildObjectRowSummary(
+		summary.objectId,
+		summary.lineages,
+		summary.issued,
+		summary.outbox,
+		upsertSortedPlan(summary.plans, entry)
+	);
+}
+
+function summaryPrunePrefix(
+	summary: ObjectRowSummary,
+	scope: DurableIssueScope,
+	lineage: NativeLineage,
+	from: number,
+	through: number
+): ObjectRowSummary | undefined {
+	const lineageEntry = makeSummaryEntry(
+		cloneLineageSummaryRow({
+			author: scope.author,
+			objectId: scope.objectId,
+			next: lineage.next,
+			exhausted: lineage.exhausted,
+			prunedThroughAuthorSequence: through,
+		}),
+		0
+	);
+	if (lineageEntry === undefined) return undefined;
+	const keep = (entry: SummaryRowEntry<{ readonly author: string; readonly authorSequence: number }>): boolean =>
+		entry.row.author !== scope.author || entry.row.authorSequence < from || entry.row.authorSequence > through;
+	return buildObjectRowSummary(
+		summary.objectId,
+		upsertSortedByAuthor(summary.lineages, lineageEntry),
+		summary.issued.filter(keep),
+		summary.outbox.filter(keep),
+		summary.plans
+	);
+}
+
+function outboxEntryBytes(entry: OutboxPageEntry): number {
+	return (
+		entry.issued.canonicalPreimageBytes.byteLength +
+		entry.issued.digest.byteLength +
+		entry.issued.signature.byteLength +
+		entry.issued.objectId.length * 2 +
+		entry.issued.author.length * 2 +
+		64
+	);
+}
+
+function outboxIndexInsertCommits(
+	index: OutboxValidatedIndex | undefined,
+	scope: DurableIssueScope,
+	commits: readonly DurableIssueCommit[]
+): OutboxValidatedIndex | undefined {
+	if (index === undefined) return undefined;
+	const records = index.records.slice();
+	let bytes = index.bytes;
+	for (const commit of commits) {
+		const issued = cloneIssuedSummaryRow({
+			objectId: scope.objectId,
+			author: scope.author,
+			authorSequence: commit.authorSequence,
+			canonicalPreimageBytes: commit.envelope.canonicalPreimageBytes,
+			digest: commit.envelope.digest,
+			signature: commit.envelope.signature,
+		});
+		const entry: OutboxPageEntry = Object.freeze({ issued, publishState: "pending" });
+		const key: readonly [string, string, number] = [issued.objectId, issued.author, issued.authorSequence];
+		let low = 0;
+		let high = records.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			const curEntry = records[mid];
+			if (curEntry === undefined) break;
+			const cur = curEntry.issued;
+			if (compareDurableIssuanceCompoundKeys([cur.objectId, cur.author, cur.authorSequence], key) < 0) low = mid + 1;
+			else high = mid;
+		}
+		records.splice(low, 0, entry);
+		bytes += outboxEntryBytes(entry);
+	}
+	if (records.length > INCREMENTAL_OUTBOX_MAX_ROWS || bytes > INCREMENTAL_OUTBOX_MAX_BYTES) return undefined;
+	return Object.freeze({ records, bytes });
+}
+
+function outboxIndexMarkPublished(
+	index: OutboxValidatedIndex | undefined,
+	scope: DurableIssueScope,
+	authorSequence: number
+): OutboxValidatedIndex | undefined {
+	if (index === undefined) return undefined;
+	const key: readonly [string, string, number] = [scope.objectId, scope.author, authorSequence];
+	let low = 0;
+	let high = index.records.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		const curEntry = index.records[mid];
+		if (curEntry === undefined) break;
+		const cur = curEntry.issued;
+		if (compareDurableIssuanceCompoundKeys([cur.objectId, cur.author, cur.authorSequence], key) < 0) low = mid + 1;
+		else high = mid;
+	}
+	const existing = index.records[low];
+	if (
+		existing === undefined ||
+		existing.issued.objectId !== scope.objectId ||
+		existing.issued.author !== scope.author ||
+		existing.issued.authorSequence !== authorSequence
+	)
+		return undefined;
+	if (existing.publishState === "published") return index;
+	const records = index.records.slice();
+	records[low] = Object.freeze({ issued: existing.issued, publishState: "published" });
+	return Object.freeze({ records, bytes: index.bytes });
+}
+
+function outboxIndexPrunePrefix(
+	index: OutboxValidatedIndex | undefined,
+	scope: DurableIssueScope,
+	from: number,
+	through: number
+): OutboxValidatedIndex | undefined {
+	if (index === undefined) return undefined;
+	const records: OutboxPageEntry[] = [];
+	let bytes = 0;
+	for (const entry of index.records) {
+		if (
+			entry.issued.objectId === scope.objectId &&
+			entry.issued.author === scope.author &&
+			entry.issued.authorSequence >= from &&
+			entry.issued.authorSequence <= through
+		)
+			continue;
+		records.push(entry);
+		bytes += outboxEntryBytes(entry);
+	}
+	return Object.freeze({ records, bytes });
+}
+
+function queryOutboxPageFromIndex(
+	index: OutboxValidatedIndex,
+	parsed: Readonly<{
+		afterKey: readonly [string, string, number] | null;
+		limit: number;
+		scope?: DurableIssueScope;
+	}>
+): readonly DurableIssuanceOutboxRecord[] {
+	const records = index.records;
+	let start = 0;
+	if (parsed.afterKey !== null) {
+		let low = 0;
+		let high = records.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			const curEntry = records[mid];
+			if (curEntry === undefined) break;
+			const cur = curEntry.issued;
+			if (compareDurableIssuanceCompoundKeys([cur.objectId, cur.author, cur.authorSequence], parsed.afterKey) <= 0)
+				low = mid + 1;
+			else high = mid;
+		}
+		start = low;
+	} else if (parsed.scope !== undefined) {
+		const scopeStart: readonly [string, string, number] = [parsed.scope.objectId, parsed.scope.author, 0];
+		let low = 0;
+		let high = records.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			const curEntry = records[mid];
+			if (curEntry === undefined) break;
+			const cur = curEntry.issued;
+			if (compareDurableIssuanceCompoundKeys([cur.objectId, cur.author, cur.authorSequence], scopeStart) < 0)
+				low = mid + 1;
+			else high = mid;
+		}
+		start = low;
+	}
+	const out: DurableIssuanceOutboxRecord[] = [];
+	for (let i = start; i < records.length && out.length < parsed.limit; i++) {
+		const entry = records[i];
+		if (entry === undefined) break;
+		if (parsed.scope !== undefined) {
+			if (entry.issued.objectId !== parsed.scope.objectId || entry.issued.author !== parsed.scope.author) {
+				if (
+					compareDurableIssuanceCompoundKeys(
+						[entry.issued.objectId, entry.issued.author, entry.issued.authorSequence],
+						[parsed.scope.objectId, parsed.scope.author, Number.MAX_SAFE_INTEGER]
+					) > 0
+				)
+					break;
+				continue;
+			}
+		}
+		out.push({
+			commit: cloneDurableIssueCommit(issuedCommit(entry.issued)),
+			publishState: entry.publishState,
+		});
+	}
+	return out;
+}
+
+function updateSummaryObjects(
+	objects: Map<string, ObjectRowSummary>,
+	objectId: string,
+	transform: (summary: ObjectRowSummary) => ObjectRowSummary | undefined
+): Map<string, ObjectRowSummary> {
+	const next = new Map(objects);
+	const current = next.get(objectId);
+	if (current === undefined) return next;
+	const updated = transform(current);
+	if (updated === undefined) next.delete(objectId);
+	else {
+		next.delete(objectId);
+		next.set(objectId, updated);
+	}
+	return next;
+}
+
+function materializeSummaryFacts(
+	summary: ObjectRowSummary,
+	limits: Readonly<{ maxRows: number; maxBytes: number }>,
+	facts: IssuanceRetirementRowFact[]
+): void {
+	const collect = (entries: readonly SummaryRowEntry<unknown>[]): void => {
+		for (const entry of entries) {
+			let fact = entry.fact;
+			if (fact.bytes === undefined) {
+				fact = issuanceRetirementRowFact(entry.row, limits.maxBytes, true);
+				if (fact.bytes !== undefined && fact.width <= ROW_FACT_MEMO_MAX_ROW_BYTES) {
+					entry.fact = fact;
+				}
+			}
+			facts.push(fact);
+		}
+	};
+	collect(summary.lineages);
+	collect(summary.issued);
+	collect(summary.outbox);
+	collect(summary.plans);
+}
+
+function cachedOrComputedRetirementImage(
+	database: DatabaseSync,
+	objectId: string,
+	rows: IssuanceRetirementRows,
+	facts: readonly IssuanceRetirementRowFact[],
+	knownRevision?: string
+): ReturnType<typeof issuanceRetirementImage> {
+	const state = incrementalSummaryByConnection.get(database);
+	const summary =
+		state !== undefined && (knownRevision === undefined || state.revision.raw === knownRevision)
+			? state.objects.get(objectId)
+			: undefined;
+	if (summary !== undefined) {
+		const cached = cachedImageBySummary.get(summary);
+		if (cached !== undefined) {
+			if (ownWriteImageDebug()) {
+				const fresh = issuanceRetirementImage(rows, objectId, facts);
+				if (!sameReadResult(cached, fresh)) {
+					dropConnectionSummary(database);
+					throw new Error("ISSUANCE_INCREMENTAL_IMAGE_DIVERGED");
+				}
+			}
+			return { ...cached };
+		}
+		const computed = issuanceRetirementImage(rows, objectId, facts);
+		cachedImageBySummary.set(summary, computed);
+		return { ...computed };
+	}
+	return issuanceRetirementImage(rows, objectId, facts);
+}
+
+// Full SQLite table-scan read of one object's native issuance retirement rows (the ground truth
+// fallback and debug cross-check reference).
+function retirementRowsFull(
 	database: DatabaseSync,
 	objectId: string,
 	limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS,
-	facts?: IssuanceRetirementRowFact[]
+	facts?: IssuanceRetirementRowFact[],
+	summaryCapture?: { summary?: ObjectRowSummary }
 ): IssuanceRetirementRows {
 	const tables = ["lineages", "issued_records", "issuance_outbox", "settlement_plans"];
 	let count = 0;
@@ -938,12 +1684,18 @@ function retirementRows(
 	const remembered = rowFactMemo.get(database)?.get(objectId);
 	const seen = new Map<string, RowFactMemoEntry>();
 	const debug = ownWriteImageDebug();
-	const collect = <T>(table: string, parse: (r: unknown) => T | undefined): T[] => {
+	const collect = <T>(
+		table: string,
+		parse: (r: unknown) => T | undefined,
+		cloneRow: (row: T) => T,
+		nativeRowBytes: (raw: Record<string, unknown>, parsed: T) => number
+	): { rows: T[]; entries: SummaryRowEntry<T>[] } => {
 		const query = statement(
 			database,
 			`SELECT * FROM ${table} WHERE object_id=? ORDER BY author${table === "issued_records" || table === "issuance_outbox" ? ",author_sequence" : ""}`
 		);
 		const rows: T[] = [];
+		const entries: SummaryRowEntry<T>[] = [];
 		for (const raw of iterateSqliteRows(query, objectId)) {
 			const parsed = parse(raw);
 			if (!parsed) throw issuanceRetirementRefusal("issuance retirement native row unclassified");
@@ -973,12 +1725,20 @@ function retirementRows(
 			if (bytes > limits.maxBytes) throw issuanceRetirementRefusal("issuance retirement rows exceed bound");
 			facts?.push(fact);
 			rows.push(parsed);
+			if (summaryCapture !== undefined) {
+				const keptFact =
+					fact.bytes !== undefined && fact.width > ROW_FACT_MEMO_MAX_ROW_BYTES
+						? { width: fact.width, deep: fact.deep }
+						: fact;
+				entries.push({ row: cloneRow(parsed), fact: keptFact, nativeBytes: nativeRowBytes(record, parsed) });
+			}
 		}
 		void query.sourceSQL;
-		return rows;
+		return { rows, entries };
 	};
-	const rows = {
-		lineages: collect("lineages", (raw) => {
+	const lineages = collect(
+		"lineages",
+		(raw) => {
 			const r = copyLineageRow(raw);
 			return (
 				r && {
@@ -990,14 +1750,42 @@ function retirementRows(
 					...(r.pendingUnsigned === undefined ? {} : { pendingUnsigned: r.pendingUnsigned }),
 				}
 			);
-		}),
-		issued: collect("issued_records", copyIssuedRow),
-		outbox: collect("issuance_outbox", copyOutboxRow),
-		plans: collect("settlement_plans", (raw) => {
+		},
+		cloneLineageSummaryRow,
+		(raw) => (raw.pending_unsigned instanceof Uint8Array ? raw.pending_unsigned.byteLength : 0)
+	);
+	const issued = collect(
+		"issued_records",
+		copyIssuedRow,
+		cloneIssuedSummaryRow,
+		(_raw, parsed) =>
+			parsed.canonicalPreimageBytes.byteLength + parsed.digest.byteLength + parsed.signature.byteLength
+	);
+	const outbox = collect("issuance_outbox", copyOutboxRow, cloneOutboxSummaryRow, () => 0);
+	const plans = collect(
+		"settlement_plans",
+		(raw) => {
 			const r = raw as { object_id: string; author: string };
 			return copySettlementPlanRow(raw, { objectId: r.object_id, author: r.author });
-		}),
+		},
+		clonePlanSummaryRow,
+		(raw) => (typeof raw.entries_json === "string" ? Buffer.byteLength(raw.entries_json, "utf8") : 0)
+	);
+	const rows = {
+		lineages: lineages.rows,
+		issued: issued.rows,
+		outbox: outbox.rows,
+		plans: plans.rows,
 	};
+	if (summaryCapture !== undefined) {
+		summaryCapture.summary = buildObjectRowSummary(
+			objectId,
+			lineages.entries,
+			issued.entries,
+			outbox.entries,
+			plans.entries
+		);
+	}
 	let objects = rowFactMemo.get(database);
 	if (objects === undefined) rowFactMemo.set(database, (objects = new Map()));
 	objects.delete(objectId);
@@ -1005,6 +1793,65 @@ function retirementRows(
 	for (const oldest of objects.keys()) {
 		if (objects.size <= ROW_FACT_MEMO_OBJECTS) break;
 		objects.delete(oldest);
+	}
+	return rows;
+}
+
+// The complete native issuance image rows of one object, charged row by row under the census limits.
+// Answered from this connection's revision-bracketed incremental summary when proven current, falling
+// back cleanly to `retirementRowsFull` on any revision mismatch, limit exceeded, or cold start.
+function retirementRows(
+	database: DatabaseSync,
+	objectId: string,
+	limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS,
+	facts?: IssuanceRetirementRowFact[],
+	knownRevision?: string
+): IssuanceRetirementRows {
+	const inTransaction = (database as { isTransaction?: boolean }).isTransaction !== false;
+	const rev = inTransaction ? readParsedRevision(database, knownRevision) : undefined;
+	if (rev !== undefined) {
+		const state = getValidConnectionSummary(database, rev);
+		const summary = state?.objects.get(objectId);
+		if (
+			summary !== undefined &&
+			summary.rowCount <= limits.maxRows &&
+			summary.nativeBytes <= limits.maxBytes &&
+			summary.canonicalBytes <= limits.maxBytes &&
+			summary.maxRowWidth <= limits.maxBytes
+		) {
+			if (facts !== undefined) materializeSummaryFacts(summary, limits, facts);
+			const rows = cloneSummaryRows(summary);
+			if (ownWriteImageDebug()) {
+				const debugFacts: IssuanceRetirementRowFact[] | undefined = facts !== undefined ? [] : undefined;
+				const fresh = retirementRowsFull(database, objectId, limits, debugFacts);
+				const factsMatch =
+					debugFacts === undefined ||
+					(facts !== undefined &&
+						facts.length === debugFacts.length &&
+						facts.every((item, idx) => {
+							const expected = debugFacts[idx];
+							return expected !== undefined && sameRowFact(item, expected);
+						}));
+				if (!sameReadResult(rows, fresh) || !factsMatch) {
+					dropConnectionSummary(database);
+					throw new Error("ISSUANCE_INCREMENTAL_SUMMARY_DIVERGED");
+				}
+			}
+			return rows;
+		}
+	}
+	const capture: { summary?: ObjectRowSummary } | undefined = rev !== undefined ? {} : undefined;
+	const rows = retirementRowsFull(database, objectId, limits, facts, capture);
+	if (rev !== undefined && capture?.summary !== undefined) {
+		const existing = getValidConnectionSummary(database, rev);
+		const objects = new Map(existing?.objects);
+		objects.delete(objectId);
+		objects.set(objectId, capture.summary);
+		setConnectionSummary(database, {
+			revision: rev,
+			objects,
+			...(existing?.outbox === undefined ? {} : { outbox: existing.outbox }),
+		});
 	}
 	return rows;
 }
@@ -1046,7 +1893,8 @@ function reserveUnsignedIntent(
 	captured: ReturnType<typeof captureIssuanceNativeSignInput>,
 	context: Parameters<NonNullable<Parameters<DurableBuildAndSign>[1]>>[2],
 	ordinaryRows?: IssuanceRetirementRows,
-	provedRows?: IssuanceRetirementRows
+	provedRows?: IssuanceRetirementRows,
+	summaryMeta?: { dmlChanges: number; pendingByteLength: number }
 ): NativeLineage {
 	const current = readNativeLineage(database, scope, "writer");
 	if (!current || current.exhausted || current.next !== captured.sequence)
@@ -1128,24 +1976,40 @@ function reserveUnsignedIntent(
 		issuanceSettlementReplacementReserveCharge(rows, scope, pending,
 			context.settlementReplacementReserve as Readonly<{ maxDependencies: number }>);
 	assertRetirementRow(database, scope, captured.sequence, captured.bytes, captured.digest);
+	let dmlChanges = 0;
+	let pendingByteLength = 0;
 	if (priorControl === null)
-		configuredStatement(database, "INSERT INTO retirement_controls (object_id,record) VALUES(?,?)").run(
-			scope.objectId,
-			encodeIssuanceRetirementControl(control)
+		dmlChanges += Number(
+			configuredStatement(database, "INSERT INTO retirement_controls (object_id,record) VALUES(?,?)").run(
+				scope.objectId,
+				encodeIssuanceRetirementControl(control)
+			).changes
 		);
 	if (old === undefined) {
+		const pendingEncoded = encodeCanonical(pending);
+		pendingByteLength = pendingEncoded.byteLength;
 		if (current.present)
-			configuredStatement(database, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
-				encodeCanonical(pending),
-				scope.objectId,
-				scope.author
+			dmlChanges += Number(
+				configuredStatement(database, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
+					pendingEncoded,
+					scope.objectId,
+					scope.author
+				).changes
 			);
 		else
-			configuredStatement(
-				database,
-				"INSERT INTO lineages (object_id,author,next,exhausted,pending_unsigned) VALUES(?,?,?,0,?)"
-			).run(scope.objectId, scope.author, current.next, encodeCanonical(pending));
-		bumpRetirement(database, scope.objectId);
+			dmlChanges += Number(
+				configuredStatement(
+					database,
+					"INSERT INTO lineages (object_id,author,next,exhausted,pending_unsigned) VALUES(?,?,?,0,?)"
+				).run(scope.objectId, scope.author, current.next, pendingEncoded).changes
+			);
+		dmlChanges += bumpRetirement(database, scope.objectId);
+	} else {
+		pendingByteLength = encodeCanonical(old).byteLength;
+	}
+	if (summaryMeta !== undefined) {
+		summaryMeta.dmlChanges = dmlChanges;
+		summaryMeta.pendingByteLength = pendingByteLength;
 	}
 	return { ...current, present: true, pendingUnsigned: pending };
 }
@@ -1180,13 +2044,15 @@ function ownLineageRows(
 	return found ? { ...rows, lineages } : undefined;
 }
 
-function bumpRetirement(database: DatabaseSync, objectId: string): void {
+function bumpRetirement(database: DatabaseSync, objectId: string): number {
 	const current = readRetirementControl(database, objectId);
-	if (current)
+	if (!current) return 0;
+	return Number(
 		configuredStatement(database, "UPDATE retirement_controls SET record=? WHERE object_id=?").run(
 			encodeIssuanceRetirementControl(advanceIssuanceRetirementControl(current)),
 			objectId
-		);
+		).changes
+	);
 }
 
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
@@ -1245,6 +2111,7 @@ class NodeIssuanceImplementation {
 		this.#heldRevision
 	);
 	readonly #filename: string;
+	readonly #mainIdentity?: Readonly<{ dev: number; ino: number }>;
 	readonly #readReservations: SqliteNativeReadReservationOwner;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the
 	// next job instead of reopening one. Released only after its job ended with no failure and no
@@ -1268,18 +2135,140 @@ class NodeIssuanceImplementation {
 	#censusEnrollment?: {
 		readonly leaseToken: object;
 		readonly token: object;
-		readonly observations: WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
-			input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
-		}>>;
+		readonly observations: WeakMap<
+			DurableIssuanceRecoveryCensus,
+			Readonly<{
+				input: DurableIssuanceRecoveryCensusInput;
+				baseline: DurableIssuanceRecoveryCensus;
+			}>
+		>;
 	};
+	// Carried census baseline and lazily encoded bytes for the currently held lease, cleared on release/close.
+	// Escaping probes hold only tokens and never retain these bytes (formal/issuance-census-bytes-carry.qnt).
+	#censusCarried?: {
+		readonly leaseToken: object;
+		readonly imageToken: object;
+		readonly revision: string;
+		readonly inputKey: string;
+		readonly baseline: DurableIssuanceRecoveryCensus;
+		readonly encodedByLimitKey: Map<string, Uint8Array | "exceeded">;
+	};
+	// One exact canonical encoding of the most recent recovery census materialized on THIS connection,
+	// valid only while this connection's exact SQLite revision and input/limits match and the new
+	// observation equals its private baseline. Cleared on close/poison; never shared across connections.
+	#lastCensusBytes?: Readonly<{
+		readonly revision: string;
+		readonly key: string;
+		readonly baseline: DurableIssuanceRecoveryCensus;
+		readonly result: Uint8Array | "exceeded";
+	}>;
 
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
 		this.#filename = filename;
+		if (session === undefined) {
+			try {
+				const st = statSync(filename);
+				this.#mainIdentity = Object.freeze({ dev: st.dev, ino: st.ino });
+			} catch {
+				// Leave undefined; handoff will simply be skipped.
+			}
+		}
 		// The steady move path and every retained replay turn take this reservation: without a disposable
 		// session it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
 		// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
 		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
+	}
+
+	#sameMainIdentity(identity: Readonly<{ dev: number; ino: number }> | undefined): boolean {
+		return (
+			this.#mainIdentity !== undefined &&
+			identity !== undefined &&
+			this.#mainIdentity.dev === identity.dev &&
+			this.#mainIdentity.ino === identity.ino
+		);
+	}
+
+	/**
+	 * Prepares a post-COMMIT incremental summary update inside an open write transaction (BEGIN IMMEDIATE).
+	 * Verifies that `database`'s revision moved by exactly `dmlChanges` with unchanged data_version and
+	 * schema_version, computes the next immutable summary state without mutating any existing state, and
+	 * drops `database`'s prior summary BEFORE `COMMIT`. The returned closure MUST be called ONLY AFTER
+	 * `database.exec("COMMIT")` succeeds without throwing, at which point it installs the post-commit
+	 * summary and (optionally) executes the verified synchronous handoff (t1 -> t2 -> t3) to `peer`.
+	 */
+	#prepareSummaryCommit(
+		database: DatabaseSync,
+		revBefore: ParsedRevision | undefined,
+		dmlChanges: number,
+		transform: (
+			state: ConnectionSummaryState
+		) => Readonly<{ objects: Map<string, ObjectRowSummary>; outbox?: OutboxValidatedIndex }> | undefined,
+		peer?: Readonly<{ database: DatabaseSync; sameFile: boolean }>
+	): () => void {
+		const baseState = revBefore === undefined ? undefined : getValidConnectionSummary(database, revBefore);
+		let nextState: ConnectionSummaryState | undefined;
+		if (baseState !== undefined && revBefore !== undefined && Number.isSafeInteger(revBefore.totalChanges + dmlChanges)) {
+			try {
+				const revAfter = readParsedRevision(database);
+				if (
+					revAfter.dataVersion === revBefore.dataVersion &&
+					revAfter.schemaVersion === revBefore.schemaVersion &&
+					revAfter.totalChanges === revBefore.totalChanges + dmlChanges
+				) {
+					const transformed = transform(baseState);
+					if (transformed !== undefined && (transformed.objects.size > 0 || transformed.outbox !== undefined)) {
+						nextState = {
+							revision: revAfter,
+							objects: transformed.objects,
+							...(transformed.outbox === undefined ? {} : { outbox: transformed.outbox }),
+						};
+					}
+				}
+			} catch {
+				nextState = undefined;
+			}
+		}
+		// Always drop BEFORE COMMIT so an ambiguous or failed COMMIT can never leave a stale summary.
+		dropConnectionSummary(database);
+		return () => {
+			if (nextState === undefined) {
+				if (peer !== undefined) dropConnectionSummary(peer.database);
+				return;
+			}
+			setConnectionSummary(database, nextState);
+			if (
+				peer === undefined ||
+				!peer.sameFile ||
+				this.session !== undefined ||
+				this.#closed ||
+				this.#poison !== undefined ||
+				this.#memoReserved() ||
+				(peer.database as { isTransaction?: boolean }).isTransaction !== false
+			) {
+				if (peer !== undefined) dropConnectionSummary(peer.database);
+				return;
+			}
+			// Verified synchronous handoff (t1 -> t2 -> t3): refresh peer's WAL read mark & revision,
+			// then confirm src's revision did not move (proving zero foreign commits between COMMIT and t3).
+			try {
+				const revPeer = readParsedRevision(peer.database);
+				const revSrcCheck = readParsedRevision(database);
+				if (revSrcCheck.raw === nextState.revision.raw) {
+					setConnectionSummary(peer.database, {
+						revision: revPeer,
+						objects: new Map(nextState.objects),
+						...(nextState.outbox === undefined ? {} : { outbox: nextState.outbox }),
+					});
+				} else {
+					dropConnectionSummary(database);
+					dropConnectionSummary(peer.database);
+				}
+			} catch {
+				dropConnectionSummary(database);
+				dropConnectionSummary(peer.database);
+			}
+		};
 	}
 
 	// True while this store's native read reservation is held: the WAL writer lock excludes every
@@ -1349,6 +2338,7 @@ class NodeIssuanceImplementation {
 			// never an observation, its encoded image, or this native lease.
 			lease.releasing = true;
 			if (this.#censusEnrollment?.leaseToken === token) this.#censusEnrollment = undefined;
+			if (this.#censusCarried?.leaseToken === token) this.#censusCarried = undefined;
 			if (this.#censusLease === lease) this.#censusMemo.clear();
 			return terminal ??= Promise.allSettled([...pending]).then(async () => {
 				try { await native.release(); }
@@ -1388,27 +2378,19 @@ class NodeIssuanceImplementation {
 			const reserved = holder !== undefined && !holder.releasing && this.#readReservations.current() === holder.native;
 			// Outside a held reservation every read is full (the memo is not begun: load reads through).
 			if (reserved) memo.begin(this.#database, hold);
+			const heldRev = reserved ? this.#heldRevision.read(this.#database, hold) : undefined;
 			let observation: DurableIssuanceRecoveryCensus;
-			let exactValueBytes: Uint8Array | undefined;
 			try {
 				observation = memo.load(`census\u0000${key}`, () => {
 					recoveryCensusCounts.fullReads += 1;
 					const facts: IssuanceRetirementRowFact[] = [];
-					const rows = retirementRows(this.#database, captured.objectId, captured.limits, facts);
-					const image = issuanceRetirementImage(rows, captured.objectId, facts);
+					const rows = retirementRows(this.#database, captured.objectId, captured.limits, facts, heldRev);
+					const image = cachedOrComputedRetirementImage(this.#database, captured.objectId, rows, facts, heldRev);
 					const control = readRetirementControl(this.#database, captured.objectId);
 					return { rows, image, control };
 				});
 				if (observation.image.logicalBytes > captured.limits.maxBytes)
 					throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
-				// The enrollment's exact encoding is a pure function of the observation: remembered with it.
-				const value = observation;
-				if (reserved)
-					try {
-						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonicalSized(value));
-					} catch {
-						/* Optional capture: retried below exactly as before. */
-					}
 			} finally {
 				memo.end();
 			}
@@ -1420,11 +2402,21 @@ class NodeIssuanceImplementation {
 				// The original complete native read above has validated every row,
 				// preimage, plan and issued/outbox pair. Enrollment is optional DATA
 				// correspondence for this exact held writer exclusion, not authority.
+				// Enroll a private deep copy without eagerly encoding the whole census
+				// (formal/issuance-census-bytes-carry.qnt); exact bytes are materialized
+				// lazily if the warm-source charge requests them.
 				try {
-					const observations = new WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
-						input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
-					}>>();
-					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonicalSized(observation)});
+					const observations = new WeakMap<
+						DurableIssuanceRecoveryCensus,
+						Readonly<{
+							input: DurableIssuanceRecoveryCensusInput;
+							baseline: DurableIssuanceRecoveryCensus;
+						}>
+					>();
+					observations.set(observation, {
+						input: captured,
+						baseline: detachIssuanceVerifiedValue(observation),
+					});
 					this.#censusEnrollment = {leaseToken: lease.token, token: Object.freeze({}), observations};
 				} catch { /* Optional capture cannot narrow the original full read. */ }
 			}
@@ -1448,17 +2440,30 @@ class NodeIssuanceImplementation {
 			this.#readReservations.current() !== lease.native) return undefined;
 		const enrolled = basis.observations.get(observation);
 		if (enrolled === undefined) return undefined;
+		let captured: DurableIssuanceRecoveryCensusInput;
 		try {
-			const captured = captureDurableIssuanceRecoveryCensusInput(input);
+			captured = captureDurableIssuanceRecoveryCensusInput(input);
 			if (captured.objectId !== enrolled.input.objectId || captured.limits.maxRows !== enrolled.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrolled.input.limits.maxBytes ||
 				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
-				!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), enrolled.exactValueBytes) ||
+				!samePlainCensusValue(observation, enrolled.baseline) ||
+				(ownWriteImageDebug() &&
+					!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), encodeCanonicalSized(enrolled.baseline))) ||
 				this.#censusEnrollment !== basis || this.#censusLease !== lease || lease.releasing ||
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
 		basis.observations.delete(observation);
-		return this.#createCensusCurrentProbe(lease.token, basis.token, this.#heldRevisionNow());
+		const revision = this.#heldRevisionNow();
+		const inputKey = `${captured.objectId}\u0000${String(captured.limits.maxRows)}\u0000${String(captured.limits.maxBytes)}`;
+		this.#censusCarried = {
+			leaseToken: lease.token,
+			imageToken: basis.token,
+			revision,
+			inputKey,
+			baseline: enrolled.baseline,
+			encodedByLimitKey: new Map(),
+		};
+		return this.#createCensusCurrentProbe(lease.token, basis.token, revision);
 	}
 
 	// The connection's revision now: inside a proven, natively open hold and outside any transaction, the revision
@@ -1475,8 +2480,125 @@ class NodeIssuanceImplementation {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
 				return implementation.#checkCensusCurrent(leaseToken, imageToken, revision);
 			},
+			readCarriedExactBytes: function (
+				this: DurableIssuanceRecoveryCensusCurrentProbe,
+				observation: DurableIssuanceRecoveryCensus,
+				limits: DurableIssuanceRecoveryCensusCarryLimits
+			): Uint8Array | "exceeded" | undefined {
+				if (this !== probe) return undefined;
+				return implementation.#readCarriedCensusBytes(leaseToken, imageToken, revision, observation, limits);
+			},
 		});
 		return probe;
+	}
+
+	#readCarriedCensusBytes(
+		leaseToken: object,
+		imageToken: object,
+		revision: string,
+		observation: DurableIssuanceRecoveryCensus,
+		limits: DurableIssuanceRecoveryCensusCarryLimits
+	): Uint8Array | "exceeded" | undefined {
+		if (this.#closed || this.#poison !== undefined) return undefined;
+		const lease = this.#censusLease;
+		const carried = this.#censusCarried;
+		if (
+			lease === undefined ||
+			lease.releasing ||
+			lease.token !== leaseToken ||
+			this.#readReservations.current() !== lease.native ||
+			carried === undefined ||
+			carried.leaseToken !== leaseToken ||
+			carried.imageToken !== imageToken
+		) {
+			return undefined;
+		}
+		if (
+			typeof limits !== "object" ||
+			limits === null ||
+			!Number.isSafeInteger(limits.maxBytes) ||
+			limits.maxBytes <= 0 ||
+			!Number.isSafeInteger(limits.maxItems) ||
+			limits.maxItems <= 0 ||
+			!Number.isSafeInteger(limits.maxDepth) ||
+			limits.maxDepth <= 0
+		) {
+			return undefined;
+		}
+		try {
+			this.#assertAvailable();
+			if (this.#heldRevisionNow() !== revision || carried.revision !== revision) return undefined;
+			if (
+				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
+				!samePlainCensusValue(observation, carried.baseline)
+			) {
+				return undefined;
+			}
+		} catch {
+			return undefined;
+		}
+		const exactLimits = { maxBytes: limits.maxBytes, maxItems: limits.maxItems, maxDepth: limits.maxDepth };
+		const limitKey = `${String(exactLimits.maxBytes)}:${String(exactLimits.maxItems)}:${String(exactLimits.maxDepth)}`;
+		const cacheKey = `${carried.inputKey}\u0000${limitKey}`;
+		let result = carried.encodedByLimitKey.get(limitKey);
+		if (result === undefined) {
+			const last = this.#lastCensusBytes;
+			if (
+				last !== undefined &&
+				last.revision === revision &&
+				last.key === cacheKey &&
+				sameReadResult(carried.baseline, last.baseline)
+			) {
+				result = last.result;
+				carried.encodedByLimitKey.set(limitKey, result);
+			}
+		}
+		if (result === undefined) {
+			try {
+				result = encodeCanonicalSized(carried.baseline, exactLimits);
+			} catch (error) {
+				if (
+					error instanceof CanonicalEncodingError &&
+					(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+				) {
+					result = "exceeded";
+				} else {
+					return undefined;
+				}
+			}
+			carried.encodedByLimitKey.set(limitKey, result);
+			this.#lastCensusBytes = {
+				revision,
+				key: cacheKey,
+				baseline: carried.baseline,
+				result,
+			};
+		}
+		if (ownWriteImageDebug()) {
+			let actual: Uint8Array | "exceeded";
+			try {
+				actual = encodeCanonicalSized(observation, exactLimits);
+			} catch (error) {
+				if (
+					error instanceof CanonicalEncodingError &&
+					(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+				) {
+					actual = "exceeded";
+				} else {
+					throw error;
+				}
+			}
+			const equal =
+				result === "exceeded"
+					? actual === "exceeded"
+					: actual !== "exceeded" && issuanceRetirementBytesEqual(result, actual);
+			if (!equal) {
+				this.#censusCarried = undefined;
+				this.#lastCensusBytes = undefined;
+				throw new Error("CENSUS_CARRIED_BYTES_DIVERGED");
+			}
+		}
+		return result === "exceeded" ? "exceeded" : result.slice();
 	}
 
 	#checkCensusCurrent(leaseToken: object, imageToken: object, revision: string): Promise<boolean> {
@@ -1496,7 +2618,11 @@ class NodeIssuanceImplementation {
 				this.#assertAvailable();
 				return this.#censusLease === lease && !lease.releasing && currentImage() &&
 					this.#readReservations.current() === lease.native;
-			} catch (cause) { this.#censusEnrollment = undefined; throw cause; }
+			} catch (cause) {
+				this.#censusEnrollment = undefined;
+				this.#censusCarried = undefined;
+				throw cause;
+			}
 		});
 		lease?.pending.add(task); this.#signOperations.add(task);
 		void task.then(() => {lease?.pending.delete(task); this.#signOperations.delete(task);},
@@ -1629,6 +2755,8 @@ class NodeIssuanceImplementation {
 					objectId,
 					bornBytes
 				);
+				dropConnectionSummary(this.#database);
+				dropConnectionSummary(this.#idleIssueWriter?.database);
 				this.#database.exec("COMMIT");
 				began = false;
 			} catch (error) {
@@ -1747,6 +2875,8 @@ class NodeIssuanceImplementation {
 					nextBytes,
 					objectId
 				);
+				dropConnectionSummary(this.#database);
+				dropConnectionSummary(this.#idleIssueWriter?.database);
 				this.#database.exec("COMMIT");
 				began = false;
 			} catch (error) {
@@ -1840,6 +2970,7 @@ class NodeIssuanceImplementation {
 			same = false;
 		}
 		if (same) return idle;
+		dropConnectionSummary(idle.database);
 		try {
 			idle.database.close();
 		} catch {
@@ -1852,6 +2983,10 @@ class NodeIssuanceImplementation {
 		if (this.#closePromise !== undefined) return this.#closePromise;
 		this.#closed = true;
 		this.#censusEnrollment = undefined;
+		this.#censusCarried = undefined;
+		this.#lastCensusBytes = undefined;
+		dropConnectionSummary(this.#database);
+		dropConnectionSummary(this.#idleIssueWriter?.database);
 		this.#readReservations.revoke();
 		try {
 			this.#database.close();
@@ -1891,6 +3026,7 @@ class NodeIssuanceImplementation {
 		try {
 			beginWriteTransaction(this.#database);
 			began = true;
+			const revBefore = readParsedRevision(this.#database);
 			const observation = this.#queryTerminal(captured.scope, captured.authorSequence);
 			const status = this.#publicationStatus(observation, captured);
 			if (observation.issuedRecord)
@@ -1920,20 +3056,45 @@ class NodeIssuanceImplementation {
 			const expiryPlan = readSettlementPlanRow(this.#database, captured.scope);
 			if (expiryPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
 			assertSettlementExpiryPublicationExclusive(expiryPlan, [{authorSequence: captured.authorSequence, publishState: "published"}]);
+			let dmlChanges = 0;
 			if (status === "pending") {
 				const changes = configuredStatement(
 					this.#database,
 					"UPDATE issuance_outbox SET publish_state = 'published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state = 'pending'"
 				).run(captured.scope.objectId, captured.scope.author, captured.authorSequence, captured.digest).changes;
 				if (changes !== 1) throw this.#latchCorruption("publication update changed an impossible row count");
+				dmlChanges += 1;
 			}
-			bumpRetirement(this.#database, captured.scope.objectId);
+			dmlChanges += bumpRetirement(this.#database, captured.scope.objectId);
+			const idleWriter = this.#idleIssueWriter;
+			const commitSummary = this.#prepareSummaryCommit(
+				this.#database,
+				revBefore,
+				dmlChanges,
+				(state) => ({
+					objects:
+						status === "pending"
+							? updateSummaryObjects(state.objects, captured.scope.objectId, (summary) =>
+									summaryMarkOutboxPublished(summary, captured.scope.author, captured.authorSequence)
+								)
+							: new Map(state.objects),
+					outbox:
+						status === "pending"
+							? outboxIndexMarkPublished(state.outbox, captured.scope, captured.authorSequence)
+							: state.outbox,
+				}),
+				idleWriter === undefined
+					? undefined
+					: { database: idleWriter.database, sameFile: this.#sameMainIdentity(idleWriter) }
+			);
 			committing = true;
 			this.#database.exec("COMMIT");
 			began = false;
 			committing = false;
+			commitSummary();
 		} catch (error) {
 			if (began || committing) {
+				dropConnectionSummary(this.#database);
 				try {
 					this.#database.exec("ROLLBACK");
 				} catch {
@@ -2041,6 +3202,7 @@ class NodeIssuanceImplementation {
 		try {
 			beginWriteTransaction(this.#database);
 			began = true;
+			const revBefore = readParsedRevision(this.#database);
 			const current = readSettlementPlanRow(this.#database, captured.scope);
 			if (current === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
 			if ((current?.revision ?? null) !== captured.expectedRevision) {
@@ -2069,8 +3231,10 @@ class NodeIssuanceImplementation {
 				assertIssuanceRetirementPlanAllowed(
 					retired,
 					captured.plan,
-					retirementRows(this.#database, captured.scope.objectId)
+					retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS, undefined, revBefore.raw)
 				);
+			const planJson = settlementPlanEntriesJson(captured.plan);
+			const planJsonBytes = Buffer.byteLength(planJson, "utf8");
 			const changes =
 				current === null
 					? configuredStatement(
@@ -2081,7 +3245,7 @@ class NodeIssuanceImplementation {
 							captured.scope.author,
 							captured.plan.revision,
 							captured.plan.fenceSequence,
-							settlementPlanEntriesJson(captured.plan)
+							planJson
 						).changes
 					: configuredStatement(
 							this.#database,
@@ -2089,18 +3253,35 @@ class NodeIssuanceImplementation {
 						).run(
 							captured.plan.revision,
 							captured.plan.fenceSequence,
-							settlementPlanEntriesJson(captured.plan),
+							planJson,
 							captured.scope.objectId,
 							captured.scope.author,
 							captured.expectedRevision
 						).changes;
 			if (changes !== 1) throw this.#latchCorruption("settlement plan CAS changed an impossible row count");
-			bumpRetirement(this.#database, captured.scope.objectId);
+			const dmlChanges = 1 + bumpRetirement(this.#database, captured.scope.objectId);
+			const idleWriter = this.#idleIssueWriter;
+			const commitSummary = this.#prepareSummaryCommit(
+				this.#database,
+				revBefore,
+				dmlChanges,
+				(state) => ({
+					objects: updateSummaryObjects(state.objects, captured.scope.objectId, (summary) =>
+						summaryUpsertPlan(summary, captured.plan, planJsonBytes)
+					),
+					...(state.outbox === undefined ? {} : { outbox: state.outbox }),
+				}),
+				idleWriter === undefined
+					? undefined
+					: { database: idleWriter.database, sameFile: this.#sameMainIdentity(idleWriter) }
+			);
 			this.#database.exec("COMMIT");
 			began = false;
+			commitSummary();
 			return cloneSettlementPlan(captured.plan);
 		} catch (error) {
 			if (began) {
+				dropConnectionSummary(this.#database);
 				try {
 					this.#database.exec("ROLLBACK");
 				} catch {
@@ -2117,9 +3298,10 @@ class NodeIssuanceImplementation {
 		this.#assertAvailable();
 		const parsed = this.#parsePageInput(input);
 		try {
+			const hold = this.#readReservations.heldProof();
 			this.#database.exec("BEGIN");
 			const pageKey = JSON.stringify([parsed.scope ?? null, parsed.afterKey, parsed.limit]);
-			const page = this.#memoLoad("page", pageKey, () => {
+			const readFullPage = (captureIndex: boolean): readonly DurableIssuanceOutboxRecord[] => {
 				const lineageRows = iterateSqliteRows(
 					statement(
 						this.#database,
@@ -2142,6 +3324,8 @@ class NodeIssuanceImplementation {
 					)
 				);
 				const records: { issued: NativeIssuedRow; publishState: "pending" | "published" }[] = [];
+				let allRecords: OutboxPageEntry[] | undefined = captureIndex ? [] : undefined;
+				let allBytes = 0;
 				for (const raw of issuedRows) {
 					const issued = copyIssuedRow(raw);
 					if (issued === undefined) throw this.#latchCorruption("stored issued record is malformed");
@@ -2169,6 +3353,18 @@ class NodeIssuanceImplementation {
 						durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, row.authorSequence)
 					) {
 						throw this.#latchCorruption("stored outbox closure was not consumed by lineage");
+					}
+					if (allRecords !== undefined) {
+						const entry: OutboxPageEntry = Object.freeze({
+							issued: cloneIssuedSummaryRow(issued),
+							publishState: row.publishState,
+						});
+						allBytes += outboxEntryBytes(entry);
+						if (allRecords.length + 1 > INCREMENTAL_OUTBOX_MAX_ROWS || allBytes > INCREMENTAL_OUTBOX_MAX_BYTES) {
+							allRecords = undefined;
+						} else {
+							allRecords.push(entry);
+						}
 					}
 					const key = this.#issuedKey(issued);
 					if (
@@ -2199,11 +3395,51 @@ class NodeIssuanceImplementation {
 						"WHERE i.object_id IS NULL LIMIT 1"
 				).get();
 				if (orphan !== undefined) throw this.#latchCorruption("outbox has no matching issued record");
+				if (allRecords !== undefined) {
+					allRecords.sort((a, b) =>
+						compareDurableIssuanceCompoundKeys(
+							[a.issued.objectId, a.issued.author, a.issued.authorSequence],
+							[b.issued.objectId, b.issued.author, b.issued.authorSequence]
+						)
+					);
+					const rev = readParsedRevision(
+						this.#database,
+						this.#memoReserved() ? this.#heldRevision.read(this.#database, hold) : undefined
+					);
+					const existing = getValidConnectionSummary(this.#database, rev);
+					setConnectionSummary(this.#database, {
+						revision: rev,
+						objects: new Map(existing?.objects),
+						outbox: Object.freeze({ records: allRecords, bytes: allBytes }),
+					});
+				}
 				return records.map(({ issued, publishState }) => ({
 					commit: cloneDurableIssueCommit(issuedCommit(issued)),
 					publishState,
 				}));
-			});
+			};
+			const page = this.#memoLoad(
+				"page",
+				pageKey,
+				() => {
+					const knownRev = this.#memoReserved() ? this.#heldRevision.read(this.#database, hold) : undefined;
+					const rev = readParsedRevision(this.#database, knownRev);
+					const state = getValidConnectionSummary(this.#database, rev);
+					if (state?.outbox !== undefined) {
+						const indexed = queryOutboxPageFromIndex(state.outbox, parsed);
+						if (ownWriteImageDebug()) {
+							const fresh = readFullPage(false);
+							if (!sameReadResult(indexed, fresh)) {
+								dropConnectionSummary(this.#database);
+								throw new Error("ISSUANCE_OUTBOX_INDEX_DIVERGED");
+							}
+						}
+						return indexed;
+					}
+					return readFullPage(true);
+				},
+				hold
+			);
 			this.#database.exec("COMMIT");
 			return page;
 		} catch (error) {
@@ -2326,6 +3562,7 @@ class NodeIssuanceImplementation {
 				releaseWriter = holdNativeWriter(this.#filename);
 				beginWriteTransaction(database);
 				verifyAuthority(database);
+				const revReserveBefore = readParsedRevision(database);
 				const current = readNativeLineage(database, detached, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
 				let quoteCurrency =
@@ -2355,8 +3592,21 @@ class NodeIssuanceImplementation {
 				};
 				const readQuoteCurrency = (): NonNullable<typeof quoteCurrency> => {
 					const facts: IssuanceRetirementRowFact[] = [];
-					const rows = retirementRows(database as DatabaseSync, detached.objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
-					const image = issuanceRetirementImage(rows, detached.objectId, facts);
+					const knownRev = bracketDataVersion === undefined ? revReserveBefore.raw : undefined;
+					const rows = retirementRows(
+						database as DatabaseSync,
+						detached.objectId,
+						ISSUANCE_RETIREMENT_LIMITS,
+						facts,
+						knownRev
+					);
+					const image = cachedOrComputedRetirementImage(
+						database as DatabaseSync,
+						detached.objectId,
+						rows,
+						facts,
+						knownRev
+					);
 					// The first complete read in this transaction proves the quote. Every later phase is answered by
 					// this connection's bracket (data_version, total_changes) plus its own exact changes, settlement
 					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
@@ -2365,8 +3615,8 @@ class NodeIssuanceImplementation {
 						if (capturedContext?.planEffect === undefined && rows.plans.length === 0)
 							ordinaryRows = rows;
 						else provedRows = rows;
-						bracketDataVersion = dataVersion();
-						bracketTotalChanges = totalChanges();
+						bracketDataVersion = revReserveBefore.dataVersion;
+						bracketTotalChanges = revReserveBefore.totalChanges;
 					}
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
 					return {
@@ -2377,7 +3627,7 @@ class NodeIssuanceImplementation {
 				// TS_DRP_DEBUG_QUOTE_STATE=1: every use of the carried rows is also read in full and compared.
 				const crossCheckProvedRows = (): void => {
 					if (provedRows === undefined || !ownWriteImageDebug()) return;
-					const fresh = retirementRows(database as DatabaseSync, detached.objectId);
+					const fresh = retirementRowsFull(database as DatabaseSync, detached.objectId);
 					if (
 						issuanceRetirementImage(fresh, detached.objectId).imageDigest !==
 						issuanceRetirementImage(provedRows, detached.objectId).imageDigest
@@ -2445,11 +3695,18 @@ class NodeIssuanceImplementation {
 				const reservedChanges = Number(quoteCurrency?.controlBytes === null) + (current.pendingUnsigned === undefined ? 2 : 0);
 				if (quoteCurrency === undefined) {
 					// Unquoted: the reserve's own complete read starts the bracket (issuance-own-phase-rows.qnt).
-					provedRows = retirementRows(database, detached.objectId);
-					bracketDataVersion = dataVersion();
-					bracketTotalChanges = totalChanges();
+					provedRows = retirementRows(
+						database,
+						detached.objectId,
+						ISSUANCE_RETIREMENT_LIMITS,
+						undefined,
+						revReserveBefore.raw
+					);
+					bracketDataVersion = revReserveBefore.dataVersion;
+					bracketTotalChanges = revReserveBefore.totalChanges;
 				}
 				crossCheckProvedRows();
+				const reserveMeta = { dmlChanges: 0, pendingByteLength: 0 };
 				prior = reserveUnsignedIntent(
 					database,
 					detached,
@@ -2463,21 +3720,35 @@ class NodeIssuanceImplementation {
 									: { settlementReplacementReserve: capturedContext.settlementReplacementReserve }),
 							},
 					ordinaryRows,
-					provedRows
+					provedRows,
+					reserveMeta
 				);
 				ownedPending = prior.pendingUnsigned;
 				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, prior);
 				// Carry only this writer's exact own postimage across each COMMIT/BEGIN
 				// gap. A foreign author/control change cannot inherit the old quote.
 				retainOwnQuotePostimage(reservedChanges);
+				const commitReserveSummary = this.#prepareSummaryCommit(
+					database,
+					revReserveBefore,
+					reserveMeta.dmlChanges,
+					(state) => ({
+						objects: updateSummaryObjects(state.objects, detached.objectId, (summary) =>
+							summaryUpsertLineage(summary, detached, prior, reserveMeta.pendingByteLength)
+						),
+						...(state.outbox === undefined ? {} : { outbox: state.outbox }),
+					})
+				);
 				// A provisional ordinal is durable before any crypto. No signature or
 				// eligibility is inferred from this mechanical native intent.
 				// The gate follows SQLite's reservation: a same-process writer may land in this gap.
 				releaseWriter?.();
 				database.exec("COMMIT");
+				commitReserveSummary();
 				releaseWriter = holdNativeWriter(this.#filename);
 				beginWriteTransaction(database);
 				this.#assertAvailable();
+				const revEnterBefore = readParsedRevision(database);
 				const reserved = readNativeLineage(database, detached, "writer");
 				// A foreign SAME-intent retry may enter crypto (or consume this
 				// ordinal) in the prior writer gap. Record that uncertainty before
@@ -2494,20 +3765,41 @@ class NodeIssuanceImplementation {
 				)
 					throw issuanceRetirementRefusal("native unsigned reservation changed");
 				const enteringChanges = ownedPending.phase !== "entered" ? 2 : 0;
+				let enterDmlChanges = 0;
+				let enteredPendingBytes = 0;
 				if (ownedPending.phase !== "entered") {
 					ownedPending = { ...ownedPending, phase: "entered" };
-					configuredStatement(database, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
-						encodeCanonical(ownedPending),
-						detached.objectId,
-						detached.author
+					const encodedEntered = encodeCanonical(ownedPending);
+					enteredPendingBytes = encodedEntered.byteLength;
+					enterDmlChanges += Number(
+						configuredStatement(database, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
+							encodedEntered,
+							detached.objectId,
+							detached.author
+						).changes
 					);
-					bumpRetirement(database, detached.objectId);
+					enterDmlChanges += bumpRetirement(database, detached.objectId);
+				} else {
+					enteredPendingBytes = encodeCanonical(ownedPending).byteLength;
 				}
+				const enteredLineage: NativeLineage = { ...prior, pendingUnsigned: ownedPending };
 				if (provedRows !== undefined)
-					provedRows = ownLineageRows(provedRows, detached, { ...prior, pendingUnsigned: ownedPending });
+					provedRows = ownLineageRows(provedRows, detached, enteredLineage);
 				retainOwnQuotePostimage(enteringChanges);
+				const commitEnterSummary = this.#prepareSummaryCommit(
+					database,
+					revEnterBefore,
+					enterDmlChanges,
+					(state) => ({
+						objects: updateSummaryObjects(state.objects, detached.objectId, (summary) =>
+							summaryUpsertLineage(summary, detached, enteredLineage, enteredPendingBytes)
+						),
+						...(state.outbox === undefined ? {} : { outbox: state.outbox }),
+					})
+				);
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
+				commitEnterSummary();
 				releaseWriter = holdNativeWriter(this.#filename);
 				beginWriteTransaction(database);
 				checkQuoteCurrency();
@@ -2576,7 +3868,14 @@ class NodeIssuanceImplementation {
 				const contended = this.#writerFree("issuance write failed");
 				if (contended !== undefined) await contended;
 			}
-			return this.#commitCandidate(detached, prior, candidate, database, database !== undefined);
+			return this.#commitCandidate(
+				detached,
+				prior,
+				candidate,
+				database,
+				database !== undefined,
+				issueWriterIdentity
+			);
 		} catch (error) {
 			primaryFailed = true;
 			// A committed/inherited entered marker is uncertainty even when this
@@ -2598,10 +3897,14 @@ class NodeIssuanceImplementation {
 			if (database !== undefined) {
 				let cleanup: unknown;
 				try {
-					try {
-						database.exec("ROLLBACK");
-					} catch {
-						/* terminal may already have joined */
+					const hadOpenTx = (database as { isTransaction?: boolean }).isTransaction === true;
+					if (primaryFailed || hadOpenTx) dropConnectionSummary(database);
+					if (hadOpenTx) {
+						try {
+							database.exec("ROLLBACK");
+						} catch {
+							/* terminal may already have joined */
+						}
 					}
 					// Only this original job's knowledge that crypto NEVER entered can
 					// cancel the exact durable intent. Entered OLD remains cold debt.
@@ -2609,6 +3912,7 @@ class NodeIssuanceImplementation {
 					// marker COMMIT and this writer BEGIN. Local no-entry cannot cancel
 					// an entered marker; only the still-reserved intent is definitive.
 					if (!cryptoEntered && !inheritedEntered && ownedPending?.phase === "reserved") {
+						dropConnectionSummary(database);
 						beginWriteTransaction(database);
 						const actual = readNativeLineage(database, detached, "writer")?.pendingUnsigned;
 						if (
@@ -2800,18 +4104,20 @@ class NodeIssuanceImplementation {
 				releaseWriter = holdNativeWriter(this.#filename);
 				beginWriteTransaction(writer);
 				verifyAuthority(writer);
+				const revBatchBefore = readParsedRevision(writer);
 				const current = readNativeLineage(writer, scope, "writer");
 				inheritedEntered ||= current?.pendingUnsigned?.phase === "entered";
 				if (!current || !sameLineage(current, prior) || current.exhausted)
 					throw issuanceRetirementRefusal("native batch lineage changed");
 				const rowFacts: IssuanceRetirementRowFact[] = [];
-				const rows = retirementRows(writer, scope.objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts);
+				const rows = retirementRows(writer, scope.objectId, ISSUANCE_RETIREMENT_LIMITS, rowFacts, revBatchBefore.raw);
 				const priorControl = readRetirementControl(writer, scope.objectId);
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
 					const expectedControl = capturedContext.expectedIssuanceControlBytes;
 					const actualControl = readRetirementControlRecord(writer, scope.objectId)?.bytes ?? null;
 					if (
-						issuanceRetirementImage(rows, scope.objectId, rowFacts).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						cachedOrComputedRetirementImage(writer, scope.objectId, rows, rowFacts, revBatchBefore.raw).imageDigest !==
+							capturedContext.expectedIssuanceImageDigest ||
 						(expectedControl === null || expectedControl === undefined
 							? actualControl !== null
 							: actualControl === null || !issuanceRetirementBytesEqual(actualControl, expectedControl))
@@ -2876,28 +4182,49 @@ class NodeIssuanceImplementation {
 				for (const intent of capturedIntents)
 					if (!issuanceRetirementAllows(priorControl, scope, intent.authorSequence, intent.canonicalPreimageBytes, intent.digest))
 						throw issuanceRetirementRefusal("issued epoch is retired");
+				let batchMarkerDmlChanges = 0;
+				const encodedRequested = encodeCanonical(requested);
 				if (old === undefined || old.phase !== "entered") {
 					if (priorControl === null)
-						configuredStatement(writer, "INSERT INTO retirement_controls (object_id,record) VALUES(?,?)").run(
-							scope.objectId,
-							encodeIssuanceRetirementControl(control)
+						batchMarkerDmlChanges += Number(
+							configuredStatement(writer, "INSERT INTO retirement_controls (object_id,record) VALUES(?,?)").run(
+								scope.objectId,
+								encodeIssuanceRetirementControl(control)
+							).changes
 						);
 					if (current.present)
-						configuredStatement(writer, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
-							encodeCanonical(requested),
-							scope.objectId,
-							scope.author
+						batchMarkerDmlChanges += Number(
+							configuredStatement(writer, "UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?").run(
+								encodedRequested,
+								scope.objectId,
+								scope.author
+							).changes
 						);
 					else
-						configuredStatement(
-							writer,
-							"INSERT INTO lineages (object_id,author,next,exhausted,pending_unsigned) VALUES(?,?,?,?,?)"
-						).run(scope.objectId, scope.author, current.next, current.exhausted ? 1 : 0, encodeCanonical(requested));
-					bumpRetirement(writer, scope.objectId);
+						batchMarkerDmlChanges += Number(
+							configuredStatement(
+								writer,
+								"INSERT INTO lineages (object_id,author,next,exhausted,pending_unsigned) VALUES(?,?,?,?,?)"
+							).run(scope.objectId, scope.author, current.next, current.exhausted ? 1 : 0, encodedRequested).changes
+						);
+					batchMarkerDmlChanges += bumpRetirement(writer, scope.objectId);
 				}
+				const batchMarkedLineage: NativeLineage = { ...current, present: true, pendingUnsigned: requested };
+				const commitBatchMarkerSummary = this.#prepareSummaryCommit(
+					writer,
+					revBatchBefore,
+					batchMarkerDmlChanges,
+					(state) => ({
+						objects: updateSummaryObjects(state.objects, scope.objectId, (summary) =>
+							summaryUpsertLineage(summary, scope, batchMarkedLineage, encodedRequested.byteLength)
+						),
+						...(state.outbox === undefined ? {} : { outbox: state.outbox }),
+					})
+				);
 				marker = requested;
 				releaseWriter?.();
 				writer.exec("COMMIT"); // the batch's entered marker survives an escaped signature
+				commitBatchMarkerSummary();
 				markerCommitted = true;
 				releaseWriter = holdNativeWriter(this.#filename);
 				beginWriteTransaction(writer);
@@ -2946,7 +4273,17 @@ class NodeIssuanceImplementation {
 				const contended = this.#writerFree("issuance batch write failed");
 				if (contended !== undefined) await contended;
 			}
-			return this.#commitBatch(scope, prior, first, candidates, marker, expectedPlanRevision, database, database !== undefined);
+			return this.#commitBatch(
+				scope,
+				prior,
+				first,
+				candidates,
+				marker,
+				expectedPlanRevision,
+				database,
+				database !== undefined,
+				issueWriterIdentity
+			);
 		} catch (error) {
 			primaryFailed = true;
 			const enteredUncertainty = markerCommitted || inheritedEntered;
@@ -2963,10 +4300,14 @@ class NodeIssuanceImplementation {
 			if (database !== undefined) {
 				let cleanup: unknown;
 				try {
-					try {
-						database.exec("ROLLBACK");
-					} catch {
-						/* terminal may already have joined */
+					const hadOpenTx = (database as { isTransaction?: boolean }).isTransaction === true;
+					if (primaryFailed || hadOpenTx) dropConnectionSummary(database);
+					if (hadOpenTx) {
+						try {
+							database.exec("ROLLBACK");
+						} catch {
+							/* terminal may already have joined */
+						}
 					}
 				} catch (error) {
 					cleanup = error;
@@ -3003,14 +4344,17 @@ class NodeIssuanceImplementation {
 		marker: DurableIssuancePendingUnsignedIntent | undefined,
 		expectedPlanRevision: number | null,
 		database = this.#database,
-		alreadyBegan = false
+		alreadyBegan = false,
+		writerIdentity?: Readonly<{ dev: number; ino: number }>
 	): readonly DurableIssueCommit[] {
 		let began = alreadyBegan;
 		let committing = false;
 		let expectedPlan: SettlementPlan | null = null;
+		let expectedPlanJsonBytes = 0;
 		try {
 			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
+			const revBefore = readParsedRevision(database);
 			const current = readNativeLineage(database, scope, "writer");
 			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
 			if (marker === undefined) {
@@ -3043,23 +4387,27 @@ class NodeIssuanceImplementation {
 			if (plan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
 			if ((plan?.revision ?? null) !== expectedPlanRevision)
 				throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
+			let dmlChanges = 0;
 			if (candidates[0]!.planEffect !== undefined) {
 				if (plan === null) throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
 				if (marker !== undefined && !issuanceRetirementBytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!))
 					throw issuanceRetirementRefusal("issuance unsigned settlement source changed");
 				expectedPlan = applySettlementPlanEffects(plan, candidates);
+				const planJson = settlementPlanEntriesJson(expectedPlan!);
+				expectedPlanJsonBytes = Buffer.byteLength(planJson, "utf8");
 				const planChanges = configuredStatement(
 					database,
 					"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
 				).run(
 					expectedPlan!.revision,
 					expectedPlan!.fenceSequence,
-					settlementPlanEntriesJson(expectedPlan!),
+					planJson,
 					scope.objectId,
 					scope.author,
 					plan.revision
 				).changes;
 				if (planChanges !== 1) throw this.#latchCorruption("settlement plan effect changed an impossible row count");
+				dmlChanges += 1;
 			}
 			const after = durableLineageAfterBatch(first, candidates.length);
 			const lineageChanges = prior.present
@@ -3074,6 +4422,7 @@ class NodeIssuanceImplementation {
 						after.exhausted ? 1 : 0
 					).changes;
 			if (lineageChanges !== 1) throw this.#latchCorruption("lineage CAS changed an impossible row count");
+			dmlChanges += 1;
 			for (const candidate of candidates) {
 				const issuedChanges = configuredStatement(
 					database,
@@ -3092,16 +4441,51 @@ class NodeIssuanceImplementation {
 					"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
 				).run(scope.objectId, scope.author, candidate.authorSequence, candidate.envelope.digest, "pending").changes;
 				if (outboxChanges !== 1) throw this.#latchCorruption("outbox insert changed an impossible row count");
+				dmlChanges += 2;
 			}
 			if (expectedPlan !== null && control)
-				assertIssuanceRetirementPlanAllowed(control, expectedPlan, retirementRows(database, scope.objectId));
-			bumpRetirement(database, scope.objectId);
+				assertIssuanceRetirementPlanAllowed(control, expectedPlan, retirementRowsFull(database, scope.objectId));
+			dmlChanges += bumpRetirement(database, scope.objectId);
+			const nextLineage: NativeLineage = {
+				exhausted: after.exhausted,
+				next: after.next,
+				present: true,
+				prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+			};
+			const idleWriter = this.#idleIssueWriter;
+			const peer =
+				database !== this.#database
+					? { database: this.#database, sameFile: this.#sameMainIdentity(writerIdentity) }
+					: idleWriter === undefined
+						? undefined
+						: { database: idleWriter.database, sameFile: this.#sameMainIdentity(idleWriter) };
+			const commitSummary = this.#prepareSummaryCommit(
+				database,
+				revBefore,
+				dmlChanges,
+				(state) => ({
+					objects: updateSummaryObjects(state.objects, scope.objectId, (summary) =>
+						summaryApplyCommit(
+							summary,
+							scope,
+							nextLineage,
+							candidates,
+							expectedPlan ?? undefined,
+							expectedPlanJsonBytes
+						)
+					),
+					outbox: outboxIndexInsertCommits(state.outbox, scope, candidates),
+				}),
+				peer
+			);
 			committing = true;
 			database.exec("COMMIT");
 			began = false;
 			committing = false;
+			commitSummary();
 		} catch (error) {
 			if (began || committing) {
+				dropConnectionSummary(database);
 				try {
 					database.exec("ROLLBACK");
 				} catch {
@@ -3214,6 +4598,7 @@ class NodeIssuanceImplementation {
 		try {
 			beginWriteTransaction(this.#database);
 			began = true;
+			const revBefore = readParsedRevision(this.#database);
 			const current = readNativeLineage(this.#database, captured.scope, "writer");
 			if (current?.pendingUnsigned !== undefined)
 				throw issuanceRetirementRefusal("issuance pruning has unresolved unsigned intent");
@@ -3323,7 +4708,7 @@ class NodeIssuanceImplementation {
 			// Its whole-object census refuses any unclassified row as retryable, so it runs only
 			// after the selected prefix has latched its own corruption; still before any write.
 			assertIssuanceInheritedTargetPruningAllowed(
-				retirementRows(this.#database, captured.scope.objectId).plans,
+				retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS, undefined, revBefore.raw).plans,
 				captured.scope,
 				from,
 				captured.throughAuthorSequence
@@ -3357,12 +4742,33 @@ class NodeIssuanceImplementation {
 			if (watermarkChanges !== 1) {
 				throw this.#latchCorruption("watermark update changed an impossible row count");
 			}
-			bumpRetirement(this.#database, captured.scope.objectId);
+			const dmlChanges =
+				Number(issuedChanges) +
+				Number(outboxChanges) +
+				1 +
+				bumpRetirement(this.#database, captured.scope.objectId);
+			const idleWriter = this.#idleIssueWriter;
+			const commitSummary = this.#prepareSummaryCommit(
+				this.#database,
+				revBefore,
+				dmlChanges,
+				(state) => ({
+					objects: updateSummaryObjects(state.objects, captured.scope.objectId, (summary) =>
+						summaryPrunePrefix(summary, captured.scope, current, from, captured.throughAuthorSequence)
+					),
+					outbox: outboxIndexPrunePrefix(state.outbox, captured.scope, from, captured.throughAuthorSequence),
+				}),
+				idleWriter === undefined
+					? undefined
+					: { database: idleWriter.database, sameFile: this.#sameMainIdentity(idleWriter) }
+			);
 			this.#database.exec("COMMIT");
 			began = false;
+			commitSummary();
 			return createDurableIssuancePruningReceipt(captured, lineage, from);
 		} catch (error) {
 			if (began) {
+				dropConnectionSummary(this.#database);
 				try {
 					this.#database.exec("ROLLBACK");
 				} catch {
@@ -3378,14 +4784,17 @@ class NodeIssuanceImplementation {
 		prior: NativeLineage,
 		candidate: DurableIssueCommit,
 		database = this.#database,
-		alreadyBegan = false
+		alreadyBegan = false,
+		writerIdentity?: Readonly<{ dev: number; ino: number }>
 	): DurableIssueCommit {
 		let began = alreadyBegan;
 		let committing = false;
 		let expectedPlan: SettlementPlan | undefined;
+		let expectedPlanJsonBytes = 0;
 		try {
 			if (!alreadyBegan) beginWriteTransaction(database);
 			began = true;
+			const revBefore = readParsedRevision(database);
 			const current = readNativeLineage(database, scope, "writer");
 			assertRetirementRow(
 				database,
@@ -3416,6 +4825,7 @@ class NodeIssuanceImplementation {
 				began = false;
 				throw failure("ISSUANCE_RETRY_REQUIRED", "author sequence changed while signing");
 			}
+			let dmlChanges = 0;
 			if (candidate.planEffect !== undefined) {
 				const plan = readSettlementPlanRow(database, scope);
 				if (plan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
@@ -3427,18 +4837,21 @@ class NodeIssuanceImplementation {
 					settlementReplacementLastLogicalTime(candidate)
 				);
 				expectedPlan = updated;
+				const planJson = settlementPlanEntriesJson(updated);
+				expectedPlanJsonBytes = Buffer.byteLength(planJson, "utf8");
 				const planChanges = configuredStatement(
 					database,
 					"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
 				).run(
 					updated.revision,
 					updated.fenceSequence,
-					settlementPlanEntriesJson(updated),
+					planJson,
 					scope.objectId,
 					scope.author,
 					plan.revision
 				).changes;
 				if (planChanges !== 1) throw this.#latchCorruption("settlement plan effect changed an impossible row count");
+				dmlChanges += 1;
 			}
 			const exhausted = prior.next === Number.MAX_SAFE_INTEGER;
 			const next = exhausted ? prior.next : prior.next + 1;
@@ -3455,6 +4868,7 @@ class NodeIssuanceImplementation {
 				).run(next, exhausted ? 1 : 0, scope.objectId, scope.author, prior.next, prior.exhausted ? 1 : 0).changes;
 			}
 			if (lineageChanges !== 1) throw this.#latchCorruption("lineage CAS changed an impossible row count");
+			dmlChanges += 1;
 			const issuedChanges = configuredStatement(
 				database,
 				"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
@@ -3467,23 +4881,52 @@ class NodeIssuanceImplementation {
 				candidate.envelope.signature
 			).changes;
 			if (issuedChanges !== 1) throw this.#latchCorruption("issued insert changed an impossible row count");
+			dmlChanges += 1;
 			const outboxChanges = configuredStatement(
 				database,
 				"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
 			).run(scope.objectId, scope.author, candidate.authorSequence, candidate.envelope.digest, "pending").changes;
 			if (outboxChanges !== 1) throw this.#latchCorruption("outbox insert changed an impossible row count");
+			dmlChanges += 1;
 			if (expectedPlan !== undefined) {
 				const retired = readRetirementControl(database, scope.objectId);
 				if (retired)
-					assertIssuanceRetirementPlanAllowed(retired, expectedPlan, retirementRows(database, scope.objectId));
+					assertIssuanceRetirementPlanAllowed(retired, expectedPlan, retirementRowsFull(database, scope.objectId));
 			}
-			bumpRetirement(database, scope.objectId);
+			dmlChanges += bumpRetirement(database, scope.objectId);
+			const nextLineage: NativeLineage = {
+				exhausted,
+				next,
+				present: true,
+				prunedThroughAuthorSequence: current.prunedThroughAuthorSequence,
+			};
+			const idleWriter = this.#idleIssueWriter;
+			const peer =
+				database !== this.#database
+					? { database: this.#database, sameFile: this.#sameMainIdentity(writerIdentity) }
+					: idleWriter === undefined
+						? undefined
+						: { database: idleWriter.database, sameFile: this.#sameMainIdentity(idleWriter) };
+			const commitSummary = this.#prepareSummaryCommit(
+				database,
+				revBefore,
+				dmlChanges,
+				(state) => ({
+					objects: updateSummaryObjects(state.objects, scope.objectId, (summary) =>
+						summaryApplyCommit(summary, scope, nextLineage, [candidate], expectedPlan, expectedPlanJsonBytes)
+					),
+					outbox: outboxIndexInsertCommits(state.outbox, scope, [candidate]),
+				}),
+				peer
+			);
 			committing = true;
 			database.exec("COMMIT");
 			began = false;
 			committing = false;
+			commitSummary();
 		} catch (error) {
 			if (began || committing) {
+				dropConnectionSummary(database);
 				try {
 					database.exec("ROLLBACK");
 				} catch {
@@ -3711,6 +5154,11 @@ class NodeIssuanceImplementation {
 	}
 
 	#latchCorruption(message: string): DurableIssuanceContractError {
+		this.#censusEnrollment = undefined;
+		this.#censusCarried = undefined;
+		this.#lastCensusBytes = undefined;
+		dropConnectionSummary(this.#database);
+		dropConnectionSummary(this.#idleIssueWriter?.database);
 		this.#poison ??= Object.freeze(failure("ISSUANCE_RECOVERY_CORRUPT", message));
 		return this.#poison;
 	}

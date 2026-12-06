@@ -599,6 +599,12 @@ const proofMaterialOwners = new WeakMap<CreatorClosedRollbackProofAccounting, Re
 	/** Exact annotation view only. Raw/target/native uses forbid replacement. */
 	captureObservationOnlyMaterial(bytes: Uint8Array): Uint8Array | undefined;
 	chargeObservation(bytes: Uint8Array): boolean;
+	/**
+	 * Vertical Slice E (creator-carrier-width-and-preimage-memo.qnt): charges an observation-only
+	 * carrier by its exact canonical byte width (G22: byte-identical to chargeObservation when the
+	 * carrier is known absent from sequences and no consumer calls captureKnownMaterial).
+	 */
+	chargeObservationWidth(width: number): boolean;
 	chargeNativeReader(blob: AheBoundedActiveRead["blobs"][number]): boolean;
 	chargeSnapshotTarget(bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean;
 	/** The first entry holding exactly these bytes, or -1 (an exact scan, as charge() does). */
@@ -647,6 +653,7 @@ export function createCreatorClosedRollbackProofAccounting(
 		snapshotScopes: [] as SnapshotQuarantineScopeKey[], nativeReaderRefs: [] as GenerationRef[] }));
 	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0);
 	let unknownBytes = 0;
+	let observationWidthBytes = 0;
 	let ordinaryJournalCapture: Readonly<{runtime: object; nativeImageDigest: string; journalImageDigest?: string; preparedGeometryMatches?: true;
 		rows: readonly LiveJournalAcceptedRow[]; available(): boolean}> | undefined;
 	let ordinaryJournalCaptureBound = false;
@@ -723,11 +730,18 @@ export function createCreatorClosedRollbackProofAccounting(
 			nativeReaderRefs: Object.freeze(entry.nativeReaderRefs.map(ref => Object.freeze({...ref}))),
 		}))),
 		captureKnownResourceTotals: () => Object.freeze({
-			knownBytes: sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0),
+			knownBytes: observationWidthBytes + sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0),
 			protectedBytes: sequences.reduce((sum, entry) => sum + (entry.protected ? entry.bytes.byteLength : 0), 0),
 			unknownEncodedBytes: unknownBytes,
 		}),
 		chargeObservation: (bytes: Uint8Array): boolean => charge(bytes, false),
+		chargeObservationWidth: (width: number): boolean => {
+			if (!Number.isSafeInteger(width) || width < 0) return false;
+			if (width > maxBytes - chargedBytes) return false;
+			chargedBytes += width;
+			observationWidthBytes += width;
+			return true;
+		},
 		captureObservationOnlyMaterial: (bytes: Uint8Array): Uint8Array | undefined => {
 			const entry = sequences.find(entry => compareBytes(entry.bytes, bytes) === 0);
 			return entry !== undefined && !entry.protected && entry.snapshotScopes.length === 0 && entry.nativeReaderRefs.length === 0
@@ -790,8 +804,12 @@ export function createCreatorClosedRollbackProofAccounting(
 			// Copy ownership flags only: the live ledger and every unknown occurrence
 			// remain untouched. A future raw leaf equal to a native observation is
 			// promoted in the projection, just as charge(bytes, true) would do.
-			return projectCreatorProofMaterialByteLengths(sequences, unknownBytes, additionalKnown,
+			const projected = projectCreatorProofMaterialByteLengths(sequences, unknownBytes, additionalKnown,
 				retiredSnapshotScopes, freshNativeRefs);
+			return observationWidthBytes === 0 ? projected : Object.freeze({
+				whole: projected.whole + observationWidthBytes,
+				protected: projected.protected,
+			});
 		},
 	}));
 	return accounting;
@@ -6792,6 +6810,27 @@ interface CreatorKnownMaterialPlan {
 	readonly replaceable: readonly boolean[];
 }
 const knownMaterialPlans = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, CreatorKnownMaterialPlan>();
+/**
+ * Per-source exact canonical bytes for static observation carriers 1..5
+ * ([snapshot, ahe, floor (floorImage.state), floorImage, snapshotInventory]), computed once
+ * from the source's private detached copies and reused after lines 7015-7017 prove canonical
+ * equality with the fresh read (creator-carrier-width-and-preimage-memo.qnt).
+ */
+const seedStaticObservationCarriers = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, readonly (Uint8Array | undefined)[]>();
+function creatorSeedStaticObservationCarriers(seed: CreatorOrdinaryIssuanceSourceFacts): readonly (Uint8Array | undefined)[] {
+	const cached = seedStaticObservationCarriers.get(seed);
+	if (cached !== undefined) return cached;
+	const inventory = seed.inventoryBytes.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes ? seed.inventoryBytes.slice() : undefined;
+	const carriers = Object.freeze([
+		closedObservationCarrierBytes(seed.snapshot),
+		closedObservationCarrierBytes(seed.ahe),
+		closedObservationCarrierBytes(seed.floorImage.state),
+		closedObservationCarrierBytes(seed.floorImage),
+		inventory,
+	]);
+	seedStaticObservationCarriers.set(seed, carriers);
+	return carriers;
+}
 function creatorKnownMaterialPlan(seed: CreatorOrdinaryIssuanceSourceFacts): CreatorKnownMaterialPlan {
 	const known = knownMaterialPlans.get(seed);
 	if (known !== undefined) return known;
@@ -7204,12 +7243,72 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		signing = await signingSource;
 		const signingRows = Object.freeze(signing.readExactCanonicalRows().map(bytes => bytes.slice()));
 		for (const bytes of signingRows) requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
-		for (const bytes of creatorIssuanceMaintenanceObservationCarriers({journal: journal.value, snapshot, ahe: ahe.value,
-			floor: floorImage.state, floorImage, snapshotInventory: {scopes: inventory.scopes, owner: inventory.owner}}).map(closedObservationCarrierBytes))
-			requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
+		const replaceableJournalOmitted = replaceable !== undefined && replaceable.identity === seed.identity &&
+			closedRetirementEqual(replaceable.scope, currentScope);
+		const encodeCarrierBytes = closedObservationCarrierBytes;
+		const chargeCarrier = chargeProofObservation;
+		{
+			const useFastCarriers = typeof closedObservationCarrierWidth === "function" &&
+				typeof creatorSeedStaticObservationCarriers === "function" &&
+				typeof materialOwner.chargeObservationWidth === "function" &&
+				encodeCarrierBytes.name === "closedObservationCarrierBytes" &&
+				creatorIssuanceMaintenanceObservationCarriers.name === "creatorIssuanceMaintenanceObservationCarriers";
+			const staticCarriers = useFastCarriers ? creatorSeedStaticObservationCarriers(seed) : undefined;
+			const widthSentinel = Object.freeze({});
+			let carrierIndex = 0, journalCarrierWidth: number | undefined;
+			const closedObservationCarrierBytes = (carrier: unknown): Uint8Array | undefined => {
+				const index = carrierIndex++;
+				if (!useFastCarriers) return encodeCarrierBytes(carrier);
+				if (index === 0 && preparedCapacityOnly && replaceableJournalOmitted) {
+					const width = closedObservationCarrierWidth(carrier);
+					if (quoteStateDebug()) {
+						const exact = encodeCarrierBytes(carrier);
+						if (width === undefined ? exact !== undefined : exact === undefined || exact.byteLength !== width || materialOwner.entryIndex(exact) !== -1)
+							throw unavailable;
+					}
+					if (width === undefined) return undefined;
+					journalCarrierWidth = width;
+					return widthSentinel as unknown as Uint8Array;
+				}
+				if (index >= 1 && index <= 5 && staticCarriers !== undefined) {
+					const cached = staticCarriers[index - 1];
+					if (quoteStateDebug()) {
+						const exact = encodeCarrierBytes(carrier);
+						if (cached === undefined ? exact !== undefined : exact === undefined || compareBytes(cached, exact) !== 0)
+							throw unavailable;
+					}
+					return cached;
+				}
+				return encodeCarrierBytes(carrier);
+			};
+			const chargeProofObservation = (book: CreatorClosedRollbackProofAccounting, bytes: Uint8Array): boolean => {
+				if ((bytes as unknown) === widthSentinel) {
+					const width = journalCarrierWidth; journalCarrierWidth = undefined;
+					return width !== undefined && materialOwner.chargeObservationWidth(width);
+				}
+				return chargeCarrier(book, bytes);
+			};
+			for (const bytes of creatorIssuanceMaintenanceObservationCarriers({journal: journal.value, snapshot, ahe: ahe.value,
+				floor: floorImage.state, floorImage, snapshotInventory: {scopes: inventory.scopes, owner: inventory.owner}}).map(closedObservationCarrierBytes))
+				requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
+		}
 		for (const bytes of closedJournalNativeControlCarriers(journal.value))
 			requireLaw(chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
-		requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		const encodeWarmSourceBytes = closedWarmSourceBytes;
+		{
+			const closedWarmSourceBytes = (value: unknown): Uint8Array => {
+				if (value === nativeIssuance && issuanceProbe !== undefined) {
+					const carried = issuanceProbe.readCarriedExactBytes?.(nativeIssuance, CLOSED_RETIREMENT_BYTES);
+					if (carried === "exceeded") requireLaw(false, "proof-budget-exceeded");
+					if (carried !== undefined) {
+						requireLaw(carried.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes, "proof-budget-exceeded");
+						return carried;
+					}
+				}
+				return encodeWarmSourceBytes(value);
+			};
+			requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		}
 		const replacedRuntimeCensusObservation = deferredRuntimeCensusObservation !== undefined &&
 			creatorOrdinaryRuntimeCensusHasFreshReplacement(seed, runtime, nativeIssuance, journalCorrespondence.currentRows)
 			? deferredRuntimeCensusObservation : undefined;
@@ -11413,6 +11512,46 @@ function closedObservationCarrierBytes(value: unknown): Uint8Array | undefined {
 			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")) return undefined;
 		throw error;
 	}
+}
+/** Exact canonical byte width under CLOSED_RETIREMENT_BYTES, or undefined past the byte cap (G22). */
+function closedObservationCarrierWidth(value: unknown): number | undefined {
+	try { return closedRetirementWidth(value); }
+	catch (error) {
+		if (error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")) return undefined;
+		throw error;
+	}
+}
+/**
+ * Test seam for exact observation carrier width accounting (Vertical Slice E, rows 309-312).
+ * @param value - Value to measure under CLOSED_RETIREMENT_BYTES.
+ * @returns Exact canonical width or undefined past the cap.
+ */
+export function closedObservationCarrierWidthForTest(value: unknown): number | undefined {
+	return closedObservationCarrierWidth(value);
+}
+/**
+ * Test seam for width-only observation charging on a proof accounting book (Vertical Slice E).
+ * @param accounting - Proof accounting book created by createCreatorClosedRollbackProofAccounting.
+ * @param width - Exact canonical byte width to charge.
+ * @returns Charge result together with resource totals and byte-length projection.
+ */
+export function chargeObservationWidthForTest(
+	accounting: CreatorClosedRollbackProofAccounting,
+	width: number
+): Readonly<{
+	ok: boolean;
+	totals: Readonly<{ knownBytes: number; protectedBytes: number; unknownEncodedBytes: number }>;
+	projected: Readonly<{ whole: number; protected: number }>;
+}> {
+	const owner = proofMaterialOwners.get(accounting);
+	if (owner === undefined) throw new TypeError("proof material owner unavailable");
+	const ok = owner.chargeObservationWidth(width);
+	return Object.freeze({
+		ok,
+		totals: owner.captureKnownResourceTotals(),
+		projected: owner.projectByteLengths([]),
+	});
 }
 /** compareBytes(closedRetirementBytes(left), closedRetirementBytes(right)) === 0: the same verdict and refusals,
  * without encoding two plain-data values only to compare them. */

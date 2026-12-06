@@ -14937,6 +14937,283 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-census-bytes-carry.qnt",
+			"modules": [
+				{
+					"main": "issuanceCensusBytesCarry",
+					"step": "step",
+					"tests": [
+						"fixSameAndCrossHoldCarryTest",
+						"fixCommitAndReopenInvalidateTest",
+						"fixMutationRefusedTest",
+						"fixOverCapRefusedTest",
+						"fixPendingVerifyOnceTest",
+						"fullViolatesBoundsTest",
+						"staleCarrierBytesViolatesSoundTest",
+						"missedRowMutationViolatesSoundTest",
+						"underChargedWidthViolatesCapTest",
+						"unverifiedPendingBytesViolatesPendingTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"witnesses": [
+								"reachedCarriedHit",
+								"reachedCrossHoldHit",
+								"reachedMutationRefused",
+								"reachedOverCapRefused",
+								"reachedPendingHit",
+								"reachedPendingInvalidRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"encodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"pendingVerificationsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCarrierBytes",
+							"invariants": [
+								"censusBytesSound"
+							],
+							"samples": 3000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedRowMutation",
+							"invariants": [
+								"probeSound",
+								"censusBytesSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargedWidth",
+							"invariants": [
+								"widthCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnverifiedPendingBytes",
+							"invariants": [
+								"pendingLineageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-incremental-row-summary.qnt",
+			"modules": [
+				{
+					"main": "issuanceIncrementalRowSummary",
+					"step": "step",
+					"tests": [
+						"fixSteadyIssueAndReadO1Test",
+						"fixMultiAuthorSortedOrderTest",
+						"fixForeignCommitInvalidatesTest",
+						"fixRollbackInvalidatesTest",
+						"fixReopenInvalidatesTest",
+						"fixPruneAndWritePlanTest",
+						"fullViolatesScansBoundedTest",
+						"missForeignWriteViolatesExactTest",
+						"keepSummaryAfterRollbackViolatesExactTest",
+						"skipUpdateOnOwnCommitViolatesExactTest",
+						"wrongRowOrderViolatesExactTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"scansBounded"
+							],
+							"witnesses": [
+								"reachedHitM",
+								"reachedHitW",
+								"reachedForeignFallback",
+								"reachedRollbackFallback",
+								"reachedReopenFallback",
+								"reachedPrune",
+								"reachedMultiAuthorInsert"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"scansBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissForeignWrite",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepSummaryAfterRollback",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipUpdateOnOwnCommit",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initWrongRowOrder",
+							"invariants": [
+								"rowsExact"
+							],
+							"samples": 5000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"scansBounded"
+							],
+							"maxSteps": 6,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-carrier-width-and-preimage-memo.qnt",
+			"modules": [
+				{
+					"main": "creatorCarrierWidthAndPreimageMemo",
+					"step": "step",
+					"tests": [
+						"fixCarrierWidthZeroEncodesTest",
+						"fixCarrierOverCapAndBudgetRefusedTest",
+						"fixPreimageMemoAndMutationTest",
+						"fixPreimageMutationAndMalformedTest",
+						"fullViolatesBoundsTest",
+						"underChargeCarrierWidthViolatesSoundTest",
+						"skipMaxBytesCapViolatesCapTest",
+						"stalePreimageCapacityViolatesSoundTest",
+						"cacheMalformedPreimageViolatesSoundTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"witnesses": [
+								"reachedWidthChargeHit",
+								"reachedCarrierOverCapRefused",
+								"reachedProofBudgetRefused",
+								"reachedPreimageMemoHit",
+								"reachedPreimageMutationMiss",
+								"reachedMalformedRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"carrierEncodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"preimageDecodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargeCarrierWidth",
+							"invariants": [
+								"carrierAccountingSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipMaxBytesCap",
+							"invariants": [
+								"carrierCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStalePreimageCapacity",
+							"invariants": [
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCacheMalformedPreimage",
+							"invariants": [
+								"noMalformedCached",
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }
