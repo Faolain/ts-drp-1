@@ -620,6 +620,75 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/background-host-turn-unclamped.qnt",
+			"modules": [
+				{
+					"main": "backgroundHostTurnUnclamped",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 24,
+							"witnesses": [
+								"reachedHostInStep",
+								"reachedQuietStep"
+							],
+							"claim": "decision row 285 (the fix): a background walk's host turn is the next unclamped host task; ready host callbacks still run between any two slices, the thread never idles inside a step, and a local move waiting for the step waits for the step's work plus the host work only"
+						},
+						{
+							"kind": "hold",
+							"init": "initClamped",
+							"invariants": [
+								"hostServed",
+								"stepWork"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initClamped",
+							"invariants": [
+								"noIdleInStep"
+							],
+							"maxSteps": 24,
+							"claim": "PREFIX (cand/int7-c11 054876fe0): every turn is setTimeout(0), clamped to 1 ms on Node, so a turn with nothing else ready idles and a local move waiting for the step waits that idle time too"
+						},
+						{
+							"kind": "violate",
+							"init": "initClamped",
+							"invariants": [
+								"waitBound"
+							],
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "initMicrotask",
+							"invariants": [
+								"hostServed"
+							],
+							"maxSteps": 24,
+							"claim": "mutant: the turn continues in a microtask, so a ready timer or transport callback waits behind the walk's later slices"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/batch-prefix-commit.qnt",
 			"modules": [
 				{
