@@ -19,12 +19,12 @@
 		"tests/protocol-v3-equivocation-0o.test.ts",
 		"tests/fixtures/phase-0o-v3/equivocation-contract.json"
 	],
-	"checkerSha256": "99077789ba33c3ab074d860332a71d67cacefc1ffd2c3e86f852176c15e81a57",
+	"checkerSha256": "73022154b7b32105c694732e75365ce43efd660a133db123c728e7c49eec403d",
 	"artifactSha256": {
 		"packages/protocol-v3/supplements/equivocation-digest-identity-v1/equivocation-digest-identity.qnt": "653d5f4c459a3380744ee155b21985dfa005144a09e43fafec425ca0a99cee2d",
 		"packages/protocol-v3/supplements/equivocation-digest-identity-v1/profile.json": "542a28c5d858d346a61d08da0b89ecc1ce3526ecf923f237b3e2e53ac9877fb6",
 		"packages/protocol-v3/supplements/equivocation-digest-identity-v1/spec.md": "44ea9cb169db2e9c0628fda1bd7b25c6519c0e7fdcca9c6436fe14d482026abb",
-		".github/workflows/protocol-v3-equivocation-digest-identity.yml": "e4ea99b91077baa0d4578fbea15107cd0103d989a283fb01c4dc95acefdf2c0a",
+		".github/workflows/protocol-v3-equivocation-digest-identity.yml": "b5afc175ef4a2713f59dbc46c17c121966f247c84a3236b68d176477a4142bc0",
 		"tests/protocol-v3-equivocation-0o.test.ts": "84e320d30732bdabeef8fe77473c2543ba3aa94e063fcf8512eaa214c9815d75",
 		"tests/fixtures/phase-0o-v3/equivocation-contract.json": "d4063a6c008dba96c1b8428779b91c1fb838d8e8d40ba3cce2b23db89615d642"
 	}
