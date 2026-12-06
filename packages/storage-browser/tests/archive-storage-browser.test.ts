@@ -1,27 +1,32 @@
 import "fake-indexeddb/auto";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	type ArchiveLimits,
+	type ArchiveRecord,
+	type ClosedArchiveSourceRecord,
+	type ClosedEpochArchive,
 	CompactMerkleAccumulator,
+	createVerifiedArchivePager,
 	deriveClosedEpochArchiveAppend,
 	EMPTY_MERKLE_ROOT,
-	produceClosedEpochArchive,
-	verifyInclusion,
-	type ArchiveLimits,
-	type ClosedArchiveSourceRecord,
 	type EpochVertex,
+	produceClosedEpochArchive,
+	type UntrustedArchivePageSource,
+	verifyInclusion,
 } from "@ts-drp/compaction";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
-	digestBlob,
+	type ArchiveAppendCapacityBound,
 	type ArchiveAppendDeclaration,
 	type ArchiveArtifactRef,
 	type ArchiveCapacityDeclaration,
 	type ArchiveIndexPosition,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
+	digestBlob,
 } from "@ts-drp/storage";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -30,7 +35,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createNodeArchiveStorage } from "../../storage-node/src/archive.js";
-import * as storageBrowserRoot from "../src/index.js";
+import { createBrowserArchiveStorage } from "../src/index.js";
 
 const CAPACITY: ArchiveStorageCapacity = {
 	maxArtifactBytes: 4096,
@@ -62,22 +67,6 @@ const blobHash = (bytes: Uint8Array): string => {
 	if (!result.ok) throw new Error("invalid fixture bytes");
 	return result.value;
 };
-
-type BrowserArchiveFactory = (options: Readonly<{
-	databaseName: string;
-	initialization: "create" | "reopen";
-	objectId: string;
-	pinnedGenesisAnchorDigest: string;
-	capacity: ArchiveStorageCapacity;
-}>) => Promise<ArchiveStorage>;
-
-function getBrowserArchiveFactory(): BrowserArchiveFactory {
-	const factory = Reflect.get(storageBrowserRoot, "createBrowserArchiveStorage") as BrowserArchiveFactory | undefined;
-	if (typeof factory !== "function") {
-		throw new Error("createBrowserArchiveStorage is not exported from @ts-drp/storage-browser");
-	}
-	return factory;
-}
 
 const openStores: ArchiveStorage[] = [];
 const tempDirs: string[] = [];
@@ -123,8 +112,7 @@ async function openBrowserArchive(
 	objectId = OBJECT_ID,
 	pinnedGenesisAnchorDigest = GENESIS
 ): Promise<ArchiveStorage> {
-	const factory = getBrowserArchiveFactory();
-	const store = await factory({
+	const store = await createBrowserArchiveStorage({
 		databaseName,
 		initialization,
 		objectId,
@@ -215,7 +203,11 @@ function buildMechanicalAppend(
 			digest: blobHash(leaf),
 			byteLength: leaf.byteLength,
 		};
-		artifacts.push({ ref: chunkRef, bytes: payload }, { ref: segmentRef, bytes: descriptor }, { ref: entryRef, bytes: leaf });
+		artifacts.push(
+			{ ref: chunkRef, bytes: payload },
+			{ ref: segmentRef, bytes: descriptor },
+			{ ref: entryRef, bytes: leaf }
+		);
 		entries.push(entryRef);
 		accumulator.append(leaf);
 	}
@@ -237,7 +229,7 @@ function buildCapacityDeclaration(
 	plan: ReturnType<typeof buildMechanicalAppend>,
 	continuation = plan
 ): ArchiveCapacityDeclaration {
-	const bound = (source: ReturnType<typeof buildMechanicalAppend>) => ({
+	const bound = (source: ReturnType<typeof buildMechanicalAppend>): ArchiveAppendCapacityBound => ({
 		artifactBytes: source.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0),
 		artifactCount: source.artifacts.length,
 		indexEntries: source.declaration.indexEntries.length,
@@ -271,7 +263,7 @@ async function produceEpochFixture(
 	epoch: number,
 	previousHistorySnapshot = new CompactMerkleAccumulator().snapshot(),
 	archiveRoot = hex(EMPTY_MERKLE_ROOT)
-) {
+): Promise<ClosedEpochArchive> {
 	const previous = CompactMerkleAccumulator.fromSnapshot(previousHistorySnapshot);
 	const anchorBytes = encodeCanonical({
 		kind: "drp-epoch-anchor",
@@ -322,8 +314,10 @@ async function produceEpochFixture(
 			operation,
 		});
 		const vertexDigest = hex(digestReceivedVertexPreimage(exactCanonicalPreimageBytes));
+		const keyPair = keys[index];
+		if (keyPair === undefined) throw new Error("missing fixture key pair");
 		const detachedSignature = new Uint8Array(
-			sign(null, digestReceivedVertexPreimage(exactCanonicalPreimageBytes), keys[index]!.privateKey)
+			sign(null, digestReceivedVertexPreimage(exactCanonicalPreimageBytes), keyPair.privateKey)
 		);
 		vertices.set(vertexDigest, {
 			kind: "drp-vertex",
@@ -431,7 +425,9 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 		const promise = await browser.reserveCapacity(buildCapacityDeclaration(plan));
 
 		const begun = await browser.beginAppend(plan.declaration);
-		await browser.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0]! });
+		const firstArtifact = plan.artifacts[0];
+		if (firstArtifact === undefined) throw new Error("missing first artifact");
+		await browser.writeArtifact({ intentDigest: begun.intentDigest, ...firstArtifact });
 		const partialStatus = await browser.inspect();
 		await expect(browser.prepareAppend(begun.intentDigest)).rejects.toThrow(/MISSING/);
 
@@ -462,8 +458,13 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 		expect(await browser.prepareAppend(begun.intentDigest)).toEqual(prepared);
 		const committed = await browser.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: initial });
 		expect(committed).toEqual(prepared.target);
-		expect(await browser.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: initial })).toEqual(committed);
-		expect(await browser.beginAppend(plan.declaration)).toEqual({ intentDigest: begun.intentDigest, phase: "committed" });
+		expect(await browser.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: initial })).toEqual(
+			committed
+		);
+		expect(await browser.beginAppend(plan.declaration)).toEqual({
+			intentDigest: begun.intentDigest,
+			phase: "committed",
+		});
 
 		await browser.close();
 		browser = await openBrowserArchive(dbName, "reopen");
@@ -540,9 +541,10 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 
 		// Tamper with a stored artifact's bytes directly in IndexedDB -> read & next append fail closed
 		const rawDb = await idbRequest(indexedDB.open(dbName));
-		const lastArtifact = plan.artifacts[plan.artifacts.length - 1]!;
+		const lastArtifact = plan.artifacts[plan.artifacts.length - 1];
+		if (lastArtifact === undefined) throw new Error("missing last artifact");
 		const tamperedBytes = new Uint8Array(lastArtifact.bytes);
-		tamperedBytes[0]! ^= 0xff;
+		tamperedBytes[0] = (tamperedBytes[0] ?? 0) ^ 0xff;
 		const tamperTx = rawDb.transaction(["archive_artifacts"], "readwrite", { durability: "strict" });
 		const store = tamperTx.objectStore("archive_artifacts");
 		const existing = (await idbRequest(store.get(lastArtifact.ref.digest))) as Record<string, unknown>;
@@ -583,10 +585,12 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 		const begun = await browser.beginAppend(plan.declaration);
 
 		// Mutate caller's Uint8Array right after calling writeArtifact -> stored bytes must stay intact
-		const mutable = new Uint8Array(plan.artifacts[0]!.bytes);
+		const firstArtifact = plan.artifacts[0];
+		if (firstArtifact === undefined) throw new Error("missing first artifact");
+		const mutable = new Uint8Array(firstArtifact.bytes);
 		const writePromise = browser.writeArtifact({
 			intentDigest: begun.intentDigest,
-			ref: plan.artifacts[0]!.ref,
+			ref: firstArtifact.ref,
 			bytes: mutable,
 		});
 		mutable.fill(0);
@@ -596,14 +600,134 @@ describe("Phase 7a.1 Browser IndexedDB ArchiveStorage", () => {
 			await browser.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 		}
 		await browser.prepareAppend(begun.intentDigest);
-		const committed = await browser.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: first.position });
+		const committed = await browser.commitPreparedAppend({
+			intentDigest: begun.intentDigest,
+			expected: first.position,
+		});
 
 		const read = await browser.acquireRead(committed);
-		expect(await read.readArtifact(plan.artifacts[0]!.ref)).toEqual(plan.artifacts[0]!.bytes);
+		expect(await read.readArtifact(firstArtifact.ref)).toEqual(firstArtifact.bytes);
 		await expect(browser.acquireRead(committed)).rejects.toThrow(/CAPACITY|BUSY/);
 		await read.release();
 		await expect(read.check()).rejects.toThrow(/REVOKED/);
 		await browser.close();
 		await expect(browser.inspect()).rejects.toThrow(/CLOSED/);
+	});
+
+	it("integrates browser IndexedDB ArchiveStorage with createVerifiedArchivePager for Merkle-verified demand paging and hot overlay", async () => {
+		const dbName = freshDbName("pager-integration");
+		const browser = await openBrowserArchive(dbName, "create");
+		const archive = await produceEpochFixture(0);
+		const plan = await deriveClosedEpochArchiveAppend({
+			archive,
+			expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+			previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+			previousEndOrdinal: -1,
+			limits: ARCHIVE_LIMITS,
+		});
+		const initial = (await browser.inspect()).position;
+		const declaration: ArchiveAppendDeclaration = {
+			objectId: archive.objectId,
+			pinnedGenesisAnchorDigest: GENESIS,
+			sourceEpoch: archive.epoch,
+			sourceAnchorDigest: archive.sourceAnchorDigest,
+			sourceCloseSetRoot: archive.closeSetRoot,
+			expected: initial,
+			targetRoot: plan.binding.targetArchiveIndexRoot,
+			artifacts: plan.artifacts.map((item) => item.ref),
+			indexEntries: plan.indexEntries,
+		};
+		const begun = await browser.beginAppend(declaration);
+		for (const artifact of plan.artifacts) {
+			await browser.writeArtifact({ intentDigest: begun.intentDigest, ref: artifact.ref, bytes: artifact.bytes });
+		}
+		await browser.prepareAppend(begun.intentDigest);
+		const committed = await browser.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: initial });
+
+		const source: UntrustedArchivePageSource = {
+			fetchLeafPage: async ({ leafIndex }) => {
+				const read = await browser.acquireRead(committed);
+				try {
+					const entries = await read.readIndexPage({
+						afterLeafIndex: leafIndex === 0 ? null : leafIndex - 1,
+						limit: 1,
+					});
+					const leaf = entries[0];
+					if (leaf === undefined || leaf.leafIndex !== leafIndex) {
+						return { status: "unavailable" };
+					}
+					const decodedEntry = decodeCanonical(leaf.exactCanonicalEntryBytes) as { segmentDigest: string };
+					const descriptorRef = await read.lookupArtifact(decodedEntry.segmentDigest);
+					const descriptorBytes = await read.readArtifact(descriptorRef);
+					const decodedDescriptor = decodeCanonical(descriptorBytes) as {
+						chunks: readonly { digest: string }[];
+					};
+					const chunks = new Map<string, Uint8Array>();
+					let chunkBytesTotal = 0;
+					for (const chunkInfo of decodedDescriptor.chunks) {
+						const chunkRef = await read.lookupArtifact(chunkInfo.digest);
+						const chunkBytes = await read.readArtifact(chunkRef);
+						chunks.set(chunkInfo.digest, chunkBytes);
+						chunkBytesTotal += chunkBytes.byteLength;
+					}
+					return {
+						status: "ok",
+						page: {
+							exactCanonicalEntryBytes: leaf.exactCanonicalEntryBytes,
+							proof: leaf.proof,
+							exactCanonicalDescriptorBytes: descriptorBytes,
+							chunks,
+						},
+						transferredBytes:
+							leaf.exactCanonicalEntryBytes.byteLength +
+							leaf.proof.auditPath.length * 32 +
+							descriptorBytes.byteLength +
+							chunkBytesTotal,
+					};
+				} finally {
+					await read.release();
+				}
+			},
+		};
+
+		const pager = createVerifiedArchivePager<string>({
+			objectId: archive.objectId,
+			maxCachePages: 1,
+			limits: ARCHIVE_LIMITS,
+			source,
+			extract: (record: ArchiveRecord) => {
+				const vertex = decodeCanonical(record.exactCanonicalPreimageBytes) as { operation: { text: string } };
+				return { key: record.vertexDigest, value: vertex.operation.text };
+			},
+		});
+		const boot = pager.bootstrap({
+			objectId: archive.objectId,
+			epoch: 1,
+			archiveIndexRoot: committed.root,
+			archiveIndexSize: committed.size,
+			lastArchivedOrdinal: committed.lastOrdinal,
+		});
+		expect(boot.ok).toBe(true);
+
+		const leaf0 = await pager.getPage(0);
+		expect(leaf0.ok).toBe(true);
+		if (leaf0.ok) {
+			expect(leaf0.items).toHaveLength(1);
+			const firstItem = leaf0.items[0];
+			if (firstItem === undefined) throw new Error("expected first item");
+			expect(firstItem).toMatchObject({ status: "original", value: "epoch 0 msg 0" });
+			pager.applyOverlay({ kind: "edit", key: firstItem.key, value: "edited in hot window", version: 1 });
+			const leaf0Edited = await pager.getPage(0);
+			expect(leaf0Edited.ok).toBe(true);
+			if (leaf0Edited.ok) {
+				expect(leaf0Edited.fromCache).toBe(true);
+				expect(leaf0Edited.items[0]).toMatchObject({ status: "edited", value: "edited in hot window" });
+			}
+		}
+
+		const leaf1 = await pager.getPage(1);
+		expect(leaf1.ok).toBe(true);
+		expect(pager.inspect().cachedPageCount).toBe(1);
+		expect(pager.inspect().cachedLeafIndices).toEqual([1]);
 	});
 });

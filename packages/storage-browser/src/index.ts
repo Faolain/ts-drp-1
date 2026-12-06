@@ -5,6 +5,7 @@ export {
 	type BrowserRoomHeadAuthority,
 	type BrowserRoomHeadOptions,
 } from "./room-head.js";
+export { createBrowserArchiveStorage, type BrowserArchiveStorageOptions } from "./archive.js";
 export type { NativeReadReservationPort } from "./internal/native-read-reservation.js";
 export {
 	type BrowserAheDurableStore,

@@ -1,22 +1,29 @@
-import { generateKeyPairSync, sign } from "node:crypto";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
 	appendArchiveIndex,
-	produceClosedEpochArchive,
 	type ArchiveLimits,
 	type ArchiveRecord,
 	type ArchiveSegment,
 	type ClosedArchiveSourceRecord,
+	produceClosedEpochArchive,
 } from "../src/archive.js";
-import * as compactionRoot from "../src/index.js";
 import { buildMerkleTree, CompactMerkleAccumulator, EMPTY_MERKLE_ROOT, inclusionProof } from "../src/ct-merkle.js";
 import { deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
+import {
+	applyArchiveOverlayMutation,
+	createVerifiedArchivePager,
+	fetchVerifiedArchivePage,
+	resolveArchivedPageWithOverlay,
+	type UntrustedArchivePageFetchResult,
+	verifyColdJoinPin,
+} from "../src/index.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -46,27 +53,16 @@ interface BuiltEpochChain {
 	readonly totalArchiveBytes: number;
 	readonly allMessages: readonly Readonly<{ ordinal: number; vertexDigest: string; message: ChatMessageValue }>[];
 	readonly pageSource: {
-		fetchLeafPage: (input: Readonly<{
-			objectId: string;
-			archiveIndexRoot: string;
-			archiveIndexSize: number;
-			leafIndex: number;
-		}>) => Promise<
-			| Readonly<{
-					status: "ok";
-					page: Readonly<{
-						exactCanonicalEntryBytes: Uint8Array;
-						proof: ReturnType<typeof inclusionProof>;
-						exactCanonicalDescriptorBytes: Uint8Array;
-						chunks: ReadonlyMap<string, Uint8Array>;
-					}>;
-					transferredBytes: number;
-			  }>
-			| Readonly<{ status: "unavailable"; reason?: string }>
-			| Readonly<{ status: "uncommitted"; reason?: string }>
-		>;
-		fetchCount: () => number;
-		fetchedLeaves: () => readonly number[];
+		fetchLeafPage(
+			input: Readonly<{
+				objectId: string;
+				archiveIndexRoot: string;
+				archiveIndexSize: number;
+				leafIndex: number;
+			}>
+		): Promise<UntrustedArchivePageFetchResult>;
+		fetchCount(): number;
+		fetchedLeaves(): readonly number[];
 	};
 }
 
@@ -182,11 +178,15 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 		const historyCommitment = await deriveCloseSetHistoryCommitment(close);
 		historySnapshot = historyCommitment.historySnapshot;
 
-		let previousLastEntry: { exactCanonicalEntryBytes: Uint8Array; proof: ReturnType<typeof inclusionProof> } | undefined;
+		let previousLastEntry:
+			| { exactCanonicalEntryBytes: Uint8Array; proof: ReturnType<typeof inclusionProof> }
+			| undefined;
 		if (allLeaves.length > 0) {
 			const priorTree = await buildMerkleTree(allLeaves);
+			const lastLeaf = allLeaves[allLeaves.length - 1];
+			if (lastLeaf === undefined) throw new Error("expected non-empty leaves");
 			previousLastEntry = {
-				exactCanonicalEntryBytes: allLeaves[allLeaves.length - 1]!,
+				exactCanonicalEntryBytes: lastLeaf,
 				proof: inclusionProof(priorTree, allLeaves.length - 1),
 			};
 		}
@@ -203,7 +203,9 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 		archiveSnapshot = appended.snapshot;
 		allSegments.push(...archived.segments);
 		allLeaves.push(...archived.segments.map((segment) => segment.exactCanonicalIndexEntryBytes));
-		previousEndOrdinal = archived.segments[archived.segments.length - 1]!.endOrdinal;
+		const lastSegment = archived.segments[archived.segments.length - 1];
+		if (lastSegment === undefined) throw new Error("expected archived segment");
+		previousEndOrdinal = lastSegment.endOrdinal;
 	}
 
 	const finalTree = await buildMerkleTree(allLeaves);
@@ -218,18 +220,16 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 	}
 
 	const fetchedLeaves: number[] = [];
-	const pageSource = {
-		fetchLeafPage: async (input: Readonly<{
-			objectId: string;
-			archiveIndexRoot: string;
-			archiveIndexSize: number;
-			leafIndex: number;
-		}>) => {
+	const pageSource: BuiltEpochChain["pageSource"] = {
+		fetchLeafPage: (input): Promise<UntrustedArchivePageFetchResult> => {
 			if (input.leafIndex >= allSegments.length) {
-				return { status: "uncommitted" as const, reason: "leaf beyond committed tree" };
+				return Promise.resolve({ status: "uncommitted" as const, reason: "leaf beyond committed tree" });
 			}
 			fetchedLeaves.push(input.leafIndex);
-			const segment = allSegments[input.leafIndex]!;
+			const segment = allSegments[input.leafIndex];
+			if (segment === undefined) {
+				return Promise.resolve({ status: "unavailable" as const, reason: "missing segment" });
+			}
 			const proof = inclusionProof(finalTree, input.leafIndex);
 			const chunks = new Map(segment.chunks.map((chunk) => [chunk.digest, chunk.bytes]));
 			const transferredBytes =
@@ -237,7 +237,7 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 				proof.auditPath.length * 32 +
 				segment.exactCanonicalDescriptorBytes.byteLength +
 				segment.chunks.reduce((sum, chunk) => sum + chunk.bytes.byteLength, 0);
-			return {
+			return Promise.resolve({
 				status: "ok" as const,
 				page: {
 					exactCanonicalEntryBytes: segment.exactCanonicalIndexEntryBytes,
@@ -246,10 +246,10 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 					chunks,
 				},
 				transferredBytes,
-			};
+			});
 		},
-		fetchCount: () => fetchedLeaves.length,
-		fetchedLeaves: () => [...fetchedLeaves],
+		fetchCount: (): number => fetchedLeaves.length,
+		fetchedLeaves: (): readonly number[] => [...fetchedLeaves],
 	};
 
 	return {
@@ -264,44 +264,8 @@ async function buildMultiEpochArchiveChain(epochCount: number, messagesPerEpoch 
 	};
 }
 
-function getPagingExports() {
-	const verifyColdJoinPin = Reflect.get(compactionRoot, "verifyColdJoinPin") as (input: unknown) => unknown;
-	const fetchVerifiedArchivePage = Reflect.get(compactionRoot, "fetchVerifiedArchivePage") as (
-		input: unknown
-	) => Promise<unknown>;
-	const applyArchiveOverlayMutation = Reflect.get(compactionRoot, "applyArchiveOverlayMutation") as (
-		state: unknown,
-		mutation: unknown
-	) => unknown;
-	const resolveArchivedPageWithOverlay = Reflect.get(compactionRoot, "resolveArchivedPageWithOverlay") as (
-		input: unknown
-	) => unknown;
-	const createVerifiedArchivePager = Reflect.get(compactionRoot, "createVerifiedArchivePager") as (
-		options: unknown
-	) => unknown;
-	for (const [name, fn] of [
-		["verifyColdJoinPin", verifyColdJoinPin],
-		["fetchVerifiedArchivePage", fetchVerifiedArchivePage],
-		["applyArchiveOverlayMutation", applyArchiveOverlayMutation],
-		["resolveArchivedPageWithOverlay", resolveArchivedPageWithOverlay],
-		["createVerifiedArchivePager", createVerifiedArchivePager],
-	] as const) {
-		if (typeof fn !== "function") {
-			throw new Error(`${name} is not exported from @ts-drp/compaction`);
-		}
-	}
-	return {
-		verifyColdJoinPin,
-		fetchVerifiedArchivePage,
-		applyArchiveOverlayMutation,
-		resolveArchivedPageWithOverlay,
-		createVerifiedArchivePager,
-	};
-}
-
 describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Hot Overlay", () => {
 	it("enforces monotonic cold-join bootstrap pin (G6/G24) and refuses stale/lowered or equivocated roots", () => {
-		const { verifyColdJoinPin } = getPagingExports();
 		const root5 = "a".repeat(64);
 		const root10 = "b".repeat(64);
 		const equivocatedRoot10 = "c".repeat(64);
@@ -350,8 +314,9 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 				lastArchivedOrdinal: 39,
 			},
 			floor: floor0,
-		}) as { ok: true; nextFloor: Record<string, unknown> };
+		});
 		expect(accepted10.ok).toBe(true);
+		if (!accepted10.ok) throw new Error("expected pin 10 to succeed");
 		expect(accepted10.nextFloor).toMatchObject({ minEpoch: 10, minArchiveIndexSize: 20 });
 
 		// Rollback back to epoch 5 after accepting epoch 10 -> refused
@@ -398,7 +363,6 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 	});
 
 	it("rejects tampered, wrong-root, and withheld segments and distinguishes CERTIFIED_UNAVAILABLE from ARCHIVE_UNCOMMITTED", async () => {
-		const { fetchVerifiedArchivePage } = getPagingExports();
 		const chain = await buildMultiEpochArchiveChain(4, 2);
 		const pin = {
 			objectId: OBJECT_ID,
@@ -409,15 +373,37 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 		};
 
 		// Valid leaf fetch succeeds
-		const okResult = (await fetchVerifiedArchivePage({
+		const okResult = await fetchVerifiedArchivePage({
 			pin,
 			leafIndex: 1,
 			source: chain.pageSource,
 			limits: LIMITS,
-		})) as { ok: true; page: { leafIndex: number; records: readonly ArchiveRecord[] } };
+		});
 		expect(okResult.ok).toBe(true);
+		if (!okResult.ok) throw new Error("expected valid leaf 1 fetch");
 		expect(okResult.page.leafIndex).toBe(1);
 		expect(okResult.page.records).toHaveLength(2);
+
+		// Pure overlay functions also apply deterministically and never resurrect tombstones
+		let pureOverlay = applyArchiveOverlayMutation<ChatMessageValue>(new Map(), {
+			kind: "edit",
+			key: "msg-e0-m0",
+			value: { id: "msg-e0-m0", text: "pure edit", epoch: 0 },
+			version: 1,
+		});
+		pureOverlay = applyArchiveOverlayMutation(pureOverlay, { kind: "tombstone", key: "msg-e0-m1", version: 1 });
+		pureOverlay = applyArchiveOverlayMutation(pureOverlay, {
+			kind: "edit",
+			key: "msg-e0-m1",
+			value: { id: "msg-e0-m1", text: "cannot resurrect", epoch: 0 },
+			version: 100,
+		});
+		const resolvedPure = resolveArchivedPageWithOverlay({
+			page: okResult.page,
+			overlay: pureOverlay,
+			extract: extractChatMessage,
+		});
+		expect(resolvedPure).toHaveLength(2);
 
 		// Uncommitted leaf (>= archiveIndexSize) -> ARCHIVE_UNCOMMITTED (zero network fetches)
 		const fetchesBefore = chain.pageSource.fetchCount();
@@ -432,7 +418,8 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Missing/withheld certified segment -> CERTIFIED_UNAVAILABLE (never forges empty history)
 		const unavailableSource = {
-			fetchLeafPage: async () => ({ status: "unavailable" as const, reason: "mirror churn" }),
+			fetchLeafPage: (): Promise<UntrustedArchivePageFetchResult> =>
+				Promise.resolve({ status: "unavailable" as const, reason: "mirror churn" }),
 		};
 		expect(
 			await fetchVerifiedArchivePage({ pin, leafIndex: 0, source: unavailableSource, limits: LIMITS })
@@ -440,7 +427,8 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Hostile mirror falsely claiming "uncommitted" for a certified leaf -> CERTIFIED_UNAVAILABLE
 		const lyingUncommittedSource = {
-			fetchLeafPage: async () => ({ status: "uncommitted" as const, reason: "withheld" }),
+			fetchLeafPage: (): Promise<UntrustedArchivePageFetchResult> =>
+				Promise.resolve({ status: "uncommitted" as const, reason: "withheld" }),
 		};
 		expect(
 			await fetchVerifiedArchivePage({ pin, leafIndex: 0, source: lyingUncommittedSource, limits: LIMITS })
@@ -458,18 +446,20 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Tampered chunk bytes -> ARCHIVE_PROOF_INVALID
 		const tamperedChunkSource = {
-			fetchLeafPage: async (input: Readonly<{
-				objectId: string;
-				archiveIndexRoot: string;
-				archiveIndexSize: number;
-				leafIndex: number;
-			}>) => {
+			fetchLeafPage: async (
+				input: Readonly<{
+					objectId: string;
+					archiveIndexRoot: string;
+					archiveIndexSize: number;
+					leafIndex: number;
+				}>
+			): Promise<UntrustedArchivePageFetchResult> => {
 				const genuine = await chain.pageSource.fetchLeafPage(input);
 				if (genuine.status !== "ok") return genuine;
 				const tamperedChunks = new Map(genuine.page.chunks);
 				const firstEntry = tamperedChunks.entries().next().value as [string, Uint8Array];
 				const mutated = new Uint8Array(firstEntry[1]);
-				mutated[0]! ^= 0xff;
+				mutated[0] = (mutated[0] ?? 0) ^ 0xff;
 				tamperedChunks.set(firstEntry[0], mutated);
 				return {
 					...genuine,
@@ -483,12 +473,15 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Substituted leaf index / proof mismatch -> ARCHIVE_PROOF_INVALID
 		const substitutedLeafSource = {
-			fetchLeafPage: async (input: Readonly<{
-				objectId: string;
-				archiveIndexRoot: string;
-				archiveIndexSize: number;
-				leafIndex: number;
-			}>) => chain.pageSource.fetchLeafPage({ ...input, leafIndex: input.leafIndex + 1 }),
+			fetchLeafPage: (
+				input: Readonly<{
+					objectId: string;
+					archiveIndexRoot: string;
+					archiveIndexSize: number;
+					leafIndex: number;
+				}>
+			): Promise<UntrustedArchivePageFetchResult> =>
+				chain.pageSource.fetchLeafPage({ ...input, leafIndex: input.leafIndex + 1 }),
 		};
 		expect(
 			await fetchVerifiedArchivePage({ pin, leafIndex: 0, source: substitutedLeafSource, limits: LIMITS })
@@ -496,45 +489,19 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 	});
 
 	it("cold-joins a 60-epoch pruned archive in O(hot + requestedPages) bytes with strictly bounded LRU cache and 100% edit/tombstone overlay equivalence vs full replay", async () => {
-		const { createVerifiedArchivePager } = getPagingExports();
 		// 60 closed epochs * 4 messages/epoch = 240 archived messages across 120 segments!
 		const chain = await buildMultiEpochArchiveChain(60, 4);
 		expect(chain.archiveIndexSize).toBe(120);
 		expect(chain.allMessages).toHaveLength(240);
 
 		const MAX_CACHE_PAGES = 3;
-		const pager = createVerifiedArchivePager({
+		const pager = createVerifiedArchivePager<ChatMessageValue>({
 			objectId: OBJECT_ID,
 			maxCachePages: MAX_CACHE_PAGES,
 			limits: LIMITS,
 			source: chain.pageSource,
 			extract: extractChatMessage,
-		}) as {
-			bootstrap: (pin: unknown) => { ok: boolean; code?: string };
-			applyOverlay: (mutation: unknown) => void;
-			getPage: (leafIndex: number) => Promise<{
-				ok: boolean;
-				fromCache?: boolean;
-				code?: string;
-				items?: readonly Readonly<{
-					ordinal: number;
-					key: string;
-					status: "original" | "edited" | "tombstoned";
-					value?: ChatMessageValue;
-				}>[];
-			}>;
-			inspect: () => {
-				bootstrapped: boolean;
-				cachedPageCount: number;
-				cachedLeafIndices: readonly number[];
-				maxCachePages: number;
-				totalRequests: number;
-				downloadedPages: number;
-				cacheHits: number;
-				rejectedBadPages: number;
-				transferredBytes: number;
-			};
-		};
+		});
 
 		// Before bootstrap: zero pages downloaded, getPage refuses
 		expect(pager.inspect().downloadedPages).toBe(0);
@@ -561,16 +528,41 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 		const overlayOps = [
 			// Edit an epoch-0 message, then edit it again with higher version, then try stale lower version
 			{ kind: "edit" as const, key: "msg-e0-m0", value: { id: "msg-e0-m0", text: "v1 edit", epoch: 0 }, version: 1 },
-			{ kind: "edit" as const, key: "msg-e0-m0", value: { id: "msg-e0-m0", text: "v2 final edit", epoch: 0 }, version: 2 },
-			{ kind: "edit" as const, key: "msg-e0-m0", value: { id: "msg-e0-m0", text: "stale v1 ignored", epoch: 0 }, version: 1 },
+			{
+				kind: "edit" as const,
+				key: "msg-e0-m0",
+				value: { id: "msg-e0-m0", text: "v2 final edit", epoch: 0 },
+				version: 2,
+			},
+			{
+				kind: "edit" as const,
+				key: "msg-e0-m0",
+				value: { id: "msg-e0-m0", text: "stale v1 ignored", epoch: 0 },
+				version: 1,
+			},
 			// Tombstone an epoch-0 message, then attempt a higher-version edit (tombstone MUST NEVER resurrect!)
 			{ kind: "tombstone" as const, key: "msg-e0-m1", version: 1 },
-			{ kind: "edit" as const, key: "msg-e0-m1", value: { id: "msg-e0-m1", text: "resurrected?", epoch: 0 }, version: 99 },
+			{
+				kind: "edit" as const,
+				key: "msg-e0-m1",
+				value: { id: "msg-e0-m1", text: "resurrected?", epoch: 0 },
+				version: 99,
+			},
 			// Edit then tombstone an epoch-30 message
-			{ kind: "edit" as const, key: "msg-e30-m0", value: { id: "msg-e30-m0", text: "before delete", epoch: 30 }, version: 1 },
+			{
+				kind: "edit" as const,
+				key: "msg-e30-m0",
+				value: { id: "msg-e30-m0", text: "before delete", epoch: 30 },
+				version: 1,
+			},
 			{ kind: "tombstone" as const, key: "msg-e30-m0", version: 2 },
 			// Edit an epoch-59 message
-			{ kind: "edit" as const, key: "msg-e59-m3", value: { id: "msg-e59-m3", text: "recent edit", epoch: 59 }, version: 5 },
+			{
+				kind: "edit" as const,
+				key: "msg-e59-m3",
+				value: { id: "msg-e59-m3", text: "recent edit", epoch: 59 },
+				version: 5,
+			},
 		];
 		for (const op of overlayOps) {
 			pager.applyOverlay(op);
@@ -585,7 +577,7 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 		const p0 = await pager.getPage(0);
 		const p60 = await pager.getPage(60);
 		const p119 = await pager.getPage(119);
-		expect(p0.ok && p60.ok && p119.ok).toBe(true);
+		if (!p0.ok || !p60.ok || !p119.ok) throw new Error("expected verified pages 0, 60, 119");
 		expect(p0.fromCache).toBe(false);
 		expect(p60.fromCache).toBe(false);
 		expect(p119.fromCache).toBe(false);
@@ -599,13 +591,14 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Verify 100% overlay equivalence vs full replay on every item of the 3 paged segments
 		for (const res of [p0, p60, p119]) {
-			for (const item of res.items ?? []) {
-				const expected = fullReplay.get(item.key)!;
+			for (const item of res.items) {
+				const expected = fullReplay.get(item.key);
+				if (expected === undefined) throw new Error(`missing oracle entry for ${item.key}`);
 				expect(item.status).toBe(expected.status);
 				if (expected.status === "tombstoned") {
 					expect("value" in item).toBe(false);
-				} else {
-					expect(item.value?.text).toBe(expected.text);
+				} else if (item.status !== "tombstoned") {
+					expect(item.value.text).toBe(expected.text);
 				}
 			}
 		}
@@ -613,7 +606,7 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 		// Cache hit on leaf 0 promotes it to MRU (zero network fetches!)
 		const p0Hit = await pager.getPage(0);
 		expect(p0Hit.ok).toBe(true);
-		expect(p0Hit.fromCache).toBe(true);
+		if (p0Hit.ok) expect(p0Hit.fromCache).toBe(true);
 		expect(chain.pageSource.fetchCount()).toBe(3);
 		expect(pager.inspect().cacheHits).toBe(1);
 
@@ -625,8 +618,9 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 			version: 3,
 		});
 		const p0Live = await pager.getPage(0);
+		if (!p0Live.ok) throw new Error("expected cached page 0");
 		expect(p0Live.fromCache).toBe(true);
-		expect(p0Live.items?.[0]).toMatchObject({
+		expect(p0Live.items[0]).toMatchObject({
 			key: "msg-e0-m0",
 			status: "edited",
 			value: { text: "v3 live overlay edit" },
@@ -634,7 +628,7 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 
 		// Load leaf 10 -> LRU evicts leaf 60 (since leaf 0 was touched most recently!), cache stays strictly <= 3!
 		const p10 = await pager.getPage(10);
-		expect(p10.ok).toBe(true);
+		if (!p10.ok) throw new Error("expected page 10");
 		expect(p10.fromCache).toBe(false);
 		expect(pager.inspect().cachedPageCount).toBe(MAX_CACHE_PAGES);
 		expect(pager.inspect().cachedLeafIndices).toEqual([119, 0, 10]);
@@ -647,4 +641,53 @@ describe("Phase 7a.2 Verified Demand-Paging, Cold-Join Anti-Rollback Pin, and Ho
 		}
 		expect(pager.inspect().downloadedPages).toBe(pager.inspect().totalRequests);
 	}, 30_000);
+
+	it("never admits tampered pages into cache or view and tracks rejectedBadPages (G5)", async () => {
+		const chain = await buildMultiEpochArchiveChain(2, 2);
+		let tamperNext = true;
+		const hostileSource = {
+			fetchLeafPage: async (
+				input: Readonly<{
+					objectId: string;
+					archiveIndexRoot: string;
+					archiveIndexSize: number;
+					leafIndex: number;
+				}>
+			): Promise<UntrustedArchivePageFetchResult> => {
+				const res = await chain.pageSource.fetchLeafPage(input);
+				if (res.status !== "ok" || !tamperNext) return res;
+				tamperNext = false;
+				const mutated = new Uint8Array(res.page.exactCanonicalDescriptorBytes);
+				mutated[0] = (mutated[0] ?? 0) ^ 1;
+				return { ...res, page: { ...res.page, exactCanonicalDescriptorBytes: mutated } };
+			},
+		};
+		const pager = createVerifiedArchivePager<ChatMessageValue>({
+			objectId: OBJECT_ID,
+			maxCachePages: 2,
+			limits: LIMITS,
+			source: hostileSource,
+			extract: extractChatMessage,
+		});
+		expect(
+			pager.bootstrap({
+				objectId: OBJECT_ID,
+				epoch: 2,
+				archiveIndexRoot: chain.archiveIndexRoot,
+				archiveIndexSize: chain.archiveIndexSize,
+				lastArchivedOrdinal: chain.lastArchivedOrdinal,
+			}).ok
+		).toBe(true);
+
+		const bad = await pager.getPage(0);
+		expect(bad).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
+		expect(pager.inspect().cachedPageCount).toBe(0);
+		expect(pager.inspect().downloadedPages).toBe(0);
+		expect(pager.inspect().rejectedBadPages).toBe(1);
+
+		const good = await pager.getPage(0);
+		expect(good.ok).toBe(true);
+		expect(pager.inspect().cachedPageCount).toBe(1);
+		expect(pager.inspect().downloadedPages).toBe(1);
+	});
 });

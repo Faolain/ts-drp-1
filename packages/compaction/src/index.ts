@@ -29,6 +29,32 @@ export type {
 	ClosedEpochArchive,
 	ClosedEpochArchiveAppend,
 } from "./archive.js";
+export {
+	verifyColdJoinPin,
+	fetchVerifiedArchivePage,
+	applyArchiveOverlayMutation,
+	resolveArchivedPageWithOverlay,
+	createVerifiedArchivePager,
+} from "./archive-paging.js";
+export type {
+	ColdJoinArchivePin,
+	ColdJoinPinFloor,
+	ColdJoinPinErrorCode,
+	ColdJoinPinResult,
+	UntrustedArchivePageResponse,
+	UntrustedArchivePageFetchResult,
+	UntrustedArchivePageSource,
+	VerifiedArchivePage,
+	VerifiedArchivePageErrorCode,
+	VerifiedArchivePageResult,
+	ArchiveOverlayEntry,
+	ArchiveOverlayMutation,
+	ResolvedArchivedItem,
+	VerifiedArchivePagerOptions,
+	VerifiedArchivePageViewResult,
+	VerifiedArchivePagerStats,
+	VerifiedArchivePager,
+} from "./archive-paging.js";
 export { deriveCloseSetHistoryCommitment } from "./history-commitment.js";
 export type {
 	AccumulatorSnapshot,
