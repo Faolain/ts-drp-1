@@ -3,7 +3,15 @@ import { existsSync } from "node:fs";
 import { defineConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
+import { DurationShardSequencer } from "./scripts/vitest-shard-sequencer.mjs";
+
 const __dirname = import.meta.dirname;
+// The Test Packages workflow runs this suite as a matrix of shards: each job sets TEST_SHARD=<index>/<count>
+// and writes a blob report that carries its test results and its part of the coverage. The workflow's coverage
+// job merges every shard's blob (`vitest --merge-reports`) and checks the whole-suite coverage threshold once,
+// as a single run did. Unset, the suite runs whole with Vitest's default reporters.
+const testShard = process.env.TEST_SHARD || undefined;
+const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
 
 const config = defineConfig({
 	plugins: [{
@@ -157,6 +165,10 @@ const config = defineConfig({
 	test: {
 		// Compiled `.js` beside a `.ts` would run instead of it inside bundled fixtures.
 		globalSetup: ["./scripts/check-shadowed-sources.mjs"],
+		shard: testShard,
+		reporters: testShard === undefined ? [] : shardReporters,
+		// Shards are packed by measured file duration, and every run starts its longest files first.
+		sequence: { sequencer: DurationShardSequencer },
 		// `docs/` carries vendored review bundles that ship their own `node:test`
 		// suites. Vitest cannot run them, and globbing them turns the repo suite red
 		// for reasons unrelated to `packages/`.
@@ -243,6 +255,8 @@ const config = defineConfig({
 			include: ["packages/**/*.{ts,tsx}"],
 			exclude: ["**/node_modules/**", "**/__tests__/**", "**/tests/**", "**/proto/**", "**/dist/**", "**/version.ts"],
 			thresholds: { lines: 70 },
+			// One shard's coverage is only part of the suite's: the merge run checks the threshold above.
+			...(testShard === undefined ? {} : { thresholds: {} }),
 		},
 		testTimeout: 10000,
 	},
