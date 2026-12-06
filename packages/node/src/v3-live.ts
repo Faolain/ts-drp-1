@@ -7772,7 +7772,14 @@ function aliasCreatorSuccessorHandle(rawHandle: object, wrapper: object): boolea
 }
 
 function deactivateRegistration(registration: V3PlaneRegistration): boolean {
-	clearWriteBehindTimers(registration);
+	if (registration.writeBehindIdleTimer !== undefined) {
+		clearTimeout(registration.writeBehindIdleTimer);
+		registration.writeBehindIdleTimer = undefined;
+	}
+	if (registration.writeBehindMaxAgeTimer !== undefined) {
+		clearTimeout(registration.writeBehindMaxAgeTimer);
+		registration.writeBehindMaxAgeTimer = undefined;
+	}
 	registration.active = false;
 	registration.vertexFacts.release();
 	registration.roomRetentionLedger?.release();

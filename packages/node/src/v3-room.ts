@@ -11395,13 +11395,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				]);
 			}
 			if (rebound !== undefined && !rebound.ok) return await failCloseRebind();
-			activeHandle = replacement;
 			if (
 				input.application.writeBehindOperationActions !== undefined &&
 				input.application.writeBehindOperationActions.length > 0
 			) {
-				bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+				bindV3PlaneWriteBehindPolicy(replacement, input.application.writeBehindOperationActions);
 			}
+			activeHandle = replacement;
 			replacementOwned = false;
 			successorProjectionAuthority = authority;
 			creatorCloseHandle = rebound?.ok ? rebound.handle : undefined;
