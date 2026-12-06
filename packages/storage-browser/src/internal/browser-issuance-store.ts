@@ -886,13 +886,19 @@ async function browserRetirementRows(
 		});
 		return output;
 	};
-	return {
-		lineages: await collect("lineages", (raw) => {
-			if (typeof raw !== "object" || raw === null) return undefined;
-			const scope = { objectId, author: Reflect.get(raw, "author") as string };
-			if (!isValidDurableScopeField(scope.author)) return undefined;
-			const l = copyNativeLineage(raw, scope);
-			if (!l) return undefined;
+	const issued = await collect("issuedRecords", copyNativeIssued);
+	const outbox = await collect("issuanceOutbox", copyNativeOutbox);
+	const plans = await collect("settlementPlans", (raw) => {
+		if (typeof raw !== "object" || raw === null) return undefined;
+		return copyNativeSettlementPlan(raw, { objectId, author: Reflect.get(raw, "author") as string });
+	});
+	const lineages = await collect("lineages", (raw) => {
+		if (typeof raw !== "object" || raw === null) return undefined;
+		const scope = { objectId, author: Reflect.get(raw, "author") as string };
+		if (!isValidDurableScopeField(scope.author)) return undefined;
+		const l = copyNativeLineage(raw, scope);
+		if (!l) return undefined;
+		if (l.sequenceBlock === undefined) {
 			return {
 				...scope,
 				exhausted: l.exhausted,
@@ -900,14 +906,30 @@ async function browserRetirementRows(
 				prunedThroughAuthorSequence: l.prunedThroughAuthorSequence,
 				...(l.pendingUnsigned === undefined ? {} : { pendingUnsigned: l.pendingUnsigned }),
 			};
-		}),
-		issued: await collect("issuedRecords", copyNativeIssued),
-		outbox: await collect("issuanceOutbox", copyNativeOutbox),
-		plans: await collect("settlementPlans", (raw) => {
-			if (typeof raw !== "object" || raw === null) return undefined;
-			return copyNativeSettlementPlan(raw, { objectId, author: Reflect.get(raw, "author") as string });
-		}),
-	};
+		}
+		const minSeq = l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1;
+		let gapCount = 0;
+		for (const g of l.sequenceBlock.gaps) {
+			const lo = Math.max(g.from, minSeq);
+			const hi = Math.min(g.to, l.sequenceBlock.issuedThrough);
+			if (lo < hi) {
+				const present = issued.filter(
+					(row) => row.author === scope.author && row.authorSequence >= lo && row.authorSequence < hi
+				).length;
+				gapCount += hi - lo - present;
+			}
+		}
+		return {
+			...scope,
+			exhausted: l.exhausted,
+			next: l.next,
+			prunedThroughAuthorSequence: l.prunedThroughAuthorSequence,
+			...(l.pendingUnsigned === undefined ? {} : { pendingUnsigned: l.pendingUnsigned }),
+			sequenceBlockIssuedThrough: l.sequenceBlock.issuedThrough,
+			...(gapCount === 0 ? {} : { sequenceBlockGapCount: gapCount }),
+		};
+	});
+	return { lineages, issued, outbox, plans };
 }
 
 /**

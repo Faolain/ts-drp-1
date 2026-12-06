@@ -111,8 +111,14 @@ export interface DurableIssuanceRetirementImage {
 }
 export interface IssuanceRetirementRows {
 	readonly lineages: readonly Readonly<
-		DurableIssueScope & { next: number; exhausted: boolean; prunedThroughAuthorSequence: number | null;
-			pendingUnsigned?: DurableIssuancePendingUnsignedIntent }
+		DurableIssueScope & {
+			next: number;
+			exhausted: boolean;
+			prunedThroughAuthorSequence: number | null;
+			pendingUnsigned?: DurableIssuancePendingUnsignedIntent;
+			sequenceBlockIssuedThrough?: number;
+			sequenceBlockGapCount?: number;
+		}
 	>[];
 	readonly issued: readonly Readonly<
 		DurableIssueScope & {
@@ -3356,8 +3362,24 @@ function classifyIssuanceRetirementRows(
 		}
 		const issued = rows.issued.filter((r) => r.author === l.author),
 			outbox = rows.outbox.filter((r) => r.author === l.author);
+		const effectiveNext = l.sequenceBlockIssuedThrough ?? l.next;
+		const gapCount = l.sequenceBlockGapCount ?? 0;
+		if (
+			l.sequenceBlockIssuedThrough !== undefined &&
+			(!Number.isSafeInteger(l.sequenceBlockIssuedThrough) ||
+				l.sequenceBlockIssuedThrough < 0 ||
+				l.sequenceBlockIssuedThrough > l.next)
+		) {
+			throw issuanceRetirementRefusal("issuance retirement sequence block watermark invalid");
+		}
+		if (l.sequenceBlockGapCount !== undefined && (!Number.isSafeInteger(gapCount) || gapCount < 0)) {
+			throw issuanceRetirementRefusal("issuance retirement sequence block gap count invalid");
+		}
 		const count =
-			l.next + (l.exhausted ? 1 : 0) - (l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1);
+			effectiveNext +
+			(l.exhausted ? 1 : 0) -
+			(l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1) -
+			gapCount;
 		if (count !== issued.length || outbox.length !== issued.length)
 			throw issuanceRetirementRefusal("issuance retirement has incomplete lineage");
 	}

@@ -1219,7 +1219,8 @@ function retirementRows(
 			const key = `${table}\0${String(record.author)}\0${String(record.author_sequence ?? "")}`;
 			const columns = Object.keys(record).join("\0");
 			const values = Object.values(record);
-			const prior = remembered?.get(key);
+			const skipMemo = table === "lineages" && isV7SequenceBlockStore(database);
+			const prior = skipMemo ? undefined : remembered?.get(key);
 			let fact =
 				prior !== undefined &&
 				prior.columns === columns &&
@@ -1247,16 +1248,45 @@ function retirementRows(
 	const rows = {
 		lineages: collect("lineages", (raw) => {
 			const r = copyLineageRow(raw);
-			return (
-				r && {
+			if (!r) return undefined;
+			const scope = { author: r.author, objectId: r.objectId };
+			const sbLineage = readSequenceBlockLineage(database, scope);
+			if (sbLineage === null) {
+				return {
 					author: r.author,
 					objectId: r.objectId,
 					next: r.next,
 					exhausted: r.exhausted,
 					prunedThroughAuthorSequence: r.prunedThroughAuthorSequence,
 					...(r.pendingUnsigned === undefined ? {} : { pendingUnsigned: r.pendingUnsigned }),
+				};
+			}
+			const gaps = readSequenceBlockGaps(database, scope);
+			const minSeq = r.prunedThroughAuthorSequence === null ? 0 : r.prunedThroughAuthorSequence + 1;
+			let gapCount = 0;
+			for (const g of gaps) {
+				const lo = Math.max(g.from, minSeq);
+				const hi = Math.min(g.to, sbLineage.issuedThrough);
+				if (lo < hi) {
+					const present = (
+						configuredStatement(
+							database,
+							"SELECT count(*) AS n FROM issued_records WHERE object_id=? AND author=? AND author_sequence >= ? AND author_sequence < ?"
+						).get(r.objectId, r.author, lo, hi) as { n: number }
+					).n;
+					gapCount += hi - lo - present;
 				}
-			);
+			}
+			return {
+				author: r.author,
+				objectId: r.objectId,
+				next: r.next,
+				exhausted: r.exhausted,
+				prunedThroughAuthorSequence: r.prunedThroughAuthorSequence,
+				...(r.pendingUnsigned === undefined ? {} : { pendingUnsigned: r.pendingUnsigned }),
+				sequenceBlockIssuedThrough: sbLineage.issuedThrough,
+				...(gapCount === 0 ? {} : { sequenceBlockGapCount: gapCount }),
+			};
 		}),
 		issued: collect("issued_records", copyIssuedRow),
 		outbox: collect("issuance_outbox", copyOutboxRow),
