@@ -1,14 +1,29 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type, jsdoc/require-jsdoc -- Plain JavaScript CLI runner for Phase 6c-r / R10 64-writer continuous endurance gate. */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { D110A_ABSOLUTE_LIMIT_BYTES, D110A_SLOPE_LIMIT_BYTES } from "../../tests/fixtures/phase-6c/retained-heap-contract.ts";
+import { partitionWriterIndices, runR10ShardedCoordinator } from "./r10-sharded-runtime.mjs";
+import {
+	D110A_ABSOLUTE_LIMIT_BYTES,
+	D110A_SLOPE_LIMIT_BYTES,
+} from "../../tests/fixtures/phase-6c/retained-heap-contract.ts";
 import { workspacePackageImportHook } from "../../tests/fixtures/shared/workspace-package-subprocess.mjs";
+
+export { partitionWriterIndices };
 
 // Phase 6c-r / Slice 10 (R10): Genuine 64-active-writer continuous same-room endurance harness.
 // Exercises a single production V3 Grid room with 64 distinct Ed25519 writer identities on native
@@ -28,6 +43,9 @@ export const R10_ORDINARY_PROOF_LIMIT_BYTES = 1_310_720; // 1.25 MiB
 export const R10_ACCEPTANCE_SLOPE_LIMIT_BYTES = D110A_SLOPE_LIMIT_BYTES; // 165,161 bytes/epoch
 export const R10_CI_SLOPE_LIMIT_BYTES = 2 * 1024 * 1024; // 2 MiB/epoch for short (<64) CI windows
 export const R10_RESTART_EVERY_DEFAULT = 10;
+export const R10_DEFAULT_WRITER_SHARDS = 7;
+export const R10_MODES = Object.freeze(["single", "sharded"]);
+export const R10_STORAGE_LAYOUTS = Object.freeze(["legacy", "room-database"]);
 
 const BYTES_PER_MIB = 1024 * 1024;
 const REPOSITORY_ROOT = resolve(import.meta.dirname, "../..");
@@ -126,12 +144,9 @@ export function r10SemanticDigest(epochs) {
 	return hash.digest("hex");
 }
 
-/**
- * Validates one complete R10 64-writer same-room endurance report without trusting precomputed
- * slopes or pass booleans. Never relaxes the 512 MB heap ceiling, 4 MiB maintenanceProofBytes cap,
- * or 64-writer / convergence invariants.
- * @param report - Detached worker result.
- */
+// Validates one complete R10 64-writer same-room endurance report without trusting precomputed
+// slopes or pass booleans. Never relaxes the 512 MB heap ceiling, 4 MiB maintenanceProofBytes cap,
+// or 64-writer / convergence invariants.
 export function evaluateR10Report(report) {
 	if (report === null || typeof report !== "object") throw new TypeError("R10_REPORT_INVALID");
 	const {
@@ -365,11 +380,9 @@ function createLoopbackNetworkNode(peerId, publishMessage) {
 	};
 }
 
-/**
- * Leak-free in-process loopback bridge for genuine SnapshotChunkProtocolPort streams.
- * Retains zero historical frames across epochs so 100-transition × 63-writer runs measure
- * product retention rather than test-harness frame buffers.
- */
+// Leak-free in-process loopback bridge for genuine SnapshotChunkProtocolPort streams.
+// Retains zero historical frames across epochs so 100-transition × 63-writer runs measure
+// product retention rather than test-harness frame buffers.
 function createLoopbackSnapshotBridge(creatorPeerId, peerIds) {
 	let serverHandler;
 	const createServerPort = () => ({
@@ -464,7 +477,20 @@ function parseConfig() {
 	const restartEvery = Number(flagValue("restart-every") ?? process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const outPath = flagValue("out") ?? process.env.R10_OUT;
 	const verbose = argv.includes("--verbose") || process.env.R10_VERBOSE === "1";
-	const installConcurrency = Number(flagValue("install-concurrency") ?? process.env.R10_INSTALL_CONCURRENCY ?? 4);
+	const mode = flagValue("mode") ?? process.env.R10_MODE ?? "single";
+	const defaultInstallConcurrency = mode === "sharded" ? 2 : 4;
+	const installConcurrency = Number(
+		flagValue("install-concurrency") ?? process.env.R10_INSTALL_CONCURRENCY ?? defaultInstallConcurrency
+	);
+	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const storageLayout = flagValue("storage-layout") ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
+	const relayHost = flagValue("relay-host") ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
+	const relayPort = Number(flagValue("relay-port") ?? process.env.R10_RELAY_PORT ?? 0);
+	const remoteHostsRaw = flagValue("remote-hosts") ?? process.env.R10_REMOTE_HOSTS ?? "";
+	const remoteHosts = remoteHostsRaw
+		.split(",")
+		.map((entry) => entry.trim())
+		.filter((entry) => entry.length > 0);
 	if (!Number.isSafeInteger(targetEpochs) || targetEpochs < 4) {
 		throw new TypeError(`R10_EPOCHS_INVALID:${String(targetEpochs)}`);
 	}
@@ -474,7 +500,31 @@ function parseConfig() {
 	if (!Number.isSafeInteger(installConcurrency) || installConcurrency < 1 || installConcurrency > 64) {
 		throw new TypeError(`R10_INSTALL_CONCURRENCY_INVALID:${String(installConcurrency)}`);
 	}
-	return Object.freeze({ installConcurrency, outPath, restartEvery, targetEpochs, verbose });
+	if (!R10_MODES.includes(mode)) {
+		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
+	}
+	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > R10_WRITERS - 1) {
+		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
+	}
+	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
+		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
+	}
+	if (!Number.isSafeInteger(relayPort) || relayPort < 0 || relayPort > 65535) {
+		throw new TypeError(`R10_RELAY_PORT_INVALID:${String(relayPort)}`);
+	}
+	return Object.freeze({
+		installConcurrency,
+		mode,
+		outPath,
+		relayHost,
+		relayPort,
+		remoteHosts: Object.freeze(remoteHosts),
+		restartEvery,
+		storageLayout,
+		targetEpochs,
+		verbose,
+		writerShards,
+	});
 }
 
 async function runPool(items, concurrency, task) {
@@ -491,18 +541,17 @@ async function runPool(items, concurrency, task) {
 async function runWorker() {
 	const config = parseConfig();
 	const startedAt = performance.now();
+	const cpuStart = process.cpuUsage();
 
 	/* eslint-disable import/no-unresolved -- Worker resolves built workspace subpaths via workspacePackageImportHook. */
 	const { ed25519 } = await import("@noble/curves/ed25519.js");
 	const { decodeCanonical, encodeCanonical, hashDomain } = await import("@ts-drp/canonical");
 	const { createRecoverableFinalitySigner } = await import("@ts-drp/keychain/finality");
-	const {
-		createV3RoomCreatorInviteMaterial,
-		createV3RoomSession,
-		waitForV3RoomStartupForDiagnostics,
-	} = await import("@ts-drp/node/v3-room");
+	const { createV3RoomCreatorInviteMaterial, createV3RoomSession, waitForV3RoomStartupForDiagnostics } = await import(
+		"@ts-drp/node/v3-room"
+	);
 	const { createNodeRoomHeadAuthority } = await import("@ts-drp/storage-node/room-head");
-	const { createNodeV3RoomStorageHost } = await import("@ts-drp/storage-node/v3-room-host");
+	const storageNodeHostModule = await import("@ts-drp/storage-node/v3-room-host");
 	const { V3Envelope } = await import("@ts-drp/types");
 	/* eslint-enable import/no-unresolved */
 	const esbuild = await import("esbuild");
@@ -589,9 +638,7 @@ async function runWorker() {
 		});
 	});
 	const creatorId = required(identities[0]);
-	const roster = Object.freeze(
-		identities.map(({ author, peerId }, order) => Object.freeze({ author, order, peerId }))
-	);
+	const roster = Object.freeze(identities.map(({ author, peerId }, order) => Object.freeze({ author, order, peerId })));
 
 	const exactCanonicalLatchedAclBytes = encodeCanonical({
 		epoch: 0,
@@ -717,14 +764,22 @@ async function runWorker() {
 	const openPeer = async (identity, reopen) => {
 		const directory = peerDir(identity.index);
 		mkdirSync(directory, { recursive: true });
-		const storageHost = createNodeV3RoomStorageHost({
-			directory,
-			// Match tests/fixtures/track-m-apps/app-long-room.ts:265-266: non-creator writers only
-			// initialize their signing store upon their first successor reopen, so use "reopen" only
-			// for store files that already exist and "create" for newly touched store families.
-			initialization: ({ family, name }) =>
-				reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create",
-		});
+		const initialization = ({ family, name }) =>
+			reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create";
+		let storageHost;
+		if (config.storageLayout === "legacy") {
+			storageHost = storageNodeHostModule.createNodeV3RoomStorageHost({ directory, initialization });
+		} else if (typeof storageNodeHostModule.createNodeRoomDatabaseStorageHost === "function") {
+			storageHost = storageNodeHostModule.createNodeRoomDatabaseStorageHost({ directory, initialization });
+		} else if (storageNodeHostModule.NODE_V3_ROOM_DATABASE_STORAGE_LAYOUT === true) {
+			storageHost = storageNodeHostModule.createNodeV3RoomStorageHost({
+				directory,
+				initialization,
+				storageLayout: "room-database",
+			});
+		} else {
+			throw new TypeError(`R10_STORAGE_LAYOUT_UNAVAILABLE:${config.storageLayout}`);
+		}
 		const floor = createNodeRoomHeadAuthority({
 			filename: join(directory, "room-head.sqlite"),
 			initialization: { kind: reopen ? "reopen" : "create" },
@@ -807,6 +862,9 @@ async function runWorker() {
 	const exportLatenciesMs = [];
 	const lullLatenciesMs = [];
 	const installWaveLatenciesMs = [];
+	const writerInstallLatenciesMs = [];
+	const writerLullLatenciesMs = [];
+	const writerReopenLatenciesMs = [];
 	const eventLoopP99Ms = [];
 	const epochRecords = [];
 	const samples = [];
@@ -822,6 +880,7 @@ async function runWorker() {
 	const eld = monitorEventLoopDelay({ resolution: 10 });
 	eld.enable();
 
+	let cleanupFailure;
 	try {
 		// Open creator first so its ingress handler is ready for all 63 writers' genesis startup.
 		peers.push(await openPeer(creatorId, false));
@@ -872,7 +931,12 @@ async function runWorker() {
 			for (let index = 0; index < R10_WRITERS; index += 1) {
 				const expected = blockFor(index, epoch);
 				const actual = decodedWorld.blocks.find((entry) => entry.id === expected.id);
-				if (actual === undefined || actual.x !== expected.x || actual.y !== expected.y || actual.kind !== expected.kind) {
+				if (
+					actual === undefined ||
+					actual.x !== expected.x ||
+					actual.y !== expected.y ||
+					actual.kind !== expected.kind
+				) {
 					throw new TypeError(`R10_WORLD_BLOCK_MISMATCH:epoch=${epoch}:writer=${index}`);
 				}
 			}
@@ -929,7 +993,8 @@ async function runWorker() {
 							() => false,
 							() => true
 						);
-						if (!rejected) throw new TypeError(`R10_PENDING_PUBLICATION_MUST_REJECT:epoch=${epoch}:writer=${writerIndex}`);
+						if (!rejected)
+							throw new TypeError(`R10_PENDING_PUBLICATION_MUST_REJECT:epoch=${epoch}:writer=${writerIndex}`);
 					} else {
 						await issuePromise;
 					}
@@ -1037,9 +1102,13 @@ async function runWorker() {
 						await peer.room.confirmCurrent(currencyStatement);
 					}
 					const t1 = performance.now();
-					peerInstallSumMs += t1 - t0;
+					const instMs = t1 - t0;
+					peerInstallSumMs += instMs;
+					writerInstallLatenciesMs.push(instMs);
 					await peer.room.maintainRecoveryPool();
-					peerLullSumMs += performance.now() - t1;
+					const wLullMs = performance.now() - t1;
+					peerLullSumMs += wLullMs;
+					writerLullLatenciesMs.push(wLullMs);
 					const peerAuth = required(peer.room.authority());
 					if (peerAuth.epoch !== epoch + 1 || peerAuth.anchorDigest !== adoptedAuthority.anchorDigest) {
 						throw new TypeError(`R10_WRITER_AUTHORITY_MISMATCH:peer=${peer.identity.index}:epoch=${epoch + 1}`);
@@ -1081,7 +1150,9 @@ async function runWorker() {
 					const identity = required(identities[writerIndex]);
 					const r0 = performance.now();
 					const reopened = await openPeer(identity, true);
-					peerReopenSumMs += performance.now() - r0;
+					const reopMs = performance.now() - r0;
+					peerReopenSumMs += reopMs;
+					writerReopenLatenciesMs.push(reopMs);
 					peers[writerIndex] = reopened;
 					await syncWriter(reopened);
 					totalOfflineCohortReturns += 1;
@@ -1146,32 +1217,51 @@ async function runWorker() {
 		creatorRestarts += 1;
 
 		const creatorDisk = directoryByteTotal(peerDir(0));
+		const elapsedMs = Math.round(performance.now() - startedAt);
+		const cpuUsage = process.cpuUsage(cpuStart);
+		const totalCpuSeconds = (cpuUsage.user + cpuUsage.system) / 1e6;
+		const effectiveCoresUtilized = elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0;
 		const semanticDigest = r10SemanticDigest(epochRecords);
 		const rawReport = Object.freeze({
 			completedTransitions,
+			cpu: Object.freeze({
+				effectiveCoresUtilized,
+				totalCpuSeconds,
+			}),
 			creatorDiskBytes: creatorDisk.bytes,
 			creatorDiskFiles: creatorDisk.files,
 			creatorLullsMaintained,
 			creatorRestarts,
 			digestMismatches,
-			elapsedMs: Math.round(performance.now() - startedAt),
+			elapsedMs,
 			epochRecords,
 			issuanceBookObservations,
 			latenciesMs: Object.freeze({
 				adoptMax: Math.max(0, ...adoptLatenciesMs),
 				adoptP50: percentile(adoptLatenciesMs, 0.5),
+				adoptP95: percentile(adoptLatenciesMs, 0.95),
 				adoptP99: percentile(adoptLatenciesMs, 0.99),
 				eventLoopP99Max: Math.max(0, ...eventLoopP99Ms),
 				eventLoopP99Median: percentile(eventLoopP99Ms, 0.5),
 				exportP50: percentile(exportLatenciesMs, 0.5),
 				installWaveP50: percentile(installWaveLatenciesMs, 0.5),
+				installWaveP95: percentile(installWaveLatenciesMs, 0.95),
 				lullMax: Math.max(0, ...lullLatenciesMs),
 				lullP50: percentile(lullLatenciesMs, 0.5),
+				lullP95: percentile(lullLatenciesMs, 0.95),
 				lullP99: percentile(lullLatenciesMs, 0.99),
 				sealMax: Math.max(0, ...sealLatenciesMs),
 				sealP50: percentile(sealLatenciesMs, 0.5),
+				sealP95: percentile(sealLatenciesMs, 0.95),
 				sealP99: percentile(sealLatenciesMs, 0.99),
+				writerInstallP50: percentile(writerInstallLatenciesMs, 0.5),
+				writerInstallP95: percentile(writerInstallLatenciesMs, 0.95),
+				writerLullP50: percentile(writerLullLatenciesMs, 0.5),
+				writerLullP95: percentile(writerLullLatenciesMs, 0.95),
+				writerReopenP50: percentile(writerReopenLatenciesMs, 0.5),
+				writerReopenP95: percentile(writerReopenLatenciesMs, 0.95),
 			}),
+			mode: "single",
 			peakMaintenanceProofBytes,
 			peakMaintenanceProofEpoch,
 			peakOrdinaryProofBytes,
@@ -1182,6 +1272,7 @@ async function runWorker() {
 			semanticDigest,
 			speculativeLullAborts,
 			speculativeLullCommits,
+			storageLayout: config.storageLayout,
 			targetEpochs: config.targetEpochs,
 			totalDisplacedRecovered,
 			totalMovesAdmitted,
@@ -1203,18 +1294,57 @@ async function runWorker() {
 		rmSync(runDirectory, { force: true, recursive: true });
 		const failures = results.filter((entry) => entry.status === "rejected");
 		if (failures.length > 0) {
-			throw new AggregateError(
+			cleanupFailure = new AggregateError(
 				failures.map((entry) => entry.reason),
 				`R10_PEER_CLEANUP_FAILED:${failures.length}`
 			);
 		}
 	}
+	if (cleanupFailure !== undefined) throw cleanupFailure;
+}
+
+export async function runR10Sharded(options = {}) {
+	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
+	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
+	const installConcurrency = options.installConcurrency ?? Number(process.env.R10_INSTALL_CONCURRENCY ?? 2);
+	const writerShards = options.writerShards ?? Number(process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const storageLayout = options.storageLayout ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
+	const relayHost = options.relayHost ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
+	const relayPort = options.relayPort ?? Number(process.env.R10_RELAY_PORT ?? 0);
+	const remoteHosts = options.remoteHosts ?? [];
+	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
+		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
+	}
+	return runR10ShardedCoordinator({
+		evaluateR10Report,
+		expectedWorkspaceImports,
+		installConcurrency,
+		outPath: options.outPath,
+		r10DisplacedPerEpoch: R10_DISPLACED_PER_EPOCH,
+		r10OfflineCohortSize: R10_OFFLINE_COHORT_SIZE,
+		r10OlsSlope,
+		r10SemanticDigest,
+		r10Writers: R10_WRITERS,
+		relayHost,
+		relayPort,
+		remoteHosts,
+		restartEvery,
+		storageLayout,
+		targetEpochs: epochs,
+		verbose: Boolean(options.verbose),
+		writerShards,
+	});
 }
 
 export async function runR10Subprocess(options = {}) {
-	const epochs = options.epochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
+	const mode = options.mode ?? process.env.R10_MODE ?? "single";
+	if (mode === "sharded") {
+		return runR10Sharded(options);
+	}
+	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const installConcurrency = options.installConcurrency ?? Number(process.env.R10_INSTALL_CONCURRENCY ?? 4);
+	const storageLayout = options.storageLayout ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const importHook = workspacePackageImportHook({ expectedImports: expectedWorkspaceImports() });
 	const args = [
 		"--expose-gc",
@@ -1228,6 +1358,8 @@ export async function runR10Subprocess(options = {}) {
 		String(restartEvery),
 		"--install-concurrency",
 		String(installConcurrency),
+		"--storage-layout",
+		storageLayout,
 		...(options.outPath !== undefined ? ["--out", options.outPath] : []),
 		...(options.verbose ? ["--verbose"] : []),
 	];
@@ -1261,26 +1393,46 @@ export async function runR10Subprocess(options = {}) {
 
 async function runParent() {
 	const config = parseConfig();
-	const summary = await runR10Subprocess(config);
+	const summary =
+		config.mode === "sharded"
+			? await runR10Sharded(config)
+			: await runR10Subprocess({ ...config, epochs: config.targetEpochs });
 	const { evaluation, latenciesMs } = summary;
+	const shardedSuffix =
+		summary.sharded === undefined
+			? `cpuCores=${summary.cpu?.effectiveCoresUtilized.toFixed(2) ?? "n/a"}, `
+			: `procs=${summary.sharded.processCount} (1+` +
+				`${summary.sharded.writerShards} shards), ` +
+				`aggOwnedPeakMiB=${(summary.sharded.aggregateOwnedPeakBytes / BYTES_PER_MIB).toFixed(2)}, ` +
+				`aggOwnedSlope=${Math.round(summary.sharded.aggregateOwnedSlope)} B/epoch, ` +
+				`wirePub=${summary.sharded.wireStats.wirePubFrames}f/${(summary.sharded.wireStats.wirePubBytes / 1024).toFixed(0)}KiB, ` +
+				`snap=${summary.sharded.wireStats.snapStreamsOpened}s/${(summary.sharded.wireStats.snapBytes / BYTES_PER_MIB).toFixed(2)}MiB, ` +
+				`cpuCores=${summary.sharded.cpu.effectiveCoresUtilized.toFixed(2)}, ` +
+				`orphans=${summary.sharded.childProcessSummary.orphanCount}, `;
 	process.stderr.write(
-		`phase-6c-r-64writer-endurance PASS: transitions=${summary.completedTransitions}/${summary.targetEpochs}, ` +
+		`phase-6c-r-64writer-endurance[${summary.mode ?? "single"}] PASS: transitions=${summary.completedTransitions}/${summary.targetEpochs}, ` +
 			`writers=${summary.writers}, moves=${summary.totalMovesAdmitted}, ` +
 			`offlineReturns=${summary.totalOfflineCohortReturns}, displacedRebased=${summary.totalDisplacedRecovered}, ` +
 			`restarts=${summary.creatorRestarts}, lullsMaintained=${summary.creatorLullsMaintained}, digestMismatches=${summary.digestMismatches}, ` +
-			`maxOwnedMiB=${(evaluation.maximumOwnedBytes / BYTES_PER_MIB).toFixed(2)} (limit 488.28 MiB / 512 MB), ` +
-			`maxHeapMiB=${(evaluation.maximumHeapUsed / BYTES_PER_MIB).toFixed(2)}, ` +
-			`ownedSlope=${Math.round(evaluation.ownedBytesSlope)} B/epoch (limit ${evaluation.slopeLimit}), ` +
-			`heapSlope=${Math.round(evaluation.heapSlope)} B/epoch, ` +
+			`creatorMaxOwnedMiB=${(evaluation.maximumOwnedBytes / BYTES_PER_MIB).toFixed(2)} (limit 488.28 MiB / 512 MB), ` +
+			`creatorMaxHeapMiB=${(evaluation.maximumHeapUsed / BYTES_PER_MIB).toFixed(2)}, ` +
+			`creatorOwnedSlope=${Math.round(evaluation.ownedBytesSlope)} B/epoch (limit ${evaluation.slopeLimit}), ` +
+			`creatorHeapSlope=${Math.round(evaluation.heapSlope)} B/epoch, ` +
+			shardedSuffix +
 			`peakMaintProof=${summary.peakMaintenanceProofBytes} B (${(summary.peakMaintenanceProofBytes / BYTES_PER_MIB).toFixed(2)} / 4.00 MiB), ` +
 			`peakOrdProof=${summary.peakOrdinaryProofBytes} B (${(summary.peakOrdinaryProofBytes / BYTES_PER_MIB).toFixed(2)} / 1.25 MiB), ` +
-			`sealP50/P99=${latenciesMs.sealP50.toFixed(1)}/${latenciesMs.sealP99.toFixed(1)}ms, ` +
-			`adoptP50/P99=${latenciesMs.adoptP50.toFixed(1)}/${latenciesMs.adoptP99.toFixed(1)}ms, ` +
-			`lullP50/P99=${latenciesMs.lullP50.toFixed(1)}/${latenciesMs.lullP99.toFixed(1)}ms, ` +
+			`sealP50/P95=${latenciesMs.sealP50.toFixed(1)}/${(latenciesMs.sealP95 ?? latenciesMs.sealP99).toFixed(1)}ms, ` +
+			`adoptP50/P95=${latenciesMs.adoptP50.toFixed(1)}/${(latenciesMs.adoptP95 ?? latenciesMs.adoptP99).toFixed(1)}ms, ` +
+			`lullP50/P95=${latenciesMs.lullP50.toFixed(1)}/${(latenciesMs.lullP95 ?? latenciesMs.lullP99).toFixed(1)}ms, ` +
+			`writerInstP50/P95=${(latenciesMs.writerInstallP50 ?? 0).toFixed(1)}/${(latenciesMs.writerInstallP95 ?? 0).toFixed(1)}ms, ` +
+			`writerLullP50/P95=${(latenciesMs.writerLullP50 ?? 0).toFixed(1)}/${(latenciesMs.writerLullP95 ?? 0).toFixed(1)}ms, ` +
+			`writerReopP50/P95=${(latenciesMs.writerReopenP50 ?? 0).toFixed(1)}/${(latenciesMs.writerReopenP95 ?? 0).toFixed(1)}ms, ` +
 			`elP99Med/Max=${latenciesMs.eventLoopP99Median.toFixed(1)}/${latenciesMs.eventLoopP99Max.toFixed(1)}ms, ` +
-			`elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s\n`
+			`elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s (${(summary.elapsedMs / 1000 / summary.targetEpochs).toFixed(2)}s/epoch)\n`
 	);
-	process.stdout.write(`${JSON.stringify({ evaluation, latenciesMs, semanticDigest: summary.semanticDigest })}\n`);
+	process.stdout.write(
+		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, semanticDigest: summary.semanticDigest, sharded: summary.sharded })}\n`
+	);
 }
 
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
