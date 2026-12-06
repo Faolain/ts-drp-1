@@ -15301,6 +15301,173 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/maintenance-speculative-prepare-commit.qnt",
+			"modules": [
+				{
+					"main": "maintenanceSpeculativePrepareCommit",
+					"step": "step",
+					"tests": [
+						"cleanSpeculativeCommitTest",
+						"localMoveDuringPrepareTriggersFallbackTest",
+						"foreignWriteDuringPrepareTriggersFallbackTest",
+						"crashDuringPrepareIsAtomicTest",
+						"preFixHoldViolatesNoHoldDuringPrepareTest",
+						"commitWithoutRevCheckMutantViolatesTest",
+						"ownMoveBlindMutantViolatesTest",
+						"reuseProofBudgetOnRetryMutantViolatesTest",
+						"partialWriteBeforeRecheckMutantViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedSpeculativeCommit",
+								"reachedFallbackCommit",
+								"reachedMoveDuringPrepare",
+								"reachedCleanCrash"
+							],
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFixHold",
+							"invariants": [
+								"noHoldDuringPrepare"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFixHold",
+							"invariants": [
+								"boundedLocalWaitWhenClean"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseProofBudgetOnRetry",
+							"invariants": [
+								"proofBudgetExact"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"crashAtomicity"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initReuseProofBudgetOnRetry",
+							"invariants": [
+								"proofBudgetExact"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"crashAtomicity"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
