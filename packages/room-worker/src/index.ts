@@ -28,6 +28,14 @@ export {
 	type WireError,
 } from "./errors.js";
 export {
+	ROOM_WORKER_EPHEMERAL_MAX_BYTES,
+	ROOM_WORKER_EPHEMERAL_MAX_KEY_BYTES,
+	ROOM_WORKER_EPHEMERAL_MAX_RECIPIENTS,
+	type RoomWorkerEphemeralDeliveryClass,
+	type RoomWorkerEphemeralFrame,
+	type RoomWorkerEphemeralPublishInput,
+} from "./ephemeral.js";
+export {
 	ABORT_TAG,
 	HANDLE_TAG,
 	parsePageMessage,

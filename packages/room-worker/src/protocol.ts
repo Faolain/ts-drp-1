@@ -4,6 +4,13 @@
  * closed or replaced session is dropped, so nothing of a terminal session acts again).
  */
 import { isCommandName } from "./contract.js";
+import {
+	isEphemeralDeliveryClass,
+	isValidEphemeralKey,
+	isValidEphemeralPayload,
+	isValidEphemeralRecipients,
+	type RoomWorkerEphemeralDeliveryClass,
+} from "./ephemeral.js";
 import { isWireError, type WireError } from "./errors.js";
 
 export const ROOM_WORKER_PROTOCOL = "ts-drp/room-worker/1" as const;
@@ -30,6 +37,22 @@ export type PageMessage = Header &
 		| Readonly<{ k: "host-result"; id: number; ok: false; error: WireError }>
 		| Readonly<{ k: "close" }>
 		| Readonly<{ k: "rtc"; m: unknown }>
+		| Readonly<{
+				k: "eph-pub";
+				id: number;
+				class: RoomWorkerEphemeralDeliveryClass;
+				key: string | null;
+				payload: Uint8Array;
+				recipients: readonly string[] | null;
+		  }>
+		| Readonly<{
+				k: "eph-send";
+				class: RoomWorkerEphemeralDeliveryClass;
+				key: string | null;
+				payload: Uint8Array;
+				recipients: readonly string[] | null;
+		  }>
+		| Readonly<{ k: "eph-sub"; active: boolean }>
 	);
 
 export type WorkerMessage = Header &
@@ -56,6 +79,16 @@ export type WorkerMessage = Header &
 		| Readonly<{ k: "closed" }>
 		| Readonly<{ k: "fatal"; error: WireError }>
 		| Readonly<{ k: "rtc"; m: unknown }>
+		| Readonly<{ k: "eph-pub-result"; id: number; ok: true; accepted: boolean }>
+		| Readonly<{ k: "eph-pub-result"; id: number; ok: false; error: WireError }>
+		| Readonly<{
+				k: "eph-frame";
+				class: RoomWorkerEphemeralDeliveryClass;
+				key: string | null;
+				payload: Uint8Array;
+				sequence: number;
+				sender: string;
+		  }>
 	);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -129,6 +162,25 @@ export function parsePageMessage(value: unknown, session: number): PageMessage |
 			return exact(value, []) ? (value as PageMessage) : undefined;
 		case "rtc":
 			return exact(value, ["m"]) && isRecord(value.m) ? (value as PageMessage) : undefined;
+		case "eph-pub":
+			return exact(value, ["id", "class", "key", "payload", "recipients"]) &&
+				isId(value.id) &&
+				isEphemeralDeliveryClass(value.class) &&
+				isValidEphemeralKey(value.class, value.key) &&
+				isValidEphemeralPayload(value.payload) &&
+				isValidEphemeralRecipients(value.recipients)
+				? (value as PageMessage)
+				: undefined;
+		case "eph-send":
+			return exact(value, ["class", "key", "payload", "recipients"]) &&
+				isEphemeralDeliveryClass(value.class) &&
+				isValidEphemeralKey(value.class, value.key) &&
+				isValidEphemeralPayload(value.payload) &&
+				isValidEphemeralRecipients(value.recipients)
+				? (value as PageMessage)
+				: undefined;
+		case "eph-sub":
+			return exact(value, ["active"]) && typeof value.active === "boolean" ? (value as PageMessage) : undefined;
 		default:
 			return undefined;
 	}
@@ -208,6 +260,24 @@ export function parseWorkerMessage(value: unknown, session: number): WorkerMessa
 			return exact(value, ["error"]) && isWireError(value.error) ? (value as WorkerMessage) : undefined;
 		case "rtc":
 			return exact(value, ["m"]) && isRecord(value.m) ? (value as WorkerMessage) : undefined;
+		case "eph-pub-result":
+			if (!isId(value.id) || typeof value.ok !== "boolean") return undefined;
+			if (value.ok)
+				return exact(value, ["id", "ok", "accepted"]) && typeof value.accepted === "boolean"
+					? (value as WorkerMessage)
+					: undefined;
+			return exact(value, ["id", "ok", "error"]) && isWireError(value.error) ? (value as WorkerMessage) : undefined;
+		case "eph-frame":
+			return exact(value, ["class", "key", "payload", "sequence", "sender"]) &&
+				isEphemeralDeliveryClass(value.class) &&
+				isValidEphemeralKey(value.class, value.key) &&
+				isValidEphemeralPayload(value.payload) &&
+				Number.isSafeInteger(value.sequence) &&
+				(value.class === "unreliable-sequenced" ? (value.sequence as number) >= 1 : value.sequence === 0) &&
+				isString(value.sender, 256) &&
+				(value.sender as string).length > 0
+				? (value as WorkerMessage)
+				: undefined;
 		default:
 			return undefined;
 	}
