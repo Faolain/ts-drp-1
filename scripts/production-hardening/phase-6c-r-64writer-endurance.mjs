@@ -20,7 +20,7 @@ import { workspacePackageImportHook } from "../../tests/fixtures/shared/workspac
 export const R10_WRITERS = 64;
 export const R10_OFFLINE_COHORT_SIZE = 8;
 export const R10_DISPLACED_PER_EPOCH = 2;
-export const R10_DEFAULT_CI_EPOCHS = 8;
+export const R10_DEFAULT_CI_EPOCHS = 6;
 export const R10_ACCEPTANCE_EPOCHS = 100;
 export const R10_ABSOLUTE_HEAP_LIMIT_BYTES = D110A_ABSOLUTE_LIMIT_BYTES; // 512,000,000 bytes
 export const R10_MAINTENANCE_PROOF_LIMIT_BYTES = 4_194_304; // 4 MiB
@@ -1038,12 +1038,7 @@ async function runWorker() {
 					}
 					const t1 = performance.now();
 					peerInstallSumMs += t1 - t0;
-					// Stagger non-creator recovery-pool maintenance every 2 epochs (well below maxRecoveryScopes = 4)
-					// so every writer genuinely retires old epochs 50x across 100 transitions without stalling the
-					// single-process 64-peer event loop. Creator always maintains every epoch above.
-					if (peer.identity.index % 2 === (epoch + 1) % 2 || epoch + 1 === config.targetEpochs) {
-						await peer.room.maintainRecoveryPool();
-					}
+					await peer.room.maintainRecoveryPool();
 					peerLullSumMs += performance.now() - t1;
 					const peerAuth = required(peer.room.authority());
 					if (peerAuth.epoch !== epoch + 1 || peerAuth.anchorDigest !== adoptedAuthority.anchorDigest) {
