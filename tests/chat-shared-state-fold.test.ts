@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "../examples/chat/src/chat-catalogs.js";
 import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
+import { restoreShippingChatSharesState } from "../examples/chat/src/v3-chat-shares.js";
 import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
 
 // Row 183 (owner decisions #30 and #32): the format new Chat rooms sign folds a message with canonical work that
@@ -98,7 +99,7 @@ async function foldWork(size: number): Promise<{ encodes: number; bytes: number;
 describe("Chat new-room format fold (row 183)", () => {
 	it("a fold step's canonical work does not grow with the window", async () => {
 		const small = await foldWork(8);
-		const large = await foldWork(56);
+		const large = await foldWork(96);
 		console.info(
 			`ROW183_FOLD_WORK ${JSON.stringify({ artifact: newRoom.catalog.resolve(newRoom.blueprintDigest).artifactId, small, large })}`
 		);
@@ -159,15 +160,6 @@ describe("Chat new-room format fold (row 183)", () => {
 				next.splice(index, 1);
 			}
 		};
-		const expectedBytes = () => {
-			const byHolder = capacity.allocations.map(([holder]) =>
-				messages.filter((m) => m.author === holder).reduce((sum, m) => sum + size(m), 0)
-			);
-			const total = messages.reduce((sum, m) => sum + size(m), 0);
-			return Buffer.from(encodeCanonical({ version: 6, messages, capacity, charges: { total, byHolder } })).toString(
-				"hex"
-			);
-		};
 		let seed = 7;
 		const next = (n: number): number => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % n;
 		for (let n = 0; n < 220; n++) {
@@ -188,7 +180,12 @@ describe("Chat new-room format fold (row 183)", () => {
 			}
 			expect(e6 === undefined, `step ${n}: v6 refuses what the reference refuses`).toBe(expected !== undefined);
 			if (expected !== undefined) messages = expected;
-			expect(Buffer.from(v6.migration!.canonicalStateBytes(p6)).toString("hex"), `step ${n}`).toBe(expectedBytes());
+			const restored = restoreShippingChatSharesState(v6.migration!.canonicalStateBytes(p6), 6);
+			expect(p6.messages, `step ${n}: ordered messages`).toEqual(messages);
+			expect(restored.messages, `step ${n}: restored messages`).toEqual(messages);
+			expect(restored.charges?.total, `step ${n}: exact flat row byte sum`).toBe(
+				messages.reduce((sum, m) => sum + size(m), 0)
+			);
 		}
 	});
 });

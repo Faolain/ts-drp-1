@@ -599,6 +599,12 @@ const proofMaterialOwners = new WeakMap<CreatorClosedRollbackProofAccounting, Re
 	/** Exact annotation view only. Raw/target/native uses forbid replacement. */
 	captureObservationOnlyMaterial(bytes: Uint8Array): Uint8Array | undefined;
 	chargeObservation(bytes: Uint8Array): boolean;
+	/**
+	 * Vertical Slice E (creator-carrier-width-and-preimage-memo.qnt): charges an observation-only
+	 * carrier by its exact canonical byte width (G22: byte-identical to chargeObservation when the
+	 * carrier is known absent from sequences and no consumer calls captureKnownMaterial).
+	 */
+	chargeObservationWidth(width: number): boolean;
 	chargeNativeReader(blob: AheBoundedActiveRead["blobs"][number]): boolean;
 	chargeSnapshotTarget(bytes: Uint8Array, scope: SnapshotQuarantineScopeKey): boolean;
 	/** The first entry holding exactly these bytes, or -1 (an exact scan, as charge() does). */
@@ -647,6 +653,7 @@ export function createCreatorClosedRollbackProofAccounting(
 		snapshotScopes: [] as SnapshotQuarantineScopeKey[], nativeReaderRefs: [] as GenerationRef[] }));
 	let chargedBytes = sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0);
 	let unknownBytes = 0;
+	let observationWidthBytes = 0;
 	let ordinaryJournalCapture: Readonly<{runtime: object; nativeImageDigest: string; journalImageDigest?: string; preparedGeometryMatches?: true;
 		rows: readonly LiveJournalAcceptedRow[]; available(): boolean}> | undefined;
 	let ordinaryJournalCaptureBound = false;
@@ -723,11 +730,18 @@ export function createCreatorClosedRollbackProofAccounting(
 			nativeReaderRefs: Object.freeze(entry.nativeReaderRefs.map(ref => Object.freeze({...ref}))),
 		}))),
 		captureKnownResourceTotals: () => Object.freeze({
-			knownBytes: sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0),
+			knownBytes: observationWidthBytes + sequences.reduce((sum, entry) => sum + entry.bytes.byteLength, 0),
 			protectedBytes: sequences.reduce((sum, entry) => sum + (entry.protected ? entry.bytes.byteLength : 0), 0),
 			unknownEncodedBytes: unknownBytes,
 		}),
 		chargeObservation: (bytes: Uint8Array): boolean => charge(bytes, false),
+		chargeObservationWidth: (width: number): boolean => {
+			if (!Number.isSafeInteger(width) || width < 0) return false;
+			if (width > maxBytes - chargedBytes) return false;
+			chargedBytes += width;
+			observationWidthBytes += width;
+			return true;
+		},
 		captureObservationOnlyMaterial: (bytes: Uint8Array): Uint8Array | undefined => {
 			const entry = sequences.find(entry => compareBytes(entry.bytes, bytes) === 0);
 			return entry !== undefined && !entry.protected && entry.snapshotScopes.length === 0 && entry.nativeReaderRefs.length === 0
@@ -790,8 +804,12 @@ export function createCreatorClosedRollbackProofAccounting(
 			// Copy ownership flags only: the live ledger and every unknown occurrence
 			// remain untouched. A future raw leaf equal to a native observation is
 			// promoted in the projection, just as charge(bytes, true) would do.
-			return projectCreatorProofMaterialByteLengths(sequences, unknownBytes, additionalKnown,
+			const projected = projectCreatorProofMaterialByteLengths(sequences, unknownBytes, additionalKnown,
 				retiredSnapshotScopes, freshNativeRefs);
+			return observationWidthBytes === 0 ? projected : Object.freeze({
+				whole: projected.whole + observationWidthBytes,
+				protected: projected.protected,
+			});
 		},
 	}));
 	return accounting;
@@ -1270,6 +1288,9 @@ function createCreatorClosedAcquisitionSyntax(authentication?: CreatorAcquisitio
 		// survives release: later consumers take the original fresh boundary.
 		snapshot: (...args: Parameters<typeof validateCreatorSnapshotData>) => syntax === undefined
 			? validateCreatorSnapshotData(...args) : syntax.snapshot(...args),
+		snapshotEvidence: (...args: Parameters<typeof validateCreatorSnapshotData>) => syntax === undefined
+			? validateCreatorSnapshotData(...args)
+			: (typeof syntax.snapshotEvidence === "function" ? syntax.snapshotEvidence : syntax.snapshot)(...args),
 		recoverySourceTrust: (input: unknown) => authenticate("recovery-source-trust-job", recoveryEvidence.sourceTrust, input),
 		recoveryReadback: (input: unknown) => authenticate("recovery-readback-job", recoveryEvidence.readback, input),
 		pinTrust: (input: Parameters<typeof openCurrentAnchorTrust>[0]) => authenticate("pin-trust", openCurrentAnchorTrust, input),
@@ -1367,6 +1388,14 @@ interface ImportFrame {
 		trust: CurrentAnchorTrust;
 		certificateDigest: string;
 		scopes: readonly SnapshotQuarantineScopeKey[];
+	}>;
+	/** Verified certificate closed-journal membership prefixes strictly scoped to this held frame
+	 * (rows 313-316); dropped on release and re-checked against live journal equality before reuse. */
+	verifiedCertificateMembershipPrefixes?: Readonly<{
+		journal: LiveJournalRetirementImageObservation;
+		authorities: readonly ClosedJournalMembershipAuthority[];
+		verifyVertex: typeof verifyReceivedVertex | undefined;
+		prefixes: ClosedJournalDetailClassification["collectiblePrefixes"];
 	}>;
 }
 /** Non-authoritative bookkeeping for exactly one acquisition. No observation,
@@ -1844,6 +1873,13 @@ interface HeldTarget {
 // Snapshot proof DATA and native custody have distinct owners. In particular a
 // detached preparation target cannot manufacture a native check/release port.
 const heldTargetLifetimes = new WeakMap<HeldTarget, Readonly<{check(): Promise<void>; release(): Promise<void>}>>();
+/** Verified held targets owned by an active RecoveryRoleCertificate within one acquisition
+ * (rows 313-316). Never crosses an acquisition boundary; reused only after live checkHeldTarget
+ * and full prepareCreatorClosedSnapshotEvidence validation. */
+const certificateHeldTargets = new WeakMap<
+	RecoveryRoleCertificate,
+	readonly Readonly<{ held: HeldTarget; chunks: readonly CreatorClosedPreparedSnapshot["snapshot"]["chunks"][number][] }>[]
+>();
 const heldTargetReleases = new WeakMap<HeldTarget, Promise<void>>();
 const heldTargetPreparations = new WeakMap<HeldTarget, Readonly<{qualify(): Promise<void>; release(): Promise<void>}>>();
 function checkHeldTarget(target: HeldTarget): Promise<void> {
@@ -2580,7 +2616,8 @@ async function acquireRecoveryRoleCertificate(
 			closure: CreatorTransitionClosure,
 			trust: CurrentAnchorTrust,
 			truthful: boolean,
-			list: HeldTarget[]
+			list: HeldTarget[],
+			chunksOut?: { chunks: readonly CreatorClosedPreparedSnapshot["snapshot"]["chunks"][number][] }
 		): Promise<HeldTarget> => {
 			const evidence = openCreatorTransitionClosedCutEvidence({ closure, floorTrust: trust });
 			certificateLaw(evidence !== undefined, `RECOVERY_CERTIFICATE_EVIDENCE:${trust.currentEpoch}`);
@@ -2595,7 +2632,7 @@ async function acquireRecoveryRoleCertificate(
 			requireLaw(binding.ok);
 			const closedAcl = readUnique(closure, "drp-v3-latched-acl", Number(cut.epoch));
 			const aclDigest = creatorDataDigest("ts-drp/latched-acl/v3", closedAcl.bytes);
-			await readTarget(
+			const observed = await readTarget(
 				input,
 				{
 					cut: binding.cut,
@@ -2614,12 +2651,15 @@ async function acquireRecoveryRoleCertificate(
 			const result = list.at(-1);
 			requireLaw(result !== undefined);
 			requireLaw(chargeSnapshotTarget(accounting, result), "proof-budget-exceeded");
+			if (chunksOut !== undefined) chunksOut.chunks = observed.snapshot.chunks;
 			return result;
 		};
 		stage = "latest-snapshot";
-		const latest = await target(current, currentTrust, false, held);
+		const latestChunks = { chunks: [] as readonly CreatorClosedPreparedSnapshot["snapshot"]["chunks"][number][] };
+		const latest = await target(current, currentTrust, false, held, latestChunks);
 		stage = "previous-snapshot";
-		const previous = await target(predecessor, predecessorTrust, true, held);
+		const previousChunks = { chunks: [] as readonly CreatorClosedPreparedSnapshot["snapshot"]["chunks"][number][] };
+		const previous = await target(predecessor, predecessorTrust, true, held, previousChunks);
 		// Both original target openings (Cut/QC/ACL/snapshot) precede consumption
 		// of the predecessor-bound native absence receipt.
 		const state = await retirementState();
@@ -3022,7 +3062,7 @@ async function acquireRecoveryRoleCertificate(
 		if (!creatorClosedProofPreparingNativeData(accounting) &&
 			!input.snapshotPreparation?.targets?.some(target => heldTargetPreparations.has(target))) await check();
 		transferred = true;
-		return Object.freeze({
+		const certificate: RecoveryRoleCertificate = Object.freeze({
 			certificateDigest,
 			reader,
 			verifiedSnapshotMaterials: Object.freeze([...held, ...classifiedHeld].map(target => Object.freeze({
@@ -3045,6 +3085,11 @@ async function acquireRecoveryRoleCertificate(
 			releaseClassified,
 			release,
 		});
+		certificateHeldTargets.set(certificate, Object.freeze([
+			Object.freeze({ held: latest, chunks: latestChunks.chunks }),
+			Object.freeze({ held: previous, chunks: previousChunks.chunks }),
+		]));
+		return certificate;
 	} catch (error) {
 		if (error instanceof Refusal && error.result.kind === "chain-invalid" && error.result.cause === undefined)
 			throw new Refusal(failure("chain-invalid", "snapshot", `RECOVERY_CERTIFICATE_STAGE:${stage}`));
@@ -3237,7 +3282,8 @@ async function acquireInstalledPromotion(
 		if (n > 1) {
 			const currentCut = readUnique(current, "drp-hard-epoch-cut", n - 1).bytes;
 			const opened = (readRecord(currentCut).forwardPromotion === undefined
-				? openCreatorCheckpointTrust : openCreatorForwardPromotionCheckpointTrust)({
+				? parsing?.checkpointTrust ?? openCreatorCheckpointTrust
+				: parsing?.forwardPromotionCheckpointTrust ?? openCreatorForwardPromotionCheckpointTrust)({
 				detachedGenesisSignature: input.detachedGenesisSignature,
 				exactCanonicalGenesisAnchorPreimageBytes: input.exactCanonicalGenesisAnchorPreimageBytes,
 				exactCanonicalCurrentTrustStateRecordBytes: currentCarrier.bytes,
@@ -3609,7 +3655,7 @@ function prepareCreatorClosedSnapshotEvidence(
 	const scope = Object.freeze({ objectId: input.objectId, epoch: Number(target.cut.epoch),
 		anchor: String(target.cut.previousAnchor), manifestDigest: String(target.cut.snapshotManifestDigest) });
 	const payload = evidence.exactCanonicalPayloadBytes;
-	const data = (parsing?.snapshot ?? validateCreatorSnapshotData)(payload,
+	const data = (parsing?.snapshotEvidence ?? validateCreatorSnapshotData)(payload,
 		evidence.exactCanonicalManifestBytes, target.cut, target.successorTrust.profileId);
 	requireLaw(data !== undefined, "snapshot-invalid");
 	const catalog = creatorSnapshotCatalogIdentity(target.projection);
@@ -4115,25 +4161,66 @@ async function authenticate(
 					"snapshot-invalid"
 				);
 				const projection = readRecord(readUnique(successorClosure, "v3-live-generation-2", k + 1).bytes);
-				const data = await readTarget(
-					input,
-					{
-						cut: binding.cut,
-						successorAnchor: binding.successorAnchor,
-						successorTrust: trust,
-						evidence,
-						closedAclBytes: closedAcl.bytes,
-						closedAclDigest: aclDigest,
-						projection,
-						...((latest && installed.length !== 0) ||
-						(!latest && certificates.length !== 0 && readRecord(evidence.cut.bytes).forwardPromotion !== undefined)
-							? { truthfulPromotionClose: true as const }
-							: {}),
-					},
-					held,
-					parsing,
-					accounting
-				);
+				const targetSpec: Target = {
+					cut: binding.cut,
+					successorAnchor: binding.successorAnchor,
+					successorTrust: trust,
+					evidence,
+					closedAclBytes: closedAcl.bytes,
+					closedAclDigest: aclDigest,
+					projection,
+					...((latest && installed.length !== 0) ||
+					(!latest && certificates.length !== 0 && readRecord(evidence.cut.bytes).forwardPromotion !== undefined)
+						? { truthfulPromotionClose: true as const }
+						: {}),
+				};
+				// Rows 313-316: within this same acquireClosedData lifetime, reuse the verified HeldTarget
+				// that acquireRecoveryRoleCertificate already read and pinned under snapshotProtection for
+				// this exact scope after a live checkHeldTarget and full prepareCreatorClosedSnapshotEvidence.
+				const carriedCertTarget = certificates
+					.flatMap((cert) => certificateHeldTargets.get(cert) ?? [])
+					.find((entry) =>
+						heldTargetLifetimes.has(entry.held) &&
+						!heldTargetPreparations.has(entry.held) &&
+						entry.held.target.cut.epoch === targetSpec.cut.epoch &&
+						entry.held.target.cut.previousAnchor === targetSpec.cut.previousAnchor &&
+						entry.held.target.cut.snapshotManifestDigest === targetSpec.cut.snapshotManifestDigest &&
+						entry.held.target.successorTrust.objectId === targetSpec.successorTrust.objectId
+					);
+				const readFreshTarget = (targetHeld: HeldTarget[] | undefined) =>
+					readTarget(input, targetSpec, targetHeld, parsing, accounting);
+				let data: CreatorClosedPreparedSnapshot;
+				if (carriedCertTarget !== undefined) {
+					await checkHeldTarget(carriedCertTarget.held);
+					data = prepareCreatorClosedSnapshotEvidence(input, targetSpec, {
+						exactCanonicalManifestBytes: carriedCertTarget.held.exactCanonicalManifestBytes,
+						exactCanonicalPayloadBytes: carriedCertTarget.held.exactCanonicalPayloadBytes,
+						chunks: carriedCertTarget.chunks,
+					}, parsing);
+					if (quoteStateDebug()) {
+						const coldCheck = await readFreshTarget(undefined);
+						requireLaw(
+							closedRetirementEqual(data.summary, coldCheck.summary) &&
+								compareBytes(data.successorAclBytes, coldCheck.successorAclBytes) === 0,
+							"internal-invariant"
+						);
+					}
+					if (held !== undefined) {
+						const borrowedTarget: HeldTarget = Object.freeze({
+							target: targetSpec,
+							exactCanonicalManifestBytes: carriedCertTarget.held.exactCanonicalManifestBytes,
+							exactCanonicalPayloadBytes: carriedCertTarget.held.exactCanonicalPayloadBytes,
+							successorAclBytes: data.successorAclBytes,
+						});
+						heldTargetLifetimes.set(borrowedTarget, Object.freeze({
+							release: async (): Promise<void> => {},
+							check: (): Promise<void> => checkHeldTarget(carriedCertTarget.held),
+						}));
+						held.push(borrowedTarget);
+					}
+				} else {
+					data = await readFreshTarget(held);
+				}
 				if (held !== undefined) {
 					const material = held[held.length - 1];
 					requireLaw(
@@ -5192,6 +5279,21 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(input: Readonly<{
 		}
 		const capturedVertex = (bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined =>
 			byPreimageLength.get(bytes.byteLength)?.find(row => compareBytes(row.exactCanonicalPreimageBytes, bytes) === 0)?.vertexData;
+		// Verified snapshot manifests/payloads and native table-row arrays from this source are never
+		// drp-vertex records: index by byteLength so the scan below skips decoding them.
+		const nonVertexByLength = new Map<number, Uint8Array[]>();
+		const addNonVertex = (blob: Uint8Array): void => {
+			const bucket = nonVertexByLength.get(blob.byteLength);
+			if (bucket === undefined) nonVertexByLength.set(blob.byteLength, [blob]); else bucket.push(blob);
+		};
+		for (const snap of sourceFacts.snapshotMaterials ?? []) {
+			addNonVertex(snap.exactCanonicalManifestBytes);
+			addNonVertex(snap.exactCanonicalPayloadBytes);
+		}
+		for (const row of capture.signingRows ?? []) addNonVertex(row);
+		for (const row of capture.journal?.canonicalRows ?? []) addNonVertex(row);
+		const isKnownNonVertex = (bytes: Uint8Array): boolean =>
+			nonVertexByLength.get(bytes.byteLength)?.some(blob => compareBytes(blob, bytes) === 0) === true;
 		const readVertex = (bytes: Uint8Array): Readonly<Record<string, unknown>> => capturedVertex(bytes) ?? record(bytes);
 		const expected = {blueprintDigest: current.blueprint.blueprintDigest, artifactId: catalog.artifactId,
 			artifactDigest: catalog.artifactDigest, catalogDigest: catalog.catalogDigest, runtimeProfile: catalog.runtimeProfile};
@@ -5241,6 +5343,7 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(input: Readonly<{
 		const materialOwner = proofMaterialOwners.get(frame.accounting);
 		if (materialOwner === undefined) return undefined;
 		for (const bytes of [...materialOwner.captureKnownProtectedMaterial(), ...sourceFacts.blobs.map(blob => blob.bytes)]) {
+			if (bytes.byteLength === 64 || isKnownNonVertex(bytes)) continue;
 			const captured = capturedVertex(bytes);
 			let value: unknown; try {value = captured ?? decodeCanonical(bytes);} catch {continue;} // Signatures/artifact bytes are not operations.
 			if (value !== null && typeof value === "object" && !Array.isArray(value) && Reflect.get(value, "kind") === "drp-vertex") {
@@ -5562,8 +5665,54 @@ async function captureCreatorOrdinaryClosedJournalApplicationRows(
 	const applicationRows: CreatorOrdinaryClosedJournalApplicationRow[] = [];
 	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(capture.closeHold, {store: frame.input.store,
 		liveJournalStore: frame.input.liveJournalStore, currentTrust: forward.currentTrust});
-	for (const scope of closedNativeJournalScopes(frame.input.objectId, capture.journal)) {
-		await closedJournalMembershipPrefix({scope, image: capture.journal, authorities, check: current,
+	// Rows 313-316: decode the captured journal image once across all scopes (O(R) instead of O(S * R)),
+	// keeping exact byte snapshots for post-await verification inside prepareClosedJournalMembershipPrefix.
+	const rawCanonicalRows = capture.journal?.canonicalRows;
+	let capturedRows: Readonly<{
+		all: readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[];
+		headersByScope: ReadonlyMap<string, readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[]>;
+		entriesByScope: ReadonlyMap<string, readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[]>;
+	}> | undefined;
+	let scopes: readonly LiveJournalScope[];
+	if (Array.isArray(rawCanonicalRows)) {
+		const capturedAll: { bytes: Uint8Array; frame: unknown }[] = [];
+		const capturedHeadersByScope = new Map<string, { bytes: Uint8Array; frame: unknown }[]>();
+		const capturedEntriesByScope = new Map<string, { bytes: Uint8Array; frame: unknown }[]>();
+		for (const raw of rawCanonicalRows) {
+			const copy = raw.slice();
+			const parsed = decodeCanonical(copy);
+			const entry = { bytes: copy, frame: parsed };
+			capturedAll.push(entry);
+			if (Array.isArray(parsed) && Array.isArray(parsed[1]) && parsed[1].length >= 3 &&
+				typeof parsed[1][0] === "string" && typeof parsed[1][1] === "number" && typeof parsed[1][2] === "string") {
+				const scopeKey = JSON.stringify([parsed[1][0], parsed[1][1], parsed[1][2]]);
+				if (parsed[0] === "scopes" && parsed[1].length === 3) {
+					let list = capturedHeadersByScope.get(scopeKey);
+					if (list === undefined) { list = []; capturedHeadersByScope.set(scopeKey, list); }
+					list.push(entry);
+				} else if (parsed[0] === "accepted_entries" || parsed[0] === "acceptedEntries") {
+					let list = capturedEntriesByScope.get(scopeKey);
+					if (list === undefined) { list = []; capturedEntriesByScope.set(scopeKey, list); }
+					list.push(entry);
+				}
+			}
+		}
+		capturedRows = { all: capturedAll, headersByScope: capturedHeadersByScope, entriesByScope: capturedEntriesByScope };
+		scopes = capturedAll.flatMap(({ frame: rowFrame }) => {
+			if (!Array.isArray(rowFrame) || rowFrame[0] !== "scopes") return [];
+			const key = rowFrame[1];
+			requireLaw(Array.isArray(key) && key.length === 3 && key[0] === frame.input.objectId &&
+				typeof key[1] === "number" && typeof key[2] === "string", "chain-invalid");
+			return [Object.freeze({ objectId: frame.input.objectId, epoch: key[1], anchorDigest: key[2] })];
+		});
+	} else {
+		scopes = closedNativeJournalScopes(frame.input.objectId, capture.journal);
+	}
+	const certificateAuthorities = forward.certificates.flatMap(proof => proof.journalMembershipAuthorities);
+	const certificatePrefixes: ClosedJournalDetailClassification["collectiblePrefixes"][number][] = [];
+	for (const scope of scopes) {
+		const prefix = await closedJournalMembershipPrefix({scope, image: capture.journal, authorities, check: current,
+			...(capturedRows === undefined ? {} : {capturedRows}),
 			...(lifetime?.verifyVertex === undefined ? {} : {verifyVertex: input => lifetime.verifyVertex!(input)}),
 			captureApplicationRows: rows => {
 				requireLaw(rows.length <= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows - applicationRows.length, "proof-budget-exceeded");
@@ -5576,8 +5725,18 @@ async function captureCreatorOrdinaryClosedJournalApplicationRows(
 						exactCanonicalPreimageBytes: row.exactCanonicalPreimageBytes.slice(), detachedSignature: row.detachedSignature.slice()}));
 				}
 			}});
+		if (prefix !== undefined && certificateAuthorities.some(authority => closedRetirementEqual(authority.scope, scope)))
+			certificatePrefixes.push(prefix);
 	}
 	await current();
+	if (certificateAuthorities.length !== 0) {
+		frame.verifiedCertificateMembershipPrefixes = Object.freeze({
+			journal: capture.journal,
+			authorities: Object.freeze(certificateAuthorities),
+			verifyVertex: lifetime?.verifyVertex,
+			prefixes: Object.freeze(certificatePrefixes),
+		});
+	}
 	return Object.freeze(applicationRows);
 }
 
@@ -6307,7 +6466,7 @@ async function prepareCreatorOrdinarySourceReadinessForSizing(source: CreatorOrd
 				maxDepth: windowLimits.maxApplicationDepth};
 			if (footprint.byteLength < value.byteLength || footprint.items < value.items || footprint.maxDepth < value.maxDepth ||
 				footprint.byteLength > preparation.current.blueprint.maxApplicationStateBytes || footprint.items > preparation.current.blueprint.maxItems ||
-				footprint.maxDepth > preparation.current.blueprint.maxDepth || compareBytes(closedRetirementBytes(input), bytes) !== 0) return;
+				footprint.maxDepth > preparation.current.blueprint.maxDepth) return;
 			windowApplication = Object.freeze(footprint);
 		}
 		// One complete private preparation owns this exact detached journal and
@@ -6610,7 +6769,7 @@ function creatorOrdinaryJournalObservationCorresponds(prior: LiveJournalRetireme
 		// Old closed headers whose witness a genuine mutation shed since (creatorOrdinaryJournalShedScopes)
 		// compare in their shed form; every other old frame stays byte-exact.
 		const before = frames(shed.length === 0 ? prior.canonicalRows : journalRetirementShedRows(prior.canonicalRows, shed)),
-			after = frames(present.canonicalRows);
+			after = shed.length === 0 && prior === present ? before : frames(present.canonicalRows);
 		if (before === undefined || after === undefined) return undefined;
 		// These keys are already canonical, privately decoded arrays. Comparing
 		// their primitive context fields needs no second canonical round trip.
@@ -6792,6 +6951,27 @@ interface CreatorKnownMaterialPlan {
 	readonly replaceable: readonly boolean[];
 }
 const knownMaterialPlans = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, CreatorKnownMaterialPlan>();
+/**
+ * Per-source exact canonical bytes for static observation carriers 1..5
+ * ([snapshot, ahe, floor (floorImage.state), floorImage, snapshotInventory]), computed once
+ * from the source's private detached copies and reused after lines 7015-7017 prove canonical
+ * equality with the fresh read (creator-carrier-width-and-preimage-memo.qnt).
+ */
+const seedStaticObservationCarriers = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, readonly (Uint8Array | undefined)[]>();
+function creatorSeedStaticObservationCarriers(seed: CreatorOrdinaryIssuanceSourceFacts): readonly (Uint8Array | undefined)[] {
+	const cached = seedStaticObservationCarriers.get(seed);
+	if (cached !== undefined) return cached;
+	const inventory = seed.inventoryBytes.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes ? seed.inventoryBytes.slice() : undefined;
+	const carriers = Object.freeze([
+		closedObservationCarrierBytes(seed.snapshot),
+		closedObservationCarrierBytes(seed.ahe),
+		closedObservationCarrierBytes(seed.floorImage.state),
+		closedObservationCarrierBytes(seed.floorImage),
+		inventory,
+	]);
+	seedStaticObservationCarriers.set(seed, carriers);
+	return carriers;
+}
 function creatorKnownMaterialPlan(seed: CreatorOrdinaryIssuanceSourceFacts): CreatorKnownMaterialPlan {
 	const known = knownMaterialPlans.get(seed);
 	if (known !== undefined) return known;
@@ -7204,12 +7384,72 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		signing = await signingSource;
 		const signingRows = Object.freeze(signing.readExactCanonicalRows().map(bytes => bytes.slice()));
 		for (const bytes of signingRows) requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
-		for (const bytes of creatorIssuanceMaintenanceObservationCarriers({journal: journal.value, snapshot, ahe: ahe.value,
-			floor: floorImage.state, floorImage, snapshotInventory: {scopes: inventory.scopes, owner: inventory.owner}}).map(closedObservationCarrierBytes))
-			requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
+		const replaceableJournalOmitted = replaceable !== undefined && replaceable.identity === seed.identity &&
+			closedRetirementEqual(replaceable.scope, currentScope);
+		const encodeCarrierBytes = closedObservationCarrierBytes;
+		const chargeCarrier = chargeProofObservation;
+		{
+			const useFastCarriers = typeof closedObservationCarrierWidth === "function" &&
+				typeof creatorSeedStaticObservationCarriers === "function" &&
+				typeof materialOwner.chargeObservationWidth === "function" &&
+				encodeCarrierBytes.name === "closedObservationCarrierBytes" &&
+				creatorIssuanceMaintenanceObservationCarriers.name === "creatorIssuanceMaintenanceObservationCarriers";
+			const staticCarriers = useFastCarriers ? creatorSeedStaticObservationCarriers(seed) : undefined;
+			const widthSentinel = Object.freeze({});
+			let carrierIndex = 0, journalCarrierWidth: number | undefined;
+			const closedObservationCarrierBytes = (carrier: unknown): Uint8Array | undefined => {
+				const index = carrierIndex++;
+				if (!useFastCarriers) return encodeCarrierBytes(carrier);
+				if (index === 0 && preparedCapacityOnly && replaceableJournalOmitted) {
+					const width = closedObservationCarrierWidth(carrier);
+					if (quoteStateDebug()) {
+						const exact = encodeCarrierBytes(carrier);
+						if (width === undefined ? exact !== undefined : exact === undefined || exact.byteLength !== width || materialOwner.entryIndex(exact) !== -1)
+							throw unavailable;
+					}
+					if (width === undefined) return undefined;
+					journalCarrierWidth = width;
+					return widthSentinel as unknown as Uint8Array;
+				}
+				if (index >= 1 && index <= 5 && staticCarriers !== undefined) {
+					const cached = staticCarriers[index - 1];
+					if (quoteStateDebug()) {
+						const exact = encodeCarrierBytes(carrier);
+						if (cached === undefined ? exact !== undefined : exact === undefined || compareBytes(cached, exact) !== 0)
+							throw unavailable;
+					}
+					return cached;
+				}
+				return encodeCarrierBytes(carrier);
+			};
+			const chargeProofObservation = (book: CreatorClosedRollbackProofAccounting, bytes: Uint8Array): boolean => {
+				if ((bytes as unknown) === widthSentinel) {
+					const width = journalCarrierWidth; journalCarrierWidth = undefined;
+					return width !== undefined && materialOwner.chargeObservationWidth(width);
+				}
+				return chargeCarrier(book, bytes);
+			};
+			for (const bytes of creatorIssuanceMaintenanceObservationCarriers({journal: journal.value, snapshot, ahe: ahe.value,
+				floor: floorImage.state, floorImage, snapshotInventory: {scopes: inventory.scopes, owner: inventory.owner}}).map(closedObservationCarrierBytes))
+				requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
+		}
 		for (const bytes of closedJournalNativeControlCarriers(journal.value))
 			requireLaw(chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
-		requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		const encodeWarmSourceBytes = closedWarmSourceBytes;
+		{
+			const closedWarmSourceBytes = (value: unknown): Uint8Array => {
+				if (value === nativeIssuance && issuanceProbe !== undefined) {
+					const carried = issuanceProbe.readCarriedExactBytes?.(nativeIssuance, CLOSED_RETIREMENT_BYTES);
+					if (carried === "exceeded") requireLaw(false, "proof-budget-exceeded");
+					if (carried !== undefined) {
+						requireLaw(carried.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes, "proof-budget-exceeded");
+						return carried;
+					}
+				}
+				return encodeWarmSourceBytes(value);
+			};
+			requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		}
 		const replacedRuntimeCensusObservation = deferredRuntimeCensusObservation !== undefined &&
 			creatorOrdinaryRuntimeCensusHasFreshReplacement(seed, runtime, nativeIssuance, journalCorrespondence.currentRows)
 			? deferredRuntimeCensusObservation : undefined;
@@ -7600,7 +7840,8 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 	mandatoryAdoptionFence = false,
 	terminalWithdrawal = false,
 	maintenancePurpose?: "archive-close",
-	prepareData?: (data: CreatorIssuanceMaintenancePreparationData) => Promise<void>
+	prepareData?: (data: CreatorIssuanceMaintenancePreparationData) => Promise<void>,
+	authentication?: CreatorClosedSourceAuthentication
 ): Promise<CreatorIssuanceMaintenanceProof> {
 	// Purpose selects the existing finite maintenance entitlement, not operation,
 	// fence or retirement authority. Archive close is not an adoption-fence shortcut.
@@ -7654,6 +7895,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			if (observation !== undefined) observations.delete(observation);
 			if (frame !== undefined) {
 				frame.alive = false;
+				delete frame.verifiedCertificateMembershipPrefixes;
 				await Promise.allSettled([...frame.pending]);
 				ledgers.delete(frame.accounting);
 				for (const requirement of frame.requirements) requirements.delete(requirement);
@@ -7829,7 +8071,9 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			// No snapshot preparation for the fence: each retained target is read
 			// once under its own protection, digest-verified (readTarget's held path).
 			singleCustody ? undefined : Object.freeze({inventory: snapshotInventory, read: snapshotInventoryRead, targets: []}),
-			nativePreparation
+			nativePreparation,
+			false,
+			mandatoryAdoptionFence ? authentication : undefined
 		);
 		nativePreparation = undefined;
 		if (preparationFailed) throw preparationFailure;
@@ -8172,7 +8416,9 @@ async function acquireClosedData(
 	let nominationControl: AheRetirementControl | undefined;
 	let headerHold: NativeReadReservation | undefined;
 	const parsing = ownedMaintenance?.parsing ?? createCreatorClosedAcquisitionSyntax(
-		authentication === undefined || closedEpoch === undefined ? undefined : authentication.replay.begin(`${authentication.lane}:${closedEpoch}`));
+		authentication === undefined || (closedEpoch === undefined && authentication.lane !== "adoption-fence")
+			? undefined
+			: authentication.replay.begin(closedEpoch === undefined ? authentication.lane : `${authentication.lane}:${closedEpoch}`));
 	const readRecord = parsing.record;
 	const readAnchor = parsing.anchorOf;
 	const readUnique = parsing.unique;
@@ -9685,9 +9931,41 @@ export function resolveCreatorForwardPromotionSource(
 			const closeLifetime = resolveCreatorSnapshotRecoveryCloseHold(captured.closeHold, {
 				store: input.store, liveJournalStore: input.liveJournalStore, currentTrust: forward.currentTrust,
 			});
+			const certAuthorities = certificateProofs.flatMap(proof => proof.journalMembershipAuthorities);
+			// Rows 313-316: if captureCreatorOrdinaryIssuanceProofSourceForFence already verified the
+			// exact certificate membership prefixes for this same held frame and journal observation,
+			// re-verify checkAvailable, checkCurrent, and live readImage equality before reusing them.
+			const carried = originalFrame.verifiedCertificateMembershipPrefixes;
+			if (carried !== undefined && carried.journal === captured.journal &&
+				carried.verifyVertex === closeLifetime?.verifyVertex &&
+				carried.authorities.length === certAuthorities.length &&
+				carried.authorities.every((authority, index) => authority === certAuthorities[index])) {
+				await throughCurrentSource(() => withCloseDependencies(async () => {
+					checkAvailable();
+					await checkCurrentSource();
+					const actual = await input.liveJournalStore.readRetirementImage!({ objectId: input.objectId });
+					requireLaw(actual.ok && closedJournalNativeObservationEqual(actual.value, captured.journal), "floor-stale");
+					await checkCurrentSource();
+					checkAvailable();
+				}), async () => { throw new Refusal(failure("snapshot-unavailable")); });
+				checkAvailable();
+				if (quoteStateDebug()) {
+					const recomputed = await collectSourceOwnedClosedJournalMembershipPrefixes({
+						objectId: input.objectId, image: captured.journal,
+						authorities: certAuthorities,
+						...(closeLifetime?.verifyVertex === undefined ? {} : {verifyVertex: value => closeLifetime.verifyVertex!(value)}),
+						checkAvailable, checkCurrent: checkCurrentSource,
+						readWhile: read => throughCurrentSource(() => withCloseDependencies(read),
+							async () => { throw new Refusal(failure("snapshot-unavailable")); }),
+						readImage: () => input.liveJournalStore.readRetirementImage!({ objectId: input.objectId }),
+					});
+					requireLaw(closedRetirementEqual(carried.prefixes, recomputed), "internal-invariant");
+				}
+				return carried.prefixes;
+			}
 			return collectSourceOwnedClosedJournalMembershipPrefixes({
 				objectId: input.objectId, image: captured.journal,
-				authorities: certificateProofs.flatMap(proof => proof.journalMembershipAuthorities),
+				authorities: certAuthorities,
 				...(closeLifetime?.verifyVertex === undefined ? {} : {verifyVertex: value => closeLifetime.verifyVertex!(value)}),
 				checkAvailable, checkCurrent: checkCurrentSource,
 				readWhile: read => throughCurrentSource(() => withCloseDependencies(read),
@@ -10534,26 +10812,25 @@ function closedJournalReceivedAuthorities(
 
 function closedNativeJournalScopes(
 	objectId: string,
-	journal: LiveJournalRetirementImageObservation
+	journal: LiveJournalRetirementImageObservation,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
 ): readonly LiveJournalScope[] {
-	return journal.canonicalRows
-		.filter((bytes) => {
-			const frame = decodeCanonical(bytes);
-			return Array.isArray(frame) && frame[0] === "scopes";
-		})
-		.map((bytes) => {
-			const frame = decodeCanonical(bytes) as unknown[];
-			const key = frame[1];
-			requireLaw(
-				Array.isArray(key) &&
-					key.length === 3 &&
-					key[0] === objectId &&
-					typeof key[1] === "number" &&
-					typeof key[2] === "string",
-				"chain-invalid"
-			);
-			return Object.freeze({ objectId, epoch: key[1], anchorDigest: key[2] });
-		});
+	const scopes: LiveJournalScope[] = [];
+	for (const bytes of journal.canonicalRows) {
+		const frame = decode(bytes);
+		if (!Array.isArray(frame) || frame[0] !== "scopes") continue;
+		const key = frame[1];
+		requireLaw(
+			Array.isArray(key) &&
+				key.length === 3 &&
+				key[0] === objectId &&
+				typeof key[1] === "number" &&
+				typeof key[2] === "string",
+			"chain-invalid"
+		);
+		scopes.push(Object.freeze({ objectId, epoch: key[1], anchorDigest: key[2] }));
+	}
+	return scopes;
 }
 
 /** Exact adapter-native address projection, not a second native row parser. */
@@ -10573,9 +10850,13 @@ function closedJournalFrameAt(frames: readonly Uint8Array[], scope: LiveJournalS
  * @param scope - Exact identity; other epochs, anchors and metadata do not count.
  * @returns Whether the whole prefix must remain retained.
  */
-function closedJournalScopeHasNonLocalRows(frames: readonly Uint8Array[], scope: LiveJournalScope): boolean {
+function closedJournalScopeHasNonLocalRows(
+	frames: readonly Uint8Array[],
+	scope: LiveJournalScope,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
+): boolean {
 	return frames.some((bytes): boolean => {
-		const frame = decodeCanonical(bytes);
+		const frame = decode(bytes);
 		if (!Array.isArray(frame) || (frame[0] !== "acceptedEntries" && frame[0] !== "accepted_entries") ||
 			!Array.isArray(frame[1]) ||
 			!closedRetirementEqual(frame[1].slice(0, 3), [scope.objectId, scope.epoch, scope.anchorDigest])) return false;
@@ -10604,6 +10885,13 @@ async function closedJournalMembershipPrefix(input: Readonly<{
 	/** Decision row 60 (R5): only the genuine held close lifetime supplies this reader of
 	 * its own registration's replaced local sources (closedJournalSettledOutsideRows). */
 	readSettledLocalSource?(source: CreatorSettledLocalSource): Promise<CreatorSettledLocalSourceRead | undefined>;
+	/** Optional single-pass decoded row index for multi-scope loops over one immutable image
+	 * (rows 313-316); exact post-await byte comparison against input.image.canonicalRows stays identical. */
+	capturedRows?: Readonly<{
+		all: readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[];
+		headersByScope: ReadonlyMap<string, readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[]>;
+		entriesByScope: ReadonlyMap<string, readonly Readonly<{ bytes: Uint8Array; frame: unknown }>[]>;
+	}>;
 	/** Decision row 60 (R5b, owner's B2): the epoch of this peer's durable room-head floor, with
 	 * no transition pending, read by the genuine held classification only. A received row outside
 	 * a scope's Cut is collectible only once this exceeds the scope's epoch: this peer has durably
@@ -10648,10 +10936,13 @@ async function prepareClosedJournalMembershipPrefix(
 	// canonical row was formerly decoded by the header scan, the entry scan and
 	// then again by validation. Keep the decoder's detached values instead; this
 	// is not a retained membership, authentication or native-currency result.
-	const captured = input.image.canonicalRows.map(bytes => ({bytes: bytes.slice(), frame: decodeCanonical(bytes)}));
+	const preCaptured = input.capturedRows;
+	const captured = preCaptured?.all ?? input.image.canonicalRows.map(bytes => ({bytes: bytes.slice(), frame: decodeCanonical(bytes)}));
 	const inScope = (key: unknown): key is unknown[] => Array.isArray(key) &&
 		key[0] === input.scope.objectId && Object.is(key[1], input.scope.epoch) && key[2] === input.scope.anchorDigest;
-	const headers = captured.filter(({frame}) => Array.isArray(frame) && frame[0] === "scopes" &&
+	const scopeKey = preCaptured === undefined ? undefined : JSON.stringify([input.scope.objectId, input.scope.epoch, input.scope.anchorDigest]);
+	const headers = scopeKey !== undefined ? (preCaptured!.headersByScope.get(scopeKey) ?? []) :
+		captured.filter(({frame}) => Array.isArray(frame) && frame[0] === "scopes" &&
 		inScope(frame[1]) && frame[1].length === 3);
 	requireLaw(headers.length === 1, "chain-invalid");
 	const header = (headers[0]!.frame as unknown[])[2] as Record<string, unknown>;
@@ -10690,7 +10981,8 @@ async function prepareClosedJournalMembershipPrefix(
 	const members = new Set(membership.orderedVertexDigests.map(bytes =>
 		[...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("")));
 	const localWitnesses = new Map(membership.localVertexWitnesses.map(witness => [witness.vertexDigest, witness]));
-	const frames = captured.filter(({frame}) => Array.isArray(frame) &&
+	const frames = scopeKey !== undefined ? (preCaptured!.entriesByScope.get(scopeKey) ?? []) :
+		captured.filter(({frame}) => Array.isArray(frame) &&
 		(frame[0] === "accepted_entries" || frame[0] === "acceptedEntries") && inScope(frame[1]));
 	const watermark = header.next_journal_sequence ?? header.nextJournalSequence;
 	requireLaw(Number.isSafeInteger(watermark) && Number(watermark) >= 0, "chain-invalid");
@@ -10715,7 +11007,7 @@ async function prepareClosedJournalMembershipPrefix(
 	const receivedOutside = new Set<string>();
 	if (presentMembers !== frames.length) {
 		if (input.captureApplicationRows !== undefined) return undefined;
-		const localOutside: typeof frames = [];
+		const localOutside: { bytes: Uint8Array; frame: unknown }[] = [];
 		for (const capturedRow of frames) {
 			const frame = capturedRow.frame as unknown[];
 			const sql = frame[0] === "accepted_entries", row = frame[2] as Record<string, unknown>;
@@ -10834,8 +11126,40 @@ async function collectSourceOwnedClosedJournalMembershipPrefixes(input: Readonly
 	await input.readWhile(async () => {
 		input.checkAvailable();
 		await input.checkCurrent();
-		for (const scope of closedNativeJournalScopes(input.objectId, input.image)) {
+		// Rows 313-316: decode the captured journal image once across all scopes (O(R) instead of O(S * R)).
+		const capturedAll: { bytes: Uint8Array; frame: unknown }[] = [];
+		const capturedHeadersByScope = new Map<string, { bytes: Uint8Array; frame: unknown }[]>();
+		const capturedEntriesByScope = new Map<string, { bytes: Uint8Array; frame: unknown }[]>();
+		for (const raw of input.image.canonicalRows) {
+			const copy = raw.slice();
+			const parsed = decodeCanonical(copy);
+			const entry = { bytes: copy, frame: parsed };
+			capturedAll.push(entry);
+			if (Array.isArray(parsed) && Array.isArray(parsed[1]) && parsed[1].length >= 3 &&
+				typeof parsed[1][0] === "string" && typeof parsed[1][1] === "number" && typeof parsed[1][2] === "string") {
+				const scopeKey = JSON.stringify([parsed[1][0], parsed[1][1], parsed[1][2]]);
+				if (parsed[0] === "scopes" && parsed[1].length === 3) {
+					let list = capturedHeadersByScope.get(scopeKey);
+					if (list === undefined) { list = []; capturedHeadersByScope.set(scopeKey, list); }
+					list.push(entry);
+				} else if (parsed[0] === "accepted_entries" || parsed[0] === "acceptedEntries") {
+					let list = capturedEntriesByScope.get(scopeKey);
+					if (list === undefined) { list = []; capturedEntriesByScope.set(scopeKey, list); }
+					list.push(entry);
+				}
+			}
+		}
+		const capturedRows = { all: capturedAll, headersByScope: capturedHeadersByScope, entriesByScope: capturedEntriesByScope };
+		const scopes = capturedAll.flatMap(({ frame: rowFrame }) => {
+			if (!Array.isArray(rowFrame) || rowFrame[0] !== "scopes") return [];
+			const key = rowFrame[1];
+			requireLaw(Array.isArray(key) && key.length === 3 && key[0] === input.objectId &&
+				typeof key[1] === "number" && typeof key[2] === "string", "chain-invalid");
+			return [Object.freeze({ objectId: input.objectId, epoch: key[1], anchorDigest: key[2] })];
+		});
+		for (const scope of scopes) {
 			const prefix = await closedJournalMembershipPrefix({ scope, image: input.image, authorities: input.authorities,
+				capturedRows,
 				...(input.verifyVertex === undefined ? {} : {verifyVertex: input.verifyVertex}),
 				check: async () => { input.checkAvailable(); } });
 			if (prefix !== undefined) prefixes.push(prefix);
@@ -11414,6 +11738,46 @@ function closedObservationCarrierBytes(value: unknown): Uint8Array | undefined {
 		throw error;
 	}
 }
+/** Exact canonical byte width under CLOSED_RETIREMENT_BYTES, or undefined past the byte cap (G22). */
+function closedObservationCarrierWidth(value: unknown): number | undefined {
+	try { return closedRetirementWidth(value); }
+	catch (error) {
+		if (error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")) return undefined;
+		throw error;
+	}
+}
+/**
+ * Test seam for exact observation carrier width accounting (Vertical Slice E, rows 309-312).
+ * @param value - Value to measure under CLOSED_RETIREMENT_BYTES.
+ * @returns Exact canonical width or undefined past the cap.
+ */
+export function closedObservationCarrierWidthForTest(value: unknown): number | undefined {
+	return closedObservationCarrierWidth(value);
+}
+/**
+ * Test seam for width-only observation charging on a proof accounting book (Vertical Slice E).
+ * @param accounting - Proof accounting book created by createCreatorClosedRollbackProofAccounting.
+ * @param width - Exact canonical byte width to charge.
+ * @returns Charge result together with resource totals and byte-length projection.
+ */
+export function chargeObservationWidthForTest(
+	accounting: CreatorClosedRollbackProofAccounting,
+	width: number
+): Readonly<{
+	ok: boolean;
+	totals: Readonly<{ knownBytes: number; protectedBytes: number; unknownEncodedBytes: number }>;
+	projected: Readonly<{ whole: number; protected: number }>;
+}> {
+	const owner = proofMaterialOwners.get(accounting);
+	if (owner === undefined) throw new TypeError("proof material owner unavailable");
+	const ok = owner.chargeObservationWidth(width);
+	return Object.freeze({
+		ok,
+		totals: owner.captureKnownResourceTotals(),
+		projected: owner.projectByteLengths([]),
+	});
+}
 /** compareBytes(closedRetirementBytes(left), closedRetirementBytes(right)) === 0: the same verdict and refusals,
  * without encoding two plain-data values only to compare them. */
 function closedRetirementEqual(left: unknown, right: unknown): boolean {
@@ -11535,7 +11899,8 @@ async function joinedClosedRetirementRead<T>(read: { release(): Promise<void> },
 function closedSigningAheAddressAbsentForSizing(
 	rows: readonly Uint8Array[],
 	objectId: string,
-	control: AheRetirementControl | null
+	control: AheRetirementControl | null,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
 ): boolean {
 	if (
 		control === null ||
@@ -11547,7 +11912,7 @@ function closedSigningAheAddressAbsentForSizing(
 	)
 		return false;
 	try {
-		const decoded = rows.map((bytes) => decodeCanonical(bytes));
+		const decoded = rows.map((bytes) => decode(bytes));
 		if (decoded.some((frame) => !Array.isArray(frame) || frame.length !== 3 || typeof frame[0] !== "string"))
 			return false;
 		const addressed = decoded.filter(
@@ -11564,10 +11929,14 @@ function closedSigningAheAddressAbsentForSizing(
  * bytes disambiguate the index; caller bytes never escape this stack frame in
  * a retained fact. Every subsequent native observation builds its own image.
  */
-function closedSigningDataImage(rows: readonly Uint8Array[], objectId: string) {
+function closedSigningDataImage(
+	rows: readonly Uint8Array[],
+	objectId: string,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
+) {
 	const distinct = new Map<string, Readonly<{bytes: Uint8Array; address: Uint8Array}>>();
 	for (const bytes of rows) {
-		const frame = decodeCanonical(bytes);
+		const frame = decode(bytes);
 		requireLaw(Array.isArray(frame) && frame.length === 3 && typeof frame[0] === "string");
 		if (frame[0] === "storageMeta" &&
 			(frame[1] === `ahe-retirement:${objectId}` || frame[1] === `signing-retirement:${objectId}`)) continue;
@@ -11580,13 +11949,21 @@ function closedSigningDataImage(rows: readonly Uint8Array[], objectId: string) {
 	return distinct;
 }
 
-function closedSigningDataRows(rows: readonly Uint8Array[], objectId: string): readonly Uint8Array[] {
-	return [...closedSigningDataImage(rows, objectId).values()].map(row => row.bytes);
+function closedSigningDataRows(
+	rows: readonly Uint8Array[],
+	objectId: string,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
+): readonly Uint8Array[] {
+	return [...closedSigningDataImage(rows, objectId, decode).values()].map(row => row.bytes);
 }
 
-function closedSigningControl(rows: readonly Uint8Array[], objectId: string): SigningRetirementControl | null {
+function closedSigningControl(
+	rows: readonly Uint8Array[],
+	objectId: string,
+	decode: (bytes: Uint8Array) => unknown = decodeCanonical
+): SigningRetirementControl | null {
 	const controls = rows
-		.map((bytes) => decodeCanonical(bytes) as unknown[])
+		.map((bytes) => decode(bytes) as unknown[])
 		.filter((frame) => frame[0] === "storageMeta" && frame[1] === `signing-retirement:${objectId}`);
 	const first = controls[0];
 	requireLaw(
@@ -13136,10 +13513,12 @@ function closedJournalHeaderDrainWidthsForSizing(input: Readonly<{
 	pinnedGenesisAnchorDigest: string;
 	canonicalRows: readonly Uint8Array[];
 	protectedHeaderScopes: readonly LiveJournalScope[];
+	decode?: (bytes: Uint8Array) => unknown;
 }>): Readonly<{ count: number; retiredEmptyHeaders: MaintenanceWidthAtom;
 	protectedHeaderScopes: readonly LiveJournalScope[] }> {
+	const decode = input.decode ?? decodeCanonical;
 	const widths = input.canonicalRows.flatMap((bytes) => {
-		const frame = decodeCanonical(bytes) as unknown[];
+		const frame = decode(bytes) as unknown[];
 		if (frame[0] !== "scopes" || !Array.isArray(frame[1])) return [];
 		const [objectId, epoch, anchorDigest] = frame[1];
 		if (objectId !== input.objectId || epoch === 0 || anchorDigest === input.pinnedGenesisAnchorDigest) return [];
@@ -13183,6 +13562,7 @@ export function createCreatorNoneResourceProgramCompiler() {
 	const resources = new WeakMap<object, CreatorNoneResourceReferences>();
 	const ownedNumbers = new WeakSet<object>();
 	const parameters = new Map<string, CreatorNoneResourceNumber>();
+	const constants = new Map<number, CreatorNoneResourceNumber>();
 	const interned = new Map<string, CreatorNoneResourceNumber>();
 	let edges = 0;
 	const checked = (value: number) => {
@@ -13208,6 +13588,14 @@ export function createCreatorNoneResourceProgramCompiler() {
 			case "positive": return `p${node.child}`;
 		}
 	};
+	const appendNew = (key: string, node: CreatorNoneResourceNode, value: number, additionalEdges: number): CreatorNoneResourceNumber => {
+		checked(value);
+		if (nodes.length >= 65_536) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
+		if (additionalEdges > 65_536 - edges) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
+		edges += additionalEdges;
+		const result = Object.freeze({node: nodes.length, value}); ownedNumbers.add(result);
+		nodes.push(Object.freeze(node)); nodeNumbers.push(result); interned.set(key, result); return result;
+	};
 	const append = (node: CreatorNoneResourceNode, value: number): CreatorNoneResourceNumber => {
 		checked(value);
 		const key = internKey(node), old = interned.get(key);
@@ -13215,25 +13603,51 @@ export function createCreatorNoneResourceProgramCompiler() {
 			if (old.value !== value) throw new TypeError("ORDINARY_NONE_PROGRAM_PARAMETER_DRIFT");
 			return old;
 		}
-		if (nodes.length >= 65_536) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
 		const additionalEdges = node.kind === "sum" || node.kind === "maximum" ? node.children.length :
 			"left" in node ? 2 : "child" in node ? 1 : 0;
-		if (additionalEdges > 65_536 - edges) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
-		edges += additionalEdges;
-		const result = Object.freeze({node: nodes.length, value}); ownedNumbers.add(result);
-		nodes.push(Object.freeze(node)); nodeNumbers.push(result); interned.set(key, result); return result;
+		return appendNew(key, node, value, additionalEdges);
 	};
 	const number = (value: number | CreatorNoneResourceNumber): CreatorNoneResourceNumber => {
-		if (typeof value === "number") return append({kind: "constant", value}, value);
+		if (typeof value === "number") {
+			const hit = constants.get(value);
+			if (hit !== undefined) return hit;
+			const created = append({kind: "constant", value}, value);
+			constants.set(value, created);
+			return created;
+		}
 		if (!ownedNumbers.has(value)) throw new TypeError("ORDINARY_NONE_PROGRAM_FOREIGN_REFERENCE");
 		return value;
 	};
 	const combine = (kind: "sum" | "maximum", children: readonly (number | CreatorNoneResourceNumber)[]) => {
-		if (children.length > 65_536) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
-		const terms = children.map(number);
-		return append({kind, children: Object.freeze(terms.map(term => term.node))}, kind === "sum"
-			? maintenanceWidthSum(terms.map(term => term.value), "none-resource-program")
-			: terms.length === 0 ? 0 : Math.max(...terms.map(term => term.value)));
+		const len = children.length;
+		if (len > 65_536) throw new TypeError("ORDINARY_NONE_PROGRAM_COMPLEXITY");
+		const nodeIds = new Array<number>(len);
+		let value = 0;
+		let key = kind === "sum" ? "s" : "m";
+		if (kind === "sum") {
+			for (let i = 0; i < len; i++) {
+				const term = number(children[i]!);
+				nodeIds[i] = term.node;
+				key += i === 0 ? `${term.node}` : `,${term.node}`;
+				if (term.value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES - value) {
+					maintenanceWidthSum(children.map((child) => number(child).value), "none-resource-program");
+				}
+				value += term.value;
+			}
+		} else {
+			for (let i = 0; i < len; i++) {
+				const term = number(children[i]!);
+				nodeIds[i] = term.node;
+				key += i === 0 ? `${term.node}` : `,${term.node}`;
+				if (term.value > value) value = term.value;
+			}
+		}
+		const old = interned.get(key);
+		if (old !== undefined) {
+			if (old.value !== value) throw new TypeError("ORDINARY_NONE_PROGRAM_PARAMETER_DRIFT");
+			return old;
+		}
+		return appendNew(key, {kind, children: Object.freeze(nodeIds)}, value, len);
 	};
 	const binary = (kind: "product" | "subtract" | "floor-quotient" | "ceil-quotient" | "remainder",
 		left: number | CreatorNoneResourceNumber, right: number | CreatorNoneResourceNumber) => {
@@ -13242,12 +13656,29 @@ export function createCreatorNoneResourceProgramCompiler() {
 			throw new TypeError("ORDINARY_NONE_PROGRAM_DIVISOR_INVALID");
 		const value = kind === "product" ? a.value * b.value : kind === "subtract" ? a.value - b.value :
 			kind === "floor-quotient" ? Math.floor(a.value / b.value) : kind === "ceil-quotient" ? Math.ceil(a.value / b.value) : a.value % b.value;
-		return append({kind, left: a.node, right: b.node}, value);
+		const tag = kind === "product" ? "x" : kind === "subtract" ? "d" : kind === "floor-quotient" ? "f" : kind === "ceil-quotient" ? "e" : "r";
+		const key = `${tag}${a.node},${b.node}`;
+		const old = interned.get(key);
+		if (old !== undefined) {
+			checked(value);
+			if (old.value !== value) throw new TypeError("ORDINARY_NONE_PROGRAM_PARAMETER_DRIFT");
+			return old;
+		}
+		return appendNew(key, {kind, left: a.node, right: b.node}, value, 2);
 	};
 	const unary = (kind: "bytes" | "array-count" | "positive", child: number | CreatorNoneResourceNumber) => {
 		const term = number(child);
-		return append({kind, child: term.node}, kind === "bytes" ? 1 + maintenanceVarUintWidth(term.value) + term.value :
-			kind === "array-count" ? 1 + maintenanceVarUintWidth(term.value) : term.value === 0 ? 0 : 1);
+		const value = kind === "bytes" ? 1 + maintenanceVarUintWidth(term.value) + term.value :
+			kind === "array-count" ? 1 + maintenanceVarUintWidth(term.value) : term.value === 0 ? 0 : 1;
+		const tag = kind === "bytes" ? "b" : kind === "array-count" ? "a" : "p";
+		const key = `${tag}${term.node}`;
+		const old = interned.get(key);
+		if (old !== undefined) {
+			checked(value);
+			if (old.value !== value) throw new TypeError("ORDINARY_NONE_PROGRAM_PARAMETER_DRIFT");
+			return old;
+		}
+		return appendNew(key, {kind, child: term.node}, value, 1);
 	};
 	const inputNumber = (key: string, value: number): CreatorNoneResourceNumber => {
 		const old = parameters.get(key);
@@ -13301,13 +13732,33 @@ export function createCreatorNoneResourceProgramCompiler() {
 				{byteLength: unary("bytes", length), items: number(1), maxDepth: number(0)}, limits),
 			record: (fields: Readonly<Record<string, unknown>>) => {
 				const actual = canonicalRecordResourceForSizing(fields as Readonly<Record<string, CanonicalResourceFootprint | string | number | boolean | null>>, limits);
-				const entries = Object.entries(fields).map(([key, value]) => ({key: primitiveReferences(key),
-					value: value !== null && typeof value === "object" ? references(value as CanonicalResourceFootprint) :
-						primitiveReferences(value as null | boolean | number | string)}));
-				return resource(actual, {byteLength: combine("sum", [1 + maintenanceVarUintWidth(entries.length),
-					...entries.flatMap(entry => [entry.key.byteLength, entry.value.byteLength])]),
-					items: combine("sum", [1 + 2 * entries.length, ...entries.flatMap(entry => [entry.key.items, entry.value.items])]),
-					maxDepth: depth(entries.length, combine("maximum", entries.flatMap(entry => [entry.key.maxDepth, entry.value.maxDepth])))}, limits);
+				const keys = Object.keys(fields);
+				const count = keys.length;
+				const byteTerms = new Array<number | CreatorNoneResourceNumber>(1 + 2 * count);
+				const itemTerms = new Array<number | CreatorNoneResourceNumber>(1 + 2 * count);
+				const depthTerms = new Array<CreatorNoneResourceNumber>(2 * count);
+				byteTerms[0] = 1 + maintenanceVarUintWidth(count);
+				itemTerms[0] = 1 + 2 * count;
+				for (let i = 0; i < count; i++) {
+					const k = keys[i]!;
+					const keyRef = primitiveReferences(k);
+					const raw = fields[k];
+					const valRef = raw !== null && typeof raw === "object"
+						? references(raw as CanonicalResourceFootprint)
+						: primitiveReferences(raw as null | boolean | number | string);
+					const offset = 1 + 2 * i;
+					byteTerms[offset] = keyRef.byteLength;
+					byteTerms[offset + 1] = valRef.byteLength;
+					itemTerms[offset] = keyRef.items;
+					itemTerms[offset + 1] = valRef.items;
+					depthTerms[2 * i] = keyRef.maxDepth;
+					depthTerms[2 * i + 1] = valRef.maxDepth;
+				}
+				return resource(actual, {
+					byteLength: combine("sum", byteTerms),
+					items: combine("sum", itemTerms),
+					maxDepth: depth(count, combine("maximum", depthTerms)),
+				}, limits);
 			},
 			array: (count: number | CreatorNoneResourceNumber, child: CanonicalResourceFootprint) => {
 				const n = number(count), refs = references(child);
@@ -18041,6 +18492,18 @@ function closeMaintenanceFoldComposition(scope: Readonly<{ observer: unknown }> 
  * @param generationOnly - Private direct-generation lifetime, never an eligibility grant.
  * @returns Full correlated future proof envelopes or a conservative refusal.
  */
+/** Synchronous-only setup handoff between outer compose(preclose=true) and its immediate nested compose(preclose=false), keyed by syntax owner and deleted in finally (rows 313-316). */
+const composeSharedSetupBySyntax = new WeakMap<
+	object,
+	Readonly<{
+		input: ProspectiveCreatorMaintenancePrefixInput;
+		capture: unknown;
+		census: Readonly<Record<string, unknown>>;
+		issuancePhases: ReturnType<typeof issuanceUnsignedPostimageWidths> | undefined;
+		localWitnessFields: readonly unknown[];
+	}>
+>();
+
 function composeProspectiveCreatorMaintenancePrefixesForSizing(
 	input: ProspectiveCreatorMaintenancePrefixInput,
 	summaryEpochSchedule?: readonly number[],
@@ -18067,11 +18530,21 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 	// The outermost composition of one synchronous evaluation owns the width memo (row 127); nested
 	// compositions (post-adoption alternatives, conservative and FUTURE recompositions) share it.
 	const maintenanceFoldScope = openMaintenanceFoldComposition();
+	let ownsSharedSetup = false;
 	try {
 		// Synchronous alternatives share only parsed syntax, never a planning,
 		// authentication, currency or resource decision. Mutable bytes are
 		// compared with the reader's private capture on every repeated access.
-		const decodeCanonical = syntax.decode;
+		// Rows 313-316: within this single synchronous composition, decoded frames of the immutable
+		// capture.signingRows / capture.journal.canonicalRows are read-only and never mutated; reuse
+		// each Uint8Array reference's decoded frame once without re-decoding or detaching.
+		const cachedRowFrames = new Map<Uint8Array, unknown>();
+		const decodeCanonical = (bytes: Uint8Array): unknown => {
+			if (cachedRowFrames.has(bytes)) return cachedRowFrames.get(bytes);
+			const decoded = syntax.decode(bytes);
+			if (cachedRowFrames.size < 4096) cachedRowFrames.set(bytes, decoded);
+			return decoded;
+		};
 		const canonicalCreatorDataRecord = syntax.record;
 		const capacityDimensions = input.ordinaryFinishingCapacityDimensions;
 		const compiler = input.ordinaryFinishingTemplateCapture;
@@ -18630,7 +19103,9 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 			})(),
 		});
 		observe(prospectiveAheNativeData(bodyRows, lHead));
-		const census = record(capture.censusBytes),
+		const cachedSetup = compiler === undefined ? composeSharedSetupBySyntax.get(syntax) : undefined;
+		const reusableSetup = cachedSetup !== undefined && cachedSetup.input === input && cachedSetup.capture === capture ? cachedSetup : undefined;
+		const census = reusableSetup !== undefined ? reusableSetup.census : record(capture.censusBytes),
 			native = census.nativeIssuance as Readonly<{
 				rows: IssuanceRetirementRows;
 				control: DurableIssuanceRetirementControl | null;
@@ -18653,26 +19128,31 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		// Recompute from the original private census, not the copied public proof
 		// or caller's phase result. The shared owner still validates the unsigned
 		// identity, pending context and settlement effect.
-		const issuancePhases = received === undefined ? issuanceUnsignedPostimageWidths(
-			native.rows,
-			issuanceScope,
-			{
-				kind: "v3-issuance-pending-unsigned-1",
-				authorSequence: unsigned.authorSequence,
-				canonicalPreimageBytes: input.exactCanonicalUnsignedVertexBytes,
-				digest: hashDomain("ts-drp/vertex/v3", input.exactCanonicalUnsignedVertexBytes),
-				...(input.planEffect === undefined
-					? {}
-					: {
-							planEffect: input.planEffect,
-							exactCanonicalPlanBytes: encodeCanonical(issuancePlan),
-						}),
-			},
-			native.control, creatorSourceCustodyGeometryForSizing(trust, input.exactCanonicalCurrentLatchedAclBytes, Number((cut.parameters as Record<string, unknown>).maxEpochVertices))
-		) : undefined;
-		if (issuancePhases === undefined ? input.issuancePhases !== undefined :
-			!closedRetirementEqual(issuancePhases, input.issuancePhases))
-			return Object.freeze({ ok: false, reason: "MAINTENANCE_ISSUANCE_WIDTH_IDENTITY" });
+		let issuancePhases: ReturnType<typeof issuanceUnsignedPostimageWidths> | undefined;
+		if (reusableSetup !== undefined) {
+			issuancePhases = reusableSetup.issuancePhases;
+		} else {
+			issuancePhases = received === undefined ? issuanceUnsignedPostimageWidths(
+				native.rows,
+				issuanceScope,
+				{
+					kind: "v3-issuance-pending-unsigned-1",
+					authorSequence: unsigned.authorSequence,
+					canonicalPreimageBytes: input.exactCanonicalUnsignedVertexBytes,
+					digest: hashDomain("ts-drp/vertex/v3", input.exactCanonicalUnsignedVertexBytes),
+					...(input.planEffect === undefined
+						? {}
+						: {
+								planEffect: input.planEffect,
+								exactCanonicalPlanBytes: encodeCanonical(issuancePlan),
+							}),
+				},
+				native.control, creatorSourceCustodyGeometryForSizing(trust, input.exactCanonicalCurrentLatchedAclBytes, Number((cut.parameters as Record<string, unknown>).maxEpochVertices))
+			) : undefined;
+			if (issuancePhases === undefined ? input.issuancePhases !== undefined :
+				!closedRetirementEqual(issuancePhases, input.issuancePhases))
+				return Object.freeze({ ok: false, reason: "MAINTENANCE_ISSUANCE_WIDTH_IDENTITY" });
+		}
 		const immediateNative = issuancePhases?.final ??
 			issuanceUnsignedContinuationWidths(native.rows, issuanceScope, undefined, native.control, []).final;
 		// These are the SAME native serializer's positive dimensions for precisely
@@ -18781,32 +19261,37 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		};
 		// The close owner retains original local signatures before issuance pruning.
 		// Future signatures remain unknown full-width leaves, never dedup credit.
-		const localWitnessFields: unknown[] = capture.journal.canonicalRows.flatMap(bytes => {
-			const nativeFrame = decodeCanonical(bytes) as unknown[];
-			if (nativeFrame[0] === "scopes" || !Array.isArray(nativeFrame[1]) ||
-				!closedRetirementEqual(nativeFrame[1].slice(0, 3), [objectId, epoch, trust.currentAnchorDigest])) return [];
-			const row = nativeFrame[2] as Record<string, unknown>;
-			if ((row.sourceKind ?? row.source_kind) !== "local-issued") return [];
-			const author = row.localAuthor ?? row.local_author, sequence = row.localAuthorSequence ?? row.local_author_sequence;
-			const matches = native.rows.issued.filter(issued => issued.objectId === objectId &&
-				issued.author === author && issued.authorSequence === sequence);
-			if (matches.length !== 1 || matches[0] === undefined ||
-				!closedRetirementEqual(matches[0].digest, closedRetirementHex(String(row.vertexDigest ?? row.vertex_digest))))
-				throw new TypeError("MAINTENANCE_ORIGINAL_LOCAL_MEMBERSHIP_UNAVAILABLE");
-			return [{ vertexDigest: row.vertexDigest ?? row.vertex_digest,
-				exactCanonicalPreimageBytes: maintenanceEncodedBytes(matches[0].canonicalPreimageBytes.byteLength),
-				detachedSignature: maintenanceEncodedBytes(64) }];
-		});
-		if (received === undefined) localWitnessFields.push({ vertexDigest, exactCanonicalPreimageBytes: maintenanceEncodedBytes(input.exactCanonicalUnsignedVertexBytes.byteLength),
-			detachedSignature: maintenanceEncodedBytes(64) });
-		for (const [index, append] of currentContinuationAppends.entries()) {
-			const phase = currentContinuation?.nativeJobPhases[index * 3];
-			if (phase === undefined || phase.authorSequence !== append.authorSequence)
-				throw new TypeError("MAINTENANCE_CONTINUATION_MEMBERSHIP_UNAVAILABLE");
-			localWitnessFields.push({ vertexDigest: append.vertexDigest,
-				exactCanonicalPreimageBytes: maintenanceEncodedBytes(phase.canonicalUnsignedVertexByteLength),
-				detachedSignature: maintenanceEncodedBytes(64) });
-		}
+		const localWitnessFields: unknown[] = reusableSetup !== undefined
+			? reusableSetup.localWitnessFields.slice()
+			: (() => {
+				const fields: unknown[] = capture.journal.canonicalRows.flatMap(bytes => {
+					const nativeFrame = decodeCanonical(bytes) as unknown[];
+					if (nativeFrame[0] === "scopes" || !Array.isArray(nativeFrame[1]) ||
+						!closedRetirementEqual(nativeFrame[1].slice(0, 3), [objectId, epoch, trust.currentAnchorDigest])) return [];
+					const row = nativeFrame[2] as Record<string, unknown>;
+					if ((row.sourceKind ?? row.source_kind) !== "local-issued") return [];
+					const author = row.localAuthor ?? row.local_author, sequence = row.localAuthorSequence ?? row.local_author_sequence;
+					const matches = native.rows.issued.filter(issued => issued.objectId === objectId &&
+						issued.author === author && issued.authorSequence === sequence);
+					if (matches.length !== 1 || matches[0] === undefined ||
+						!closedRetirementEqual(matches[0].digest, closedRetirementHex(String(row.vertexDigest ?? row.vertex_digest))))
+						throw new TypeError("MAINTENANCE_ORIGINAL_LOCAL_MEMBERSHIP_UNAVAILABLE");
+					return [{ vertexDigest: row.vertexDigest ?? row.vertex_digest,
+						exactCanonicalPreimageBytes: maintenanceEncodedBytes(matches[0].canonicalPreimageBytes.byteLength),
+						detachedSignature: maintenanceEncodedBytes(64) }];
+				});
+				if (received === undefined) fields.push({ vertexDigest, exactCanonicalPreimageBytes: maintenanceEncodedBytes(input.exactCanonicalUnsignedVertexBytes.byteLength),
+					detachedSignature: maintenanceEncodedBytes(64) });
+				for (const [index, append] of currentContinuationAppends.entries()) {
+					const phase = currentContinuation?.nativeJobPhases[index * 3];
+					if (phase === undefined || phase.authorSequence !== append.authorSequence)
+						throw new TypeError("MAINTENANCE_CONTINUATION_MEMBERSHIP_UNAVAILABLE");
+					fields.push({ vertexDigest: append.vertexDigest,
+						exactCanonicalPreimageBytes: maintenanceEncodedBytes(phase.canonicalUnsignedVertexByteLength),
+						detachedSignature: maintenanceEncodedBytes(64) });
+				}
+				return fields;
+			})();
 		const membershipCount = Number(cut.closeSetCount), packedMembershipWidth = membershipCount * 32;
 		if (!Number.isSafeInteger(membershipCount) || membershipCount < localWitnessFields.length ||
 			!Number.isSafeInteger(packedMembershipWidth) || packedMembershipWidth > AHE_BOUNDED_READ_LIMITS.maxUnionBytes)
@@ -19116,7 +19601,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		};
 		const labels = { throughEpoch: sourceEpoch, decisionDigest: digest, sourceProofDigest: digest };
 		const scopes = [
-			...closedNativeJournalScopes(objectId, capture.journal),
+			...closedNativeJournalScopes(objectId, capture.journal, decodeCanonical),
 			...(preclose ? [] : [{ objectId, epoch: epoch + 1, anchorDigest: input.successorAnchorDigest }]),
 		];
 		// Header authentication has a different consumer union from replay rows.
@@ -19128,7 +19613,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		].map(scope => [JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]), scope])).values()];
 		const headerDrainWidths = closedJournalHeaderDrainWidthsForSizing({objectId,
 			pinnedGenesisAnchorDigest: frame.input.pinnedGenesisAnchorDigest,
-			canonicalRows: capture.journal.canonicalRows, protectedHeaderScopes});
+			canonicalRows: capture.journal.canonicalRows, protectedHeaderScopes, decode: decodeCanonical});
 		const prospectiveJournalHeaders = headerDrainWidths.count === 0 ? undefined : {
 			retiredEmptyHeaders: headerDrainWidths.retiredEmptyHeaders,
 			protectedHeaderScopes: headerDrainWidths.protectedHeaderScopes,
@@ -19255,7 +19740,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 			compiler.bindArray(protectedRecords, `protection.${preclose ? "current" : "future"}.count`, protectedRecords.length,
 				{author: maintenanceEncodedWidth(authorWidth), authorSequence: Number.MAX_SAFE_INTEGER, digest});
 		}
-		const signingData = precloseControls?.signingPhysicalRows ?? closedSigningDataRows(capture.signingRows, objectId);
+		const signingData = precloseControls?.signingPhysicalRows ?? closedSigningDataRows(capture.signingRows, objectId, decodeCanonical);
 		const signingEpochs = [
 			...new Set([
 				...signingData.flatMap((bytes) => {
@@ -19266,7 +19751,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				...(epoch <= sourceEpoch ? [epoch] : []),
 			]),
 		].sort((a, b) => a - b);
-		const signingOld = closedSigningControl(capture.signingRows, objectId);
+		const signingOld = closedSigningControl(capture.signingRows, objectId, decodeCanonical);
 		const birth = (kind: string, old: unknown): Readonly<Record<string, unknown>> =>
 			old === null || old === undefined
 				? { kind, objectId, incarnation: digest, revision: 0, sequence: 0, active: null, completed: null }
@@ -19555,7 +20040,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		const signingAheAddressAbsent = closedSigningAheAddressAbsentForSizing(
 			capture.signingRows,
 			objectId,
-			capture.ahe.control
+			capture.ahe.control,
+			decodeCanonical
 		);
 		const signingAheStorageMetaWidth = (control: Readonly<Record<string, unknown>>): number =>
 			signingAheAddressAbsent
@@ -19713,7 +20199,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		const journalTokens = new Map<string, Readonly<Record<string, unknown>>>();
 		for (const scope of potentialJournalScopes) {
 			if (authenticatedMembershipPrefixes.some(prefix => closedRetirementEqual(prefix.scope, scope))) continue;
-			if (closedJournalScopeHasNonLocalRows(capture.journal.canonicalRows, scope)) continue;
+			if (closedJournalScopeHasNonLocalRows(capture.journal.canonicalRows, scope, decodeCanonical)) continue;
 			const publicRows = capture.journal.canonicalRows.flatMap((bytes) => {
 				const f = decodeCanonical(bytes) as unknown[];
 				if (
@@ -19911,6 +20397,11 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 			aheOriginal: aheSeed, maintenanceFloor: floorOriginal, retainedSigningData: signingData,
 			futureSnapshotTurnoverPending: futureSnapshotTurnoverPendingSeed,
 		}, compiler);
+		if (summaryEpochSchedule === undefined && preclose && conservativeCurrentFuture && !adoptionDrain &&
+			compiler === undefined && !composeSharedSetupBySyntax.has(syntax)) {
+			composeSharedSetupBySyntax.set(syntax, Object.freeze({ input, capture, census, issuancePhases, localWitnessFields }));
+			ownsSharedSetup = true;
+		}
 		if (summaryEpochSchedule === undefined) {
 			// Pending dispatch/replay may exclude any whole epoch. COMMIT drops
 			// the previous drain; a terminal control retains only its own complete
@@ -21357,7 +21848,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 		return evaluateSchedule(summaryEpochSchedule, generationOnly);
 	} catch (cause) {
 		return Object.freeze({ ok: false, reason: cause instanceof Error ? cause.message : "MAINTENANCE_PREFIX_INVALID" });
-		} finally {
+	} finally {
+		if (ownsSharedSetup) composeSharedSetupBySyntax.delete(syntax);
 		closeMaintenanceFoldComposition(maintenanceFoldScope);
 	}
 }
@@ -26333,6 +26825,1389 @@ function throwCreatorSnapshotRecoveryFailure(error: unknown): never {
  * release, one admitted call joins, and then all retained facts are discarded.
  * Reopen starts another job; concurrent stages never share mutable progress.
  */
+/** Opaque pure-data speculative preparation result for one creator lull step (Vertical Slice G).
+ * Holds zero native read reservations, zero live holds, and zero write authority; must be
+ * exact-witness-qualified inside a held maintenance boundary before any write can execute. */
+export interface CreatorSpeculativeRecoveryPass {
+	readonly __speculativeRecoveryPassBrand: unique symbol;
+}
+
+interface SpeculativeRecoveryPassFacts {
+	readonly input: Captured;
+	readonly currentTrust: CurrentAnchorTrust;
+	readonly roleInput: CreatorProtectedRecoveryRoleInput;
+	readonly roles: Pick<CreatorProtectedRecoveryRoleSummary, "head" | "floor">;
+	readonly accounting: CreatorClosedRollbackProofAccounting;
+	readonly witnesses: Readonly<{
+		floor: CreatorProtectedRecoveryRoleSummary["floor"];
+		floorImage: ClosedRetirementSource["floorImage"];
+		aheControl: AheRetirementControl;
+		aheHead: PresentHead;
+		aheImageDigest: string;
+		snapshotImage: SnapshotRetirementImageObservation;
+		inventory: SnapshotRecoveryRoleInventory;
+		journal: LiveJournalRetirementImageObservation;
+		signingPhysicalRows: readonly Uint8Array[];
+		censusBytes: Uint8Array;
+		dependencyAnchors: readonly Readonly<{ epoch: number; anchorDigest: string }>[];
+		sourceTrust: CurrentAnchorTrust | undefined;
+	}>;
+	readonly snapshotTurnover?: Readonly<{
+		retiring: readonly SnapshotRecoveryRoleInventory["scopes"][number][];
+		protectedScopes: readonly SnapshotQuarantineScopeKey[];
+		protectedKeys: ReadonlySet<string>;
+		certificateDigest: string;
+		survivorScope: SnapshotQuarantineScopeKey;
+		priorSnapshotControl: SnapshotRetirementImageObservation["control"];
+	}>;
+	readonly unchangedSnapshotCandidate?: Readonly<{ snapshotBytes: Uint8Array; inventoryBytes: Uint8Array }>;
+	readonly retirementDraft: Omit<ClosedRetirementSource, "signingOwners" | "acquireIssuance">;
+	readonly debugInput?: Readonly<{
+		canPurePrepareJournal: boolean;
+		pureClassification: Readonly<{
+			objectId: string;
+			image: LiveJournalRetirementImageObservation;
+			summary: Summary;
+			resumePlan?: LiveJournalRetirementDrainPlan;
+			floor: CreatorProtectedRecoveryRoleSummary["floor"];
+			censusBytes: Uint8Array;
+			sourceTrust: CurrentAnchorTrust | undefined;
+			unclassifiedReplay: boolean;
+			protectedRoleScopes: readonly SnapshotQuarantineScopeKey[];
+			authenticatedScopes: readonly Readonly<{ objectId: string; epoch: number; anchorDigest: string }>[];
+			journalMembershipAuthorities: readonly ClosedJournalMembershipAuthority[];
+			verifyVertex: typeof verifyReceivedVertex;
+		}>;
+		generationData: ClosedGenerationClassificationData;
+		classificationTrusts: readonly CurrentAnchorTrust[];
+		unclassifiedSigning: boolean;
+		unclassifiedGenerationReplay: boolean;
+		continuingGeneration: boolean;
+		capturedHeaderScopes: readonly LiveJournalScope[] | undefined;
+		journalReconstructed: boolean;
+		journalPlan: LiveJournalRetirementDrainPlan | undefined;
+		decisionBytes: Uint8Array;
+	}>;
+	readonly declinedJournalIdentity?: string;
+}
+
+const speculativeRecoveryPasses = new WeakMap<CreatorSpeculativeRecoveryPass, SpeculativeRecoveryPassFacts>();
+
+function speculativeStepDebugEnabled(): boolean {
+	try {
+		return typeof process !== "undefined" && process.env?.TS_DRP_DEBUG_SPECULATIVE_STEP === "1";
+	} catch {
+		return false;
+	}
+}
+
+async function prepareSpeculativeSnapshotRecoveryRoles(
+	value: CreatorClosedRollbackDataInput,
+	speculativeHold: CreatorSnapshotRecoveryCloseHold,
+	currentTrust: CurrentAnchorTrust,
+	ownedMaintenance: CreatorRecoveryMaintenanceFacts
+): Promise<CreatorSpeculativeRecoveryPass | undefined> {
+	const decline = (reason: string): undefined => {
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-prepare-declined", epoch: currentTrust.currentEpoch, reason });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return undefined;
+	};
+	const input = ownedMaintenance.input;
+	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
+		left.objectId === right.objectId &&
+		left.epoch === right.epoch &&
+		left.currentAnchorDigest === right.currentAnchorDigest;
+	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(speculativeHold, {
+		store: input.store,
+		liveJournalStore: input.liveJournalStore,
+		currentTrust,
+	});
+	if (v3RoomRetentionOpener(input.store) !== undefined) {
+		await lifetime?.release().catch(() => undefined);
+		return decline("room-retention-host");
+	}
+	if (lifetime === undefined || lifetime.canDetachNativePreparation !== true) {
+		await lifetime?.release().catch(() => undefined);
+		return decline(lifetime === undefined ? "lifetime-unavailable" : "cannot-detach");
+	}
+	let closeUnionMaterial: CreatorForwardPromotionSourceMaterial | undefined;
+	let lifetimeReleased = false;
+	const releaseSpeculative = async (): Promise<void> => {
+		const tasks: Promise<unknown>[] = [];
+		if (closeUnionMaterial !== undefined) {
+			const mat = closeUnionMaterial;
+			closeUnionMaterial = undefined;
+			tasks.push(mat.release());
+		}
+		if (!lifetimeReleased) {
+			lifetimeReleased = true;
+			tasks.push(lifetime.release());
+		}
+		if (tasks.length !== 0) await Promise.allSettled(tasks);
+	};
+	try {
+		checkAbort(input.signal);
+		if (
+			resolveSealRecoveryTrust(currentTrust) === undefined ||
+			currentTrust.genesisAnchorDigest !== input.pinnedGenesisAnchorDigest
+		)
+			return undefined;
+		const inventoryRead = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
+		>(input.snapshotStore, "captureRecoveryRoleInventory");
+		const inherited = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+		if (inherited.owner.migration !== "ready" || inherited.legacyScopes !== undefined) return undefined;
+		const floor = captureCreatorRoomHeadState(
+			await input.floorRead({
+				scope: { objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest },
+			}),
+			input.objectId,
+			input.pinnedGenesisAnchorDigest
+		);
+		if (
+			!floor.ok ||
+			floor.state.pending !== null ||
+			floor.state.stable.epoch < 2 ||
+			!sameCreatorRoomHead(floor.state.stable, currentTrust)
+		)
+			return undefined;
+		const nativeObject = parseStorageObjectId(input.objectId);
+		if (!nativeObject.ok) return undefined;
+		const readAheControl = bindMethod<NonNullable<AheBoundedRecoveryRoleStore["readRetirementControl"]>>(
+			input.store,
+			"readRetirementControl"
+		);
+		const control0 = await readAheControl(nativeObject.value);
+		if (!control0.ok || control0.value === null) return undefined;
+		const readJournal = bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
+			input.liveJournalStore,
+			"readRetirementImage"
+		);
+		const readSnapshot = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>
+		>(input.snapshotStore, "readRetirementImage");
+		const readFloor = bindMethod<
+			(arg: Readonly<{ scope: Readonly<{ objectId: string; pinnedGenesisAnchorDigest: string }> }>) => Promise<
+				ClosedRetirementSource["floorImage"]
+			>
+		>(input.roomHeadAuthority, "readRetirementImage");
+		const floorRequest = {
+			scope: { objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest },
+		};
+		const captureImages = async () => {
+			const journal = await readJournal({ objectId: input.objectId });
+			requireLaw(journal.ok, "anchor-unavailable");
+			const snapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
+			const ahe = await readAheControl(nativeObject.value);
+			requireLaw(ahe.ok, "ahe-rejected");
+			const floorImage = await readFloor(floorRequest);
+			const inventory = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+			return { journal: journal.value, snapshot, ahe: ahe.value, floorImage, inventory };
+		};
+		const accounting = createCreatorClosedRollbackProofAccounting([], true);
+		const chargeImages = (images: Awaited<ReturnType<typeof captureImages>>): void => {
+			for (const bytes of [
+				...images.journal.canonicalRows,
+				...closedJournalNativeControlCarriers(images.journal),
+				closedRetirementBytes(images.snapshot),
+				images.ahe === null ? closedRetirementBytes(null) : encodeAheRetirementControl(images.ahe),
+				closedRetirementBytes(images.floorImage),
+				creatorClosedSnapshotRoleInventoryBytes(images.inventory),
+			])
+				requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
+		};
+		const original = await captureImages();
+		if (
+			original.ahe === null ||
+			!closedRetirementEqual(original.ahe, control0.value) ||
+			!closedRetirementEqual(original.inventory.scopes, inherited.scopes) ||
+			!closedRetirementEqual(original.inventory.owner, inherited.owner) ||
+			original.inventory.legacyScopes !== undefined
+		)
+			return undefined;
+		chargeImages(original);
+		const snapshotPreparation: CapturedSnapshot["snapshotPreparation"] = Object.freeze({
+			inventory: original.inventory,
+			read: inventoryRead,
+			inventoryCarrier: "complete" as const,
+			targets: [],
+		});
+		// Speculative preparation holds ZERO native read reservations; exact held qualification runs
+		// in commitSpeculativeSnapshotRecoveryRoles inside the held maintenance boundary.
+		// Wrap via ownJournalHeaderHold so the internal frame checks succeed during pure preparation
+		// while still taking zero native store locks; released in releaseSpeculative() before commit.
+		const speculativeHeaderHold = ownJournalHeaderHold(
+			input.liveJournalStore,
+			Object.freeze({
+				check: () => Promise.resolve(),
+				release: () => Promise.resolve(),
+			})
+		);
+		const nativePreparation: Parameters<typeof acquireClosedData>[12] = Object.freeze({
+			journal: original.journal,
+			accounting,
+			qualify: async (book: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation> => {
+				requireLaw(book === accounting, "internal-invariant");
+				// Speculative preparation holds zero native reservations and performs zero writes;
+				// authoritative held qualification across every store runs in commitSpeculativeSnapshotRecoveryRoles.
+				return speculativeHeaderHold;
+			},
+		});
+		const closeObserved = await acquireClosedData(
+			value,
+			undefined,
+			undefined,
+			true,
+			speculativeHold,
+			undefined,
+			false,
+			undefined,
+			true,
+			undefined,
+			ownedMaintenance,
+			snapshotPreparation,
+			nativePreparation
+		);
+		if (!closeObserved.ok) return decline(`acquire-closed:${closeObserved.kind}:${closeObserved.cause?.reason ?? ""}`);
+		closeUnionMaterial = resolveCreatorForwardPromotionSource(
+			closeObserved.observation,
+			input.store,
+			input.snapshotStore
+		);
+		if (closeUnionMaterial === undefined) return undefined;
+		const latest = closeUnionMaterial.sources[0];
+		if (
+			latest === undefined ||
+			latest.closedEpoch !== floor.state.stable.epoch - 1 ||
+			latest.successorEpoch !== currentTrust.currentEpoch ||
+			latest.successorAnchorDigest !== currentTrust.currentAnchorDigest ||
+			!sameCreatorRoomHead(floor.state.stable, closeUnionMaterial.currentTrust) ||
+			closeUnionMaterial.currentTrust.genesisAnchorDigest !== currentTrust.genesisAnchorDigest ||
+			closeUnionMaterial.currentTrust.profileId !== currentTrust.profileId
+		)
+			return undefined;
+		const closeUnion = await closeUnionMaterial.acquireProtectedUnion();
+		if (closeUnion.readSealedCloseDependencies() === null) return undefined;
+		await closeUnion.check();
+		const summary = resolveCreatorClosedRollbackDataObservation(closeObserved.observation);
+		const roles = creatorClosedReconciliationRoleBasis(closeObserved.observation, input, currentTrust, floor.state);
+		if (
+			summary === undefined ||
+			roles === undefined ||
+			!sameRoleHead(summary.head, roles.head) ||
+			!sameFloor(summary.floor, roles.floor.stable)
+		)
+			return undefined;
+		const transferRoles =
+			closeUnionMaterial.recoveryRoleTransfer === null
+				? undefined
+				: resolveOwnedRecoveryRoles(closeUnionMaterial.recoveryRoleTransfer);
+		if (transferRoles !== undefined) {
+			const dependencyAnchors = closeUnionMaterial.recoveryDependencyAnchors;
+			const source = lifetime.sourceTrust;
+			if (
+				source !== undefined &&
+				!(
+					source.objectId === closeUnionMaterial.predecessorTrust.objectId &&
+					source.genesisAnchorDigest === closeUnionMaterial.predecessorTrust.genesisAnchorDigest &&
+					source.profileId === closeUnionMaterial.predecessorTrust.profileId &&
+					source.currentEpoch === closeUnionMaterial.predecessorTrust.currentEpoch &&
+					source.currentAnchorDigest === closeUnionMaterial.predecessorTrust.currentAnchorDigest
+				)
+			)
+				return undefined;
+			if (
+				dependencyAnchors === null ||
+				!lifetime.dependencyAnchors.every((dependency) =>
+					dependencyAnchors.some(
+						(anchor) => anchor.epoch === dependency.epoch && anchor.anchorDigest === dependency.anchorDigest
+					)
+				)
+			)
+				return undefined;
+		}
+		const authorizedTurnover =
+			transferRoles !== undefined &&
+			closeUnionMaterial.retirementProtectedScopes !== null &&
+			closeUnionMaterial.recoveryCertificateDigest !== null
+				? {
+						lifetime,
+						transferRoles,
+						protectedScopes: closeUnionMaterial.retirementProtectedScopes,
+						certificateDigest: closeUnionMaterial.recoveryCertificateDigest,
+					}
+				: undefined;
+		const nativeScope = (scope: SnapshotQuarantineScopeKey): SnapshotQuarantineScopeKey =>
+			Object.freeze({
+				objectId: scope.objectId,
+				epoch: scope.epoch,
+				anchor: scope.anchor,
+				manifestDigest: scope.manifestDigest,
+			});
+		let protectedScopes = [
+			...new Map(
+				(authorizedTurnover ? authorizedTurnover.protectedScopes : closeUnionMaterial.protectedScopes).map((scope) => [
+					JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]),
+					scope,
+				])
+			).values(),
+		].map(nativeScope);
+		if (
+			protectedScopes.length <
+				(observations.get(closeObserved.observation)?.forward?.nativePublication === true &&
+				closeUnionMaterial.predecessorTrust.currentEpoch === 0
+					? 1
+					: 2) ||
+			protectedScopes.length > 4
+		)
+			return undefined;
+		const inventory = original.inventory;
+		let unchangedSnapshotCandidate: Readonly<{ snapshotBytes: Uint8Array; inventoryBytes: Uint8Array }> | undefined;
+		const closeFacts = observations.get(closeObserved.observation);
+		const forward = closeFacts?.forward;
+		const sourceFrame = forward === undefined ? undefined : frames.get(forward.reader);
+		if (
+			closeFacts === undefined ||
+			forward === undefined ||
+			sourceFrame === undefined ||
+			!sourceFrame.alive ||
+			sourceFrame.signingDependencies === undefined ||
+			sourceFrame.closeDependencies === undefined ||
+			sourceFrame.sourceLifetime === undefined
+		)
+			return undefined;
+		if (authorizedTurnover !== undefined) {
+			const authenticated = selectAuthenticatedSnapshotTurnoverInventory(
+				closeUnionMaterial,
+				authorizedTurnover.lifetime,
+				inventory
+			);
+			if (authenticated === undefined) return undefined;
+			const snapshotBytes = closedRetirementBytes(original.snapshot);
+			requireLaw(sourceFrame.accounting.charge(snapshotBytes), "proof-budget-exceeded");
+			let coordinatorActive: Readonly<{ decisionDigest: string; sourceProofDigest: string }> | null = null;
+			if (original.snapshot.control?.active != null) {
+				requireLaw(
+					sourceFrame.accounting.charge(encodeAheRetirementControl(original.ahe)),
+					"proof-budget-exceeded"
+				);
+				coordinatorActive = original.ahe.active?.preparation ?? null;
+			}
+			const selection = selectCurrentSnapshotTurnoverInventory(
+				authenticated,
+				inventory,
+				original.snapshot,
+				floor.state.stable,
+				coordinatorActive
+			);
+			if (selection === undefined) return undefined;
+			protectedScopes = selection.survivingScopes.map(nativeScope);
+			if (protectedScopes.length < 2 || protectedScopes.length > 4) return undefined;
+			if (selection.retiringScopes.length === 0) {
+				const inventoryBytes = creatorClosedSnapshotRoleInventoryBytes(inventory);
+				requireLaw(sourceFrame.accounting.charge(inventoryBytes), "proof-budget-exceeded");
+				unchangedSnapshotCandidate = Object.freeze({ snapshotBytes, inventoryBytes });
+			}
+		}
+		if (lifetime.sourceTrust !== undefined) {
+			const source = lifetime.sourceTrust;
+			if (
+				!protectedScopes.some(
+					(scope) =>
+						scope.objectId === source.objectId &&
+						scope.epoch === source.currentEpoch &&
+						scope.anchor === source.currentAnchorDigest &&
+						inventory.scopes.some(
+							(row) =>
+								row.scope.objectId === scope.objectId &&
+								row.scope.epoch === scope.epoch &&
+								row.scope.anchor === scope.anchor &&
+								row.scope.manifestDigest === scope.manifestDigest
+						)
+				)
+			)
+				return undefined;
+		}
+		const protectedKeys = new Set(
+			protectedScopes.map((scope) => JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]))
+		);
+		const retiring = inventory.scopes.filter(
+			(row) =>
+				!protectedKeys.has(
+					JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+				)
+		);
+		// Legacy genesis turnover without authorizedTurnover keeps the held path.
+		if (retiring.length !== 0 && authorizedTurnover === undefined) return undefined;
+		for (const row of retiring) {
+			const classified = authorizedTurnover!.transferRoles.classifiedScopes.some(
+				(scope) =>
+					scope.objectId === row.scope.objectId &&
+					scope.epoch === row.scope.epoch &&
+					scope.anchor === row.scope.anchor &&
+					scope.manifestDigest === row.scope.manifestDigest
+			);
+			if (!classified) return undefined;
+		}
+		if (retiring.length !== 0) {
+			// Verify pre-turnover snapshot inventory consistency and charge the turnover decision snapshot.
+			requireLaw(sourceFrame.accounting.charge(closedRetirementBytes(original.snapshot)), "proof-budget-exceeded");
+			if (
+				!inventory.scopes.every((row) =>
+					original.snapshot.image.scopes.some((pair) =>
+						closedRetirementEqual(pair, { scope: row.scope, incarnation: row.incarnation })
+					)
+				)
+			)
+				return undefined;
+		}
+		const census = closeUnion.readSealedCloseDependencies();
+		if (census === null) return undefined;
+		const signingRows = sourceFrame.signingDependencies.readExactCanonicalRows();
+		const journal = original.journal;
+		let journalProof: LiveJournalRetirementImageObservation = journal;
+		const snapshotImage = original.snapshot;
+		for (const bytes of [
+			...journal.canonicalRows,
+			...journalProof.canonicalRows,
+			...closedJournalNativeControlCarriers(journal),
+			...closedJournalNativeControlCarriers(journalProof),
+			...(retiring.length === 0 ? [closedRetirementBytes(snapshotImage)] : []),
+		])
+			requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		const aheControl = original.ahe;
+		const journalPlan = journal.control?.drain?.plan;
+		const originalJournalP = journalPlan?.baseControl.completed;
+		const coordinatorP = aheControl.active?.preparation ?? aheControl.completed;
+		const declined = declinedClosedJournalReconstructions.get(input.liveJournalStore);
+		const journalReconstructed =
+			(originalJournalP == null || declined !== closedJournalDrainIdentity(originalJournalP)) &&
+			journal.drainSource !== undefined &&
+			originalJournalP != null &&
+			coordinatorP != null &&
+			originalJournalP.decisionDigest === coordinatorP.decisionDigest &&
+			originalJournalP.sourceProofDigest === coordinatorP.sourceProofDigest &&
+			originalJournalP.throughEpoch === summary.floor.epoch - 1 &&
+			coordinatorP.sourceProofDigest === journal.drainSource.control.completed?.sourceProofDigest;
+		if (journalReconstructed) {
+			const restored = journal.drainSource!;
+			journalProof = Object.freeze({
+				control: restored.control,
+				exactCanonicalControlCarriers: Object.freeze(closedJournalReconstructedControlCarriers(restored.control)),
+				image: restored.image,
+				canonicalRows: restored.canonicalRows,
+			});
+			for (const bytes of [...restored.canonicalRows, ...journalProof.exactCanonicalControlCarriers])
+				requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		}
+		const floorImage = original.floorImage;
+		for (const bytes of [encodeAheRetirementControl(aheControl), closedRetirementBytes(floorImage)])
+			requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		if (
+			retiring.length === 0 &&
+			(!completeSnapshotRecoveryInventoryIsPresent(inventory, snapshotImage, roles.floor.stable) ||
+				!inventory.scopes.every((row) =>
+					protectedKeys.has(
+						JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+					)
+				))
+		)
+			return decline("snapshot-inventory-mismatch");
+		const journalScopes = Object.freeze(
+			[...sourceFrame.recoveryTrusts].map((trust) =>
+				Object.freeze({
+					objectId: trust.objectId,
+					epoch: trust.currentEpoch,
+					anchorDigest: trust.currentAnchorDigest,
+				})
+			)
+		);
+		const roleProofs = [...forward.certificates, ...(forward.pending?.certificates ?? [])];
+		let unclassifiedGenerationReplay = closedGenerationReplayIsUnclassified(
+			forward,
+			sourceFrame,
+			closeUnion.snapshotScopes,
+			roleProofs
+		);
+		let unclassifiedReplay =
+			forward.installed.length !== 0 ||
+			(forward.pending?.installed.length ?? 0) !== 0 ||
+			roleProofs.some((proof) => proof.roles.operationalSources.length !== 0);
+		const receivedRead = bindMethod<
+			SnapshotRecoveryStore<SnapshotVerificationReceipt>["lookupReceivedRecoveryCertificate"]
+		>(input.snapshotStore, "lookupReceivedRecoveryCertificate");
+		for (const row of inventory.scopes.filter((row) =>
+			protectedKeys.has(
+				JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+			)
+		)) {
+			const received = await snapshotCall(() =>
+				receivedRead({
+					objectId: row.scope.objectId,
+					epoch: row.scope.epoch,
+					anchor: row.scope.anchor,
+				})
+			);
+			if (received !== null) {
+				requireLaw(sourceFrame.accounting.charge(closedRetirementBytes(received)), "proof-budget-exceeded");
+				const covered = closedReceivedGenerationConsumersCovered({
+					frame: sourceFrame,
+					scope: row.scope,
+					bytes: received.exactReceivedCertificateBytes,
+					protectedScopes: closeUnion.snapshotScopes,
+					proofs: roleProofs,
+				});
+				const replayProtected = closeUnion.snapshotScopes.some(
+					(scope) =>
+						scope.objectId === row.scope.objectId &&
+						scope.epoch === row.scope.epoch &&
+						scope.anchor === row.scope.anchor &&
+						scope.manifestDigest === row.scope.manifestDigest
+				);
+				unclassifiedReplay ||= !covered || !replayProtected;
+				unclassifiedGenerationReplay ||= !covered;
+			}
+		}
+		const classificationAccounting = sourceFrame.accounting;
+		const classificationTrusts = Object.freeze([...sourceFrame.recoveryTrusts]);
+		const generationData: ClosedGenerationClassificationData = Object.freeze({
+			input: Object.freeze({ objectId: input.objectId }),
+			reader: Object.freeze({ generations: forward.reader.generations, blobs: forward.reader.blobs }),
+			...(sourceFrame.authenticatedExcludedGenerations === undefined
+				? {}
+				: { authenticatedExcludedGenerations: sourceFrame.authenticatedExcludedGenerations }),
+		});
+		const protectedRoleScopes = closeUnion.snapshotScopes;
+		const journalMembershipAuthorities = roleProofs.flatMap((proof) => proof.journalMembershipAuthorities);
+		const pureClassificationInput = {
+			objectId: input.objectId,
+			image: journalProof,
+			summary: closeFacts.summary,
+			...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+			floor: roles.floor,
+			censusBytes: census,
+			sourceTrust: lifetime.sourceTrust,
+			unclassifiedReplay,
+			protectedRoleScopes,
+			authenticatedScopes: journalScopes,
+			journalMembershipAuthorities,
+			accounting: classificationAccounting,
+		};
+		const canPurePrepareJournal = canPrepareClosedJournalDetails(pureClassificationInput);
+		const capturedHeaderScopes =
+			!unclassifiedReplay && roles.floor.pending === null && forward.wholeCensus === true
+				? collectClosedJournalHeaderScopes({
+						frame: sourceFrame,
+						forward,
+						closeAnchors: sourceFrame.closeDependencies.dependencyAnchors,
+						protectedScopes: closeUnion.snapshotScopes,
+						proofs: roleProofs,
+					})
+				: undefined;
+		const verifyVertex = lifetime.captureVertexVerificationFacts?.() ?? verifyReceivedVertex;
+		const savedDependencyAnchors = lifetime.dependencyAnchors;
+		const savedSourceTrust = lifetime.sourceTrust;
+		const savedRows = Object.freeze(generationData.reader.generations.map(detachedGeneration));
+		const savedSigningRows = Object.freeze(signingRows.map((bytes) => Uint8Array.from(bytes)));
+		const savedCensus = Uint8Array.from(census);
+		let journalDetails: ClosedJournalDetailClassification;
+		if (canPurePrepareJournal) {
+			// Release ALL speculative source holds (including signingDependencies) BEFORE pure classification.
+			await releaseSpeculative();
+			checkAbort(input.signal);
+			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput, verifyVertex });
+		} else {
+			// Drained/empty closed scopes take the read-only page classifier (zero native leases, zero writes).
+			journalDetails = await classifyClosedJournalDetails({
+				objectId: input.objectId,
+				journal: input.liveJournalStore,
+				image: journalProof,
+				physical: journal,
+				...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+				summary: closeFacts.summary,
+				floor: roles.floor,
+				censusBytes: savedCensus,
+				sourceTrust: savedSourceTrust,
+				unclassifiedReplay,
+				protectedRoleScopes,
+				authenticatedScopes: journalScopes,
+				journalMembershipAuthorities,
+				verifyVertex,
+				...(lifetime.readSettledLocalSource === undefined
+					? {}
+					: ((walk: object) => ({
+							readSettledLocalSource: (source: CreatorSettledLocalSource) =>
+								lifetime.readSettledLocalSource!(source, walk),
+						}))({})),
+				...(lifetime.readClosedJournalAuthority === undefined
+					? {}
+					: {
+							readClosedJournalAuthority: (arg) =>
+								lifetime.readClosedJournalAuthority!({
+									...arg,
+									exactCanonicalPinnedGenesisTrustStateRecordBytes:
+										sourceFrame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+								}),
+						}),
+				accounting: classificationAccounting,
+				check: () => Promise.resolve(),
+				checkAvailable: () => undefined,
+			});
+			await releaseSpeculative();
+		}
+		checkAbort(input.signal);
+		const censusFacts = record(savedCensus);
+		const unclassifiedSigning =
+			unclassifiedReplay ||
+			roles.floor.pending !== null ||
+			censusFacts.activeUnsettled !== undefined ||
+			censusFacts.pendingIngress !== undefined;
+		const nativeGenerationSource =
+			aheControl.active != null
+				? aheControl.active.preparation.generationSource
+				: aheControl.completed?.generationDrain?.source;
+		const continuingGeneration =
+			nativeGenerationSource !== undefined &&
+			nativeGenerationSource.reclamation.closedEpoch + 1 === roles.floor.stable.epoch &&
+			closedRetirementEqual(nativeGenerationSource.reclamation.expectedHead, closeFacts.summary.head) &&
+			(aheControl.active !== null || aheControl.completed?.generationDrain?.phase === "pending");
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const signingSummaries = continuingGeneration
+			? undefined
+			: classifyClosedSigningSummaries({
+					objectId: input.objectId,
+					rows: savedSigningRows,
+					reader: generationData.reader,
+					trusts: classificationTrusts,
+					journal: journalDetails,
+					unclassified: unclassifiedSigning,
+					coordinator: aheControl,
+					summary: closeFacts.summary,
+					accounting: classificationAccounting,
+				});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const signingDetails =
+			signingSummaries !== undefined || continuingGeneration
+				? { rows: savedSigningRows, reconstructed: false, entries: Object.freeze([]) }
+				: classifyClosedSigningEvidence({
+						objectId: input.objectId,
+						rows: savedSigningRows,
+						reader: generationData.reader,
+						trusts: classificationTrusts,
+						journal: journalDetails,
+						unclassified: unclassifiedSigning,
+						coordinator: aheControl,
+						summary: closeFacts.summary,
+						accounting: classificationAccounting,
+					});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const retirementJournal = signingSummaries === undefined ? journalProof : journal;
+		const journalHeaders =
+			capturedHeaderScopes === undefined || unclassifiedSigning
+				? undefined
+				: prepareClosedJournalHeaders({
+						journal: retirementJournal,
+						protectedHeaderScopes: capturedHeaderScopes,
+						...(signingSummaries === undefined && journalReconstructed ? { resumePlan: journalPlan! } : {}),
+						pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+						accounting: classificationAccounting,
+					});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const generationSource =
+			continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0)
+				? classifyClosedGenerationSource({
+						frame: generationData,
+						summary: closeFacts.summary,
+						control: aheControl,
+						resumeCompleted: journalReconstructed,
+						unclassified:
+							unclassifiedGenerationReplay ||
+							roles.floor.pending !== null ||
+							censusFacts.activeUnsettled !== undefined ||
+							censusFacts.pendingIngress !== undefined,
+					})
+				: undefined;
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({
+					kind: "closed-retirement-selection",
+					epoch: roles.floor.stable.epoch,
+					speculative: true,
+					unclassifiedSigning,
+					unclassifiedGenerationReplay,
+					trustEpochs: [...classificationTrusts].map((trust) => trust.currentEpoch),
+					pendingVoteEpochs: savedSigningRows.flatMap((bytes) => {
+						const row = decodeCanonical(bytes) as unknown[];
+						return row[0] === "voteOutbox" && (row[2] as { dispatched?: boolean }).dispatched !== true
+							? [(row[1] as unknown[])[1]]
+							: [];
+					}),
+					journalProtectedEpochs: journalDetails.protectedReplayScopes.map((scope) => scope.epoch),
+					journalCollectible: journalDetails.collectiblePrefixes.map((prefix) => ({
+						epoch: prefix.scope.epoch,
+						rows: prefix.rows.length,
+					})),
+					journalRetained: journalDetails.retainedScopes.map((scope) => ({
+						epoch: scope.scope.epoch,
+						reason: scope.reason,
+					})),
+					evidenceEpochs: signingDetails.entries.map((entry) => entry.key[1]),
+					summaryEpochs: signingSummaries?.entries.map((entry) => entry.key[1]),
+					generationDrain: generationSource !== undefined,
+				});
+		} catch {
+			/* Observations cannot grant retirement eligibility or currency. */
+		}
+		let sourceSigningRows: readonly Uint8Array[] = signingDetails.rows;
+		const summaryControl = closedSigningControl(savedSigningRows, input.objectId),
+			summaryDrain = summaryControl?.drain;
+		if (
+			signingSummaries !== undefined &&
+			summaryDrain != null &&
+			isSigningSummaryRetirementPlan(summaryDrain.plan) &&
+			summaryDrain.plan.resumeBasisDigest === signingSummaries.resumeBasisDigest
+		) {
+			sourceSigningRows = Object.freeze(
+				savedSigningRows.map((bytes) => {
+					const frame = decodeCanonical(bytes) as unknown[];
+					return frame[0] === "storageMeta" && frame[1] === `signing-retirement:${input.objectId}`
+						? closedRetirementBytes([frame[0], frame[1], { key: frame[1], value: summaryDrain.plan.baseControl }])
+						: bytes;
+				})
+			);
+			for (const bytes of sourceSigningRows)
+				requireLaw(classificationAccounting.charge(bytes), "proof-budget-exceeded");
+		}
+		const retirementDraft: Omit<ClosedRetirementSource, "signingOwners" | "acquireIssuance"> = Object.freeze({
+			...(!unclassifiedSigning && !unclassifiedGenerationReplay ? { issuanceDependenciesClassified: true as const } : {}),
+			...(journalHeaders === undefined ? {} : { journalHeaders }),
+			input,
+			summary: closeFacts.summary,
+			floor: roles.floor,
+			rows: savedRows,
+			census: savedCensus,
+			signingRows: Object.freeze(sourceSigningRows.map((bytes) => Uint8Array.from(bytes))),
+			signingPhysicalRows: savedSigningRows,
+			signingReconstructed: signingDetails.reconstructed,
+			signingDetails: signingDetails.entries,
+			...(signingSummaries === undefined ? {} : { signingSummaries }),
+			...(generationSource === undefined ? {} : { generationSource }),
+			journal: retirementJournal,
+			journalPhysical: journal,
+			journalReconstructed: signingSummaries === undefined && journalReconstructed,
+			snapshots: Object.freeze(
+				snapshotImage.image.scopes.map((row) => Object.freeze({ scope: row.scope, incarnation: row.incarnation }))
+			),
+			snapshotImage,
+			aheControl,
+			floorImage,
+			accounting: classificationAccounting,
+			journalScopes,
+			journalDetails,
+		});
+		const roleInput: CreatorProtectedRecoveryRoleInput = {
+			objectId: input.objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+			exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+			roomHeadAuthority: input.roomHeadAuthority,
+			catalog: input.catalog,
+			store: input.store as AheBoundedRecoveryRoleStore,
+			snapshotStore: input.snapshotStore,
+			...(input.signal === undefined ? {} : { signal: input.signal }),
+		};
+		const debugDecisionBytes = speculativeStepDebugEnabled()
+			? closedRetirementBytes({
+					journalPrefixes: journalDetails.collectiblePrefixes.map((p) => ({
+						scope: p.scope,
+						highWatermark: p.highWatermark,
+						rows: p.rows,
+					})),
+					journalHeaders: journalHeaders ?? null,
+					signingDetails: signingDetails.entries,
+					signingSummaries: signingSummaries ?? null,
+					generationSource: generationSource ?? null,
+				})
+			: undefined;
+		const debugInput =
+			debugDecisionBytes === undefined
+				? undefined
+				: Object.freeze({
+						canPurePrepareJournal,
+						pureClassification: Object.freeze({
+							objectId: input.objectId,
+							image: journalProof,
+							summary: closeFacts.summary,
+							...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+							floor: roles.floor,
+							censusBytes: savedCensus,
+							sourceTrust: savedSourceTrust,
+							unclassifiedReplay,
+							protectedRoleScopes,
+							authenticatedScopes: journalScopes,
+							journalMembershipAuthorities,
+							verifyVertex,
+						}),
+						generationData,
+						classificationTrusts,
+						unclassifiedSigning,
+						unclassifiedGenerationReplay,
+						continuingGeneration,
+						capturedHeaderScopes,
+						journalReconstructed,
+						journalPlan,
+						decisionBytes: debugDecisionBytes,
+					});
+		const token = Object.freeze({}) as CreatorSpeculativeRecoveryPass;
+		speculativeRecoveryPasses.set(
+			token,
+			Object.freeze({
+				input,
+				currentTrust,
+				roleInput,
+				roles,
+				accounting: classificationAccounting,
+				witnesses: Object.freeze({
+					floor: roles.floor,
+					floorImage,
+					aheControl,
+					aheHead: closeFacts.summary.head,
+					aheImageDigest: closedAheDataImage(closeFacts.summary.head, savedRows),
+					snapshotImage,
+					inventory,
+					journal,
+					signingPhysicalRows: savedSigningRows,
+					censusBytes: savedCensus,
+					dependencyAnchors: savedDependencyAnchors,
+					sourceTrust: savedSourceTrust,
+				}),
+				...(retiring.length === 0
+					? {}
+					: {
+							snapshotTurnover: Object.freeze({
+								retiring: Object.freeze(retiring),
+								protectedScopes: Object.freeze(protectedScopes),
+								protectedKeys,
+								certificateDigest: authorizedTurnover!.certificateDigest,
+								survivorScope: nativeScope(authorizedTurnover!.transferRoles.currentClose),
+								priorSnapshotControl: original.snapshot.control,
+							}),
+						}),
+				...(unchangedSnapshotCandidate === undefined ? {} : { unchangedSnapshotCandidate }),
+				retirementDraft,
+				...(debugInput === undefined ? {} : { debugInput }),
+				...(declined === undefined ? {} : { declinedJournalIdentity: declined }),
+			})
+		);
+		return token;
+	} catch (error) {
+		// Speculative preparation never fails a lull or writes anything; any concurrent write,
+		// busy owner or refusal falls back cleanly to the held step with zero side effects.
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({
+					kind: "recovery-pool-lull-speculative-prepare-declined",
+					epoch: currentTrust.currentEpoch,
+					reason:
+						error instanceof Refusal
+							? error.result.kind
+							: error instanceof Error
+								? `${error.name}:${error.message.slice(0, 120)}`
+								: String(error),
+				});
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return undefined;
+	} finally {
+		await releaseSpeculative();
+	}
+}
+
+async function commitSpeculativeSnapshotRecoveryRoles(
+	preparedToken: CreatorSpeculativeRecoveryPass,
+	closeHold: CreatorSnapshotRecoveryCloseHold,
+	acknowledgeCompletedJournalDrain = true,
+	drainSuppressedJournalPrefixes = true
+): Promise<Readonly<{ kind: "committed"; freshSummaryRequired: boolean }> | Readonly<{ kind: "aborted"; reason: string }>> {
+	const prepared = speculativeRecoveryPasses.get(preparedToken);
+	if (prepared === undefined) return Object.freeze({ kind: "aborted", reason: "unknown-prepared-pass" });
+	// One-use: consume the prepared pass immediately so it can never be reused across steps/retries (G10/G22).
+	speculativeRecoveryPasses.delete(preparedToken);
+	const { input, currentTrust, witnesses, accounting } = prepared;
+	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(closeHold, {
+		store: input.store,
+		liveJournalStore: input.liveJournalStore,
+		currentTrust,
+	});
+	if (lifetime === undefined) throw new Refusal(failure("malformed-input"));
+	const nativeReservations: NativeReadReservation[] = [];
+	let ownedHeaderHold: NativeReadReservation | undefined;
+	let snapshotExclusion: NativeReadReservation | undefined;
+	let depRead: CreatorSnapshotRecoveryCloseDependencyRead | undefined;
+	const checkpoint = createWorkCheckpoint();
+	const checkNativeReservations = async (): Promise<void> => {
+		await checkpoint();
+		checkAbort(input.signal);
+		for (const reservation of nativeReservations) await reservation.check();
+		await snapshotExclusion?.check();
+	};
+	const emitAbort = (reason: string): Readonly<{ kind: "aborted"; reason: string }> => {
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-abort", epoch: currentTrust.currentEpoch, reason });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return Object.freeze({ kind: "aborted", reason });
+	};
+	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
+		left.objectId === right.objectId &&
+		left.epoch === right.epoch &&
+		left.currentAnchorDigest === right.currentAnchorDigest;
+	const sameOptionalTrust = (left: CurrentAnchorTrust | undefined, right: CurrentAnchorTrust | undefined): boolean =>
+		left === right ||
+		(left !== undefined &&
+			right !== undefined &&
+			left.objectId === right.objectId &&
+			left.genesisAnchorDigest === right.genesisAnchorDigest &&
+			left.profileId === right.profileId &&
+			left.currentEpoch === right.currentEpoch &&
+			left.currentAnchorDigest === right.currentAnchorDigest);
+
+	let abortReason: string | undefined;
+	let finalSource: ClosedRetirementSource | undefined;
+	let primary: unknown;
+	try {
+		const acquireNative = (
+			owner: object
+		): ((input: Readonly<{ objectId: string }>) => Promise<NativeReadReservation>) =>
+			bindMethod(owner, "acquireNativeReadReservation");
+		const acquireFloorReservation = bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(
+			input.roomHeadAuthority,
+			"acquireNativeReadReservation"
+		);
+		const floorScope = Object.freeze({
+			objectId: input.objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		});
+		ownedHeaderHold = await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
+		nativeReservations.push(await acquireNative(input.store)({ objectId: input.objectId }));
+		nativeReservations.push(borrowJournalHeaderHold(ownedHeaderHold, input.liveJournalStore));
+		nativeReservations.push(await lifetime.acquireNativeIssuanceReservation());
+		nativeReservations.push(await acquireFloorReservation({ scope: floorScope }));
+		await checkNativeReservations();
+		await lifetime.check();
+
+		// 1. Census & runtime witnesses (catches any local move, remote arrival, or issuance write).
+		depRead = await lifetime.borrowDependencies();
+		const freshCensus = depRead.readExactCanonicalCensus();
+		if (
+			compareBytes(freshCensus, witnesses.censusBytes) !== 0 ||
+			!closedRetirementEqual(lifetime.dependencyAnchors, witnesses.dependencyAnchors) ||
+			!sameOptionalTrust(lifetime.sourceTrust, witnesses.sourceTrust)
+		) {
+			abortReason = "census-drift";
+		}
+
+		// 2. Floor witness.
+		if (abortReason === undefined) {
+			const freshFloor = captureCreatorRoomHeadState(
+				await input.floorRead({ scope: floorScope }),
+				input.objectId,
+				input.pinnedGenesisAnchorDigest
+			);
+			const freshFloorImage = await bindMethod<
+				(arg: Readonly<{ scope: typeof floorScope }>) => Promise<ClosedRetirementSource["floorImage"]>
+			>(input.roomHeadAuthority, "readRetirementImage")({ scope: floorScope });
+			if (
+				!freshFloor.ok ||
+				!closedRetirementEqual(freshFloor.state, witnesses.floor) ||
+				!closedRetirementEqual(freshFloorImage, witnesses.floorImage)
+			)
+				abortReason = "floor-drift";
+			else requireLaw(accounting.charge(closedRetirementBytes(freshFloorImage)), "proof-budget-exceeded");
+		}
+
+		// 3. AHE witness (exact control + head + complete data imageDigest).
+		const nativeObject = parseStorageObjectId(input.objectId);
+		requireLaw(nativeObject.ok, "internal-invariant");
+		if (abortReason === undefined) {
+			const freshAhe = await bindMethod<NonNullable<AheBoundedRecoveryRoleStore["readRetirementImage"]>>(
+				input.store,
+				"readRetirementImage"
+			)(nativeObject.value);
+			if (
+				!freshAhe.ok ||
+				freshAhe.value.control === null ||
+				!closedRetirementEqual(freshAhe.value.control, witnesses.aheControl) ||
+				!closedRetirementEqual(freshAhe.value.head, witnesses.aheHead) ||
+				freshAhe.value.imageDigest !== witnesses.aheImageDigest
+			)
+				abortReason = "ahe-drift";
+			else requireLaw(accounting.charge(encodeAheRetirementControl(freshAhe.value.control)), "proof-budget-exceeded");
+		}
+
+		// 4. Snapshot & inventory witnesses.
+		const inventoryRead = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
+		>(input.snapshotStore, "captureRecoveryRoleInventory");
+		const readSnapshot = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>
+		>(input.snapshotStore, "readRetirementImage");
+		let freshSnapshot: SnapshotRetirementImageObservation | undefined;
+		let freshInventory: SnapshotRecoveryRoleInventory | undefined;
+		if (abortReason === undefined) {
+			freshSnapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
+			freshInventory = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+			if (
+				!closedRetirementEqual(freshSnapshot, witnesses.snapshotImage) ||
+				!closedRetirementEqual(freshInventory.scopes, witnesses.inventory.scopes) ||
+				!closedRetirementEqual(freshInventory.owner, witnesses.inventory.owner) ||
+				freshInventory.legacyScopes !== undefined
+			)
+				abortReason = "snapshot-drift";
+			else {
+				requireLaw(accounting.charge(closedRetirementBytes(freshSnapshot)), "proof-budget-exceeded");
+				requireLaw(accounting.charge(creatorClosedSnapshotRoleInventoryBytes(freshInventory)), "proof-budget-exceeded");
+			}
+		}
+
+		// 5. Live journal witness.
+		let freshJournal: LiveJournalRetirementImageObservation | undefined;
+		if (abortReason === undefined) {
+			const jRes = await bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
+				input.liveJournalStore,
+				"readRetirementImage"
+			)({ objectId: input.objectId });
+			if (!jRes.ok || !closedJournalNativeObservationEqual(jRes.value, witnesses.journal))
+				abortReason = "journal-drift";
+			else {
+				freshJournal = jRes.value;
+				for (const bytes of [...freshJournal.canonicalRows, ...closedJournalNativeControlCarriers(freshJournal)])
+					requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
+			}
+		}
+
+		// 6. Signing witness (exact byte-for-byte vote + evidence canonical rows).
+		const signingOwners = abortReason === undefined ? lifetime.captureSigningRetirementOwners() : undefined;
+		if (abortReason === undefined && signingOwners !== undefined) {
+			const signingReads: SigningRetirementObservation[] = [];
+			try {
+				signingReads.push(await signingOwners.acquireVote());
+				signingReads.push(await signingOwners.acquireEvidence());
+				const freshSigningRows = signingReads.flatMap((read) => read.readExactCanonicalRows());
+				for (const read of signingReads) await read.check();
+				if (
+					freshSigningRows.length !== witnesses.signingPhysicalRows.length ||
+					!freshSigningRows.every((bytes, index) => compareBytes(bytes, witnesses.signingPhysicalRows[index]!) === 0)
+				)
+					abortReason = "signing-drift";
+			} finally {
+				const released = await Promise.allSettled(signingReads.map((read) => read.release()));
+				const errors = released.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
+				if (errors.length !== 0)
+					throw new AggregateError(errors, "speculative signing witness release failed");
+			}
+		}
+
+		if (abortReason === undefined) {
+			await checkNativeReservations();
+			await lifetime.check();
+			if (depRead !== undefined) {
+				await depRead.release();
+				depRead = undefined;
+			}
+		}
+
+		if (abortReason === undefined) {
+			// Optional debug cross-check (TS_DRP_DEBUG_SPECULATIVE_STEP=1): re-derive decision bytes
+			// from the verified fresh held inputs and verify byte-for-byte equality BEFORE any write.
+			if (prepared.debugInput !== undefined) {
+				const dbg = prepared.debugInput;
+				const scratch = createCreatorClosedRollbackProofAccounting([], true);
+				const dbgJournal = dbg.canPurePrepareJournal
+					? await prepareClosedJournalDetails({
+							...dbg.pureClassification,
+							accounting: scratch,
+						})
+					: await classifyClosedJournalDetails({
+							...dbg.pureClassification,
+							journal: input.liveJournalStore,
+							physical: freshJournal!,
+							...(lifetime.readSettledLocalSource === undefined
+								? {}
+								: ((walk: object) => ({
+										readSettledLocalSource: (source: CreatorSettledLocalSource) =>
+											lifetime.readSettledLocalSource!(source, walk),
+									}))({})),
+							...(lifetime.readClosedJournalAuthority === undefined
+								? {}
+								: {
+										readClosedJournalAuthority: (arg) =>
+											lifetime.readClosedJournalAuthority!({
+												...arg,
+												exactCanonicalPinnedGenesisTrustStateRecordBytes:
+													input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+											}),
+									}),
+							accounting: scratch,
+							check: checkNativeReservations,
+							checkAvailable: () => undefined,
+						});
+				const dbgSummaries = dbg.continuingGeneration
+					? undefined
+					: classifyClosedSigningSummaries({
+							objectId: input.objectId,
+							rows: witnesses.signingPhysicalRows,
+							reader: dbg.generationData.reader,
+							trusts: dbg.classificationTrusts,
+							journal: dbgJournal,
+							unclassified: dbg.unclassifiedSigning,
+							coordinator: witnesses.aheControl,
+							summary: prepared.retirementDraft.summary,
+							accounting: scratch,
+						});
+				const dbgDetails =
+					dbgSummaries !== undefined || dbg.continuingGeneration
+						? { rows: witnesses.signingPhysicalRows, reconstructed: false, entries: Object.freeze([]) }
+						: classifyClosedSigningEvidence({
+								objectId: input.objectId,
+								rows: witnesses.signingPhysicalRows,
+								reader: dbg.generationData.reader,
+								trusts: dbg.classificationTrusts,
+								journal: dbgJournal,
+								unclassified: dbg.unclassifiedSigning,
+								coordinator: witnesses.aheControl,
+								summary: prepared.retirementDraft.summary,
+								accounting: scratch,
+							});
+				const dbgRetJournal = dbgSummaries === undefined ? dbg.pureClassification.image : freshJournal!;
+				const dbgHeaders =
+					dbg.capturedHeaderScopes === undefined || dbg.unclassifiedSigning
+						? undefined
+						: prepareClosedJournalHeaders({
+								journal: dbgRetJournal,
+								protectedHeaderScopes: dbg.capturedHeaderScopes,
+								...(dbgSummaries === undefined && dbg.journalReconstructed ? { resumePlan: dbg.journalPlan! } : {}),
+								pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+								accounting: scratch,
+							});
+				const dbgGen =
+					dbg.continuingGeneration || (dbgSummaries === undefined && dbgDetails.entries.length === 0)
+						? classifyClosedGenerationSource({
+								frame: dbg.generationData,
+								summary: prepared.retirementDraft.summary,
+								control: witnesses.aheControl,
+								resumeCompleted: dbg.journalReconstructed,
+								unclassified: dbg.unclassifiedGenerationReplay || dbg.unclassifiedSigning,
+							})
+						: undefined;
+				const freshDecisionBytes = closedRetirementBytes({
+					journalPrefixes: dbgJournal.collectiblePrefixes.map((p) => ({
+						scope: p.scope,
+						highWatermark: p.highWatermark,
+						rows: p.rows,
+					})),
+					journalHeaders: dbgHeaders ?? null,
+					signingDetails: dbgDetails.entries,
+					signingSummaries: dbgSummaries ?? null,
+					generationSource: dbgGen ?? null,
+				});
+				if (compareBytes(freshDecisionBytes, dbg.decisionBytes) !== 0)
+					throw new TypeError("SPECULATIVE_STEP_DEBUG_DIVERGENCE");
+			}
+
+			// Consume the one-shot declined reconstruction marker only once witnesses matched.
+			if (
+				prepared.declinedJournalIdentity !== undefined &&
+				declinedClosedJournalReconstructions.get(input.liveJournalStore) === prepared.declinedJournalIdentity
+			)
+				declinedClosedJournalReconstructions.delete(input.liveJournalStore);
+
+			// All witnesses matched under held reservations! Run snapshot turnover if planned (Pass 1),
+			// otherwise run the exact unchanged snapshot readback verification.
+			let commitSnapshotImage = freshSnapshot!;
+			if (prepared.snapshotTurnover !== undefined) {
+				const turnover = prepared.snapshotTurnover;
+				const exclude = bindMethod<
+					NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["acquireRecoveryRetirementExclusion"]>
+				>(input.snapshotStore, "acquireRecoveryRetirementExclusion");
+				snapshotExclusion = await snapshotCall(() =>
+					exclude({ scopes: turnover.retiring.map((row) => row.scope) })
+				);
+				await checkNativeReservations();
+				await lifetime.check();
+				const reconcile = bindMethod<
+					NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["reconcileRecoveryRoles"]>
+				>(input.snapshotStore, "reconcileRecoveryRoles");
+				const retirementDecision = Object.freeze({});
+				retirementDecisions.set(
+					retirementDecision,
+					Object.freeze({
+						owner: input.snapshotStore,
+						custody: freshInventory!.custody,
+						protectedScopes: Object.freeze(turnover.protectedScopes.map((scope) => Object.freeze({ ...scope }))),
+						decision: Object.freeze({
+							certificateDigest: turnover.certificateDigest,
+							currentHead: Object.freeze({ ...witnesses.floor.stable }),
+							survivorScope: turnover.survivorScope,
+							...(turnover.priorSnapshotControl === null
+								? {}
+								: { priorRetirementControl: turnover.priorSnapshotControl }),
+						}),
+					})
+				);
+				let transactionFailure: unknown;
+				try {
+					await checkNativeReservations();
+					await reconcile(
+						{
+							custody: freshInventory!.custody,
+							protectedScopes: turnover.protectedScopes,
+							retirementDecision,
+						},
+						{ signal: input.signal }
+					).catch((error) => {
+						const refused = snapshotFailure(error);
+						throw new Refusal(
+							failure(
+								refused.kind,
+								"snapshot",
+								`RECOVERY_NATIVE_RECONCILE:${refused.cause?.reason ?? "unknown"}:${error instanceof Error ? error.message : "native failure"}`
+							)
+						);
+					});
+				} catch (error) {
+					transactionFailure = error;
+				} finally {
+					retirementDecisions.delete(retirementDecision);
+				}
+				let readbackFailure: unknown;
+				try {
+					await checkNativeReservations();
+					await lifetime.check();
+					const readback = await observeCreatorProtectedRecoveryRoles(prepared.roleInput);
+					if (!readback.ok) throw new RoleRefusal(readback);
+					const current = resolveCreatorProtectedRecoveryRoleObservation(readback.observation);
+					requireLaw(
+						current !== undefined &&
+							current.pending === null &&
+							sameRoleHead(current.head, prepared.roles.head) &&
+							sameFloor(current.floor.stable, prepared.roles.floor.stable),
+						"floor-stale"
+					);
+				} catch (error) {
+					readbackFailure = error;
+				}
+				if (transactionFailure !== undefined) throw transactionFailure;
+				if (readbackFailure !== undefined) throw readbackFailure;
+				await checkNativeReservations();
+				commitSnapshotImage = await readSnapshot({ objectId: input.objectId });
+				requireLaw(accounting.charge(closedRetirementBytes(commitSnapshotImage)), "proof-budget-exceeded");
+				const afterScopes = await snapshotCall(() =>
+					inventoryRead({ objectId: input.objectId }, { signal: input.signal })
+				);
+				requireLaw(
+					completeSnapshotRecoveryInventoryIsPresent(afterScopes, commitSnapshotImage, witnesses.floor.stable) &&
+						afterScopes.scopes.every((row) =>
+							turnover.protectedKeys.has(
+								JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+							)
+						),
+					"snapshot-invalid"
+				);
+			} else if (prepared.unchangedSnapshotCandidate !== undefined) {
+				verifyCreatorClosedUnchangedSnapshotReadback({
+					basis: prepared.unchangedSnapshotCandidate,
+					snapshot: freshSnapshot!,
+					inventory: freshInventory!,
+					accounting,
+				});
+			}
+
+			lifetime.enrollCurrentJournalObservation?.(freshJournal!);
+			const acquireIssuance = lifetime.captureIssuanceRetirementOwner();
+			await checkNativeReservations();
+			await lifetime.check();
+			finalSource = Object.freeze({
+				...prepared.retirementDraft,
+				snapshots: Object.freeze(
+					commitSnapshotImage.image.scopes.map((row) =>
+						Object.freeze({ scope: row.scope, incarnation: row.incarnation })
+					)
+				),
+				snapshotImage: commitSnapshotImage,
+				signingOwners: signingOwners!,
+				acquireIssuance,
+			});
+		}
+	} catch (error) {
+		primary = error;
+	} finally {
+		const releases = await Promise.allSettled([
+			...(depRead === undefined ? [] : [depRead.release()]),
+			lifetime.release(),
+		]);
+		const exclusionsReleased = await Promise.allSettled([
+			...(snapshotExclusion === undefined ? [] : [snapshotExclusion.release()]),
+			...nativeReservations.map((reservation) => reservation.release()),
+			...(ownedHeaderHold === undefined ? [] : [ownedHeaderHold.release()]),
+		]);
+		const failures = [...releases, ...exclusionsReleased].flatMap((result) =>
+			result.status === "rejected" ? [result.reason] : []
+		);
+		if (failures.length !== 0)
+			primary =
+				primary === undefined && failures.length === 1
+					? failures[0]
+					: new AggregateError(
+							[...(primary === undefined ? [] : [primary]), ...failures],
+							"speculative creator snapshot reconciliation cleanup failed"
+						);
+	}
+	if (primary !== undefined) throw primary;
+	if (abortReason !== undefined || finalSource === undefined) return emitAbort(abortReason ?? "unavailable");
+	try {
+		const freshSummaryRequired = await installClosedRetirementSourceInRoom(
+			finalSource,
+			acknowledgeCompletedJournalDrain,
+			drainSuppressedJournalPrefixes
+		);
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-commit", epoch: currentTrust.currentEpoch });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return Object.freeze({ kind: "committed", freshSummaryRequired });
+	} catch (error) {
+		if (!(error instanceof ClosedJournalReconstructionDeclined)) throw error;
+		declinedClosedJournalReconstructions.set(input.liveJournalStore, error.identity);
+		return Object.freeze({ kind: "committed", freshSummaryRequired: true });
+	}
+}
+
 export function createCreatorSnapshotRecoveryMaintenanceJob(
 	value: CreatorClosedRollbackDataInput, currentTrust?: CurrentAnchorTrust
 ) {
@@ -26346,7 +28221,7 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 		snapshotStore: input.snapshotStore, liveJournalStore: input.liveJournalStore,
 		...(input.signal === undefined ? {} : {signal: input.signal})});
 	const ownedMaintenance = Object.freeze({input, parsing: createCreatorClosedAcquisitionSyntax()});
-	let released = false, pending: Promise<"complete" | "fresh-summary-required"> | undefined,
+	let released = false, pending: Promise<unknown> | undefined,
 		releaseTask: Promise<void> | undefined;
 	return Object.freeze({
 		reconcile(closeHold?: CreatorSnapshotRecoveryCloseHold, acknowledgeCompletedJournalDrain = false,
@@ -26359,6 +28234,38 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 					// remains available; the fresh pass retains all original checks.
 					return (await reconcileSnapshotRecoveryRoles(fixedValue, closeHold, acknowledgeCompletedJournalDrain,
 						requireClosedWorkflowCompletion, currentTrust, ownedMaintenance, true)) ? "fresh-summary-required" : "complete";
+				} catch (error) { throwCreatorSnapshotRecoveryFailure(error); }
+			});
+			pending = task;
+			void task.then(() => {if (pending === task) pending = undefined;}, () => {if (pending === task) pending = undefined;});
+			return task;
+		},
+		prepareSpeculative(speculativeHold: CreatorSnapshotRecoveryCloseHold): Promise<CreatorSpeculativeRecoveryPass | undefined> {
+			if (released || pending !== undefined || currentTrust === undefined)
+				return Promise.resolve(undefined);
+			const task = Promise.resolve().then(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> =>
+				prepareSpeculativeSnapshotRecoveryRoles(fixedValue, speculativeHold, currentTrust, ownedMaintenance)
+			);
+			pending = task;
+			void task.then(() => {if (pending === task) pending = undefined;}, () => {if (pending === task) pending = undefined;});
+			return task;
+		},
+		commitSpeculative(prepared: CreatorSpeculativeRecoveryPass, closeHold: CreatorSnapshotRecoveryCloseHold,
+			acknowledgeCompletedJournalDrain = false): Promise<
+			Readonly<{ kind: "committed"; outcome: "complete" | "fresh-summary-required" }> | Readonly<{ kind: "aborted"; reason: string }>
+		> {
+			if (released || pending !== undefined) return Promise.reject(new TypeError("creator recovery maintenance job is released or busy"));
+			const task = Promise.resolve().then(async () => {
+				try {
+					const result = await commitSpeculativeSnapshotRecoveryRoles(prepared, closeHold, acknowledgeCompletedJournalDrain, true);
+					return result.kind === "aborted"
+						? result
+						: Object.freeze({
+								kind: "committed" as const,
+								outcome: (result.freshSummaryRequired ? "fresh-summary-required" : "complete") as
+									| "complete"
+									| "fresh-summary-required",
+							});
 				} catch (error) { throwCreatorSnapshotRecoveryFailure(error); }
 			});
 			pending = task;

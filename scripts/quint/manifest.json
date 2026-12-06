@@ -142,6 +142,84 @@
 			]
 		},
 		{
+			"file": "packages/ephemeral/formal/ephemeral-sequenced-coalesce.qnt",
+			"modules": [
+				{
+					"main": "ephemeralSequencedCoalesce",
+					"step": "step",
+					"tests": [
+						"coalesceAcrossKeysViolatesExactTest",
+						"evictReliableViolatesIsolationTest",
+						"immediateCoalesceBelowCapacityTest",
+						"isolatedAcrossKeysAndTargetsTest",
+						"keepOlderViolatesMonotonicTest",
+						"unboundedViolatesBoundTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedCoalesce",
+								"reachedMixedQueue",
+								"reachedCapacityWithCoalesce",
+								"reachedBothTargets"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOlderOnCoalesce",
+							"invariants": [
+								"monotonicDeliveredSequence"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initCoalesceAcrossKeys",
+							"invariants": [
+								"coalescedCountExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initEvictReliableOnSequenced",
+							"invariants": [
+								"reliableIsolated"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initUnboundedSequencedQueue",
+							"invariants": [
+								"sequencedBoundedByActiveKeys"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/issuance-store/formal/removed-author-fence-release.qnt",
 			"modules": [
 				{
@@ -9368,6 +9446,7 @@
 							],
 							"maxSteps": 9,
 							"jvmArgs": "-Xmx12g",
+							"exclusive": true,
 							"expect": "hold"
 						}
 					]
@@ -12969,6 +13048,7 @@
 							],
 							"maxSteps": 5,
 							"jvmArgs": "-Xmx12g",
+							"exclusive": true,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
@@ -13361,6 +13441,210 @@
 								"joinedEqualsFull"
 							],
 							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/chat-shares-v6-lanes.qnt",
+			"modules": [
+				{
+					"main": "chatSharesV6Lanes",
+					"step": "step",
+					"tests": [
+						"fixAppendChunkTest",
+						"fixRetryTest",
+						"fixConflictTest",
+						"fixDepartedFirstTest",
+						"approximateByteBudgetTest",
+						"wrongEvictionOrderTest",
+						"staleSeqTest",
+						"staleIdentityIndexTest",
+						"skipMigrationRebuildTest",
+						"missNoScanTest",
+						"mutateSharedTest",
+						"fullCopyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"retried",
+								"refused",
+								"changedCapacity",
+								"migrated",
+								"twoChunks",
+								"reclaimedDepartedFirst"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepApproximateByteBudget",
+							"invariants": [
+								"budgetChargesExactRowBytes"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWrongEvictionOrder",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleSeq",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleIdentityIndex",
+							"invariants": [
+								"indexMatchesWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipMigrationRebuild",
+							"invariants": [
+								"indexMatchesWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMissNoScan",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMutateShared",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFullCopy",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "step",
+							"invariants": [
+								"safety"
+							],
+							"inductiveInvariant": "inductiveInv",
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepApproximateByteBudget",
+							"invariants": [
+								"budgetChargesExactRowBytes"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepWrongEvictionOrder",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleSeq",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleIdentityIndex",
+							"invariants": [
+								"indexMatchesWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipMigrationRebuild",
+							"invariants": [
+								"indexMatchesWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMissNoScan",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMutateShared",
+							"invariants": [
+								"memoEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepFullCopy",
+							"invariants": [
+								"workBounded"
+							],
+							"maxSteps": 5,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						}
@@ -14649,6 +14933,537 @@
 							],
 							"maxSteps": 12,
 							"claim": "an exchange run on network idle, ingest not drained, has rows the room already received re-sent"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-census-bytes-carry.qnt",
+			"modules": [
+				{
+					"main": "issuanceCensusBytesCarry",
+					"step": "step",
+					"tests": [
+						"fixSameAndCrossHoldCarryTest",
+						"fixCommitAndReopenInvalidateTest",
+						"fixMutationRefusedTest",
+						"fixOverCapRefusedTest",
+						"fixPendingVerifyOnceTest",
+						"fullViolatesBoundsTest",
+						"staleCarrierBytesViolatesSoundTest",
+						"missedRowMutationViolatesSoundTest",
+						"underChargedWidthViolatesCapTest",
+						"unverifiedPendingBytesViolatesPendingTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"witnesses": [
+								"reachedCarriedHit",
+								"reachedCrossHoldHit",
+								"reachedMutationRefused",
+								"reachedOverCapRefused",
+								"reachedPendingHit",
+								"reachedPendingInvalidRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"encodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"pendingVerificationsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCarrierBytes",
+							"invariants": [
+								"censusBytesSound"
+							],
+							"samples": 3000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedRowMutation",
+							"invariants": [
+								"probeSound",
+								"censusBytesSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargedWidth",
+							"invariants": [
+								"widthCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnverifiedPendingBytes",
+							"invariants": [
+								"pendingLineageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/issuance-incremental-row-summary.qnt",
+			"modules": [
+				{
+					"main": "issuanceIncrementalRowSummary",
+					"step": "step",
+					"tests": [
+						"fixSteadyIssueAndReadO1Test",
+						"fixMultiAuthorSortedOrderTest",
+						"fixForeignCommitInvalidatesTest",
+						"fixRollbackInvalidatesTest",
+						"fixReopenInvalidatesTest",
+						"fixPruneAndWritePlanTest",
+						"fullViolatesScansBoundedTest",
+						"missForeignWriteViolatesExactTest",
+						"keepSummaryAfterRollbackViolatesExactTest",
+						"skipUpdateOnOwnCommitViolatesExactTest",
+						"wrongRowOrderViolatesExactTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"scansBounded"
+							],
+							"witnesses": [
+								"reachedHitM",
+								"reachedHitW",
+								"reachedForeignFallback",
+								"reachedRollbackFallback",
+								"reachedReopenFallback",
+								"reachedPrune",
+								"reachedMultiAuthorInsert"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"scansBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initMissForeignWrite",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepSummaryAfterRollback",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipUpdateOnOwnCommit",
+							"invariants": [
+								"rowsExact"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initWrongRowOrder",
+							"invariants": [
+								"rowsExact"
+							],
+							"samples": 5000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"scansBounded"
+							],
+							"maxSteps": 6,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-carrier-width-and-preimage-memo.qnt",
+			"modules": [
+				{
+					"main": "creatorCarrierWidthAndPreimageMemo",
+					"step": "step",
+					"tests": [
+						"fixCarrierWidthZeroEncodesTest",
+						"fixCarrierOverCapAndBudgetRefusedTest",
+						"fixPreimageMemoAndMutationTest",
+						"fixPreimageMutationAndMalformedTest",
+						"fullViolatesBoundsTest",
+						"underChargeCarrierWidthViolatesSoundTest",
+						"skipMaxBytesCapViolatesCapTest",
+						"stalePreimageCapacityViolatesSoundTest",
+						"cacheMalformedPreimageViolatesSoundTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"witnesses": [
+								"reachedWidthChargeHit",
+								"reachedCarrierOverCapRefused",
+								"reachedProofBudgetRefused",
+								"reachedPreimageMemoHit",
+								"reachedPreimageMutationMiss",
+								"reachedMalformedRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"carrierEncodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"preimageDecodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargeCarrierWidth",
+							"invariants": [
+								"carrierAccountingSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipMaxBytesCap",
+							"invariants": [
+								"carrierCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStalePreimageCapacity",
+							"invariants": [
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCacheMalformedPreimage",
+							"invariants": [
+								"noMalformedCached",
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/creator-adoption-fence-quote.qnt",
+			"modules": [
+				{
+					"main": "creatorAdoptionFenceQuote",
+					"step": "step",
+					"tests": [
+						"cleanAdoptionFenceTest",
+						"foreignWriteMidQuoteFallbackTest",
+						"staleCarryMutantFailsTest",
+						"underChargeMutantFailsTest",
+						"skipReadinessRecheckMutantFailsTest",
+						"admitBeforeReadyMutantFailsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedReadyAndAdmitted",
+								"reachedForeignRefetchReady"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCarry",
+							"invariants": [
+								"servedExactInv"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderCharge",
+							"invariants": [
+								"exactChargeG22"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipReadinessRecheck",
+							"invariants": [
+								"readinessCurrentG11"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initAdmitBeforeReady",
+							"invariants": [
+								"noAdmissionBeforeReady"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initNoReuse",
+							"invariants": [
+								"noDuplicateWork"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 9,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/maintenance-speculative-prepare-commit.qnt",
+			"modules": [
+				{
+					"main": "maintenanceSpeculativePrepareCommit",
+					"step": "step",
+					"tests": [
+						"cleanSpeculativeCommitTest",
+						"localMoveDuringPrepareTriggersFallbackTest",
+						"foreignWriteDuringPrepareTriggersFallbackTest",
+						"crashDuringPrepareIsAtomicTest",
+						"preFixHoldViolatesNoHoldDuringPrepareTest",
+						"commitWithoutRevCheckMutantViolatesTest",
+						"ownMoveBlindMutantViolatesTest",
+						"reuseProofBudgetOnRetryMutantViolatesTest",
+						"partialWriteBeforeRecheckMutantViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedSpeculativeCommit",
+								"reachedFallbackCommit",
+								"reachedMoveDuringPrepare",
+								"reachedCleanCrash"
+							],
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFixHold",
+							"invariants": [
+								"noHoldDuringPrepare"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPreFixHold",
+							"invariants": [
+								"boundedLocalWaitWhenClean"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initReuseProofBudgetOnRetry",
+							"invariants": [
+								"proofBudgetExact"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"crashAtomicity"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						},
+						{
+							"kind": "verify",
+							"init": "initCommitWithoutRevCheck",
+							"invariants": [
+								"noWriteOnStaleRevision"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initOwnMoveBlind",
+							"invariants": [
+								"commitMatchesHeldDecision"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initReuseProofBudgetOnRetry",
+							"invariants": [
+								"proofBudgetExact"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPartialWriteBeforeRecheck",
+							"invariants": [
+								"crashAtomicity"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
 						}
 					]
 				}

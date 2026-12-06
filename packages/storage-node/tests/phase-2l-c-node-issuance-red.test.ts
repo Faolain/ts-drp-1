@@ -157,8 +157,13 @@ describe("Node exact-held recovery census producer", () => {
 				if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 				return original.call(this, sql);
 			};
+			// Migration-free S6 (rows 325-328, formal/issuance-incremental-row-summary.qnt): after an own commit's
+			// verified handoff, a census read whose exact (total_changes, data_version, schema_version) revision matches
+			// the incremental summary answers without scanning the four tables (debug mode still scans in full to
+			// cross-check). Every new lease still runs a fresh census read under its held reservation.
 			const observation = await reader(input), reads = rowReads;
-			expect(reads).toBeGreaterThan(0);
+			if (debug) expect(reads).toBeGreaterThan(0);
+			else expect(reads).toBe(0);
 			expect(reader.captureCurrentProbe).toBeTypeOf("function");
 			const probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
 			expect(probe).toBeDefined();
@@ -176,7 +181,9 @@ describe("Node exact-held recovery census producer", () => {
 			lease = await acquireLease();
 			expect(await probe.checkCurrent()).toBe(false);
 			const fresh = await reader(input);
-			expect(rowReads).toBeGreaterThan(reads);
+			expect(fresh).toEqual(observation);
+			if (debug) expect(rowReads).toBeGreaterThan(reads);
+			else expect(rowReads).toBe(0);
 			const freshProbe = reader.captureCurrentProbe?.call(reader, input, fresh);
 			if (freshProbe === undefined) throw new Error("no fresh census probe");
 			expect(await freshProbe.checkCurrent()).toBe(true);
@@ -2802,9 +2809,13 @@ describe("ordinary sign delta native currency", () => {
 				}
 				return originalPrepare.call(this, sql);
 			};
+			// Migration-free S6 (rows 325-328, formal/issuance-incremental-row-summary.qnt): the parked writer's
+			// revision-bracketed incremental summary proves the entry image without scanning issued_records (debug
+			// mode still scans once to cross-check), and no scan runs after reserve.
+			const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 			await expect(currencyIssuer(store, context, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput))
 				.resolves.toMatchObject({authorSequence: 3});
-			expect(before).toBe(1);
+			expect(before).toBe(debug ? 1 : 0);
 			expect(after).toBe(0);
 		} finally {DatabaseSync.prototype.exec = originalExec; DatabaseSync.prototype.prepare = originalPrepare; await store.close();}
 	});

@@ -19,6 +19,9 @@
 //            implies the `invariants`, i.e. at every depth rather than up to `maxSteps`.
 //            A `verify` that names `jvmArgs` (e.g. "-Xmx12g") runs with JVM_ARGS set to it, on its own Apalache
 //            endpoint, so the server quint starts for it gets that heap; every other check keeps the default.
+//            Any check or external runner with `exclusive: true` (or `jvmArgs` requesting a heap > 4096 MiB,
+//            unless `exclusive: false` is set) runs strictly alone after every concurrent simulator, external
+//            runner, and default-heap verify job has exited, preventing OOM on 16 GB CI runners.
 //
 // A run fails when: a .qnt is missing from the manifest (or the manifest names a missing file);
 // a file does not typecheck; a test fails or runs fewer tests than the module declares; a `hold`
@@ -49,36 +52,95 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const args = process.argv.slice(2);
-const command = args[0] && !args[0].startsWith("--") ? args[0] : "run";
-const opt = (name, fallback) => {
-	const i = args.indexOf(`--${name}`);
-	return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith("--") ? args[i + 1] : fallback;
-};
-const repo = resolve(opt("repo", resolve(here, "../..")));
-const manifestPath = resolve(opt("manifest", join(here, "manifest.json")));
-const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-const tier = opt("tier", "pr");
-if (!["pr", "nightly"].includes(tier)) throw new Error(`unknown tier ${tier}`);
-const filter = new RegExp(opt("filter", "."));
-const jobs = Number(opt("jobs", Math.max(1, Math.min(4, Math.floor(cpus().length / 2)))));
-const seed = String(opt("seed", manifest.defaults.seed));
-const shard = (() => {
-	const raw = opt("shard", "1/1");
-	const m = /^(\d+)\/(\d+)$/.exec(raw);
-	const k = m ? Number(m[1]) : NaN;
-	const n = m ? Number(m[2]) : NaN;
-	if (!(n >= 1 && k >= 1 && k <= n)) throw new Error(`--shard wants K/N with 1 <= K <= N, got ${raw}`);
-	return { k, n };
-})();
-const quint = existsSync(join(repo, "node_modules/.bin/quint")) ? join(repo, "node_modules/.bin/quint") : "quint";
-const apalacheVersion = process.env.APALACHE_VERSION ?? manifest.defaults.apalacheVersion;
-const scale = tier === "nightly" ? manifest.defaults.nightly.sampleScale : 1;
-// A private Apalache server port: the default 8822 is shared by every quint verify on the host, and a
-// concurrent run elsewhere would otherwise answer (or drop) this run's checks.
-const apalachePort = Number(process.env.QUINT_APALACHE_PORT ?? 20000 + (process.pid % 10000));
-let verifyCwd;
-const verifyDir = () => (verifyCwd ??= mkdtempSync(join(tmpdir(), "quint-verify-")));
+export const EXCLUSIVE_HEAP_THRESHOLD_MIB = 4096;
+
+export function parseJvmMaxHeapMiB(jvmArgs) {
+	if (typeof jvmArgs !== "string" || jvmArgs.length === 0) return null;
+	let maxHeapMiB = null;
+	for (const match of jvmArgs.matchAll(/-Xmx(\d+)([kmgt])?\b/gi)) {
+		const amount = Number(match[1]);
+		if (!Number.isFinite(amount) || amount <= 0) continue;
+		const unit = (match[2] ?? "").toLowerCase();
+		if (unit === "t") maxHeapMiB = amount * 1024 * 1024;
+		else if (unit === "g") maxHeapMiB = amount * 1024;
+		else if (unit === "m") maxHeapMiB = amount;
+		else if (unit === "k") maxHeapMiB = amount / 1024;
+		else maxHeapMiB = amount / (1024 * 1024);
+	}
+	return maxHeapMiB;
+}
+
+export function isExclusiveEntry(entry) {
+	if (entry?.exclusive === true) return true;
+	if (entry?.exclusive === false) return false;
+	const heapMiB = parseJvmMaxHeapMiB(entry?.jvmArgs);
+	return heapMiB !== null && heapMiB > EXCLUSIVE_HEAP_THRESHOLD_MIB;
+}
+
+export async function scheduleJobs(list, { runJob, runPool }) {
+	const exclusive = list.filter((j) => j.exclusive === true);
+	const concurrent = list.filter((j) => j.exclusive !== true);
+	const verifies = concurrent.filter((j) => j.kind === "verify");
+	const pooled = concurrent.filter((j) => j.kind !== "verify");
+
+	// quint verify talks to one Apalache server (it starts one on the endpoint if none is running), so
+	// non-exclusive verify jobs run one at a time in their own lane, beside the pool.
+	const lane = (async () => {
+		const out = [];
+		for (const j of verifies) out.push(await runJob(j));
+		return out;
+	})();
+
+	// quint downloads and unpacks its Rust evaluator into ~/.quint on the first `quint run`/`quint test`.
+	// Concurrent first uses unpack the same tarball at once and fail ("gzip: stdin: unexpected end of
+	// file"), so the first evaluator job runs alone before the pool starts.
+	const first = pooled.findIndex((j) => j.argv?.[1] === "run" || j.argv?.[1] === "test");
+	const warm = first >= 0 ? [await runJob(pooled.splice(first, 1)[0])] : [];
+	const [pooledResults, verifyResults] = await Promise.all([runPool(pooled, runJob), lane]);
+
+	// Exclusive jobs (e.g. -Xmx12g Apalache verifies) run strictly alone after every concurrent
+	// simulator, external runner, and default-heap verify job has exited.
+	const exclusiveResults = [];
+	for (const j of exclusive) exclusiveResults.push(await runJob(j));
+
+	return [...warm, ...pooledResults, ...verifyResults, ...exclusiveResults];
+}
+
+function createCliContext(argv) {
+	const args = argv.slice(2);
+	const command = args[0] && !args[0].startsWith("--") ? args[0] : "run";
+	const opt = (name, fallback) => {
+		const i = args.indexOf(`--${name}`);
+		return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith("--") ? args[i + 1] : fallback;
+	};
+	const repo = resolve(opt("repo", resolve(here, "../..")));
+	const manifestPath = resolve(opt("manifest", join(here, "manifest.json")));
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+	const tier = opt("tier", "pr");
+	if (!["pr", "nightly"].includes(tier)) throw new Error(`unknown tier ${tier}`);
+	const filter = new RegExp(opt("filter", "."));
+	const jobs = Number(opt("jobs", Math.max(1, Math.min(4, Math.floor(cpus().length / 2)))));
+	const seed = String(opt("seed", manifest.defaults.seed));
+	const shard = (() => {
+		const raw = opt("shard", "1/1");
+		const m = /^(\d+)\/(\d+)$/.exec(raw);
+		const k = m ? Number(m[1]) : NaN;
+		const n = m ? Number(m[2]) : NaN;
+		if (!(n >= 1 && k >= 1 && k <= n)) throw new Error(`--shard wants K/N with 1 <= K <= N, got ${raw}`);
+		return { k, n };
+	})();
+	const quint = existsSync(join(repo, "node_modules/.bin/quint")) ? join(repo, "node_modules/.bin/quint") : "quint";
+	const apalacheVersion = process.env.APALACHE_VERSION ?? manifest.defaults.apalacheVersion;
+	const scale = tier === "nightly" ? manifest.defaults.nightly.sampleScale : 1;
+	// A private Apalache server port: the default 8822 is shared by every quint verify on the host, and a
+	// concurrent run elsewhere would otherwise answer (or drop) this run's checks.
+	const apalachePort = Number(process.env.QUINT_APALACHE_PORT ?? 20000 + (process.pid % 10000));
+	let verifyCwd;
+	const verifyDir = () => (verifyCwd ??= mkdtempSync(join(tmpdir(), "quint-verify-")));
+	return { args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir };
+}
+
+let args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir;
 
 // ---- model inventory --------------------------------------------------------------------------------
 function walk(dir, out = []) {
@@ -179,15 +241,19 @@ function buildJobs() {
 				if (!inTier(c)) continue;
 				if (c.kind === "verify") {
 					// Apalache writes _apalache-out/ into its working directory: keep it out of the checkout.
+					const exclusive = isExclusiveEntry(c);
 					const argv = [quint, "verify", join(repo, e.file), "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step",
 						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","),
 						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []), "--apalache-version", apalacheVersion,
 						// A check with its own JVM options never reuses the shared endpoint's server (started with the default heap).
 						"--server-endpoint", `localhost:${c.jvmArgs ? apalachePort + 1 : apalachePort}`];
 					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs,
+						...(exclusive ? { exclusive: true } : {}),
 						...(c.jvmArgs ? { env: { JVM_ARGS: c.jvmArgs } } : {}) });
 				} else {
-					list.push({ kind: c.kind, file: e.file, main: mod.main, check: c, argv: simArgv(e.file, mod, c), timeout: c.timeoutMs ?? timeout });
+					const exclusive = isExclusiveEntry(c);
+					list.push({ kind: c.kind, file: e.file, main: mod.main, check: c, argv: simArgv(e.file, mod, c), timeout: c.timeoutMs ?? timeout,
+						...(exclusive ? { exclusive: true } : {}) });
 				}
 			}
 		}
@@ -195,7 +261,8 @@ function buildJobs() {
 	if (tier === "nightly") {
 		for (const x of manifest.external ?? []) {
 			if (!filter.test(x.name)) continue;
-			list.push({ kind: "external", file: x.name, argv: x.argv, timeout: x.timeoutMs });
+			const exclusive = isExclusiveEntry(x);
+			list.push({ kind: "external", file: x.name, argv: x.argv, timeout: x.timeoutMs, ...(exclusive ? { exclusive: true } : {}) });
 		}
 	}
 	return shard.n === 1 ? list : list.filter((_, i) => i % shard.n === shard.k - 1);
@@ -396,7 +463,7 @@ async function lint() {
 }
 
 // ---- commands -----------------------------------------------------------------------------------------
-const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
+const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "", j.exclusive ? "exclusive" : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
 
 async function run() {
 	const t0 = Date.now();
@@ -404,28 +471,14 @@ async function run() {
 	for (const p of problems) console.log(`FAIL coverage  ${p}`);
 	const list = buildJobs();
 	console.log(`quint-ci: tier ${tier}, ${list.length} checks${shard.n > 1 ? ` (shard ${shard.k}/${shard.n})` : ""}, ${jobs} jobs, seed ${seed}`);
-	// quint verify talks to one Apalache server (it starts one on the endpoint if none is running), so
-	// verify jobs run one at a time in their own lane, beside the pool.
 	const work = async (j) => {
 		const r = await exec(j.argv, { timeout: j.timeout, cwd: j.cwd, env: j.env });
 		const { pass, why } = judge(j, r);
 		console.log(`${pass ? "PASS" : "FAIL"} ${label(j)} ${why} ${r.ms}ms`);
 		if (!pass) console.log(`     repro: ${Object.entries(j.env ?? {}).map(([k, v]) => `${k}='${v}' `).join("")}${j.argv.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a)).join(" ").replaceAll(repo + "/", "")}\n${r.out.trim().split("\n").slice(-12).map((l) => "     | " + l).join("\n")}`);
-		return { kind: j.kind, file: j.file, main: j.main, init: j.check?.init, step: j.check?.step, pass, why, ms: r.ms };
+		return { kind: j.kind, file: j.file, main: j.main, init: j.check?.init, step: j.check?.step, ...(j.exclusive ? { exclusive: true } : {}), pass, why, ms: r.ms };
 	};
-	const verifies = list.filter((j) => j.kind === "verify");
-	const lane = (async () => {
-		const out = [];
-		for (const j of verifies) out.push(await work(j));
-		return out;
-	})();
-	// quint downloads and unpacks its Rust evaluator into ~/.quint on the first `quint run`/`quint test`.
-	// Concurrent first uses unpack the same tarball at once and fail ("gzip: stdin: unexpected end of
-	// file"), so the first evaluator job runs alone before the pool starts.
-	const pooled = list.filter((j) => j.kind !== "verify");
-	const first = pooled.findIndex((j) => j.argv[1] === "run" || j.argv[1] === "test");
-	const warm = first >= 0 ? [await work(pooled.splice(first, 1)[0])] : [];
-	const results = [...warm, ...(await pool(pooled, work)), ...(await lane)];
+	const results = await scheduleJobs(list, { runJob: work, runPool: pool });
 	const failed = results.filter((r) => !r.pass).length + problems.length;
 	const cpu = results.reduce((s, r) => s + r.ms, 0);
 	console.log(`\nquint-ci ${tier}${shard.n > 1 ? ` shard ${shard.k}/${shard.n}` : ""}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`);
@@ -433,17 +486,21 @@ async function run() {
 	process.exit(failed ? 1 : 0);
 }
 
-if (command === "run") await run();
-else if (command === "list") {
-	for (const j of buildJobs()) console.log(label(j));
-} else if (command === "coverage") {
-	const problems = coverageProblems();
-	for (const p of problems) console.log(p);
-	console.log(problems.length ? `${problems.length} coverage problems` : `all ${modelFiles().length} .qnt files are in the manifest`);
-	process.exit(problems.length ? 1 : 0);
-} else if (command === "lint") {
-	await lint();
-} else {
-	console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]");
-	process.exit(2);
+const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+	({ args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir } = createCliContext(process.argv));
+	if (command === "run") await run();
+	else if (command === "list") {
+		for (const j of buildJobs()) console.log(label(j));
+	} else if (command === "coverage") {
+		const problems = coverageProblems();
+		for (const p of problems) console.log(p);
+		console.log(problems.length ? `${problems.length} coverage problems` : `all ${modelFiles().length} .qnt files are in the manifest`);
+		process.exit(problems.length ? 1 : 0);
+	} else if (command === "lint") {
+		await lint();
+	} else {
+		console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]");
+		process.exit(2);
+	}
 }

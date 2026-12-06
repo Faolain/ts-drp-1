@@ -57,6 +57,7 @@ const UNREPLAYABLE = Symbol("unreplayable");
 
 interface ReplayRecord {
 	readonly name: string;
+	readonly fn: (...args: never[]) => unknown;
 	readonly key: readonly Token[];
 	/** A private copy of the result, or UNREPLAYABLE when it holds anything but data and nominal capabilities. */
 	readonly result: unknown;
@@ -104,7 +105,7 @@ function copyResult(value: unknown, nominal: NominalInput, depth = 0): unknown {
 }
 
 /** Exact token list of an opener input, or undefined when it holds anything but plain data and nominal inputs. */
-function inputTokens(value: unknown, nominal: NominalInput): { tokens: Token[]; bytes: number } | undefined {
+function inputTokens(value: unknown, nominal: NominalInput, copyBytes = true): { tokens: Token[]; bytes: number } | undefined {
 	const tokens: Token[] = [];
 	let bytes = 0;
 	const walk = (item: unknown, depth: number): boolean => {
@@ -123,7 +124,7 @@ function inputTokens(value: unknown, nominal: NominalInput): { tokens: Token[]; 
 		if (item instanceof Uint8Array) {
 			if (Object.getPrototypeOf(item) !== Uint8Array.prototype || !(item.buffer instanceof ArrayBuffer)) return false;
 			bytes += item.byteLength;
-			tokens.push({ kind: "bytes", value: Uint8Array.from(item) });
+			tokens.push({ kind: "bytes", value: copyBytes ? Uint8Array.from(item) : item });
 			return true;
 		}
 		if (nominal(item)) {
@@ -212,6 +213,13 @@ const PASS_THROUGH: CreatorAcquisitionAuthentication = Object.freeze({
 	end(): void {},
 });
 
+function detachTokenBytes(tokens: readonly Token[]): readonly Token[] {
+	return tokens.map((token) => (token.kind === "bytes" ? { kind: "bytes", value: Uint8Array.from(token.value) } : token));
+}
+
+/** Private map from active close replay owners to their recorded lane buckets (rows 313-316). */
+const closeReplayBuckets = new WeakMap<CreatorCloseAuthenticationReplay, Map<string, ReplayRecord[]>>();
+
 /**
  * Creates one close's authentication replay.
  * @param nominal - Genuine write-once capabilities the openers take and return (trusts, checkpoint
@@ -222,7 +230,7 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 	let disposed = false;
 	let active = false;
 	const references = new Map<string, ReplayRecord[]>();
-	return Object.freeze({
+	const owner = Object.freeze({
 		begin(lane: string): CreatorAcquisitionAuthentication {
 			// One acquisition at a time; anything overlapping runs every opener itself.
 			if (disposed || active) return PASS_THROUGH;
@@ -237,7 +245,7 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 			const session: CreatorAcquisitionAuthentication = {
 				open<A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A): R {
 					if (ended || disposed) return open(...args);
-					const input = inputTokens(args, nominal);
+					const input = inputTokens(args, nominal, false);
 					// An input this owner cannot compare exactly: never answered, never recorded.
 					if (input === undefined) return open(...args);
 					if (replaying && earlier !== undefined) {
@@ -245,7 +253,7 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 						if (hit !== undefined) {
 							hit.used = true;
 							if (hit.result !== UNREPLAYABLE) {
-								if (recording) records.push({ name, key: input.tokens, result: hit.result, used: false });
+								if (recording) records.push({ name, fn: hit.fn, key: hit.key, result: hit.result, used: false });
 								return copyResult(hit.result, nominal) as R;
 							}
 						}
@@ -263,7 +271,7 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 							retainedBytes + input.bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes) recording = false;
 						else {
 							retainedBytes += input.bytes;
-							records.push({ name, key: input.tokens, result: copyResult(result, nominal), used: false });
+							records.push({ name, fn: open as (...args: never[]) => unknown, key: detachTokenBytes(input.tokens), result: copyResult(result, nominal), used: false });
 						}
 					}
 					return result;
@@ -281,6 +289,114 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 		dispose(): void {
 			disposed = true;
 			references.clear();
+		},
+	});
+	closeReplayBuckets.set(owner, references);
+	return owner;
+}
+
+/**
+ * Single-use pure-opener authentication replay for the immediate post-adoption fence quote
+ * (rows 313-316), optionally seeded with pure opener records from the just-completed predecessor
+ * close. Answers only exact-byte / exact-nominal matches for pure deterministic openers (never
+ * native views, readers, holds, floors, census, or currency verdicts), deduplicating both across
+ * the predecessor close and within the single fence acquisition. Caller must call dispose() as
+ * soon as the single fence acquisition completes or fails.
+ * @param nominal - Genuine write-once capabilities compared/shared by identity.
+ * @param seed - Optional active predecessor close replay captured before it is disposed.
+ * @returns Single-use replay owner for one adoption fence acquisition.
+ */
+export function createCreatorAdoptionFenceAuthenticationReplay(
+	nominal: NominalInput,
+	seed?: CreatorCloseAuthenticationReplay
+): CreatorCloseAuthenticationReplay {
+	let disposed = false;
+	let used = false;
+	// Key by the actual pure opener function reference (not caller label strings such as
+	// "verified-branch-checkpoint-trust" vs "checkpoint-trust" vs "readback-checkpoint-trust")
+	// so every call to the exact same pure verifier on exact-byte identical inputs hits in O(1).
+	const byFn = new Map<(...args: never[]) => unknown, { readonly key: readonly Token[]; readonly result: unknown }[]>();
+	let retainedRecords = 0;
+	let retainedBytes = 0;
+	const recordBytes = (tokens: readonly Token[]): number => {
+		let sum = 0;
+		for (const token of tokens) if (token.kind === "bytes") sum += token.value.byteLength;
+		return sum;
+	};
+	const addEntry = (
+		fn: (...args: never[]) => unknown,
+		key: readonly Token[],
+		result: unknown,
+		bytes: number
+	): void => {
+		if (result === UNREPLAYABLE) return;
+		if (retainedRecords >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRecords ||
+			retainedBytes + bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes) return;
+		let bucket = byFn.get(fn);
+		if (bucket === undefined) {
+			bucket = [];
+			byFn.set(fn, bucket);
+		} else if (bucket.some((entry) => sameTokens(entry.key, key))) return;
+		retainedRecords++;
+		retainedBytes += bytes;
+		bucket.push({ key, result });
+	};
+	if (seed !== undefined) {
+		const buckets = closeReplayBuckets.get(seed);
+		if (buckets !== undefined) {
+			for (const list of buckets.values()) {
+				for (const entry of list) {
+					if (entry.result === UNREPLAYABLE || entry.name === "recovery-readback-job") continue;
+					addEntry(entry.fn, entry.key, entry.result, recordBytes(entry.key));
+				}
+			}
+		}
+	}
+	return Object.freeze({
+		begin(_lane: string): CreatorAcquisitionAuthentication {
+			if (disposed || used) return PASS_THROUGH;
+			used = true;
+			let ended = false;
+			const session: CreatorAcquisitionAuthentication = {
+				open<A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A): R {
+					// recovery-readback-job wraps the whole snapshot/chunk mega-input for a brand-new epoch;
+					// let it pass through so its inner pure openers (checkpoint/successor/pin/source trust)
+					// hit byFn without paying tokenization/copy overhead on the outer snapshot buffers.
+					if (ended || disposed || name === "recovery-readback-job") return open(...args);
+					const input = inputTokens(args, nominal, false);
+					if (input === undefined) return open(...args);
+					const fn = open as (...args: never[]) => unknown;
+					const bucket = byFn.get(fn);
+					if (bucket !== undefined) {
+						for (let index = 0; index < bucket.length; index++) {
+							const hit = bucket[index]!;
+							if (sameTokens(hit.key, input.tokens)) return copyResult(hit.result, nominal) as R;
+						}
+					}
+					let result: R;
+					try {
+						result = open(...args);
+					} catch (error) {
+						ended = true;
+						byFn.clear();
+						throw error;
+					}
+					const copied = copyResult(result, nominal);
+					if (copied !== UNREPLAYABLE) addEntry(fn, detachTokenBytes(input.tokens), copied, input.bytes);
+					return result;
+				},
+				end(_succeeded: boolean): void {
+					if (ended) return;
+					ended = true;
+					disposed = true;
+					byFn.clear();
+				},
+			};
+			return Object.freeze(session);
+		},
+		dispose(): void {
+			disposed = true;
+			byFn.clear();
 		},
 	});
 }

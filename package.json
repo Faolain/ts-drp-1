@@ -20,6 +20,7 @@
 	"type": "module",
 	"scripts": {
 		"bench": "vitest bench",
+		"benchmark:phase-6c-memory": "node --import=tsx scripts/production-hardening/phase-6c-memory-gate.mjs",
 		"build": "pnpm -r build",
 		"build:examples": "pnpm --filter 'ts-drp-example*' build",
 		"build:packages": "pnpm --filter '@ts-drp/*' build",

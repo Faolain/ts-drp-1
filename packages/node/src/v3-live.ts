@@ -4983,6 +4983,19 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 						return captured.probe.checkCurrent();
 					});
 				},
+				readCarriedExactBytes: function (
+					this: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe,
+					candidate: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus,
+					limits: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCarryLimits
+				): Uint8Array | "exceeded" | undefined {
+					if (this !== current) return undefined;
+					if (facts.readPhaseEnded || facts.releasing || !issuanceBorrowAvailable ||
+						issuanceChild === undefined || !nativeChildren.has(issuanceChild)) return undefined;
+					if (captured.observation.deref() !== candidate) return undefined;
+					const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(facts.registration));
+					if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return undefined;
+					return captured.probe.readCarriedExactBytes?.(candidate, limits);
+				},
 			});
 			return current;
 		},
@@ -5126,7 +5139,9 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 					slots, duplicate, vertices});
 				const issued = new Map<number, Readonly<Record<string, unknown>>>();
 				for (const row of rows.issued) {
-					const preimage = decodeCanonical(row.canonicalPreimageBytes);
+					const preimage = typeof readOrdinarySettlementIssuedPreimageFacts === "function"
+						? readOrdinarySettlementIssuedPreimageFacts(row.canonicalPreimageBytes)
+						: decodeCanonical(row.canonicalPreimageBytes);
 					if (!sameScope(row, scope) || !prospectiveCensusRecord(preimage) ||
 						!NumberIsSafeInteger(preimage.epoch) || (preimage.epoch as number) < 0 || (preimage.epoch as number) > epoch ||
 						!isDigestHex(preimage.anchor) || issued.has(row.authorSequence) || Object.hasOwn(preimage, "settlementSource") &&
@@ -9063,8 +9078,9 @@ async function authenticateV3Ingress(
 	};
 	try {
 		// The existing FIFO owns only captured input here. Start the native and
-		// admission work in a host turn, then recheck the original live owner.
-		await yieldToHost();
+		// admission work in a foreground host turn (never inheriting an ambient
+		// background lane), then recheck the original live owner.
+		await yieldToHost("foreground");
 		if (traced !== undefined) {
 			traced.yielded = moveTraceOpen();
 			tracedIngressRefusal = undefined;
@@ -10857,6 +10873,148 @@ function vertexFactFingerprint(bytes: Uint8Array): string {
 	return `${length}:${hash >>> 0}`;
 }
 
+/**
+ * Bounded exact-bytes verified-once memo for issued-row preimage facts consumed by
+ * readOrdinarySettlementCapacity (Vertical Slice E, rows 309-312;
+ * creator-carrier-width-and-preimage-memo.qnt).
+ * Keyed strictly by private detached copies of exact canonicalPreimageBytes (never row slot or
+ * digest alone). Never caches decode errors or invalid-shape records (preserving G5/G10/G11).
+ */
+const ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_ENTRIES = 256;
+const ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES = 4 * 1024 * 1024;
+type OrdinarySettlementIssuedPreimageFacts = Readonly<{
+	epoch: number;
+	anchor: string;
+	operation?: Readonly<{ action: typeof AUTHOR_FENCE_ACTION; version: 1; fenceSequence: number }>;
+	settlementSource?: true;
+}>;
+type OrdinarySettlementPreimageMemoEntry = Readonly<{
+	fingerprint: string;
+	bytes: Uint8Array;
+	facts: OrdinarySettlementIssuedPreimageFacts;
+}>;
+const ordinarySettlementPreimageBuckets = new IntrinsicMap<string, OrdinarySettlementPreimageMemoEntry[]>();
+const ordinarySettlementPreimageLru = new IntrinsicSet<OrdinarySettlementPreimageMemoEntry>();
+let ordinarySettlementPreimageMemoBytes = 0;
+
+function extractOrdinarySettlementIssuedPreimageFacts(
+	preimage: unknown
+): OrdinarySettlementIssuedPreimageFacts | undefined {
+	if (
+		!prospectiveCensusRecord(preimage) ||
+		!NumberIsSafeInteger(preimage.epoch) ||
+		(preimage.epoch as number) < 0 ||
+		!isDigestHex(preimage.anchor)
+	) {
+		return undefined;
+	}
+	const operation = prospectiveCensusRecord(preimage.operation) ? preimage.operation : undefined;
+	const fenceOperation =
+		operation !== undefined &&
+		operation.action === AUTHOR_FENCE_ACTION &&
+		operation.version === 1 &&
+		NumberIsSafeInteger(operation.fenceSequence)
+			? ObjectFreeze({
+					action: AUTHOR_FENCE_ACTION,
+					version: 1 as const,
+					fenceSequence: operation.fenceSequence as number,
+				})
+			: undefined;
+	const hasSettlementSource = Object.hasOwn(preimage, "settlementSource");
+	return ObjectFreeze({
+		epoch: preimage.epoch as number,
+		anchor: preimage.anchor as string,
+		...(fenceOperation === undefined ? {} : { operation: fenceOperation }),
+		...(hasSettlementSource ? { settlementSource: true as const } : {}),
+	});
+}
+
+function ordinarySettlementPreimageDebugEnabled(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
+function readOrdinarySettlementIssuedPreimageFacts(bytes: Uint8Array): unknown {
+	const fingerprint = vertexFactFingerprint(bytes);
+	const bucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [fingerprint]) as
+		| OrdinarySettlementPreimageMemoEntry[]
+		| undefined;
+	if (bucket !== undefined) {
+		for (const entry of bucket) {
+			if (!sameBytes(entry.bytes, bytes)) continue;
+			ReflectApply(SetPrototypeDelete, ordinarySettlementPreimageLru, [entry]);
+			ReflectApply(SetPrototypeAdd, ordinarySettlementPreimageLru, [entry]);
+			if (ordinarySettlementPreimageDebugEnabled()) {
+				const fresh = extractOrdinarySettlementIssuedPreimageFacts(decodeCanonical(bytes));
+				const cached = entry.facts;
+				if (
+					fresh === undefined ||
+					fresh.epoch !== cached.epoch ||
+					fresh.anchor !== cached.anchor ||
+					Object.hasOwn(fresh, "settlementSource") !== Object.hasOwn(cached, "settlementSource") ||
+					fresh.operation?.action !== cached.operation?.action ||
+					fresh.operation?.version !== cached.operation?.version ||
+					fresh.operation?.fenceSequence !== cached.operation?.fenceSequence
+				) {
+					throw new TypeError("ordinary settlement preimage memo debug divergence");
+				}
+			}
+			return entry.facts;
+		}
+	}
+	const decoded = decodeCanonical(bytes);
+	const facts = extractOrdinarySettlementIssuedPreimageFacts(decoded);
+	if (facts === undefined) return decoded;
+	const captured = new Uint8ArrayConstructor(bytes);
+	if (captured.byteLength <= ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES) {
+		while (
+			ordinarySettlementPreimageLru.size >= ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_ENTRIES ||
+			ordinarySettlementPreimageMemoBytes + captured.byteLength > ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES
+		) {
+			const oldest = ReflectApply(SetPrototypeValues, ordinarySettlementPreimageLru, []).next().value as
+				| OrdinarySettlementPreimageMemoEntry
+				| undefined;
+			if (oldest === undefined) break;
+			ReflectApply(SetPrototypeDelete, ordinarySettlementPreimageLru, [oldest]);
+			ordinarySettlementPreimageMemoBytes -= oldest.bytes.byteLength;
+			const oldBucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [oldest.fingerprint]) as
+				| OrdinarySettlementPreimageMemoEntry[]
+				| undefined;
+			if (oldBucket !== undefined) {
+				const idx = oldBucket.indexOf(oldest);
+				if (idx >= 0) oldBucket.splice(idx, 1);
+				if (oldBucket.length === 0)
+					ReflectApply(MapPrototypeDelete, ordinarySettlementPreimageBuckets, [oldest.fingerprint]);
+			}
+		}
+		const added: OrdinarySettlementPreimageMemoEntry = ObjectFreeze({ fingerprint, bytes: captured, facts });
+		const targetBucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [fingerprint]) as
+			| OrdinarySettlementPreimageMemoEntry[]
+			| undefined;
+		if (targetBucket === undefined) ReflectApply(MapPrototypeSet, ordinarySettlementPreimageBuckets, [fingerprint, [added]]);
+		else targetBucket.push(added);
+		ReflectApply(SetPrototypeAdd, ordinarySettlementPreimageLru, [added]);
+		ordinarySettlementPreimageMemoBytes += captured.byteLength;
+	}
+	return facts;
+}
+
+/**
+ * Test seam for the exact-bytes settlement preimage memo (Vertical Slice E, rows 309-312).
+ * @param bytes - Raw canonicalPreimageBytes to read.
+ * @returns Extracted frozen preimage facts or raw decoded value for invalid-shape inputs.
+ */
+export function readOrdinarySettlementIssuedPreimageFactsForTest(bytes: Uint8Array): unknown {
+	return readOrdinarySettlementIssuedPreimageFacts(bytes);
+}
+
+/** Test seam that clears the exact-bytes settlement preimage memo. Never required for soundness. */
+export function clearOrdinarySettlementIssuedPreimageFactsForTest(): void {
+	ReflectApply(MapPrototypeClear, ordinarySettlementPreimageBuckets, []);
+	ReflectApply(SetPrototypeClear, ordinarySettlementPreimageLru, []);
+	ordinarySettlementPreimageMemoBytes = 0;
+}
+
 /** The exact result extractAdmittedReceivedVertex returns when authentication fails. */
 const VERTEX_NOT_AUTHENTICATED = ObjectFreeze({ ok: false as const, reason: "not-authenticated" as const });
 
@@ -11754,7 +11912,10 @@ function sealCreatorReplay(
 	return seal;
 }
 
-async function sealCreatorDurableReplay(registration: V3PlaneRegistration): Promise<
+async function sealCreatorDurableReplay(
+	registration: V3PlaneRegistration,
+	speculativeLive?: () => boolean
+): Promise<
 	| Readonly<{
 			commitment: Readonly<{ digest: string; rowCount: number; byteCharge: number }>;
 			verify(): Promise<boolean>;
@@ -11768,7 +11929,14 @@ async function sealCreatorDurableReplay(registration: V3PlaneRegistration): Prom
 	return sealCreatorReplay(
 		creatorReplayCommitment(sealed),
 		sealed,
-		() => readCreatorReplayRows(registration, authenticated),
+		speculativeLive !== undefined
+			? () =>
+				Promise.resolve(
+					speculativeLive() && registration.payload === payload && registration.authorization === authorization
+						? sealed
+						: undefined
+				)
+			: () => readCreatorReplayRows(registration, authenticated),
 		// The successor already owns these bounded exact-byte facts. Another
 		// read-only seal must not reconstruct them in a competing short-lived
 		// store. Every native tuple/context check above and below stays fresh;
@@ -14821,7 +14989,7 @@ async function sealCreatorRecoveryDependencies(
 	required = false,
 	activeSource?: ClassifiedRebaseRow | readonly ClassifiedRebaseRow[],
 	closePlane: V3PlaneHandle = registration.handle,
-	observation?: "issuance-preview" | "received-replacement" | "received-append",
+	observation?: "issuance-preview" | "received-replacement" | "received-append" | "speculative-prepare",
 	received?: Readonly<{ signing: CreatorSigningRecoveryOwner; completeRetirement(observation: object): Promise<void> }>,
 	ownedIssueCustody?: LocalReplacementCustody,
 	ownedReceivedAppend?: ReceivedAppendFacts,
@@ -14829,8 +14997,13 @@ async function sealCreatorRecoveryDependencies(
 ): Promise<CreatorSnapshotRecoveryCloseHold | undefined> {
 	// Observational presign capture shares the original census/held owners but
 	// can never authorize retirement of the unsigned prospective operation.
+	const speculativePrepare = observation === "speculative-prepare";
 	const activeObservation =
-		activeSource !== undefined || observation === "issuance-preview" || observation === "received-replacement" || observation === "received-append";
+		activeSource !== undefined ||
+		observation === "issuance-preview" ||
+		observation === "received-replacement" ||
+		observation === "received-append" ||
+		speculativePrepare;
 	const drainingReceived = (observation === "received-replacement" || observation === "received-append") && registration.drainingPendingIngress;
 	// Only the entered terminal capability may obtain its original presign
 	// maintenance observation while the ordinary-issue barrier is held. This
@@ -14846,17 +15019,40 @@ async function sealCreatorRecoveryDependencies(
 	};
 	if (quiescentBoundary !== undefined && (activeObservation || received !== undefined || !quiescentBoundary.available()))
 		return unavailable();
+	if (
+		speculativePrepare &&
+		(registration.receiveOnly ||
+			registration.mode !== "genesis-active" ||
+			registration.blueprintClosing ||
+			registration.blueprintFolded ||
+			registration.operationAdmissionHalted ||
+			registration.terminalTransitionQueued ||
+			registration.terminalPublicationEntered ||
+			registration.terminalBarrier !== undefined ||
+			registration.receivedTransition === true ||
+			registration.pendingIngress.size !== 0 ||
+			registration.pendingIngressBytes !== 0 ||
+			(registration.rebaseSnapshot !== undefined && registration.rebaseSnapshot.length !== 0) ||
+			registration.rebaseCursor !== undefined ||
+			registration.drainingPendingIngress ||
+			registration.retainedBootstrapHold ||
+			registration.currentReplacementCustody !== undefined ||
+			preparedMigrationTargetFloors.has(registration))
+	)
+		return unavailable();
 	const runtime = captureCreatorRecoveryRuntime(registration, activeObservation, drainingReceived, terminalIssuanceObservation,
 		quiescentBoundary?.available);
 	const { graphVersion, index, pendingIngress, pendingIngressBytes, pendingCurrent, currentTrust,
 		nativeBranchSource, migrationSource, sourceTrust, sourceBound, rebaseSnapshot, rebaseCursor } = runtime;
+	if (speculativePrepare && (!sourceBound || nativeBranchSource !== undefined || migrationSource !== undefined))
+		return unavailable();
 	const live = (): boolean => runtime.live(received !== undefined);
 	if (!live()) {
 		stage = `live:${Number(currentRegistration(registration))}:${Number(registration.blueprintFolded)}:${Number(registration.blueprintClosing)}:${registration.terminalState}:${registration.pendingIngress.size}:${registration.pendingIngressBytes}:${Number(registration.drainingPendingIngress)}:${Number(registration.retainedBootstrapHold)}:${Number(registration.displacedSource !== undefined)}:${Number(registration.rebaseSnapshot !== undefined)}:${Number(registration.rebaseCursor !== undefined)}`;
 		return unavailable();
 	}
 	stage = "replay";
-	const replay = await sealCreatorDurableReplay(registration);
+	const replay = await sealCreatorDurableReplay(registration, speculativePrepare ? live : undefined);
 	if (replay === undefined || !live()) return unavailable();
 	let dependencyAnchors: readonly Readonly<{ epoch: number; anchorDigest: string }>[] = ObjectFreeze([]);
 	let sourceDependencies: Awaited<ReturnType<typeof acquireCreatorDisplacedSourceDependencies>> | undefined;
@@ -14874,7 +15070,7 @@ async function sealCreatorRecoveryDependencies(
 		sourceBound,
 		live,
 		replay,
-		...(activeObservation || runtime.custodyOnlyRebase
+		...((activeObservation && !speculativePrepare) || runtime.custodyOnlyRebase
 			? {
 					active: {
 						registration,
@@ -27531,6 +27727,8 @@ function creatorCloseRegistration(
 			options?: Parameters<V3CreatorCloseRegistration["runOrdinaryReadinessMaintenance"]>[2]
 		) =>
 			runCreatorOrdinaryReadinessMaintenance(registration, closePlane, snapshots, consume, options),
+		sealSpeculativeRecoveryDependencies: (): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
+			sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare"),
 		sealOrdinaryIssuanceMaintenanceRuntime: (receipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined> =>
 			Promise.resolve(sealCreatorOrdinaryIssuanceRuntime(registration, closePlane, receipt)),
 		readOrdinaryRuntimeCapacityWidths: (input: CreatorOrdinaryRuntimeCapacityWidthInput) =>

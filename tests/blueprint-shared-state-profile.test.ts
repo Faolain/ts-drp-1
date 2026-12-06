@@ -361,7 +361,10 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			cloned = c.state;
 			bytes = b.exactCanonicalStateBytes;
 		}
-		expect((shared as { messages: unknown[] }).messages.length).toBeGreaterThan(5);
+		const retainedRows = (
+			shared as { lanes: readonly (readonly [string, number, readonly (readonly unknown[])[], unknown])[] }
+		).lanes.reduce((sum, lane) => sum + lane[2].reduce((chunkSum, chunk) => chunkSum + chunk.length, 0), 0);
+		expect(retainedRows).toBeGreaterThan(5);
 		expect(adoptedSteps).toBeGreaterThan(50);
 	});
 

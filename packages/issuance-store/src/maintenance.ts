@@ -79,9 +79,26 @@ export interface DurableIssuanceRecoveryCensus {
 	readonly control?: DurableIssuanceRetirementControl | null;
 }
 
+/** Canonical encoding limits for carried exact census bytes (e.g. CLOSED_RETIREMENT_BYTES). */
+export interface DurableIssuanceRecoveryCensusCarryLimits {
+	readonly maxBytes: number;
+	readonly maxItems: number;
+	readonly maxDepth: number;
+}
 /** Exact held native correspondence only; carries no census, authorization or paid allowance. */
 export interface DurableIssuanceRecoveryCensusCurrentProbe {
 	checkCurrent(this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean>;
+	/**
+	 * Returns a private copy of the exact canonical encoding of `observation` under `limits`
+	 * while this probe's held native reservation and exact SQLite revision bracket hold and
+	 * `observation` matches the enrolled baseline, `"exceeded"` when it exceeds `limits.maxBytes`,
+	 * or `undefined` when unavailable/unmatched (caller falls back to fresh encoding).
+	 */
+	readCarriedExactBytes?(
+		this: DurableIssuanceRecoveryCensusCurrentProbe,
+		observation: DurableIssuanceRecoveryCensus,
+		limits: DurableIssuanceRecoveryCensusCarryLimits
+	): Uint8Array | "exceeded" | undefined;
 }
 /** Only the original producer can enroll its exact returned observation. */
 export interface DurableIssuanceRecoveryCensusReader {
