@@ -18,6 +18,7 @@ import type {
 import {
 	captureIssuanceNativeSignContext,
 	type DurableIssuanceRetirementControl,
+	durableIssuanceSequenceBlocksForStore,
 	encodeIssuanceRetirementControl,
 	type IssuanceRetirementRows,
 	issuanceUnsignedPostimageWidths,
@@ -1318,12 +1319,20 @@ async function deriveAuthorIssuanceFrontiers(
 	let localNext: number | undefined;
 	if (successorAuthors.includes(input.issuanceScope.author)) {
 		const lineage = await input.issuanceStore.readLineage(input.issuanceScope);
-		if (lineage.exhausted !== false || !Number.isSafeInteger(lineage.next) || lineage.next < 0) {
+		const sb = durableIssuanceSequenceBlocksForStore(input.issuanceStore);
+		const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(input.issuanceScope);
+		const effectiveNext =
+			sbState?.activeReservation !== null &&
+			sbState?.activeReservation !== undefined &&
+			sbState.activeReservation.cursor < sbState.activeReservation.to
+				? sbState.activeReservation.cursor
+				: lineage.next;
+		if (lineage.exhausted !== false || !Number.isSafeInteger(effectiveNext) || effectiveNext < 0) {
 			throw new TypeError("creator issuance-frontier local lineage is invalid");
 		}
-		localNext = lineage.next;
+		localNext = effectiveNext;
 		if (prospectiveAuthorSequence !== undefined) {
-			if (prospectiveAuthorSequence !== lineage.next || prospectiveAuthorSequence === Number.MAX_SAFE_INTEGER)
+			if (prospectiveAuthorSequence !== effectiveNext || prospectiveAuthorSequence === Number.MAX_SAFE_INTEGER)
 				throw new TypeError("prospective creator issuance-frontier lineage is unavailable");
 			localNext = prospectiveAuthorSequence + 1;
 		}
@@ -1938,7 +1947,7 @@ async function prospectiveCreatorMetadataWidths(
 		!Number.isSafeInteger(sequence) ||
 		sequence < 0 ||
 		sequence === Number.MAX_SAFE_INTEGER ||
-		(lineage?.next ?? 0) !== sequence + Number(received !== undefined) ||
+		(lineage?.sequenceBlockIssuedThrough ?? lineage?.next ?? 0) !== sequence + Number(received !== undefined) ||
 		lineage?.exhausted === true ||
 		(received !== undefined && (lineage === undefined || lineage.pendingUnsigned !== undefined))
 	)

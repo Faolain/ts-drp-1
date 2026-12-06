@@ -1,6 +1,11 @@
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import parameterRegistry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
-import { ROOM_APPLICATION_STATE_LIMIT_PARAMETER, roomApplicationStateLimit } from "@ts-drp/protocol-v3/room-parameters";
+import {
+	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	roomApplicationStateLimit,
+	roomAuthorSequenceBlocksEnabled,
+} from "@ts-drp/protocol-v3/room-parameters";
 
 /**
  * The room parameters record as the native plane opens it: the registry fields within their ranges, the
@@ -233,18 +238,26 @@ export function snapshotParameterRecord(value: unknown, schema: ParameterSchema)
 			keys.some(
 				(key) =>
 					typeof key !== "string" ||
-					(!schema.fields.some(({ name }) => name === key) && key !== ROOM_APPLICATION_STATE_LIMIT_PARAMETER)
+					(!schema.fields.some(({ name }) => name === key) &&
+						key !== ROOM_APPLICATION_STATE_LIMIT_PARAMETER &&
+						key !== ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER)
 			)
 		) {
 			return undefined;
 		}
 		const output = ObjectCreate(null) as Record<string, unknown>;
-		// The record's one registered extension (protocol-v3 room-parameters), checked by its owner.
+		// Registered room-parameter extensions (protocol-v3 room-parameters), checked by their owner.
 		const extension = ObjectGetOwnPropertyDescriptor(value, ROOM_APPLICATION_STATE_LIMIT_PARAMETER);
 		if (extension !== undefined) {
 			if (extension.enumerable !== true || !("value" in extension)) return undefined;
 			output[ROOM_APPLICATION_STATE_LIMIT_PARAMETER] = extension.value;
 			if (roomApplicationStateLimit(output) === undefined) return undefined;
+		}
+		const blocksExtension = ObjectGetOwnPropertyDescriptor(value, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER);
+		if (blocksExtension !== undefined) {
+			if (blocksExtension.enumerable !== true || !("value" in blocksExtension)) return undefined;
+			output[ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER] = blocksExtension.value;
+			if (roomAuthorSequenceBlocksEnabled(output) === undefined) return undefined;
 		}
 		for (let fieldIndex = 0; fieldIndex < schema.fields.length; fieldIndex += 1) {
 			const field = schema.fields[fieldIndex] as ParameterFieldSchema;

@@ -131,24 +131,35 @@ export function deriveOwnAppend(
 	scopeRows: readonly Readonly<Record<string, unknown>>[],
 	acceptedRow: Readonly<Record<string, unknown>>
 ): OwnAppendImage | undefined {
+	return deriveOwnAppendBatch(entry, scope, scopeRows, [acceptedRow]);
+}
+
+/**
+ * The verified entry's rows with the batch append's scope rows replaced and its N accepted rows
+ * inserted in scan order, with the exact canonical retirement image (SB5, journal-write-behind-batch.qnt).
+ * @param entry - The entry verified for the rows before the batch append, in the same transaction.
+ * @param scope - The appended scope.
+ * @param scopeRows - Every scope row the batch append wrote (the appended scope's header, and any shed scopes).
+ * @param acceptedRows - The N appended accepted rows in ascending `journal_sequence` order.
+ * @returns The post-batch rows, frames and image, or undefined when full capture is required.
+ */
+export function deriveOwnAppendBatch(
+	entry: Readonly<JournalImageEntry>,
+	scope: LiveJournalScope,
+	scopeRows: readonly Readonly<Record<string, unknown>>[],
+	acceptedRows: readonly Readonly<Record<string, unknown>>[]
+): OwnAppendImage | undefined {
 	const frames = entry.frames;
-	if (frames === undefined || frames.length !== entry.rows.length) return undefined;
-	const acceptedKey = [scope.objectId, scope.epoch, scope.anchorDigest, acceptedRow.journal_sequence];
+	if (frames === undefined || frames.length !== entry.rows.length || acceptedRows.length === 0) return undefined;
 	if (
-		acceptedRow.object_id !== scope.objectId ||
-		acceptedRow.epoch !== scope.epoch ||
-		acceptedRow.anchor_digest !== scope.anchorDigest ||
-		!Number.isSafeInteger(acceptedRow.journal_sequence) ||
 		!scopeRows.some(
 			(row) => row.object_id === scope.objectId && row.epoch === scope.epoch && row.anchor_digest === scope.anchorDigest
 		)
 	)
 		return undefined;
-	const acceptedRowKey = journalImageRowKey("accepted_entries", acceptedRow);
-	if (acceptedRowKey === undefined) return undefined;
 	// Each written scope row: its key, row key and frame, captured as a scan captures it.
 	const written: { key: readonly unknown[]; row: JournalImageRowKey; frame: Uint8Array; used: boolean }[] = [];
-	let acceptedFrame: Uint8Array | undefined;
+	const insertedEntries: { key: readonly unknown[]; row: JournalImageRowKey; frame: Uint8Array }[] = [];
 	const capture = createJournalRetirementImageCapture();
 	try {
 		for (const row of scopeRows) {
@@ -160,13 +171,31 @@ export function deriveOwnAppend(
 				return undefined;
 			written.push({ key, row: rowKey, frame, used: false });
 		}
-		acceptedFrame = capture.append("accepted_entries", acceptedRow, acceptedKey);
+		for (const acceptedRow of acceptedRows) {
+			if (
+				acceptedRow.object_id !== scope.objectId ||
+				acceptedRow.epoch !== scope.epoch ||
+				acceptedRow.anchor_digest !== scope.anchorDigest ||
+				!Number.isSafeInteger(acceptedRow.journal_sequence)
+			)
+				return undefined;
+			const acceptedKey = [scope.objectId, scope.epoch, scope.anchorDigest, acceptedRow.journal_sequence];
+			const acceptedRowKey = journalImageRowKey("accepted_entries", acceptedRow);
+			if (acceptedRowKey === undefined) return undefined;
+			const acceptedFrame = capture.append("accepted_entries", acceptedRow, acceptedKey);
+			if (acceptedFrame === undefined) return undefined;
+			if (insertedEntries.length > 0) {
+				const prev = insertedEntries[insertedEntries.length - 1]!;
+				const ord = compareKeys(prev.key, acceptedKey);
+				if (ord === undefined || ord >= 0) return undefined;
+			}
+			insertedEntries.push({ key: acceptedKey, row: acceptedRowKey, frame: acceptedFrame });
+		}
 	} catch {
 		return undefined;
 	} finally {
 		capture.release();
 	}
-	if (acceptedFrame === undefined) return undefined;
 	const rows: JournalImageRowKey[] = [],
 		kept: Uint8Array[] = [],
 		captured: JournalRetirementCapturedFrame[] = [];
@@ -175,7 +204,7 @@ export function deriveOwnAppend(
 		kept.push(bytes);
 		captured.push({ table: row[0] as string, key, bytes });
 	};
-	let inserted = false;
+	let nextInsert = 0;
 	for (let index = 0; index < entry.rows.length; index++) {
 		const row = entry.rows[index],
 			bytes = frames[index],
@@ -192,18 +221,23 @@ export function deriveOwnAppend(
 			}
 			continue;
 		}
-		if (!inserted) {
-			const order = compareKeys(key, acceptedKey);
+		while (nextInsert < insertedEntries.length) {
+			const pending = insertedEntries[nextInsert]!;
+			const order = compareKeys(key, pending.key);
 			if (order === undefined || order === 0) return undefined;
 			if (order > 0) {
-				push(acceptedRowKey, acceptedFrame, acceptedKey);
-				inserted = true;
-			}
+				push(pending.row, pending.frame, pending.key);
+				nextInsert += 1;
+			} else break;
 		}
 		push(row, bytes, key);
 	}
 	if (written.some((other) => !other.used)) return undefined;
-	if (!inserted) push(acceptedRowKey, acceptedFrame, acceptedKey);
+	while (nextInsert < insertedEntries.length) {
+		const pending = insertedEntries[nextInsert]!;
+		push(pending.row, pending.frame, pending.key);
+		nextInsert += 1;
+	}
 	const image = journalRetirementImageOfCapturedFrames(captured);
 	if (image === undefined) return undefined;
 	ownAppendWork.derived++;

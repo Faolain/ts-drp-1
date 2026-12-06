@@ -1564,7 +1564,7 @@ type BatchWriterOutcome = Readonly<{
 function appendLocalBatchWriter(
 	database: IDBDatabase,
 	candidates: readonly LocalPendingRow[],
-	expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>,
+	expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined,
 	validation?: ReturnType<typeof createLiveJournalSnapshotValidation>
 ): Promise<BatchWriterOutcome> {
 	return new Promise((resolve, reject) => {
@@ -1597,16 +1597,18 @@ function appendLocalBatchWriter(
 				rejectWriter("retirement-stale");
 				return;
 			}
-			const sourceControlBytes =
-				sourceImage.control === null ? null : encodeJournalRetirementControl(sourceImage.control);
-			if (
-				sourceImage.image.imageDigest !== expectedNativeImage.imageDigest ||
-				(sourceControlBytes === null || expectedNativeImage.controlBytes === null
-					? sourceControlBytes !== expectedNativeImage.controlBytes
-					: !sameBytes(sourceControlBytes, expectedNativeImage.controlBytes))
-			) {
-				rejectWriter("retirement-stale");
-				return;
+			if (expectedNativeImage !== undefined) {
+				const sourceControlBytes =
+					sourceImage.control === null ? null : encodeJournalRetirementControl(sourceImage.control);
+				if (
+					sourceImage.image.imageDigest !== expectedNativeImage.imageDigest ||
+					(sourceControlBytes === null || expectedNativeImage.controlBytes === null
+						? sourceControlBytes !== expectedNativeImage.controlBytes
+						: !sameBytes(sourceControlBytes, expectedNativeImage.controlBytes))
+				) {
+					rejectWriter("retirement-stale");
+					return;
+				}
 			}
 			const [rawScopeValue, rawRows, rawControl] = await Promise.all([
 				requestResult(scopes.get(scopeKey(selected))),
