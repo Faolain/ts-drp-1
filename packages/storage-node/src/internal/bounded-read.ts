@@ -7,6 +7,7 @@ import {
 } from "@ts-drp/storage/adapter";
 import type { DatabaseSync } from "node:sqlite";
 
+import { aheTablesFor } from "./room-database.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 type DatabaseRow = Record<string, unknown>;
@@ -19,12 +20,13 @@ type DatabaseRow = Record<string, unknown>;
  * @returns Scalar-gated native values.
  */
 export function loadNodeBoundedReadRequest(connection: DatabaseSync, request: RetirementAdmissionRequest): unknown {
+	const t = aheTablesFor(connection);
 	if (request.kind === "blob-preflight" || request.kind === "blob-census-preflight") {
 		let total = 0;
 		for (const ref of request.references) {
 			const row = cachedStatement(
 				connection,
-				"SELECT typeof(bytes) AS value_type,length(bytes) AS value_bytes FROM blobs WHERE digest=?"
+				`SELECT typeof(bytes) AS value_type,length(bytes) AS value_bytes FROM ${t.blobs} WHERE digest=?`
 			).get(ref.digest) as DatabaseRow | undefined;
 			if (row?.value_type === "blob" && typeof row.value_bytes === "number") {
 				if (row.value_bytes > LIMITS.maxBlobBytes) return false;
@@ -37,20 +39,20 @@ export function loadNodeBoundedReadRequest(connection: DatabaseSync, request: Re
 	if (request.kind === "keys") {
 		const rows = cachedStatement(
 			connection,
-			"SELECT CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS gated_key FROM generations WHERE object_id=? ORDER BY generation_id LIMIT ?"
+			`SELECT CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS gated_key FROM ${t.generations} WHERE object_id=? ORDER BY generation_id LIMIT ?`
 		).all(request.objectId, LIMITS.maxObjectGenerations + 1) as DatabaseRow[];
 		return rows.map((row) => row.gated_key);
 	}
 	if (request.kind === "promotions") {
 		const rows = cachedStatement(
 			connection,
-			"SELECT CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS generationId,CASE WHEN typeof(digest)='text' AND length(CAST(digest AS BLOB))=64 THEN digest ELSE NULL END AS digest FROM promotions WHERE object_id=? ORDER BY generation_id,digest LIMIT ?"
+			`SELECT CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS generationId,CASE WHEN typeof(digest)='text' AND length(CAST(digest AS BLOB))=64 THEN digest ELSE NULL END AS digest FROM ${t.promotions} WHERE object_id=? ORDER BY generation_id,digest LIMIT ?`
 		).all(request.objectId, AHE_LOCAL_CONTROL_CENSUS_LIMITS.maxPromotions + 1) as DatabaseRow[];
 		return rows.map((row) => ({ generationId: row.generationId, digest: row.digest }));
 	}
 	if (request.kind === "promotion")
 		return (
-			cachedStatement(connection, "SELECT 1 FROM promotions WHERE object_id=? AND generation_id=? AND digest=?").get(
+			cachedStatement(connection, `SELECT 1 FROM ${t.promotions} WHERE object_id=? AND generation_id=? AND digest=?`).get(
 				request.objectId,
 				request.generationId,
 				request.digest
@@ -63,16 +65,16 @@ export function loadNodeBoundedReadRequest(connection: DatabaseSync, request: Re
 		blob
 			? cachedStatement(
 					connection,
-					"SELECT typeof(bytes) AS value_type,length(bytes) AS value_bytes,CASE WHEN typeof(bytes)='blob' AND length(bytes)<=? THEN bytes ELSE NULL END AS bytes FROM blobs WHERE digest=?"
+					`SELECT typeof(bytes) AS value_type,length(bytes) AS value_bytes,CASE WHEN typeof(bytes)='blob' AND length(bytes)<=? THEN bytes ELSE NULL END AS bytes FROM ${t.blobs} WHERE digest=?`
 				).get(limit, request.digest)
 			: head
 				? cachedStatement(
 						connection,
-						"SELECT typeof(head_record) AS value_type,length(head_record) AS value_bytes,CASE WHEN typeof(head_record)='blob' AND length(head_record)<=? THEN head_record ELSE NULL END AS head_record FROM objects WHERE object_id=?"
+						`SELECT typeof(head_record) AS value_type,length(head_record) AS value_bytes,CASE WHEN typeof(head_record)='blob' AND length(head_record)<=? THEN head_record ELSE NULL END AS head_record FROM ${t.objects} WHERE object_id=?`
 					).get(limit, request.objectId)
 				: cachedStatement(
 						connection,
-						"SELECT typeof(record) AS value_type,length(record) AS value_bytes,CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS gated_key,CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM generations WHERE object_id=? AND generation_id=?"
+						`SELECT typeof(record) AS value_type,length(record) AS value_bytes,CASE WHEN typeof(generation_id)='text' AND length(CAST(generation_id AS BLOB))=64 THEN generation_id ELSE NULL END AS gated_key,CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM ${t.generations} WHERE object_id=? AND generation_id=?`
 					).get(limit, request.objectId, request.generationId)
 	) as DatabaseRow | undefined;
 	if (row === undefined || (head && row.value_type === "null")) return null;

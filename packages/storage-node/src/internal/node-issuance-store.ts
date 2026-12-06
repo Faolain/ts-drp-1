@@ -1,6 +1,6 @@
 import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { canonicalValuesEqual, encodeCanonicalSized } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
 	applySettlementPlanEffects,
@@ -65,6 +65,7 @@ import {
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
 	captureIssuanceNativeSignContext,
+	captureIssuanceRetirementPreparation,
 	captureReserveBlockInput,
 	issuanceSettlementReplacementReserveCharge,
 	captureIssuanceNativeSignInput,
@@ -115,9 +116,12 @@ import {
 	sequenceBlockCapacityChargeBytes,
 	issuanceRetirementAllows,
 	issuanceRetirementBytesEqual,
+	issuanceRetirementCommitRows,
+	issuanceRetirementFloor,
 	issuanceRetirementHex,
 	issuanceRetirementImage,
 	issuanceRetirementImageBound,
+	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementRefusal,
 	issuanceRetirementRowFact,
 	issuanceRetirementRowFactsByRow,
@@ -142,17 +146,66 @@ import {
 	openAuthorGapOperation,
 	verifyReceivedVertex,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	roomRetentionControlDigest,
+	type RoomRetentionLabels,
+	type RoomRetentionProofBook,
+	RoomRetentionRefusal,
+} from "@ts-drp/storage/room-head";
 import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import { ownWriteImageDebug } from "./journal-own-append-image.js";
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./native-writer-gate.js";
 import type { NodeNativeReadPort } from "../index.js";
+import {
+	acquireNodeRoomOwnerWriteLock,
+	acquireNodeRoomOwnerWriteLockSync,
+	isNodeRoomConnection,
+	NodeRoomOwnerReadReservation,
+	type NodeRoomRetirementSession,
+	openNodeRoomOwnerDatabase,
+	verifyNodeRoomDatabaseCatalog,
+} from "./room-database.js";
+import {
+	chargeRetentionRow,
+	type NodeRoomRetentionSection,
+	type NodeRoomRetentionSectionDraft,
+	type NodeRoomRetentionTarget,
+	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
+} from "./room-retention.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
-import { configuredStatement, iterationStatement } from "./sqlite-statement-cache.js";
+import {
+	configuredStatement as rawConfiguredStatement,
+	iterationStatement as rawIterationStatement,
+} from "./sqlite-statement-cache.js";
+
+function issuanceSql(database: DatabaseSync, sql: string): string {
+	if (!isNodeRoomConnection(database)) return sql;
+	return sql
+		.replace(/\b(FROM|INTO|UPDATE|TABLE|JOIN)\s+(main\.)?lineages\b/gu, "$1 $2issuance_lineages")
+		.replace(/\blineages\./gu, "issuance_lineages.")
+		.replace(/\bissued_records\b/gu, "issuance_issued_records")
+		.replace(/\bsettlement_plans\b/gu, "issuance_settlement_plans")
+		.replace(/\bretirement_controls\b/gu, "issuance_retirement_controls")
+		.replace(/\bretirement_plan_before\b/gu, "issuance_retirement_plan_before")
+		.replace(/\bsequence_block_lineages\b/gu, "issuance_sequence_block_lineages")
+		.replace(/\bsequence_block_gaps\b/gu, "issuance_sequence_block_gaps");
+}
+
+function configuredStatement(database: DatabaseSync, sql: string): StatementSync {
+	return rawConfiguredStatement(database, issuanceSql(database, sql));
+}
+
+function iterationStatement(database: DatabaseSync, sql: string): StatementSync {
+	return rawIterationStatement(database, issuanceSql(database, sql));
+}
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
 const SCHEMA_VERSION = 6;
@@ -327,7 +380,7 @@ interface ActiveInMemoryBlock {
 }
 
 function isV7SequenceBlockStore(database: DatabaseSync): boolean {
-	return scalar(database, "PRAGMA user_version") === SEQUENCE_BLOCKS_SCHEMA_VERSION;
+	return isNodeRoomConnection(database) || scalar(database, "PRAGMA user_version") === SEQUENCE_BLOCKS_SCHEMA_VERSION;
 }
 
 function sequenceBlockScopeKey(scope: DurableIssueScope): string {
@@ -609,6 +662,7 @@ function unsupported(message: string): DurableIssuanceContractError {
 }
 
 function schemaAuthorityMatches(database: DatabaseSync): boolean {
+	if (isNodeRoomConnection(database)) return verifyNodeRoomDatabaseCatalog(database);
 	const version = scalar(database, "PRAGMA user_version");
 	const rows = catalog(database);
 	return (
@@ -618,6 +672,11 @@ function schemaAuthorityMatches(database: DatabaseSync): boolean {
 }
 
 function verifyAuthority(database: DatabaseSync): void {
+	if (isNodeRoomConnection(database)) {
+		if (scalar(database, "PRAGMA busy_timeout") !== BUSY_TIMEOUT || !verifyNodeRoomDatabaseCatalog(database))
+			throw unsupported("issuance SQLite authority is unsupported");
+		return;
+	}
 	if (
 		scalar(database, "PRAGMA busy_timeout") !== BUSY_TIMEOUT ||
 		scalar(database, "PRAGMA synchronous") !== 2 ||
@@ -2436,8 +2495,9 @@ class NodeIssuanceImplementation {
 		this.#heldRevision
 	);
 	readonly #filename: string;
+	readonly #roomMode: boolean;
 	readonly #mainIdentity?: Readonly<{ dev: number; ino: number }>;
-	readonly #readReservations: SqliteNativeReadReservationOwner;
+	readonly #readReservations: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	// Persistent (session-less) stores keep the last issue job's private writer connection for the
 	// next job instead of reopening one. Released only after its job ended with no failure and no
 	// transaction open, it holds nothing and grants nothing: every job still takes the in-process
@@ -2492,6 +2552,7 @@ class NodeIssuanceImplementation {
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
 		this.#filename = filename;
+		this.#roomMode = isNodeRoomConnection(database);
 		if (session === undefined) {
 			try {
 				const st = statSync(filename);
@@ -2503,7 +2564,9 @@ class NodeIssuanceImplementation {
 		// The steady move path and every retained replay turn take this reservation: without a disposable
 		// session it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
 		// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
-		this.#readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
+		this.#readReservations = this.#roomMode
+			? new NodeRoomOwnerReadReservation(filename, "issuance")
+			: new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 	}
 
 	#sameMainIdentity(identity: Readonly<{ dev: number; ino: number }> | undefined): boolean {
@@ -2513,6 +2576,12 @@ class NodeIssuanceImplementation {
 			this.#mainIdentity.dev === identity.dev &&
 			this.#mainIdentity.ino === identity.ino
 		);
+	}
+
+	#acquireWriterLock(): () => void {
+		return this.#roomMode
+			? acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance")
+			: holdNativeWriter(this.#filename);
 	}
 
 	/**
@@ -2976,11 +3045,16 @@ class NodeIssuanceImplementation {
 		// holds SQLite's writer reservation but changes no row/schema/control.
 		const releaseLocal = this.session?.reserveNativeHandle();
 		let acquired: DatabaseSync | undefined;
-		try { acquired = new DatabaseSync(this.#filename, {
-			allowExtension: false,
-			enableDoubleQuotedStringLiterals: false,
-			enableForeignKeyConstraints: false,
-		}); enforceNativeLocalSessionFile(acquired, this.#filename, this.session, false); } catch (primary) {
+		try {
+			acquired = this.#roomMode
+				? openNodeRoomOwnerDatabase(this.#filename, "issuance", registerRetirementConnection)
+				: new DatabaseSync(this.#filename, {
+						allowExtension: false,
+						enableDoubleQuotedStringLiterals: false,
+						enableForeignKeyConstraints: false,
+					});
+			if (!this.#roomMode) enforceNativeLocalSessionFile(acquired, this.#filename, this.session, false);
+		} catch (primary) {
 			try { acquired?.close(); } catch (cleanup) { this.session?.fail(cleanup); throw new AggregateError([primary, cleanup], "native sign acquisition and native close failed", { cause: primary }); }
 			try { releaseLocal?.(); } catch (cleanup) { throw new AggregateError([primary, cleanup], "native sign acquisition and local release failed", { cause: primary }); }
 			throw primary;
@@ -3027,8 +3101,13 @@ class NodeIssuanceImplementation {
 						if (released) throw issuanceRetirementRefusal("native sign reservation released");
 					}
 					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
-					releaseWriter ??= holdNativeWriter(this.#filename);
-					beginWriteTransaction(database);
+					if (this.#roomMode) {
+						releaseWriter ??= acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+						database.exec("BEGIN");
+					} else {
+						releaseWriter ??= holdNativeWriter(this.#filename);
+						beginWriteTransaction(database);
+					}
 					began = true;
 					if (!schemaAuthorityMatches(database))
 						throw unsupported("native sign schema changed");
@@ -3880,21 +3959,25 @@ class NodeIssuanceImplementation {
 					issueWriterIdentity = idle;
 					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
 				} else {
-					database = new DatabaseSync(this.#filename, {
-						allowExtension: false,
-						enableDoubleQuotedStringLiterals: false,
-						enableForeignKeyConstraints: false,
-					});
+					database = this.#roomMode
+						? openNodeRoomOwnerDatabase(this.#filename, "issuance", registerRetirementConnection)
+						: new DatabaseSync(this.#filename, {
+								allowExtension: false,
+								enableDoubleQuotedStringLiterals: false,
+								enableForeignKeyConstraints: false,
+							});
 					if (this.session === undefined) {
 						const opened = statSync(this.#filename);
 						issueWriterIdentity = { dev: opened.dev, ino: opened.ino };
 					}
-					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
-					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
-					database.exec("PRAGMA synchronous=FULL");
-					registerRetirementConnection(database);
+					if (!this.#roomMode) {
+						enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
+						database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
+						database.exec("PRAGMA synchronous=FULL");
+						registerRetirementConnection(database);
+					}
 				}
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(database);
 				verifyAuthority(database);
 				const revReserveBefore = readParsedRevision(database);
@@ -4080,7 +4163,7 @@ class NodeIssuanceImplementation {
 				releaseWriter?.();
 				database.exec("COMMIT");
 				commitReserveSummary();
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(database);
 				this.#assertAvailable();
 				const revEnterBefore = readParsedRevision(database);
@@ -4135,7 +4218,7 @@ class NodeIssuanceImplementation {
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
 				commitEnterSummary();
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(database);
 				checkQuoteCurrency();
 				const entered = readNativeLineage(database, detached, "writer");
@@ -4343,21 +4426,25 @@ class NodeIssuanceImplementation {
 					issueWriterIdentity = idle;
 					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
 				} else {
-					database = new DatabaseSync(this.#filename, {
-						allowExtension: false,
-						enableDoubleQuotedStringLiterals: false,
-						enableForeignKeyConstraints: false,
-					});
+					database = this.#roomMode
+						? openNodeRoomOwnerDatabase(this.#filename, "issuance", registerRetirementConnection)
+						: new DatabaseSync(this.#filename, {
+								allowExtension: false,
+								enableDoubleQuotedStringLiterals: false,
+								enableForeignKeyConstraints: false,
+							});
 					if (this.session === undefined) {
 						const opened = statSync(this.#filename);
 						issueWriterIdentity = { dev: opened.dev, ino: opened.ino };
 					}
-					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
-					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
-					database.exec("PRAGMA synchronous=FULL");
-					registerRetirementConnection(database);
+					if (!this.#roomMode) {
+						enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
+						database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
+						database.exec("PRAGMA synchronous=FULL");
+						registerRetirementConnection(database);
+					}
 				}
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(database);
 				verifyAuthority(database);
 				const current = readNativeLineage(database, detached, "writer");
@@ -4424,8 +4511,12 @@ class NodeIssuanceImplementation {
 			const alreadyBegan = database !== undefined;
 			let began = alreadyBegan;
 			let expectedPlan: SettlementPlan | undefined;
+			let releaseCommitLock: (() => void) | undefined;
 			try {
-				if (!alreadyBegan) beginWriteTransaction(commitDb);
+				if (!alreadyBegan) {
+					if (this.#roomMode) releaseCommitLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+					beginWriteTransaction(commitDb);
+				}
 				began = true;
 				const current = readNativeLineage(commitDb, detached, "writer");
 				const sbLineage = readSequenceBlockLineage(commitDb, detached);
@@ -4530,6 +4621,8 @@ class NodeIssuanceImplementation {
 				if (this.#hasCode(error, "ISSUANCE_RETRY_REQUIRED")) throw error;
 				if (this.#isConstraint(error)) throw this.#latchCorruption("issuance child-key collision");
 				throw mapSubstrate(error, "issuance write failed");
+			} finally {
+				releaseCommitLock?.();
 			}
 		} catch (error) {
 			primaryFailed = true;
@@ -4702,22 +4795,26 @@ class NodeIssuanceImplementation {
 					issueWriterIdentity = idle;
 					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
 				} else {
-					database = new DatabaseSync(this.#filename, {
-						allowExtension: false,
-						enableDoubleQuotedStringLiterals: false,
-						enableForeignKeyConstraints: false,
-					});
+					database = this.#roomMode
+						? openNodeRoomOwnerDatabase(this.#filename, "issuance", registerRetirementConnection)
+						: new DatabaseSync(this.#filename, {
+								allowExtension: false,
+								enableDoubleQuotedStringLiterals: false,
+								enableForeignKeyConstraints: false,
+							});
 					if (this.session === undefined) {
 						const opened = statSync(this.#filename);
 						issueWriterIdentity = { dev: opened.dev, ino: opened.ino };
 					}
-					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
-					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
-					database.exec("PRAGMA synchronous=FULL");
-					registerRetirementConnection(database);
+					if (!this.#roomMode) {
+						enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
+						database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
+						database.exec("PRAGMA synchronous=FULL");
+						registerRetirementConnection(database);
+					}
 				}
 				const writer = database;
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(writer);
 				verifyAuthority(writer);
 				const revBatchBefore = readParsedRevision(writer);
@@ -4842,7 +4939,7 @@ class NodeIssuanceImplementation {
 				writer.exec("COMMIT"); // the batch's entered marker survives an escaped signature
 				commitBatchMarkerSummary();
 				markerCommitted = true;
-				releaseWriter = holdNativeWriter(this.#filename);
+				releaseWriter = this.#acquireWriterLock();
 				beginWriteTransaction(writer);
 				this.#assertAvailable();
 				const entered = readNativeLineage(writer, scope, "writer");
@@ -4967,8 +5064,12 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | null = null;
 		let expectedPlanJsonBytes = 0;
+		let releaseCommitLock: (() => void) | undefined;
 		try {
-			if (!alreadyBegan) beginWriteTransaction(database);
+			if (!alreadyBegan) {
+				if (this.#roomMode) releaseCommitLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+				beginWriteTransaction(database);
+			}
 			began = true;
 			const revBefore = readParsedRevision(database);
 			const current = readNativeLineage(database, scope, "writer");
@@ -5134,6 +5235,8 @@ class NodeIssuanceImplementation {
 			if (this.#hasCode(error, "ISSUANCE_RETRY_REQUIRED")) throw error;
 			if (this.#isConstraint(error)) throw this.#latchCorruption("issuance child-key collision");
 			throw mapSubstrate(error, "issuance batch write failed");
+		} finally {
+			releaseCommitLock?.();
 		}
 		return this.#classifyBatchAfterCommit(scope, candidates, expectedPlan, database);
 	}
@@ -5813,7 +5916,9 @@ class NodeIssuanceImplementation {
 		const contended = this.#writerFree("sequence block gap commit failed");
 		if (contended !== undefined) await contended;
 		let began = false;
+		let releaseGapLock: (() => void) | undefined;
 		try {
+			if (this.#roomMode) releaseGapLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
 			beginWriteTransaction(this.#database);
 			began = true;
 			verifyAuthority(this.#database);
@@ -5917,6 +6022,8 @@ class NodeIssuanceImplementation {
 				}
 			}
 			throw this.#mapOperationError(error, "sequence block gap and reserve failed");
+		} finally {
+			releaseGapLock?.();
 		}
 	}
 
@@ -6053,8 +6160,12 @@ class NodeIssuanceImplementation {
 		let committing = false;
 		let expectedPlan: SettlementPlan | undefined;
 		let expectedPlanJsonBytes = 0;
+		let releaseCommitLock: (() => void) | undefined;
 		try {
-			if (!alreadyBegan) beginWriteTransaction(database);
+			if (!alreadyBegan) {
+				if (this.#roomMode) releaseCommitLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+				beginWriteTransaction(database);
+			}
 			began = true;
 			const revBefore = readParsedRevision(database);
 			const current = readNativeLineage(database, scope, "writer");
@@ -6228,6 +6339,8 @@ class NodeIssuanceImplementation {
 			if (this.#hasCode(error, "ISSUANCE_RETRY_REQUIRED")) throw error;
 			if (this.#isConstraint(error)) throw this.#latchCorruption("issuance child-key collision");
 			throw mapSubstrate(error, "issuance write failed");
+		} finally {
+			releaseCommitLock?.();
 		}
 		return this.#classifyAfterTerminalSuppression(scope, prior, candidate, expectedPlan, database);
 	}
@@ -6555,33 +6668,53 @@ const maintenanceByStore = new WeakMap<
  */
 export function createNodeDurableIssuanceStoreImplementation(
 	options: unknown,
-	session?: LocalSessionLifetime
+	session?: LocalSessionLifetime,
+	roomMode = false
 ): DurableIssuanceStore & NodeNativeReadPort {
 	const { primaryFilename, initialization } = capturePrimaryFilename(options);
 	session?.assertCurrent();
+	const physicalFilename = roomMode ? resolve(primaryFilename) : `${primaryFilename}${DATABASE_SUFFIX}`;
 	let database: DatabaseSync;
 	try {
-		database = new DatabaseSync(sqliteFilename(`${primaryFilename}${DATABASE_SUFFIX}`, initialization), {
-			allowExtension: false,
-			enableDoubleQuotedStringLiterals: false,
-			enableForeignKeyConstraints: false,
-			readOnly: false,
-		});
+		database = roomMode
+			? openNodeRoomOwnerDatabase(physicalFilename, "issuance", registerRetirementConnection)
+			: new DatabaseSync(sqliteFilename(physicalFilename, initialization), {
+					allowExtension: false,
+					enableDoubleQuotedStringLiterals: false,
+					enableForeignKeyConstraints: false,
+					readOnly: false,
+				});
 	} catch (error) {
 		throw mapSubstrate(error, "issuance SQLite authority could not be opened", "permanent");
 	}
 	try {
-		enforceNativeLocalSessionFile(database, `${primaryFilename}${DATABASE_SUFFIX}`, session, initialization !== "reopen");
-		registerRetirementConnection(database);
-		admit(database, initialization);
-		const implementation = new NodeIssuanceImplementation(database, `${primaryFilename}${DATABASE_SUFFIX}`, session);
+		if (!roomMode) {
+			enforceNativeLocalSessionFile(database, physicalFilename, session, initialization !== "reopen");
+			registerRetirementConnection(database);
+			admit(database, initialization);
+		}
+		const implementation = new NodeIssuanceImplementation(database, physicalFilename, session);
+		const wrapWrite = <Args extends readonly unknown[], Result>(
+			fn: (...args: Args) => Promise<Result>
+		): ((...args: Args) => Promise<Result>) =>
+			!roomMode
+				? fn
+				: async (...args: Args): Promise<Result> => {
+						const release = await acquireNodeRoomOwnerWriteLock(physicalFilename, "issuance");
+						try {
+							return await fn(...args);
+						} finally {
+							release();
+						}
+					};
 		let closePromise: Promise<void> | undefined;
 		const store = Object.freeze({
 			acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) =>
 				implementation.acquireNativeReadReservation(input),
-			close: (): Promise<void> => closePromise ??= implementation.close().then(() => session?.closedOwner(store)),
-			compareAndMarkOutboxPublished: (input: DurableOutboxPublicationTransitionInput) =>
-				implementation.compareAndMarkOutboxPublished(input),
+			close: (): Promise<void> => (closePromise ??= implementation.close().then(() => session?.closedOwner(store))),
+			compareAndMarkOutboxPublished: wrapWrite((input: DurableOutboxPublicationTransitionInput) =>
+				implementation.compareAndMarkOutboxPublished(input)
+			),
 			readIssued: (scope: DurableIssueScope, authorSequence: number) =>
 				implementation.readIssued(scope, authorSequence),
 			readLineage: (scope: DurableIssueScope) => implementation.readLineage(scope),
@@ -6591,7 +6724,7 @@ export function createNodeDurableIssuanceStoreImplementation(
 				implementation.transactIssue(scope, buildAndSign),
 			transactIssueBatch: (input: DurableIssueBatchInput, buildAndSign: DurableBuildAndSignBatch) =>
 				implementation.transactIssueBatch(input, buildAndSign),
-			transactWriteSettlementPlan: (input: unknown) => implementation.transactWriteSettlementPlan(input),
+			transactWriteSettlementPlan: wrapWrite((input: unknown) => implementation.transactWriteSettlementPlan(input)),
 		});
 		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = (input) => implementation.readBoundedRecoveryCensus(input);
 		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {value: function (
@@ -6605,28 +6738,34 @@ export function createNodeDurableIssuanceStoreImplementation(
 			readOrdinarySignMaterialByteLength: issuanceUnsignedOwnMaterialByteLength,
 			withNativeSignAdmission: (input: unknown, sign: () => Promise<Uint8Array>) =>
 				implementation.withNativeSignAdmission(input, sign),
-			acquireRetirementControl: (input: { readonly objectId: string }) =>
-				implementation.acquireRetirementControl(input),
+			acquireRetirementControl: wrapWrite((input: { readonly objectId: string }) =>
+				implementation.acquireRetirementControl(input)
+			),
 			readRetirementPlanBefore: (input: { readonly objectId: string }) =>
 				implementation.readRetirementPlanBefore(input),
 			inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
-			pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
-			prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),
+			pruneAuthenticatedSettledPrefix: wrapWrite((input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input)),
+			prunePublishedPrefix: wrapWrite((input: unknown) => implementation.prunePublishedPrefix(input)),
 		});
 		maintenanceByStore.set(store, maintenance);
 		if (!bindDurableIssuancePruningMaintenance(store, maintenance)) {
 			throw new TypeError("node issuance maintenance was already bound");
 		}
 		const sequenceBlocks: DurableIssuanceSequenceBlockCapability = Object.freeze({
-			adoptIssued: (input: DurableIssuanceAdoptIssuedInput) => implementation.adoptIssued(input),
-			flushIssued: (input: DurableIssuanceFlushIssuedInput) => implementation.flushIssued(input),
+			adoptIssued: wrapWrite((input: DurableIssuanceAdoptIssuedInput) => implementation.adoptIssued(input)),
+			flushIssued: wrapWrite((input: DurableIssuanceFlushIssuedInput) => implementation.flushIssued(input)),
 			inspectSequenceBlockState: (scope: DurableIssueScope) => implementation.inspectSequenceBlockState(scope),
 			issueGapAndReserve: (input: DurableIssuanceGapAndReserveInput) => implementation.issueGapAndReserve(input),
-			reserveBlock: (input: DurableIssuanceReserveBlockInput) => implementation.reserveBlock(input),
+			reserveBlock: wrapWrite((input: DurableIssuanceReserveBlockInput) => implementation.reserveBlock(input)),
 			signFromBlock: (input: DurableIssuanceSignFromBlockInput) => implementation.signFromBlock(input),
 		});
 		if (!bindDurableIssuanceSequenceBlocks(store, sequenceBlocks)) {
 			throw new TypeError("node issuance sequence blocks were already bound");
+		}
+		if (roomMode) {
+			const entry = Object.freeze({ roomFilename: physicalFilename });
+			roomIssuanceStores.set(store, entry);
+			roomIssuanceStores.set(maintenance, entry);
 		}
 		return store;
 	} catch (error) {
@@ -6659,4 +6798,301 @@ export function nodeIssuancePruningMaintenanceForStore(store: DurableIssuanceSto
 	  }>
 	| undefined {
 	return maintenanceByStore.get(store);
+}
+
+// ============================================================================
+// Single-DB Node Room Issuance + Slice 14a/14b Session & Retention Section
+// ============================================================================
+
+const roomIssuanceStores = new WeakMap<object, Readonly<{ roomFilename: string }>>();
+
+export function createNodeRoomDurableIssuanceStore(
+	options: Readonly<{ filename: string }>
+): DurableIssuanceStore & NodeNativeReadPort {
+	return createNodeDurableIssuanceStoreImplementation(
+		{ primaryFilename: options.filename, initialization: "reopen" },
+		undefined,
+		true
+	);
+}
+
+function issuanceControlBirth(objectId: string): DurableIssuanceRetirementControl {
+	return {
+		kind: "v3-issuance-retirement-control-1",
+		objectId,
+		incarnation: issuanceRetirementHex(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+		revision: 0,
+		sequence: 0,
+		active: null,
+		completed: null,
+	};
+}
+
+export async function acquireNodeRoomIssuanceRetirement(
+	session: NodeRoomRetirementSession,
+	input: Readonly<{ objectId: string }>
+): Promise<DurableIssuanceRetirementControlRead> {
+	const objectId = captureIssuanceRetirementObject(input);
+	return session.runWrite(async (database) => {
+		let control = readRetirementControl(database, objectId);
+		const rows = retirementRowsFull(database, objectId, ISSUANCE_RETIREMENT_LIMITS);
+		const image = issuanceRetirementImage(rows, objectId);
+		if (control === null) {
+			control = issuanceControlBirth(objectId);
+			configuredStatement(database, "INSERT INTO retirement_controls(object_id,record) VALUES(?,?)").run(
+				objectId,
+				encodeIssuanceRetirementControl(control)
+			);
+		}
+		const expected = encodeIssuanceRetirementControl(control);
+		return createIssuanceRetirementControlRead(control, image, (next) =>
+			session.runWrite(async (writer) => {
+				const live = readRetirementControl(writer, objectId);
+				const liveRows = retirementRowsFull(writer, objectId, ISSUANCE_RETIREMENT_LIMITS);
+				if (
+					live === null ||
+					!issuanceRetirementBytesEqual(encodeIssuanceRetirementControl(live), expected) ||
+					issuanceRetirementImage(liveRows, objectId).imageDigest !== image.imageDigest
+				)
+					throw issuanceRetirementRefusal("issuance retirement image stale");
+				const targetRows = issuanceRetirementTransitionRows(live, next, liveRows);
+				const planBefore = issuanceRetirementTransitionPlanBefore(live, next, liveRows);
+				session.authorizer.allowIssuance = true;
+				try {
+					if (planBefore === null)
+						configuredStatement(writer, "DELETE FROM retirement_plan_before WHERE object_id=?").run(objectId);
+					else if (planBefore !== undefined)
+						configuredStatement(
+							writer,
+							"INSERT INTO retirement_plan_before(object_id,record) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET record=excluded.record"
+						).run(objectId, planBefore);
+					for (let index = 0; index < liveRows.plans.length; index++) {
+						const before = liveRows.plans[index]!;
+						const after = targetRows.plans[index]!;
+						if (after === before) continue;
+						const written = configuredStatement(
+							writer,
+							"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
+						).run(
+							after.revision,
+							after.fenceSequence,
+							settlementPlanEntriesJson(after),
+							after.scope.objectId,
+							after.scope.author,
+							before.revision
+						);
+						if (Number(written.changes) !== 1) throw issuanceRetirementRefusal("issuance retirement plan CAS stale");
+					}
+					configuredStatement(writer, "UPDATE retirement_controls SET record=? WHERE object_id=?").run(
+						encodeIssuanceRetirementControl(next),
+						objectId
+					);
+				} finally {
+					session.authorizer.allowIssuance = false;
+				}
+				return next;
+			})
+		);
+	});
+}
+
+export async function acquireNodeRoomIssuanceStoreRetirement(
+	store: unknown,
+	roomFilename: string,
+	session: NodeRoomRetirementSession,
+	input: Readonly<{ objectId: string }>
+): Promise<DurableIssuanceRetirementControlRead> {
+	const entry = typeof store === "object" && store !== null ? roomIssuanceStores.get(store) : undefined;
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	return acquireNodeRoomIssuanceRetirement(session, input);
+}
+
+export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: unknown): NodeRoomRetentionSection {
+	if (store !== undefined) {
+		const entry = typeof store === "object" && store !== null ? roomIssuanceStores.get(store) : undefined;
+		if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	}
+	return Object.freeze<NodeRoomRetentionSection>({
+		owner: "issuance" as const,
+		prepare: async ({ session, selection, book }) => {
+			await Promise.resolve();
+			const database = session.database;
+			const objectId = selection.objectId;
+			const through = selection.throughEpoch;
+			const chosen = selection.issuance;
+
+			const rawControlRow = configuredStatement(
+				database,
+				"SELECT record FROM retirement_controls WHERE object_id=?"
+			).get(objectId) as Record<string, unknown> | undefined;
+			const birth = rawControlRow === undefined;
+			if (!birth) {
+				chargeRetentionRow(book, "issuance", "retirementControls", objectId, {
+					objectId,
+					record: rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+				});
+			}
+
+			let control: DurableIssuanceRetirementControl | null;
+			let rows: IssuanceRetirementRows;
+			let image: ReturnType<typeof issuanceRetirementImage>;
+			try {
+				control = birth ? issuanceControlBirth(objectId) : readRetirementControl(database, objectId);
+				rows = retirementRowsFull(database, objectId, ISSUANCE_RETIREMENT_LIMITS);
+				image = issuanceRetirementImage(rows, objectId);
+			} catch (cause) {
+				const message = cause instanceof Error ? cause.message : "";
+				if (message.includes("exceeds bound") || message.includes("budget"))
+					throw new RoomRetentionRefusal("RETENTION_CAPACITY", "issuance:census");
+				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "issuance:census");
+			}
+			if (control === null) return retentionStale("issuance:control-absent");
+			if (control.active !== null) retentionStale("issuance:active");
+
+			for (const row of [...rows.lineages, ...rows.issued, ...rows.outbox, ...rows.plans]) {
+				book.charge(
+					"issuance",
+					canonicalWidth(row, {
+						maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+						maxDepth: 16,
+						maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+					})
+				);
+			}
+
+			const protectedRecords = chosen.protectedRecords.map((record) => ({ ...record }));
+			const floorEpoch = chosen.floorEpoch;
+			const preparation = (labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>) =>
+				issuanceRetirementPreparationWithPlanRewrite(
+					control,
+					captureIssuanceRetirementPreparation({
+						decisionDigest: labels.decisionDigest,
+						sourceProofDigest: labels.sourceProofDigest,
+						throughEpoch: through,
+						...(floorEpoch === undefined ? {} : { floorEpoch }),
+						protectedRecords,
+					}),
+					rows
+				);
+
+			const current = control;
+			const probe = preparation({ decisionDigest: "0".repeat(64), sourceProofDigest: "0".repeat(64) });
+			try {
+				if (
+					current.completed !== null &&
+					(probe.throughEpoch < current.completed.throughEpoch ||
+						issuanceRetirementFloor(probe) < issuanceRetirementFloor(current.completed))
+				)
+					return retentionStale("issuance:advance");
+				assertIssuanceRetirementPreparationRows(current, probe, rows);
+			} catch (cause) {
+				if (cause instanceof RoomRetentionRefusal) throw cause;
+				return retentionStale(`issuance:rows:${cause instanceof Error ? cause.message : ""}`);
+			}
+
+			const targetRows = issuanceRetirementCommitRows(current, probe, rows);
+			book.charge("issuance", canonicalWidth(probe));
+
+			const planValue = (plan: SettlementPlan) => ({
+				objectId: plan.scope.objectId,
+				author: plan.scope.author,
+				revision: plan.revision,
+				fenceSequence: plan.fenceSequence,
+				entriesJson: settlementPlanEntriesJson(plan),
+			});
+			const rewrites = Object.freeze(
+				rows.plans.flatMap((before, index) => {
+					const after = targetRows.plans[index]!;
+					if (after === before) return [];
+					const key = [objectId, after.scope.author];
+					const value = planValue(after);
+					chargeRetentionRow(book, "issuance", "settlementPlans", key, value);
+					return [
+						Object.freeze({
+							store: "settlementPlans",
+							key,
+							before: retentionValueDigest("settlementPlans", key, planValue(before)),
+							after: retentionValueDigest("settlementPlans", key, value),
+							value: Object.freeze({ beforeRevision: before.revision, after }),
+						}),
+					];
+				})
+			);
+
+			const { revision: _revision, ...state } = current;
+			let planBefore: Uint8Array | null | undefined;
+			const section: NodeRoomRetentionSectionDraft = Object.freeze({
+				owner: "issuance" as const,
+				base: birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state),
+				control: roomRetentionControlDigest(birth ? null : encodeIssuanceRetirementControl(current)),
+				through,
+				deletes: Object.freeze([]),
+				rewrites,
+				compose: async (labels: RoomRetentionLabels) => {
+					let committed: DurableIssuanceRetirementControl;
+					try {
+						const prepared = await createIssuanceRetirementControlRead(current, image, async (next) => next).prepareFence(
+							preparation(labels)
+						);
+						committed = await createIssuanceRetirementControlRead(prepared, image, async (next) => next).commitPrepared();
+						planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
+					} catch {
+						return retentionStale("issuance:transition");
+					}
+					const value = { objectId, record: encodeIssuanceRetirementControl(committed) };
+					chargeRetentionRow(book, "issuance", "retirementControls", objectId, value);
+					return Object.freeze({
+						value,
+						digest: retentionValueDigest("retirementControls", objectId, value),
+						control: roomRetentionControlDigest(value.record),
+					});
+				},
+				write: async (target: NodeRoomRetentionTarget, writeBook: RoomRetentionProofBook) => {
+					await Promise.resolve();
+					session.authorizer.allowIssuance = true;
+					try {
+						for (const row of rewrites) {
+							writeBook.write({ kind: "rewrite", owner: "issuance", store: "settlementPlans" });
+							const { beforeRevision, after } = row.value as Readonly<{ beforeRevision: number; after: SettlementPlan }>;
+							const written = configuredStatement(
+								database,
+								"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
+							).run(
+								after.revision,
+								after.fenceSequence,
+								settlementPlanEntriesJson(after),
+								after.scope.objectId,
+								after.scope.author,
+								beforeRevision
+							);
+							if (Number(written.changes) !== 1) return retentionStale("issuance:plan-cas");
+						}
+						writeBook.write({ kind: "control", owner: "issuance" });
+						if (planBefore === null)
+							configuredStatement(database, "DELETE FROM retirement_plan_before WHERE object_id=?").run(objectId);
+						else if (planBefore !== undefined)
+							configuredStatement(
+								database,
+								"INSERT INTO retirement_plan_before(object_id,record) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET record=excluded.record"
+							).run(objectId, planBefore);
+						const controlRow = target.value as Readonly<{ objectId: string; record: Uint8Array }>;
+						if (birth) {
+							configuredStatement(database, "INSERT INTO retirement_controls(object_id,record) VALUES(?,?)").run(
+								objectId,
+								controlRow.record
+							);
+						} else {
+							configuredStatement(database, "UPDATE retirement_controls SET record=? WHERE object_id=?").run(
+								controlRow.record,
+								objectId
+							);
+						}
+					} finally {
+						session.authorizer.allowIssuance = false;
+					}
+				},
+			});
+			return section;
+		},
+	});
 }

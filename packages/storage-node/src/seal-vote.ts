@@ -26,6 +26,7 @@ import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js"
 import {
 	readSqliteSigningFrontier,
 	readSqliteSigningImage,
+	registerNodeRoomSigningStore,
 	sqliteSigningMutationRefusal,
 } from "./internal/signing-retirement.js";
 
@@ -39,14 +40,18 @@ type SigningFrontierScope = Readonly<{ objectId: string; epoch: number; signerId
  * @param options - Explicit host filename and noncreating reopen policy.
  * @returns Opaque vote port, bounded observation and joined close.
  */
-export async function openNodeSealVoteStore(options: NodeSigningStoreOptions, session?: LocalSessionLifetime): Promise<
+export async function openNodeSealVoteStore(
+	options: NodeSigningStoreOptions,
+	session?: LocalSessionLifetime,
+	roomMode = false
+): Promise<
 	Readonly<{
 		store: SealStorePort;
 		observation: Readonly<{ incarnation: string; pendingCount: number }>;
 		close(): Promise<void>;
 	}>
 > {
-	const lease = acquireSqliteSigningLease(options, session),
+	const lease = acquireSqliteSigningLease(options, session, roomMode),
 		{ database, retirement } = lease;
 	const writeNativeRow = (table: SigningTable, row: unknown, add: boolean): void => {
 		if (!plainRecord(row)) throw new Error("INVALID_SIGNING_ROW");
@@ -866,11 +871,19 @@ export async function openNodeSealVoteStore(options: NodeSigningStoreOptions, se
 					: openSnapshot(scoped);
 			},
 		});
+		let closed = false;
 		const owner = Object.freeze({
 			store,
 			observation: Object.freeze({ incarnation: database.incarnation, pendingCount: pending.length }),
-			close: () => lease.close().then(() => session?.closedOwner(owner)),
+			close: () => {
+				closed = true;
+				return lease.close().then(() => session?.closedOwner(owner));
+			},
 		});
+		if (roomMode) {
+			registerNodeRoomSigningStore(owner, options.filename, database.incarnation, () => closed);
+			registerNodeRoomSigningStore(store, options.filename, database.incarnation, () => closed);
+		}
 		return owner;
 	} catch (primary) {
 		try {

@@ -5,6 +5,7 @@ import {
 	type AppendAcceptedLocalBatchResult,
 	type AppendAcceptedVertexInput,
 	type AppendAcceptedVertexResult,
+	captureJournalRetirementControl,
 	captureJournalRetirementObject,
 	captureJournalClosedMembershipInput,
 	captureJournalClosedMembershipReadInput,
@@ -22,6 +23,7 @@ import {
 	classifyLiveJournalBatchAppendObservation,
 	classifyLiveJournalMutationObservation,
 	createJournalRetirementControlCodec,
+	createJournalRetirementControlRead,
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
@@ -73,7 +75,13 @@ import {
 import { compareBytes } from "@ts-drp/canonical";
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import type { NativeReadReservation } from "@ts-drp/storage";
+import {
+	roomRetentionControlDigest,
+	type RoomRetentionProofBook,
+	RoomRetentionRefusal,
+} from "@ts-drp/storage/room-head";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import { backgroundSliceTurn } from "./internal/host-slice.js";
@@ -109,7 +117,43 @@ import {
 export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import type { NodeNativeReadPort } from "./index.js";
-import { configuredStatement, iterationStatement } from "./internal/sqlite-statement-cache.js";
+import {
+	acquireNodeRoomOwnerWriteLock,
+	isNodeRoomConnection,
+	NodeRoomOwnerReadReservation,
+	type NodeRoomRetirementSession,
+	openNodeRoomOwnerDatabase,
+} from "./internal/room-database.js";
+import {
+	chargeRetentionRow,
+	type NodeRoomRetentionDraftDelete,
+	type NodeRoomRetentionDraftRewrite,
+	type NodeRoomRetentionSection,
+	type NodeRoomRetentionSectionDraft,
+	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
+} from "./internal/room-retention.js";
+import {
+	configuredStatement as rawConfiguredStatement,
+	iterationStatement as rawIterationStatement,
+} from "./internal/sqlite-statement-cache.js";
+
+function journalSql(database: DatabaseSync, sql: string): string {
+	if (!isNodeRoomConnection(database)) return sql;
+	return sql
+		.replace(/\baccepted_entries\b/gu, "journal_accepted_entries")
+		.replace(/\bretirement_controls\b/gu, "journal_retirement_controls")
+		.replace(/\b(FROM|INTO|UPDATE)\s+(main\.)?scopes\b/gu, "$1 $2journal_scopes");
+}
+
+function configuredStatement(database: DatabaseSync, sql: string): StatementSync {
+	return rawConfiguredStatement(database, journalSql(database, sql));
+}
+
+function iterationStatement(database: DatabaseSync, sql: string): StatementSync {
+	return rawIterationStatement(database, journalSql(database, sql));
+}
 
 export interface NodeDurableLiveJournalStoreOptions {
 	readonly primaryFilename: string;
@@ -1418,17 +1462,20 @@ export type LiveJournalWorkerHooks = Readonly<{
 export function createNodeDurableLiveJournalStoreWithHooks(
 	options: NodeDurableLiveJournalStoreOptions,
 	session: LocalSessionLifetime | undefined,
-	hooks: LiveJournalWorkerHooks | undefined
+	hooks: LiveJournalWorkerHooks | undefined,
+	roomMode = false
 ): DurableLiveJournalStore & NodeNativeReadPort {
 	const { primaryFilename: filename, initialization } = captureOptions(options);
 	const retirementCodec = createJournalRetirementControlCodec();
 	session?.assertCurrent();
-	const database = new DatabaseSync(sqliteFilename(`${filename}.drp-live-journal-v1.sqlite`, initialization), {
-		allowExtension: false,
-		enableDoubleQuotedStringLiterals: false,
-		enableForeignKeyConstraints: false,
-		readOnly: false,
-	});
+	const database = roomMode
+		? openNodeRoomOwnerDatabase(filename, "journal")
+		: new DatabaseSync(sqliteFilename(`${filename}.drp-live-journal-v1.sqlite`, initialization), {
+				allowExtension: false,
+				enableDoubleQuotedStringLiterals: false,
+				enableForeignKeyConstraints: false,
+				readOnly: false,
+			});
 	// Only fixed synchronous detail DELETEs and completed-prefix membership
 	// UPDATEs may cross the permanent scope fence. No callback/await or untrusted
 	// SQL runs while this gate is set; other connections retain their denying predicate.
@@ -1457,7 +1504,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		}
 	});
 	try {
-		enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
+		if (!roomMode)
+			enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
 			if (
 				typeof objectId !== "string" ||
@@ -1481,7 +1529,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				? 1
 				: 0;
 		});
-		admit(database, initialization);
+		if (!roomMode) admit(database, initialization);
 	} catch (error) {
 		database.close();
 		throw error;
@@ -1504,9 +1552,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	// The steady move path and every retained replay turn take this reservation: without a disposable session
 	// it reuses one idle private connection (the reuse rule is the owner's; a session keeps the fresh open).
 	// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
-	const readReservations = new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session, {
-		keepIdle: true,
-	});
+	const readReservations: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation = roomMode
+		? new NodeRoomOwnerReadReservation(filename, "journal")
+		: new SqliteNativeReadReservationOwner(`${filename}.drp-live-journal-v1.sqlite`, session, {
+				keepIdle: true,
+			});
 	// Opaque identities carry no native handle or byte payload. Probes may outlive
 	// release without retaining any ended reservation or image through WeakRef's
 	// same-job keep-alive semantics (SQLite reads can all join synchronously).
@@ -1608,7 +1658,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (storedRows.length !== 0) rejected = "store-poisoned";
 				else {
 					database.exec(
-						`INSERT INTO scopes(object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier) VALUES(${sqlText(selected.stored.scope.objectId)},${selected.stored.scope.epoch},${sqlText(selected.stored.scope.anchorDigest)},0,${sqlBlob(selected.stored.exactCanonicalAnchorPreimageBytes)},${sqlBlob(selected.stored.detachedAnchorSignature)},${sqlText(selected.stored.parametersDigest)},${sqlBlob(selected.stored.exactCanonicalParametersCarrierBytes)})`
+						journalSql(
+							database,
+							`INSERT INTO scopes(object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier) VALUES(${sqlText(selected.stored.scope.objectId)},${selected.stored.scope.epoch},${sqlText(selected.stored.scope.anchorDigest)},0,${sqlBlob(selected.stored.exactCanonicalAnchorPreimageBytes)},${sqlBlob(selected.stored.detachedAnchorSignature)},${sqlText(selected.stored.parametersDigest)},${sqlBlob(selected.stored.exactCanonicalParametersCarrierBytes)})`
+						)
 					);
 					configuredStatement(
 						database,
@@ -1818,7 +1871,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					const journalSequence = scope.nextJournalSequence;
 					const beforeInsert = expectedNativeImage === undefined ? undefined : journalConnectionCurrency(database);
 					database.exec(
-						`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(candidate.scope.objectId)},${candidate.scope.epoch},${sqlText(candidate.scope.anchorDigest)},${journalSequence},${sqlText(candidate.sourceKind)},${sqlText(candidate.vertexDigest)},${candidate.sourceKind === "received" ? sqlBlob(candidate.exactCanonicalPreimageBytes) : "NULL"},${candidate.sourceKind === "received" ? sqlBlob(candidate.detachedSignature) : "NULL"},${candidate.sourceKind === "local-issued" ? sqlText(candidate.author) : "NULL"},${candidate.sourceKind === "local-issued" ? candidate.authorSequence : "NULL"})`
+						journalSql(
+							database,
+							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(candidate.scope.objectId)},${candidate.scope.epoch},${sqlText(candidate.scope.anchorDigest)},${journalSequence},${sqlText(candidate.sourceKind)},${sqlText(candidate.vertexDigest)},${candidate.sourceKind === "received" ? sqlBlob(candidate.exactCanonicalPreimageBytes) : "NULL"},${candidate.sourceKind === "received" ? sqlBlob(candidate.detachedSignature) : "NULL"},${candidate.sourceKind === "local-issued" ? sqlText(candidate.author) : "NULL"},${candidate.sourceKind === "local-issued" ? candidate.authorSequence : "NULL"})`
+						)
 					);
 					const update = configuredStatement(
 						database,
@@ -2114,7 +2170,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					const retirement = admitJournalMutation(database, selected);
 					const journalSequence = scope.nextJournalSequence + index;
 					database.exec(
-						`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
+						journalSql(
+							database,
+							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
+						)
 					);
 					const update = configuredStatement(
 						database,
@@ -2599,7 +2658,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					admitted = true;
 					if (before === null) {
 						database.exec(
-							`INSERT INTO scopes(object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier) VALUES(${sqlText(request.scope.objectId)},${request.scope.epoch},${sqlText(request.scope.anchorDigest)},0,${sqlBlob(selected.stored.exactCanonicalAnchorPreimageBytes)},${sqlBlob(selected.stored.detachedAnchorSignature)},${sqlText(selected.parametersDigest)},${sqlBlob(selected.stored.exactCanonicalParametersCarrierBytes)})`
+							journalSql(
+								database,
+								`INSERT INTO scopes(object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier) VALUES(${sqlText(request.scope.objectId)},${request.scope.epoch},${sqlText(request.scope.anchorDigest)},0,${sqlBlob(selected.stored.exactCanonicalAnchorPreimageBytes)},${sqlBlob(selected.stored.detachedAnchorSignature)},${sqlText(selected.parametersDigest)},${sqlBlob(selected.stored.exactCanonicalParametersCarrierBytes)})`
+							)
 						);
 					}
 				}
@@ -3174,11 +3236,24 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		return closePromise;
 	};
 
+	const wrapRoomWrite = <Args extends readonly unknown[], Result>(
+		fn: (...args: Args) => Promise<Result>
+	): ((...args: Args) => Promise<Result>) =>
+		!roomMode
+			? fn
+			: async (...args: Args): Promise<Result> => {
+					const release = await acquireNodeRoomOwnerWriteLock(filename, "journal");
+					try {
+						return await fn(...args);
+					} finally {
+						release();
+					}
+				};
 	const store = Object.freeze({
 		readClosedMembership,
-		recordClosedMembership,
+		recordClosedMembership: wrapRoomWrite(recordClosedMembership),
 		readRetirementImage,
-		acquireRetirementControl,
+		acquireRetirementControl: wrapRoomWrite(acquireRetirementControl),
 		acquireNativeReadReservation: async (input: Readonly<{ objectId: string }>) => {
 			{
 				const turn = backgroundSliceTurn();
@@ -3199,16 +3274,454 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			linkHoldView(view, lease);
 			return view;
 		},
-		appendAccepted,
-		appendAcceptedLocalBatch,
+		appendAccepted: wrapRoomWrite(appendAccepted),
+		appendAcceptedLocalBatch: wrapRoomWrite(appendAcceptedLocalBatch),
 		close,
-		installEpochAnchor,
-		installGenesis,
-		importHistoricalAnchor,
+		installEpochAnchor: wrapRoomWrite(installEpochAnchor),
+		installGenesis: wrapRoomWrite(installGenesis),
+		importHistoricalAnchor: wrapRoomWrite(importHistoricalAnchor),
 		readAnchorPreimage,
 		readSignedAnchorEnvelope,
 		readiness,
 		readPage,
 	});
+	if (roomMode) {
+		roomJournalStores.set(store, Object.freeze({ roomFilename: resolve(filename) }));
+	}
 	return store;
+}
+
+// ============================================================================
+// Single-DB Node Room Journal + Slice 14a/14b Session & Retention Section
+// ============================================================================
+
+const roomJournalStores = new WeakMap<object, Readonly<{ roomFilename: string }>>();
+
+export function createNodeRoomLiveJournalStore(
+	options: Readonly<{ filename: string }>
+): DurableLiveJournalStore & NodeNativeReadPort {
+	return createNodeDurableLiveJournalStoreWithHooks(
+		{ primaryFilename: options.filename, initialization: "reopen" },
+		undefined,
+		undefined,
+		true
+	);
+}
+
+function sameJournalScopeKey(a: LiveJournalScope, b: LiveJournalScope): boolean {
+	return a.objectId === b.objectId && a.epoch === b.epoch && a.anchorDigest === b.anchorDigest;
+}
+
+function journalRetentionCorrupt(detail: string): never {
+	throw new RoomRetentionRefusal("RETENTION_CORRUPT", `journal:${detail}`);
+}
+
+export async function acquireNodeRoomJournalRetirement(
+	store: unknown,
+	roomFilename: string,
+	session: NodeRoomRetirementSession,
+	input: Readonly<{ objectId: string }>
+): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> {
+	const entry = typeof store === "object" && store !== null ? roomJournalStores.get(store) : undefined;
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	const objectId = captureJournalRetirementObject(input);
+	return session.runWrite(async (database) => {
+		const frames: Uint8Array[] = [];
+		const image = retirementImage(database, objectId, frames);
+		if (image.scopeCount === 0) return failed("not-installed");
+		let control = readRetirementControl(database, objectId);
+		if (control === null) {
+			control = {
+				kind: "v3-live-journal-retirement-control-1" as const,
+				objectId,
+				incarnation: randomBytes(32).toString("hex"),
+				revision: 0,
+				sequence: 0,
+				active: null,
+				completed: null,
+			};
+			writeRetirementControl(database, control);
+		}
+		const expected = encodeJournalRetirementControl(control);
+		return {
+			ok: true as const,
+			value: createJournalRetirementControlRead(
+				control,
+				image,
+				(next, deletions) =>
+					session.runWrite(async (writer) => {
+						const actual = readRetirementControl(writer, objectId);
+						if (
+							actual === null ||
+							!sameBytes(encodeJournalRetirementControl(actual), expected) ||
+							retirementImage(writer, objectId).imageDigest !== image.imageDigest
+						)
+							return failed("retirement-stale");
+						if (deletions !== undefined) {
+							session.authorizer.allowJournal = true;
+							try {
+								for (const item of deletions) {
+									if ("row" in item) {
+										const del = configuredStatement(
+											writer,
+											"DELETE FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
+										).run(...scopeParameters(item.scope), item.row.journalSequence);
+										if (Number(del.changes) !== 1) return failed("retirement-stale");
+									} else {
+										const del = configuredStatement(
+											writer,
+											"DELETE FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
+										).run(...scopeParameters(item.scope));
+										if (Number(del.changes) !== 1) return failed("retirement-stale");
+									}
+								}
+							} finally {
+								session.authorizer.allowJournal = false;
+							}
+						}
+						writeRetirementControl(writer, next);
+						return { ok: true as const, value: next };
+					}),
+				frames
+			),
+		};
+	});
+}
+
+const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<NodeRoomRetentionSection>({
+	owner: "journal" as const,
+	prepare: async ({ session, selection, book }) => {
+		await Promise.resolve();
+		const database = session.database;
+		const objectId = selection.objectId;
+		const through = selection.throughEpoch;
+		const chosen = selection.journal;
+
+		const rawControlRow = configuredStatement(
+			database,
+			"SELECT record, plan_record FROM retirement_controls WHERE object_id=?"
+		).get(objectId) as Record<string, unknown> | undefined;
+		const birth = rawControlRow === undefined;
+		let control: LiveJournalRetirementControl;
+		if (birth) {
+			control = {
+				kind: "v3-live-journal-retirement-control-1" as const,
+				objectId,
+				incarnation: randomBytes(32).toString("hex"),
+				revision: 0,
+				sequence: 0,
+				active: null,
+				completed: null,
+			};
+		} else {
+			const plainControlRow = {
+				objectId,
+				record: rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+				...(rawControlRow.plan_record instanceof Uint8Array
+					? { planRecord: new Uint8Array(rawControlRow.plan_record) }
+					: {}),
+			};
+			chargeRetentionRow(book, "journal", "retirementControls", objectId, plainControlRow);
+			try {
+				const decoded = readRetirementControl(database, objectId);
+				if (decoded === null) return journalRetentionCorrupt("control");
+				control = decoded;
+			} catch {
+				return journalRetentionCorrupt("control");
+			}
+		}
+		if (control.active !== null) retentionStale("journal:active");
+		const drain = control.drain ?? null;
+		if (drain !== null && drain.cursor !== journalRetirementDrainItemCount(drain.plan))
+			retentionStale("journal:drain");
+
+		const { revision: _revision, drain: _drain, ...state } = control as LiveJournalRetirementControl & {
+			drain?: unknown;
+		};
+		const base = birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state);
+
+		const scopeCount = Number(
+			configuredStatement(database, "SELECT count(*) AS n FROM scopes WHERE object_id=?").get(objectId)?.n ?? 0
+		);
+		if (!journalRetirementImageCountsFit(scopeCount, 0))
+			throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:scopes");
+		if (birth && scopeCount === 0) retentionStale("journal:not-installed");
+
+		const rawHeaderRows = configuredStatement(
+			database,
+			`SELECT ${imageRowColumns("scopes")} FROM scopes WHERE object_id=? ORDER BY epoch,anchor_digest LIMIT ?`
+		).all(objectId, scopeCount + 1) as Array<Record<string, unknown>>;
+		if (rawHeaderRows.length !== scopeCount) retentionStale("journal:scope-census");
+
+		const headers = rawHeaderRows.map((raw) => {
+			let captured: Record<string, unknown>;
+			try {
+				captured = capturedImageRow("scopes", raw);
+			} catch {
+				return journalRetentionCorrupt("header");
+			}
+			const scope: LiveJournalScope = Object.freeze({
+				objectId: String(captured.object_id),
+				epoch: Number(captured.epoch),
+				anchorDigest: String(captured.anchor_digest),
+			});
+			if (scope.objectId !== objectId) journalRetentionCorrupt("header-object");
+			const key = [...scopeParameters(scope)];
+			return Object.freeze({
+				raw: captured,
+				scope,
+				key,
+				next: Number(captured.next_journal_sequence),
+				digest: chargeRetentionRow(book, "journal", "scopes", key, captured),
+			});
+		});
+
+		const frameOf = (header: (typeof headers)[number]): string =>
+			journalRetirementFrameDigest(journalRetirementCanonicalRow("scopes", header.key, header.raw));
+
+		const expected = new Map(
+			selection.survivors.journalHeaders.map((row) => [JSON.stringify([...scopeParameters(row.scope)]), row.nativeFrameDigest])
+		);
+		const rewritten = new Set(selection.survivors.journalRewritten.map((scope) => JSON.stringify([...scopeParameters(scope)])));
+		const retiring = new Set(chosen.headers.map((row) => JSON.stringify([...scopeParameters(row.scope)])));
+		for (const header of headers) {
+			if (header.scope.epoch > through) continue;
+			const id = JSON.stringify(header.key);
+			const digest = expected.get(id);
+			if (digest !== undefined ? frameOf(header) !== digest : !rewritten.has(id) && !retiring.has(id))
+				retentionStale("journal:survivor");
+		}
+		for (const id of expected.keys())
+			if (!headers.some((header) => JSON.stringify(header.key) === id)) retentionStale("journal:survivor-missing");
+
+		const deletes: NodeRoomRetentionDraftDelete[] = [];
+		const rewrites: NodeRoomRetentionDraftRewrite[] = [];
+		const named = new Set<string>();
+		const deletedHeaders = new Set<string>();
+		const stripped = new Set<string>();
+
+		const strip = (header: (typeof headers)[number]): void => {
+			const id = JSON.stringify(header.key);
+			if (deletedHeaders.has(id) || stripped.has(id) || !Object.hasOwn(header.raw, "closed_membership_bytes")) return;
+			stripped.add(id);
+			const value: Record<string, unknown> = { ...header.raw };
+			delete value.closed_membership_bytes;
+			rewrites.push(
+				Object.freeze({
+					store: "scopes",
+					key: header.key,
+					before: header.digest,
+					after: retentionValueDigest("scopes", header.key, value),
+					value: Object.freeze(value),
+				})
+			);
+		};
+
+		for (const retired of chosen.headers) {
+			const scope = retired.scope;
+			const id = JSON.stringify([...scopeParameters(scope)]);
+			if (
+				scope.objectId !== objectId ||
+				scope.epoch === 0 ||
+				scope.anchorDigest === chosen.genesisAnchorDigest ||
+				scope.epoch > through ||
+				named.has(id)
+			)
+				retentionStale("journal:header-scope");
+			named.add(id);
+			const found = headers.filter((header) => sameJournalScopeKey(header.scope, scope));
+			const header = found[0];
+			if (found.length !== 1 || header === undefined) retentionStale("journal:header-missing");
+			if (frameOf(header) !== retired.nativeFrameDigest) retentionStale("journal:header-changed");
+			const entryCount = Number(
+				configuredStatement(
+					database,
+					"SELECT count(*) AS n FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=?"
+				).get(...scopeParameters(scope))?.n ?? 0
+			);
+			if (entryCount !== 0) retentionStale("journal:header-rows");
+			if (journalRetirementAllows(control, scope)) retentionStale("journal:header-unfenced");
+			deletedHeaders.add(id);
+			deletes.push(Object.freeze({ store: "scopes", key: header.key, digest: header.digest }));
+		}
+
+		for (const prefix of chosen.prefixes) {
+			const scope = prefix.scope;
+			const id = JSON.stringify([...scopeParameters(scope)]);
+			if (scope.objectId !== objectId || scope.epoch > through || named.has(id)) retentionStale("journal:prefix-scope");
+			named.add(id);
+			const found = headers.filter((header) => sameJournalScopeKey(header.scope, scope));
+			const header = found[0];
+			if (
+				found.length !== 1 ||
+				header === undefined ||
+				header.next !== prefix.highWatermark ||
+				prefix.highWatermark === 0 ||
+				prefix.rows.length !== prefix.highWatermark
+			)
+				retentionStale("journal:prefix-header");
+			if (frameOf(header) !== prefix.headerFrameDigest) retentionStale("journal:prefix-header-changed");
+			const rows = configuredStatement(
+				database,
+				`SELECT ${imageRowColumns("accepted_entries")} FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? ORDER BY journal_sequence LIMIT ?`
+			).all(...scopeParameters(scope), prefix.highWatermark + 1) as Array<Record<string, unknown>>;
+			if (rows.length !== prefix.highWatermark) retentionStale("journal:prefix-census");
+			for (const [index, raw] of rows.entries()) {
+				const selected = prefix.rows[index];
+				let captured: Record<string, unknown>;
+				try {
+					captured = capturedImageRow("accepted_entries", raw);
+				} catch {
+					return journalRetentionCorrupt("row");
+				}
+				const journalSeq = Number(captured.journal_sequence);
+				if (
+					selected === undefined ||
+					journalSeq !== selected.journalSequence ||
+					captured.object_id !== scope.objectId ||
+					Number(captured.epoch) !== scope.epoch ||
+					captured.anchor_digest !== scope.anchorDigest
+				)
+					retentionStale("journal:prefix-row-key");
+				const key = [...header.key, journalSeq];
+				if (journalRetirementFrameDigest(journalRetirementCanonicalRow("accepted_entries", key, captured)) !== selected.nativeFrameDigest)
+					retentionStale("journal:prefix-row-changed");
+				deletes.push(
+					Object.freeze({
+						store: "accepted_entries",
+						key,
+						digest: chargeRetentionRow(book, "journal", "accepted_entries", key, captured),
+					})
+				);
+			}
+			strip(header);
+		}
+
+		const acknowledged = (drain?.plan.prefixes ?? []).flatMap((prefix) =>
+			headers.filter(
+				(header) =>
+					sameJournalScopeKey(header.scope, prefix.scope) &&
+					!deletedHeaders.has(JSON.stringify(header.key)) &&
+					!stripped.has(JSON.stringify(header.key)) &&
+					Object.hasOwn(header.raw, "closed_membership_bytes")
+			)
+		);
+
+		const prior = control.completed;
+		const protectedScopes = headers
+			.map((header) => header.scope)
+			.filter(
+				(scope) =>
+					scope.epoch <= through &&
+					!chosen.prefixes.some((prefix) => sameJournalScopeKey(prefix.scope, scope)) &&
+					(prior === null ||
+						scope.epoch > prior.throughEpoch ||
+						prior.protectedScopes.some((hole) => sameJournalScopeKey(hole, scope)))
+			)
+			.map((scope) => Object.freeze({ objectId: scope.objectId, epoch: scope.epoch, anchorDigest: scope.anchorDigest }));
+		if (protectedScopes.length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes)
+			throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:protected-scopes");
+
+		let composedControl: LiveJournalRetirementControl | undefined;
+		return Object.freeze<NodeRoomRetentionSectionDraft>({
+			owner: "journal" as const,
+			base,
+			control: roomRetentionControlDigest(birth ? null : encodeJournalRetirementControl(control)),
+			through,
+			deletes: Object.freeze(deletes),
+			rewrites: Object.freeze(rewrites),
+			compose: async (labels) => {
+				await Promise.resolve();
+				const preparation = {
+					decisionDigest: labels.decisionDigest,
+					sourceProofDigest: labels.sourceProofDigest,
+					throughEpoch: through,
+					protectedScopes,
+				};
+				let committed: LiveJournalRetirementControl;
+				try {
+					const idle = control.kind === "v3-live-journal-retirement-control-2" ? { ...control, drain: null } : control;
+					const prepared = captureJournalRetirementControl({
+						...idle,
+						revision: control.revision + 1,
+						sequence: control.sequence + 1,
+						active: { sequence: control.sequence + 1, preparation },
+					});
+					committed = captureJournalRetirementControl({
+						...prepared,
+						revision: control.revision + 2,
+						active: null,
+						completed: prepared.active!.preparation,
+					});
+				} catch {
+					return retentionStale("journal:transition");
+				}
+				composedControl = committed;
+				const encoded = encodeJournalRetirementControl(committed);
+				const value = { objectId, record: encoded };
+				return Object.freeze({
+					value,
+					digest: retentionValueDigest("retirementControls", objectId, value),
+					control: roomRetentionControlDigest(encoded),
+				});
+			},
+			write: async (_target, writeBook: RoomRetentionProofBook) => {
+				await Promise.resolve();
+				if (composedControl === undefined) return journalRetentionCorrupt("target");
+				session.authorizer.allowJournal = true;
+				try {
+					const delEntry = configuredStatement(
+						database,
+						"DELETE FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
+					);
+					const delScope = configuredStatement(
+						database,
+						"DELETE FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
+					);
+					for (const row of deletes) {
+						writeBook.write({ kind: "delete", owner: "journal", store: row.store });
+						const k = row.key as readonly (string | number)[];
+						if (row.store === "accepted_entries") {
+							if (Number(delEntry.run(k[0]!, k[1]!, k[2]!, k[3]!).changes) !== 1)
+								return journalRetentionCorrupt("entry-delete-count");
+						} else if (row.store === "scopes") {
+							if (Number(delScope.run(k[0]!, k[1]!, k[2]!).changes) !== 1)
+								return journalRetentionCorrupt("scope-delete-count");
+						}
+					}
+					const stripStmt = configuredStatement(
+						database,
+						"UPDATE scopes SET closed_membership_bytes=NULL WHERE object_id=? AND epoch=? AND anchor_digest=?"
+					);
+					for (const row of rewrites) {
+						writeBook.write({ kind: "rewrite", owner: "journal", store: row.store });
+						const k = row.key as readonly (string | number)[];
+						stripStmt.run(k[0]!, k[1]!, k[2]!);
+					}
+					for (const header of acknowledged) {
+						writeBook.write({ kind: "rewrite", owner: "journal", store: "scopes" });
+						stripStmt.run(...scopeParameters(header.scope));
+					}
+					writeBook.write({ kind: "control", owner: "journal" });
+					if (birth) {
+						const encoded = encodeJournalRetirementControl(composedControl);
+						configuredStatement(
+							database,
+							"INSERT INTO retirement_controls(object_id,record,plan_record) VALUES(?,?,NULL)"
+						).run(objectId, encoded);
+					} else {
+						writeRetirementControl(database, composedControl);
+					}
+				} finally {
+					session.authorizer.allowJournal = false;
+				}
+			},
+		});
+	},
+});
+
+export function nodeRoomJournalRetentionSection(store: unknown, roomFilename: string): NodeRoomRetentionSection {
+	const entry = typeof store === "object" && store !== null ? roomJournalStores.get(store) : undefined;
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	return nodeJournalRetentionSection;
 }

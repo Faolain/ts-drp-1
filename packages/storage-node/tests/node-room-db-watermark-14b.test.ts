@@ -1,12 +1,12 @@
 import {
 	AHE_BOUNDED_READ_LIMITS,
 	digestBlob,
-	parseGenerationId,
-	parseStorageObjectId,
 	type ExpectedHead,
 	type GenerationId,
+	parseGenerationId,
+	parseStorageObjectId,
 } from "@ts-drp/storage";
-import { readdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -66,8 +66,10 @@ describe("Node single-DB room database & Slice 14b contract", () => {
 
 		const files = sqliteFiles(directory);
 		expect(files).toHaveLength(1);
+		const firstFile = files[0];
+		if (firstFile === undefined) throw new Error("expected room sqlite file");
 
-		const db = new DatabaseSync(join(directory, files[0]!), { readOnly: true });
+		const db = new DatabaseSync(join(directory, firstFile), { readOnly: true });
 		try {
 			expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
 			const layoutRows = db.prepare("SELECT key FROM room_layout ORDER BY key").all() as Array<{ key: string }>;
@@ -98,7 +100,14 @@ describe("Node single-DB room database & Slice 14b contract", () => {
 		const digest = must(digestBlob(payload));
 		const genId: GenerationId = must(parseGenerationId("1".repeat(64)));
 		const noneHead: ExpectedHead = { kind: "none", objectId };
-		must(await ahe.beginGeneration({ objectId, generationId: genId, baseExpectedHead: noneHead, closure: [{ digest, byteLength: payload.byteLength }] }));
+		must(
+			await ahe.beginGeneration({
+				objectId,
+				generationId: genId,
+				baseExpectedHead: noneHead,
+				closure: [{ digest, byteLength: payload.byteLength }],
+			})
+		);
 		must(await ahe.putCachedBlob({ objectId, generationId: genId, digest, bytes: payload }));
 		must(await ahe.promoteReference({ objectId, generationId: genId, digest }));
 		must(await ahe.completeGeneration({ objectId, generationId: genId }));
@@ -147,7 +156,9 @@ describe("Node single-DB room database & Slice 14b contract", () => {
 
 		const files = sqliteFiles(directory);
 		expect(files).toHaveLength(1);
-		const roomFile = join(directory, files[0]!);
+		const firstFile = files[0];
+		if (firstFile === undefined) throw new Error("expected room sqlite file");
+		const roomFile = join(directory, firstFile);
 		const raw = new DatabaseSync(roomFile);
 		try {
 			raw.exec("UPDATE room_layout SET value = X'deadbeef' WHERE key = 'ready'");

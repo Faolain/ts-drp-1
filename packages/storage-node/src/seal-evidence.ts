@@ -23,6 +23,7 @@ import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js"
 import {
 	readSqliteSigningFrontier,
 	readSqliteSigningImage,
+	registerNodeRoomSigningStore,
 	sqliteSigningMutationRefusal,
 } from "./internal/signing-retirement.js";
 
@@ -46,8 +47,12 @@ export interface NodeSealEvidenceStore {
  * @param options - Host-selected file and explicit create/reopen policy.
  * @returns Opaque evidence store, observation and joined alias close.
  */
-export async function openNodeSealEvidenceStore(options: NodeSigningStoreOptions, session?: LocalSessionLifetime): Promise<NodeSealEvidenceStore> {
-	const lease = acquireSqliteSigningLease(options, session),
+export async function openNodeSealEvidenceStore(
+	options: NodeSigningStoreOptions,
+	session?: LocalSessionLifetime,
+	roomMode = false
+): Promise<NodeSealEvidenceStore> {
+	const lease = acquireSqliteSigningLease(options, session, roomMode),
 		{ database, retirement } = lease;
 	const readAll = (): Promise<readonly CreatorCloseEvidenceRecord[]> =>
 		lease.run(false, () => {
@@ -143,9 +148,13 @@ export async function openNodeSealEvidenceStore(options: NodeSigningStoreOptions
 	};
 	try {
 		const rows = await readAll();
+		let closed = false;
 		const owner = Object.freeze({
 			observation: Object.freeze({ incarnation: database.incarnation, evidenceCount: rows.length }),
-			close: () => lease.close().then(() => session?.closedOwner(owner)),
+			close: () => {
+				closed = true;
+				return lease.close().then(() => session?.closedOwner(owner));
+			},
 			persistPeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeer(evidence),
 			restorePeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeer(evidence),
 			servePeerEvidence: (input: Readonly<{ objectId: string; signerId: string; epoch?: number }>) => {
@@ -183,6 +192,10 @@ export async function openNodeSealEvidenceStore(options: NodeSigningStoreOptions
 				readAll,
 			}),
 		});
+		if (roomMode) {
+			registerNodeRoomSigningStore(owner, options.filename, database.incarnation, () => closed);
+			registerNodeRoomSigningStore(owner.store, options.filename, database.incarnation, () => closed);
+		}
 		return owner;
 	} catch (primary) {
 		try {

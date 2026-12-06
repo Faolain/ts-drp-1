@@ -195,7 +195,11 @@ async function runMultiEpochRoom(layout: LayoutMode, epochs: number) {
 		const room = await createV3RoomSession(input);
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
-		const receive = async (sender: string, envelopes: readonly DurableIssueCommit["envelope"][], finalDigest: string) => {
+		const receive = async (
+			sender: string,
+			envelopes: readonly DurableIssueCommit["envelope"][],
+			finalDigest: string
+		) => {
 			if (accepted.has(finalDigest)) return;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const joined = new Promise<void>((resolve, reject) => {
@@ -466,7 +470,7 @@ it("Node single-DB watermark retirement: Creator & Writer complete mature epochs
 	expect(singleDb.writerCensus).toEqual(legacy.writerCensus);
 
 	// 4. Tampered durable control/watermark bytes fail closed on cold reopen (G5/G8).
-	const creatorRoomFile = join(singleDb.creatorDir, singleDb.creatorSqliteFiles[0]!);
+	const creatorRoomFile = join(singleDb.creatorDir, required(singleDb.creatorSqliteFiles[0]));
 	const raw = new DatabaseSync(creatorRoomFile);
 	try {
 		raw.exec("UPDATE ahe_retirement_controls SET record = X'00010203'");

@@ -9,6 +9,12 @@ import { pathToFileURL } from "node:url";
 
 import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./local-session-lifetime.js";
+import {
+	acquireNodeRoomOwnerWriteLockSync,
+	NodeRoomOwnerReadReservation,
+	openNodeRoomOwnerDatabase,
+	verifyNodeRoomDatabaseCatalog,
+} from "./room-database.js";
 import { HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
@@ -73,8 +79,9 @@ function captureKey(table: SigningTable, value: unknown): SigningKey {
 export class SqliteSigningDatabase {
 	readonly incarnation: string;
 	readonly #database: DatabaseSync;
-	readonly #reads: SqliteNativeReadReservationOwner;
+	readonly #reads: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	readonly #filename: string;
+	readonly #roomMode: boolean;
 	readonly #fileIdentity: Readonly<{ dev: number; ino: number }>;
 	#closed = false;
 	#transaction = false;
@@ -113,7 +120,11 @@ export class SqliteSigningDatabase {
 	 *
 	 * @param options
 	 */
-	constructor(options: Readonly<{ filename: string; initialization: "create" | "reopen" }>, session?: LocalSessionLifetime) {
+	constructor(
+		options: Readonly<{ filename: string; initialization: "create" | "reopen" }>,
+		session?: LocalSessionLifetime,
+		roomMode = false
+	) {
 		const fields = Object.getOwnPropertyDescriptors(options);
 		if (
 			Reflect.ownKeys(fields).length !== 2 ||
@@ -125,54 +136,62 @@ export class SqliteSigningDatabase {
 			!["create", "reopen"].includes(fields.initialization.value as string)
 		)
 			throw new TypeError("INVALID_SIGNING_DATABASE");
-		const filename = resolve(fields.filename.value as string),
-			uri = pathToFileURL(filename);
-		uri.searchParams.set("mode", fields.initialization.value === "reopen" ? "rw" : "rwc");
-		const database = new DatabaseSync(uri.href, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
+		const filename = resolve(fields.filename.value as string);
+		this.#roomMode = roomMode;
+		let database: DatabaseSync;
+		if (roomMode) {
+			database = openNodeRoomOwnerDatabase(filename, "signing");
+		} else {
+			const uri = pathToFileURL(filename);
+			uri.searchParams.set("mode", fields.initialization.value === "reopen" ? "rw" : "rwc");
+			database = new DatabaseSync(uri.href, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
+		}
 		try {
-			enforceNativeLocalSessionFile(database, filename, session, fields.initialization.value === "create");
-			database.exec("PRAGMA busy_timeout=1000");
-			if (fields.initialization.value === "create") {
-				database.exec("BEGIN IMMEDIATE");
-				try {
-					const catalog = nativeLocalSessionSchemaRows(
-						database,
-						cachedStatement(database, "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all()
-					);
-					if (catalog.length === 0) {
-						database.exec(ROW_SCHEMA);
-						database.exec(META_SCHEMA);
-						cachedStatement(database, "INSERT INTO signing_meta(key,value) VALUES('incarnation',?)").run(
-							encodeCanonical({ key: "incarnation", value: randomBytes(16).toString("hex") })
+			if (!roomMode) {
+				enforceNativeLocalSessionFile(database, filename, session, fields.initialization.value === "create");
+				database.exec("PRAGMA busy_timeout=1000");
+				if (fields.initialization.value === "create") {
+					database.exec("BEGIN IMMEDIATE");
+					try {
+						const catalog = nativeLocalSessionSchemaRows(
+							database,
+							cachedStatement(database, "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all()
 						);
+						if (catalog.length === 0) {
+							database.exec(ROW_SCHEMA);
+							database.exec(META_SCHEMA);
+							cachedStatement(database, "INSERT INTO signing_meta(key,value) VALUES('incarnation',?)").run(
+								encodeCanonical({ key: "incarnation", value: randomBytes(16).toString("hex") })
+							);
+						}
+						database.exec("COMMIT");
+					} catch (cause) {
+						database.exec("ROLLBACK");
+						throw cause;
 					}
-					database.exec("COMMIT");
-				} catch (cause) {
-					database.exec("ROLLBACK");
-					throw cause;
 				}
-			}
-			const catalog = nativeLocalSessionSchemaRows(
-				database,
-				cachedStatement(
+				const catalog = nativeLocalSessionSchemaRows(
 					database,
-					"SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
-				).all()
-			);
-			if (
-				catalog.length !== 2 ||
-				catalog[0]?.type !== "table" ||
-				catalog[0]?.name !== "signing_meta" ||
-				catalog[0]?.sql !== META_SCHEMA ||
-				catalog[1]?.type !== "table" ||
-				catalog[1]?.name !== "signing_rows" ||
-				catalog[1]?.sql !== ROW_SCHEMA
-			)
-				throw new Error("SIGNING_UNSUPPORTED_SCHEMA");
-			if (fields.initialization.value === "create") database.exec("PRAGMA journal_mode=WAL");
-			if (cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode !== "wal")
-				throw new Error("SIGNING_UNSUPPORTED_DURABILITY");
-			database.exec("PRAGMA synchronous=FULL");
+					cachedStatement(
+						database,
+						"SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+					).all()
+				);
+				if (
+					catalog.length !== 2 ||
+					catalog[0]?.type !== "table" ||
+					catalog[0]?.name !== "signing_meta" ||
+					catalog[0]?.sql !== META_SCHEMA ||
+					catalog[1]?.type !== "table" ||
+					catalog[1]?.name !== "signing_rows" ||
+					catalog[1]?.sql !== ROW_SCHEMA
+				)
+					throw new Error("SIGNING_UNSUPPORTED_SCHEMA");
+				if (fields.initialization.value === "create") database.exec("PRAGMA journal_mode=WAL");
+				if (cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode !== "wal")
+					throw new Error("SIGNING_UNSUPPORTED_DURABILITY");
+				database.exec("PRAGMA synchronous=FULL");
+			}
 			const raw = cachedStatement(
 				database,
 				"SELECT length(value) AS bytes FROM signing_meta WHERE key='incarnation'"
@@ -202,7 +221,9 @@ export class SqliteSigningDatabase {
 		const identity = statSync(filename);
 		this.#fileIdentity = { dev: identity.dev, ino: identity.ino };
 		// No disposable session here: the per-move signing image reservation reuses one idle connection.
-		this.#reads = new SqliteNativeReadReservationOwner(filename, undefined, { keepIdle: true });
+		this.#reads = roomMode
+			? new NodeRoomOwnerReadReservation(filename, "signing")
+			: new SqliteNativeReadReservationOwner(filename, undefined, { keepIdle: true });
 	}
 
 	/** Each physical alias must independently present the original native custody. */
@@ -262,6 +283,11 @@ export class SqliteSigningDatabase {
 		if (!this.#transaction) return;
 		const revision = this.#revision();
 		if (this.#catalogAt === revision) return;
+		if (this.#roomMode) {
+			if (!verifyNodeRoomDatabaseCatalog(this.#database)) throw new Error("SIGNING_UNSUPPORTED_SCHEMA");
+			if (this.#memoizable()) this.#catalogAt = revision;
+			return;
+		}
 		const catalog = nativeLocalSessionSchemaRows(
 			this.#database,
 			cachedStatement(
@@ -298,7 +324,13 @@ export class SqliteSigningDatabase {
 		if (write) this.#heldRevision.drop();
 		// Taken before BEGIN (no await between): a read transaction begun inside this proven hold (HeldRevision).
 		this.#transactionHold = write ? undefined : this.#reads.heldProof();
-		this.#database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+		const releaseRoomLock = write && this.#roomMode ? acquireNodeRoomOwnerWriteLockSync(this.#filename, "signing") : undefined;
+		try {
+			this.#database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+		} catch (cause) {
+			releaseRoomLock?.();
+			throw cause;
+		}
 		this.#transaction = true;
 		this.#writing = write;
 		this.#transactionRevision = undefined;
@@ -329,6 +361,7 @@ export class SqliteSigningDatabase {
 			this.#writing = false;
 			this.#transactionRevision = undefined;
 			this.#transactionHold = undefined;
+			releaseRoomLock?.();
 		}
 	}
 
