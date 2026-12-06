@@ -142,6 +142,84 @@
 			]
 		},
 		{
+			"file": "packages/ephemeral/formal/ephemeral-sequenced-coalesce.qnt",
+			"modules": [
+				{
+					"main": "ephemeralSequencedCoalesce",
+					"step": "step",
+					"tests": [
+						"coalesceAcrossKeysViolatesExactTest",
+						"evictReliableViolatesIsolationTest",
+						"immediateCoalesceBelowCapacityTest",
+						"isolatedAcrossKeysAndTargetsTest",
+						"keepOlderViolatesMonotonicTest",
+						"unboundedViolatesBoundTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedCoalesce",
+								"reachedMixedQueue",
+								"reachedCapacityWithCoalesce",
+								"reachedBothTargets"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepOlderOnCoalesce",
+							"invariants": [
+								"monotonicDeliveredSequence"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initCoalesceAcrossKeys",
+							"invariants": [
+								"coalescedCountExact"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "initEvictReliableOnSequenced",
+							"invariants": [
+								"reliableIsolated"
+							],
+							"samples": 500,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "initUnboundedSequencedQueue",
+							"invariants": [
+								"sequencedBoundedByActiveKeys"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/issuance-store/formal/removed-author-fence-release.qnt",
 			"modules": [
 				{
