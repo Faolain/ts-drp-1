@@ -2,8 +2,9 @@
 // Part 4 of the app rollover policy suite (tests/fixtures/app-rollover-policy/native.ts): creator moves across a
 // failed close and a close-pending refusal.
 import { expect, it, vi } from "vitest";
+
+import { playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
 import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
-import { playPastCeiling, track } from "./fixtures/app-rollover-policy/native.js";
 
 // Fault injection at the creator close's role-transfer source (failed-close follow-ons): while
 // armed, the sealed source acquisitions after `skip` more return the given primary refusal, as
@@ -17,14 +18,17 @@ type RoleSourceFault = {
 	refusal: Readonly<Record<string, unknown>>;
 	injected: number[];
 	delayMs?: number;
-	onFail?: () => void;
+	onFail?(): void;
 };
 const roleSourceFault: { armed?: RoleSourceFault } = {};
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original =
+		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
 	return {
 		...original,
-		acquireCreatorForwardPromotionSource: (async (...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>) => {
+		acquireCreatorForwardPromotionSource: (async (
+			...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>
+		) => {
 			const fault = roleSourceFault.armed;
 			if (fault !== undefined && args[2]?.sealed === true && fault.fail > 0) {
 				if (fault.skip > 0) fault.skip--;
@@ -40,7 +44,6 @@ vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (
 		}) as typeof original.acquireCreatorForwardPromotionSource,
 	};
 });
-
 
 // The same failed close with creator moves still coming (browser Grid places a block every 400 ms
 // and moves every 100 ms through the policy; sg5-pub-4, sg5b-pub-5 and sf1-base-2 each stopped play
@@ -66,7 +69,9 @@ it.each([
 				/role transfer source failed|promotion source failed/u,
 				{ count: Number(process.env.FAILED_CLOSE_BURST ?? 60), everyMs, arm: (start) => (fault.onFail = start) }
 			);
-			process.stdout.write(`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, errors: policy?.errors })}\n`);
+			process.stdout.write(
+				`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, errors: policy?.errors })}\n`
+			);
 			expect(fault.injected, "the fault fired in a close").toHaveLength(1);
 		} finally {
 			roleSourceFault.armed = undefined;
@@ -75,7 +80,6 @@ it.each([
 	},
 	1_200_000
 );
-
 
 // The play-stopping follow-on, pinned (browser diag dd250ea4, fcd1 4/4: "creator issuance
 // maintenance authority is unavailable [jobs=1,pending=false,kind=local-issuance]" in the epoch the
@@ -93,7 +97,7 @@ it("grid with a writer: a creator move refused close-pending and offered again w
 		injected: [],
 	};
 	roleSourceFault.armed = fault;
-	const seam = globalThis as { __creatorOrdinaryReadinessHold?: (epoch: number) => Promise<void> };
+	const seam = globalThis as { __creatorOrdinaryReadinessHold?(epoch: number): Promise<void> };
 	const heldEpochs: number[] = [];
 	let firstOffer = "not made";
 	try {
@@ -132,7 +136,9 @@ it("grid with a writer: a creator move refused close-pending and offered again w
 				},
 			}
 		);
-		process.stdout.write(`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, heldEpochs, firstOffer, errors: policy?.errors })}\n`);
+		process.stdout.write(
+			`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, heldEpochs, firstOffer, errors: policy?.errors })}\n`
+		);
 		expect(fault.injected, "the fault fired in a close").toHaveLength(1);
 		expect(firstOffer, "the first offer met the close-pending gate").toMatch(/close-pending/u);
 		expect(heldEpochs, "the retried adoption's readiness was held").toHaveLength(1);

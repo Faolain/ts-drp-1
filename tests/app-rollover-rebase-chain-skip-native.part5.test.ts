@@ -1,9 +1,17 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
 // Part 5 of the rollover rebase-chain/skip suite (tests/fixtures/app-rollover-rebase-chain-skip/native.ts): drain cost counts, the undelivered bound, the profile.
 import { expect, it } from "vitest";
+
+import {
+	admittedMovesLeaveTheBacklog,
+	backlogCountsBatchedMoves,
+	pendingDrainCost,
+	profileHandBackSkipInstall,
+	rebaseDrainCost,
+	retainedResolutionCost,
+} from "./fixtures/app-rollover-rebase-chain-skip/native.js";
 import { V3_SETTLEMENT_DRAIN_TURN_ROWS } from "../packages/node/src/v3-live.js";
 import { V3_ROOM_LOCAL_BACKLOG_LIMIT } from "../packages/node/src/v3-room.js";
-import { admittedMovesLeaveTheBacklog, backlogCountsBatchedMoves, pendingDrainCost, profileHandBackSkipInstall, rebaseDrainCost, retainedResolutionCost } from "./fixtures/app-rollover-rebase-chain-skip/native.js";
 
 it("a skip install resolving retained rows pays the native settlement turn once per drain, not once per row", async () => {
 	const small = await retainedResolutionCost(8);
@@ -12,15 +20,18 @@ it("a skip install resolving retained rows pays the native settlement turn once 
 	expect([small.givenBack, large.givenBack]).toEqual([8, 32]);
 	expect([small.work.sourceExpirySignatures, large.work.sourceExpirySignatures]).toEqual([8, 32]);
 	// The charged dependency turn and the retained contract preparation do not repeat per row.
-	expect(large.work.dependencyTurns, "dependency turns, 32 rows vs 8").toBeLessThanOrEqual(small.work.dependencyTurns + 2);
+	expect(large.work.dependencyTurns, "dependency turns, 32 rows vs 8").toBeLessThanOrEqual(
+		small.work.dependencyTurns + 2
+	);
 	expect(large.work.retainedContractPreparations, "retained contract preparations, 32 rows vs 8").toBeLessThanOrEqual(
 		small.work.retainedContractPreparations + 2
 	);
 	// Each further row adds at most its own signature's currency checks (two census reads around the
 	// signing), not another turn's.
-	expect(large.work.recoveryCensusReads - small.work.recoveryCensusReads, "census reads per further row").toBeLessThanOrEqual(
-		(32 - 8) * 2.5
-	);
+	expect(
+		large.work.recoveryCensusReads - small.work.recoveryCensusReads,
+		"census reads per further row"
+	).toBeLessThanOrEqual((32 - 8) * 2.5);
 	// Those currency checks read a database the settlement turn's reservation holds unchanged: proven by
 	// the connection's revision, they read and encode no row, so the census reads that read every row
 	// do not grow with the number of rows (they grew by two per row, each costing time in proportion to
@@ -54,11 +65,17 @@ it("a skip install resolving retained rows pays the native settlement turn once 
 	expect(large.installMs, "32-row skip install").toBeLessThanOrEqual(8_000);
 }, 1_500_000);
 
-it("the undelivered-move bound counts each move of a batched row, as hand-back records do", () =>
-	backlogCountsBatchedMoves(24), 1_800_000);
+it(
+	"the undelivered-move bound counts each move of a batched row, as hand-back records do",
+	() => backlogCountsBatchedMoves(24),
+	1_800_000
+);
 
-it("an online Writer's admitted moves do not count against the undelivered bound (rollover off)", () =>
-	admittedMovesLeaveTheBacklog(V3_ROOM_LOCAL_BACKLOG_LIMIT + 36, 8), 1_800_000);
+it(
+	"an online Writer's admitted moves do not count against the undelivered bound (rollover off)",
+	() => admittedMovesLeaveTheBacklog(V3_ROOM_LOCAL_BACKLOG_LIMIT + 36, 8),
+	1_800_000
+);
 
 it("a drain replacing displaced rows pays its dependency turns once per drain, not once per row", async () => {
 	const small = await rebaseDrainCost(4);
@@ -134,10 +151,13 @@ it("a drain's preparation turn holding pending ingress classifies its census onc
 		1
 	);
 	// Complete census reads per such turn: the seal only (the seal and every check before).
-	expect(measured.work.pendingPreparationTurnCensusReads, "complete census reads by turns holding pending ingress").toBe(
-		measured.work.pendingPreparationTurns
+	expect(
+		measured.work.pendingPreparationTurnCensusReads,
+		"complete census reads by turns holding pending ingress"
+	).toBe(measured.work.pendingPreparationTurns);
+	expect(measured.work.preparationTurnCensusReads, "complete census reads per preparation turn").toBe(
+		measured.work.preparationTurns
 	);
-	expect(measured.work.preparationTurnCensusReads, "complete census reads per preparation turn").toBe(measured.work.preparationTurns);
 }, 1_500_000);
 
 it("a drain's reused preparation checks equal the complete census byte for byte (debug cross-check)", async () => {

@@ -2,18 +2,15 @@
 // Shared cases and helpers of tests/creator-close-crash-recovery-native.part*.test.ts: the suite is split into part
 // files (tests moved unchanged) so each fits one 10-minute Test Packages shard (row 271).
 
-import { decodeCanonical } from "@ts-drp/canonical";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "../chat-membership-shares/room.js";
+import { expect } from "vitest";
+
 import { createShippingChatWindowGenesisStateBytes } from "../../../examples/chat/src/v3-chat-window.js";
 import { isV3RoomClosePendingRefusal } from "../../../packages/node/src/v3-room.js";
-
+import { chatSharesRoomFixture, required } from "../chat-membership-shares/room.js";
 
 // The CREATOR dies by SIGKILL immediately AFTER a real SQLite COMMIT inside its
 // own epoch close, at each committed boundary of the close. A separate recover
@@ -34,7 +31,9 @@ import { isV3RoomClosePendingRefusal } from "../../../packages/node/src/v3-room.
 //     its second floor commit.
 export const INNER = process.env.RUN_CREATOR_CLOSE_CRASH === "1";
 // The part file that holds the inner test every SIGKILL case forks (`vitest run <it>` with RUN_CREATOR_CLOSE_CRASH=1).
-export const INNER_TEST_FILE = fileURLToPath(new URL("../../creator-close-crash-recovery-native.part1.test.ts", import.meta.url));
+export const INNER_TEST_FILE = fileURLToPath(
+	new URL("../../creator-close-crash-recovery-native.part1.test.ts", import.meta.url)
+);
 export const SEAL_PHASES = [
 	"evidence-committed",
 	"prepare-voted",
@@ -92,7 +91,13 @@ export const CASES = [
 // A retryable refusal of a creator issue while its interrupted close is on disk.
 export const RETRYABLE_REFUSAL = /close-pending/;
 
-export type CloseScopeRow = { object_id: string; epoch: number; anchor: string; manifest_digest: string; incarnation: string };
+export type CloseScopeRow = {
+	object_id: string;
+	epoch: number;
+	anchor: string;
+	manifest_digest: string;
+	incarnation: string;
+};
 /**
  * Every native snapshot scope row at `epoch` in the directory (identity and incarnation).
  * @param directory - The crash directory.
@@ -116,6 +121,10 @@ export const closeScopes = (directory: string, epoch: number): CloseScopeRow[] =
 			}
 		});
 
+/**
+ *
+ * @param clientOperationId
+ */
 export const message = (clientOperationId: string) => ({
 	action: "message",
 	clientOperationId,
@@ -123,7 +132,15 @@ export const message = (clientOperationId: string) => ({
 	text: clientOperationId,
 });
 
-export const fixture = (directory: string, localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>) =>
+/**
+ *
+ * @param directory
+ * @param localSelectors
+ */
+export const fixture = (
+	directory: string,
+	localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>
+) =>
 	chatSharesRoomFixture({
 		directory,
 		members: ["genesis"],
@@ -136,14 +153,40 @@ export const fixture = (directory: string, localSelectors?: Readonly<Record<numb
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 export type Peer = Awaited<ReturnType<Fixture["open"]>>;
 
+/**
+ *
+ * @param peer
+ */
 export const texts = (peer: Peer) => peer.room.projection().messages.map((entry) => entry.clientOperationId);
 // The room's current epoch: genesis (0) carries no successor authority.
+/**
+ *
+ * @param peer
+ */
 export const epochOf = (peer: Peer) => peer.room.authority()?.epoch ?? 0;
+/**
+ *
+ * @param peer
+ * @param text
+ */
 export const count = (peer: Peer, text: string) => texts(peer).filter((entry) => entry === text).length;
+/**
+ *
+ * @param row
+ * @param row.commit
+ * @param row.commit.envelope
+ * @param row.commit.envelope.digest
+ */
 export const digestOf = (row: { commit: { envelope: { digest: Uint8Array } } }) =>
 	Buffer.from(row.commit.envelope.digest).toString("hex");
 
 // Delivers every member row above `after` to the creator; returns the last delivered sequence.
+/**
+ *
+ * @param f
+ * @param creator
+ * @param after
+ */
 export const deliver = async (f: Fixture, creator: Peer, after: number | null) => {
 	const rows = await f.issuedAfter(1, after);
 	if (rows.length === 0) return after;
@@ -152,6 +195,13 @@ export const deliver = async (f: Fixture, creator: Peer, after: number | null) =
 };
 
 // `warm` sealed and adopted epochs, each with one creator and one member message.
+/**
+ *
+ * @param f
+ * @param creator
+ * @param member
+ * @param warm
+ */
 export const warmRoom = async (f: Fixture, creator: Peer, member: Peer, warm: number) => {
 	const accepted: string[] = [];
 	let delivered: number | null = null;
@@ -192,7 +242,9 @@ export const awaitAutoRetry = async (creator: Peer, epochBefore: number) => {
 	return Math.round(performance.now() - started);
 };
 
-export type CreatorOffer = { accepted: true; epoch: number } | { accepted: false; reason: string; closePending: boolean };
+export type CreatorOffer =
+	| { accepted: true; epoch: number }
+	| { accepted: false; reason: string; closePending: boolean };
 /**
  * Offers the creator's own new work now. It either is refused with the
  * retryable close-pending refusal, or is accepted only once the interrupted

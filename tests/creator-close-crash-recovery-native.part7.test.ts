@@ -6,8 +6,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, it } from "vitest";
+
 import { closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
-import { INNER, IN_PROCESS, PERSISTENT_WINDOW_MS, RETRYABLE_REFUSAL, closeScopes, count, deliver, epochOf, fixture, message, offerCreatorWork, offerThenAutoRetry, texts, warmRoom } from "./fixtures/creator-close-crash-recovery/native.js";
+import {
+	closeScopes,
+	deliver,
+	epochOf,
+	fixture,
+	IN_PROCESS,
+	INNER,
+	message,
+	offerCreatorWork,
+	offerThenAutoRetry,
+	PERSISTENT_WINDOW_MS,
+	RETRYABLE_REFUSAL,
+	texts,
+	warmRoom,
+} from "./fixtures/creator-close-crash-recovery/native.js";
 
 it.skipIf(INNER).each(IN_PROCESS.slice(2))(
 	"an in-process failure right after the creator's close-scope-retained commit (after %i warm seals, %s) admits no work into that epoch and the session retries the close itself",
@@ -157,7 +172,6 @@ it.skipIf(INNER).each(IN_PROCESS.slice(2))(
 	},
 	900_000
 );
-
 
 // False-positive guard: a clean durable reopen (no interrupted close; after
 // normal adoptions at steady state, or at genesis) never sets the

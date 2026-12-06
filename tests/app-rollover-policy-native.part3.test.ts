@@ -1,9 +1,9 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
 // Part 3 of the app rollover policy suite (tests/fixtures/app-rollover-policy/native.ts): a creator close that
 // fails at its role-transfer source is retried.
 import { expect, it, vi } from "vitest";
-import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
+
 import { playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
+import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
 
 // Fault injection at the creator close's role-transfer source (failed-close follow-ons): while
 // armed, the sealed source acquisitions after `skip` more return the given primary refusal, as
@@ -17,14 +17,17 @@ type RoleSourceFault = {
 	refusal: Readonly<Record<string, unknown>>;
 	injected: number[];
 	delayMs?: number;
-	onFail?: () => void;
+	onFail?(): void;
 };
 const roleSourceFault: { armed?: RoleSourceFault } = {};
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original =
+		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
 	return {
 		...original,
-		acquireCreatorForwardPromotionSource: (async (...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>) => {
+		acquireCreatorForwardPromotionSource: (async (
+			...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>
+		) => {
 			const fault = roleSourceFault.armed;
 			if (fault !== undefined && args[2]?.sealed === true && fault.fail > 0) {
 				if (fault.skip > 0) fault.skip--;
@@ -40,7 +43,6 @@ vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (
 		}) as typeof original.acquireCreatorForwardPromotionSource,
 	};
 });
-
 
 // Failed-close follow-ons (browser Grid sg3/sg5, .logs/realtime-resume-2026-11-10/netreuse): one
 // creator close fails at its role-transfer source. The session's own interrupted-close retry must
@@ -68,7 +70,9 @@ it.each([
 				undefined,
 				/role transfer source failed|promotion source failed/u
 			);
-			process.stdout.write(`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, errors: policy?.errors })}\n`);
+			process.stdout.write(
+				`FAILED_CLOSE_FAULT ${JSON.stringify({ injected: fault.injected, errors: policy?.errors })}\n`
+			);
 			expect(fault.injected, "the fault fired in a close").toHaveLength(1);
 			expect(policy?.rollovers ?? 0).toBeGreaterThanOrEqual(3);
 		} finally {

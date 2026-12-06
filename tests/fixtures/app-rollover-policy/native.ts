@@ -8,8 +8,11 @@ import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfe
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { installEnvironment, nodeHostFor } from "../track-m-apps/app-long-room.js";
+import { afterEach, expect } from "vitest";
+
+import { ROOM_APPLICATION_STATE_BYTES } from "../../../packages/node/src/v3-live.js";
+import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import { nodeHostFor } from "../track-m-apps/app-long-room.js";
 import { stateLimitDeclineViolation } from "../track-m-apps/declined-move.js";
 import { openRole } from "../track-m-apps/long-room-core.js";
 import {
@@ -20,9 +23,6 @@ import {
 	successorWire,
 	type WireRow,
 } from "../track-m-apps/long-room-driver.js";
-import { ROOM_APPLICATION_STATE_BYTES } from "../../../packages/node/src/v3-live.js";
-import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
-
 
 // App rollover policy: each shipped application rolls its own room over. Measured on native
 // SQLite (app-rollover-ceiling-native.test.ts), one epoch admits at most 40 of the creator's own
@@ -62,9 +62,19 @@ afterEach(async () => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
+/**
+ *
+ * @param row
+ */
 export const rowValue = (row: WireRow) =>
 	decodeCanonical(fromBase64(row.preimage)) as { epoch: number; operation: { action: string } };
 
+/**
+ *
+ * @param app
+ * @param recipient
+ * @param rolloverBudget
+ */
 export async function openApp(
 	app: AppKind,
 	recipient: RecipientMode,
@@ -140,10 +150,13 @@ export async function playPastCeiling(
 		everyMs: number;
 		// `room` issues one creator move straight to the room (past the policy, as its own re-offer
 		// does) and `track` counts a move like a burst move: accepted, or a recorded error.
-		arm: (
+		arm(
 			start: () => void,
-			room: Readonly<{ issue: (ordinal: number) => Promise<unknown>; track: (ordinal: number, move: Promise<unknown>) => void }>
-		) => void;
+			room: Readonly<{
+				issue(ordinal: number): Promise<unknown>;
+				track(ordinal: number, move: Promise<unknown>): void;
+			}>
+		): void;
 	}>,
 	stateLimitRefusals?: { role: number; ordinal: number; name: string; kind: unknown; limitBytes: unknown }[],
 	stateLimitDeclines?: { role: number; ordinal: number; name: string; reason: string; epoch: number }[]
@@ -156,7 +169,8 @@ export async function playPastCeiling(
 		burstMoves.push(
 			move.then(
 				() => void accepted.push({ role: 0, ordinal }),
-				(error: unknown) => void burstErrors.push(`${ordinal}: ${error instanceof Error ? error.message : String(error)}`)
+				(error: unknown) =>
+					void burstErrors.push(`${ordinal}: ${error instanceof Error ? error.message : String(error)}`)
 			)
 		);
 	};
@@ -164,7 +178,10 @@ export async function playPastCeiling(
 		() => {
 			for (let index = 0; index < burst.count; index++) {
 				const ordinal = 100_000 + index;
-				track(ordinal, new Promise((resolve) => setTimeout(resolve, index * burst.everyMs)).then(() => creator.issue(0, ordinal)));
+				track(
+					ordinal,
+					new Promise((resolve) => setTimeout(resolve, index * burst.everyMs)).then(() => creator.issue(0, ordinal))
+				);
 			}
 		},
 		{ issue: (ordinal) => creator.issueRoom(0, ordinal), track }
@@ -233,7 +250,8 @@ export async function playPastCeiling(
 		try {
 			await peers[role].issue(0, ordinal);
 		} catch (error) {
-			if (stateLimitRefusals === undefined || !(error instanceof Error) || error.name !== "V3RoomStateLimitRefused") throw error;
+			if (stateLimitRefusals === undefined || !(error instanceof Error) || error.name !== "V3RoomStateLimitRefused")
+				throw error;
 			stateLimitRefusals.push({
 				role,
 				ordinal,
@@ -294,10 +312,15 @@ export async function playPastCeiling(
 	);
 	const delivery = await other.successorDelivery?.();
 	process.stdout.write(`ROLLOVER_DELIVERY ${app}/${recipient} ${JSON.stringify(delivery)}\n`);
-	if (burst !== undefined) process.stdout.write(`ROLLOVER_BURST ${app}/${recipient} ${JSON.stringify({ moves: burstMoves.length, errors: burstErrors })}\n`);
+	if (burst !== undefined)
+		process.stdout.write(
+			`ROLLOVER_BURST ${app}/${recipient} ${JSON.stringify({ moves: burstMoves.length, errors: burstErrors })}\n`
+		);
 	expect(burstErrors, "every concurrent creator move is accepted").toEqual([]);
 	expect(delivery?.installed ?? 0, "the member's own delivery installed the successors").toBeGreaterThan(0);
-	expect((policy?.errors ?? ["no creator policy"]).filter((error) => toleratedErrors?.test(error) !== true)).toEqual([]);
+	expect((policy?.errors ?? ["no creator policy"]).filter((error) => toleratedErrors?.test(error) !== true)).toEqual(
+		[]
+	);
 	expect(member?.waiting ?? 0).toBe(0);
 	expect(policy?.declined ?? [], "the creator declines no move").toEqual([]);
 	const declined = member?.declined ?? [];

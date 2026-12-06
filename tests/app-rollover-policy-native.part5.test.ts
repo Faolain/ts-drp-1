@@ -2,8 +2,9 @@
 // Part 5 of the app rollover policy suite (tests/fixtures/app-rollover-policy/native.ts): creator moves during the
 // retried adoption's fence.
 import { expect, it, vi } from "vitest";
+
+import { playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
 import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
-import { playPastCeiling, track } from "./fixtures/app-rollover-policy/native.js";
 
 // Fault injection at the creator close's role-transfer source (failed-close follow-ons): while
 // armed, the sealed source acquisitions after `skip` more return the given primary refusal, as
@@ -17,14 +18,17 @@ type RoleSourceFault = {
 	refusal: Readonly<Record<string, unknown>>;
 	injected: number[];
 	delayMs?: number;
-	onFail?: () => void;
+	onFail?(): void;
 };
 const roleSourceFault: { armed?: RoleSourceFault } = {};
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original =
+		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
 	return {
 		...original,
-		acquireCreatorForwardPromotionSource: (async (...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>) => {
+		acquireCreatorForwardPromotionSource: (async (
+			...args: Parameters<typeof original.acquireCreatorForwardPromotionSource>
+		) => {
 			const fault = roleSourceFault.armed;
 			if (fault !== undefined && args[2]?.sealed === true && fault.fail > 0) {
 				if (fault.skip > 0) fault.skip--;
@@ -41,7 +45,6 @@ vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (
 	};
 });
 
-
 // Failed-close follow-on (census): browser Grid with the readiness fix, after a forced role-transfer
 // failure, failed the retried adoption terminally ("v3 room settlement issue failed: ... creator
 // issuance maintenance prefix sizing is unavailable: MAINTENANCE_POST_ADOPTION_CENSUS_UNAVAILABLE",
@@ -57,7 +60,10 @@ it("grid with a writer: a creator move made while the retried adoption sizes its
 	const fences = new Map<string, number>();
 	const restore = await installEnvironment("node", (event) => {
 		if (event.kind === "successor-settlement-preview")
-			previews.push({ key: `${String(event.author)}@${String(event.successorEpoch)}`, at: event.fenceLogicalTime as number });
+			previews.push({
+				key: `${String(event.author)}@${String(event.successorEpoch)}`,
+				at: event.fenceLogicalTime as number,
+			});
 		if (event.kind === "author-fence-issued")
 			fences.set(`${String(event.author)}@${String(event.epoch)}`, event.logicalTime as number);
 	});
@@ -68,7 +74,7 @@ it("grid with a writer: a creator move made while the retried adoption sizes its
 		injected: [],
 	};
 	roleSourceFault.armed = fault;
-	const seam = globalThis as { __creatorFenceQuoteHold?: (epoch: number) => Promise<void> };
+	const seam = globalThis as { __creatorFenceQuoteHold?(epoch: number): Promise<void> };
 	const heldEpochs: number[] = [];
 	try {
 		const policy = await playPastCeiling(
@@ -94,14 +100,21 @@ it("grid with a writer: a creator move made while the retried adoption sizes its
 				},
 			}
 		);
-		process.stdout.write(`FAILED_CLOSE_FENCE ${JSON.stringify({ injected: fault.injected, heldEpochs, errors: policy?.errors })}\n`);
+		process.stdout.write(
+			`FAILED_CLOSE_FENCE ${JSON.stringify({ injected: fault.injected, heldEpochs, errors: policy?.errors })}\n`
+		);
 		expect(fault.injected, "the fault fired in a close").toHaveLength(1);
 		expect(heldEpochs, "the retried adoption's fence quote was held").toHaveLength(1);
 		// No issued fence takes a clock below one previewed for it: the census charges the clock
 		// at full width, and the fence takes the room's current (monotonic) clock.
 		const compared = previews.filter((preview) => fences.has(preview.key));
-		process.stdout.write(`FAILED_CLOSE_FENCE_CLOCKS ${JSON.stringify({ previews: previews.length, compared: compared.length,
-			below: compared.filter((preview) => (fences.get(preview.key) ?? 0) < preview.at) })}\n`);
+		process.stdout.write(
+			`FAILED_CLOSE_FENCE_CLOCKS ${JSON.stringify({
+				previews: previews.length,
+				compared: compared.length,
+				below: compared.filter((preview) => (fences.get(preview.key) ?? 0) < preview.at),
+			})}\n`
+		);
 		expect(compared.length, "previewed fences that were issued").toBeGreaterThan(0);
 		for (const preview of compared)
 			expect(fences.get(preview.key), `fence clock ${preview.key}`).toBeGreaterThanOrEqual(preview.at);
@@ -111,7 +124,6 @@ it("grid with a writer: a creator move made while the retried adoption sizes its
 		restore();
 	}
 }, 1_200_000);
-
 
 // The race behind "v3 author fence does not match the issuance lineage" (policy-native, 2 of ~13 whole-file runs at
 // the overlay tip; caught in diag/pnf-fence-race-20261202 pnf4-diag-2). The retried adoption's settlement drain reads
@@ -130,7 +142,7 @@ it("grid with a writer: a creator move that commits between the retried adoption
 	};
 	roleSourceFault.armed = fault;
 	const seam = globalThis as {
-		__settlementFenceLineageRead?: (read: Readonly<{ epoch: number | undefined; creator: boolean }>) => Promise<void>;
+		__settlementFenceLineageRead?(read: Readonly<{ epoch: number | undefined; creator: boolean }>): Promise<void>;
 	};
 	const heldEpochs: (number | undefined)[] = [];
 	let moveOutcome = "not made";

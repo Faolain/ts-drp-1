@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Local test helpers keep their inferred shapes. */
+// Part 1 of the Track AA proof (tests/fixtures/track-aa/proof.ts): the admitted-copy filter, and repair under
+// load for the first profile.
 import type * as V3LiveModule from "@ts-drp/node/v3-live";
-import { type DRPNetworkNode, type Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -8,11 +10,19 @@ import {
 	creatorDeliveryRoom,
 	envelopeMessage,
 	eventually,
-	liveTopicOf,
-	type Profile,
 	ROOM_PARAMETERS,
 	sleep,
 } from "./fixtures/track-aa/creator-delivery-room.js";
+import {
+	creatorRequests,
+	forged,
+	isHistoryRequest,
+	oversizedGossip,
+	PROFILES,
+	repairCensus,
+	SETTLED,
+	TEST_TIMEOUT,
+} from "./fixtures/track-aa/proof.js";
 import {
 	admitted,
 	ingressWarnings,
@@ -58,49 +68,8 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-const TEST_TIMEOUT = 240_000;
-const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
-const PROFILES: readonly Profile[] = (process.env.TRACK_AA_PROFILES?.split(",") as Profile[] | undefined) ?? [
-	"shipped",
-	"settlement",
-];
-// The plane's census once nothing is queued, held or waiting for a repair signal.
-const SETTLED = {
-	admittedInputJobs: 0,
-	admittedInputBytes: 0,
-	admittedGossipQueueJobs: 0,
-	admittedGossipQueueBytes: 0,
-	pendingIngress: 0,
-	pendingIngressBytes: 0,
-	deliveryRepairWake: 0,
-};
-
-// HISTORY_REQUEST alone, or followed by a NUL and the requester's plane summary (track 51 f).
-const isHistoryRequest = (message: Message) =>
-	message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
-	(message.data.byteLength === HISTORY_REQUEST.byteLength || message.data[HISTORY_REQUEST.byteLength] === 0) &&
-	HISTORY_REQUEST.every((byte, index) => message.data[index] === byte);
-
-/**
- * The creator's direct HISTORY_REQUESTs, by recipient and send time.
- * @param fixture - The room.
- * @param creatorPeer - The creator's transport identity.
- * @returns How many requests went to a peer at or after a time.
- */
-function creatorRequests(fixture: CreatorDeliveryRoom, creatorPeer: string) {
-	const requests: { to: string; at: number }[] = [];
-	fixture.network.observe(({ kind, from, to, message }) => {
-		if (kind === "direct" && from === creatorPeer && isHistoryRequest(message)) requests.push({ to, at: Date.now() });
-	});
-	return (peer: string, since = 0) => requests.filter((request) => request.to === peer && request.at >= since).length;
-}
-
 function planeCensus(peer: OpenedPeer) {
 	return required(readV3RuntimeOwnerCensus(required(planes.get(peer.peerId)) as V3LiveModule.V3PlaneHandle));
-}
-
-function repairCensus(fixture: CreatorDeliveryRoom, peer: OpenedPeer) {
-	return required(peer.adapter.readDeliveryRepairCensus(fixture.objectId));
 }
 
 async function settled(fixture: CreatorDeliveryRoom, creator: OpenedPeer): Promise<void> {
@@ -124,31 +93,6 @@ async function settled(fixture: CreatorDeliveryRoom, creator: OpenedPeer): Promi
 	expect(repair.targetBytes).toBeLessThanOrEqual(ROOM_PARAMETERS.maxPendingBytes);
 	expect(repair.timers).toBeLessThanOrEqual(5);
 	expect(quiet).toBe(true);
-}
-
-/**
- * A copy with the same signed preimage (so the same digest) and an invalid signature.
- * @param message - The genuine row.
- * @param sender - The forger's transport identity.
- * @returns The forged copy.
- */
-function forged(message: Message, sender: string): Message {
-	const envelope = V3Envelope.decode(message.data);
-	const data = V3Envelope.encode({
-		canonicalPreimage: envelope.canonicalPreimage,
-		signature: new Uint8Array(64).fill(7),
-	}).finish();
-	return envelopeMessage(message.objectId, data, sender);
-}
-
-/**
- * Gossip junk too large for the creator's gossip queue: refused at once, naming its sender.
- * @param sender - The publishing identity.
- * @param topic - The room's live topic.
- */
-async function oversizedGossip(sender: DRPNetworkNode, topic: string): Promise<void> {
-	const data = new Uint8Array(ROOM_PARAMETERS.maxPendingBytes / 2 + 1).fill(1);
-	await sender.publishMessage(topic, envelopeMessage(topic, data, sender.peerId));
 }
 
 describe("Track AA proof: the admitted-copy filter (v3-live routeV3RetainedIngress)", () => {
@@ -346,7 +290,7 @@ describe("Track AA proof: the admitted-copy filter (v3-live routeV3RetainedIngre
 	);
 });
 
-describe.each(PROFILES)("Track AA proof, %s profile: repair under load", (profile) => {
+describe.each(PROFILES.slice(0, 1))("Track AA proof, %s profile: repair under load", (profile) => {
 	it(
 		"three Writers outpacing a slow creator: every row is admitted, with bounded requests and state",
 		async () => {
@@ -473,139 +417,6 @@ describe.each(PROFILES)("Track AA proof, %s profile: repair under load", (profil
 			const goneRows = placedRows(fixture, required(gone), [...goneIds, ...next]).map((row) => row.digest);
 			const result = await admitted(required(creator), goneRows);
 			expect(result, `the reconnected Writer: ${result.count} of ${result.of}`).toMatchObject({ complete: true });
-		},
-		TEST_TIMEOUT
-	);
-});
-
-describe("Track AA proof: hostile peers and teardown", () => {
-	it(
-		"a hostile peer that keeps provoking refusals and answers with the whole history: 1 request/s, no input slot",
-		async () => {
-			const fixture = await creatorDeliveryRoom({ profile: "shipped" });
-			const [creator, writer] = await openAll(fixture);
-			const creatorPeer = required(creator).peerId;
-			const hostile = fixture.bare("track-aa-hostile");
-			const ids = await place(required(writer), "history", 30);
-			await fixture.network.idle();
-			const rows = placedRows(fixture, required(writer), ids);
-			expect(
-				(
-					await admitted(
-						required(creator),
-						rows.map((row) => row.digest)
-					)
-				).complete
-			).toBe(true);
-			await fixture.network.idle();
-			const asked = creatorRequests(fixture, creatorPeer);
-			let answers = 0;
-			fixture.network.observe(({ to, message }) => {
-				if (to !== hostile.peerId || !isHistoryRequest(message)) return;
-				answers++;
-				void (async () => {
-					for (const row of rows)
-						await hostile.sendMessage(
-							creatorPeer,
-							envelopeMessage(row.message.objectId, row.message.data, hostile.peerId)
-						);
-				})();
-			});
-			let maxInputJobs = 0;
-			const sampler = setInterval(() => {
-				maxInputJobs = Math.max(maxInputJobs, planeCensus(required(creator)).admittedInputJobs);
-			}, 5);
-			const mark = warnings.length;
-			const started = Date.now();
-			const topic = required(rows[0]).message.objectId;
-			for (let round = 0; round < 15; round++) {
-				await oversizedGossip(hostile, topic);
-				await sleep(300);
-			}
-			await fixture.network.idle();
-			await sleep(1_500);
-			clearInterval(sampler);
-			const elapsed = Date.now() - started;
-			const requests = asked(hostile.peerId);
-			const counts = ingressWarnings(warnings, mark);
-			console.info(
-				`TRACK_AA_PROOF hostile-history: ${requests} requests in ${elapsed} ms, ${answers} whole-history answers ` +
-					`(${answers * rows.length} copies), max input jobs ${maxInputJobs}, warnings ${JSON.stringify(counts)}`
-			);
-			expect(requests, "the hostile peer was asked").toBeGreaterThan(0);
-			expect(requests, "at most once per second").toBeLessThanOrEqual(Math.ceil(elapsed / 1_000) + 1);
-			expect(maxInputJobs, "the replayed admitted rows took no input slot").toBe(0);
-			expect(Object.keys(counts), "only the oversized gossip was refused").toEqual(["admission-rejected"]);
-			await settled(fixture, required(creator));
-		},
-		TEST_TIMEOUT
-	);
-
-	it(
-		"saturation: 80 refusing hostile peers fill the set; a Writer's held row still brings its gap back",
-		async () => {
-			const fixture = await creatorDeliveryRoom({ profile: "shipped" });
-			const [creator, writer] = await openAll(fixture);
-			const creatorPeer = required(creator).peerId;
-			const sybils = Array.from({ length: 80 }, (_, index) => fixture.bare(`track-aa-sybil-${index}`));
-			await place(required(writer), "saturation-warmup", 1);
-			await fixture.network.idle();
-			const topic = liveTopicOf(fixture, required(writer).peerId);
-			fixture.creatorGate.hold();
-			const entered = fixture.creatorGate.entered;
-			await place(required(writer), "saturation-busy", 1, 1);
-			await fixture.network.idle();
-			await fixture.creatorGate.whenEntered(entered + 1);
-			// Fill the input pool, then each sybil's copy is refused (one refusal each).
-			const first = required(sybils[0]);
-			for (let copy = 0; copy < 32; copy++)
-				await first.sendMessage(creatorPeer, envelopeMessage(topic, new Uint8Array(32).fill(copy + 1), first.peerId));
-			for (const sybil of sybils)
-				await sybil.sendMessage(creatorPeer, envelopeMessage(topic, new Uint8Array(32).fill(99), sybil.peerId));
-			await fixture.network.idle();
-			// The Writer's rows are refused too; with the set full its refused copies are not
-			// remembered (the bound's stated non-guarantee).
-			const refusedBefore = repairCensus(fixture, required(creator)).refusedPeers;
-			const refusedIds = await place(required(writer), "saturation-refused", 40, 2);
-			await fixture.network.idle();
-			const saturated = repairCensus(fixture, required(creator));
-			console.info(`TRACK_AA_PROOF saturation: ${JSON.stringify(saturated)}`);
-			expect(saturated.peers).toBe(64);
-			expect(saturated.peerBytes).toBeLessThanOrEqual(64 * (64 + 128));
-			expect(saturated.refusedPeers, "the Writer's refused copies were not remembered").toBeGreaterThan(refusedBefore);
-			fixture.creatorGate.release();
-			await fixture.network.idle();
-			// Its next row depends on its refused rows: authenticated and held, it names the Writer,
-			// which replaces a sybil in the set and is asked first.
-			const next = await place(required(writer), "saturation-next", 1, 7);
-			await fixture.network.idle();
-			const rows = placedRows(fixture, required(writer), [...refusedIds, ...next]).map((row) => row.digest);
-			const started = Date.now();
-			const result = await admitted(required(creator), rows);
-			console.info(`TRACK_AA_PROOF saturation: Writer ${result.count}/${result.of} in ${Date.now() - started} ms`);
-			expect(result, `the Writer: ${result.count} of ${result.of}`).toMatchObject({ complete: true });
-			expect(repairCensus(fixture, required(creator)).evictedPeers).toBeGreaterThan(0);
-		},
-		TEST_TIMEOUT
-	);
-
-	it(
-		"close joins the repair: no remembered peer, timer or request outlives the room",
-		async () => {
-			const fixture = await creatorDeliveryRoom({ profile: "shipped" });
-			const [creator, writer] = await openAll(fixture);
-			fixture.creatorGate.hold();
-			await place(required(writer), "close", 40);
-			await fixture.network.idle();
-			const during = repairCensus(fixture, required(creator));
-			expect(during.peers, "the room holds repair state").toBeGreaterThan(0);
-			fixture.creatorGate.release();
-			const closing = required(creator).room.close();
-			await closing;
-			expect(required(creator).adapter.readDeliveryRepairCensus(fixture.objectId), "the repair is gone").toBe(
-				undefined
-			);
-			expect(required(creator).adapter.activeObjectIds()).toEqual([]);
 		},
 		TEST_TIMEOUT
 	);

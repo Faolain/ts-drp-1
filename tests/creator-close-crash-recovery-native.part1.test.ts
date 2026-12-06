@@ -9,8 +9,25 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+
 import { closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
-import { CASES, type Edge, INNER, INNER_TEST_FILE, WARM_SEALS, awaitAutoRetry, closeScopes, deliver, epochOf, fixture, message, offerCreatorWork, offerThenAutoRetry, texts, warmRoom } from "./fixtures/creator-close-crash-recovery/native.js";
+import {
+	awaitAutoRetry,
+	CASES,
+	closeScopes,
+	deliver,
+	type Edge,
+	epochOf,
+	fixture,
+	INNER,
+	INNER_TEST_FILE,
+	message,
+	offerCreatorWork,
+	offerThenAutoRetry,
+	texts,
+	WARM_SEALS,
+	warmRoom,
+} from "./fixtures/creator-close-crash-recovery/native.js";
 
 it.runIf(INNER)(
 	"a creator survives process death inside its own epoch close",
@@ -212,7 +229,6 @@ it.runIf(INNER)(
 	},
 	600_000
 );
-
 
 it.skipIf(INNER).each(CASES.slice(0, 7))(
 	"SIGKILL right after the creator's %s commit (after %i warm seals)%s recovers and the room continues",

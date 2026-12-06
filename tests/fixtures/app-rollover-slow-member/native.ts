@@ -1,24 +1,23 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
+// Shared helpers of tests/app-rollover-slow-member-native.part*.test.ts: the suite is split into part files (tests
+// moved unchanged) so the eight-skip-install test, longer than one 10-minute Test Packages shard, runs in the Long
+// Tests workflow and the rest in the shards (row 271).
+
 import { decodeCanonical } from "@ts-drp/canonical";
-import { createHash } from "node:crypto";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, afterEach, expect } from "vitest";
 
-import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
-import { openRole, type RoleEnvironment } from "./fixtures/track-m-apps/long-room-core.js";
-import {
-	fromBase64,
-	type RoleEndpoint,
-	successorWire,
-	type WireRow,
-} from "./fixtures/track-m-apps/long-room-driver.js";
-import { V3_ROOM_NOT_REACHING_HOST_MARGIN } from "../examples/v3-room/src/rollover.js";
-import { readV3RoomSettlementBatchCounts, V3_ROOM_LOCAL_BACKLOG_LIMIT } from "../packages/node/src/v3-room.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
+import { V3_ROOM_NOT_REACHING_HOST_MARGIN } from "../../../examples/v3-room/src/rollover.js";
+import { readV3RoomSettlementBatchCounts, V3_ROOM_LOCAL_BACKLOG_LIMIT } from "../../../packages/node/src/v3-room.js";
+import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import { installEnvironment, nodeHostFor } from "../track-m-apps/app-long-room.js";
+import { openRole, type RoleEnvironment } from "../track-m-apps/long-room-core.js";
+import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "../track-m-apps/long-room-driver.js";
 
 // A Grid Writer that installs more slowly than its creator rolls over (fix/slow-member-follow).
 //
@@ -37,12 +36,12 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // (b) a move made while an install runs waits for that install and lands after it (in the epoch the
 //     install reached), exactly once; it is never refused for the install.
 
-const track = {
+export const track = {
 	rooms: new Set<{ close(): Promise<void> }>(),
 	heads: new Set<{ close(): Promise<void> }>(),
 	ports: new Set<SnapshotChunkProtocolPort>(),
 };
-const directories: string[] = [];
+export const directories: string[] = [];
 // Observation only: how this file's settlement drains issued their rows (batched vs singly, fallbacks).
 afterAll(() => {
 	process.stdout.write(`SETTLEMENT_BATCH_COUNTS ${JSON.stringify(readV3RoomSettlementBatchCounts())}\n`);
@@ -58,18 +57,35 @@ afterEach(async () => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-type RowValue = { epoch: number; author: string; authorSequence: number; operation: Record<string, unknown> };
-const rowValue = (row: WireRow) => decodeCanonical(fromBase64(row.preimage)) as RowValue;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const idOf = (operation: string): string | undefined => {
+export type RowValue = { epoch: number; author: string; authorSequence: number; operation: Record<string, unknown> };
+/**
+ *
+ * @param row
+ */
+export const rowValue = (row: WireRow) => decodeCanonical(fromBase64(row.preimage)) as RowValue;
+/**
+ *
+ * @param ms
+ */
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ *
+ * @param operation
+ */
+export const idOf = (operation: string): string | undefined => {
 	const value = JSON.parse(operation) as Record<string, unknown> | null;
 	return typeof value?.id === "string" ? value.id : undefined;
 };
 
-type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> &
+export type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> &
 	Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
 
-async function openPair(directory: string, member: MemberHooks = {}) {
+/**
+ *
+ * @param directory
+ * @param member
+ */
+export async function openPair(directory: string, member: MemberHooks = {}) {
 	const options = {
 		app: "grid" as const,
 		host: "node" as const,
@@ -100,8 +116,12 @@ async function openPair(directory: string, member: MemberHooks = {}) {
 	return { creator, writer };
 }
 
-/** The scripted row wire: each side's rows reach the other only in the receiver's current epoch. */
-function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
+/**
+ * The scripted row wire: each side's rows reach the other only in the receiver's current epoch.
+ * @param creator
+ * @param writer
+ */
+export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 	const cursor = { creator: null as number | null, writer: null as number | null };
 	const carry = async (from: RoleEndpoint, to: RoleEndpoint, key: "creator" | "writer") => {
 		const published = await from.published(cursor[key]);
@@ -119,8 +139,14 @@ function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 	};
 }
 
-/** Creator moves (with the creator's rows carried to the Writer) until its policy rolls the epoch. */
-async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, ordinal: { next: number }) {
+/**
+ * Creator moves (with the creator's rows carried to the Writer) until its policy rolls the epoch.
+ * @param creator
+ * @param carry
+ * @param ordinal
+ * @param ordinal.next
+ */
+export async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, ordinal: { next: number }) {
 	const before = (await creator.rollover?.())?.epoch ?? 0;
 	for (;;) {
 		await creator.issue(0, ordinal.next++);
@@ -130,7 +156,19 @@ async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, or
 	}
 }
 
-async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 60_000) {
+/**
+ *
+ * @param label
+ * @param read
+ * @param done
+ * @param timeoutMs
+ */
+export async function waitFor<T>(
+	label: string,
+	read: () => Promise<T>,
+	done: (value: T) => boolean,
+	timeoutMs = 60_000
+) {
 	const deadline = performance.now() + timeoutMs;
 	for (;;) {
 		const value = await read();
@@ -140,24 +178,42 @@ async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T
 	}
 }
 
-/** Accepted vertices of `author` carrying each move id, on one replica. */
-async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[]) {
+/**
+ * Accepted vertices of `author` carrying each move id, on one replica.
+ * @param role
+ * @param author
+ * @param ids
+ */
+export async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[]) {
 	const vertices = (await role.acceptedVertices?.()) ?? [];
 	return ids.map((id) => vertices.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
 }
 
-
-/** The member's live-journal scopes and the retirement's protected scopes, read from its SQLite file. */
-function journalRetirement(directory: string, name: string) {
+/**
+ * The member's live-journal scopes and the retirement's protected scopes, read from its SQLite file.
+ * @param directory
+ * @param name
+ */
+export function journalRetirement(directory: string, name: string) {
 	const file = join(
 		directory,
-		`${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
+		`${createHash("sha256")
+			.update(JSON.stringify(["journal", name]))
+			.digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
 	);
 	if (!existsSync(file))
-		return { scopes: [] as number[], protectedScopes: [] as number[], activeProtected: [] as number[], detail: [] as number[][] };
+		return {
+			scopes: [] as number[],
+			protectedScopes: [] as number[],
+			activeProtected: [] as number[],
+			detail: [] as number[][],
+		};
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		const scopes = db.prepare("SELECT epoch FROM scopes ORDER BY epoch").all().map((row) => Number(row.epoch));
+		const scopes = db
+			.prepare("SELECT epoch FROM scopes ORDER BY epoch")
+			.all()
+			.map((row) => Number(row.epoch));
 		// Per scope: [epoch, closed membership held (1/0), received entries, local-issued entries].
 		const detail = db
 			.prepare(
@@ -185,8 +241,18 @@ function journalRetirement(directory: string, name: string) {
 }
 
 /** The departed-carrier proof events (fix/skip-scope-carrier), observation only. */
-type CarrierEvent = Readonly<{ kind: string; departedEpoch: number; outcome: string; detail?: string; ring?: number[] }>;
-const carrierTally = (events: readonly CarrierEvent[]) => {
+export type CarrierEvent = Readonly<{
+	kind: string;
+	departedEpoch: number;
+	outcome: string;
+	detail?: string;
+	ring?: number[];
+}>;
+/**
+ *
+ * @param events
+ */
+export const carrierTally = (events: readonly CarrierEvent[]) => {
 	const tally: Record<string, number> = {};
 	for (const event of events) {
 		const key = `${event.kind === "creator-departed-carrier" ? "creator" : "member"}:${event.outcome}${event.detail === undefined ? "" : `:${event.detail}`}`;
@@ -198,23 +264,26 @@ const carrierTally = (events: readonly CarrierEvent[]) => {
 // The member's install starts this long after its delivery chose the offer: longer than the creator
 // takes for several rollovers. It stands for a host whose lifecycle queue (a recovery-pool lull, a
 // recovery after a refused install, slow storage) holds the install before it reaches the creator.
-const INSTALL_START_DELAY_MS = Number(process.env.SLOW_MEMBER_DELAY_MS ?? 6_000);
+export const INSTALL_START_DELAY_MS = Number(process.env.SLOW_MEMBER_DELAY_MS ?? 6_000);
 // Jittered (seeded) so the member's fetch does not keep landing at the same point of the creator's
 // rollover cycle: exactly when the creator has switched its serving to a successor whose offer is
 // still on its way, a request is refused as stale whatever the member does.
-let seed = 0x5eed;
-const installStartDelay = () => {
+export let seed = 0x5eed;
+/**
+ *
+ */
+export const installStartDelay = () => {
 	seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
 	return INSTALL_START_DELAY_MS * (0.75 + (seed / 2_147_483_648) * 0.5);
 };
 // Creator rollovers while the member is slow.
-const ROLLS = Number(process.env.SLOW_MEMBER_ROLLS ?? 12);
+export const ROLLS = Number(process.env.SLOW_MEMBER_ROLLS ?? 12);
 // Conservation: the most rollovers driven while waiting for the skip count, and the bound of each
 // wait after it (generous: a loaded host only slows the run, it must not fail it).
-const CONSERVE_MAX_ROLLS = Number(process.env.SLOW_MEMBER_CONSERVE_MAX_ROLLS ?? 150);
-const CONSERVE_BOUND_MS = 600_000;
+export const CONSERVE_MAX_ROLLS = Number(process.env.SLOW_MEMBER_CONSERVE_MAX_ROLLS ?? 150);
+export const CONSERVE_BOUND_MS = 600_000;
 // The creator's move interval while the member's moves land (it keeps rolling at a person's pace).
-const LANDING_CREATOR_MOVE_MS = Number(process.env.SLOW_MEMBER_LANDING_CREATOR_MS ?? 300);
+export const LANDING_CREATOR_MOVE_MS = Number(process.env.SLOW_MEMBER_LANDING_CREATOR_MS ?? 300);
 
 /**
  * The creator rolls over ROLLS times while the member installs slowly and makes a move every half
@@ -224,12 +293,13 @@ const LANDING_CREATOR_MOVE_MS = Number(process.env.SLOW_MEMBER_LANDING_CREATOR_M
  * @param rollCount - The creator's rollovers while the member is slow.
  * @param minSkips - Skip installs (more than one epoch ahead) the slow phase must make.
  */
-async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
+export async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 	const restore = await installEnvironment("node", () => undefined);
 	const carrierEvents: CarrierEvent[] = [];
 	Reflect.set(globalThis, "__warmProofEvent", (event: unknown) => {
 		const kind = typeof event === "object" && event !== null ? Reflect.get(event, "kind") : undefined;
-		if (kind === "recipient-departed-carrier" || kind === "creator-departed-carrier") carrierEvents.push(event as CarrierEvent);
+		if (kind === "recipient-departed-carrier" || kind === "creator-departed-carrier")
+			carrierEvents.push(event as CarrierEvent);
 	});
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-slow-member-"));
 	directories.push(directory);
@@ -424,7 +494,7 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 					| undefined;
 				const status = (await writer.rolloverStatus?.()) as { state?: string; kept?: unknown[] } | undefined;
 				// Observation only, bounded: the member plan's dispositions and its policy's latest errors.
-				const bounded = <T,>(value: Promise<T> | undefined): Promise<T | string | undefined> =>
+				const bounded = <T>(value: Promise<T> | undefined): Promise<T | string | undefined> =>
 					Promise.race([Promise.resolve(value), sleep(5_000).then(() => "NO-ANSWER-5S")]);
 				const audit = (await bounded(writer.settlementAudit())) as { dispositions?: unknown } | string | undefined;
 				const policy = (await bounded(writer.rollover?.())) as { errors?: readonly string[] } | string | undefined;
@@ -445,14 +515,21 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 						dispositions: typeof audit === "object" ? audit.dispositions : audit,
 						memberErrors:
 							typeof policy === "object"
-								? { count: policy.errors?.length ?? 0, last: (policy.errors ?? []).slice(-3).map((error) => error.slice(0, 300)) }
+								? {
+										count: policy.errors?.length ?? 0,
+										last: (policy.errors ?? []).slice(-3).map((error) => error.slice(0, 300)),
+									}
 								: policy,
 						journal: journalRetirement(directory, "recipient"),
 						carriers: carrierTally(carrierEvents),
 					})}\n`
 				);
 			};
-			for (let roll = 0; conserve ? completedSkips() < minSkips && roll < CONSERVE_MAX_ROLLS : roll < rollCount; roll++) {
+			for (
+				let roll = 0;
+				conserve ? completedSkips() < minSkips && roll < CONSERVE_MAX_ROLLS : roll < rollCount;
+				roll++
+			) {
 				const epoch = await rollCreator(creator, async () => undefined, ordinal);
 				rolls.push({ epoch, at: performance.now(), member: (await writer.authorityEpoch()) ?? 0 });
 				process.stdout.write(`SLOW_MEMBER_ROLL ${JSON.stringify(rolls.at(-1))}\n`);
@@ -473,7 +550,8 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 			if (conserve) {
 				// Counts, not wall-clock: every completed install advanced the member, and its epoch kept
 				// advancing across the slow phase.
-				for (const install of finished) expect(install.epochAfter ?? 0, "an install advanced the member").toBeGreaterThan(install.epochBefore);
+				for (const install of finished)
+					expect(install.epochAfter ?? 0, "an install advanced the member").toBeGreaterThan(install.epochBefore);
 				expect(memberAtEnd).toBeGreaterThan(2);
 				// The creator stops: the member reaches its epoch (generous bound: host load is noise).
 				await wire.caughtUp(creatorEpoch, CONSERVE_BOUND_MS);
@@ -483,7 +561,8 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 				// the rolling period depends on the host's speed (the creator's rolls and the member's
 				// installs scale differently), so only "at least two" is host independent.
 				expect(finished.length, "installs that completed while the creator rolled").toBeGreaterThanOrEqual(2);
-				for (const install of finished) expect(install.epochAfter ?? 0, "an install advanced the member").toBeGreaterThan(install.epochBefore);
+				for (const install of finished)
+					expect(install.epochAfter ?? 0, "an install advanced the member").toBeGreaterThan(install.epochBefore);
 				expect(creatorEpoch - memberAtEnd, "the member's lag when the creator stopped").toBeLessThanOrEqual(
 					Math.ceil(perInstall / (rolledFor / rollCount)) + 2
 				);
@@ -545,7 +624,8 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 					if (counts.some((count) => count === 0)) {
 						await creator.issue(0, ordinal.next++);
 						await sleep(LANDING_CREATOR_MOVE_MS);
-						if (++landingPolls % Math.max(1, Math.round(15_000 / LANDING_CREATOR_MOVE_MS)) === 0) await trace("landing");
+						if (++landingPolls % Math.max(1, Math.round(15_000 / LANDING_CREATOR_MOVE_MS)) === 0)
+							await trace("landing");
 					}
 					return { counts, status: await writer.rolloverStatus?.() };
 				},
@@ -559,7 +639,10 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 			expect(await acceptedCounts(creator, writerAuthor, ids)).toEqual(ids.map(() => 1));
 			expect(await writer.state()).toBe(await creator.state());
 			// Safety net: no move of the member waited for a hand-back record (the bound counts every move).
-			expect(((await writer.settlementStatus?.()) as { deferred?: number } | null)?.deferred ?? 0, "deferred moves").toBe(0);
+			expect(
+				((await writer.settlementStatus?.()) as { deferred?: number } | null)?.deferred ?? 0,
+				"deferred moves"
+			).toBe(0);
 			const delivery = (await writer.successorDelivery?.()) as { refusals?: readonly string[] } | undefined;
 			expect(
 				(delivery?.refusals ?? []).filter((refusal) => refusal.includes("journal retirement refused")),
@@ -571,7 +654,7 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 			await pump;
 			await watchGivenBack;
 			// The summary is observation only: a call that does not answer is recorded, never awaited forever.
-			const within = <T,>(value: Promise<T> | undefined): Promise<T | string | undefined> =>
+			const within = <T>(value: Promise<T> | undefined): Promise<T | string | undefined> =>
 				Promise.race([Promise.resolve(value), sleep(15_000).then(() => "NO-ANSWER-15S")]);
 			const own = (await writer.published(null)).map((row) => {
 				const value = rowValue(row);
@@ -587,319 +670,3 @@ async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips = 0) {
 		restore();
 	}
 }
-
-it(
-	"a member whose installs start later than the creator's rollover cadence follows the creator and keeps issuing",
-	() => slowFollow(false),
-	900_000
-);
-
-// Moves the member made in epochs the creator had already closed, while it skip-installed (each
-// install jumped several epochs), come back through the settlement window and must land once the
-// member caught up: across at least eight skip installs (past the journal's 7-scope bound, which a
-// skip install's departed scope used to leak into: fix/skip-scope-carrier), every move lands on the
-// creator exactly once and the member never refuses an install.
-it(
-	"every move a slow member made across eight or more skip installs lands on the creator exactly once",
-	() => slowFollow(true, ROLLS, Number(process.env.SLOW_MEMBER_CONSERVE_SKIPS ?? 8)),
-	3_600_000
-);
-
-it("a move made straight to the room while the member's install runs lands after the install, exactly once", async () => {
-	const restore = await installEnvironment("node", () => undefined);
-	const directory = mkdtempSync(join(tmpdir(), "app-rollover-slow-member-issue-"));
-	directories.push(directory);
-	// The member's material requests wait on this gate (the install is in flight meanwhile).
-	let gate: { opened: Promise<void>; open(): void; reached(): void; arrived: Promise<void> } | undefined;
-	const newGate = () => {
-		let open!: () => void;
-		let reached!: () => void;
-		const opened = new Promise<void>((resolve) => (open = resolve));
-		const arrived = new Promise<void>((resolve) => (reached = resolve));
-		return { opened, open, reached, arrived };
-	};
-	try {
-		const { creator, writer } = await openPair(directory, {
-			relay: async (request, forward) => {
-				const selected = gate;
-				if (selected !== undefined) {
-					selected.reached();
-					await selected.opened;
-				}
-				return forward();
-			},
-		});
-		const wire = successorWire(() => [creator, writer] as const);
-		const rows = rowWire(creator, writer);
-		const ordinal = { next: 0 };
-		try {
-			// Connected for two epochs: rows both ways, one member move each.
-			let epoch = 0;
-			for (let n = 0; n < 2; n++) {
-				epoch = await rollCreator(creator, rows.toWriter, ordinal);
-				await wire.caughtUp(epoch);
-				await rows.toWriter();
-				await writer.issue(epoch, n);
-				await rows.toCreator();
-			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
-			// The next install holds at its material fetch.
-			gate = newGate();
-			epoch = await rollCreator(creator, rows.toWriter, ordinal);
-			await gate.arrived;
-			const before = (await writer.authorityEpoch()) ?? 0;
-			expect(before, "the member is still in the previous epoch while its install runs").toBe(epoch - 1);
-			// A move straight to the room while the install runs.
-			const outcome = writer.issueRoom!(before, 10).then(
-				() => ({ ok: true as const }),
-				(error: unknown) => ({ ok: false as const, error: String(error) })
-			);
-			await sleep(1_500);
-			const selected = gate;
-			gate = undefined;
-			selected.open();
-			await wire.caughtUp(epoch);
-			expect(await outcome, "the move made during the install").toEqual({ ok: true });
-			// It was issued after the install, in the installed epoch, once.
-			const own = (await writer.published(null)).filter((row) => rowValue(row).operation.id === "block-1-10");
-			expect(own.map((row) => rowValue(row).epoch)).toEqual([epoch]);
-			await rows.toWriter();
-			await rows.toCreator();
-			epoch = await rollCreator(creator, rows.toWriter, ordinal);
-			await wire.caughtUp(epoch);
-			await rows.toWriter();
-			await rows.toCreator();
-			expect(await acceptedCounts(creator, writerAuthor, ["block-1-0", "block-1-1", "block-1-10"])).toEqual([1, 1, 1]);
-			expect(await writer.state()).toBe(await creator.state());
-		} finally {
-			gate?.open();
-			process.stdout.write(
-				`SLOW_MEMBER_ISSUE_SUMMARY ${JSON.stringify({ member: await writer.successorDelivery?.(), status: await writer.rolloverStatus?.() })}\n`
-			);
-			await wire.stop();
-		}
-	} finally {
-		restore();
-	}
-}, 600_000);
-
-// The lag loop (fix/member-carry-held-moves; Firefox Grid FPS, .logs/realtime-resume-2026-11-10/
-// agent-status/firefox-lag-loop-design.md): once a member's install outlasts the creator's epoch, the
-// creator closes the epoch the install reaches while it runs. The moves held for that install were
-// then issued into the closed epoch, displaced, and replaced by the next install, which made that
-// install outlast the creator's epoch too: the displaced count never fell. Deterministic model: the
-// first install outlasts the creator's epoch (the trigger: a slow first seal); after it, an install
-// outlasts the creator's epoch exactly when it has displaced rows to replace (a loaded install), and
-// otherwise the creator rolls between installs once the member's moves reached it.
-it("a member whose install outlasts the creator's epoch carries its held moves once instead of displacing them, and the loop ends", async () => {
-	const restore = await installEnvironment("node", () => undefined);
-	const directory = mkdtempSync(join(tmpdir(), "app-rollover-slow-member-carry-"));
-	directories.push(directory);
-	const INSTALLS = 5;
-	const MOVES_PER_INSTALL = 3;
-	// A batched row (applicationBatch) carries several moves.
-	const movesOf = (operation: unknown): string[] => {
-		if (operation === null || typeof operation !== "object") return [];
-		const id = Reflect.get(operation, "id");
-		if (typeof id === "string") return [id];
-		const entries = Reflect.get(Reflect.get(operation, "batch") ?? {}, "entries");
-		return Array.isArray(entries) ? entries.flatMap((entry) => movesOf(Reflect.get(entry, "operation"))) : [];
-	};
-	const admitted = async (role: RoleEndpoint, author: string, ids: readonly string[]) => {
-		const vertices = ((await role.acceptedVertices?.()) ?? []).filter((vertex) => vertex.author === author);
-		const all = vertices.flatMap((vertex) => movesOf(JSON.parse(vertex.operation)));
-		return ids.map((id) => all.filter((each) => each === id).length);
-	};
-	type Install = { from: number; startedAt: number; endedAt?: number; displaced?: number; rolledDuring?: boolean; replaced?: number };
-	const installs: Install[] = [];
-	let gating = false;
-	let duringInstall: ((install: Install) => Promise<void>) | undefined;
-	let afterInstall: ((install: Install) => Promise<void>) | undefined;
-	try {
-		const { creator, writer } = await openPair(directory, {
-			deliveryRoom: (room) => ({
-				authority: () => room.authority(),
-				connectedPeers: () => room.connectedPeers(),
-				installCreatorSuccessor: async (request) => {
-					if (!gating) return room.installCreatorSuccessor(request);
-					const record: Install = { from: room.authority()?.epoch ?? 0, startedAt: performance.now() };
-					installs.push(record);
-					try {
-						await room.installCreatorSuccessor(request);
-					} finally {
-						record.endedAt = performance.now();
-						await afterInstall?.(record);
-					}
-				},
-			}),
-			// The install's material fetch: the moves made during the install, and (when the install
-			// outlasts the creator's epoch) the creator's rollover, happen here, after the creator served
-			// the material.
-			relay: async (_request, forward) => {
-				const reply = await forward();
-				const install = installs.at(-1);
-				if (gating && install !== undefined && install.endedAt === undefined && install.displaced === undefined)
-					await duringInstall?.(install);
-				return reply;
-			},
-		});
-		const wire = successorWire(() => [creator, writer] as const);
-		const rows = rowWire(creator, writer);
-		let carrying: Promise<void> = Promise.resolve();
-		const serial = (carry: () => Promise<void>) => (carrying = carrying.then(carry, carry));
-		const ordinal = { next: 0 };
-		let writerOrdinal = 10;
-		const moves: { id: string; outcome: Promise<{ ok: boolean; error?: string }> }[] = [];
-		// Every own row the member published, in issue order (the outbox is pruned as epochs retire).
-		const own: { sequence: number; epoch: number; id: string }[] = [];
-		let ownCursor: number | null = null;
-		const readOwn = async () => {
-			for (;;) {
-				const page = await writer.published(ownCursor);
-				if (page.length === 0) return;
-				for (const row of page) {
-					const value = rowValue(row);
-					for (const id of movesOf(value.operation)) own.push({ sequence: value.authorSequence, epoch: value.epoch, id });
-				}
-				ownCursor = page.at(-1)!.authorSequence;
-			}
-		};
-		let pumping = true;
-		const pump = (async () => {
-			while (pumping) {
-				await serial(rows.toCreator);
-				await serial(rows.toWriter);
-				await sleep(100);
-			}
-		})();
-		try {
-			// Connected for two epochs at the creator's pace.
-			for (let n = 0; n < 2; n++) {
-				const epoch = await rollCreator(creator, () => serial(rows.toWriter), ordinal);
-				await wire.caughtUp(epoch);
-				await serial(rows.toWriter);
-				await writer.issue(epoch, n);
-				await serial(rows.toCreator);
-			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
-			await readOwn();
-			// Successor frames are carried by hand from here (the creator's announcement must reach the
-			// member's delivery before the install it rolled during has ended).
-			await wire.pause();
-			const carryFrames = async () => {
-				const down = (await creator.successorFrames?.()) ?? [];
-				const up = (await writer.successorFrames?.()) ?? [];
-				if (down.length) await writer.deliverSuccessorFrames?.(down);
-				if (up.length) await creator.deliverSuccessorFrames?.(up);
-				await sleep(100);
-			};
-			const acceptedOwnIds = async () =>
-				new Set(
-					((await creator.acceptedVertices?.()) ?? [])
-						.filter((vertex) => vertex.author === writerAuthor)
-						.flatMap((vertex) => movesOf(JSON.parse(vertex.operation)))
-				);
-			duringInstall = async (install) => {
-				// Rows this install must replace: own rows of the epoch it leaves that the creator closed
-				// without them.
-				await readOwn();
-				const accepted = await acceptedOwnIds();
-				install.displaced = own.filter((row) => row.epoch === install.from && row.id.startsWith("block-1-") && !accepted.has(row.id)).length;
-				for (let n = 0; n < MOVES_PER_INSTALL; n++) {
-					const id = `block-1-${writerOrdinal}`;
-					moves.push({
-						id,
-						outcome: writer.issueRoom!(install.from, writerOrdinal++).then(
-							() => ({ ok: true }),
-							(error: unknown) => ({ ok: false, error: String(error).slice(0, 300) })
-						),
-					});
-				}
-				// The first install outlasts the creator's epoch; after it, a loaded install does.
-				install.rolledDuring = installs.length === 1 || install.displaced > 0;
-				if (install.rolledDuring) {
-					await rollCreator(creator, async () => undefined, ordinal);
-					await carryFrames();
-				}
-			};
-			// Moves signed again (a replacement row) since the start.
-			const replacedSoFar = () => own.length - new Set(own.map((row) => row.id)).size;
-			let replacedBefore = replacedSoFar();
-			afterInstall = async (install) => {
-				await readOwn();
-				install.replaced = replacedSoFar() - replacedBefore;
-				replacedBefore = replacedSoFar();
-			};
-			gating = true;
-			let epoch = await rollCreator(creator, () => serial(rows.toWriter), ordinal);
-			await carryFrames();
-			const started = performance.now();
-			while (installs.filter((install) => install.endedAt !== undefined).length < INSTALLS) {
-				if (performance.now() - started > 300_000) throw new Error(`installs stalled: ${JSON.stringify(installs)}`);
-				await sleep(300);
-				const last = installs.at(-1);
-				if (last === undefined || last.replaced === undefined) continue;
-				// No install queued: the creator's epoch is longer than this install, so it rolls once the
-				// member's moves have reached it.
-				await Promise.all(moves.map((move) => move.outcome));
-				await serial(rows.toCreator);
-				if (installs.at(-1) !== last || installs.length >= INSTALLS) continue;
-				epoch = await rollCreator(creator, () => serial(rows.toWriter), ordinal);
-				await carryFrames();
-			}
-			gating = false;
-			process.stdout.write(`SLOW_MEMBER_CARRY_INSTALLS ${JSON.stringify(installs.map((install) => ({ ...install, ms: Math.round((install.endedAt ?? 0) - install.startedAt) })))}\n`);
-			// Landing: rows flow, the member follows, every move lands on the creator exactly once.
-			wire.resume();
-			epoch = Math.max(epoch, (await creator.rollover?.())?.epoch ?? 0);
-			await wire.caughtUp(epoch, 120_000);
-			expect(await Promise.all(moves.map((move) => move.outcome)), "moves made during the installs").toEqual(moves.map(() => ({ ok: true })));
-			// Displaced moves come back through the settlement window once the member's rows reach the
-			// creator; the creator keeps moving (at a person's pace) while they land.
-			const ids = ["block-1-0", "block-1-1", ...moves.map((move) => move.id)];
-			await waitFor(
-				"the creator admits every move of the member",
-				async () => {
-					const counts = await admitted(creator, writerAuthor, ids);
-					if (counts.some((count) => count === 0)) {
-						await creator.issue(0, ordinal.next++);
-						await sleep(LANDING_CREATOR_MOVE_MS);
-					}
-					return counts;
-				},
-				(counts) => counts.every((count) => count >= 1),
-				300_000
-			);
-			// Close the epoch they landed in; the member follows it.
-			epoch = await rollCreator(creator, () => serial(rows.toWriter), ordinal);
-			await wire.caughtUp(epoch, 120_000);
-			await sleep(1_000);
-			await readOwn();
-			expect(await admitted(creator, writerAuthor, ids), "each move accepted by the creator once").toEqual(ids.map(() => 1));
-			expect(await writer.state()).toBe(await creator.state());
-			// Author order: each move's first row follows the order the moves were made.
-			const firstRows = ids.slice(2).map((id) => own.find((row) => row.id === id)?.sequence ?? -1);
-			expect(firstRows, "first rows in move order").toEqual([...firstRows].sort((left, right) => left - right));
-			// The loop: after the first install, no install had displaced rows to replace (so none
-			// outlasted the creator's epoch), and no install replaced a row.
-			expect(installs.slice(1, INSTALLS).map((install) => install.displaced), "rows displaced at each later install").toEqual(installs.slice(1, INSTALLS).map(() => 0));
-			expect(installs.slice(1, INSTALLS).map((install) => install.replaced), "rows replaced by each later install").toEqual(installs.slice(1, INSTALLS).map(() => 0));
-			// Install time returns to its unloaded level: the later installs (nothing to replace) take
-			// less than the first one, which the creator's rollover ran during (median, host noise).
-			const installMs = (install: Install) => (install.endedAt ?? Infinity) - install.startedAt;
-			const later = installs.slice(1, INSTALLS).map(installMs).sort((left, right) => left - right);
-			expect(later[Math.floor(later.length / 2)], "median later install vs the first install (ms)").toBeLessThan(installMs(installs[0]!));
-			// Each move made during the installs was signed once.
-			const rowsPerMove = moves.map((move) => own.filter((row) => row.id === move.id).length);
-			expect(rowsPerMove, "rows signed per move").toEqual(moves.map(() => 1));
-		} finally {
-			pumping = false;
-			gating = false;
-			await pump;
-			wire.resume();
-			await wire.stop();
-		}
-	} finally {
-		restore();
-	}
-}, 600_000);

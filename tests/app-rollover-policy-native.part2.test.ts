@@ -1,9 +1,9 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
 // Part 2 of the app rollover policy suite (tests/fixtures/app-rollover-policy/native.ts): Grid rollovers and the
 // hot Writer.
 import { expect, it } from "vitest";
+
+import { cases, MOVES, playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
 import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
-import { MOVES, cases, playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
 
 it.each(cases.slice(4))(
 	"%s with a %s recipient: the application rolls its own room over past the ceiling and loses no move",
@@ -20,7 +20,6 @@ it.each(cases.slice(4))(
 	},
 	1_200_000
 );
-
 
 // The received-move refusal path (liveness (a)/(b)) needs several Writers' combined load: see
 // app-rollover-received-refusal-native.test.ts. One hot Writer reaches its own settlement reserve
@@ -51,15 +50,36 @@ it("grid with a hot writer: no admitted move's settlement is refused by the Writ
 		const creatorEvery = Number(process.env.HOT_WRITER_CREATOR_EVERY ?? 8);
 		const refusals: { role: number; ordinal: number; name: string; kind: unknown; limitBytes: unknown }[] = [];
 		const declines: { role: number; ordinal: number; name: string; reason: string; epoch: number }[] = [];
-		const policy = await playPastCeiling("grid", "writer", writerMoves, { movesPerAuthor: 100_000, idleMs: 20_000 },
-			(ordinal) => ordinal % creatorEvery === 0, undefined, undefined, refusals, declines);
-		process.stdout.write(`HOT_WRITER_SETTLEMENT ${JSON.stringify({ writerMoves, creatorEvery, rollovers: policy?.rollovers,
-			triggers: policy?.events.map((event) => event.trigger), stateLimitRefusals: refusals.length,
-			firstRefusal: refusals[0], stateLimitDeclines: declines })}\n`);
+		const policy = await playPastCeiling(
+			"grid",
+			"writer",
+			writerMoves,
+			{ movesPerAuthor: 100_000, idleMs: 20_000 },
+			(ordinal) => ordinal % creatorEvery === 0,
+			undefined,
+			undefined,
+			refusals,
+			declines
+		);
+		process.stdout.write(
+			`HOT_WRITER_SETTLEMENT ${JSON.stringify({
+				writerMoves,
+				creatorEvery,
+				rollovers: policy?.rollovers,
+				triggers: policy?.events.map((event) => event.trigger),
+				stateLimitRefusals: refusals.length,
+				firstRefusal: refusals[0],
+				stateLimitDeclines: declines,
+			})}\n`
+		);
 		// The run reaches the limit (it proves the limit path, not avoids it), and every refusal is the typed one.
 		expect(refusals.length, "moves past the room's state limit are refused").toBeGreaterThan(0);
 		for (const refusal of refusals)
-			expect(refusal).toMatchObject({ name: "V3RoomStateLimitRefused", kind: "application-state-limit", limitBytes: 32_768 });
+			expect(refusal).toMatchObject({
+				name: "V3RoomStateLimitRefused",
+				kind: "application-state-limit",
+				limitBytes: 32_768,
+			});
 	} finally {
 		restore();
 	}
