@@ -21,6 +21,10 @@
 			"types": "./dist/src/index.d.ts",
 			"import": "./dist/src/index.js"
 		},
+		"./archive": {
+			"types": "./dist/src/archive.d.ts",
+			"import": "./dist/src/archive.js"
+		},
 		"./issuance": {
 			"types": "./dist/src/issuance.d.ts",
 			"import": "./dist/src/issuance.js"

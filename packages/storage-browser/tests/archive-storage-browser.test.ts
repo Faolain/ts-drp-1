@@ -35,7 +35,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createNodeArchiveStorage } from "../../storage-node/src/archive.js";
-import { createBrowserArchiveStorage } from "../src/index.js";
+import { createBrowserArchiveStorage } from "../src/archive.js";
 
 const CAPACITY: ArchiveStorageCapacity = {
 	maxArtifactBytes: 4096,
