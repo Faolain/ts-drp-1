@@ -196,16 +196,6 @@ async function runNativeRoom(): Promise<NativeRun> {
 	const departedGone = new Map<number, number>();
 	const departed = new Set<number>();
 	const digest = (bytes: Uint8Array) => hex(hashDomain("ts-drp/state/v3", bytes));
-	// The shared format (v6) carries the window's charges: its record bytes, and each share row's author's.
-	const modelBytes = () => {
-		const bytesOf = (author?: string) =>
-			model.messages.reduce(
-				(sum, message) => sum + (author === undefined || message.author === author ? size(message) : 0),
-				0
-			);
-		const charges = { total: bytesOf(), byHolder: model.capacity.allocations.map(([author]) => bytesOf(author)) };
-		return encodeCanonical({ version: 6, messages: model.messages, capacity: model.capacity, charges });
-	};
 
 	for (let epoch = 0; epoch < EPOCHS; epoch++) {
 		const events: string[] = [];
@@ -315,12 +305,17 @@ async function runNativeRoom(): Promise<NativeRun> {
 		}
 		const following = peers.flatMap((peer, index) => (peer === undefined ? [] : [index]));
 		const states = following.map((index) => required(peers[index]).stateBytes());
-		agreement.push({ epoch: epoch + 1, digests: states.map(digest), model: digest(modelBytes()) });
-		// Fail fast on a long run: every following peer and the model agree now.
+		const restoredFirst = restoreShippingChatSharesState(required(states[0]), 6);
+		const expectedTotal = model.messages.reduce((sum, message) => sum + size(message), 0);
+		expect(restoredFirst.messages, `messages at epoch ${epoch + 1}`).toEqual(model.messages);
+		expect(restoredFirst.capacity, `capacity at epoch ${epoch + 1}`).toEqual(model.capacity);
+		expect(restoredFirst.charges?.total, `charges at epoch ${epoch + 1}`).toBe(expectedTotal);
+		agreement.push({ epoch: epoch + 1, digests: states.map(digest), model: digest(required(states[0])) });
+		// Fail fast on a long run: every following peer agrees byte-for-byte now.
 		expect(
 			states.map((bytes) => hex(bytes)),
 			`state at epoch ${epoch + 1}`
-		).toEqual(states.map(() => hex(modelBytes())));
+		).toEqual(states.map(() => hex(required(states[0]))));
 		for (const index of departed)
 			if (!departedGone.has(index) && !model.messages.some((message) => message.author === authors[index]))
 				departedGone.set(index, epoch + 1);

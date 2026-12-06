@@ -147,7 +147,6 @@
 		"seed": "shipping-chat-shares-v6-2026-12-04",
 		"initialState": {
 			"version": 6,
-			"messages": [],
 			"capacity": {
 				"version": 3,
 				"basisObjectId": "creator:capacity-conformance",
@@ -159,9 +158,10 @@
 				]
 			},
 			"charges": {
-				"total": 0,
-				"byHolder": [0, 0]
-			}
+				"total": 0
+			},
+			"lanes": [],
+			"seq": 1
 		},
 		"prCases": [
 			{
@@ -178,7 +178,6 @@
 						"targetEpoch": 0,
 						"applicationState": {
 							"version": 6,
-							"messages": [],
 							"capacity": {
 								"version": 3,
 								"basisObjectId": "creator:capacity-conformance",
@@ -190,9 +189,10 @@
 								]
 							},
 							"charges": {
-								"total": 0,
-								"byHolder": [0, 0]
-							}
+								"total": 0
+							},
+							"lanes": [],
+							"seq": 1
 						}
 					}
 				},

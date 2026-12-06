@@ -8,26 +8,26 @@
 // may borrow what others leave unused: the window keeps any messages up to the
 // budget. When a message does not fit, a departed member's message leaves first
 // (an author without a share row), oldest first; when there is none, the oldest
-// message of an author above their guarantee. The native admission policy caps what
-// a holder adds in one checkpoint at the allowance, which is at most every guarantee,
-// so no message admitted in a checkpoint leaves the window before it is sealed. An
-// admin's share update (capacityAllocation) installs new rows; the native policy
-// accepts only the exact rows its pure formula gives for the checkpoint's ACL.
+// message of an author above their guarantee.
 //
-// Version 6 (row 183, owner decisions #30 and #32) keeps version 5's rules under the shared-state runtime profile:
-// the state input is deep-frozen plain data on every path, so the reducer keeps the message objects it holds instead
-// of copying every message on every operation.
+// Version 6 (row 183, owner decisions #30 and #32; Vertical Slice H, rows 321-324):
+// keeps version 5's exact product semantics under the shared-state runtime profile
+// using per-author chunked lanes so per-move work does not grow with the window:
 //
-// Its state (version 6) also carries the window's charges, so that an operation costs what it changes, not what the
-// window holds (row 183 amendment, "delta, not history"): `charges.total` is the canonical bytes of every message
-// record, and `charges.byHolder[i]` those of share row i's author (aligned with `capacity.allocations`). Each append,
-// removal and share update moves them by its delta. The state the reducer receives is always one it returned, the
-// room's authenticated genesis, or a digest-authenticated import (a snapshot's state digest binds its bytes, charges
-// included), so it is not checked again: an operation checks only what it brings (its message, the new share rows, or
-// an inherited state, which is an operation argument and keeps the full check, charges recomputed and compared).
-// Charges are kept per share row, not per author: a departed member's bytes are the total less the rows' charges,
-// which keeps the state within the same fixed ceiling (at most 16 rows) whatever the window holds. The share record
-// is version 3: its window budget also reserves the charges at their widest.
+//   state = { version: 6, capacity, charges: { total }, lanes, seq }
+//   lane  = [author, charge, rows, index]     (lanes sorted strictly by author; non-empty only)
+//   rows  = [chunk, ...]                      (1..16 rows per chunk, oldest first; no two adjacent chunks both < 8)
+//   row   = [clientOperationId, displayTimeMs, text, seq]   (author hoisted onto lane)
+//   index = [bucket x 8]                      (sorted ascending 32-bit FNV-1a hashes of clientOperationIds)
+//
+// Locked owner byte-budget condition: every row is charged its exact flat canonical record
+// byte length (including the hoisted 64-byte author field and key), so eviction order,
+// retained message count, and capacity limits are 100% identical to v5 / flat-v6.
+const CHUNK_MAX = 16;
+const CHUNK_MIN = 8;
+const BUCKET_COUNT = 8;
+const MAX_SAFE = 9007199254740991;
+
 function negativeZero(value) {
 	return value === 0 && 1 / value === -Infinity;
 }
@@ -52,9 +52,16 @@ function exactKeys(value, keys) {
 function wholeNumber(value, maximum) {
 	return typeof value === "number" && value % 1 === 0 && value >= 0 && value <= maximum;
 }
+function hashId(id) {
+	let hash = 2166136261;
+	for (let index = 0; index < id.length; index += 1) {
+		hash ^= id.charCodeAt(index);
+		hash = Math.imul(hash, 16777619) >>> 0;
+	}
+	return hash;
+}
 // A text led by U+FEFF is refused: the canonical decoder strips one leading U+FEFF per round
-// trip, so such a message's size would change under the charges carried for it (and the
-// Chat projection's canonical capture refuses it anyway).
+// trip, so such a message's size would change under the charges carried for it.
 function captureMessage(value) {
 	if (
 		!exactKeys(value, ["author", "clientOperationId", "displayTimeMs", "text"]) ||
@@ -62,7 +69,7 @@ function captureMessage(value) {
 		!/^[0-9a-f]{64}$/.test(value.author) ||
 		typeof value.clientOperationId !== "string" ||
 		!/^[A-Za-z0-9._:-]{1,128}$/.test(value.clientOperationId) ||
-		!wholeNumber(value.displayTimeMs, 9007199254740991) ||
+		!wholeNumber(value.displayTimeMs, MAX_SAFE) ||
 		typeof value.text !== "string" ||
 		value.text.length === 0 ||
 		value.text.charCodeAt(0) === 0xfeff
@@ -103,16 +110,15 @@ function utf8Bytes(text) {
 	}
 	return bytes;
 }
-// Exact canonical bytes of one message record: the object tag and count (2), its four
-// keys (48), the author string (66) and the three value tags (3) are 119 bytes; then
-// each variable value's length varint and payload, and the display time's zigzag varint.
-function recordBytes(message) {
-	const id = utf8Bytes(message.clientOperationId);
-	const text = utf8Bytes(message.text);
-	return 119 + varintBytes(id) + id + varintBytes(message.displayTimeMs * 2) + varintBytes(text) + text;
+// Exact canonical bytes of one flat message record (including the hoisted 64-byte author
+// field and key): the object tag and count (2), its four keys (48), the author string (66)
+// and the three value tags (3) are 119 bytes; then each variable value's length varint and
+// payload, and the display time's zigzag varint.
+function flatRecordBytes(clientOperationId, displayTimeMs, text) {
+	const id = utf8Bytes(clientOperationId);
+	const body = utf8Bytes(text);
+	return 119 + varintBytes(id) + id + varintBytes(displayTimeMs * 2) + varintBytes(body) + body;
 }
-// At most 16 share rows, sorted by author; every guarantee at least the allowance, and
-// the guarantees together within the window budget. Version 3: the budget reserves the charges.
 function captureCapacity(value) {
 	if (
 		!exactKeys(value, ["version", "basisObjectId", "allowanceBytes", "windowBytes", "allocations"]) ||
@@ -140,7 +146,7 @@ function captureCapacity(value) {
 			row[0] <= previous ||
 			!wholeNumber(row[1], 32768) ||
 			row[1] < allowanceBytes ||
-			!wholeNumber(row[2], 9007199254740991)
+			!wholeNumber(row[2], MAX_SAFE)
 		)
 			throw "invalid chat share row";
 		previous = row[0];
@@ -158,109 +164,282 @@ function captureCapacity(value) {
 		allocations,
 	};
 }
-// The share row of an author, or -1 for an author without one (a departed member, or a
-// Writer still waiting for a place).
 function rowOf(capacity, author) {
 	const rows = capacity.allocations;
 	for (let index = 0; index < rows.length; index += 1) if (rows[index][0] === author) return index;
 	return -1;
 }
-// The window's charges recomputed from its messages: every record's bytes, and each share
-// row's author's bytes (a departed member's bytes count only in the total).
-function windowCharges(messages, capacity) {
-	const byHolder = [];
-	for (let index = 0; index < capacity.allocations.length; index += 1) byHolder.push(0);
-	let total = 0;
-	for (const message of messages) {
-		const bytes = recordBytes(message);
-		total += bytes;
-		const row = rowOf(capacity, message.author);
-		if (row >= 0) byHolder[row] += bytes;
+function findLane(lanes, author) {
+	let lo = 0;
+	let hi = lanes.length - 1;
+	while (lo <= hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		const candidate = lanes[mid][0];
+		if (candidate === author) return mid;
+		if (candidate < author) lo = mid + 1;
+		else hi = mid - 1;
 	}
-	return { total, byHolder };
+	return -lo - 1;
 }
-// The state an operation receives is one this reducer returned, the room's authenticated
-// genesis, or a digest-authenticated import: it is not checked again, only its form.
+function emptyIndex() {
+	return [[], [], [], [], [], [], [], []];
+}
+function indexHas(index, hash) {
+	const bucket = index[hash & 7];
+	let lo = 0;
+	let hi = bucket.length - 1;
+	while (lo <= hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		const current = bucket[mid];
+		if (current === hash) return true;
+		if (current < hash) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return false;
+}
+function insertIntoIndex(index, hash) {
+	const slot = hash & 7;
+	const bucket = index[slot];
+	let at = bucket.length;
+	for (let pos = 0; pos < bucket.length; pos += 1) {
+		if (bucket[pos] >= hash) {
+			at = pos;
+			break;
+		}
+	}
+	const nextBucket = bucket.slice();
+	nextBucket.splice(at, 0, hash);
+	const nextIndex = index.slice();
+	nextIndex[slot] = nextBucket;
+	return nextIndex;
+}
+function removeFromIndex(index, hash) {
+	const slot = hash & 7;
+	const bucket = index[slot];
+	let at = -1;
+	for (let pos = 0; pos < bucket.length; pos += 1) {
+		if (bucket[pos] === hash) {
+			at = pos;
+			break;
+		}
+	}
+	if (at < 0) throw "shipping chat lane index missing hash";
+	const nextBucket = bucket.slice();
+	nextBucket.splice(at, 1);
+	const nextIndex = index.slice();
+	nextIndex[slot] = nextBucket;
+	return nextIndex;
+}
+function appendToChunks(chunks, row) {
+	if (chunks.length === 0) return [[row]];
+	const lastIndex = chunks.length - 1;
+	const last = chunks[lastIndex];
+	const next = chunks.slice();
+	if (last.length < CHUNK_MAX) {
+		const updated = last.slice();
+		updated.push(row);
+		next[lastIndex] = updated;
+	} else {
+		next.push([row]);
+	}
+	return next;
+}
+function removeFromChunks(chunks, chunkIndex, rowIndex) {
+	const chunk = chunks[chunkIndex];
+	const next = chunks.slice();
+	if (chunk.length === 1) {
+		next.splice(chunkIndex, 1);
+		if (chunkIndex > 0 && chunkIndex < next.length) {
+			const left = next[chunkIndex - 1];
+			const right = next[chunkIndex];
+			if (left.length < CHUNK_MIN && right.length < CHUNK_MIN) {
+				const merged = [];
+				for (const item of left) merged.push(item);
+				for (const item of right) merged.push(item);
+				next[chunkIndex - 1] = merged;
+				next.splice(chunkIndex, 1);
+			}
+		}
+		return next;
+	}
+	const updated = chunk.slice();
+	updated.splice(rowIndex, 1);
+	next[chunkIndex] = updated;
+	if (updated.length < CHUNK_MIN) {
+		if (chunkIndex + 1 < next.length && next[chunkIndex + 1].length < CHUNK_MIN) {
+			const right = next[chunkIndex + 1];
+			const merged = [];
+			for (const item of updated) merged.push(item);
+			for (const item of right) merged.push(item);
+			next[chunkIndex] = merged;
+			next.splice(chunkIndex + 1, 1);
+		} else if (chunkIndex > 0 && next[chunkIndex - 1].length < CHUNK_MIN) {
+			const left = next[chunkIndex - 1];
+			const merged = [];
+			for (const item of left) merged.push(item);
+			for (const item of updated) merged.push(item);
+			next[chunkIndex - 1] = merged;
+			next.splice(chunkIndex, 1);
+		}
+	}
+	return next;
+}
 function heldState(value) {
-	if (!exactKeys(value, ["version", "messages", "capacity", "charges"]) || value.version !== 6)
+	if (!exactKeys(value, ["version", "capacity", "charges", "lanes", "seq"]) || value.version !== 6)
 		throw "invalid chat shares state";
 	return value;
 }
-// A working copy of a held state: a new messages array and new charges; the message objects
-// and the share record are kept.
-function working(state) {
-	return {
-		messages: state.messages.slice(),
-		capacity: state.capacity,
-		total: state.charges.total,
-		byHolder: state.charges.byHolder.slice(),
-	};
-}
-function finished(work) {
-	return {
-		version: 6,
-		messages: work.messages,
-		capacity: work.capacity,
-		charges: { total: work.total, byHolder: work.byHolder },
-	};
-}
-// The reclaim rule: while the window is over its budget, a departed member's oldest message
-// leaves (departed bytes are the total less the rows' charges); when there is none, the
-// oldest message of a holder above its guarantee. One always exists while over budget,
-// because the guarantees sum to at most the budget. Each removal moves the charges.
-function reclaim(work) {
-	const rows = work.capacity.allocations;
-	while (work.total > work.capacity.windowBytes) {
-		let held = 0;
-		for (const bytes of work.byHolder) held += bytes;
-		let index = -1;
-		for (let at = 0; at < work.messages.length && index < 0; at += 1) {
-			const row = rowOf(work.capacity, work.messages[at].author);
-			if (work.total > held ? row < 0 : row >= 0 && work.byHolder[row] > rows[row][1]) index = at;
+// Reclaim while over budget: reads lane heads only via a single merge over sorted lanes and
+// sorted share rows. Departed lanes leave first (lowest head seq), then holder lanes above
+// their guarantee (lowest head seq).
+function reclaimLanes(lanes, capacity, total) {
+	const allocs = capacity.allocations;
+	let currentTotal = total;
+	while (currentTotal > capacity.windowBytes) {
+		let depIdx = -1;
+		let depSeq = MAX_SAFE + 1;
+		let surIdx = -1;
+		let surSeq = MAX_SAFE + 1;
+		let allocIdx = 0;
+		for (let laneIdx = 0; laneIdx < lanes.length; laneIdx += 1) {
+			const lane = lanes[laneIdx];
+			const author = lane[0];
+			while (allocIdx < allocs.length && allocs[allocIdx][0] < author) allocIdx += 1;
+			const headSeq = lane[2][0][0][3];
+			if (allocIdx < allocs.length && allocs[allocIdx][0] === author) {
+				if (lane[1] > allocs[allocIdx][1] && headSeq < surSeq) {
+					surSeq = headSeq;
+					surIdx = laneIdx;
+				}
+			} else if (headSeq < depSeq) {
+				depSeq = headSeq;
+				depIdx = laneIdx;
+			}
 		}
-		if (index < 0) throw "shipping chat window cannot fit";
-		const removed = work.messages.splice(index, 1)[0];
-		const bytes = recordBytes(removed);
-		const row = rowOf(work.capacity, removed.author);
-		work.total -= bytes;
-		if (row >= 0) work.byHolder[row] -= bytes;
+		const victimIdx = depIdx >= 0 ? depIdx : surIdx;
+		if (victimIdx < 0) throw "shipping chat window cannot fit";
+		const victim = lanes[victimIdx];
+		const removed = victim[2][0][0];
+		const bytes = flatRecordBytes(removed[0], removed[1], removed[2]);
+		currentTotal -= bytes;
+		const nextCharge = victim[1] - bytes;
+		const nextRows = removeFromChunks(victim[2], 0, 0);
+		if (nextRows.length === 0) {
+			lanes.splice(victimIdx, 1);
+		} else {
+			lanes[victimIdx] = [victim[0], nextCharge, nextRows, removeFromIndex(victim[3], hashId(removed[0]))];
+		}
 	}
+	return currentTotal;
 }
-// The full check of a state an operation brings (an inherited state): every message, unique
-// identities, the share record, the budget, and its charges recomputed and compared.
+// Full validation of an untrusted state (migrationRecord argument): checks every lane,
+// chunk, merge invariant, row, exact flat per-row byte charge, global seq uniqueness,
+// and recomputed hash buckets.
 function captureState(value) {
 	if (
-		!exactKeys(value, ["version", "messages", "capacity", "charges"]) ||
+		!exactKeys(value, ["version", "capacity", "charges", "lanes", "seq"]) ||
 		value.version !== 6 ||
-		!denseArray(value.messages) ||
-		!exactKeys(value.charges, ["total", "byHolder"]) ||
-		!denseArray(value.charges.byHolder)
+		!exactKeys(value.charges, ["total"]) ||
+		!wholeNumber(value.charges.total, 32768) ||
+		!denseArray(value.lanes) ||
+		!wholeNumber(value.seq, MAX_SAFE) ||
+		value.seq < 1
 	)
 		throw "invalid chat shares state";
 	const capacity = captureCapacity(value.capacity);
-	const messages = [];
-	const seen = {};
-	for (const row of value.messages) {
-		const message = captureMessage(row);
-		const key = message.author + "\u0000" + message.clientOperationId;
-		if (seen[key] === true) throw "shipping chat window identities repeat";
-		seen[key] = true;
-		messages.push(message);
+	const stateSeq = value.seq === 0 ? 0 : value.seq;
+	const lanes = [];
+	const seenSeq = {};
+	let previousAuthor = "";
+	let total = 0;
+	for (const rawLane of value.lanes) {
+		if (
+			!denseArray(rawLane) ||
+			rawLane.length !== 4 ||
+			typeof rawLane[0] !== "string" ||
+			!/^[0-9a-f]{64}$/.test(rawLane[0]) ||
+			rawLane[0] <= previousAuthor ||
+			!wholeNumber(rawLane[1], 32768) ||
+			rawLane[1] < 1 ||
+			!denseArray(rawLane[2]) ||
+			rawLane[2].length === 0 ||
+			!denseArray(rawLane[3]) ||
+			rawLane[3].length !== BUCKET_COUNT
+		)
+			throw "invalid chat shares lane";
+		const author = rawLane[0];
+		previousAuthor = author;
+		const seenId = {};
+		const chunks = [];
+		let expectedIndex = emptyIndex();
+		let laneCharge = 0;
+		let previousSeq = 0;
+		let previousChunkLen = CHUNK_MAX;
+		for (const rawChunk of rawLane[2]) {
+			if (!denseArray(rawChunk) || rawChunk.length === 0 || rawChunk.length > CHUNK_MAX)
+				throw "invalid chat shares chunk";
+			if (previousChunkLen < CHUNK_MIN && rawChunk.length < CHUNK_MIN)
+				throw "invalid chat shares chunk merge invariant";
+			previousChunkLen = rawChunk.length;
+			const chunk = [];
+			for (const rawRow of rawChunk) {
+				if (
+					!denseArray(rawRow) ||
+					rawRow.length !== 4 ||
+					typeof rawRow[0] !== "string" ||
+					!/^[A-Za-z0-9._:-]{1,128}$/.test(rawRow[0]) ||
+					!wholeNumber(rawRow[1], MAX_SAFE) ||
+					typeof rawRow[2] !== "string" ||
+					rawRow[2].length === 0 ||
+					rawRow[2].charCodeAt(0) === 0xfeff ||
+					!wholeNumber(rawRow[3], MAX_SAFE) ||
+					rawRow[3] < 1 ||
+					rawRow[3] >= stateSeq ||
+					rawRow[3] <= previousSeq
+				)
+					throw "invalid shipping chat message";
+				const id = rawRow[0];
+				const displayTimeMs = rawRow[1] === 0 ? 0 : rawRow[1];
+				const text = rawRow[2];
+				const rowSeq = rawRow[3] === 0 ? 0 : rawRow[3];
+				if (seenId[id] === true) throw "shipping chat window identities repeat";
+				seenId[id] = true;
+				const seqKey = "" + rowSeq;
+				if (seenSeq[seqKey] === true) throw "shipping chat sequence repeats";
+				seenSeq[seqKey] = true;
+				previousSeq = rowSeq;
+				laneCharge += flatRecordBytes(id, displayTimeMs, text);
+				expectedIndex = insertIntoIndex(expectedIndex, hashId(id));
+				chunk.push(negativeZero(rawRow[1]) || negativeZero(rawRow[3]) ? [id, displayTimeMs, text, rowSeq] : rawRow);
+			}
+			chunks.push(chunk);
+		}
+		if (laneCharge !== rawLane[1]) throw "shipping chat window charges differ";
+		let slot = 0;
+		for (const rawBucket of rawLane[3]) {
+			const expectedBucket = expectedIndex[slot];
+			if (!denseArray(rawBucket) || rawBucket.length !== expectedBucket.length)
+				throw "shipping chat lane index differs";
+			let pos = 0;
+			for (const entry of rawBucket) {
+				if (entry !== expectedBucket[pos] || negativeZero(entry)) throw "shipping chat lane index differs";
+				pos += 1;
+			}
+			slot += 1;
+		}
+		total += laneCharge;
+		lanes.push([author, laneCharge, chunks, expectedIndex]);
 	}
-	const charges = windowCharges(messages, capacity);
-	if (charges.total > capacity.windowBytes) throw "shipping chat window exceeds its budget";
-	if (value.charges.total !== charges.total || value.charges.byHolder.length !== charges.byHolder.length)
-		throw "shipping chat window charges differ";
-	for (let index = 0; index < charges.byHolder.length; index += 1)
-		if (value.charges.byHolder[index] !== charges.byHolder[index]) throw "shipping chat window charges differ";
-	return { version: 6, messages, capacity, charges };
+	if (total > capacity.windowBytes) throw "shipping chat window exceeds its budget";
+	if (value.charges.total !== total) throw "shipping chat window charges differ";
+	return { version: 6, capacity, charges: { total }, lanes, seq: stateSeq };
 }
 function capacityAllocationReducer(input) {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "capacity", "epoch", "aclDigest"]) ||
 		operation.action !== "capacityAllocation" ||
-		!wholeNumber(operation.epoch, 9007199254740991) ||
+		!wholeNumber(operation.epoch, MAX_SAFE) ||
 		typeof operation.aclDigest !== "string" ||
 		!/^[0-9a-f]{64}$/.test(operation.aclDigest)
 	)
@@ -269,24 +448,18 @@ function capacityAllocationReducer(input) {
 	const capacity = captureCapacity(operation.capacity);
 	if (capacity.basisObjectId !== state.capacity.basisObjectId) throw "chat share basis is immutable";
 	if (capacity.allowanceBytes !== state.capacity.allowanceBytes) throw "chat share allowance is immutable";
-	// The charges move to the new rows: a kept row keeps its author's bytes; a new row's author
-	// has bytes in the window only when departed bytes exist, and then they are summed once.
-	const work = working(state);
-	let held = 0;
-	for (const bytes of work.byHolder) held += bytes;
-	const byHolder = [];
-	for (const row of capacity.allocations) {
-		const prior = rowOf(state.capacity, row[0]);
-		const slot = byHolder.length;
-		byHolder[slot] = prior >= 0 ? state.charges.byHolder[prior] : 0;
-		if (prior < 0 && work.total > held)
-			for (const message of work.messages) if (message.author === row[0]) byHolder[slot] += recordBytes(message);
+	if (state.charges.total <= capacity.windowBytes) {
+		return {
+			state: { version: 6, capacity, charges: state.charges, lanes: state.lanes, seq: state.seq },
+			output: null,
+		};
 	}
-	work.capacity = capacity;
-	work.byHolder = byHolder;
-	// New rows can shrink the budget: reclaim applies, departed members first.
-	reclaim(work);
-	return { state: finished(work), output: null };
+	const lanes = state.lanes.slice();
+	const total = reclaimLanes(lanes, capacity, state.charges.total);
+	return {
+		state: { version: 6, capacity, charges: { total }, lanes, seq: state.seq },
+		output: null,
+	};
 }
 function migrationRecordReducer(input) {
 	const operation = input.operation,
@@ -306,8 +479,7 @@ function migrationRecordReducer(input) {
 	)
 		throw "invalid chat inherited state";
 	const state = heldState(input.state);
-	if (state.messages.length !== 0) throw "chat inherited state requires empty target prefix";
-	// The inherited state is an operation argument, not a held state: it is checked in full.
+	if (state.lanes.length !== 0) throw "chat inherited state requires empty target prefix";
 	return { state: captureState(record.applicationState), output: null };
 }
 function migrationActivationReducer(input) {
@@ -315,7 +487,6 @@ function migrationActivationReducer(input) {
 		throw "invalid chat migration activation";
 	return { state: heldState(input.state), output: null };
 }
-
 function messageReducer(input) {
 	const operation = input.operation,
 		context = input.executionContext;
@@ -332,32 +503,71 @@ function messageReducer(input) {
 		text: operation.text,
 	});
 	const state = heldState(input.state);
-	let index = 0;
-	for (const prior of state.messages) {
-		if (prior.clientOperationId === message.clientOperationId && prior.author === message.author) {
-			if (prior.displayTimeMs !== message.displayTimeMs || prior.text !== message.text)
-				throw "shipping chat identity conflicts";
-			// An exact retry refreshes its message: it becomes the newest. The charges stay.
-			const refreshed = state.messages.slice();
-			refreshed.splice(index, 1);
-			refreshed.push(prior);
-			return {
-				output: message,
-				state: { version: 6, messages: refreshed, capacity: state.capacity, charges: state.charges },
-			};
+	if (state.seq >= MAX_SAFE) throw "shipping chat sequence exhausted";
+	const hash = hashId(message.clientOperationId);
+	const lanePos = findLane(state.lanes, message.author);
+	if (lanePos >= 0) {
+		const lane = state.lanes[lanePos];
+		if (indexHas(lane[3], hash)) {
+			const chunks = lane[2];
+			for (let ci = 0; ci < chunks.length; ci += 1) {
+				const chunk = chunks[ci];
+				for (let ri = 0; ri < chunk.length; ri += 1) {
+					const prior = chunk[ri];
+					if (prior[0] === message.clientOperationId) {
+						if (prior[1] !== message.displayTimeMs || prior[2] !== message.text)
+							throw "shipping chat identity conflicts";
+						const refreshed = appendToChunks(removeFromChunks(chunks, ci, ri), [
+							prior[0],
+							prior[1],
+							prior[2],
+							state.seq,
+						]);
+						const nextLanes = state.lanes.slice();
+						nextLanes[lanePos] = [lane[0], lane[1], refreshed, lane[3]];
+						return {
+							output: message,
+							state: {
+								version: 6,
+								capacity: state.capacity,
+								charges: state.charges,
+								lanes: nextLanes,
+								seq: state.seq + 1,
+							},
+						};
+					}
+				}
+			}
 		}
-		index += 1;
 	}
-	const row = rowOf(state.capacity, message.author);
-	if (row < 0) throw "shipping chat author has no share";
-	const bytes = recordBytes(message);
+	if (rowOf(state.capacity, message.author) < 0) throw "shipping chat author has no share";
+	const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
 	if (bytes > state.capacity.allowanceBytes) throw "shipping chat message exceeds the allowance";
-	const work = working(state);
-	work.messages.push(message);
-	work.total += bytes;
-	work.byHolder[row] += bytes;
-	reclaim(work);
-	return { output: message, state: finished(work) };
+	const row = [message.clientOperationId, message.displayTimeMs, message.text, state.seq];
+	const nextLanes = state.lanes.slice();
+	if (lanePos >= 0) {
+		const lane = nextLanes[lanePos];
+		nextLanes[lanePos] = [
+			lane[0],
+			lane[1] + bytes,
+			appendToChunks(lane[2], row),
+			insertIntoIndex(lane[3], hash),
+		];
+	} else {
+		const insertAt = -lanePos - 1;
+		nextLanes.splice(insertAt, 0, [message.author, bytes, [[row]], insertIntoIndex(emptyIndex(), hash)]);
+	}
+	const total = reclaimLanes(nextLanes, state.capacity, state.charges.total + bytes);
+	return {
+		output: message,
+		state: {
+			version: 6,
+			capacity: state.capacity,
+			charges: { total },
+			lanes: nextLanes,
+			seq: state.seq + 1,
+		},
+	};
 }
 function applicationBatchReducer(input) {
 	const operation = input.operation;
@@ -377,14 +587,13 @@ function applicationBatchReducer(input) {
 	for (const entry of operation.batch.entries) {
 		if (
 			!exactKeys(entry, ["logicalTime", "operation"]) ||
-			!wholeNumber(entry.logicalTime, 9007199254740991) ||
+			!wholeNumber(entry.logicalTime, MAX_SAFE) ||
 			entry.logicalTime <= prior ||
 			entry.operation === null ||
 			typeof entry.operation !== "object"
 		)
 			throw "invalid shipping chat batch entry";
 		prior = entry.logicalTime;
-		// A batch carries messages and share updates (both batchable), in order.
 		const child = { state, operation: entry.operation, executionContext: input.executionContext };
 		const result =
 			entry.operation.action === "capacityAllocation" ? capacityAllocationReducer(child) : messageReducer(child);

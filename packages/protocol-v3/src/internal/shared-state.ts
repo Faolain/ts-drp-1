@@ -22,6 +22,8 @@
  */
 
 interface Metrics {
+	readonly id: number;
+	readonly minId: number;
 	readonly bytes: number;
 	readonly items: number;
 	readonly height: number;
@@ -32,9 +34,10 @@ const MAX_BYTES = 256 * 1024 * 1024;
 const MAX_ITEMS = 1_000_000;
 const MAX_DEPTH = 128;
 
+let nextBrandId = 1;
 const adopted = new WeakMap<object, Metrics>();
-const PRIMITIVE: Metrics = Object.freeze({ bytes: 1, items: 1, height: 0 });
-const FLOAT: Metrics = Object.freeze({ bytes: 9, items: 1, height: 0 });
+const PRIMITIVE: Metrics = Object.freeze({ id: 0, minId: 0, bytes: 1, items: 1, height: 0 });
+const FLOAT: Metrics = Object.freeze({ id: 0, minId: 0, bytes: 9, items: 1, height: 0 });
 
 /** Thrown for a value outside the plain-data canonical domain or its limits. */
 class SharedStateRefusal extends TypeError {}
@@ -133,6 +136,7 @@ interface Occurrence {
 	readonly parent: Record<string, unknown> | unknown[];
 	readonly key: string | number;
 	readonly node: object;
+	readonly metrics: Metrics;
 }
 
 interface Adoption {
@@ -152,7 +156,8 @@ function adoptValue(
 ): { value: unknown; metrics: Metrics } {
 	if (depth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
 	if (value === null || value === true || value === false) return { value, metrics: PRIMITIVE };
-	if (typeof value === "string") return { value, metrics: { bytes: stringBytes(value), items: 1, height: 0 } };
+	if (typeof value === "string")
+		return { value, metrics: { id: 0, minId: 0, bytes: stringBytes(value), items: 1, height: 0 } };
 	if (typeof value === "number") {
 		if (!Number.isFinite(value)) throw new SharedStateRefusal("NaN and Infinity are outside the canonical domain");
 		const normalized = value === 0 ? 0 : value;
@@ -160,14 +165,14 @@ function adoptValue(
 		if (!Number.isSafeInteger(normalized))
 			throw new SharedStateRefusal("integer must be within JavaScript's safe range");
 		const zigZag = normalized >= 0 ? normalized * 2 : -normalized * 2 - 1;
-		return { value: normalized, metrics: { bytes: 1 + varUintWidth(zigZag), items: 1, height: 0 } };
+		return { value: normalized, metrics: { id: 0, minId: 0, bytes: 1 + varUintWidth(zigZag), items: 1, height: 0 } };
 	}
 	if (typeof value !== "object") throw new SharedStateRefusal(`${typeof value} is outside the canonical domain`);
 	const known = adopted.get(value);
 	if (known !== undefined) {
 		// Its deepest value lies `height` levels below it, where the clone's encoder would check the depth.
 		if (depth + known.height > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
-		if (parent !== undefined) state.kept.push({ parent, key, node: value });
+		if (parent !== undefined) state.kept.push({ parent, key, node: value, metrics: known });
 		return { value, metrics: known };
 	}
 	if (state.active.has(value)) throw new SharedStateRefusal("cyclic values are outside the canonical domain");
@@ -180,7 +185,8 @@ function adoptValue(
 			const copy: unknown[] = new Array<unknown>(length);
 			let bytes = 1 + varUintWidth(length),
 				items = 1 + length,
-				height = 0;
+				height = 0,
+				minId = Infinity;
 			for (let index = 0; index < length; index++) {
 				if (!Object.hasOwn(value, index))
 					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
@@ -189,8 +195,11 @@ function adoptValue(
 				bytes += child.metrics.bytes;
 				items += child.metrics.items;
 				if (child.metrics.height + 1 > height) height = child.metrics.height + 1;
+				if (child.metrics.minId > 0 && child.metrics.minId < minId) minId = child.metrics.minId;
 			}
-			return { value: brand(copy, { bytes, items, height }, state), metrics: { bytes, items, height } };
+			const id = nextBrandId++;
+			const metrics: Metrics = { id, minId: minId < id ? minId : id, bytes, items, height };
+			return { value: brand(copy, metrics, state), metrics };
 		}
 		const prototype: unknown = Object.getPrototypeOf(value);
 		if (prototype !== Object.prototype && prototype !== null) {
@@ -215,16 +224,20 @@ function adoptValue(
 		const copy = Object.create(null) as Record<string, unknown>;
 		let bytes = 1 + varUintWidth(entries.length),
 			items = 1 + 2 * entries.length,
-			height = 0;
+			height = 0,
+			minId = Infinity;
 		for (const entry of entries) {
 			const child = adoptValue(entry.value, depth + 1, state, copy, entry.key);
 			copy[entry.key] = child.value;
 			bytes += entry.bytes.byteLength + child.metrics.bytes;
 			items += 1 + child.metrics.items;
 			if (child.metrics.height + 1 > height) height = child.metrics.height + 1;
+			if (child.metrics.minId > 0 && child.metrics.minId < minId) minId = child.metrics.minId;
 		}
 		if (entries.length > 0 && height === 0) height = 1;
-		return { value: brand(copy, { bytes, items, height }, state), metrics: { bytes, items, height } };
+		const id = nextBrandId++;
+		const metrics: Metrics = { id, minId: minId < id ? minId : id, bytes, items, height };
+		return { value: brand(copy, metrics, state), metrics };
 	} finally {
 		state.active.delete(value);
 	}
@@ -245,18 +258,42 @@ function brand<T extends object>(node: T, metrics: Metrics, state: Adoption): T 
  */
 function copyAdopted(node: object, state: Adoption): object {
 	const metrics = metricsOf(node);
+	let minId = Infinity;
 	if (Array.isArray(node)) {
-		const copy = node.map((child: unknown) =>
-			child !== null && typeof child === "object" ? copyAdopted(child, state) : child
+		const copy = node.map((child: unknown) => {
+			if (child !== null && typeof child === "object") {
+				const cloned = copyAdopted(child, state);
+				const childMin = metricsOf(cloned).minId;
+				if (childMin < minId) minId = childMin;
+				return cloned;
+			}
+			return child;
+		});
+		const id = nextBrandId++;
+		return brand(
+			copy,
+			{ id, minId: minId < id ? minId : id, bytes: metrics.bytes, items: metrics.items, height: metrics.height },
+			state
 		);
-		return brand(copy, metrics, state);
 	}
 	const copy = Object.create(null) as Record<string, unknown>;
 	for (const key of Object.keys(node)) {
 		const child = (node as Record<string, unknown>)[key];
-		copy[key] = child !== null && typeof child === "object" ? copyAdopted(child, state) : child;
+		if (child !== null && typeof child === "object") {
+			const cloned = copyAdopted(child, state);
+			const childMin = metricsOf(cloned).minId;
+			if (childMin < minId) minId = childMin;
+			copy[key] = cloned;
+		} else {
+			copy[key] = child;
+		}
 	}
-	return brand(copy, metrics, state);
+	const id = nextBrandId++;
+	return brand(
+		copy,
+		{ id, minId: minId < id ? minId : id, bytes: metrics.bytes, items: metrics.items, height: metrics.height },
+		state
+	);
 }
 
 /**
@@ -282,23 +319,52 @@ function childrenOf(node: object): unknown[] {
 function separateKept(state: Adoption): void {
 	if (state.kept.length < 2) return;
 	const seen = new Set<object>();
+	const seenEntries: { readonly node: object; readonly metrics: Metrics }[] = [];
 	const replace = new Set<Occurrence>();
+	const targets: { readonly id: number; readonly height: number }[] = [];
 	let shortest = Infinity;
 	for (const occurrence of state.kept) {
 		if (seen.has(occurrence.node)) replace.add(occurrence);
-		else seen.add(occurrence.node);
-		const height = metricsOf(occurrence.node).height;
-		if (height < shortest) shortest = height;
+		else {
+			seen.add(occurrence.node);
+			const m = occurrence.metrics;
+			seenEntries.push({ node: occurrence.node, metrics: m });
+			targets.push({ id: m.id, height: m.height });
+			if (m.height < shortest) shortest = m.height;
+		}
 	}
+	// Sound interval pruning: every strict descendant `t` of an immutable branded node `n` was branded strictly before
+	// `n` and has strictly smaller height, so `n.minId <= t.id < n.id` and `t.height < n.height`. Sorting `targets` by
+	// `id` lets us skip any kept subtree whose `[minId, id)` interval contains no target of smaller height in O(log K).
+	targets.sort((left, right) => left.id - right.id);
+	const mayContainTarget = (metrics: Metrics): boolean => {
+		if (metrics.height <= shortest || metrics.minId >= metrics.id) return false;
+		let lo = 0;
+		let hi = targets.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if ((targets[mid] as { readonly id: number }).id < metrics.minId) lo = mid + 1;
+			else hi = mid;
+		}
+		for (let pos = lo; pos < targets.length; pos += 1) {
+			const target = targets[pos] as { readonly id: number; readonly height: number };
+			if (target.id >= metrics.id) return false;
+			if (target.height < metrics.height) return true;
+		}
+		return false;
+	};
 	const inside = new Set<object>();
 	const search = (node: object): void => {
 		for (const child of childrenOf(node)) {
 			if (child === null || typeof child !== "object") continue;
 			if (seen.has(child)) inside.add(child);
-			if (metricsOf(child).height > shortest) search(child);
+			const childMetrics = metricsOf(child);
+			if (mayContainTarget(childMetrics)) search(child);
 		}
 	};
-	for (const node of seen) if (metricsOf(node).height > shortest) search(node);
+	for (const entry of seenEntries) {
+		if (mayContainTarget(entry.metrics)) search(entry.node);
+	}
 	for (const occurrence of state.kept) if (inside.has(occurrence.node)) replace.add(occurrence);
 	for (const occurrence of replace) {
 		(occurrence.parent as Record<string | number, unknown>)[occurrence.key] = copyAdopted(occurrence.node, state);

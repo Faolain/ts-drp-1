@@ -36,17 +36,17 @@ import type { ShippingChatResourceBoundBases } from "./v3-chat-window.js";
 
 export const SHIPPING_CHAT_SHARES_ARTIFACT_ID = "v3-shipping-chat.v5" as const;
 /**
- * Row 183: `v3-shipping-chat.v6` (examples/chat/shares-v6-blueprint) keeps v5's rules under the shared-state runtime
- * profile, so the library shares the held state between operations. New rooms sign it. Its state is version 6: the
- * version-5 fields plus the window's charges (`charges.total`, `charges.byHolder` aligned with the share rows), which
- * its reducer moves by each operation's delta instead of recomputing them (row 183 amendment); its share record is
- * version 3, whose budget also reserves the charges at their widest.
+ * Row 183 / Vertical Slice H (rows 321-324): `v3-shipping-chat.v6` (examples/chat/shares-v6-blueprint) keeps v5's
+ * exact product semantics under the shared-state runtime profile using per-author chunked lanes (`lanes`, `seq`,
+ * `charges: { total }`) so per-move fold, adoption, continuation, and admission stay O(1) in the window size.
+ * Locked owner byte-budget condition: every row continues to be charged its exact flat canonical record bytes
+ * (including the hoisted 64-byte author field and key), and its share record is version 3.
  */
 export const SHIPPING_CHAT_SHARED_ARTIFACT_ID = "v3-shipping-chat.v6" as const;
 /** The most share holders a room has at once (the owner's N_max); the allowance is sized for it. */
 export const SHIPPING_CHAT_SHARE_HOLDERS = 16;
 
-/** The shares state versions: 5 (artifact v5) and 6 (artifact v6, which carries the window's charges). */
+/** The shares state versions: 5 (artifact v5) and 6 (artifact v6, per-author chunked lanes). */
 export type ShippingChatSharesStateVersion = 5 | 6;
 /**
  * The share record version of each state version: 2 for state 5, 3 for state 6.
@@ -68,18 +68,47 @@ export interface ShippingChatShares {
 	/** At most 16 rows, sorted by author; the guarantees are the equal split of `windowBytes`. */
 	readonly allocations: readonly ShippingChatShareRow[];
 }
-/** Version 6: the canonical bytes of every message record, and of each share row's author (aligned with the rows). */
+/** Version 6: exact sum of flat per-row canonical message record bytes across all lanes. */
 export interface ShippingChatSharesCharges {
 	readonly total: number;
-	readonly byHolder: readonly number[];
+	/** Present only on legacy flat v6 records. */
+	readonly byHolder?: readonly number[];
+}
+/** Version 6 row tuple inside a chunk: `[clientOperationId, displayTimeMs, text, seq]`. */
+export type ShippingChatLaneRow = readonly [
+	clientOperationId: string,
+	displayTimeMs: number,
+	text: string,
+	seq: number,
+];
+/** Version 6 chunk: 1..16 rows in ascending `seq` order. */
+export type ShippingChatLaneChunk = readonly ShippingChatLaneRow[];
+/** Version 6 per-author lane: `[author, charge, rows, index]`. */
+export type ShippingChatLane = readonly [
+	author: string,
+	charge: number,
+	rows: readonly ShippingChatLaneChunk[],
+	index: readonly (readonly number[])[],
+];
+/** Pure canonical wire shape of a version-6 lanes state (no extra properties). */
+export interface ShippingChatSharesV6Wire {
+	readonly version: 6;
+	readonly capacity: ShippingChatShares;
+	readonly charges: Readonly<{ total: number }>;
+	readonly lanes: readonly ShippingChatLane[];
+	readonly seq: number;
 }
 export interface ShippingChatSharesState {
 	readonly version: ShippingChatSharesStateVersion;
-	/** The window, in application order (oldest first); identities are unique. */
+	/** The window, in application order (oldest first); identities are unique (lazily materialized for v6 lanes). */
 	readonly messages: readonly ShippingChatMessage[];
 	readonly capacity: ShippingChatShares;
 	/** Version 6 only. */
 	readonly charges?: ShippingChatSharesCharges;
+	/** Version 6 only: per-author chunked lanes sorted by author. */
+	readonly lanes?: readonly ShippingChatLane[];
+	/** Version 6 only: next sequence number to assign. */
+	readonly seq?: number;
 }
 // A type alias (not an interface), so an update passes as a room operation record as it is.
 export type ShippingChatShareUpdate = Readonly<{
@@ -145,8 +174,7 @@ function objectId(value: unknown): string {
 const identityOf = (message: Readonly<{ author: string; clientOperationId: string }>): string =>
 	`${message.author}\u0000${message.clientOperationId}`;
 const recordBytes = (message: ShippingChatMessage): number => canonicalWidth(message);
-const sameValue = (left: unknown, right: unknown): boolean =>
-	canonicalValuesEqual(left, right);
+const sameValue = (left: unknown, right: unknown): boolean => canonicalValuesEqual(left, right);
 
 // The window budget depends only on the basis and the row count; cached per (count, basis).
 const budgets = new Map<string, number>();
@@ -286,8 +314,280 @@ function captureSharesMessage(value: unknown): ShippingChatMessage {
 
 const STATE_KEYS = Object.freeze({
 	5: Object.freeze(["version", "messages", "capacity"]),
-	6: Object.freeze(["version", "messages", "capacity", "charges"]),
+	6: Object.freeze(["version", "capacity", "charges", "lanes", "seq"]),
 });
+const CHUNK_MAX = 16;
+const CHUNK_MIN = 8;
+const BUCKET_COUNT = 8;
+const MAX_SAFE = 9_007_199_254_740_991;
+
+/**
+ * Deterministic 32-bit FNV-1a hash of a `clientOperationId` (matches `shares-v6-blueprint/blueprint.ts`).
+ * @param id - Client operation id.
+ * @returns Unsigned 32-bit hash.
+ */
+function hashId(id: string): number {
+	let hash = 2166136261;
+	for (let index = 0; index < id.length; index += 1) {
+		hash ^= id.charCodeAt(index);
+		hash = Math.imul(hash, 16777619) >>> 0;
+	}
+	return hash;
+}
+function varintBytes(value: number): number {
+	let bytes = 1;
+	let rest = value;
+	while (rest >= 128) {
+		rest = Math.floor(rest / 128);
+		bytes += 1;
+	}
+	return bytes;
+}
+function utf8Bytes(text: string): number {
+	let bytes = 0;
+	for (let index = 0; index < text.length; index += 1) {
+		const unit = text.charCodeAt(index);
+		if (unit < 0x80) bytes += 1;
+		else if (unit < 0x800) bytes += 2;
+		else if (unit >= 0xd800 && unit <= 0xdbff) {
+			const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+			if (next < 0xdc00 || next > 0xdfff) throw new TypeError("Chat shares text has an unpaired surrogate");
+			bytes += 4;
+			index += 1;
+		} else if (unit >= 0xdc00 && unit <= 0xdfff) throw new TypeError("Chat shares text has an unpaired surrogate");
+		else bytes += 3;
+	}
+	return bytes;
+}
+/**
+ * Locked owner byte-budget condition: exact canonical byte length of one flat message record
+ * (`{ author, clientOperationId, displayTimeMs, text }`), including the hoisted 64-byte author field and key.
+ * @param clientOperationId - Client operation id.
+ * @param displayTimeMs - Display timestamp.
+ * @param text - Message text.
+ * @returns Exact flat canonical record bytes.
+ */
+function flatRecordBytes(clientOperationId: string, displayTimeMs: number, text: string): number {
+	const id = utf8Bytes(clientOperationId);
+	const body = utf8Bytes(text);
+	return 119 + varintBytes(id) + id + varintBytes(displayTimeMs * 2) + varintBytes(body) + body;
+}
+function intWireBytes(value: number): number {
+	return 1 + varintBytes(value * 2);
+}
+function findLane(lanes: readonly ShippingChatLane[], author: string): number {
+	let lo = 0;
+	let hi = lanes.length - 1;
+	while (lo <= hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		const candidate = (lanes[mid] as ShippingChatLane)[0];
+		if (candidate === author) return mid;
+		if (candidate < author) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return -lo - 1;
+}
+const EMPTY_BUCKET: readonly number[] = Object.freeze([]);
+const EMPTY_INDEX: readonly (readonly number[])[] = Object.freeze([
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+	EMPTY_BUCKET,
+]);
+function indexHas(index: readonly (readonly number[])[], hash: number): boolean {
+	const bucket = index[hash & 7] as readonly number[];
+	let lo = 0;
+	let hi = bucket.length - 1;
+	while (lo <= hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		const current = bucket[mid] as number;
+		if (current === hash) return true;
+		if (current < hash) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return false;
+}
+function countHashInBucket(bucket: readonly number[], hash: number): number {
+	let lo = 0;
+	let hi = bucket.length;
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		if ((bucket[mid] as number) < hash) lo = mid + 1;
+		else hi = mid;
+	}
+	let count = 0;
+	while (lo + count < bucket.length && bucket[lo + count] === hash) count += 1;
+	return count;
+}
+function insertIntoIndex(index: readonly (readonly number[])[], hash: number): readonly (readonly number[])[] {
+	const slot = hash & 7;
+	const bucket = index[slot] as readonly number[];
+	let at = bucket.length;
+	for (let pos = 0; pos < bucket.length; pos += 1) {
+		if ((bucket[pos] as number) >= hash) {
+			at = pos;
+			break;
+		}
+	}
+	const nextBucket = [...bucket];
+	nextBucket.splice(at, 0, hash);
+	const nextIndex = [...index];
+	nextIndex[slot] = Object.freeze(nextBucket);
+	return Object.freeze(nextIndex);
+}
+function removeFromIndex(index: readonly (readonly number[])[], hash: number): readonly (readonly number[])[] {
+	const slot = hash & 7;
+	const bucket = index[slot] as readonly number[];
+	const at = bucket.indexOf(hash);
+	if (at < 0) throw new TypeError("Chat shares lane index missing hash");
+	const nextBucket = [...bucket];
+	nextBucket.splice(at, 1);
+	const nextIndex = [...index];
+	nextIndex[slot] = nextBucket.length === 0 ? EMPTY_BUCKET : Object.freeze(nextBucket);
+	return Object.freeze(nextIndex);
+}
+function appendToChunks(
+	chunks: readonly ShippingChatLaneChunk[],
+	row: ShippingChatLaneRow
+): readonly ShippingChatLaneChunk[] {
+	if (chunks.length === 0) return Object.freeze([Object.freeze([row])]);
+	const lastIndex = chunks.length - 1;
+	const last = chunks[lastIndex] as ShippingChatLaneChunk;
+	const next = [...chunks];
+	if (last.length < CHUNK_MAX) {
+		next[lastIndex] = Object.freeze([...last, row]);
+	} else {
+		next.push(Object.freeze([row]));
+	}
+	return Object.freeze(next);
+}
+function removeFromChunks(
+	chunks: readonly ShippingChatLaneChunk[],
+	chunkIndex: number,
+	rowIndex: number
+): readonly ShippingChatLaneChunk[] {
+	const chunk = chunks[chunkIndex] as ShippingChatLaneChunk;
+	const next = [...chunks];
+	if (chunk.length === 1) {
+		next.splice(chunkIndex, 1);
+		if (chunkIndex > 0 && chunkIndex < next.length) {
+			const left = next[chunkIndex - 1] as ShippingChatLaneChunk;
+			const right = next[chunkIndex] as ShippingChatLaneChunk;
+			if (left.length < CHUNK_MIN && right.length < CHUNK_MIN) {
+				next[chunkIndex - 1] = Object.freeze([...left, ...right]);
+				next.splice(chunkIndex, 1);
+			}
+		}
+		return Object.freeze(next);
+	}
+	const updated = [...chunk];
+	updated.splice(rowIndex, 1);
+	const frozenUpdated = Object.freeze(updated);
+	next[chunkIndex] = frozenUpdated;
+	if (frozenUpdated.length < CHUNK_MIN) {
+		const right = next[chunkIndex + 1];
+		const left = chunkIndex > 0 ? next[chunkIndex - 1] : undefined;
+		if (right !== undefined && right.length < CHUNK_MIN) {
+			next[chunkIndex] = Object.freeze([...frozenUpdated, ...right]);
+			next.splice(chunkIndex + 1, 1);
+		} else if (left !== undefined && left.length < CHUNK_MIN) {
+			next[chunkIndex - 1] = Object.freeze([...left, ...frozenUpdated]);
+			next.splice(chunkIndex, 1);
+		}
+	}
+	return Object.freeze(next);
+}
+
+const mergedMessagesCache = new WeakMap<readonly ShippingChatLane[], readonly ShippingChatMessage[]>();
+/**
+ * Merges per-author lanes into application (`seq`) order, memoized per frozen lanes array.
+ * Only called lazily when a caller reads `.messages` (never on `fold` or `reserve`).
+ * @param lanes - Frozen per-author lanes.
+ * @returns Frozen messages in `seq` order.
+ */
+function mergeLanesMessages(lanes: readonly ShippingChatLane[]): readonly ShippingChatMessage[] {
+	const cached = mergedMessagesCache.get(lanes);
+	if (cached !== undefined) return cached;
+	if (lanes.length === 0) {
+		const empty = Object.freeze([] as ShippingChatMessage[]);
+		mergedMessagesCache.set(lanes, empty);
+		return empty;
+	}
+	const entries: { readonly seq: number; readonly message: ShippingChatMessage }[] = [];
+	for (const lane of lanes) {
+		const author = lane[0];
+		for (const chunk of lane[2]) {
+			for (const row of chunk) {
+				entries.push({
+					seq: row[3],
+					message: Object.freeze({
+						author,
+						clientOperationId: row[0],
+						displayTimeMs: row[1],
+						text: row[2],
+					}),
+				});
+			}
+		}
+	}
+	entries.sort((left, right) => left.seq - right.seq);
+	const merged = Object.freeze(entries.map((entry) => entry.message));
+	mergedMessagesCache.set(lanes, merged);
+	return merged;
+}
+
+/**
+ * Builds a canonical frozen version-6 lanes state from an ordered list of flat messages and a version-3 share record.
+ * @param input - Ordered messages (oldest first) and share record.
+ * @returns Pure canonical v6 lanes wire state.
+ */
+export function shippingChatV6LanesState(
+	input: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>
+): ShippingChatSharesV6Wire {
+	const byAuthor = new Map<string, { charge: number; rows: ShippingChatLaneRow[]; buckets: number[][] }>();
+	let total = 0;
+	let seq = 1;
+	for (const message of input.messages) {
+		const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
+		total += bytes;
+		let entry = byAuthor.get(message.author);
+		if (entry === undefined) {
+			entry = { charge: 0, rows: [], buckets: Array.from({ length: BUCKET_COUNT }, () => []) };
+			byAuthor.set(message.author, entry);
+		}
+		entry.charge += bytes;
+		entry.rows.push(Object.freeze([message.clientOperationId, message.displayTimeMs, message.text, seq] as const));
+		const hash = hashId(message.clientOperationId);
+		(entry.buckets[hash & 7] as number[]).push(hash);
+		seq += 1;
+	}
+	const sortedAuthors = [...byAuthor.keys()].sort();
+	const lanes: ShippingChatLane[] = sortedAuthors.map((author) => {
+		const entry = byAuthor.get(author) as { charge: number; rows: ShippingChatLaneRow[]; buckets: number[][] };
+		const chunks: ShippingChatLaneChunk[] = [];
+		for (let offset = 0; offset < entry.rows.length; offset += CHUNK_MAX) {
+			chunks.push(Object.freeze(entry.rows.slice(offset, offset + CHUNK_MAX)));
+		}
+		const index = Object.freeze(
+			entry.buckets.map((bucket) =>
+				bucket.length === 0 ? EMPTY_BUCKET : Object.freeze([...bucket].sort((a, b) => a - b))
+			)
+		);
+		return Object.freeze([author, entry.charge, Object.freeze(chunks), index] as const);
+	});
+	return Object.freeze({
+		version: 6 as const,
+		capacity: input.capacity,
+		charges: Object.freeze({ total }),
+		lanes: Object.freeze(lanes),
+		seq,
+	});
+}
+
 /**
  * The state version an untrusted value claims, checked against the expected one.
  * @param value - Untrusted state.
@@ -302,71 +602,274 @@ function claimedVersion(value: unknown, expected?: ShippingChatSharesStateVersio
 		throw new TypeError("Chat shares version is invalid");
 	return version;
 }
-/**
- * Validates untrusted carried charges against the charges recomputed from the window.
- * @param value - Untrusted charges record.
- * @param total - The recomputed total.
- * @param byHolder - The recomputed per-row charges.
- * @returns The recomputed charges, frozen.
- */
-function capturedCharges(value: unknown, total: number, byHolder: readonly number[]): ShippingChatSharesCharges {
-	const charges = record(value, ["total", "byHolder"]);
-	const rows = dense(charges.byHolder);
-	if (
-		integer(charges.total) !== total ||
-		rows.length !== byHolder.length ||
-		rows.some((row, index) => integer(row) !== byHolder[index])
-	)
-		throw new TypeError("Chat shares charges differ from the window");
-	return Object.freeze({ total, byHolder: Object.freeze([...byHolder]) });
+
+interface LaneRowProof {
+	readonly row: ShippingChatLaneRow;
+	readonly charge: number;
+	readonly hash: number;
+	readonly rawBytes: number;
 }
-/**
- * Each share row's index by author, cached per captured share record.
- * @param capacity - A captured share record.
- * @returns The index of each holder.
- */
-const holderIndexes = new WeakMap<ShippingChatShares, ReadonlyMap<string, number>>();
-function holderIndex(capacity: ShippingChatShares): ReadonlyMap<string, number> {
-	let known = holderIndexes.get(capacity);
-	if (known === undefined) {
-		known = new Map(capacity.allocations.map(([author], index) => [author, index] as const));
-		holderIndexes.set(capacity, known);
+interface LaneChunkProof {
+	readonly chunk: ShippingChatLaneChunk;
+	readonly charge: number;
+	readonly minSeq: number;
+	readonly maxSeq: number;
+	readonly count: number;
+	readonly hashes: readonly number[];
+	readonly rawBytes: number;
+	readonly items: number;
+}
+interface LaneProof {
+	readonly lane: ShippingChatLane;
+	readonly author: string;
+	readonly charge: number;
+	readonly minSeq: number;
+	readonly maxSeq: number;
+	readonly rowCount: number;
+	readonly rawBytes: number;
+	readonly items: number;
+}
+const laneRowProofs = new WeakMap<object, LaneRowProof>();
+const laneChunkProofs = new WeakMap<object, LaneChunkProof>();
+const laneProofs = new WeakMap<object, LaneProof>();
+const v6WireMap = new WeakMap<object, ShippingChatSharesV6Wire>();
+
+function bucketWireBytes(bucket: readonly number[]): number {
+	let bytes = 1 + varintBytes(bucket.length);
+	for (const hash of bucket) bytes += intWireBytes(hash);
+	return bytes;
+}
+function laneWireOverhead(charge: number, chunkCount: number, index: readonly (readonly number[])[]): number {
+	// Lane array header (2) + author string (66) + charge int + rows array header + index array header (2) + 8 buckets.
+	let bytes = 2 + 66 + intWireBytes(charge) + (1 + varintBytes(chunkCount)) + 2;
+	for (const bucket of index) bytes += bucketWireBytes(bucket);
+	return bytes;
+}
+function laneIndexItems(index: readonly (readonly number[])[]): number {
+	let items = 1 + BUCKET_COUNT;
+	for (const bucket of index) items += 1 + 2 * bucket.length;
+	return items;
+}
+function sameLaneRow(raw: unknown, known: ShippingChatLaneRow): boolean {
+	if (!Array.isArray(raw) || raw.length !== 4 || Object.getPrototypeOf(raw) !== Array.prototype) return false;
+	return raw[0] === known[0] && Object.is(raw[1], known[1]) && raw[2] === known[2] && Object.is(raw[3], known[3]);
+}
+function sameChunkRows(raw: unknown, known: ShippingChatLaneChunk): boolean {
+	if (
+		!Array.isArray(raw) ||
+		raw.length !== known.length ||
+		Object.getPrototypeOf(raw) !== Array.prototype ||
+		Reflect.ownKeys(raw).length !== raw.length + 1
+	)
+		return false;
+	for (let index = 0; index < known.length; index += 1) {
+		if (!sameLaneRow(raw[index], known[index] as ShippingChatLaneRow)) return false;
 	}
-	return known;
+	return true;
+}
+function sameBucket(raw: unknown, known: readonly number[]): boolean {
+	if (
+		!Array.isArray(raw) ||
+		raw.length !== known.length ||
+		Object.getPrototypeOf(raw) !== Array.prototype ||
+		Reflect.ownKeys(raw).length !== raw.length + 1
+	)
+		return false;
+	for (let index = 0; index < known.length; index += 1) {
+		if (!Object.is(raw[index], known[index])) return false;
+	}
+	return true;
+}
+function captureLaneRow(raw: unknown, stateSeq: number): LaneRowProof {
+	const fields = dense(raw);
+	if (
+		fields.length !== 4 ||
+		typeof fields[0] !== "string" ||
+		!CLIENT_OPERATION_ID.test(fields[0]) ||
+		typeof fields[2] !== "string" ||
+		fields[2].length === 0 ||
+		fields[2].charCodeAt(0) === 0xfeff
+	)
+		throw new TypeError("Chat shares message is invalid");
+	const id = fields[0];
+	const displayTimeMs = integer(fields[1]);
+	const text = fields[2];
+	const rowSeq = integer(fields[3]);
+	if (rowSeq < 1 || rowSeq >= stateSeq) throw new TypeError("Chat shares sequence is invalid");
+	const row: ShippingChatLaneRow = Object.freeze([id, displayTimeMs, text, rowSeq] as const);
+	const encoded = encodeCanonical(row);
+	const decoded = dense(decodeCanonical(encoded));
+	if (
+		decoded.length !== 4 ||
+		decoded[0] !== id ||
+		decoded[1] !== displayTimeMs ||
+		decoded[2] !== text ||
+		decoded[3] !== rowSeq
+	)
+		throw new TypeError("Chat shares row is not canonical");
+	if (Object.is(fields[1], -0) || Object.is(fields[3], -0)) {
+		// Negative zero is not canonical on the wire; full capture rejects non-canonical bytes on restore, while
+		// capture normalizes -0 -> 0 just as the reducer does.
+	}
+	const charge = flatRecordBytes(id, displayTimeMs, text);
+	const proof: LaneRowProof = Object.freeze({ row, charge, hash: hashId(id), rawBytes: encoded.byteLength });
+	if (raw !== null && typeof raw === "object" && Object.isFrozen(raw)) laneRowProofs.set(raw, proof);
+	laneRowProofs.set(row, proof);
+	return proof;
 }
 
-/**
- * What a version-6 capture proved about one frozen message node: its captured message and exact canonical size (in
- * memory, never authority). A frozen plain-data node cannot change, so the proof holds for as long as the node lives
- * (row 183 amendment). A restore proves the messages of the canonical state it returns, and the continuation proves
- * each new row and the captured copy it makes, so the next fold step finds them whichever the held state is built from.
- */
-interface SharedRowProof {
-	readonly message: ShippingChatMessage;
-	readonly size: number;
+function wrapV6State(wire: ShippingChatSharesV6Wire): ShippingChatSharesState {
+	const view = {
+		version: wire.version,
+		capacity: wire.capacity,
+		charges: wire.charges,
+		lanes: wire.lanes,
+		seq: wire.seq,
+	};
+	Object.defineProperty(view, "messages", {
+		enumerable: false,
+		configurable: false,
+		get(): readonly ShippingChatMessage[] {
+			return mergeLanesMessages(wire.lanes);
+		},
+	});
+	const frozen = Object.freeze(view) as unknown as ShippingChatSharesState;
+	v6WireMap.set(frozen, wire);
+	return frozen;
 }
-const sharedRowProofs = new WeakMap<object, SharedRowProof>();
-const MESSAGE_KEYS = Object.freeze(["author", "clientOperationId", "displayTimeMs", "text"]);
-/**
- * True when a message row holds exactly a proved message's value (the canonical bytes, and so the size, are a function
- * of the four fields; -0 is not 0 here, so a row that would be normalized takes the full check).
- * @param fields - The row, checked to be a plain record with exactly the message keys.
- * @param message - A proved message.
- * @returns Whether every field is the same value.
- */
-function sameMessage(fields: Readonly<Record<string, unknown>>, message: ShippingChatMessage): boolean {
-	return (
-		fields.author === message.author &&
-		fields.clientOperationId === message.clientOperationId &&
-		fields.text === message.text &&
-		Object.is(fields.displayTimeMs, message.displayTimeMs)
-	);
+
+function captureV6StateWire(value: unknown): ShippingChatSharesV6Wire {
+	const existing = value !== null && typeof value === "object" ? v6WireMap.get(value) : undefined;
+	if (existing !== undefined) return existing;
+	const state = record(value, STATE_KEYS[6]);
+	if (state.version !== 6) throw new TypeError("Chat shares version is invalid");
+	const capacity = captureShares(state.capacity);
+	if (capacity.version !== 3) throw new TypeError("Chat shares record version is invalid");
+	const rawCharges = record(state.charges, ["total"]);
+	const claimedTotal = integer(rawCharges.total);
+	const stateSeq = integer(state.seq);
+	if (stateSeq < 1) throw new TypeError("Chat shares sequence is invalid");
+	const rawLanes = dense(state.lanes);
+	const seenSeq = new Set<number>();
+	const lanes: ShippingChatLane[] = [];
+	let previousAuthor = "";
+	let total = 0;
+	for (const rawLane of rawLanes) {
+		const fields = dense(rawLane);
+		if (fields.length !== 4 || typeof fields[0] !== "string" || !AUTHOR.test(fields[0]) || fields[0] <= previousAuthor)
+			throw new TypeError("Chat shares lane is invalid");
+		const author = fields[0];
+		previousAuthor = author;
+		const claimedLaneCharge = integer(fields[1]);
+		if (claimedLaneCharge < 1) throw new TypeError("Chat shares lane charge is invalid");
+		const rawChunks = dense(fields[2]);
+		if (rawChunks.length === 0) throw new TypeError("Chat shares lane is empty");
+		const rawIndex = dense(fields[3]);
+		if (rawIndex.length !== BUCKET_COUNT) throw new TypeError("Chat shares lane index is invalid");
+		const seenId = new Set<string>();
+		const chunks: ShippingChatLaneChunk[] = [];
+		const bucketLists: number[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+		let laneCharge = 0;
+		let prevSeq = 0;
+		let prevChunkLen = CHUNK_MAX;
+		let laneRowCount = 0;
+		let laneChunksBytes = 0;
+		let laneChunksItems = 1 + rawChunks.length;
+		let laneMinSeq = 0;
+		let laneMaxSeq = 0;
+		for (const rawChunk of rawChunks) {
+			const chunkEntries = dense(rawChunk);
+			if (chunkEntries.length === 0 || chunkEntries.length > CHUNK_MAX)
+				throw new TypeError("Chat shares chunk is invalid");
+			if (prevChunkLen < CHUNK_MIN && chunkEntries.length < CHUNK_MIN)
+				throw new TypeError("Chat shares chunk merge invariant violated");
+			prevChunkLen = chunkEntries.length;
+			const chunkRows: ShippingChatLaneRow[] = [];
+			const chunkHashes: number[] = [];
+			let chunkCharge = 0;
+			let chunkBytes = 1 + varintBytes(chunkEntries.length);
+			for (const rawRow of chunkEntries) {
+				const proof = captureLaneRow(rawRow, stateSeq);
+				const row = proof.row;
+				if (row[3] <= prevSeq) throw new TypeError("Chat shares lane sequence order is invalid");
+				if (seenId.has(row[0])) throw new TypeError("Chat shares identities repeat");
+				if (seenSeq.has(row[3])) throw new TypeError("Chat shares sequence repeats");
+				seenId.add(row[0]);
+				seenSeq.add(row[3]);
+				prevSeq = row[3];
+				if (laneMinSeq === 0) laneMinSeq = row[3];
+				laneMaxSeq = row[3];
+				chunkRows.push(row);
+				chunkHashes.push(proof.hash);
+				(bucketLists[proof.hash & 7] as number[]).push(proof.hash);
+				chunkCharge += proof.charge;
+				chunkBytes += proof.rawBytes;
+			}
+			const chunk = Object.freeze(chunkRows);
+			const chunkItems = 1 + chunk.length * 10;
+			const chunkProof: LaneChunkProof = Object.freeze({
+				chunk,
+				charge: chunkCharge,
+				minSeq: (chunk[0] as ShippingChatLaneRow)[3],
+				maxSeq: (chunk[chunk.length - 1] as ShippingChatLaneRow)[3],
+				count: chunk.length,
+				hashes: Object.freeze(chunkHashes),
+				rawBytes: chunkBytes,
+				items: chunkItems,
+			});
+			if (Object.isFrozen(rawChunk)) laneChunkProofs.set(rawChunk as object, chunkProof);
+			laneChunkProofs.set(chunk, chunkProof);
+			chunks.push(chunk);
+			laneCharge += chunkCharge;
+			laneRowCount += chunk.length;
+			laneChunksBytes += chunkBytes;
+			laneChunksItems += chunkItems;
+		}
+		if (laneCharge !== claimedLaneCharge) throw new TypeError("Chat shares charges differ from the window");
+		const frozenIndex: (readonly number[])[] = [];
+		for (let slot = 0; slot < BUCKET_COUNT; slot += 1) {
+			const expected = (bucketLists[slot] as number[]).sort((a, b) => a - b);
+			const rawBucket = dense(rawIndex[slot]);
+			if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
+			for (let pos = 0; pos < expected.length; pos += 1) {
+				if (integer(rawBucket[pos]) !== expected[pos]) throw new TypeError("Chat shares lane index differs");
+			}
+			frozenIndex.push(expected.length === 0 ? EMPTY_BUCKET : Object.freeze(expected));
+		}
+		const index = Object.freeze(frozenIndex);
+		const lane: ShippingChatLane = Object.freeze([author, laneCharge, Object.freeze(chunks), index] as const);
+		const laneProof: LaneProof = Object.freeze({
+			lane,
+			author,
+			charge: laneCharge,
+			minSeq: laneMinSeq,
+			maxSeq: laneMaxSeq,
+			rowCount: laneRowCount,
+			rawBytes: laneWireOverhead(laneCharge, chunks.length, index) + laneChunksBytes,
+			items: 1 + 4 + 2 + laneChunksItems + laneIndexItems(index),
+		});
+		if (Object.isFrozen(rawLane)) laneProofs.set(rawLane as object, laneProof);
+		laneProofs.set(lane, laneProof);
+		lanes.push(lane);
+		total += laneCharge;
+	}
+	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
+	if (claimedTotal !== total) throw new TypeError("Chat shares charges differ from the window");
+	const wire: ShippingChatSharesV6Wire = Object.freeze({
+		version: 6 as const,
+		capacity,
+		charges: Object.freeze({ total }),
+		lanes: Object.freeze(lanes),
+		seq: stateSeq,
+	});
+	canonicalWidth(wire, LIMITS);
+	return wire;
 }
 
 /**
  * Validates a complete version-5 or version-6 state; no capacity authority is inferred from
  * unverified bytes. Messages of authors without a row (departed members) are allowed, within the
- * budget. A version-6 state's charges must equal the charges recomputed from its messages.
+ * budget. A version-6 state's lanes, chunks, charges, sequences, and hash indexes are checked in full.
  * @param value - Untrusted state.
  * @param expected - The version the caller's format holds; either when absent.
  * @returns The captured, frozen state.
@@ -375,55 +878,34 @@ export function captureShippingChatSharesState(
 	value: unknown,
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
-	return captureSharesStateSized(value, expected).state;
-}
-/**
- * The full capture, with each captured message's exact canonical size (aligned with the messages).
- * @param value - Untrusted state.
- * @param expected - The version the caller's format holds; either when absent.
- * @returns The captured, frozen state and the sizes.
- */
-function captureSharesStateSized(
-	value: unknown,
-	expected?: ShippingChatSharesStateVersion
-): Readonly<{ state: ShippingChatSharesState; sizes: readonly number[] }> {
 	const version = claimedVersion(value, expected);
-	const state = record(value, STATE_KEYS[version]);
-	if (state.version !== version) throw new TypeError("Chat shares version is invalid");
+	if (version === 6) return wrapV6State(captureV6StateWire(value));
+	return captureV5State(value);
+}
+function captureV5State(value: unknown): ShippingChatSharesState {
+	const state = record(value, STATE_KEYS[5]);
+	if (state.version !== 5) throw new TypeError("Chat shares version is invalid");
 	const capacity = captureShares(state.capacity);
-	if (capacity.version !== capacityVersionOf(version)) throw new TypeError("Chat shares record version is invalid");
-	const holders = holderIndex(capacity);
-	const byHolder = capacity.allocations.map(() => 0);
+	if (capacity.version !== 2) throw new TypeError("Chat shares record version is invalid");
 	const messages: ShippingChatMessage[] = [];
-	const sizes: number[] = [];
 	const identities = new Set<string>();
 	let total = 0;
-	for (const value of dense(state.messages)) {
-		const message = captureSharesMessage(value);
+	for (const row of dense(state.messages)) {
+		const message = captureSharesMessage(row);
 		const identity = identityOf(message);
 		if (identities.has(identity)) throw new TypeError("Chat shares identities repeat");
 		identities.add(identity);
-		const bytes = recordBytes(message);
-		total += bytes;
-		const holder = holders.get(message.author);
-		if (holder !== undefined) byHolder[holder] = (byHolder[holder] ?? 0) + bytes;
+		total += recordBytes(message);
 		messages.push(message);
-		sizes.push(bytes);
 	}
 	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
-	const charges = version === 6 ? capturedCharges(state.charges, total, byHolder) : undefined;
-	const result: ShippingChatSharesState = Object.freeze(
-		charges !== undefined
-			? {
-					version,
-					messages: Object.freeze(messages),
-					capacity,
-					charges,
-				}
-			: { version, messages: Object.freeze(messages), capacity }
-	);
+	const result: ShippingChatSharesState = Object.freeze({
+		version: 5 as const,
+		messages: Object.freeze(messages),
+		capacity,
+	});
 	canonicalWidth(result, LIMITS);
-	return { state: result, sizes };
+	return result;
 }
 /**
  * What a shares capture proved about the messages it produced, kept beside that frozen messages array (in memory,
@@ -498,9 +980,10 @@ function emptySharesBytes(capacity: ShippingChatShares): number {
 		capacity.version === 3
 			? {
 					version: 6,
-					messages: [],
 					capacity,
-					charges: { total: WIDEST, byHolder: capacity.allocations.map(() => WIDEST) },
+					charges: { total: WIDEST },
+					lanes: [],
+					seq: MAX_SAFE,
 				}
 			: { version: 5, messages: [], capacity },
 		LIMITS
@@ -513,35 +996,410 @@ const debugFull = (): boolean => {
 	return env?.TS_DRP_DEBUG_PROJECTION_FOLD === "1" || env?.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT === "1";
 };
 
+function restoreV6Wire(bytes: Uint8Array): ShippingChatSharesV6Wire {
+	const wire = captureV6StateWire(decodeCanonical(bytes, LIMITS));
+	if (compareBytes(encodeCanonical(wire, LIMITS), bytes) !== 0)
+		throw new TypeError("Chat shares state is not canonical");
+	return wire;
+}
+
 /**
- * Row 183 (P2's continuation, for the shares formats v5 and v6): the shares state's capture continued from a state
- * this module captured. It returns exactly what `restoreShippingChatSharesState(shippingChatSharesStateBytes(value))`
- * returns, and throws where that would throw, but encodes only the messages the prior capture did not prove:
- *   - A message whose four fields equal a prior message with the same identity keeps that frozen message and its
- *     measured canonical size. Any other message is captured, encoded, decoded, re-captured and checked canonical.
- *   - Identities and the window total (the sum of the messages' sizes, within windowBytes) are checked over the
- *     whole window, as the full capture does.
- *   - The share record must equal the prior's field by field: it then passed the prior capture's equal-split check
- *     and is reused. Otherwise, or when the state could approach the byte or item limit, the full capture decides.
- * Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1): the full capture also runs, and a different result throws.
- * @param prior - A state this module captured (its messages array keys the memo).
+ * Applies a sorted multiset diff (`removed` and `added` hashes) to a sorted bucket array.
+ * @param base - Prior sorted bucket.
+ * @param removed - Hashes leaving this bucket.
+ * @param added - Hashes entering this bucket.
+ * @returns The expected next sorted bucket.
+ */
+function applyBucketDiff(base: readonly number[], removed: readonly number[], added: readonly number[]): number[] {
+	const out = [...base];
+	for (const hash of removed) {
+		const at = out.indexOf(hash);
+		if (at < 0) throw new TypeError("Chat shares lane index differs");
+		out.splice(at, 1);
+	}
+	for (const hash of added) {
+		let at = out.length;
+		for (let pos = 0; pos < out.length; pos += 1) {
+			if ((out[pos] as number) >= hash) {
+				at = pos;
+				break;
+			}
+		}
+		out.splice(at, 0, hash);
+	}
+	return out;
+}
+
+/**
+ * Vertical Slice H (rows 321-324): O(1) version-6 lanes capture continuation.
+ * Returns the exact same canonical frozen `ShippingChatSharesV6Wire` as `restoreV6Wire(encodeCanonical(captureV6StateWire(value)))`
+ * and throws wherever the full capture throws, while proving untouched lanes and chunks in O(1) via WeakMap proofs
+ * and checking only modified chunks and buckets.
+ * @param prior - Prior proved v6 wire state.
+ * @param value - Untrusted next v6 state.
+ * @returns Captured, frozen v6 wire state.
+ */
+function continueSharedCaptureWire(prior: ShippingChatSharesV6Wire, value: unknown): ShippingChatSharesV6Wire {
+	const capacity = prior.capacity;
+	const full = (): ShippingChatSharesV6Wire => restoreV6Wire(shippingChatSharesStateBytes(value, 6));
+	const state = record(value, STATE_KEYS[6]);
+	if (state.version !== 6 || !sameShares(state.capacity, capacity)) return full();
+	const rawCharges = record(state.charges, ["total"]);
+	const claimedTotal = integer(rawCharges.total);
+	if (Object.is(rawCharges.total, -0)) return full();
+	const stateSeq = integer(state.seq);
+	if (stateSeq < 1 || Object.is(state.seq, -0)) return full();
+	const rawLanes = dense(state.lanes);
+	const lanes: ShippingChatLane[] = [];
+	const freshSeqs: number[] = [];
+	let previousAuthor = "";
+	let totalCharge = 0;
+	let totalRawBytes = emptySharesBytes(capacity) + varintBytes(rawLanes.length);
+	let totalItems = 64 + 10 * capacity.allocations.length + rawLanes.length;
+	let priorCursor = 0;
+
+	for (const rawLane of rawLanes) {
+		const cachedLane = rawLane !== null && typeof rawLane === "object" ? laneProofs.get(rawLane) : undefined;
+		if (cachedLane !== undefined) {
+			if (cachedLane.author <= previousAuthor || cachedLane.maxSeq >= stateSeq) return full();
+			while (priorCursor < prior.lanes.length && (prior.lanes[priorCursor] as ShippingChatLane)[0] < cachedLane.author)
+				priorCursor += 1;
+			const priorLane = prior.lanes[priorCursor];
+			if (priorLane === rawLane || (priorLane !== undefined && priorLane === cachedLane.lane)) {
+				priorCursor += 1;
+				previousAuthor = cachedLane.author;
+				totalCharge += cachedLane.charge;
+				totalRawBytes += cachedLane.rawBytes;
+				totalItems += cachedLane.items;
+				lanes.push(cachedLane.lane);
+				continue;
+			}
+			return full();
+		}
+		const fields = dense(rawLane);
+		if (fields.length !== 4 || typeof fields[0] !== "string") throw new TypeError("Chat shares lane is invalid");
+		const author = fields[0];
+		if (author <= previousAuthor) throw new TypeError("Chat shares lane order is invalid");
+		while (priorCursor < prior.lanes.length && (prior.lanes[priorCursor] as ShippingChatLane)[0] < author)
+			priorCursor += 1;
+		const priorLane =
+			priorCursor < prior.lanes.length && (prior.lanes[priorCursor] as ShippingChatLane)[0] === author
+				? (prior.lanes[priorCursor++] as ShippingChatLane)
+				: undefined;
+		if (priorLane === undefined && !AUTHOR.test(author)) throw new TypeError("Chat shares lane author is invalid");
+		const claimedLaneCharge = integer(fields[1]);
+		if (claimedLaneCharge < 1 || Object.is(fields[1], -0)) return full();
+		const rawChunks = dense(fields[2]);
+		if (rawChunks.length === 0) throw new TypeError("Chat shares lane is empty");
+		const rawIndex = dense(fields[3]);
+		if (rawIndex.length !== BUCKET_COUNT) throw new TypeError("Chat shares lane index is invalid");
+
+		const priorChunks = priorLane === undefined ? [] : priorLane[2];
+		const chunks: ShippingChatLaneChunk[] = [];
+		const addedChunks: LaneChunkProof[] = [];
+		const matchedPrior = new Uint8Array(priorChunks.length);
+		const freshIds: { readonly id: string; readonly hash: number }[] = [];
+		let prevChunkLen = CHUNK_MAX;
+		let prevSeq = 0;
+		let laneCharge = 0;
+		let laneRowCount = 0;
+		let laneChunksBytes = 0;
+		let laneChunksItems = 1 + rawChunks.length;
+		let laneMinSeq = 0;
+		let laneMaxSeq = 0;
+		let pScan = 0;
+
+		for (const rawChunk of rawChunks) {
+			let cp = rawChunk !== null && typeof rawChunk === "object" ? laneChunkProofs.get(rawChunk) : undefined;
+			let matchedIdx = -1;
+			if (cp !== undefined) {
+				while (pScan < priorChunks.length && (priorChunks[pScan] as ShippingChatLaneChunk) !== cp.chunk) {
+					const pProof = laneChunkProofs.get(priorChunks[pScan] as object);
+					if (pProof !== undefined && pProof.minSeq > cp.minSeq) break;
+					pScan += 1;
+				}
+				if (pScan < priorChunks.length && priorChunks[pScan] === cp.chunk) {
+					matchedIdx = pScan;
+					matchedPrior[pScan] = 1;
+					pScan += 1;
+				} else {
+					return full();
+				}
+			} else if (priorLane !== undefined) {
+				// Rollover copy check: match against the next prior chunk by exact value (zero RegExp).
+				let probe = pScan;
+				while (probe < priorChunks.length) {
+					const candidate = priorChunks[probe] as ShippingChatLaneChunk;
+					if (sameChunkRows(rawChunk, candidate)) {
+						const candidateProof = laneChunkProofs.get(candidate);
+						if (candidateProof !== undefined) {
+							cp = candidateProof;
+							matchedIdx = probe;
+							matchedPrior[probe] = 1;
+							pScan = probe + 1;
+							if (rawChunk !== null && typeof rawChunk === "object" && Object.isFrozen(rawChunk))
+								laneChunkProofs.set(rawChunk, cp);
+						}
+						break;
+					}
+					probe += 1;
+					if (probe - pScan > 2) break;
+				}
+			}
+
+			if (cp !== undefined) {
+				if (prevChunkLen < CHUNK_MIN && cp.count < CHUNK_MIN)
+					throw new TypeError("Chat shares chunk merge invariant violated");
+				if (cp.minSeq <= prevSeq || cp.maxSeq >= stateSeq) return full();
+				prevChunkLen = cp.count;
+				prevSeq = cp.maxSeq;
+				if (laneMinSeq === 0) laneMinSeq = cp.minSeq;
+				laneMaxSeq = cp.maxSeq;
+				chunks.push(cp.chunk);
+				laneCharge += cp.charge;
+				laneRowCount += cp.count;
+				laneChunksBytes += cp.rawBytes;
+				laneChunksItems += cp.items;
+				continue;
+			}
+
+			// Unproved chunk (at most CHUNK_MAX = 16 rows).
+			const chunkEntries = dense(rawChunk);
+			if (chunkEntries.length === 0 || chunkEntries.length > CHUNK_MAX)
+				throw new TypeError("Chat shares chunk is invalid");
+			if (prevChunkLen < CHUNK_MIN && chunkEntries.length < CHUNK_MIN)
+				throw new TypeError("Chat shares chunk merge invariant violated");
+			prevChunkLen = chunkEntries.length;
+
+			const chunkRows: ShippingChatLaneRow[] = [];
+			const chunkHashes: number[] = [];
+			let chunkCharge = 0;
+			let chunkBytes = 1 + varintBytes(chunkEntries.length);
+
+			for (const rawRow of chunkEntries) {
+				let rp = rawRow !== null && typeof rawRow === "object" ? laneRowProofs.get(rawRow) : undefined;
+				let isFresh = false;
+				if (rp === undefined && priorLane !== undefined && pScan < priorChunks.length) {
+					// Check nearby unmatched prior chunk (rollover + append/remove on the same chunk).
+					const nearby = priorChunks[pScan] as ShippingChatLaneChunk;
+					for (const knownRow of nearby) {
+						if (sameLaneRow(rawRow, knownRow)) {
+							const knownProof = laneRowProofs.get(knownRow);
+							if (knownProof !== undefined) {
+								rp = knownProof;
+								if (rawRow !== null && typeof rawRow === "object" && Object.isFrozen(rawRow))
+									laneRowProofs.set(rawRow, rp);
+							}
+							break;
+						}
+					}
+				}
+				if (rp === undefined) {
+					if (Array.isArray(rawRow) && (Object.is(rawRow[1], -0) || Object.is(rawRow[3], -0))) return full();
+					rp = captureLaneRow(rawRow, stateSeq);
+					isFresh = true;
+				}
+				const row = rp.row;
+				if (row[3] <= prevSeq || row[3] >= stateSeq) return full();
+				if (isFresh) {
+					if (row[3] < prior.seq) return full();
+					freshSeqs.push(row[3]);
+					freshIds.push({ id: row[0], hash: rp.hash });
+				}
+				prevSeq = row[3];
+				if (laneMinSeq === 0) laneMinSeq = row[3];
+				laneMaxSeq = row[3];
+				chunkRows.push(row);
+				chunkHashes.push(rp.hash);
+				chunkCharge += rp.charge;
+				chunkBytes += rp.rawBytes;
+			}
+			const chunk = Object.freeze(chunkRows);
+			const chunkItems = 1 + chunk.length * 10;
+			const newChunkProof: LaneChunkProof = Object.freeze({
+				chunk,
+				charge: chunkCharge,
+				minSeq: (chunk[0] as ShippingChatLaneRow)[3],
+				maxSeq: (chunk[chunk.length - 1] as ShippingChatLaneRow)[3],
+				count: chunk.length,
+				hashes: Object.freeze(chunkHashes),
+				rawBytes: chunkBytes,
+				items: chunkItems,
+			});
+			if (rawChunk !== null && typeof rawChunk === "object" && Object.isFrozen(rawChunk))
+				laneChunkProofs.set(rawChunk, newChunkProof);
+			laneChunkProofs.set(chunk, newChunkProof);
+			chunks.push(chunk);
+			if (matchedIdx < 0) addedChunks.push(newChunkProof);
+			laneCharge += chunkCharge;
+			laneRowCount += chunk.length;
+			laneChunksBytes += chunkBytes;
+			laneChunksItems += chunkItems;
+		}
+		if (laneCharge !== claimedLaneCharge) throw new TypeError("Chat shares charges differ from the window");
+
+		// Verify hash index incrementally against priorLane's index and changed chunks.
+		let frozenIndex: readonly (readonly number[])[];
+		if (priorLane === undefined) {
+			const bucketLists: number[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+			for (const cp of addedChunks) {
+				for (const hash of cp.hashes) (bucketLists[hash & 7] as number[]).push(hash);
+			}
+			const built: (readonly number[])[] = [];
+			for (let slot = 0; slot < BUCKET_COUNT; slot += 1) {
+				const expected = (bucketLists[slot] as number[]).sort((a, b) => a - b);
+				const rawBucket = dense(rawIndex[slot]);
+				if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
+				for (let pos = 0; pos < expected.length; pos += 1) {
+					if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
+						throw new TypeError("Chat shares lane index differs");
+				}
+				built.push(expected.length === 0 ? EMPTY_BUCKET : Object.freeze(expected));
+			}
+			frozenIndex = Object.freeze(built);
+		} else {
+			const removedBySlot: number[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+			const addedBySlot: number[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+			let unmatchedPriorCount = 0;
+			for (let pi = 0; pi < priorChunks.length; pi += 1) {
+				if (matchedPrior[pi] === 1) continue;
+				unmatchedPriorCount += 1;
+				if (unmatchedPriorCount > 4) return full();
+				const pProof = laneChunkProofs.get(priorChunks[pi] as object);
+				if (pProof === undefined) return full();
+				for (const hash of pProof.hashes) (removedBySlot[hash & 7] as number[]).push(hash);
+			}
+			if (addedChunks.length > 4) return full();
+			for (const cp of addedChunks) {
+				for (const hash of cp.hashes) (addedBySlot[hash & 7] as number[]).push(hash);
+			}
+			const built: (readonly number[])[] = [];
+			for (let slot = 0; slot < BUCKET_COUNT; slot += 1) {
+				const priorBucket = priorLane[3][slot] as readonly number[];
+				const rem = removedBySlot[slot] as number[];
+				const add = addedBySlot[slot] as number[];
+				if (rem.length === 0 && add.length === 0) {
+					if (rawIndex[slot] === priorBucket || sameBucket(rawIndex[slot], priorBucket)) {
+						built.push(priorBucket);
+						continue;
+					}
+					throw new TypeError("Chat shares lane index differs");
+				}
+				const expected = applyBucketDiff(priorBucket, rem, add);
+				const rawBucket = dense(rawIndex[slot]);
+				if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
+				for (let pos = 0; pos < expected.length; pos += 1) {
+					if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
+						throw new TypeError("Chat shares lane index differs");
+				}
+				built.push(expected.length === 0 ? EMPTY_BUCKET : Object.freeze(expected));
+			}
+			frozenIndex = Object.freeze(built);
+		}
+
+		// Verify identity uniqueness for every fresh row via its verified hash bucket count (O(1) unless 32-bit collision).
+		for (const item of freshIds) {
+			const count = countHashInBucket(frozenIndex[item.hash & 7] as readonly number[], item.hash);
+			if (count > 1) {
+				let matches = 0;
+				for (const chunk of chunks) {
+					for (const row of chunk) {
+						if (row[0] === item.id) matches += 1;
+					}
+				}
+				if (matches !== 1) throw new TypeError("Chat shares identities repeat");
+			}
+		}
+
+		const lane: ShippingChatLane = Object.freeze([author, laneCharge, Object.freeze(chunks), frozenIndex] as const);
+		const laneRawBytes = laneWireOverhead(laneCharge, chunks.length, frozenIndex) + laneChunksBytes;
+		const laneItems = 1 + 4 + 2 + laneChunksItems + laneIndexItems(frozenIndex);
+		const newLaneProof: LaneProof = Object.freeze({
+			lane,
+			author,
+			charge: laneCharge,
+			minSeq: laneMinSeq,
+			maxSeq: laneMaxSeq,
+			rowCount: laneRowCount,
+			rawBytes: laneRawBytes,
+			items: laneItems,
+		});
+		if (rawLane !== null && typeof rawLane === "object" && Object.isFrozen(rawLane))
+			laneProofs.set(rawLane, newLaneProof);
+		laneProofs.set(lane, newLaneProof);
+		previousAuthor = author;
+		totalCharge += laneCharge;
+		totalRawBytes += laneRawBytes;
+		totalItems += laneItems;
+		lanes.push(lane);
+	}
+
+	if (freshSeqs.length > 1) {
+		for (let i = 0; i < freshSeqs.length; i += 1) {
+			for (let j = i + 1; j < freshSeqs.length; j += 1) {
+				if (freshSeqs[i] === freshSeqs[j]) throw new TypeError("Chat shares sequence repeats");
+			}
+		}
+	}
+	if (totalCharge !== claimedTotal) throw new TypeError("Chat shares charges differ from the window");
+	if (totalCharge > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
+	if (totalRawBytes + 8 > LIMITS.maxBytes || totalItems + 64 > LIMITS.maxItems) return full();
+
+	const result: ShippingChatSharesV6Wire = Object.freeze({
+		version: 6 as const,
+		capacity,
+		charges: Object.freeze({ total: totalCharge }),
+		lanes: Object.freeze(lanes),
+		seq: stateSeq,
+	});
+	if (debugFull()) {
+		const expected = full();
+		if (!canonicalValuesEqual(expected, result, LIMITS))
+			throw new Error("Chat shares capture continuation diverged from the full capture");
+	}
+	return result;
+}
+
+/**
+ * Row 183 / Vertical Slice H: the shares state's capture continued from a state this module captured.
+ * @param prior - A state this module captured.
  * @param value - The untrusted next state.
  * @returns The captured, frozen state.
  */
 export function continueShippingChatSharesCapture(
-	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>,
+	prior: Readonly<{
+		messages?: readonly ShippingChatMessage[];
+		capacity: ShippingChatShares;
+		lanes?: readonly ShippingChatLane[];
+		seq?: number;
+	}>,
 	value: unknown
 ): ShippingChatSharesState {
-	if (prior.capacity.version === 3) return continueSharedCapture(prior, value);
+	if (prior.capacity.version === 3) {
+		const priorWire =
+			v6WireMap.get(prior as object) ??
+			(prior.lanes !== undefined && prior.seq !== undefined
+				? Object.freeze({
+						version: 6 as const,
+						capacity: prior.capacity,
+						charges: Object.freeze({
+							total: prior.lanes.reduce((sum, lane) => sum + lane[1], 0),
+						}),
+						lanes: prior.lanes,
+						seq: prior.seq,
+					})
+				: undefined);
+		if (priorWire !== undefined) return wrapV6State(continueSharedCaptureWire(priorWire, value));
+		return restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6);
+	}
 	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 5), 5);
 	const state = record(value, ["version", "messages", "capacity"]);
 	if (state.version !== 5 || !sameShares(state.capacity, prior.capacity)) return full();
 	const rows = dense(state.messages);
-	// Within the limits the full path enforces (the encoder's per-collection item limit, the decoder's cumulative
-	// item count) by a generous margin; otherwise the full capture decides.
 	if (rows.length > LIMITS.maxItems || 64 + 8 * prior.capacity.allocations.length + 24 * rows.length > LIMITS.maxItems)
 		return full();
-	const memo = sharesCaptureMemo(prior.messages);
+	const priorMessages = prior.messages ?? [];
+	const memo = sharesCaptureMemo(priorMessages);
 	const messages: ShippingChatMessage[] = [];
 	const sizes: number[] = [];
 	const byIdentity = new Map<string, number>();
@@ -549,7 +1407,7 @@ export function continueShippingChatSharesCapture(
 	for (const row of rows) {
 		const captured = captureSharesMessage(row);
 		const index = memo.byIdentity.get(identityOf(captured));
-		const known = index === undefined ? undefined : prior.messages[index];
+		const known = index === undefined ? undefined : priorMessages[index];
 		const knownSize = index === undefined ? undefined : memo.sizes[index];
 		let message: ShippingChatMessage;
 		let size: number;
@@ -592,115 +1450,19 @@ export function continueShippingChatSharesCapture(
 }
 
 /**
- * Row 183 amendment: the version-6 state's capture continued from a share record a prior capture proved. It returns
- * exactly what `restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6)` returns, and throws where
- * that would throw, but checks only the rows no capture proved:
- *   - A frozen message node a capture proved keeps its captured message and size, with no field check. A row that is a
- *     plain record holding exactly the value of the prior projection's next proved message (in order) is that message:
- *     after a rollover the library's copy of the restored state is all new nodes. Any other row is captured, encoded,
- *     decoded, re-captured and checked canonical; a frozen one is remembered.
- *   - A new row's identity is checked against every other row. Proved rows are unique among themselves: a reducer
- *     returns only nodes of its input state, whose rows a capture proved unique, and nodes it made. When any row was
- *     proved as a copy, every identity is checked once.
- *   - The window total and every share row's charge are summed from the rows' sizes and must equal the carried charges.
- *   - The share record must equal the prior's field by field (it then passed the prior capture's equal-split check);
- *     otherwise, or when the state could approach the byte or item limit, the full capture decides.
- * Debug (TS_DRP_DEBUG_PROJECTION_FOLD=1 or TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1): the full capture also runs, and a
- * different result throws.
- * @param prior - The prior projection's captured messages and its share record (version 3), both from a capture.
- * @param value - The untrusted next state.
- * @returns The captured, frozen state.
- */
-function continueSharedCapture(
-	prior: Readonly<{ messages: readonly ShippingChatMessage[]; capacity: ShippingChatShares }>,
-	value: unknown
-): ShippingChatSharesState {
-	const capacity = prior.capacity;
-	const full = (): ShippingChatSharesState => restoreShippingChatSharesState(shippingChatSharesStateBytes(value, 6), 6);
-	const state = record(value, STATE_KEYS[6]);
-	if (state.version !== 6 || !sameShares(state.capacity, capacity)) return full();
-	const rows = dense(state.messages);
-	if (rows.length > LIMITS.maxItems || 64 + 10 * capacity.allocations.length + 24 * rows.length > LIMITS.maxItems)
-		return full();
-	const holders = holderIndex(capacity);
-	const byHolder = capacity.allocations.map(() => 0);
-	const messages: ShippingChatMessage[] = [];
-	const fresh: number[] = [];
-	let total = 0;
-	// The next prior message an unproved row may copy: after a rollover the held state is the library's copy of the
-	// restored state, so its rows are new nodes holding the prior projection's messages, in order.
-	let cursor = 0;
-	let copies = false;
-	for (const row of rows) {
-		let proof = row !== null && typeof row === "object" ? sharedRowProofs.get(row) : undefined;
-		if (proof === undefined && row !== null && typeof row === "object") {
-			const fields = record(row, MESSAGE_KEYS);
-			let at = cursor;
-			while (at < prior.messages.length && !sameMessage(fields, prior.messages[at] as ShippingChatMessage)) at++;
-			const copied = at < prior.messages.length ? sharedRowProofs.get(prior.messages[at] as object) : undefined;
-			if (copied !== undefined) {
-				cursor = at + 1;
-				copies = true;
-				proof = copied;
-				if (Object.isFrozen(row)) sharedRowProofs.set(row, proof);
-			}
-		}
-		if (proof === undefined) {
-			const bytes = encodeCanonical(captureSharesMessage(row));
-			const message = captureSharesMessage(decodeCanonical(bytes));
-			if (compareBytes(encodeCanonical(message), bytes) !== 0)
-				throw new TypeError("Chat shares state is not canonical");
-			proof = Object.freeze({ message, size: bytes.byteLength });
-			if (row !== null && typeof row === "object" && Object.isFrozen(row)) sharedRowProofs.set(row, proof);
-			sharedRowProofs.set(message, proof);
-			fresh.push(messages.length);
-		}
-		messages.push(proof.message);
-		total += proof.size;
-		const holder = holders.get(proof.message.author);
-		if (holder !== undefined) byHolder[holder] = (byHolder[holder] ?? 0) + proof.size;
-	}
-	// Rows proved as copies are not nodes of the reducer's input, so the window's identities are checked once, in full.
-	if (copies) {
-		const identities = new Set<string>();
-		for (const message of messages) {
-			const identity = identityOf(message);
-			if (identities.has(identity)) throw new TypeError("Chat shares identities repeat");
-			identities.add(identity);
-		}
-	}
-	for (const index of fresh) {
-		const message = messages[index] as ShippingChatMessage;
-		for (let other = 0; other < messages.length; other++) {
-			const known = messages[other] as ShippingChatMessage;
-			if (other !== index && known.clientOperationId === message.clientOperationId && known.author === message.author)
-				throw new TypeError("Chat shares identities repeat");
-		}
-	}
-	if (total > capacity.windowBytes) throw new TypeError("Chat shares window exceeds its budget");
-	const charges = capturedCharges(state.charges, total, byHolder);
-	if (emptySharesBytes(capacity) + 2 + total > LIMITS.maxBytes) return full();
-	const result: ShippingChatSharesState = Object.freeze({
-		version: 6,
-		messages: Object.freeze(messages),
-		capacity,
-		charges,
-	});
-	if (debugFull()) {
-		const expected = full();
-		if (!canonicalValuesEqual(expected, result, LIMITS))
-			throw new Error("Chat shares capture continuation diverged from the full capture");
-	}
-	return result;
-}
-
-/**
  * @param value - Untrusted state.
  * @param expected - The version the caller's format holds; either when absent.
  * @returns Its exact canonical bytes.
  */
 export function shippingChatSharesStateBytes(value: unknown, expected?: ShippingChatSharesStateVersion): Uint8Array {
-	return encodeCanonical(captureShippingChatSharesState(value, expected), LIMITS);
+	const existingV6 = value !== null && typeof value === "object" ? v6WireMap.get(value) : undefined;
+	if (existingV6 !== undefined) {
+		if (expected !== undefined && expected !== 6) throw new TypeError("Chat shares version is invalid");
+		return encodeCanonical(existingV6, LIMITS);
+	}
+	const version = claimedVersion(value, expected);
+	if (version === 6) return encodeCanonical(captureV6StateWire(value), LIMITS);
+	return encodeCanonical(captureV5State(value), LIMITS);
 }
 /**
  * @param bytes - Exact canonical state bytes.
@@ -711,14 +1473,17 @@ export function restoreShippingChatSharesState(
 	bytes: Uint8Array,
 	expected?: ShippingChatSharesStateVersion
 ): ShippingChatSharesState {
-	const { state, sizes } = captureSharesStateSized(decodeCanonical(bytes, LIMITS), expected);
-	if (compareBytes(shippingChatSharesStateBytes(state), bytes) !== 0)
+	const decoded = decodeCanonical(bytes, LIMITS);
+	const version = claimedVersion(decoded, expected);
+	if (version === 6) {
+		const wire = captureV6StateWire(decoded);
+		if (compareBytes(encodeCanonical(wire, LIMITS), bytes) !== 0)
+			throw new TypeError("Chat shares state is not canonical");
+		return wrapV6State(wire);
+	}
+	const state = captureV5State(decoded);
+	if (compareBytes(encodeCanonical(state, LIMITS), bytes) !== 0)
 		throw new TypeError("Chat shares state is not canonical");
-	// Every message of a canonical version-6 state is proved (its round trip was just checked), so a fold step over
-	// a restored state finds its rows proved.
-	if (state.version === 6)
-		for (const [index, message] of state.messages.entries())
-			sharedRowProofs.set(message, Object.freeze({ message, size: sizes[index] as number }));
 	return state;
 }
 
@@ -771,8 +1536,8 @@ export function createShippingChatSharesGenesisStateBytes(
 	const capacity = split(acl.objectId, rows, version);
 	return shippingChatSharesStateBytes(
 		version === 6
-			? { version, messages: [], capacity, charges: { total: 0, byHolder: rows.map(() => 0) } }
-			: { version, messages: [], capacity },
+			? { version: 6, capacity, charges: { total: 0 }, lanes: [], seq: 1 }
+			: { version: 5, messages: [], capacity },
 		version
 	);
 }
@@ -821,12 +1586,164 @@ export function shippingChatShareUpdate(
 }
 
 /**
- * A window message's canonical record size: the capture memo's size for a proved (frozen) node, else measured.
+ * A window message's canonical record size (version 5 admission helper).
  * @param message - A captured message.
  * @returns Its canonical record bytes.
  */
 function windowSize(message: ShippingChatMessage): number {
-	return sharedRowProofs.get(message)?.size ?? recordBytes(message);
+	return recordBytes(message);
+}
+
+/**
+ * Reclaims lane heads while `total > capacity.windowBytes`: departed lanes first (lowest head `seq`), then
+ * over-guarantee holder lanes (lowest head `seq`). Mutates the copied `lanes` array only at evicted lane slots,
+ * keeping every untouched frozen lane, chunk, and bucket node intact.
+ * @param lanes - Mutable copy of the lanes array.
+ * @param capacity - Share record in force.
+ * @param total - Starting total flat record bytes.
+ * @returns Remaining total bytes.
+ */
+function reclaimV6Lanes(lanes: ShippingChatLane[], capacity: ShippingChatShares, total: number): number {
+	const allocs = capacity.allocations;
+	let currentTotal = total;
+	while (currentTotal > capacity.windowBytes) {
+		let depIdx = -1;
+		let depSeq = MAX_SAFE + 1;
+		let surIdx = -1;
+		let surSeq = MAX_SAFE + 1;
+		let allocIdx = 0;
+		for (let laneIdx = 0; laneIdx < lanes.length; laneIdx += 1) {
+			const lane = lanes[laneIdx] as ShippingChatLane;
+			const author = lane[0];
+			while (allocIdx < allocs.length && (allocs[allocIdx] as ShippingChatShareRow)[0] < author) allocIdx += 1;
+			const headSeq = ((lane[2][0] as ShippingChatLaneChunk)[0] as ShippingChatLaneRow)[3];
+			const alloc = allocs[allocIdx];
+			if (alloc !== undefined && alloc[0] === author) {
+				if (lane[1] > alloc[1] && headSeq < surSeq) {
+					surSeq = headSeq;
+					surIdx = laneIdx;
+				}
+			} else if (headSeq < depSeq) {
+				depSeq = headSeq;
+				depIdx = laneIdx;
+			}
+		}
+		const victimIdx = depIdx >= 0 ? depIdx : surIdx;
+		if (victimIdx < 0) throw new TypeError("Chat shares window cannot fit");
+		const victim = lanes[victimIdx] as ShippingChatLane;
+		const removed = (victim[2][0] as ShippingChatLaneChunk)[0] as ShippingChatLaneRow;
+		const bytes = flatRecordBytes(removed[0], removed[1], removed[2]);
+		currentTotal -= bytes;
+		const nextCharge = victim[1] - bytes;
+		const nextRows = removeFromChunks(victim[2], 0, 0);
+		if (nextRows.length === 0) {
+			lanes.splice(victimIdx, 1);
+		} else {
+			lanes[victimIdx] = Object.freeze([
+				victim[0],
+				nextCharge,
+				nextRows,
+				removeFromIndex(victim[3], hashId(removed[0])),
+			] as const);
+		}
+	}
+	return currentTotal;
+}
+
+/**
+ * Applies one admission step (`message` or `update`) to a proved v6 wire state, returning a new frozen v6 wire state
+ * sharing every untouched lane, chunk, and bucket node (O(1) in the window size).
+ * @param state - Current v6 wire state.
+ * @param step - Message or share update step.
+ * @returns Next v6 wire state.
+ */
+function applyV6Step(state: ShippingChatSharesV6Wire, step: Step): ShippingChatSharesV6Wire {
+	if (step.kind === "update") {
+		if (state.charges.total <= step.capacity.windowBytes) {
+			return Object.freeze({
+				version: 6 as const,
+				capacity: step.capacity,
+				charges: state.charges,
+				lanes: state.lanes,
+				seq: state.seq,
+			});
+		}
+		const lanes = [...state.lanes];
+		const total = reclaimV6Lanes(lanes, step.capacity, state.charges.total);
+		return Object.freeze({
+			version: 6 as const,
+			capacity: step.capacity,
+			charges: Object.freeze({ total }),
+			lanes: Object.freeze(lanes),
+			seq: state.seq,
+		});
+	}
+	const message = step.message;
+	if (state.seq >= MAX_SAFE) throw new TypeError("Chat shares sequence exhausted");
+	const hash = hashId(message.clientOperationId);
+	const lanePos = findLane(state.lanes, message.author);
+	if (lanePos >= 0) {
+		const lane = state.lanes[lanePos] as ShippingChatLane;
+		if (indexHas(lane[3], hash)) {
+			const chunks = lane[2];
+			for (let ci = 0; ci < chunks.length; ci += 1) {
+				const chunk = chunks[ci] as ShippingChatLaneChunk;
+				for (let ri = 0; ri < chunk.length; ri += 1) {
+					const prior = chunk[ri] as ShippingChatLaneRow;
+					if (prior[0] === message.clientOperationId) {
+						const refreshedRow: ShippingChatLaneRow = Object.freeze([prior[0], prior[1], prior[2], state.seq] as const);
+						const refreshed = appendToChunks(removeFromChunks(chunks, ci, ri), refreshedRow);
+						const nextLanes = [...state.lanes];
+						nextLanes[lanePos] = Object.freeze([lane[0], lane[1], refreshed, lane[3]] as const);
+						return Object.freeze({
+							version: 6 as const,
+							capacity: state.capacity,
+							charges: state.charges,
+							lanes: Object.freeze(nextLanes),
+							seq: state.seq + 1,
+						});
+					}
+				}
+			}
+		}
+	}
+	const bytes = flatRecordBytes(message.clientOperationId, message.displayTimeMs, message.text);
+	const row: ShippingChatLaneRow = Object.freeze([
+		message.clientOperationId,
+		message.displayTimeMs,
+		message.text,
+		state.seq,
+	] as const);
+	const nextLanes = [...state.lanes];
+	if (lanePos >= 0) {
+		const lane = nextLanes[lanePos] as ShippingChatLane;
+		nextLanes[lanePos] = Object.freeze([
+			lane[0],
+			lane[1] + bytes,
+			appendToChunks(lane[2], row),
+			insertIntoIndex(lane[3], hash),
+		] as const);
+	} else {
+		const insertAt = -lanePos - 1;
+		nextLanes.splice(
+			insertAt,
+			0,
+			Object.freeze([
+				message.author,
+				bytes,
+				Object.freeze([Object.freeze([row])]),
+				insertIntoIndex(EMPTY_INDEX, hash),
+			] as const)
+		);
+	}
+	const total = reclaimV6Lanes(nextLanes, state.capacity, state.charges.total + bytes);
+	return Object.freeze({
+		version: 6 as const,
+		capacity: state.capacity,
+		charges: Object.freeze({ total }),
+		lanes: Object.freeze(nextLanes),
+		seq: state.seq + 1,
+	});
 }
 
 /**
@@ -995,12 +1912,12 @@ export function createShippingChatSharesAdmissionPolicy(
 		input.authenticatedClosedApplicationStateBytes === undefined
 			? undefined
 			: restoreShippingChatSharesState(input.authenticatedClosedApplicationStateBytes, version);
-	const base = restoreShippingChatSharesState(
+	const baseBytes =
 		input.authenticatedApplicationStateBytes ??
-			input.authenticatedClosedApplicationStateBytes ??
-			input.exactCanonicalGenesisStateBytes,
-		version
-	);
+		input.authenticatedClosedApplicationStateBytes ??
+		input.exactCanonicalGenesisStateBytes;
+	const baseV6Wire = version === 6 ? restoreV6Wire(baseBytes) : undefined;
+	const base = baseV6Wire !== undefined ? wrapV6State(baseV6Wire) : restoreShippingChatSharesState(baseBytes, version);
 	// Who may add work in this checkpoint: rows of its base from an earlier checkpoint. (In the
 	// creator's check over the closed postimage, rows added in this checkpoint carry the next one.)
 	const holders = new Map(base.capacity.allocations.map(([author, , since]) => [author, since]));
@@ -1036,10 +1953,11 @@ export function createShippingChatSharesAdmissionPolicy(
 		const message = held.get(key);
 		return message === undefined ? undefined : encodeCanonical(message);
 	};
-	// This policy's view of the window after committed work (the joined-state check only), and its account (row 183
-	// amendment, admission): every reservation's joined window is the account plus its own steps.
-	let window = [...base.messages];
-	let account = accountOf(window);
+	// Version 6: persistent chunked lanes state (O(1) reserve & commit). Version 5: flat window + account.
+	let v6State: ShippingChatSharesV6Wire | undefined = baseV6Wire;
+	let window = version === 5 ? [...base.messages] : [];
+	let account =
+		version === 5 ? accountOf(window) : { total: 0, charges: new Map<string, number>(), identities: new Set<string>() };
 	// Every identity reserved in this checkpoint, pending or committed, and each author's checkpoint charge: the bytes
 	// of its entries, moved when an entry is created or removed (row 183 amendment, admission), so the allowance check
 	// reads one number instead of every reservation made so far in the checkpoint.
@@ -1105,9 +2023,13 @@ export function createShippingChatSharesAdmissionPolicy(
 						() => {
 							if (released) throw new TypeError("Chat shares inheritance was released");
 							capacity = inherited.capacity;
-							window = [...inherited.messages];
+							if (version === 6) {
+								v6State = v6WireMap.get(inherited) ?? captureV6StateWire(recordValue.applicationState);
+							} else {
+								window = [...inherited.messages];
+								account = accountOf(window);
+							}
 							held = new Map(inherited.messages.map((message) => [identityOf(message), message]));
-							account = accountOf(window);
 						},
 						() => {
 							released = true;
@@ -1164,36 +2086,45 @@ export function createShippingChatSharesAdmissionPolicy(
 					for (const [key, value] of planned) if (!entries.has(key)) used += value.bytes.byteLength;
 					if (used > allowance) return rejected("capacity");
 				}
-				// The joined window (committed work plus this reservation) passes the state check under
-				// LIMITS before anything is admitted. It is the account plus this reservation's steps; for a
-				// v6 room with the rows unchanged, the capture continuation checks only the new rows (the
-				// committed window's messages are proved nodes), else the full capture decides.
-				const joined = [...window];
-				const joinedAccount = cloneAccount(account);
-				const placed = new Set<string>();
-				let joinedCapacity = capacity;
-				for (const step of steps) {
-					if (step.kind === "update") {
-						joinedCapacity = step.capacity;
-						reclaim(joined, joinedCapacity, joinedAccount, false);
-					} else {
-						const key = identityOf(step.message);
-						applyMessage(
-							joined,
-							joinedCapacity,
-							step.message,
-							joinedAccount,
-							false,
-							account.identities.has(key) || placed.has(key)
-						);
-						placed.add(key);
+				// The joined window (committed work plus this reservation) passes the state check under LIMITS before
+				// anything is admitted. For version 6, persistent chunked lanes keep reserve and commit O(1) in the
+				// window size (and debugFull cross-checks against the full canonical capture).
+				let previewV6Base: ShippingChatSharesV6Wire | undefined;
+				let previewV6Next: ShippingChatSharesV6Wire | undefined;
+				if (v6State !== undefined) {
+					previewV6Base = v6State;
+					let candidate = v6State;
+					for (const step of steps) candidate = applyV6Step(candidate, step);
+					previewV6Next =
+						candidate.capacity === v6State.capacity
+							? continueSharedCaptureWire(v6State, candidate)
+							: captureV6StateWire(candidate);
+				} else {
+					const joined = [...window];
+					const joinedAccount = cloneAccount(account);
+					const placed = new Set<string>();
+					let joinedCapacity = capacity;
+					for (const step of steps) {
+						if (step.kind === "update") {
+							joinedCapacity = step.capacity;
+							reclaim(joined, joinedCapacity, joinedAccount, false);
+						} else {
+							const key = identityOf(step.message);
+							applyMessage(
+								joined,
+								joinedCapacity,
+								step.message,
+								joinedAccount,
+								false,
+								account.identities.has(key) || placed.has(key)
+							);
+							placed.add(key);
+						}
 					}
+					checkAccount(joined, joinedAccount, false);
+					const joinedState = sharesState(version, joined, joinedCapacity, joinedAccount);
+					captureShippingChatSharesState(joinedState, version);
 				}
-				checkAccount(joined, joinedAccount, false);
-				const joinedState = sharesState(version, joined, joinedCapacity, joinedAccount);
-				if (version === 6 && joinedCapacity === capacity)
-					continueShippingChatSharesCapture({ messages: window, capacity }, joinedState);
-				else captureShippingChatSharesState(joinedState, version);
 				const owned = [...planned].map(([key, value]) => {
 					let entry = entries.get(key);
 					if (entry === undefined) {
@@ -1209,22 +2140,40 @@ export function createShippingChatSharesAdmissionPolicy(
 					() => {
 						if (released) throw new TypeError("Chat shares reservation was released");
 						for (const [, entry] of owned) entry.committed = true;
-						for (const step of steps) {
-							if (step.kind === "update") {
-								capacity = step.capacity;
-								updated = true;
-								reclaim(window, capacity, account, true);
-							} else
-								applyMessage(
-									window,
-									capacity,
-									step.message,
-									account,
-									true,
-									account.identities.has(identityOf(step.message))
-								);
+						if (v6State !== undefined) {
+							for (const step of steps) {
+								if (step.kind === "update") {
+									capacity = step.capacity;
+									updated = true;
+								}
+							}
+							if (v6State === previewV6Base && previewV6Next !== undefined) {
+								v6State = previewV6Next;
+							} else {
+								const prior = v6State;
+								let next = prior;
+								for (const step of steps) next = applyV6Step(next, step);
+								v6State =
+									next.capacity === prior.capacity ? continueSharedCaptureWire(prior, next) : captureV6StateWire(next);
+							}
+						} else {
+							for (const step of steps) {
+								if (step.kind === "update") {
+									capacity = step.capacity;
+									updated = true;
+									reclaim(window, capacity, account, true);
+								} else
+									applyMessage(
+										window,
+										capacity,
+										step.message,
+										account,
+										true,
+										account.identities.has(identityOf(step.message))
+									);
+							}
+							checkAccount(window, account, true);
 						}
-						checkAccount(window, account, true);
 					},
 					() => {
 						if (released) return;
@@ -1303,34 +2252,61 @@ export async function createShippingChatSharesApplication(
 		exactCanonicalLatchedAclBytes: new Uint8Array(input.exactCanonicalGenesisLatchedAclBytes),
 		version,
 	});
-	const restore = (bytes: Uint8Array): ShippingChatSharesState => restoreShippingChatSharesState(bytes, version);
-	const genesis = restore(genesisBytes);
+	const restoreWire = (bytes: Uint8Array): ShippingChatSharesV6Wire | ShippingChatSharesState =>
+		version === 6 ? restoreV6Wire(bytes) : restoreShippingChatSharesState(bytes, 5);
+	const genesis = restoreWire(genesisBytes);
+	const projectionWireStates = new WeakMap<ShippingChatProjection, ShippingChatSharesV6Wire>();
+	const projectionOfV6 = (wire: ShippingChatSharesV6Wire, epoch: number): ShippingChatProjection => {
+		let merged: readonly ShippingChatMessage[] | undefined;
+		const projection: Record<string, unknown> = {
+			capacity: wire.capacity,
+			charges: wire.charges,
+			lanes: wire.lanes,
+			seq: wire.seq,
+			transportPeerAuthors: Object.freeze([]),
+			writerAuthors: Object.freeze([]),
+			epoch,
+		};
+		Object.defineProperty(projection, "messages", {
+			enumerable: true,
+			configurable: false,
+			get(): readonly ShippingChatMessage[] {
+				merged ??= mergeLanesMessages(wire.lanes);
+				return merged;
+			},
+		});
+		const frozen = Object.freeze(projection) as unknown as ShippingChatProjection;
+		projectionWireStates.set(frozen, wire);
+		return frozen;
+	};
 	const projectionOf = (window: ShippingChatSharesState, epoch: number): ShippingChatProjection =>
 		Object.freeze({
 			messages: window.messages,
 			capacity: window.capacity,
-			...(window.charges === undefined ? {} : { charges: window.charges }),
 			transportPeerAuthors: Object.freeze([]),
 			writerAuthors: Object.freeze([]),
 			epoch,
 		});
-	const stateOf = (projection: ShippingChatProjection): ShippingChatSharesState =>
-		version === 6
-			? {
-					version,
-					messages: projection.messages,
+	const stateOf = (projection: ShippingChatProjection): ShippingChatSharesV6Wire | ShippingChatSharesState => {
+		if (version === 6) {
+			const known = projectionWireStates.get(projection);
+			if (known !== undefined) return known;
+			if (projection.lanes !== undefined && projection.seq !== undefined && projection.charges !== undefined) {
+				return {
+					version: 6,
 					capacity: projection.capacity as ShippingChatShares,
-					// A projection this format made carries its charges; any other is recomputed by the capture.
-					charges:
-						projection.charges ??
-						sharesState(
-							6,
-							projection.messages,
-							projection.capacity as ShippingChatShares,
-							accountOf(projection.messages)
-						).charges,
-				}
-			: { version, messages: projection.messages, capacity: projection.capacity as ShippingChatShares };
+					charges: { total: projection.charges.total },
+					lanes: projection.lanes,
+					seq: projection.seq,
+				};
+			}
+			return shippingChatV6LanesState({
+				messages: projection.messages,
+				capacity: projection.capacity as ShippingChatShares,
+			});
+		}
+		return { version: 5, messages: projection.messages, capacity: projection.capacity as ShippingChatShares };
+	};
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
 		expectedBlueprintDigest: blueprintDigest,
@@ -1364,7 +2340,7 @@ export async function createShippingChatSharesApplication(
 		const bases = readResourceBases(value, resourceCatalog, projection);
 		if (bases === undefined) return false;
 		// Only authenticated states of this format: captured, canonical, within the ceiling.
-		for (const base of bases) restore(base);
+		for (const base of bases) restoreWire(base);
 		return true;
 	}, LIMITS);
 	const readOrdinaryApplicationResourceBound = resourceBound.reader;
@@ -1372,16 +2348,34 @@ export async function createShippingChatSharesApplication(
 		blueprintDigest,
 		runtime,
 		genesis,
-		restore,
-		finish: (state, epoch) => projectionOf(restore(shippingChatSharesStateBytes(state, version)), epoch),
-		continueFinish: (prior, state, epoch) =>
-			projectionOf(
+		restore: restoreWire,
+		finish: (state, epoch) => {
+			if (version === 6) {
+				const wire = captureV6StateWire(state);
+				const bytes = encodeCanonical(wire, LIMITS);
+				if (!canonicalValuesEqual(decodeCanonical(bytes, LIMITS), wire, LIMITS))
+					throw new TypeError("Chat shares state is not canonical");
+				return projectionOfV6(wire, epoch);
+			}
+			return projectionOf(restoreShippingChatSharesState(shippingChatSharesStateBytes(state, 5), 5), epoch);
+		},
+		continueFinish: (prior, state, epoch) => {
+			if (version === 6) {
+				const priorWire = projectionWireStates.get(prior);
+				const wire =
+					priorWire !== undefined
+						? continueSharedCaptureWire(priorWire, state)
+						: restoreV6Wire(shippingChatSharesStateBytes(state, 6));
+				return projectionOfV6(wire, epoch);
+			}
+			return projectionOf(
 				continueShippingChatSharesCapture(
 					{ messages: prior.messages, capacity: prior.capacity as ShippingChatShares },
 					state
 				),
 				epoch
-			),
+			);
+		},
 		stateOf,
 		epochOf: (projection) => projection.epoch ?? 0,
 	});
@@ -1421,7 +2415,7 @@ export async function createShippingChatSharesApplication(
 			prepare(_accepted: readonly unknown[], exactCanonicalSourceStateBytes?: Uint8Array) {
 				if (exactCanonicalSourceStateBytes === undefined)
 					throw new TypeError("Chat shares migration requires authenticated source state");
-				const bytes = shippingChatSharesStateBytes(restore(exactCanonicalSourceStateBytes), version);
+				const bytes = shippingChatSharesStateBytes(restoreWire(exactCanonicalSourceStateBytes), version);
 				return Object.freeze({ exactCanonicalApplicationStateBytes: bytes, importOperations: Object.freeze([]) });
 			},
 			containsInheritedOperation(
@@ -1431,7 +2425,7 @@ export async function createShippingChatSharesApplication(
 			): boolean {
 				if (context === undefined || operation.action !== "message") return false;
 				try {
-					return restore(exactCanonicalStateBytes).messages.some(
+					return restoreShippingChatSharesState(exactCanonicalStateBytes, version).messages.some(
 						(message) =>
 							message.author === context.sourceAuthor &&
 							message.clientOperationId === operation.clientOperationId &&

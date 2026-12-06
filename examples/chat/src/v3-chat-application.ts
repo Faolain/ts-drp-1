@@ -19,6 +19,7 @@ import {
 	createShippingChatSharesApplication,
 	SHIPPING_CHAT_SHARED_ARTIFACT_ID,
 	SHIPPING_CHAT_SHARES_ARTIFACT_ID,
+	type ShippingChatLane,
 	type ShippingChatShares,
 	type ShippingChatSharesCharges,
 } from "./v3-chat-shares.js";
@@ -31,10 +32,14 @@ export {
 	SHIPPING_CHAT_SHARE_HOLDERS,
 	SHIPPING_CHAT_SHARED_ARTIFACT_ID,
 	SHIPPING_CHAT_SHARES_ARTIFACT_ID,
+	type ShippingChatLane,
+	type ShippingChatLaneChunk,
+	type ShippingChatLaneRow,
 	type ShippingChatShares,
 	type ShippingChatSharesCharges,
 	type ShippingChatSharesStateVersion,
 	shippingChatShareUpdate,
+	shippingChatV6LanesState,
 } from "./v3-chat-shares.js";
 export {
 	captureShippingChatOperation,
@@ -51,6 +56,10 @@ export interface ShippingChatProjection {
 	readonly capacity: ShippingChatCapacity | ShippingChatShares;
 	/** The v6 format only: the window's charges, as its state carries them. */
 	readonly charges?: ShippingChatSharesCharges;
+	/** The v6 format only: per-author chunked lanes. */
+	readonly lanes?: readonly ShippingChatLane[];
+	/** The v6 format only: next sequence number. */
+	readonly seq?: number;
 	readonly transportPeerAuthors: readonly Readonly<{ author: string; peerId: string }>[];
 	readonly writerAuthors: readonly string[];
 	/** Window and shares formats only: the epoch this projection's authenticated base opened (display data). */

@@ -8,6 +8,7 @@ import {
 	createShippingChatSharesGenesisStateBytes,
 	restoreShippingChatSharesState,
 	shippingChatSharesStateBytes,
+	shippingChatV6LanesState,
 } from "../examples/chat/src/v3-chat-shares.js";
 import type {
 	V3RoomAcceptedOperation,
@@ -261,17 +262,12 @@ describe("Chat v6 admission work is flat in the window (row 183 amendment)", () 
 		const departedBytes = messages
 			.filter((value) => departed.includes(value.author))
 			.reduce((sum, value) => sum + size(value.author, value.clientOperationId), 0);
-		const byHolder = capacity.allocations.map(([author]) =>
-			messages
-				.filter((value) => value.author === author)
-				.reduce((sum, value) => sum + size(value.author, value.clientOperationId), 0)
-		);
 		const policy = createShippingChatSharesAdmissionPolicy({
 			aclDigest: hex(hashDomain("ts-drp/latched-acl/v3", manyAcl)),
 			epoch: 0,
 			exactCanonicalLatchedAclBytes: manyAcl,
 			authenticatedApplicationStateBytes: shippingChatSharesStateBytes(
-				{ version: 6, messages, capacity, charges: { total, byHolder } },
+				shippingChatV6LanesState({ messages, capacity }),
 				6
 			),
 			exactCanonicalGenesisStateBytes: genesis,

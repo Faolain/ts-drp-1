@@ -9,7 +9,9 @@ import {
 	createShippingChatSharesGenesisStateBytes,
 	restoreShippingChatSharesState,
 	type ShippingChatShares,
+	shippingChatSharesStateBytes,
 	shippingChatSharesWindowBytes,
+	shippingChatV6LanesState,
 } from "../examples/chat/src/v3-chat-shares.js";
 import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
 
@@ -51,12 +53,12 @@ type FoldApplication = V3RoomApplication<ProjectionView> & {
 };
 
 let sequence = 0;
-const accepted = (
-	author: string,
-	id: string,
-	text = "x",
-	displayTimeMs = 1
-): V3RoomAcceptedOperation => {
+function required<T>(value: T | undefined, label: string): T {
+	if (value === undefined) throw new TypeError(`missing ${label}`);
+	return value;
+}
+
+const accepted = (author: string, id: string, text = "x", displayTimeMs = 1): V3RoomAcceptedOperation => {
 	sequence++;
 	return Object.freeze({
 		author,
@@ -69,10 +71,7 @@ const accepted = (
 	}) as V3RoomAcceptedOperation;
 };
 
-const acceptedOperation = (
-	author: string,
-	operation: Readonly<Record<string, unknown>>
-): V3RoomAcceptedOperation => {
+const acceptedOperation = (author: string, operation: Readonly<Record<string, unknown>>): V3RoomAcceptedOperation => {
 	sequence++;
 	return Object.freeze({
 		author,
@@ -108,9 +107,7 @@ async function createApp(): Promise<FoldApplication> {
 	})) as unknown as FoldApplication;
 }
 
-async function moveWork(
-	size: number
-): Promise<{ fold: number; foldSetAdds: number; reserve: number; window: number }> {
+async function moveWork(size: number): Promise<{ fold: number; foldSetAdds: number; reserve: number; window: number }> {
 	const app = await createApp();
 	const prefix = Array.from({ length: size }, (_, n) => accepted(n % 2 === 0 ? B : C, `p${n}`));
 	const projection = app.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: prefix });
@@ -119,7 +116,7 @@ async function moveWork(
 	const foldStats = keyedReadsAndSetOps(() => {
 		next = app.foldAcceptedOperations({ projection: held, operations: [accepted(A, "measured")] });
 	});
-	const window = next!.messages.length;
+	const window = required(next, "folded projection").messages.length;
 	const migration = app.migration;
 	if (migration === undefined) throw new TypeError("v6 declares no migration");
 	const policy = createShippingChatSharesAdmissionPolicy({
@@ -184,11 +181,11 @@ class FlatReference {
 			let index = this.messages.findIndex((row) => this.rowOf(row.author) < 0);
 			if (index < 0) {
 				const charges = new Map<string, number>();
-				for (const row of this.messages)
-					charges.set(row.author, (charges.get(row.author) ?? 0) + flatRecordBytes(row));
+				for (const row of this.messages) charges.set(row.author, (charges.get(row.author) ?? 0) + flatRecordBytes(row));
 				index = this.messages.findIndex((row) => {
 					const slot = this.rowOf(row.author);
-					return slot >= 0 && (charges.get(row.author) ?? 0) > this.capacity.allocations[slot]![1];
+					const alloc = this.capacity.allocations[slot];
+					return alloc !== undefined && (charges.get(row.author) ?? 0) > alloc[1];
 				});
 			}
 			if (index < 0) throw new Error("cannot fit");
@@ -196,11 +193,9 @@ class FlatReference {
 		}
 	}
 	applyMessage(author: string, clientOperationId: string, displayTimeMs: number, text: string): void {
-		const held = this.messages.findIndex(
-			(row) => row.author === author && row.clientOperationId === clientOperationId
-		);
+		const held = this.messages.findIndex((row) => row.author === author && row.clientOperationId === clientOperationId);
 		if (held >= 0) {
-			const prior = this.messages[held]!;
+			const prior = required(this.messages[held], "held message");
 			if (prior.displayTimeMs !== displayTimeMs || prior.text !== text) throw new Error("conflict");
 			this.messages.splice(held, 1);
 			this.messages.push(prior);
@@ -265,17 +260,20 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 			const foldStats = keyedReadsAndSetOps(() => {
 				after = app.foldAcceptedOperations({ projection, operations: [accepted(B, "b-reclaim")] });
 			});
+			const afterView = required(after, "reclaim projection");
 			expect(windowBefore).toBeGreaterThan(220);
-			expect(after!.messages.length).toBeGreaterThan(220);
+			expect(afterView.messages.length).toBeGreaterThan(220);
 			// Reclaim must have evicted B's oldest message (not C's light-holder messages at the front).
-			expect(after!.messages[0]!.author).toBe(C);
-			expect(after!.messages[0]!.clientOperationId).toBe("c0");
+			const first = required(afterView.messages[0], "oldest retained message");
+			expect(first.author).toBe(C);
+			expect(first.clientOperationId).toBe("c0");
 
+			const migration = required(app.migration, "v6 migration");
 			const policy = createShippingChatSharesAdmissionPolicy({
 				aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", acl)).toString("hex"),
 				epoch: 0,
 				exactCanonicalLatchedAclBytes: acl,
-				authenticatedApplicationStateBytes: app.migration!.canonicalStateBytes(projection),
+				authenticatedApplicationStateBytes: migration.canonicalStateBytes(projection),
 				exactCanonicalGenesisStateBytes: createShippingChatSharesGenesisStateBytes({
 					exactCanonicalLatchedAclBytes: acl,
 					version: 6,
@@ -315,6 +313,7 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 
 	it("matches flat v5/v6 exactly on ordering, retries, conflicts, departed-first + surplus reclaim, exact row bytes, rollover and migration", async () => {
 		const app = await createApp();
+		const migration = required(app.migration, "v6 migration");
 		let projection = app.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] });
 		const ref = new FlatReference(projection.capacity);
 
@@ -348,7 +347,7 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 
 			// Periodically exercise snapshot import / rollover through authenticatedBase.
 			if (step > 0 && step % 65 === 0) {
-				const bytes = app.migration!.canonicalStateBytes(projection);
+				const bytes = migration.canonicalStateBytes(projection);
 				const restored = restoreShippingChatSharesState(bytes, 6);
 				expect(restored.charges?.total).toBe(ref.totalBytes());
 				projection = app.projectAcceptedOperations({
@@ -368,7 +367,7 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 
 			const roll = next(20);
 			if (roll === 0) {
-				const roster = rosters[next(rosters.length)]!;
+				const roster = required(rosters[next(rosters.length)], "roster");
 				const nextCap = capacityFor(roster, step);
 				const op = acceptedOperation(A, {
 					action: "capacityAllocation",
@@ -380,7 +379,7 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 				projection = app.foldAcceptedOperations({ projection, operations: [op] });
 				capacityUpdates++;
 			} else {
-				const author = [A, B, C, D][next(4)]!;
+				const author = required([A, B, C, D][next(4)], "author");
 				const id = `m-${next(45)}`;
 				const text = next(4) === 0 ? "z".repeat(1 + next(1400)) : `msg-${id}`;
 				const displayTimeMs = next(5) === 0 ? 2 : 1;
@@ -406,7 +405,7 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 
 			expect(projection.messages, `step ${step}: exact ordered messages`).toEqual(ref.messages);
 			// Locked owner byte-budget condition: exact flat per-row canonical byte sum matches window charges.
-			const restored = restoreShippingChatSharesState(app.migration!.canonicalStateBytes(projection), 6);
+			const restored = restoreShippingChatSharesState(migration.canonicalStateBytes(projection), 6);
 			expect(restored.charges?.total, `step ${step}: exact flat row byte sum`).toBe(ref.totalBytes());
 		}
 
@@ -416,8 +415,8 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 		expect(rollovers).toBeGreaterThanOrEqual(3);
 
 		// MigrationRecord: valid inherited state is accepted on an empty target; tampered bytes/charges are refused.
-		const sourceBytes = app.migration!.canonicalStateBytes(projection);
-		const prepared = app.migration!.prepare([], sourceBytes);
+		const sourceBytes = migration.canonicalStateBytes(projection);
+		const prepared = migration.prepare([], sourceBytes);
 		expect(restoreShippingChatSharesState(prepared.exactCanonicalApplicationStateBytes, 6).charges?.total).toBe(
 			ref.totalBytes()
 		);
@@ -467,5 +466,24 @@ describe("Chat v6 per-author chunked lanes (Slice H, rows 321-324)", () => {
 				],
 			})
 		).toThrow();
+	});
+
+	it("worst-case 250 single-row departed lanes stay strictly within the 32 KiB SHIPPING_CHAT_CAPACITY_STATE_LIMITS ceiling", () => {
+		const holders = Array.from({ length: 16 }, (_, n) => (n + 1).toString(16).padStart(2, "0").repeat(32));
+		const capacity = capacityFor(holders, 0);
+		const minFlatBytes = flatRecordBytes({ author: A, clientOperationId: "a", displayTimeMs: 0, text: "a" });
+		const maxMessages = Math.floor(capacity.windowBytes / minFlatBytes);
+		const messages: ShippingChatMessage[] = Array.from({ length: maxMessages }, (_, n) => ({
+			author: (n + 1000).toString(16).padStart(64, "0"),
+			clientOperationId: "a",
+			displayTimeMs: 0,
+			text: "a",
+		}));
+		const lanesState = shippingChatV6LanesState({ messages, capacity });
+		const encoded = shippingChatSharesStateBytes(lanesState, 6);
+		expect(lanesState.lanes.length).toBe(maxMessages);
+		expect(lanesState.charges.total).toBeLessThanOrEqual(capacity.windowBytes);
+		expect(encoded.byteLength).toBeLessThanOrEqual(32_768);
+		expect(restoreShippingChatSharesState(encoded, 6).messages).toEqual(messages);
 	});
 });
