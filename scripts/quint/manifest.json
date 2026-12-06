@@ -14653,6 +14653,416 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/compaction/formal/archive-root-evolution.qnt",
+			"modules": [
+				{
+					"main": "archiveRootEvolution",
+					"step": "step",
+					"tests": [
+						"soundMultiEpochReplayTest",
+						"equivocatedArchiveRootTest",
+						"truncatedHistoryTest",
+						"uncommittedSegmentTest",
+						"skipCutBindingTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedMultiEpochArchive",
+								"reachedMultiSegmentEpoch",
+								"reachedFullThreeEpochChain"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 341: Phase 7a append-only Merkle archive root evolution bound into CutValue maintains prefix monotonicity, non-equivocation, segment-before-reference, and observational replay equivalence"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepEquivocatedArchiveRoot",
+							"invariants": [
+								"noEquivocatedArchiveRoot"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepTruncatedHistory",
+							"invariants": [
+								"rootAppendOnlyMonotonic",
+								"compactedEqualsArchivalReplay"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUncommittedSegment",
+							"invariants": [
+								"segmentCommittedBeforeReference"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipCutBinding",
+							"invariants": [
+								"rootAppendOnlyMonotonic"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepEquivocatedArchiveRoot",
+							"invariants": [
+								"noEquivocatedArchiveRoot"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepTruncatedHistory",
+							"invariants": [
+								"rootAppendOnlyMonotonic"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUncommittedSegment",
+							"invariants": [
+								"segmentCommittedBeforeReference"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipCutBinding",
+							"invariants": [
+								"rootAppendOnlyMonotonic"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/archive-cold-join-pin.qnt",
+			"modules": [
+				{
+					"main": "archiveColdJoinPin",
+					"step": "step",
+					"tests": [
+						"soundMirroredReleaseAndPhase6bPruneTest",
+						"soundChurnAndCertifiedUnavailableTest",
+						"pruneBeforeAvailableTest",
+						"stalePinRollbackTest",
+						"unverifiedMirrorReceiptTest",
+						"releaseDeletesDirectlyTest",
+						"forgeEmptyOnMissingSegmentTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedSafePhysicalPrune",
+								"reachedCertifiedUnavailable",
+								"reachedRejectedInvalidReceipt",
+								"reachedColdJoinBootstrap"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 342: Phase 7b/7b-r committed availability policy, verified mirror receipts, Phase 6b sole physical deletion authority, certified-unavailable fail-closed behavior, and G6/G24 monotonic cold-join bootstrap pin"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPruneBeforeAvailable",
+							"invariants": [
+								"neverPruneBeforeAvailable"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStalePinRollback",
+							"invariants": [
+								"noStalePinRollback"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnverifiedMirrorReceipt",
+							"invariants": [
+								"phase6bSolePhysicalDeleter"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReleaseDeletesDirectly",
+							"invariants": [
+								"phase6bSolePhysicalDeleter"
+							],
+							"samples": 1000,
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepForgeEmptyOnMissingSegment",
+							"invariants": [
+								"certifiedUnavailableDistinctFromUncommitted"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepPruneBeforeAvailable",
+							"invariants": [
+								"neverPruneBeforeAvailable"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStalePinRollback",
+							"invariants": [
+								"noStalePinRollback"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnverifiedMirrorReceipt",
+							"invariants": [
+								"phase6bSolePhysicalDeleter"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReleaseDeletesDirectly",
+							"invariants": [
+								"phase6bSolePhysicalDeleter"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepForgeEmptyOnMissingSegment",
+							"invariants": [
+								"certifiedUnavailableDistinctFromUncommitted"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/archive-verified-paging.qnt",
+			"modules": [
+				{
+					"main": "archiveVerifiedPaging",
+					"step": "step",
+					"tests": [
+						"soundDemandPagingEvictionAndOverlayTest",
+						"unboundedPageCacheTest",
+						"unverifiedPageAcceptTest",
+						"staleEditOverlayTest",
+						"resurrectTombstoneTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedEvictionWithFullCache",
+								"reachedRejectedBadPage",
+								"reachedEditedArchivedPage",
+								"reachedTombstonedArchivedPage"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 343: Phase 7a bounded verified demand-paging (G1/G5/G21) and Chat v6 hot-window edit/tombstone overlay over immutable archived pages"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundedPageCache",
+							"invariants": [
+								"pageCacheBounded"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnverifiedPageAccept",
+							"invariants": [
+								"everyLoadedPageMerkleVerified"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleEditOverlay",
+							"invariants": [
+								"overlayOverridesArchived"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepResurrectTombstone",
+							"invariants": [
+								"overlayOverridesArchived"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundedPageCache",
+							"invariants": [
+								"pageCacheBounded"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnverifiedPageAccept",
+							"invariants": [
+								"everyLoadedPageMerkleVerified"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleEditOverlay",
+							"invariants": [
+								"overlayOverridesArchived"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepResurrectTombstone",
+							"invariants": [
+								"overlayOverridesArchived"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
