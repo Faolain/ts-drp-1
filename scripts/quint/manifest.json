@@ -13579,6 +13579,84 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/room-ephemeral-rollover-binding.qnt",
+			"modules": [
+				{
+					"main": "roomEphemeralRolloverBinding",
+					"step": "step",
+					"tests": [
+						"duplicateListenerViolatesTest",
+						"fallbackToReliableViolatesTest",
+						"resurrectAfterCloseViolatesTest",
+						"rolloverAndRedirectContinuityTest",
+						"sendOnRetiredSessionViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedRolloverDelivery",
+								"reachedRedirectDelivery",
+								"reachedUnreliableDropNoFallback",
+								"reachedClosedRefusal"
+							],
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initSendOnRetiredSession",
+							"invariants": [
+								"noStaleEpochSend"
+							],
+							"samples": 500,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initDuplicateListenerOnRollover",
+							"invariants": [
+								"rolloverContinuityPreserved"
+							],
+							"samples": 500,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initResurrectAfterClose",
+							"invariants": [
+								"closedNeverResurrects"
+							],
+							"samples": 500,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "initFallbackToReliable",
+							"invariants": [
+								"noSilentReliableFallback"
+							],
+							"samples": 500,
+							"maxSteps": 25
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
