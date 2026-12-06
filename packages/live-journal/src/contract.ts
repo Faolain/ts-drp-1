@@ -750,11 +750,18 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 	Readonly<{
 		scope: LiveJournalScope;
 		rows: readonly Extract<LiveJournalPendingRow, { readonly sourceKind: "local-issued" }>[];
-		expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
+		expectedNativeImage?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 	}>
 > {
 	try {
-		const record = snapshotRecord(input, ["expectedNativeImage", "rows", "scope"]);
+		const hasExpected =
+			typeof input === "object" &&
+			input !== null &&
+			getOwnPropertyDescriptor(input, "expectedNativeImage") !== undefined;
+		const record = snapshotRecord(
+			input,
+			hasExpected ? ["expectedNativeImage", "rows", "scope"] : ["rows", "scope"]
+		);
 		if (record === undefined || !arrayIsArray(record.rows)) return failure("malformed-input");
 		const lengthDescriptor = getOwnPropertyDescriptor(record.rows, "length");
 		const length: unknown = lengthDescriptor !== undefined && "value" in lengthDescriptor ? lengthDescriptor.value : undefined;
@@ -768,16 +775,30 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 			if (descriptor === undefined || !("value" in descriptor)) return failure("malformed-input");
 			const row = snapshotRecord(descriptor.value, ["author", "authorSequence", "vertexDigest"]);
 			if (row === undefined) return failure("malformed-input");
-			const captured = captureSourceBoundJournalAppendInput({
-				author: row.author,
-				authorSequence: row.authorSequence,
-				expectedNativeImage: record.expectedNativeImage,
-				scope: record.scope,
-				sourceKind: "local-issued",
-				vertexDigest: row.vertexDigest,
-			});
-			if (!captured.ok) return captured;
-			const value = captured.value.row;
+			let value: LiveJournalPendingRow;
+			if (hasExpected) {
+				const captured = captureSourceBoundJournalAppendInput({
+					author: row.author,
+					authorSequence: row.authorSequence,
+					expectedNativeImage: record.expectedNativeImage,
+					scope: record.scope,
+					sourceKind: "local-issued",
+					vertexDigest: row.vertexDigest,
+				});
+				if (!captured.ok) return captured;
+				value = captured.value.row;
+				expectedNativeImage ??= captured.value.expectedNativeImage;
+			} else {
+				const captured = captureAppend({
+					author: row.author,
+					authorSequence: row.authorSequence,
+					scope: record.scope,
+					sourceKind: "local-issued",
+					vertexDigest: row.vertexDigest,
+				});
+				if (!captured.ok) return captured;
+				value = captured.value;
+			}
 			if (value.sourceKind !== "local-issued") return failure("malformed-input");
 			if (
 				rows.some(
@@ -788,11 +809,17 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 			)
 				return failure("malformed-input");
 			scope ??= value.scope;
-			expectedNativeImage ??= captured.value.expectedNativeImage;
 			rows.push(value);
 		}
-		if (scope === undefined || expectedNativeImage === undefined) return failure("malformed-input");
-		return objectFreeze({ ok: true, value: objectFreeze({ scope, rows: objectFreeze(rows), expectedNativeImage }) });
+		if (scope === undefined || (hasExpected && expectedNativeImage === undefined)) return failure("malformed-input");
+		return objectFreeze({
+			ok: true,
+			value: objectFreeze({
+				scope,
+				rows: objectFreeze(rows),
+				...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
+			}),
+		});
 	} catch {
 		return failure("malformed-input");
 	}

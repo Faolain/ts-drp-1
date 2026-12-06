@@ -114,8 +114,8 @@ export const LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS = 16 as const;
 export interface AppendAcceptedLocalBatchInput {
 	readonly scope: LiveJournalScope;
 	readonly rows: readonly Readonly<{ author: string; authorSequence: number; vertexDigest: string }>[];
-	/** Exact bounded native source checkpoint; mechanical currency, not authorization. */
-	readonly expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
+	/** Exact bounded native source checkpoint; mechanical currency, not authorization. Optional for write-behind normal batches. */
+	readonly expectedNativeImage?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 }
 
 export type AppendAcceptedLocalBatchResult =

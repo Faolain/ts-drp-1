@@ -80,6 +80,7 @@ import { backgroundSliceTurn } from "./internal/host-slice.js";
 import {
 	countOwnAppendCrossCheck,
 	deriveOwnAppend,
+	deriveOwnAppendBatch,
 	ownWriteImageDebug,
 	scopeRowHasMembership,
 } from "./internal/journal-own-append-image.js";
@@ -698,6 +699,17 @@ function deriveOwnAppendEntry(
 	journalSequence: number,
 	shed: readonly LiveJournalScope[]
 ): Readonly<{ image: LiveJournalRetirementImage; entry: Readonly<JournalImageEntry> | undefined }> | undefined {
+	return deriveOwnAppendBatchEntry(database, verified, scope, [journalSequence], shed);
+}
+
+function deriveOwnAppendBatchEntry(
+	database: DatabaseSync,
+	verified: Readonly<JournalImageEntry>,
+	scope: LiveJournalScope,
+	journalSequences: readonly number[],
+	shed: readonly LiveJournalScope[]
+): Readonly<{ image: LiveJournalRetirementImage; entry: Readonly<JournalImageEntry> | undefined }> | undefined {
+	if (journalSequences.length === 0) return undefined;
 	// The rows the append wrote, by key, under the scan's own projection and fences.
 	const scopeRows: Record<string, unknown>[] = [];
 	for (const written of [scope, ...shed]) {
@@ -720,12 +732,19 @@ function deriveOwnAppendEntry(
 		}
 		scopeRows.push(capturedImageRow("scopes", row));
 	}
-	const acceptedRow = configuredStatement(
-		database,
-		`SELECT ${imageRowColumns("accepted_entries")} FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?`
-	).get(...scopeParameters(scope), journalSequence);
-	if (acceptedRow === undefined) return undefined;
-	const derived = deriveOwnAppend(verified, scope, scopeRows, capturedImageRow("accepted_entries", acceptedRow));
+	const acceptedRows: Record<string, unknown>[] = [];
+	for (const journalSequence of journalSequences) {
+		const acceptedRow = configuredStatement(
+			database,
+			`SELECT ${imageRowColumns("accepted_entries")} FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?`
+		).get(...scopeParameters(scope), journalSequence);
+		if (acceptedRow === undefined) return undefined;
+		acceptedRows.push(capturedImageRow("accepted_entries", acceptedRow));
+	}
+	const derived =
+		acceptedRows.length === 1
+			? deriveOwnAppend(verified, scope, scopeRows, acceptedRows[0]!)
+			: deriveOwnAppendBatch(verified, scope, scopeRows, acceptedRows);
 	if (derived === undefined) return undefined;
 	if (ownWriteImageDebug()) {
 		// Exactly the full capture the append would otherwise take (retirementImage's frameless capture): it keeps
@@ -2020,16 +2039,32 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		let rejected: LiveJournalFailureKind | undefined;
 		let writeVersion: number | undefined;
 		let nativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> | undefined;
+		let opened: JournalImageCurrency | undefined,
+			verifiedPre: Readonly<JournalImageEntry> | undefined,
+			provedPre: JournalImageCurrency | undefined;
+		let expectedWriteChanges = 0;
+		const shedScopes: LiveJournalScope[] = [];
 		try {
 			beginJournalTransaction(database, "BEGIN IMMEDIATE");
-			const image = retirementImage(database, selected.objectId),
-				control = readRetirementControl(database, selected.objectId, retirementCodec);
-			if (
-				image.imageDigest !== expectedNativeImage.imageDigest ||
-				!sameNativeControl(control === null ? null : encodeJournalRetirementControl(control), expectedNativeImage.controlBytes)
-			) {
-				database.exec("ROLLBACK");
-				return failed("retirement-stale");
+			opened = journalConnectionCurrency(database);
+			if (expectedNativeImage !== undefined) {
+				const image = retirementImage(database, selected.objectId),
+					control = readRetirementControl(database, selected.objectId, retirementCodec);
+				if (
+					image.imageDigest !== expectedNativeImage.imageDigest ||
+					!sameNativeControl(control === null ? null : encodeJournalRetirementControl(control), expectedNativeImage.controlBytes)
+				) {
+					database.exec("ROLLBACK");
+					return failed("retirement-stale");
+				}
+				verifiedPre = verifiedImageEntry(database, selected.objectId, image);
+				provedPre = journalConnectionCurrency(database);
+			} else {
+				const unchanged = journalRetirementImageMemo(database).unchanged(selected.objectId, false, opened);
+				if (unchanged !== undefined && unchanged.frames !== undefined) {
+					verifiedPre = unchanged;
+					provedPre = opened;
+				}
 			}
 			admitJournalMutation(database, selected);
 			const scope = readScopeWriter(database, selected);
@@ -2073,6 +2108,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						break;
 					}
 				}
+				const shedSeen = new Set<string>();
 				for (let index = 0; rejected === undefined && index < candidates.length; index++) {
 					const candidate = candidates[index]!;
 					const retirement = admitJournalMutation(database, selected);
@@ -2086,19 +2122,53 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					).run(journalSequence + 1, ...scopeParameters(selected), journalSequence);
 					if (update.changes !== 1) rejected = "internal-invariant";
 					else {
+						expectedWriteChanges += 2;
+						if (retirement !== null) {
+							expectedWriteChanges += 1;
+							const shed = journalRetirementMutationShedScopes(retirement);
+							for (const cleared of shed) {
+								const key = `${cleared.epoch}:${cleared.anchorDigest}`;
+								if (!shedSeen.has(key)) {
+									shedSeen.add(key);
+									shedScopes.push(cleared);
+									if (verifiedPre !== undefined && scopeRowHasMembership(verifiedPre, cleared) === true) {
+										expectedWriteChanges += 1;
+									}
+								}
+							}
+						}
 						advanceMutation(retirement);
 						appended.push({ ...candidate, journalSequence } as StoredRow);
 					}
 				}
 			}
 			if (rejected === undefined) {
-				const postimage = retirementImage(database, selected.objectId),
+				const afterWrites = journalConnectionCurrency(database);
+				let derived: ReturnType<typeof deriveOwnAppendBatchEntry>;
+				if (
+					verifiedPre !== undefined &&
+					provedPre !== undefined &&
+					afterWrites.schemaVersion === provedPre.schemaVersion &&
+					afterWrites.totalChanges - provedPre.totalChanges === expectedWriteChanges
+				) {
+					derived = deriveOwnAppendBatchEntry(
+						database,
+						verifiedPre,
+						selected,
+						appended.map((r) => r.journalSequence),
+						shedScopes
+					);
+				}
+				const postimage = derived?.image ?? retirementImage(database, selected.objectId),
 					postControl = readRetirementControl(database, selected.objectId, retirementCodec);
 				nativeImage = Object.freeze({
 					imageDigest: postimage.imageDigest,
 					controlBytes: postControl === null ? null : encodeJournalRetirementControl(postControl),
 				});
+				const written = journalConnectionCurrency(database);
 				database.exec("COMMIT");
+				if (derived !== undefined)
+					adoptCommittedImage(database, selected.objectId, derived.entry, opened, written, written, 0);
 			} else database.exec("ROLLBACK");
 		} catch (error) {
 			try {

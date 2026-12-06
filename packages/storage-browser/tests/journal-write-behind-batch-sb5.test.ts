@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
-import { createBrowserRoomDurableLiveJournalStore } from "../src/live-journal.js";
+import { createBrowserRoomLiveJournalStore } from "../src/live-journal.js";
 
 // Track 2e SB5 (Owner #35, decision row 214) — Browser IndexedDB parity:
 // Write-behind `appendAcceptedLocalBatch` without `expectedNativeImage` commits N signed own rows
@@ -21,7 +21,7 @@ afterEach(async () => {
 async function openRoomJournal(label: string): Promise<DurableLiveJournalStore> {
 	const databaseName = `sb5-browser-journal-${label}-${++counter}`;
 	await prepareBrowserRoomDatabase({ databaseName });
-	const store = await createBrowserRoomDurableLiveJournalStore({ databaseName });
+	const store = await createBrowserRoomLiveJournalStore({ databaseName });
 	stores.push(store);
 	return store;
 }
