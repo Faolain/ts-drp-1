@@ -183,6 +183,11 @@ const config = defineConfig({
 			"**/conformance/**",
 			"**/.stryker-tmp/**",
 			"docs/**",
+			// `node:test` suites: Vitest finds no suite in them; the Node Test Files workflow runs them with `node --test`.
+			"tests/forward-promotion-authority-red.test.mts",
+			"tests/forward-promotion-capture-regression.test.mts",
+			"tests/signed-anchor-close-regression-browser.test.mts",
+			"tests/signed-anchor-close-regression-node.test.mts",
 			// Historical tests exercise activation owners retired by slice 6d.
 			// The originals remain recoverable; current/mixed controls stay active.
 			"packages/object/tests/**",
