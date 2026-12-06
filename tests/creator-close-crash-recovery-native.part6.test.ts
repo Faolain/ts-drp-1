@@ -9,6 +9,11 @@ import { expect, it } from "vitest";
 
 import { closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 import {
+	enableDurableHostTestControls,
+	gateDurableWorkerRuns,
+	takeDurableWorkerRun,
+} from "../packages/storage-node/src/test-instrumentation.js";
+import {
 	closeScopes,
 	deliver,
 	epochOf,
@@ -23,6 +28,13 @@ import {
 	texts,
 	warmRoom,
 } from "./fixtures/creator-close-crash-recovery/native.js";
+
+// Durability E (row 277): the creator's live journal runs in the durable worker (row 200), so its writes (the
+// closed membership record is the first write after the retained commit) never reach this file's node:sqlite
+// patches. The worker's run gate pauses each of its statement runs until this thread's hook decided it, in true
+// order with this thread's own statements, so "the first native write" is the same write whichever thread runs it.
+// Model: packages/storage-node/formal/durable-close-retry.qnt.
+if (!INNER) enableDurableHostTestControls();
 
 it.skipIf(INNER).each(IN_PROCESS.slice(0, 2))(
 	"an in-process failure right after the creator's close-scope-retained commit (after %i warm seals, %s) admits no work into that epoch and the session retries the close itself",
@@ -46,21 +58,25 @@ it.skipIf(INNER).each(IN_PROCESS.slice(0, 2))(
 			statements.set(statement, { database: this, sql });
 			return statement;
 		};
-		StatementSync.prototype.run = function (...args: unknown[]) {
-			const source = statements.get(this);
+		// One native statement run, on this thread or (through the run gate) on the durable worker.
+		const inject = (location: string | null, sql: string): void => {
 			const first =
 				injection.failedSql === undefined &&
 				injection.retainedCommitted &&
-				source !== undefined &&
-				/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(source.sql);
-			const again =
-				failure === "persistent" && injection.failing && source !== undefined && source.sql === injection.failedSql;
+				/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+			const again = failure === "persistent" && injection.failing && sql === injection.failedSql;
 			if (first || again) {
-				injection.failedSql ??= source?.sql;
-				injection.failedWrite ??= `${source?.database.location() ?? ""}: ${source?.sql.slice(0, 96) ?? ""}`;
+				injection.failedSql ??= sql;
+				injection.failedWrite ??= `${location ?? ""}: ${sql.slice(0, 96)}`;
 				injection.failures.push(performance.now());
 				throw new Error("SQLITE_IOERR: injected in-process close failure");
 			}
+		};
+		gateDurableWorkerRuns((statement) => inject(statement.location, statement.sql));
+		StatementSync.prototype.run = function (...args: unknown[]) {
+			takeDurableWorkerRun();
+			const source = statements.get(this);
+			if (source !== undefined) inject(source.database.location(), source.sql);
 			const result = Reflect.apply(run, this, args) as ReturnType<typeof run>;
 			if (
 				injection.armed &&
@@ -162,6 +178,7 @@ it.skipIf(INNER).each(IN_PROCESS.slice(0, 2))(
 				`CREATOR_CLOSE_FAILURE ${JSON.stringify({ warm, failure, failedWrite: injection.failedWrite, failed, epochBefore, adopted, finalEpoch: epochOf(creator), ...(backoff === undefined ? {} : { backoff }), ...offeredRun.outcome })}`
 			);
 		} finally {
+			gateDurableWorkerRuns(undefined);
 			DatabaseSync.prototype.prepare = prepare;
 			StatementSync.prototype.run = run;
 			DatabaseSync.prototype.exec = exec;

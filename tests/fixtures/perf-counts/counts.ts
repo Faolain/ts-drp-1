@@ -16,7 +16,17 @@
 //
 // Call sites: pass `onCall` to receive each key with a stack summary (`callSite()`), for attribution.
 
-import type * as Canonical from "@ts-drp/canonical";
+import {
+	type DurableWorkerSqlEvent,
+	enableDurableHostTestControls,
+	observeDurableWorkerSql,
+} from "../../../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 200): the live journal's statements run in the durable worker. A test that counts statements
+// spawns its worker with test controls (here, at import, before any store opens), and the seams below also count
+// the worker's statements, reported by the worker with the JS stack of the call they ran under (callSite reads it).
+enableDurableHostTestControls();
+let workerStack: string | undefined;
 
 export type CountKeyListener = (key: string) => void;
 
@@ -24,11 +34,27 @@ const keyword = (sql: unknown) =>
 	typeof sql === "string" ? (/^\s*([A-Za-z]+)/u.exec(sql)?.[1] ?? "?").toUpperCase() : "?";
 
 /**
+ * Where a durable worker statement is counted. `tag` is read when each durable call is posted; `at` then counts each
+ * statement that ran under that call with the posting-time tag (`count` bumps its key), so a test that counts by
+ * step books a worker statement to the step that posted its call, as it books a JS-thread statement to the step
+ * that ran it. Without it a worker statement is counted when its event arrives (a later step, when the call was
+ * posted at the end of the earlier one).
+ */
+export type WorkerStatementPlacement = Readonly<{
+	tag(): unknown;
+	at(tag: unknown, stack: string | undefined, count: () => void): void;
+}>;
+
+/**
  * Installs the SQLite count seams.
  * @param bump - Receives one key per counted call (see the module comment).
+ * @param placement - Optional: count each worker statement under its call's posting-time tag.
  * @returns Restores the original prototype methods.
  */
-export async function installSqliteCountSeams(bump: CountKeyListener): Promise<() => void> {
+export async function installSqliteCountSeams(
+	bump: CountKeyListener,
+	placement?: WorkerStatementPlacement
+): Promise<() => void> {
 	const sqlite = (await import("node:sqlite")) as unknown as Record<string, { prototype: Record<string, unknown> }>;
 	const restores: (() => void)[] = [];
 	// Open write transactions per connection, so a ROLLBACK can be told from a read rollback.
@@ -73,34 +99,63 @@ export async function installSqliteCountSeams(bump: CountKeyListener): Promise<(
 			const word = keyword(String((self as { sourceSQL?: string }).sourceSQL ?? ""));
 			return ["BEGIN", "ROLLBACK", "COMMIT", "END"].includes(word) ? `sql.stmt.${word}` : `sql.${word}`;
 		});
+	// The durable worker's statements, keyed by the same rules (its connections by their worker id).
+	const workerWriting = new Set<number>();
+	const workerKey = (event: DurableWorkerSqlEvent): string | undefined => {
+		const word = keyword(event.sql);
+		if (event.method === "row") return undefined;
+		if (event.method !== "exec")
+			return ["BEGIN", "ROLLBACK", "COMMIT", "END"].includes(word) ? `sql.stmt.${word}` : `sql.${word}`;
+		if (word === "BEGIN") {
+			if (/IMMEDIATE|EXCLUSIVE/iu.test(event.sql)) {
+				workerWriting.add(event.connection);
+				return "sql.beginWrite";
+			}
+			workerWriting.delete(event.connection);
+			return "sql.beginRead";
+		}
+		if (word === "ROLLBACK" || word === "COMMIT" || word === "END") {
+			const write = workerWriting.delete(event.connection);
+			return `sql.${word === "ROLLBACK" ? "rollback" : "commit"}${write ? "Write" : "Read"}`;
+		}
+		return `sql.${word}`;
+	};
+	await observeDurableWorkerSql(
+		(event) => {
+			const key = workerKey(event);
+			if (key === undefined) return;
+			workerStack = event.stack;
+			try {
+				if (placement !== undefined && event.tag !== undefined) placement.at(event.tag, event.stack, () => bump(key));
+				else bump(key);
+			} finally {
+				workerStack = undefined;
+			}
+		},
+		placement === undefined ? undefined : { tag: placement.tag }
+	);
+	restores.push(() => void observeDurableWorkerSql(undefined));
 	return () => {
 		for (const restore of restores.splice(0).reverse()) restore();
 	};
 }
 
 /**
- * The @ts-drp/canonical module replacement for vi.mock, counting encodes and decodes.
- * @param importOriginal - vi.mock's importOriginal.
- * @param bump - Receives canonical.encode / canonical.decode per call.
- * @returns The original module with counted encodeCanonical and decodeCanonical.
+ * Runs `attribute` with callSite() reading `stack` (a durable worker statement's recorded call stack) instead of
+ * the current one, so worker statements are attributed to the JS code that made the call.
+ * @param stack - The recorded stack.
+ * @param attribute - The attribution, run synchronously.
  */
-export async function countingCanonical(
-	importOriginal: <T>() => Promise<T>,
-	bump: CountKeyListener
-): Promise<typeof Canonical> {
-	const original = await importOriginal<typeof Canonical>();
-	return {
-		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
-			bump("canonical.encode");
-			return original.encodeCanonical(...args);
-		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
-			bump("canonical.decode");
-			return original.decodeCanonical(...args);
-		},
-	};
+export function withWorkerCallSite(stack: string | undefined, attribute: () => void): void {
+	workerStack = stack;
+	try {
+		attribute();
+	} finally {
+		workerStack = undefined;
+	}
 }
+
+export { countingCanonical } from "./counting-canonical.js";
 
 const relevant = /\/packages\/([^/]+)\/(?:src|dist\/src)\/(.+?)\.(?:ts|js):(\d+)/u;
 /**
@@ -112,10 +167,17 @@ const relevant = /\/packages\/([^/]+)\/(?:src|dist\/src)\/(.+?)\.(?:ts|js):(\d+)
 export function callSite(depth = 14): string {
 	const limit = Error.stackTraceLimit;
 	Error.stackTraceLimit = 60;
-	const stack = new Error().stack ?? "";
+	// A worker statement's recorded call stack, without the durable host's own posting frames.
+	const stack =
+		workerStack === undefined
+			? (new Error().stack ?? "")
+			: workerStack
+					.split("\n")
+					.filter((line) => !line.includes("/durable-host/") && !line.includes("deepDiagnosticStack"))
+					.join("\n");
 	Error.stackTraceLimit = limit;
 	const frames: string[] = [];
-	for (const line of stack.split("\n").slice(2)) {
+	for (const line of stack.split("\n").slice(workerStack === undefined ? 2 : 1)) {
 		const match = relevant.exec(line);
 		if (match === null) continue;
 		const fn = /at (?:async )?([^\s(]+)/u.exec(line)?.[1] ?? "?";

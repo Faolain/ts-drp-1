@@ -27,6 +27,13 @@ import {
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
 } from "../packages/node/src/v3-live.js";
+import {
+	enableDurableHostTestControls,
+	faultDurableWorkerSql,
+} from "../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 200): the live journal runs in the durable worker; this file faults its statements there.
+enableDurableHostTestControls();
 
 const planes = vi.hoisted(() => new Map<string, V3LiveModule.V3PlaneHandle>());
 vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
@@ -723,26 +730,23 @@ it("a failed suffix capture preserves only the prior validated prefix", async ()
 		const prefixBytes = sender.census().retainedReplayPrefixBytes;
 		expect(sender.census().retainedReplayPrefixRows).toBe(2);
 		await place(sender.creator, "new-suffix", 2, 10);
-		const original = StatementSync.prototype.all;
+		// The live journal runs in the durable worker (row 200): the same statement fault, armed there.
 		let failed = false;
-		const spy = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (
-			this: StatementSync,
-			...args: Parameters<typeof original>
-		) {
-			if (
-				this.sourceSQL.includes("FROM accepted_entries") &&
-				this.sourceSQL.includes("ORDER BY journal_sequence LIMIT") &&
-				args[3] === 2
-			) {
+		await faultDurableWorkerSql(
+			{
+				method: "all",
+				includes: ["FROM accepted_entries", "ORDER BY journal_sequence LIMIT"],
+				arg: [3, 2],
+				message: "temporary page read failure after one suffix row",
+			},
+			() => {
 				failed = true;
-				throw new Error("temporary page read failure after one suffix row");
 			}
-			return original.apply(this, args);
-		});
+		);
 		try {
 			expect(await republishV3RetainedTo(sender.plane, healthy.peerId)).toMatchObject({ ok: false });
 		} finally {
-			spy.mockRestore();
+			await faultDurableWorkerSql(undefined);
 		}
 		expect(failed).toBe(true);
 		expect(sender.census()).toMatchObject({ retainedReplayPrefixRows: 2, retainedReplayPrefixBytes: prefixBytes });

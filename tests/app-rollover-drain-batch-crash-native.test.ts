@@ -21,6 +21,13 @@ import {
 import { readV3RoomSettlementBatchCounts } from "../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
+import { takeDurableWorkerCommit, watchDurableWorkerCommits } from "../packages/storage-node/src/test-instrumentation.js";
+
+// Durability E (row 200): the Writer's live journal commits on the durable worker. Its journal commits reach the
+// kill hook through the worker's commit watch (the worker pauses right after each COMMIT until the hook ran on
+// this thread), and this thread's hook takes any paused worker commit before it runs a statement, so the hook
+// sees both threads' commits in their true order and the between-journal kill lands right after that COMMIT.
+
 // Per-drain batching across process death (SIGKILL right after a real SQLite COMMIT of the Writer's
 // issuance store). A one-epoch install displaces the Writer's moves (they never reached the creator)
 // and its drain prepares every row in one dependency turn, issues the author fence, then issues the
@@ -333,7 +340,23 @@ it.runIf(INNER)(
 			process.kill(process.pid, "SIGKILL");
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
+		// A journal COMMIT (it returns on the durable worker): counted, and the between-journal kill point.
+		const journalCommitted = (kind: "write" | "read") => {
+			if (since.fenced) {
+				if (kind === "write") since.journalWrites += 1;
+				else since.journalReads += 1;
+			}
+			if (watch.chunkSequences !== null && kind === "write") {
+				const chunkJournaled = journaledLocal(journal, watch.author, watch.chunkSequences);
+				if (chunkJournaled > 0) die({ chunkJournaled, replaced: CHUNK });
+			}
+		};
+		watchDurableWorkerCommits((commit) => {
+			if (commit.location?.endsWith(`/${basename(journal)}`) === true)
+				journalCommitted(commit.begin?.includes("IMMEDIATE") === true ? "write" : "read");
+		});
 		DatabaseSync.prototype.exec = function (sql: string) {
+			takeDurableWorkerCommit();
 			if (sql.startsWith("BEGIN")) transactionKind.set(this, sql.includes("IMMEDIATE") ? "write" : "read");
 			const result = exec.call(this, sql);
 			if (since.fenced && (sql === "COMMIT" || sql.endsWith("COMMIT"))) {
@@ -343,20 +366,9 @@ it.runIf(INNER)(
 					else since.issuanceReads += 1;
 					if (since.issuanceSites.length < 40) since.issuanceSites.push(`${kind}: ${commitSite()}`);
 				}
-				if (this.location()?.endsWith(`/${basename(journal)}`) === true) {
-					if (kind === "write") since.journalWrites += 1;
-					else since.journalReads += 1;
-				}
 			}
-			if (
-				watch.chunkSequences !== null &&
-				(sql === "COMMIT" || sql.endsWith("COMMIT")) &&
-				transactionKind.get(this) === "write" &&
-				this.location()?.endsWith(`/${basename(journal)}`) === true
-			) {
-				const chunkJournaled = journaledLocal(journal, watch.author, watch.chunkSequences);
-				if (chunkJournaled > 0) die({ chunkJournaled, replaced: CHUNK });
-			}
+			if ((sql === "COMMIT" || sql.endsWith("COMMIT")) && this.location()?.endsWith(`/${basename(journal)}`) === true)
+				journalCommitted(transactionKind.get(this) ?? "read");
 			if (
 				watch.armed &&
 				(sql === "COMMIT" || sql.endsWith("COMMIT")) &&

@@ -13,9 +13,18 @@ import { fileURLToPath } from "node:url";
 import { afterEach } from "vitest";
 
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import {
+	takeDurableWorkerCommit,
+	watchDurableWorkerCommits,
+} from "../../../packages/storage-node/src/test-instrumentation.js";
 import { nodeHostFor } from "../track-m-apps/app-long-room.js";
 import { openRole } from "../track-m-apps/long-room-core.js";
 import { fromBase64, type RoleEndpoint, type WireRow } from "../track-m-apps/long-room-driver.js";
+
+// Durability E (row 200): the creator's live journal commits on the durable worker. Its commits reach the commit
+// hook through the worker's commit watch (the worker pauses right after each COMMIT until the hook ran on this
+// thread), and this thread's hook takes any paused worker commit before it runs a statement, so k counts the
+// same creator commits, in their true order, and the kill lands right after the k-th whichever thread ran it.
 
 // fix/browser-rollover-member-stall, box m39 (red-cold at d2100df7 failed once, in 11.5 s, with
 // "creator snapshot role reconciliation refused: chain-invalid"; m42 passed it 3/3). That check is the
@@ -299,23 +308,32 @@ export function installCommitHook(
 		}
 		return result;
 	} as typeof StatementSync.prototype.run;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
-		const family = creatorFamily(locationOf(this));
-		const result = exec.call(this, sql);
-		if (family === undefined) return result;
-		if (/ROLLBACK/i.test(sql)) staged.delete(this);
-		if (!(sql === "COMMIT" || sql.endsWith("COMMIT"))) return result;
+	// One creator COMMIT returned (on this thread, or on the durable worker: no AHE control is staged there).
+	const committed = (family: string, database: DatabaseSync | undefined): void => {
 		const wasActive = state.active;
-		const written = staged.get(this);
-		staged.delete(this);
+		const written = database === undefined ? undefined : staged.get(database);
+		if (database !== undefined) staged.delete(database);
 		if (written !== undefined) state.active = written.active;
-		if (!armed()) return result;
+		if (!armed()) return;
 		if (state.count < 0) {
 			// A fresh preparation: the control turned active in this commit.
 			if (wasActive === null && state.active !== null) state.count = 0;
 		} else if (wasActive !== null) state.count++;
 		const preparation = wasActive ?? state.active;
 		if (state.count === edge && preparation !== null) kill(family, preparation);
+	};
+	watchDurableWorkerCommits((commit) => {
+		const family = creatorFamily(commit.location);
+		if (family !== undefined) committed(family, undefined);
+	});
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		takeDurableWorkerCommit();
+		const family = creatorFamily(locationOf(this));
+		const result = exec.call(this, sql);
+		if (family === undefined) return result;
+		if (/ROLLBACK/i.test(sql)) staged.delete(this);
+		if (!(sql === "COMMIT" || sql.endsWith("COMMIT"))) return result;
+		committed(family, this);
 		return result;
 	} as typeof DatabaseSync.prototype.exec;
 	return () => {

@@ -75,6 +75,9 @@ import {
 	encodeJournalRetirementControl,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
+	type LiveJournalPageInput,
+	type LiveJournalPageResult,
+	type LiveJournalReadinessResult,
 	type LiveJournalScope,
 	type LiveJournalSnapshotToken,
 } from "@ts-drp/live-journal";
@@ -214,7 +217,7 @@ import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/cre
 import { createWorkCheckpoint, scheduleHostTask, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
-	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
+	rewriteCreatorCloseMembershipWitnesses, recordClosedMembershipAtCurrentImage } from "./internal/creator-close-membership.js";
 import { encodeReceivedCloseMembership, openReceivedCloseMembership, verifyReceivedClosedJournalAuthority,
 	type ReceivedCloseAuthorityRecords } from "./internal/creator-received-close-membership.js";
 import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
@@ -327,6 +330,8 @@ const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectHasOwn = Object.hasOwn;
 const MathImul = Math.imul;
+const MathMin = Math.min;
+const PromiseResolve = <T>(value: T): Promise<T> => Promise.resolve(value);
 const IntrinsicMap = Map;
 const MapPrototype = Map.prototype;
 const MapPrototypeDelete = Map.prototype.delete;
@@ -3977,6 +3982,9 @@ interface RecoveryCloseHoldFacts {
 	enrollCurrentJournalObservation?(observation: import("@ts-drp/live-journal").LiveJournalRetirementImageObservation): void;
 	/** Cross-object native exclusions survive target writes until the parent joins. */
 	releaseSourceDependencies?(): Promise<void>;
+	/** A view of the native reservation the hold's source dependencies already hold for `owner`, if any
+	 * (durability E row 200: a nested need borrows the hold, never acquires the same store again). */
+	borrowSourceDependency?(owner: object): Promise<NativeReadReservation | undefined>;
 	check(): Promise<void>;
 	/** Enrolls this hold's actually acquired target issuance exclusion. */
 	ownIssuanceReservation?(reservation: NativeReadReservation): NativeReadReservation;
@@ -4524,7 +4532,7 @@ function resolveRecoveryCloseHold(
 		// authority. Ordinary holds have none: their maintenance owner acquires
 		// independent native reservations and performs the original fresh checks.
 		// Do not reconstruct a complete census merely to discover that absence.
-		...(facts.replacementCustody === undefined ? {} : { borrowCurrentNativeReservation: function (
+		...(facts.replacementCustody === undefined && facts.borrowSourceDependency === undefined ? {} : { borrowCurrentNativeReservation: function (
 			this: CreatorSnapshotRecoveryCloseLifetime,
 			owner: "ahe" | "journal" | "floor"
 		): Promise<NativeReadReservation | undefined> {
@@ -4533,9 +4541,8 @@ function resolveRecoveryCloseHold(
 				await facts.check();
 				if (owner !== "ahe" && owner !== "journal" && owner !== "floor")
 					throw new TypeError("replacement native borrow role is invalid");
-				// Ordinary issuance has no replacement-owned views to borrow. Its
-				// maintenance owner acquires independent native reservations instead.
-				if (facts.replacementCustody === undefined) return undefined;
+				// Ordinary issuance has no replacement-owned views to borrow. Its maintenance owner acquires
+				// independent native reservations, except for a store its source dependencies already hold.
 				const nativeOwner =
 					owner === "ahe"
 						? facts.context.payload.input.store
@@ -4545,7 +4552,9 @@ function resolveRecoveryCloseHold(
 								? facts.context.payload.input.settlementFloor
 								: undefined;
 				if (nativeOwner === undefined) throw new TypeError("replacement native borrow role is unavailable");
-				return facts.replacementCustody.borrow(nativeOwner);
+				// Row 200: a store the hold's source dependencies already hold is borrowed from them; acquiring it
+				// again would wait behind this very hold (the base's owner slot refused it at once).
+				return (await facts.replacementCustody?.borrow(nativeOwner)) ?? (await facts.borrowSourceDependency?.(nativeOwner));
 			});
 		} }),
 		acquireNativeIssuanceReservation: function (
@@ -11427,6 +11436,67 @@ async function captureCreatorOrdinarySourceLinkedApplicationEffects(registration
 		effects: ObjectFreeze(effects), completedNative: ObjectFreeze(completedNative)});
 }
 
+/** Rows per replay page (the replay sites' page size; row 206 brings recovery to it). */
+const LIVE_JOURNAL_REPLAY_PAGE_ROWS = 128;
+
+/** A journal replay: its readiness and the page reader to use for it (row 205). */
+type LiveJournalReplay = Readonly<{
+	readiness: LiveJournalReadinessResult;
+	readPage(input: LiveJournalPageInput): Promise<LiveJournalPageResult>;
+}>;
+
+/** A journal store whose readiness and first page can be one durable operation (the durable worker's mirror). */
+type LiveJournalReplayReader = Readonly<{
+	readReplay?: (input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>) => Promise<
+		Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>
+	>;
+}>;
+
+/**
+ * Row 205 (formal/durable-pipelined-read.qnt): reads a replay's readiness, and with it, when the store offers it, the
+ * first page as the readiness's continuation in one durable operation: exactly the two calls placed adjacently. The
+ * returned reader answers the FIRST page call with that page only when its arguments are exactly the shipped page's
+ * (afterSequence null, the same limit, this readiness's scope and snapshot); every other call is the store's own.
+ * Callers run only synchronous checks between the readiness and the first page, so no call of theirs falls between
+ * the two in either form. A store without readReplay (the inline and browser stores) is read call by call.
+ * @param journal - The journal store.
+ * @param scope - The replayed scope.
+ * @param firstLimit - The caller's first page limit when it reads min(firstLimit, rowCount) rows first.
+ * @returns The readiness and the page reader.
+ */
+async function readLiveJournalReplay(
+	journal: DurableLiveJournalStore,
+	scope: LiveJournalScope,
+	firstLimit: number
+): Promise<LiveJournalReplay> {
+	const reader = (journal as unknown as LiveJournalReplayReader).readReplay;
+	if (typeof reader !== "function") {
+		const readiness = await journal.readiness({ scope });
+		return ObjectFreeze({ readiness, readPage: (input: LiveJournalPageInput) => journal.readPage(input) });
+	}
+	const replay = (await ReflectApply(reader, journal, [ObjectFreeze({ scope, firstLimit })])) as Awaited<
+		ReturnType<NonNullable<LiveJournalReplayReader["readReplay"]>>
+	>;
+	const readiness = replay.readiness;
+	let shipped = replay.firstPage;
+	const shippedLimit = replay.limit;
+	return ObjectFreeze({
+		readiness,
+		readPage: (input: LiveJournalPageInput): Promise<LiveJournalPageResult> => {
+			const first = shipped;
+			shipped = undefined;
+			if (
+				first !== undefined &&
+				readiness.ok && readiness.ready &&
+				input.afterSequence === null && input.limit === shippedLimit &&
+				input.snapshot === readiness.snapshot && sameLiveJournalScope(input.scope, scope)
+			)
+				return PromiseResolve(first);
+			return journal.readPage(input);
+		},
+	});
+}
+
 async function readCreatorReplayRows(
 	registration: Pick<V3PlaneRegistration, "payload" | "authorization" | "issuanceStore" | "liveJournalStore"> &
 		Partial<Pick<V3PlaneRegistration, "closeVertices" | "closeCharges" | "vertexFacts">>,
@@ -11461,7 +11531,10 @@ async function readCreatorReplayRows(
 			retainedOwner.payload === registration.payload && retainedOwner.authorization === registration.authorization
 			? readRetainedCloseSignedCurrentAdmission(retainedOwner, preimage, signature, digest, derivative) : undefined;
 		const scope = liveJournalScope(registration.payload);
-		const readiness = nativeReplay === undefined ? await registration.liveJournalStore.readiness({ scope }) : undefined;
+		// Row 205: the readiness and its first page in one durable operation (the page answers only the exact first call).
+		const replay = nativeReplay === undefined
+			? await readLiveJournalReplay(registration.liveJournalStore, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS) : undefined;
+		const readiness = replay?.readiness;
 		if (readiness !== undefined && !charge(readiness)) return undefined;
 		const rowCount = nativeReplay === undefined ? readiness?.ok && readiness.ready ? readiness.rowCount : undefined : nativeReplay.rows.length;
 		if (
@@ -11479,8 +11552,8 @@ async function readCreatorReplayRows(
 				return ObjectFreeze({ok: true as const, rows: nativeReplay.rows.slice(start, end),
 					nextSequence: end < rowCount ? end - 1 : null});
 			}
-			if (readiness === undefined || !readiness.ok || !readiness.ready) return undefined;
-			const page = await registration.liveJournalStore.readPage({afterSequence, limit, scope, snapshot: readiness.snapshot});
+			if (replay === undefined || readiness === undefined || !readiness.ok || !readiness.ready) return undefined;
+			const page = await replay.readPage({afterSequence, limit, scope, snapshot: readiness.snapshot});
 			return charge(page) ? page : undefined;
 		};
 		if (rowCount === 0) {
@@ -12477,6 +12550,7 @@ async function acquireCreatorDisplacedSourceDependencies(
 			Readonly<Record<string, unknown>> & Readonly<{ authenticatedJournal: readonly CreatorReplayRow[] }>
 		>;
 		release(): Promise<void>;
+		borrow(owner: object): Promise<NativeReadReservation | undefined>;
 	}>
 > {
 	const issuanceStore = source.issuanceStore,
@@ -12494,6 +12568,8 @@ async function acquireCreatorDisplacedSourceDependencies(
 	if (!parsed.ok) throw new TypeError("migration source object is invalid");
 	const floorScope = ObjectFreeze({ objectId, pinnedGenesisAnchorDigest: source.pinnedGenesisAnchorDigest });
 	const reservations: NativeReadReservation[] = [];
+	// The reservation held for each native owner, which a nested need of the same hold borrows (row 200).
+	const byOwner = new Map<object, NativeReadReservation>();
 	let reader: AheBoundedActiveRead | undefined,
 		released = false;
 	let releaseTask: Promise<void> | undefined;
@@ -12517,14 +12593,16 @@ async function acquireCreatorDisplacedSourceDependencies(
 			if (owner === sharedIssuanceStore) continue;
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("migration source exclusion is unsupported");
-			reservations.push(
+			const held =
 				(await ownedIssueCustody?.borrow(owner)) ??
-					((await ReflectApply(acquire, owner, [{ objectId }])) as NativeReadReservation)
-			);
+				((await ReflectApply(acquire, owner, [{ objectId }])) as NativeReadReservation);
+			reservations.push(held);
+			byOwner.set(owner, held);
 		}
-		reservations.push(
-			(await ownedIssueCustody?.borrow(floor)) ?? (await floor.acquireNativeReadReservation({ scope: floorScope }))
-		);
+		const floorHeld =
+			(await ownedIssueCustody?.borrow(floor)) ?? (await floor.acquireNativeReadReservation({ scope: floorScope }));
+		reservations.push(floorHeld);
+		byOwner.set(floor, floorHeld);
 		const acquired = await source.prepared.input.store.acquireBoundedActiveRead({
 			objectId: parsed.value,
 			ancestorCount: source.prepared.provenance.epoch === 0 ? 0 : 2,
@@ -12596,7 +12674,37 @@ async function acquireCreatorDisplacedSourceDependencies(
 				floor: floorImage,
 			});
 		};
-		return ObjectFreeze({ read, release });
+		// A borrowed view checks the held reservation and refuses once the dependencies are released; its release
+		// joins its own checks and leaves the reservation to this owner's release.
+		const borrow = async (owner: object): Promise<NativeReadReservation | undefined> => {
+			if (released) throw new TypeError("migration source custody is released");
+			const held = byOwner.get(owner);
+			if (held === undefined) return undefined;
+			let revoked = false,
+				joined: Promise<void> | undefined;
+			const work = new Set<Promise<void>>();
+			return ObjectFreeze({
+				check: () => {
+					if (revoked || released) return Promise.reject(new TypeError("migration source borrow is revoked"));
+					const task = held.check();
+					work.add(task);
+					void task.finally(() => work.delete(task)).catch(() => {});
+					return task;
+				},
+				release: () => {
+					if (joined !== undefined) return joined;
+					revoked = true;
+					joined = Promise.resolve().then(async () => {
+						const faults = (await Promise.allSettled([...work])).flatMap((outcome) =>
+							outcome.status === "rejected" ? [outcome.reason] : []
+						);
+						if (faults.length !== 0) throw new AggregateError(faults, "migration source borrow joined checks failed");
+					});
+					return joined;
+				},
+			});
+		};
+		return ObjectFreeze({ read, release, borrow });
 	} catch (error) {
 		try {
 			await release();
@@ -14928,7 +15036,8 @@ async function sealCreatorRecoveryDependencies(
 				: { replacementCustody: ownedIssueCustody ?? registration.currentReplacementCustody }),
 			...(received === undefined ? {} : { completeRetirement: received.completeRetirement }),
 			...(quiescentBoundary === undefined ? {} : {completeRetirement: quiescentBoundary.completeRetirement}),
-			...(sourceDependencies === undefined ? {} : { releaseSourceDependencies: sourceDependencies.release }),
+			...(sourceDependencies === undefined ? {} : { releaseSourceDependencies: sourceDependencies.release,
+				borrowSourceDependency: sourceDependencies.borrow }),
 			releasing: false,
 			check: async (): Promise<void> => {
 				const held = issuanceRead;
@@ -16833,8 +16942,12 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		}
 
 		let readiness;
+		let replay: LiveJournalReplay;
 		try {
-			readiness = await journal.readiness({ scope });
+			// Row 205: the readiness and its first page in one durable operation (the page is used only for the exact
+			// first call below).
+			replay = await readLiveJournalReplay(journal, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS);
+			readiness = replay.readiness;
 		} catch {
 			return recoveryFailure("journal-rejected", "v3 journal readiness failed");
 		}
@@ -16883,7 +16996,7 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 		if (readiness.rowCount === 0) {
 			let emptyPage;
 			try {
-				emptyPage = await journal.readPage({ afterSequence: null, limit: 1, scope, snapshot: readiness.snapshot });
+				emptyPage = await replay.readPage({ afterSequence: null, limit: 1, scope, snapshot: readiness.snapshot });
 			} catch {
 				return recoveryFailure("journal-rejected", "v3 journal page read failed");
 			}
@@ -16891,30 +17004,43 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 				return recoveryFailure("journal-rejected", "v3 empty journal snapshot is inconsistent");
 			}
 		} else {
+			// Row 206 (formal/durable-pipelined-read.qnt): pages of up to LIVE_JOURNAL_REPLAY_PAGE_ROWS rows under the one
+			// snapshot token, not one row per page, so the durable operations grow with the rows / 128, not the rows.
+			// The cursor is checked per page: 1..limit rows, and nextSequence its last sequence while rows remain (null
+			// at the end); each row's own sequence is checked by journalRowSnapshot as before.
+			let pageRows: readonly LiveJournalAcceptedRow[] = ObjectFreeze([]);
+			let pageIndex = 0;
 			for (let expectedSequence = 0; expectedSequence < readiness.rowCount; expectedSequence += 1) {
 				await checkpoint();
-				let rawJournalPage;
-				try {
-					rawJournalPage = await journal.readPage({
-						afterSequence: journalAfterSequence,
-						limit: 1,
-						scope,
-						snapshot: readiness.snapshot,
-					});
-				} catch {
-					return recoveryFailure("journal-rejected", "v3 journal page read failed");
+				if (pageIndex >= pageRows.length) {
+					const limit = MathMin(LIVE_JOURNAL_REPLAY_PAGE_ROWS, readiness.rowCount - expectedSequence);
+					let rawJournalPage;
+					try {
+						rawJournalPage = await replay.readPage({
+							afterSequence: journalAfterSequence,
+							limit,
+							scope,
+							snapshot: readiness.snapshot,
+						});
+					} catch {
+						return recoveryFailure("journal-rejected", "v3 journal page read failed");
+					}
+					// A page holds 1..limit rows (a store may answer a shorter page; its cursor says where it stopped).
+					const taken = rawJournalPage.ok ? rawJournalPage.rows.length : 0;
+					if (!rawJournalPage.ok || taken < 1 || taken > limit) {
+						return recoveryFailure("journal-rejected", "v3 journal page is incomplete");
+					}
+					const expectedNext = expectedSequence + taken < readiness.rowCount ? expectedSequence + taken - 1 : null;
+					if (rawJournalPage.nextSequence !== expectedNext) {
+						return recoveryFailure("journal-rejected", "v3 journal cursor is invalid");
+					}
+					pageRows = rawJournalPage.rows;
+					pageIndex = 0;
 				}
-				if (!rawJournalPage.ok || rawJournalPage.rows.length !== 1) {
-					return recoveryFailure("journal-rejected", "v3 journal page is incomplete");
-				}
-				const row = journalRowSnapshot(rawJournalPage.rows[0], scope, expectedSequence);
+				const row = journalRowSnapshot(pageRows[pageIndex++], scope, expectedSequence);
 				if (row === undefined) return recoveryFailure("journal-rejected", "v3 journal row is invalid");
 				if (receiveOnly && row.sourceKind !== "received")
 					return recoveryFailure("authorization-rejected", "v3 receive-only journal contains local issuance");
-				const expectedNext = expectedSequence + 1 < readiness.rowCount ? expectedSequence : null;
-				if (rawJournalPage.nextSequence !== expectedNext) {
-					return recoveryFailure("journal-rejected", "v3 journal cursor is invalid");
-				}
 
 				let authenticated: AuthenticatedRecoveryVertex | undefined;
 				let recoveredPreimageBytes: Uint8Array | undefined;
@@ -26882,15 +27008,14 @@ async function recordCreatorReceivedClosedMembership(
 			exactCanonicalMembershipBytes: membershipBytes, exactCanonicalCutValueBytes: cutBytes,
 			...receivedAuthority,
 		});
-		const before = await journal.readRetirementImage({ objectId: scope.objectId });
-		if (!before.ok || !available()) return false;
-		const recorded = await journal.recordClosedMembership({
-			scope,
-			exactCanonicalMembershipBytes: membershipBytes,
-			expectedNativeImage: { imageDigest: before.value.image.imageDigest,
-				controlBytes: before.value.control === null ? null : encodeJournalRetirementControl(before.value.control) },
+		// Row 208: the image read and the CAS record on exactly that image as one durable operation (a stop observed
+		// after it is the schedule where the stop arrived during the record).
+		const membershipAt = await recordClosedMembershipAtCurrentImage(journal, scope.objectId, {
+			scope, exactCanonicalMembershipBytes: membershipBytes,
 		});
-		if (!recorded.ok || !available()) return false;
+		if (!membershipAt.image.ok || !available()) return false;
+		const recorded = membershipAt.recorded;
+		if (recorded === undefined || !recorded.ok || !available()) return false;
 		return ObjectFreeze({registration, payload, authorization, graphVersion,
 			exactCanonicalCutValueBytes: cutBytes, exactCanonicalReceivedMembershipBytes: membershipBytes, members: memberDigests});
 	} catch {

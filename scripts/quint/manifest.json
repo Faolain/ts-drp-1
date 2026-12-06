@@ -13570,6 +13570,1089 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-off-thread.qnt",
+			"modules": [
+				{
+					"main": "durableOffThread",
+					"step": "step",
+					"tests": [
+						"appendAckedAfterCommitTest",
+						"issueHeldSessionTest",
+						"appendDuringHeldIssueTest",
+						"workerDeathResumesEnteredTest",
+						"staleReplyDroppedRetryIdempotentTest",
+						"closeFailureSurfacesTest",
+						"closeDiesWithWorkerRejectsTest",
+						"ackBeforeDurableLosesAckTest",
+						"ackBeforeDurableUnboundSignatureTest",
+						"splitTxnLosesAckedMoveTest",
+						"fifoMatchSignsUnboundTest",
+						"swallowCloseLosesFailureTest",
+						"reservationCheckedTest",
+						"deadReservationPoisonedTest",
+						"checkCachedTornTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"publishedWitness",
+								"ackedBothWitness",
+								"resumedAfterCrashWitness",
+								"closeFailureSurfacedWitness",
+								"checkedWitness"
+							],
+							"maxSteps": 25,
+							"claim": "durable stores on a worker thread: no un-durable commit is acknowledged, published or signed over; no double issue or double apply; close failures surface (C1); crash at any step"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckBeforeDurable",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "the proxy resolves a journal append when it posts it"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckBeforeDurable",
+							"invariants": [
+								"escapedBound"
+							],
+							"maxSteps": 25,
+							"claim": "the proxy resolves the issuance admission when it posts it, so the JS thread signs before the entered intent is durable"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitTxn",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "a journal append split across two worker messages (read next sequence, then write) loses an acknowledged move"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoMatch",
+							"invariants": [
+								"escapedBound"
+							],
+							"maxSteps": 25,
+							"claim": "replies matched to the oldest outstanding operation while stores complete out of order: the JS thread signs on another store's reply"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoMatch",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 25,
+							"claim": "replies matched to the oldest outstanding operation: a move is acknowledged on another store's reply"
+						},
+						{
+							"kind": "violate",
+							"init": "initSwallowClose",
+							"invariants": [
+								"noLostCloseFailure"
+							],
+							"maxSteps": 25,
+							"claim": "a native close failure is reported as a clean close"
+						},
+						{
+							"kind": "violate",
+							"init": "initCheckCached",
+							"invariants": [
+								"reservedExcludes"
+							],
+							"maxSteps": 25,
+							"claim": "S1 (row 200): a read reservation's check() answered on the JS thread from its capability id instead of the worker's native check: after a worker death released the lock, a foreign write lands under a held reservation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 7,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "CI depth 7 steps (about 9 min on a boat large box); the recorded proof is 8 steps (5969 s on box bx_g36j9u7s, design note durable-off-thread.md); reduced to fit the 1800 s nightly budget"
+						}
+					]
+				},
+				{
+					"main": "durableOffThreadInterleave",
+					"step": "step",
+					"tests": [
+						"busySecondFlowRefusedTest",
+						"busyAppendSleepsTest",
+						"timedWaitExpiresTest",
+						"timedWaitAppendSleepsTest",
+						"fifoParksAndGrantsTest",
+						"fifoNestedSelfWaitTest",
+						"timedWaitNestedLateTest",
+						"fifoOwnedNestedRefusedTest",
+						"fifoBorrowNestedTest",
+						"fifoBorrowMissedSelfWaitTest",
+						"grantEarlyTwoHoldersTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"witnesses": [
+								"bothFlowsHeldWitness",
+								"appendParkedWitness",
+								"allDoneWitness"
+							],
+							"maxSteps": 30,
+							"claim": "interleaving oracle (fifoOwned): one FIFO of journal writers per store, granted after the holder's native ROLLBACK, and the holder's own nested acquisition refused at once: with every journal await a yield point, no room flow is refused BUSY, no write sleeps the worker, nothing waits behind its own hold, G12 holds, arrival order. Needs the holder's flow, which the worker does not have (see the fifo violation)"
+						},
+						{
+							"kind": "hold",
+							"init": "initInline",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"witnesses": [
+								"allDoneWitness"
+							],
+							"maxSteps": 30,
+							"claim": "the base (stores on the JS thread): each hold and each append runs in one job, so room flows never meet each other's holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initBusy",
+							"invariants": [
+								"noRoomBusy"
+							],
+							"maxSteps": 30,
+							"claim": "the worker as first built: a second room flow's acquisition during a hold is refused NATIVE_READ_RESERVATION_BUSY (the grid-migrated fast-check failure)"
+						},
+						{
+							"kind": "violate",
+							"init": "initBusy",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 30,
+							"claim": "the worker as first built: an ingress append during a hold runs BEGIN IMMEDIATE into the worker's own reservation and sleeps the durable thread for busy_timeout"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"noRoomBusy"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9's bounded wait: the busy budget can expire while the hold is open, and the acquisition is refused BUSY"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9 queues acquisitions only: a journal write during a hold still sleeps the worker"
+						},
+						{
+							"kind": "violate",
+							"init": "initGrantEarly",
+							"invariants": [
+								"singleHolder"
+							],
+							"maxSteps": 30,
+							"claim": "control: the FIFO grants the next acquisition on the release message, before the native ROLLBACK (a JS lock standing in for G12)"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifo",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 30,
+							"claim": "FIFO without the holder's flow (4d961826f..26bc5e147): the shipped creator path's nested journal acquisition (seal hold, then the maintenance proof) parks behind its own hold forever (the grid-migrated hang)"
+						},
+						{
+							"kind": "violate",
+							"init": "initTimedWait",
+							"invariants": [
+								"nestedRefusedAtOnce"
+							],
+							"maxSteps": 30,
+							"claim": "af8f6dcb9's bounded wait refuses the holder's nested acquisition only after the busy budget expired (a 1000 ms stall the base never had)"
+						},
+						{
+							"kind": "hold",
+							"init": "initFifoBorrow",
+							"invariants": [
+								"interleaveSafety",
+								"borrowNestedSilent"
+							],
+							"witnesses": [
+								"borrowedWitness",
+								"bothFlowsHeldWitness",
+								"appendParkedWitness"
+							],
+							"maxSteps": 30,
+							"claim": "the fix (coordinator ruling 2026-12-04, option C): a per-store strict FIFO of holds and writes in the worker, and the hold as an explicit handle the holder passes down; a nested need borrows it, never acquires again. No oracle, no timer: every interleaving property holds"
+						},
+						{
+							"kind": "violate",
+							"init": "initFifoBorrowMissed",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 30,
+							"claim": "one nested path still re-acquires instead of borrowing: it waits behind its own hold"
+						},
+						{
+							"kind": "verify",
+							"init": "initFifoBorrow",
+							"step": "stepBorrow",
+							"invariants": [
+								"interleaveSafety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "the fifoBorrow fix keeps interleaveSafety to 12 steps (one small integer status per id for its phase and unhandled reply, the outstanding message implied by the inbox head; fixed-domain maps, consecutive sequence numbers for the inbox, parked queue, arrivals and grants, a carried order flag; no lists, folds or quantifiers; stepBorrow: the step restricted to the disjuncts enabled in fifoBorrow mode, exactness pinned by borrowNestedSilent in the simulator)"
+						},
+						{
+							"kind": "verify",
+							"init": "initFifo",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the FIFO-without-the-flow self-wait (the grid-migrated hang) at the same depth"
+						},
+						{
+							"kind": "verify",
+							"init": "initFifoBorrowMissed",
+							"invariants": [
+								"noSelfWait"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the one-path-missed mutant's self-wait at the same depth"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-hold-mirror.qnt",
+			"modules": [
+				{
+					"main": "durableHoldMirror",
+					"step": "step",
+					"tests": [
+						"acquireGrantsTest",
+						"remoteNeverGrantsTest",
+						"releaseDropsGrantTest",
+						"pushPrecedesLaterReplyTest",
+						"deathKeepsPlacementTest",
+						"latePushOvertakenTest",
+						"noSyncInvalidateTest",
+						"grantAfterRevokeTest",
+						"otherCloseKeepsGrantTest",
+						"dropAllOnClosePostsTest",
+						"wrongStoreTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"localAnsweredWitness",
+								"localAfterDeathWitness",
+								"pushReceivedWitness",
+								"localAfterOtherCloseWitness"
+							],
+							"maxSteps": 20,
+							"claim": "route A (row 201): a proven hold's check() answered on the JS thread is exact: placed before any revocation the JS thread could know of (no message posted after it received, no own release or close posted), and every read reply received before it was produced under the hold; row 251: another store's close keeps the grant (it neither ends nor changes this hold), the closed store's grants drop"
+						},
+						{
+							"kind": "hold",
+							"init": "initRemote",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"claim": "the head before route A: every check is one message"
+						},
+						{
+							"kind": "hold",
+							"init": "initDropAllOnClose",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 251: any store's close drops every grant (exact, posts checks it need not)"
+						},
+						{
+							"kind": "violate",
+							"init": "initLatePush",
+							"invariants": [
+								"localPlaced"
+							],
+							"maxSteps": 20,
+							"claim": "the worker posts the hold's push after a later reply: the JS thread answers a check locally after receiving a message produced after the revocation"
+						},
+						{
+							"kind": "violate",
+							"init": "initLatePush",
+							"invariants": [
+								"readsUnderHold"
+							],
+							"maxSteps": 20,
+							"claim": "late push: a read reply produced after the revocation is followed by a local check success"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoSyncInvalidate",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "the JS thread keeps the grant until the push arrives: a check after its own release answers success (inline it was refused)"
+						},
+						{
+							"kind": "violate",
+							"init": "initGrantAfterRevoke",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "a grant carried by a check reply in flight across the JS thread's release is accepted"
+						},
+						{
+							"kind": "violate",
+							"init": "initWrongStore",
+							"invariants": [
+								"localAfterOwnRevoke"
+							],
+							"maxSteps": 20,
+							"claim": "row 251 keyed to the wrong store: the hold's own store's close keeps its grant, so a check after that close answers success (inline it was refused)"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: route A exact to 12 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initLatePush",
+							"invariants": [
+								"localPlaced"
+							],
+							"maxSteps": 12,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the late-push violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-birth-gate.qnt",
+			"modules": [
+				{
+					"main": "durableBirthGate",
+					"step": "step",
+					"tests": [
+						"freeBirthAtOnceTest",
+						"parkedBirthAfterRollbackTest",
+						"parkedBehindAppendStaleTest",
+						"sleepBehindHoldTest",
+						"noRecheckBornOverChangedImageTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"bornAfterParkWitness",
+								"staleAfterParkWitness"
+							],
+							"maxSteps": 20,
+							"claim": "row 202: the retirement control's birth write is a FIFO writer: behind a hold it parks and runs after the ROLLBACK with its own recheck; the worker never sleeps, no birth commits under a hold, a control is born once and only over the image its read validated"
+						},
+						{
+							"kind": "violate",
+							"init": "initSleep",
+							"invariants": [
+								"workerNeverSleeps"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 202: the birth's BEGIN IMMEDIATE meets another flow's hold and sleeps the worker in the busy handler"
+						},
+						{
+							"kind": "violate",
+							"init": "initSleep",
+							"invariants": [
+								"birthNotRefusedByHold"
+							],
+							"maxSteps": 20,
+							"claim": "the head before row 202: the birth fails SQLITE_BUSY only because another flow's hold was open"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoRecheck",
+							"invariants": [
+								"bornOverReadImage"
+							],
+							"maxSteps": 20,
+							"claim": "a parked birth that skips its recheck at grant time is born over an image a writer ahead of it changed"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the birth gate to 12 steps"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-burst-append.qnt",
+			"modules": [
+				{
+					"main": "durableBurstAppend",
+					"step": "step",
+					"tests": [
+						"batchedMixedTest",
+						"batchedCrashResolvesTest",
+						"perRowReferenceTest",
+						"allOrNothingLosesValidTest",
+						"ackEachBeforeCommitTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"settledWithRefusalWitness"
+							],
+							"maxSteps": 10,
+							"claim": "route C design (row 203): a burst of received rows appended in one worker call (per-row savepoints, one COMMIT, one reply) answers row by row what per-row appends answer, and acknowledges nothing before its COMMIT"
+						},
+						{
+							"kind": "hold",
+							"init": "initPerRow",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"claim": "the per-row reference (today)"
+						},
+						{
+							"kind": "violate",
+							"init": "initAllOrNothing",
+							"invariants": [
+								"batchedEqualsPerRow"
+							],
+							"maxSteps": 10,
+							"claim": "one refused row rolls back the whole batch: later valid rows are lost"
+						},
+						{
+							"kind": "violate",
+							"init": "initAckEach",
+							"invariants": [
+								"ackedDurable"
+							],
+							"maxSteps": 10,
+							"claim": "rows acknowledged as staged, before the batch's COMMIT"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 6,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: every 3-row burst (all kinds) to 6 steps, past the batch's last step"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-hold-snapshot.qnt",
+			"modules": [
+				{
+					"main": "durableHoldSnapshot",
+					"step": "step",
+					"tests": [
+						"acquireThenLocalTest",
+						"pureOkKeepsSnapshotTest",
+						"otherEndsSnapshotTest",
+						"releaseThenWriterTest",
+						"remotePostsAllTest",
+						"memoHitTest",
+						"preGrantNotKeptTest",
+						"memoPreGrantStaleTest",
+						"noReleaseDropStaleTest",
+						"seedHitTest",
+						"seedAfterWriterNotKeptTest",
+						"seedNoRevisionStaleTest",
+						"ownBlindStaleTest",
+						"ownBlindForeignSeenTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"localImageWitness",
+								"localCheckWitness",
+								"localAfterDeathWitness",
+								"localReadWitness"
+							],
+							"maxSteps": 12,
+							"claim": "rows 204 and 208: under a granted hold the retirement image read in the acquisition's worker turn, the probe's checkCurrent and (row 208) a repeated pure read kept from an ok reply posted under the snapshot, answered on the JS thread while the store is quiet, equal the native answers at a valid placement (the hold freezes the file; a non-pure call, a failed pure read, the release or the death ends the snapshot); row 252: a pure read answered ok before a granted acquisition seeds the new snapshot's memo only when its bracketed store revision equals the revision read under the lock (no connection committed in between)"
+						},
+						{
+							"kind": "hold",
+							"init": "initRemote",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the head before row 204: every image read and probe check is posted"
+						},
+						{
+							"kind": "violate",
+							"init": "initIgnorePosts",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "a non-pure call posted under the hold does not end the snapshot: a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoReleaseDrop",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "the JS thread keeps answering after its own release and a writer commits: a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initPureBlind",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "a pure read that answered a failure (it poisoned the store) does not end the snapshot"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitHold",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "the shipped image read outside the held transaction: a writer commits between the read and the lock (a batch that splits a transaction)"
+						},
+						{
+							"kind": "violate",
+							"init": "initMemoPreGrant",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 208: a pure read posted before the snapshot (outside the held transaction) kept in the hold's read memo: a writer commits between it and the lock, a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initSeedNoRevision",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 252 without the revision comparison: a read before a writer's commit seeds the hold's memo, a stale game-thread read"
+						},
+						{
+							"kind": "violate",
+							"init": "initOwnBlind",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 12,
+							"claim": "row 252 with a revision blind to own-connection commits (data_version alone): an own write between the read and the lock seeds a stale read"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: row 204 exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initSplitHold",
+							"invariants": [
+								"localExact"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the split-hold violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-pipelined-read.qnt",
+			"modules": [
+				{
+					"main": "durablePipelinedRead",
+					"step": "step",
+					"tests": [
+						"pipelinedOneTripTest",
+						"writerAfterShippedTest",
+						"oneRowPagesTest",
+						"shortPageTest",
+						"reorderedTest",
+						"splitTurnTest",
+						"lostTest",
+						"oldCursorTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"acceptedWitness",
+								"staleWitness"
+							],
+							"maxSteps": 12,
+							"claim": "rows 205/206: a replay's readiness and first page in one worker turn (the sequential schedule with no writer between them), and recovery pages of many rows, read exactly the snapshot's rows or answer stale, and never reject without a writer"
+						},
+						{
+							"kind": "hold",
+							"init": "initOne",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "one-row pages (the old recovery) under the pipelined first page"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the sequential reference: every call its own message"
+						},
+						{
+							"kind": "violate",
+							"init": "initReordered",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 12,
+							"claim": "the worker runs the shipped page before its readiness: a reordered batch"
+						},
+						{
+							"kind": "violate",
+							"init": "initSplitTurn",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation runs in a later worker turn after a writer: a batch that splits its turn"
+						},
+						{
+							"kind": "violate",
+							"init": "initLost",
+							"invariants": [
+								"complete"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation is lost and the replay taken as complete"
+						},
+						{
+							"kind": "violate",
+							"init": "initOldCursor",
+							"invariants": [
+								"noSpuriousReject"
+							],
+							"maxSteps": 12,
+							"claim": "pages of many rows checked with the one-row cursor rule reject a quiet journal"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: rows 205/206 exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initReordered",
+							"invariants": [
+								"adjacent"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the reordered-batch violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-membership-cas.qnt",
+			"modules": [
+				{
+					"main": "durableMembershipCas",
+					"step": "step",
+					"tests": [
+						"fusedRecordsTest",
+						"writerBetweenRefusedTest",
+						"imageFailureTest",
+						"noCasTest",
+						"earlyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"recordedWitness",
+								"refusedWitness"
+							],
+							"maxSteps": 12,
+							"claim": "row 208: the closed-membership image read and its CAS record as one durable operation record only on the image read after the post, and a writer queued between them is still refused"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 12,
+							"claim": "the reference: two posted calls with a JS turn between"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoCas",
+							"invariants": [
+								"casHolds"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation records without the expected image: a writer queued ahead of the record changes the image and the record still lands"
+						},
+						{
+							"kind": "violate",
+							"init": "initEarly",
+							"invariants": [
+								"fresh"
+							],
+							"maxSteps": 12,
+							"claim": "the continuation's image is an answer cached before the post"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 8,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: row 208's membership continuation exact to 8 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initNoCas",
+							"invariants": [
+								"casHolds"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the dropped-CAS violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-control-read.qnt",
+			"modules": [
+				{
+					"main": "durableControlRead",
+					"step": "step",
+					"tests": [
+						"fastLocalTest",
+						"foreignWriteTest",
+						"sequentialTest",
+						"speculateTest",
+						"releaseInflightTest",
+						"noForwardTest",
+						"keepRowsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"localWitness",
+								"doneWitness"
+							],
+							"maxSteps": 45,
+							"samples": 20000,
+							"claim": "row 260: a control read's release answered on the JS thread (sent to the worker ahead of later messages) answers exactly what the posted release answers; every acquisition is posted, so it reads the store where it is called"
+						},
+						{
+							"kind": "hold",
+							"init": "initSequential",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"doneWitness"
+							],
+							"maxSteps": 45,
+							"claim": "the sequential reference: every member call and release posted"
+						},
+						{
+							"kind": "violate",
+							"init": "initReleaseInflight",
+							"invariants": [
+								"releaseJoined"
+							],
+							"maxSteps": 45,
+							"claim": "a release answered locally while its view's CAS is still in the worker resolves before the CAS it must join"
+						},
+						{
+							"kind": "violate",
+							"init": "initNoForward",
+							"invariants": [
+								"releasedExact"
+							],
+							"maxSteps": 45,
+							"claim": "a local release never sent to the worker lets a later member call on the released view run"
+						},
+						{
+							"kind": "violate",
+							"init": "initKeepRows",
+							"invariants": [
+								"rowsExact"
+							],
+							"maxSteps": 45,
+							"claim": "a local release that leaves the rows readable answers rows the store refuses"
+						},
+						{
+							"kind": "violate",
+							"init": "initSpeculate",
+							"invariants": [
+								"acqFresh"
+							],
+							"maxSteps": 45,
+							"samples": 20000,
+							"claim": "rows 261/262 as built (reverted): an acquisition taken ahead of the call and consumed when nothing was posted since its trigger misses a write a JS-thread connection committed in between"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/storage-node/formal/durable-close-retry.qnt",
+			"modules": [
+				{
+					"main": "durableCloseRetry",
+					"step": "step",
+					"tests": [
+						"gateOnceTest",
+						"gatePersistentTest",
+						"gateRefusesWorkTest",
+						"jsOnlyStuckTest",
+						"postedEscapesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"retriedWitness",
+								"persistentWitness"
+							],
+							"maxSteps": 40,
+							"samples": 20000,
+							"claim": "rows 277-280: with the durable worker's statements gated through the JS thread's hook, an in-process fault lands on the first write after the close's scope reaches recovery retention (the worker's membership write); the session retries the interrupted close until it adopts, every write committed exactly once, and no ordinary work is admitted while it is pending"
+						},
+						{
+							"kind": "violate",
+							"init": "initJsOnly",
+							"invariants": [
+								"faultOnTarget"
+							],
+							"maxSteps": 40,
+							"claim": "the seam as found: a node:sqlite hook on the JS thread only misses the worker's membership write and fails the seal evidence write instead"
+						},
+						{
+							"kind": "violate",
+							"init": "initJsOnly",
+							"invariants": [
+								"noDeadAttempt"
+							],
+							"maxSteps": 40,
+							"claim": "the seam as found: the evidence failure turns the seal actor terminal (AMBIGUOUS_OUTCOME), so every retry fails before any write (persistent: one failure, never 3-10; once: never adopted)"
+						},
+						{
+							"kind": "violate",
+							"init": "initPosted",
+							"invariants": [
+								"faultOnTarget"
+							],
+							"maxSteps": 40,
+							"claim": "a fault rule posted to the worker when the scope commits can arrive after the worker ran the membership write"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the gated seam and the retry exact to 10 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initJsOnly",
+							"invariants": [
+								"noDeadAttempt"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the dead retry of the JS-thread-only seam"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/retained-summary-settled.qnt",
+			"modules": [
+				{
+					"main": "retainedSummarySettled",
+					"step": "step",
+					"tests": [
+						"settledExchangeTest",
+						"pendingIngestWaitsTest",
+						"boundTest",
+						"networkIdleTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"exactWitness",
+								"expiredWitness"
+							],
+							"maxSteps": 12,
+							"claim": "row 264: the room reports itself settled, reads its retained summary, answers and decides an ask-back only when no delivered row waits in durable-worker ingest (or after the wait bound), so a settled exchange never has a row the room already received re-sent"
+						},
+						{
+							"kind": "violate",
+							"init": "initNetworkIdle",
+							"invariants": [
+								"idleExact"
+							],
+							"maxSteps": 12,
+							"claim": "settled read from the network alone (deliveries routed) reports idle while delivered rows still wait in durable-worker ingest"
+						},
+						{
+							"kind": "violate",
+							"init": "initNetworkIdle",
+							"invariants": [
+								"noHeldResent"
+							],
+							"maxSteps": 12,
+							"claim": "an exchange run on network idle, ingest not drained, has rows the room already received re-sent"
+						}
+					]
+				}
+			]
 		}
 	]
 }

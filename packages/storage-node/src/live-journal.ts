@@ -83,7 +83,7 @@ import {
 	ownWriteImageDebug,
 	scopeRowHasMembership,
 } from "./internal/journal-own-append-image.js";
-import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { linkHoldView, SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	beginJournalTransaction,
@@ -1368,6 +1368,39 @@ export function createNodeDurableLiveJournalStore(
 	options: NodeDurableLiveJournalStoreOptions,
 	session?: LocalSessionLifetime
 ): DurableLiveJournalStore & NodeNativeReadPort {
+	return createNodeDurableLiveJournalStoreWithHooks(options, session, undefined);
+}
+
+/**
+ * Durability E (row 202, formal/durable-birth-gate.qnt): hooks the durable worker gives the journal it owns.
+ * `birthGate` runs the retirement control's birth write (a synchronous BEGIN IMMEDIATE section) in the worker's
+ * per-store FIFO of journal writers, so it waits for an open read reservation's ROLLBACK instead of sleeping the
+ * worker thread in SQLite's busy handler. Without hooks (the JS-thread store) the birth runs at once, as before.
+ */
+export type LiveJournalWorkerHooks = Readonly<{
+	birthGate?: <T>(write: () => T) => Promise<T>;
+	/**
+	 * Row 252 (formal/durable-hold-snapshot.qnt, revision seed): receives the store connection's revision reader:
+	 * [data_version, total_changes(), schema_version] read outside every transaction of that connection (undefined
+	 * inside one, or when the runtime cannot tell). Two equal readings on the connection prove no connection committed
+	 * a change to the file in between: data_version moves on every other connection's commit, total_changes on every
+	 * row change this connection makes, schema_version on DDL.
+	 */
+	exposeRevision?(read: () => readonly [number, number, number] | undefined): void;
+}>;
+
+/**
+ * The journal factory with the durable worker's hooks (internal: the worker's open only).
+ * @param options - As createNodeDurableLiveJournalStore.
+ * @param session - As createNodeDurableLiveJournalStore.
+ * @param hooks - The worker's hooks.
+ * @returns The store.
+ */
+export function createNodeDurableLiveJournalStoreWithHooks(
+	options: NodeDurableLiveJournalStoreOptions,
+	session: LocalSessionLifetime | undefined,
+	hooks: LiveJournalWorkerHooks | undefined
+): DurableLiveJournalStore & NodeNativeReadPort {
 	const { primaryFilename: filename, initialization } = captureOptions(options);
 	const retirementCodec = createJournalRetirementControlCodec();
 	session?.assertCurrent();
@@ -1395,6 +1428,15 @@ export function createNodeDurableLiveJournalStore(
 				deletingScope = undefined;
 			}
 		});
+	hooks?.exposeRevision?.(() => {
+		if ((database as { isTransaction?: unknown }).isTransaction !== false) return undefined;
+		try {
+			const currency = journalConnectionCurrency(database);
+			return Object.freeze([currency.dataVersion, currency.totalChanges, currency.schemaVersion] as const);
+		} catch {
+			return undefined;
+		}
+	});
 	try {
 		enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
@@ -2848,6 +2890,11 @@ export function createNodeDurableLiveJournalStore(
 			active = false;
 			if (prior !== null) current = prior;
 			else {
+				// The birth write, whole and synchronous. Through the worker it runs in the store's writer FIFO (row 202):
+				// at once when no hold or writer is ahead of it (the same turn as the read above, exactly as before),
+				// otherwise after the holder's ROLLBACK, never sleeping in the busy handler. Its own BEGIN IMMEDIATE
+				// recheck (no control yet, the image unchanged) decides at that point.
+				const birth = (): LiveJournalRetirementResult<never> | LiveJournalRetirementControl => {
 				const beforeBirth = unavailable();
 				if (beforeBirth !== undefined) return beforeBirth;
 				const born = {
@@ -2891,7 +2938,11 @@ export function createNodeDurableLiveJournalStore(
 					after.imageDigest !== image.imageDigest
 				)
 					return failed("outcome-unknown");
-				current = readback;
+				return readback;
+				};
+				const outcome = hooks?.birthGate === undefined ? birth() : await hooks.birthGate(birth);
+				if ("ok" in outcome) return outcome;
+				current = outcome;
 			}
 		} catch (error) {
 			if (active)
@@ -3069,11 +3120,14 @@ export function createNodeDurableLiveJournalStore(
 			const lease = await readReservations.acquire();
 			const token = Object.freeze({});
 			retirementLeaseToken = token;
-			return Object.freeze({check: () => lease.check(), release: (): Promise<void> => {
+			const view = Object.freeze({check: () => lease.check(), release: (): Promise<void> => {
 				if (heldRetirementImage?.lease === lease) heldRetirementImage = undefined;
 				if (retirementLeaseToken === token) retirementLeaseToken = undefined;
 				return lease.release();
 			}});
+			// Route A (row 201): the view's check is the lease's own, so the durable worker may watch it.
+			linkHoldView(view, lease);
+			return view;
 		},
 		appendAccepted,
 		appendAcceptedLocalBatch,
