@@ -9376,6 +9376,102 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/issuance-census-bytes-carry.qnt",
+			"modules": [
+				{
+					"main": "issuanceCensusBytesCarry",
+					"step": "step",
+					"tests": [
+						"fixSameAndCrossHoldCarryTest",
+						"fixCommitAndReopenInvalidateTest",
+						"fixMutationRefusedTest",
+						"fixOverCapRefusedTest",
+						"fixPendingVerifyOnceTest",
+						"fullViolatesBoundsTest",
+						"staleCarrierBytesViolatesSoundTest",
+						"missedRowMutationViolatesSoundTest",
+						"underChargedWidthViolatesCapTest",
+						"unverifiedPendingBytesViolatesPendingTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"witnesses": [
+								"reachedCarriedHit",
+								"reachedCrossHoldHit",
+								"reachedMutationRefused",
+								"reachedOverCapRefused",
+								"reachedPendingHit",
+								"reachedPendingInvalidRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"encodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"pendingVerificationsBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCarrierBytes",
+							"invariants": [
+								"censusBytesSound"
+							],
+							"samples": 3000,
+							"maxSteps": 40
+						},
+						{
+							"kind": "violate",
+							"init": "initMissedRowMutation",
+							"invariants": [
+								"probeSound",
+								"censusBytesSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargedWidth",
+							"invariants": [
+								"widthCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnverifiedPendingBytes",
+							"invariants": [
+								"pendingLineageSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"encodesBounded",
+								"pendingVerificationsBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/storage-node/formal/received-quarantine-supersede.qnt",
 			"modules": [
 				{
