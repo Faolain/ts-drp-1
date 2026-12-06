@@ -60,9 +60,11 @@ import {
 	assertIssuanceRetirementPreparationRows,
 	assertIssuanceRetirementPruningAllowed,
 	bindDurableIssuancePruningMaintenance,
+	bindDurableIssuanceSequenceBlocks,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
 	captureIssuanceNativeSignContext,
+	captureReserveBlockInput,
 	issuanceSettlementReplacementReserveCharge,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
@@ -76,6 +78,12 @@ import {
 	durableIssuanceAddressIsPruned,
 	durableIssuanceLineageConsumed,
 	durableIssuanceLineagesEqual,
+	type DurableIssuanceAdoptIssuedInput,
+	type DurableIssuanceAdoptIssuedResult,
+	type DurableIssuanceFlushIssuedInput,
+	type DurableIssuanceGapAndReserveInput,
+	type DurableIssuanceGapAndReserveResult,
+	type DurableIssuanceGapRange,
 	type DurableIssuancePendingUnsignedIntent,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
@@ -84,10 +92,25 @@ import {
 	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
 	type DurableIssuanceRecoveryCensusReader,
+	type DurableIssuanceReserveBlockInput,
+	type DurableIssuanceReservedBlock,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementControlRead,
+	type DurableIssuanceSequenceBlockCapability,
+	type DurableIssuanceSequenceBlockState,
+	type DurableIssuanceSignFromBlockInput,
 	encodeIssuanceRetirementControl,
+	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
+	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_DEFAULT_SIZE,
+	SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES,
+	SEQUENCE_BLOCK_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_MAX_SIZE,
+	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
+	SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES,
+	sequenceBlockCapacityChargeBytes,
 	issuanceRetirementAllows,
 	issuanceRetirementBytesEqual,
 	issuanceRetirementHex,
@@ -112,6 +135,11 @@ import {
 	withIssuanceRetirementRowFacts,
 } from "@ts-drp/issuance-store/maintenance";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
+import {
+	digestReceivedVertexPreimage,
+	openAuthorGapOperation,
+	verifyReceivedVertex,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
@@ -126,6 +154,7 @@ import { configuredStatement, iterationStatement } from "./sqlite-statement-cach
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
 const SCHEMA_VERSION = 6;
+const SEQUENCE_BLOCKS_SCHEMA_VERSION = 7;
 const PAGE_SIZE = 4096;
 const BUSY_TIMEOUT = 1000;
 
@@ -177,6 +206,34 @@ const RETIREMENT_TRIGGERS = ["lineages", "issued_records", "issuance_outbox", "s
  */
 const PLAN_BEFORE_DDL =
 	"CREATE TABLE retirement_plan_before (object_id TEXT PRIMARY KEY NOT NULL, record BLOB NOT NULL) WITHOUT ROWID";
+/**
+ * Schema 7 (Owner #35, Track 2b SB2): lazy upgrade on first `reserveBlock`.
+ * Stores per-scope `issued_through` watermark and G22 capacity pre-charge plus durable gap ranges
+ * (`$drp.author-gap.v1`). Non-sequence-block stores remain at schema 6 unchanged; older v6 readers
+ * refuse schema 7 fail-closed (ISSUANCE_UNSUPPORTED_SCHEMA, G16/G25).
+ */
+const SEQUENCE_BLOCK_LINEAGES_DDL =
+	"CREATE TABLE sequence_block_lineages (\n  object_id TEXT NOT NULL,\n  author TEXT NOT NULL,\n  issued_through INTEGER NOT NULL CHECK(issued_through BETWEEN 0 AND 9007199254740991),\n  reserved_max_row_bytes INTEGER NOT NULL CHECK(reserved_max_row_bytes BETWEEN 256 AND 16384),\n  reserved_capacity_bytes INTEGER NOT NULL CHECK(reserved_capacity_bytes >= 0),\n  PRIMARY KEY (object_id,author)\n) WITHOUT ROWID";
+const SEQUENCE_BLOCK_GAPS_DDL =
+	"CREATE TABLE sequence_block_gaps (\n  object_id TEXT NOT NULL,\n  author TEXT NOT NULL,\n  gap_from INTEGER NOT NULL CHECK(gap_from BETWEEN 0 AND 9007199254740991),\n  gap_to INTEGER NOT NULL CHECK(gap_to BETWEEN 1 AND 9007199254740991 AND gap_from < gap_to),\n  gap_sequence INTEGER NOT NULL CHECK(gap_sequence BETWEEN 1 AND 9007199254740991 AND gap_to <= gap_sequence),\n  max_row_bytes INTEGER NOT NULL CHECK(max_row_bytes BETWEEN 256 AND 16384),\n  PRIMARY KEY (object_id,author,gap_from)\n) WITHOUT ROWID";
+const V7_RETIREMENT_TRIGGERS = ["sequence_block_gaps", "sequence_block_lineages"]
+	.flatMap((table) =>
+		["INSERT", "UPDATE", "DELETE"].map((op) => {
+			const name = `issuance_retirement_${table}_${op.toLowerCase()}`;
+			const row = op === "DELETE" ? "OLD" : "NEW";
+			return {
+				name,
+				table,
+				sql: `CREATE TRIGGER ${name} BEFORE ${op} ON ${table} WHEN issuance_retirement_connection(${row}.object_id) != 1 BEGIN SELECT RAISE(ABORT, 'issuance retirement fence'); END`,
+			};
+		})
+	)
+	.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+const V7_UPGRADE_DDL = [
+	SEQUENCE_BLOCK_LINEAGES_DDL,
+	SEQUENCE_BLOCK_GAPS_DDL,
+	...V7_RETIREMENT_TRIGGERS.map((t) => t.sql),
+] as const;
 const DDL = [...V3_DDL, RETIREMENT_DDL, PLAN_BEFORE_DDL, ...RETIREMENT_TRIGGERS.map((t) => t.sql)];
 const V5_EXPECTED_CATALOG = [
 	...V3_EXPECTED_CATALOG.map((row) => (row.name === "lineages" ? { ...row, sql: LINEAGES_DDL } : row)),
@@ -191,6 +248,19 @@ const EXPECTED_CATALOG = [
 ]
 	.sort((a, b) => a.name.localeCompare(b.name))
 	.concat(RETIREMENT_TRIGGERS.map((t) => ({ name: t.name, sql: t.sql, type: "trigger", table: t.table })));
+const V7_EXPECTED_CATALOG = [
+	...V3_EXPECTED_CATALOG.map((row) => (row.name === "lineages" ? { ...row, sql: LINEAGES_DDL } : row)),
+	{ name: "retirement_controls", sql: RETIREMENT_DDL, type: "table" },
+	{ name: "retirement_plan_before", sql: PLAN_BEFORE_DDL, type: "table" },
+	{ name: "sequence_block_gaps", sql: SEQUENCE_BLOCK_GAPS_DDL, type: "table" },
+	{ name: "sequence_block_lineages", sql: SEQUENCE_BLOCK_LINEAGES_DDL, type: "table" },
+]
+	.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+	.concat(
+		[...RETIREMENT_TRIGGERS, ...V7_RETIREMENT_TRIGGERS]
+			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+			.map((t) => ({ name: t.name, sql: t.sql, type: "trigger", table: t.table }))
+	);
 const V4_EXPECTED_CATALOG = V5_EXPECTED_CATALOG.map((row) =>
 	row.name === "lineages" ? { ...row, sql: LINEAGES_V4_DDL } : row
 );
@@ -232,6 +302,190 @@ interface TerminalReadback {
 	readonly lineage: DurableLineage;
 	readonly outboxRecord: DurableIssuanceNativeOutboxRecord | null;
 	readonly prunedThroughAuthorSequence: number | null;
+}
+
+interface StoredSequenceBlockLineage {
+	readonly issuedThrough: number;
+	readonly reservedCapacityBytes: number;
+	readonly reservedMaxRowBytes: number;
+}
+
+interface StoredSequenceBlockGap extends DurableIssuanceGapRange {
+	readonly maxRowBytes: number;
+}
+
+interface ActiveInMemoryBlock {
+	cursor: number;
+	readonly from: number;
+	readonly maxRowBytes: number;
+	readonly reservedBytes: number;
+	readonly scope: DurableIssueScope;
+	readonly to: number;
+	readonly unsaved: DurableIssueCommit[];
+}
+
+function isV7SequenceBlockStore(database: DatabaseSync): boolean {
+	return scalar(database, "PRAGMA user_version") === SEQUENCE_BLOCKS_SCHEMA_VERSION;
+}
+
+function sequenceBlockScopeKey(scope: DurableIssueScope): string {
+	return JSON.stringify([scope.objectId, scope.author]);
+}
+
+function readSequenceBlockLineage(
+	database: DatabaseSync,
+	scope: DurableIssueScope
+): StoredSequenceBlockLineage | null {
+	if (!isV7SequenceBlockStore(database)) return null;
+	const row = configuredStatement(
+		database,
+		"SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes FROM sequence_block_lineages WHERE object_id=? AND author=?"
+	).get(scope.objectId, scope.author) as
+		| { issued_through?: unknown; reserved_max_row_bytes?: unknown; reserved_capacity_bytes?: unknown }
+		| undefined;
+	if (row === undefined) return null;
+	if (
+		!isValidDurableAuthorSequence(row.issued_through) ||
+		typeof row.reserved_max_row_bytes !== "number" ||
+		!Number.isSafeInteger(row.reserved_max_row_bytes) ||
+		row.reserved_max_row_bytes < SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES ||
+		row.reserved_max_row_bytes > SEQUENCE_BLOCK_MAX_ROW_BYTES ||
+		typeof row.reserved_capacity_bytes !== "number" ||
+		!Number.isSafeInteger(row.reserved_capacity_bytes) ||
+		row.reserved_capacity_bytes < 0
+	) {
+		throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored sequence-block lineage is malformed");
+	}
+	return {
+		issuedThrough: row.issued_through,
+		reservedCapacityBytes: row.reserved_capacity_bytes,
+		reservedMaxRowBytes: row.reserved_max_row_bytes,
+	};
+}
+
+function readSequenceBlockGaps(
+	database: DatabaseSync,
+	scope: DurableIssueScope
+): readonly StoredSequenceBlockGap[] {
+	if (!isV7SequenceBlockStore(database)) return [];
+	const rows = configuredStatement(
+		database,
+		"SELECT gap_from,gap_to,gap_sequence,max_row_bytes FROM sequence_block_gaps WHERE object_id=? AND author=? ORDER BY gap_from"
+	).all(scope.objectId, scope.author) as readonly {
+		gap_from?: unknown;
+		gap_to?: unknown;
+		gap_sequence?: unknown;
+		max_row_bytes?: unknown;
+	}[];
+	const result: StoredSequenceBlockGap[] = [];
+	for (const row of rows) {
+		if (
+			!isValidDurableAuthorSequence(row.gap_from) ||
+			!isValidDurableAuthorSequence(row.gap_to) ||
+			!isValidDurableAuthorSequence(row.gap_sequence) ||
+			row.gap_from >= row.gap_to ||
+			row.gap_to > row.gap_sequence ||
+			typeof row.max_row_bytes !== "number" ||
+			!Number.isSafeInteger(row.max_row_bytes) ||
+			row.max_row_bytes < SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES ||
+			row.max_row_bytes > SEQUENCE_BLOCK_MAX_ROW_BYTES
+		) {
+			throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored sequence-block gap range is malformed");
+		}
+		result.push(
+			Object.freeze({
+				from: row.gap_from,
+				gapSequence: row.gap_sequence,
+				maxRowBytes: row.max_row_bytes,
+				to: row.gap_to,
+			})
+		);
+	}
+	return result;
+}
+
+function computeSequenceBlockObjectUsage(
+	database: DatabaseSync,
+	objectId: string,
+	excludeOpenTailScope?: DurableIssueScope
+): Readonly<{ readonly totalBytes: number; readonly totalRows: number }> {
+	const tables = ["lineages", "issued_records", "issuance_outbox", "settlement_plans"] as const;
+	let totalRows = 0;
+	for (const table of tables) {
+		const count = (
+			configuredStatement(database, `SELECT count(*) AS n FROM ${table} WHERE object_id=?`).get(objectId) as { n?: unknown }
+		)?.n;
+		if (typeof count !== "number") throw issuanceRetirementRefusal("issuance capacity census unreadable");
+		totalRows += count;
+	}
+	const issuedBytes = Number(
+		(
+			configuredStatement(
+				database,
+				"SELECT coalesce(sum(length(canonical_preimage)+length(digest)+length(signature)),0) AS n FROM issued_records WHERE object_id=?"
+			).get(objectId) as { n?: unknown }
+		)?.n ?? 0
+	);
+	const planBytes = Number(
+		(
+			configuredStatement(
+				database,
+				"SELECT coalesce(sum(length(CAST(entries_json AS BLOB))),0) AS n FROM settlement_plans WHERE object_id=?"
+			).get(objectId) as { n?: unknown }
+		)?.n ?? 0
+	);
+	const pendingBytes = Number(
+		(
+			configuredStatement(
+				database,
+				"SELECT coalesce(sum(length(pending_unsigned)),0) AS n FROM lineages WHERE object_id=?"
+			).get(objectId) as { n?: unknown }
+		)?.n ?? 0
+	);
+	let totalBytes = issuedBytes + planBytes + pendingBytes;
+	if (isV7SequenceBlockStore(database)) {
+		const openTails = configuredStatement(
+			database,
+			"SELECT sb.author,sb.issued_through,sb.reserved_capacity_bytes,l.next FROM sequence_block_lineages sb JOIN lineages l ON l.object_id=sb.object_id AND l.author=sb.author WHERE sb.object_id=?"
+		).all(objectId) as unknown as readonly {
+			author: string;
+			issued_through: number;
+			next: number;
+			reserved_capacity_bytes: number;
+		}[];
+		for (const tail of openTails) {
+			if (
+				excludeOpenTailScope !== undefined &&
+				excludeOpenTailScope.objectId === objectId &&
+				excludeOpenTailScope.author === tail.author
+			) {
+				continue;
+			}
+			const rem = Math.max(0, tail.next - tail.issued_through);
+			if (rem > 0) {
+				totalRows += rem * 2 + 2;
+				totalBytes += tail.reserved_capacity_bytes;
+			}
+		}
+		const gapRows = configuredStatement(
+			database,
+			"SELECT author,gap_from,gap_to,max_row_bytes FROM sequence_block_gaps WHERE object_id=?"
+		).all(objectId) as unknown as readonly { author: string; gap_from: number; gap_to: number; max_row_bytes: number }[];
+		for (const gap of gapRows) {
+			const adopted = Number(
+				(
+					configuredStatement(
+						database,
+						"SELECT count(*) AS n FROM issued_records WHERE object_id=? AND author=? AND author_sequence >= ? AND author_sequence < ?"
+					).get(objectId, gap.author, gap.gap_from, gap.gap_to) as { n?: unknown }
+				)?.n ?? 0
+			);
+			const unadopted = Math.max(0, gap.gap_to - gap.gap_from - adopted);
+			totalRows += unadopted * 2;
+			totalBytes += unadopted * (gap.max_row_bytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
+		}
+	}
+	return { totalBytes, totalRows };
 }
 
 function invalid(message: string): DurableIssuanceInvalidArgumentError {
@@ -352,14 +606,22 @@ function unsupported(message: string): DurableIssuanceContractError {
 	return failure("ISSUANCE_UNSUPPORTED_SCHEMA", message);
 }
 
+function schemaAuthorityMatches(database: DatabaseSync): boolean {
+	const version = scalar(database, "PRAGMA user_version");
+	const rows = catalog(database);
+	return (
+		(version === SCHEMA_VERSION && catalogMatches(rows, EXPECTED_CATALOG)) ||
+		(version === SEQUENCE_BLOCKS_SCHEMA_VERSION && catalogMatches(rows, V7_EXPECTED_CATALOG))
+	);
+}
+
 function verifyAuthority(database: DatabaseSync): void {
 	if (
 		scalar(database, "PRAGMA busy_timeout") !== BUSY_TIMEOUT ||
 		scalar(database, "PRAGMA synchronous") !== 2 ||
-		scalar(database, "PRAGMA user_version") !== SCHEMA_VERSION ||
 		scalar(database, "PRAGMA page_size") !== PAGE_SIZE ||
 		String(scalar(database, "PRAGMA journal_mode")).toLowerCase() !== "wal" ||
-		!catalogMatches(catalog(database))
+		!schemaAuthorityMatches(database)
 	) {
 		throw unsupported("issuance SQLite authority is unsupported");
 	}
@@ -447,10 +709,15 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 		} else if (lockedVersion === 5 && catalogMatches(lockedCatalog, V5_EXPECTED_CATALOG)) {
 			database.exec(PLAN_BEFORE_DDL);
 			database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
+		} else if (
+			lockedVersion === SEQUENCE_BLOCKS_SCHEMA_VERSION &&
+			catalogMatches(lockedCatalog, V7_EXPECTED_CATALOG)
+		) {
+			// Sequence-block-enabled store stays at schema 7 (never downgrades to 6).
 		} else if (lockedVersion !== SCHEMA_VERSION || !catalogMatches(lockedCatalog)) {
 			throw unsupported("existing issuance SQLite authority is unsupported");
 		}
-		if (!catalogMatches(catalog(database)) || scalar(database, "PRAGMA user_version") !== SCHEMA_VERSION) {
+		if (!schemaAuthorityMatches(database)) {
 			throw unsupported("issuance SQLite authority did not match its exact v3 schema");
 		}
 		database.exec("COMMIT");
@@ -1272,6 +1539,7 @@ class NodeIssuanceImplementation {
 			input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
 		}>>;
 	};
+	readonly #activeBlocks = new Map<string, ActiveInMemoryBlock>();
 
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
@@ -1578,7 +1846,7 @@ class NodeIssuanceImplementation {
 					releaseWriter ??= holdNativeWriter(this.#filename);
 					beginWriteTransaction(database);
 					began = true;
-					if (scalar(database, "PRAGMA user_version") !== SCHEMA_VERSION || !catalogMatches(catalog(database)))
+					if (!schemaAuthorityMatches(database))
 						throw unsupported("native sign schema changed");
 				}
 				const lineage = readNativeLineage(database, captured.scope, "writer");
@@ -1851,6 +2119,7 @@ class NodeIssuanceImplementation {
 	close(): Promise<void> {
 		if (this.#closePromise !== undefined) return this.#closePromise;
 		this.#closed = true;
+		this.#activeBlocks.clear();
 		this.#censusEnrollment = undefined;
 		this.#readReservations.revoke();
 		try {
@@ -1991,6 +2260,9 @@ class NodeIssuanceImplementation {
 				durableIssuanceLineageConsumed(observation.lineage, authorSequence) &&
 				!durableIssuanceAddressIsPruned(observation.prunedThroughAuthorSequence, authorSequence)
 			) {
+				if (this.#isExemptFromCorruptionLatch(detached, authorSequence, observation.lineage.next)) {
+					return null;
+				}
 				throw this.#latchCorruption("consumed issued closure is absent above the pruning watermark");
 			}
 			return null;
@@ -3280,6 +3552,12 @@ class NodeIssuanceImplementation {
 			) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan still references the selected prefix");
 			}
+			const sbLineage = readSequenceBlockLineage(this.#database, captured.scope);
+			if (sbLineage !== null && captured.throughAuthorSequence >= sbLineage.issuedThrough) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune at or above sequence-block issuedThrough watermark");
+			}
+			const sbGaps = sbLineage === null ? [] : readSequenceBlockGaps(this.#database, captured.scope);
+			let expectedDeletions = 0;
 			for (let pageFrom = from; pageFrom <= captured.throughAuthorSequence; pageFrom += 64) {
 				const pageThrough = Math.min(captured.throughAuthorSequence, pageFrom + 63);
 				const issuedRows = configuredStatement(
@@ -3291,32 +3569,73 @@ class NodeIssuanceImplementation {
 					"SELECT object_id,author,author_sequence,digest,publish_state FROM issuance_outbox WHERE object_id=? AND author=? AND author_sequence BETWEEN ? AND ? ORDER BY author_sequence"
 				).all(captured.scope.objectId, captured.scope.author, pageFrom, pageThrough);
 				const expectedCount = pageThrough - pageFrom + 1;
-				if (issuedRows.length !== expectedCount || outboxRows.length !== expectedCount) {
-					throw this.#latchCorruption("selected issuance prefix is incomplete");
-				}
-				for (let index = 0; index < expectedCount; index += 1) {
-					const authorSequence = pageFrom + index;
-					const issued = copyIssuedRow(issuedRows[index]);
-					const outbox = copyOutboxRow(outboxRows[index]);
-					if (
-						issued === undefined ||
-						outbox === undefined ||
-						issued.authorSequence !== authorSequence ||
-						outbox.authorSequence !== authorSequence ||
-						!bytesEqual(issued.digest, outbox.digest)
-					) {
-						throw this.#latchCorruption("selected issuance prefix is malformed");
+				if (sbLineage === null) {
+					if (issuedRows.length !== expectedCount || outboxRows.length !== expectedCount) {
+						throw this.#latchCorruption("selected issuance prefix is incomplete");
 					}
-					const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, captured.scope, authorSequence);
-					if (decoded === undefined) throw this.#latchCorruption("selected issuance preimage is malformed");
-					if (
-						(authenticatedSettled && decoded.epoch > captured.closedEpoch) ||
-						(!authenticatedSettled && decoded.epoch !== captured.closedEpoch)
-					) {
-						throw invalid("selected issuance row belongs to another epoch");
+					for (let index = 0; index < expectedCount; index += 1) {
+						const authorSequence = pageFrom + index;
+						const issued = copyIssuedRow(issuedRows[index]);
+						const outbox = copyOutboxRow(outboxRows[index]);
+						if (
+							issued === undefined ||
+							outbox === undefined ||
+							issued.authorSequence !== authorSequence ||
+							outbox.authorSequence !== authorSequence ||
+							!bytesEqual(issued.digest, outbox.digest)
+						) {
+							throw this.#latchCorruption("selected issuance prefix is malformed");
+						}
+						const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, captured.scope, authorSequence);
+						if (decoded === undefined) throw this.#latchCorruption("selected issuance preimage is malformed");
+						if (
+							(authenticatedSettled && decoded.epoch > captured.closedEpoch) ||
+							(!authenticatedSettled && decoded.epoch !== captured.closedEpoch)
+						) {
+							throw invalid("selected issuance row belongs to another epoch");
+						}
+						if (!authenticatedSettled && outbox.publishState === "pending") {
+							throw failure("ISSUANCE_RETRY_REQUIRED", "selected issuance prefix is not published");
+						}
+						expectedDeletions += 1;
 					}
-					if (!authenticatedSettled && outbox.publishState === "pending") {
-						throw failure("ISSUANCE_RETRY_REQUIRED", "selected issuance prefix is not published");
+				} else {
+					const issuedBySeq = new Map<number, NativeIssuedRow>();
+					const outboxBySeq = new Map<number, NativeOutboxRow>();
+					for (const raw of issuedRows) {
+						const issued = copyIssuedRow(raw);
+						if (issued === undefined) throw this.#latchCorruption("selected issuance prefix is malformed");
+						issuedBySeq.set(issued.authorSequence, issued);
+					}
+					for (const raw of outboxRows) {
+						const outbox = copyOutboxRow(raw);
+						if (outbox === undefined) throw this.#latchCorruption("selected issuance prefix is malformed");
+						outboxBySeq.set(outbox.authorSequence, outbox);
+					}
+					for (let authorSequence = pageFrom; authorSequence <= pageThrough; authorSequence += 1) {
+						const issued = issuedBySeq.get(authorSequence);
+						const outbox = outboxBySeq.get(authorSequence);
+						if (issued === undefined && outbox === undefined) {
+							if (findCoveringGapRange(sbGaps, authorSequence) === undefined) {
+								throw this.#latchCorruption("selected issuance prefix is incomplete");
+							}
+							continue;
+						}
+						if (issued === undefined || outbox === undefined || !bytesEqual(issued.digest, outbox.digest)) {
+							throw this.#latchCorruption("selected issuance prefix is malformed");
+						}
+						const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, captured.scope, authorSequence);
+						if (decoded === undefined) throw this.#latchCorruption("selected issuance preimage is malformed");
+						if (
+							(authenticatedSettled && decoded.epoch > captured.closedEpoch) ||
+							(!authenticatedSettled && decoded.epoch !== captured.closedEpoch)
+						) {
+							throw invalid("selected issuance row belongs to another epoch");
+						}
+						if (!authenticatedSettled && outbox.publishState === "pending") {
+							throw failure("ISSUANCE_RETRY_REQUIRED", "selected issuance prefix is not published");
+						}
+						expectedDeletions += 1;
 					}
 				}
 			}
@@ -3332,15 +3651,21 @@ class NodeIssuanceImplementation {
 				this.#database,
 				"DELETE FROM issued_records WHERE object_id=? AND author=? AND author_sequence BETWEEN ? AND ?"
 			).run(captured.scope.objectId, captured.scope.author, from, captured.throughAuthorSequence).changes;
-			if (issuedChanges !== captured.throughAuthorSequence - from + 1) {
+			if (issuedChanges !== expectedDeletions) {
 				throw this.#latchCorruption("issued deletion changed an impossible row count");
 			}
 			const outboxChanges = configuredStatement(
 				this.#database,
 				"DELETE FROM issuance_outbox WHERE object_id=? AND author=? AND author_sequence BETWEEN ? AND ?"
 			).run(captured.scope.objectId, captured.scope.author, from, captured.throughAuthorSequence).changes;
-			if (outboxChanges !== captured.throughAuthorSequence - from + 1) {
+			if (outboxChanges !== expectedDeletions) {
 				throw this.#latchCorruption("outbox deletion changed an impossible row count");
+			}
+			if (sbLineage !== null) {
+				configuredStatement(
+					this.#database,
+					"DELETE FROM sequence_block_gaps WHERE object_id=? AND author=? AND gap_to <= ?"
+				).run(captured.scope.objectId, captured.scope.author, captured.throughAuthorSequence + 1);
 			}
 			const watermarkChanges = configuredStatement(
 				this.#database,
@@ -3370,6 +3695,562 @@ class NodeIssuanceImplementation {
 				}
 			}
 			throw this.#mapOperationError(error, "issuance pruning failed");
+		}
+	}
+
+	#isExemptFromCorruptionLatch(scope: DurableIssueScope, authorSequence: number, lineageNext: number): boolean {
+		if (!isV7SequenceBlockStore(this.#database)) return false;
+		const sbLineage = readSequenceBlockLineage(this.#database, scope);
+		if (sbLineage !== null && authorSequence >= sbLineage.issuedThrough && authorSequence < lineageNext) {
+			return true;
+		}
+		const gaps = readSequenceBlockGaps(this.#database, scope);
+		return findCoveringGapRange(gaps, authorSequence) !== undefined;
+	}
+
+	// Async preserves promise rejection for validation/availability failures.
+	// eslint-disable-next-line @typescript-eslint/require-await
+	async inspectSequenceBlockState(scope: DurableIssueScope): Promise<DurableIssuanceSequenceBlockState> {
+		this.#assertAvailable();
+		assertDurableIssueScope(scope);
+		const detached = copyDurableIssueScope(scope);
+		const lineage = readNativeLineage(this.#database, detached);
+		if (lineage === undefined) throw this.#latchCorruption("stored lineage is malformed");
+		const formatVersion = Number(scalar(this.#database, "PRAGMA user_version"));
+		const sbLineage = readSequenceBlockLineage(this.#database, detached);
+		const gaps = readSequenceBlockGaps(this.#database, detached);
+		const issuedThrough = sbLineage?.issuedThrough ?? lineage.next;
+		const active = this.#activeBlocks.get(sequenceBlockScopeKey(detached));
+		const owedRange =
+			active === undefined && issuedThrough < lineage.next
+				? Object.freeze({ from: issuedThrough, to: lineage.next })
+				: null;
+		return Object.freeze({
+			abandonedRanges: Object.freeze(
+				gaps.map((g) => Object.freeze({ from: g.from, gapSequence: g.gapSequence, to: g.to }))
+			),
+			activeReservation:
+				active === undefined
+					? null
+					: Object.freeze({
+							cursor: active.cursor,
+							from: active.from,
+							maxRowBytes: active.maxRowBytes,
+							reservedBytes: active.reservedBytes,
+							to: active.to,
+						}),
+			formatVersion,
+			issuedThrough,
+			lineage: Object.freeze({ exhausted: lineage.exhausted, next: lineage.next }),
+			owedRange,
+			scope: Object.freeze(detached),
+		});
+	}
+
+	async reserveBlock(input: DurableIssuanceReserveBlockInput): Promise<DurableIssuanceReservedBlock> {
+		this.#assertAvailable();
+		const captured = captureReserveBlockInput(input);
+		this.session?.assertOwnedAuthor(captured.scope.author);
+		const key = sequenceBlockScopeKey(captured.scope);
+		const existingActive = this.#activeBlocks.get(key);
+		if (existingActive !== undefined && (existingActive.cursor < existingActive.to || existingActive.unsaved.length > 0)) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block still has unconsumed or unflushed rows");
+		}
+		const contended = this.#writerFree("sequence block reservation failed");
+		if (contended !== undefined) await contended;
+		let began = false;
+		try {
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			const current = readNativeLineage(this.#database, captured.scope, "writer");
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			if (current.exhausted || current.next + captured.blockSize > Number.MAX_SAFE_INTEGER) {
+				throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage cannot reserve block");
+			}
+			if (current.pendingUnsigned !== undefined) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks sequence reservation");
+			}
+			const existingSb = readSequenceBlockLineage(this.#database, captured.scope);
+			if (existingSb !== null && existingSb.issuedThrough < current.next) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "abandoned sequence block range must be closed with a gap record first");
+			}
+			const prechargeBytes = sequenceBlockCapacityChargeBytes(captured.blockSize, captured.maxRowBytes, true);
+			const usage = computeSequenceBlockObjectUsage(this.#database, captured.scope.objectId);
+			if (
+				usage.totalRows + captured.blockSize * 2 + 2 > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+				usage.totalBytes + prechargeBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes
+			) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"sequence block capacity pre-charge exceeds issuance store limits",
+					"resource-exhausted"
+				);
+			}
+			// Lazy schema 6 -> 7 upgrade inside this SAME atomic synchronous=FULL transaction.
+			if (!isV7SequenceBlockStore(this.#database)) {
+				for (const sql of V7_UPGRADE_DDL) this.#database.exec(sql);
+				this.#database.exec(`PRAGMA user_version=${SEQUENCE_BLOCKS_SCHEMA_VERSION}`);
+				if (!schemaAuthorityMatches(this.#database)) {
+					throw unsupported("sequence block v7 schema upgrade failed verification");
+				}
+			}
+			const from = current.next;
+			const to = from + captured.blockSize;
+			const lineageChanges = current.present
+				? configuredStatement(
+						this.#database,
+						"UPDATE lineages SET next=? WHERE object_id=? AND author=? AND next=? AND exhausted=0 AND pending_unsigned IS NULL"
+					).run(to, captured.scope.objectId, captured.scope.author, current.next).changes
+				: configuredStatement(this.#database, "INSERT INTO lineages (object_id,author,next,exhausted) VALUES(?,?,?,0)").run(
+						captured.scope.objectId,
+						captured.scope.author,
+						to
+					).changes;
+			if (lineageChanges !== 1) throw this.#latchCorruption("sequence block lineage update changed an impossible row count");
+			configuredStatement(
+				this.#database,
+				"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
+			).run(captured.scope.objectId, captured.scope.author, from, captured.maxRowBytes, prechargeBytes);
+			bumpRetirement(this.#database, captured.scope.objectId);
+			this.#database.exec("COMMIT");
+			began = false;
+			this.#activeBlocks.set(key, {
+				cursor: from,
+				from,
+				maxRowBytes: captured.maxRowBytes,
+				reservedBytes: prechargeBytes,
+				scope: captured.scope,
+				to,
+				unsaved: [],
+			});
+			return Object.freeze({
+				from,
+				issuedThrough: from,
+				maxRowBytes: captured.maxRowBytes,
+				reservedBytes: prechargeBytes,
+				scope: Object.freeze(copyDurableIssueScope(captured.scope)),
+				to,
+			});
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					// Preserve primary failure.
+				}
+			}
+			throw this.#mapOperationError(error, "sequence block reservation failed");
+		}
+	}
+
+	async signFromBlock(input: DurableIssuanceSignFromBlockInput): Promise<DurableIssueCommit> {
+		this.#assertAvailable();
+		if (typeof input !== "object" || input === null || typeof input.buildAndSign !== "function") {
+			throw invalid("signFromBlock input is malformed");
+		}
+		assertDurableIssueScope(input.scope);
+		const detached = copyDurableIssueScope(input.scope);
+		this.session?.assertOwnedAuthor(detached.author);
+		const active = this.#activeBlocks.get(sequenceBlockScopeKey(detached));
+		if (active === undefined || active.cursor >= active.to) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "no active sequence block capacity available; reserveBlock first");
+		}
+		if (active.unsaved.length >= SEQUENCE_BLOCK_MAX_UNSAVED_ROWS) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "unsaved write-behind buffer reached K bound; flushIssued first");
+		}
+		const authorSequence = active.cursor;
+		const built = await input.buildAndSign(authorSequence);
+		this.#assertAvailable();
+		// Re-check cursor currency in case another caller closed or rotated the block while awaiting buildAndSign.
+		if (this.#activeBlocks.get(sequenceBlockScopeKey(detached)) !== active || active.cursor !== authorSequence) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block changed during signing");
+		}
+		const candidate = copyAndValidateDurableIssueCommit(built, detached, authorSequence);
+		if (candidate.envelope.canonicalPreimageBytes.byteLength > active.maxRowBytes) {
+			throw invalid("signed row exceeds reserved sequence block maxRowBytes");
+		}
+		active.cursor += 1;
+		active.unsaved.push(candidate);
+		return cloneDurableIssueCommit(candidate);
+	}
+
+	async flushIssued(input: DurableIssuanceFlushIssuedInput): Promise<readonly DurableIssueCommit[]> {
+		this.#assertAvailable();
+		if (typeof input !== "object" || input === null) throw invalid("flushIssued input is malformed");
+		assertDurableIssueScope(input.scope);
+		const detached = copyDurableIssueScope(input.scope);
+		this.session?.assertOwnedAuthor(detached.author);
+		const publishState: "pending" | "published" = input.publishState ?? "published";
+		if (publishState !== "pending" && publishState !== "published") {
+			throw invalid("publishState must be pending or published");
+		}
+		const key = sequenceBlockScopeKey(detached);
+		const active = this.#activeBlocks.get(key);
+		const rawCommits = input.commits ?? active?.unsaved ?? [];
+		if (rawCommits.length === 0) return Object.freeze([]);
+		const contended = this.#writerFree("sequence block flush failed");
+		if (contended !== undefined) await contended;
+		let began = false;
+		try {
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			if (!isV7SequenceBlockStore(this.#database)) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "store has no active sequence block reservation");
+			}
+			const current = readNativeLineage(this.#database, detached, "writer");
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			const sbLineage = readSequenceBlockLineage(this.#database, detached);
+			if (sbLineage === null) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "scope has no active sequence block reservation");
+			}
+			if (sbLineage.issuedThrough + rawCommits.length > current.next) {
+				throw invalid("flushIssued batch exceeds reserved sequence block");
+			}
+			const validated: DurableIssueCommit[] = [];
+			for (let i = 0; i < rawCommits.length; i += 1) {
+				const seq = sbLineage.issuedThrough + i;
+				const commit = copyAndValidateDurableIssueCommit(rawCommits[i], detached, seq);
+				if (commit.envelope.canonicalPreimageBytes.byteLength > sbLineage.reservedMaxRowBytes) {
+					throw invalid("flushed row exceeds reserved block maxRowBytes");
+				}
+				validated.push(commit);
+			}
+			for (const candidate of validated) {
+				const issuedChanges = configuredStatement(
+					this.#database,
+					"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
+				).run(
+					detached.objectId,
+					detached.author,
+					candidate.authorSequence,
+					candidate.envelope.canonicalPreimageBytes,
+					candidate.envelope.digest,
+					candidate.envelope.signature
+				).changes;
+				if (issuedChanges !== 1) throw this.#latchCorruption("flush issued insert changed an impossible row count");
+				const outboxChanges = configuredStatement(
+					this.#database,
+					"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
+				).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, publishState).changes;
+				if (outboxChanges !== 1) throw this.#latchCorruption("flush outbox insert changed an impossible row count");
+			}
+			const newIssuedThrough = sbLineage.issuedThrough + validated.length;
+			const remaining = current.next - newIssuedThrough;
+			const newReservedBytes =
+				remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, sbLineage.reservedMaxRowBytes, true) : 0;
+			configuredStatement(
+				this.#database,
+				"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+			).run(newIssuedThrough, newReservedBytes, detached.objectId, detached.author, sbLineage.issuedThrough);
+			bumpRetirement(this.#database, detached.objectId);
+			this.#database.exec("COMMIT");
+			began = false;
+			if (active !== undefined) {
+				if (input.commits === undefined) {
+					active.unsaved.splice(0, validated.length);
+				} else {
+					while (active.unsaved.length > 0 && active.unsaved[0]!.authorSequence < newIssuedThrough) {
+						active.unsaved.shift();
+					}
+				}
+				if (newIssuedThrough >= active.to) {
+					this.#activeBlocks.delete(key);
+				}
+			}
+			return Object.freeze(validated.map((c) => cloneDurableIssueCommit(c)));
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					// Preserve primary failure.
+				}
+			}
+			throw this.#mapOperationError(error, "sequence block flush failed");
+		}
+	}
+
+	async issueGapAndReserve(input: DurableIssuanceGapAndReserveInput): Promise<DurableIssuanceGapAndReserveResult> {
+		this.#assertAvailable();
+		if (typeof input !== "object" || input === null || typeof input.buildAndSignGap !== "function") {
+			throw invalid("issueGapAndReserve input is malformed");
+		}
+		assertDurableIssueScope(input.scope);
+		const detached = copyDurableIssueScope(input.scope);
+		this.session?.assertOwnedAuthor(detached.author);
+		const nextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
+		if (
+			typeof nextBlockSize !== "number" ||
+			!Number.isSafeInteger(nextBlockSize) ||
+			nextBlockSize < 0 ||
+			nextBlockSize > SEQUENCE_BLOCK_MAX_SIZE
+		) {
+			throw invalid(`nextBlockSize must be a safe integer in [0, ${SEQUENCE_BLOCK_MAX_SIZE}]`);
+		}
+		const maxRowBytes = input.maxRowBytes === undefined ? SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES : input.maxRowBytes;
+		if (
+			typeof maxRowBytes !== "number" ||
+			!Number.isSafeInteger(maxRowBytes) ||
+			maxRowBytes < SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES ||
+			maxRowBytes > SEQUENCE_BLOCK_MAX_ROW_BYTES
+		) {
+			throw invalid(`maxRowBytes must be a safe integer in [${SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES}, ${SEQUENCE_BLOCK_MAX_ROW_BYTES}]`);
+		}
+		if (!isV7SequenceBlockStore(this.#database)) {
+			throw invalid("scope has no abandoned sequence block range to close");
+		}
+		const initialLineage = readNativeLineage(this.#database, detached);
+		const initialSb = readSequenceBlockLineage(this.#database, detached);
+		if (initialLineage === undefined) throw this.#latchCorruption("stored lineage is malformed");
+		if (initialSb === null || initialSb.issuedThrough >= initialLineage.next) {
+			throw invalid("scope has no abandoned sequence block range to close");
+		}
+		const from = initialSb.issuedThrough;
+		const to = initialLineage.next;
+		const gapSequence = to;
+		const builtGap = await input.buildAndSignGap({ authorSequence: gapSequence, from, to });
+		this.#assertAvailable();
+		const gapCommit = copyAndValidateDurableIssueCommit(builtGap, detached, gapSequence);
+		// Verify preimage carries exact `$drp.author-gap.v1 { action, from, to, version: 1 }`.
+		let decodedPreimage: unknown;
+		try {
+			decodedPreimage = decodeCanonical(gapCommit.envelope.canonicalPreimageBytes);
+		} catch {
+			throw invalid("gap commit canonical preimage could not be decoded");
+		}
+		const op =
+			typeof decodedPreimage === "object" && decodedPreimage !== null
+				? Reflect.get(decodedPreimage, "operation")
+				: undefined;
+		const openedGap = openAuthorGapOperation({ authorSequence: gapSequence, operation: op });
+		if (!openedGap.ok || openedGap.operation.from !== from || openedGap.operation.to !== to) {
+			throw invalid("gap commit must carry exact $drp.author-gap.v1 covering [issuedThrough, next)");
+		}
+
+		const contended = this.#writerFree("sequence block gap commit failed");
+		if (contended !== undefined) await contended;
+		let began = false;
+		try {
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			const current = readNativeLineage(this.#database, detached, "writer");
+			const currentSb = readSequenceBlockLineage(this.#database, detached);
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			if (currentSb === null || currentSb.issuedThrough !== from || current.next !== to) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "sequence block state changed while signing gap record");
+			}
+			if (current.exhausted || gapSequence + 1 + nextBlockSize > Number.MAX_SAFE_INTEGER) {
+				throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage cannot advance past gap");
+			}
+			const nextPrecharge =
+				nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
+			const abandonedSlackBytes =
+				(to - from) * (currentSb.reservedMaxRowBytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
+			const abandonedSlackRows = (to - from) * 2;
+			const usage = computeSequenceBlockObjectUsage(this.#database, detached.objectId, detached);
+			if (
+				usage.totalRows + 2 + abandonedSlackRows + (nextBlockSize > 0 ? nextBlockSize * 2 + 2 : 0) >
+					ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+				usage.totalBytes + SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES + abandonedSlackBytes + nextPrecharge >
+					ISSUANCE_RETIREMENT_LIMITS.maxBytes
+			) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"gap and next sequence block reservation exceeds issuance store limits",
+					"resource-exhausted"
+				);
+			}
+			const newIssuedThrough = gapSequence + 1;
+			const newNext = newIssuedThrough + nextBlockSize;
+			const lineageChanges = configuredStatement(
+				this.#database,
+				"UPDATE lineages SET next=? WHERE object_id=? AND author=? AND next=? AND exhausted=0"
+			).run(newNext, detached.objectId, detached.author, to).changes;
+			if (lineageChanges !== 1) throw this.#latchCorruption("gap lineage CAS changed an impossible row count");
+			configuredStatement(
+				this.#database,
+				"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
+			).run(
+				detached.objectId,
+				detached.author,
+				gapCommit.authorSequence,
+				gapCommit.envelope.canonicalPreimageBytes,
+				gapCommit.envelope.digest,
+				gapCommit.envelope.signature
+			);
+			configuredStatement(
+				this.#database,
+				"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
+			).run(detached.objectId, detached.author, gapCommit.authorSequence, gapCommit.envelope.digest, "pending");
+			configuredStatement(
+				this.#database,
+				"INSERT INTO sequence_block_gaps (object_id,author,gap_from,gap_to,gap_sequence,max_row_bytes) VALUES(?,?,?,?,?,?)"
+			).run(detached.objectId, detached.author, from, to, gapSequence, currentSb.reservedMaxRowBytes);
+			configuredStatement(
+				this.#database,
+				"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+			).run(newIssuedThrough, maxRowBytes, nextPrecharge, detached.objectId, detached.author, from);
+			bumpRetirement(this.#database, detached.objectId);
+			this.#database.exec("COMMIT");
+			began = false;
+			const key = sequenceBlockScopeKey(detached);
+			let reservedBlock: DurableIssuanceReservedBlock | null = null;
+			if (nextBlockSize > 0) {
+				this.#activeBlocks.set(key, {
+					cursor: newIssuedThrough,
+					from: newIssuedThrough,
+					maxRowBytes,
+					reservedBytes: nextPrecharge,
+					scope: detached,
+					to: newNext,
+					unsaved: [],
+				});
+				reservedBlock = Object.freeze({
+					from: newIssuedThrough,
+					issuedThrough: newIssuedThrough,
+					maxRowBytes,
+					reservedBytes: nextPrecharge,
+					scope: Object.freeze(copyDurableIssueScope(detached)),
+					to: newNext,
+				});
+			} else {
+				this.#activeBlocks.delete(key);
+			}
+			return Object.freeze({
+				gapCommit: cloneDurableIssueCommit(gapCommit),
+				gapRange: Object.freeze({ from, gapSequence, to }),
+				reservedBlock,
+			});
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					// Preserve primary failure.
+				}
+			}
+			throw this.#mapOperationError(error, "sequence block gap and reserve failed");
+		}
+	}
+
+	async adoptIssued(input: DurableIssuanceAdoptIssuedInput): Promise<DurableIssuanceAdoptIssuedResult> {
+		this.#assertAvailable();
+		if (typeof input !== "object" || input === null) throw invalid("adoptIssued input is malformed");
+		assertDurableIssueScope(input.scope);
+		if (!isValidDurableAuthorSequence(input.authorSequence)) {
+			throw invalid("adoptIssued authorSequence must be a safe ordinal");
+		}
+		if (!(input.authorPublicKey instanceof Uint8Array) || input.authorPublicKey.byteLength !== 32) {
+			throw invalid("adoptIssued authorPublicKey must be a 32-byte raw Ed25519 key");
+		}
+		if (typeof input.expectedAnchor !== "string" || !/^[0-9a-f]{64}$/u.test(input.expectedAnchor)) {
+			throw invalid("adoptIssued expectedAnchor must be a 64-char hex digest");
+		}
+		const detached = copyDurableIssueScope(input.scope);
+		const publicKeyCopy = new Uint8Array(input.authorPublicKey);
+		const candidate = copyAndValidateDurableIssueCommit(
+			{
+				authorSequence: input.authorSequence,
+				envelope: input.envelope,
+				issuedRecord: { authorSequence: input.authorSequence, envelope: input.envelope, scope: detached },
+				outboxEntry: { authorSequence: input.authorSequence, envelope: input.envelope, scope: detached },
+			},
+			detached,
+			input.authorSequence
+		);
+		// G5: verify canonical preimage, lineage identity, exact digest, and Ed25519 signature BEFORE writing.
+		const expectedDigest = digestReceivedVertexPreimage(candidate.envelope.canonicalPreimageBytes);
+		if (!bytesEqual(expectedDigest, candidate.envelope.digest)) {
+			throw invalid("adoptIssued digest does not match canonical preimage bytes");
+		}
+		const verified = verifyReceivedVertex({
+			domain: "ts-drp/vertex/v3",
+			expectedAnchor: input.expectedAnchor,
+			receivedCanonicalPreimageBytes: candidate.envelope.canonicalPreimageBytes,
+			resolveAuthorPublicKey: (id) => (id === detached.author ? { bytes: publicKeyCopy, format: "raw" } : undefined),
+			signature: candidate.envelope.signature,
+			suiteId: "ed25519-sha256-v3",
+		});
+		if (!verified.accepted) {
+			throw invalid("adoptIssued signature or canonical vertex preimage failed verification");
+		}
+
+		const contended = this.#writerFree("sequence block adopt failed");
+		if (contended !== undefined) await contended;
+		let began = false;
+		try {
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			if (!isV7SequenceBlockStore(this.#database)) {
+				throw invalid("adoptIssued sequence is not in an abandoned range");
+			}
+			const current = readNativeLineage(this.#database, detached, "writer");
+			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+			if (durableIssuanceAddressIsPruned(current.prunedThroughAuthorSequence, input.authorSequence)) {
+				throw createDurableIssuanceRecordPrunedError(detached, input.authorSequence);
+			}
+			const gaps = readSequenceBlockGaps(this.#database, detached);
+			const covering = findCoveringGapRange(gaps, input.authorSequence) as StoredSequenceBlockGap | undefined;
+			if (covering === undefined) {
+				throw invalid("adoptIssued sequence is outside any durable abandoned range");
+			}
+			if (candidate.envelope.canonicalPreimageBytes.byteLength > covering.maxRowBytes) {
+				throw invalid("adoptIssued row exceeds abandoned block maxRowBytes");
+			}
+			const existing = this.#queryTerminal(detached, input.authorSequence, this.#database);
+			if (existing.issuedRecord !== null || existing.outboxRecord !== null) {
+				if (
+					existing.issuedRecord === null ||
+					existing.outboxRecord === null ||
+					!bytesEqual(existing.issuedRecord.envelope.digest, candidate.envelope.digest) ||
+					!bytesEqual(existing.outboxRecord.digest, candidate.envelope.digest)
+				) {
+					throw this.#latchCorruption("existing row at abandoned sequence conflicts with adopted digest");
+				}
+				this.#database.exec("COMMIT");
+				began = false;
+				return Object.freeze({
+					adopted: false,
+					alreadyPresent: true,
+					commit: cloneDurableIssueCommit(candidate),
+				});
+			}
+			configuredStatement(
+				this.#database,
+				"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
+			).run(
+				detached.objectId,
+				detached.author,
+				candidate.authorSequence,
+				candidate.envelope.canonicalPreimageBytes,
+				candidate.envelope.digest,
+				candidate.envelope.signature
+			);
+			configuredStatement(
+				this.#database,
+				"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
+			).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, "published");
+			bumpRetirement(this.#database, detached.objectId);
+			this.#database.exec("COMMIT");
+			began = false;
+			return Object.freeze({
+				adopted: true,
+				alreadyPresent: false,
+				commit: cloneDurableIssueCommit(candidate),
+			});
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					// Preserve primary failure.
+				}
+			}
+			throw this.#mapOperationError(error, "sequence block adopt failed");
 		}
 	}
 
@@ -3878,6 +4759,17 @@ export function createNodeDurableIssuanceStoreImplementation(
 		maintenanceByStore.set(store, maintenance);
 		if (!bindDurableIssuancePruningMaintenance(store, maintenance)) {
 			throw new TypeError("node issuance maintenance was already bound");
+		}
+		const sequenceBlocks: DurableIssuanceSequenceBlockCapability = Object.freeze({
+			adoptIssued: (input: DurableIssuanceAdoptIssuedInput) => implementation.adoptIssued(input),
+			flushIssued: (input: DurableIssuanceFlushIssuedInput) => implementation.flushIssued(input),
+			inspectSequenceBlockState: (scope: DurableIssueScope) => implementation.inspectSequenceBlockState(scope),
+			issueGapAndReserve: (input: DurableIssuanceGapAndReserveInput) => implementation.issueGapAndReserve(input),
+			reserveBlock: (input: DurableIssuanceReserveBlockInput) => implementation.reserveBlock(input),
+			signFromBlock: (input: DurableIssuanceSignFromBlockInput) => implementation.signFromBlock(input),
+		});
+		if (!bindDurableIssuanceSequenceBlocks(store, sequenceBlocks)) {
+			throw new TypeError("node issuance sequence blocks were already bound");
 		}
 		return store;
 	} catch (error) {

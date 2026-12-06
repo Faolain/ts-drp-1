@@ -16,6 +16,7 @@ import {
 import type { DurableIssuanceError, DurableIssuanceStore, DurableIssueScope, DurableLineage } from "./types.js";
 
 export * from "./retirement.js";
+export * from "./sequence-blocks.js";
 
 const HEX_DIGEST = /^[0-9a-f]{64}$/u;
 
