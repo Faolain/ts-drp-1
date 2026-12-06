@@ -16,6 +16,7 @@ describe("storage-browser structural controls", () => {
 		expect(browser).not.toHaveProperty("private");
 		expect(browser.exports).toEqual({
 			".": { import: "./dist/src/index.js", types: "./dist/src/index.d.ts" },
+			"./archive": { import: "./dist/src/archive.js", types: "./dist/src/archive.d.ts" },
 			"./issuance": { import: "./dist/src/issuance.js", types: "./dist/src/issuance.d.ts" },
 			"./room-head": { import: "./dist/src/room-head.js", types: "./dist/src/room-head.d.ts" },
 			"./issuance-maintenance": {
