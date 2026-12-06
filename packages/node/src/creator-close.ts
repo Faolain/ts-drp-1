@@ -5403,12 +5403,18 @@ export async function bindCreatorLiveClose(
 						const owner = await input.snapshotStore.recoveryStatus();
 						if (owner.migration !== "ready") return Object.freeze({ kind: "not-needed" });
 						const currentEpoch = registration.currentTrust.currentEpoch;
-						const pressure = creatorRecoveryPoolPressure({
-							recoveryScopes: owner.recoveryScopes,
-							maxRecoveryScopes: owner.limits.maxRecoveryScopes,
-							generations: capacity.value.generations.length,
-							maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
-						});
+						// Also retire at maxRecoveryScopes - 1 (3 closed scopes: E-3 is already
+						// past the 2-rollback-generation window) so steady state retains 3 epochs
+						// instead of oscillating 3 <-> 4 (which breaches the 1.25 MiB ordinary
+						// proof budget at 64 active writers). closeClean() stays at maxRecoveryScopes
+						// so a waiting seal still preempts cleanly.
+						const pressure =
+							creatorRecoveryPoolPressure({
+								recoveryScopes: owner.recoveryScopes,
+								maxRecoveryScopes: owner.limits.maxRecoveryScopes,
+								generations: capacity.value.generations.length,
+								maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
+							}) || owner.recoveryScopes >= owner.limits.maxRecoveryScopes - 1;
 						// Without pressure the close still turns the pool over inline when its durable resume
 						// rule holds: a reconstruction receipt, an active intent, or a retirement completed at
 						// this epoch's boundary with no early-turnover token of this process (after a reopen

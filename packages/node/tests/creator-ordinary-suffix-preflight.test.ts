@@ -255,4 +255,59 @@ describe("same-proof first-genuine-join resource preflight", () => {
 			const f = fixture(); f.suffix.exactCanonicalApplicationOperationBytes = operation; expect(f.run()).toBeUndefined();
 		}
 	});
+	it("charges observedNativeCensusBytes + nativeUnknown instead of double-charging post-close custody plans", () => {
+		// Simulate 64-writer causalJoin suffix where nativeUnknown includes ~133 KB of hypothetical
+		// post-close sourceCustody plan growth that cannot appear in live SQLite rows.plans during
+		// the same-epoch suffix: observedNativeCensusBytes + nativeUnknown fits 1.25 MiB while
+		// 2 * nativeUnknown would falsely reject.
+		const observed = 50_000, fullWithCustody = 200_000;
+		const make = (observedNativeCensusBytes: number) => {
+			const f = fixture();
+			f.facts.knownResourceTotals.unknownEncodedBytes = 1_310_720 - (observed + fullWithCustody + 90_000);
+			const preflight = actual<(...args: any[]) => any>(["creatorOrdinaryJournalDescriptorGroupsForSizing", "creatorOrdinaryJournalScopeCollectibleForSizing", "creatorOrdinaryResourceNativeCapacityForSizing", "creatorOrdinaryJournalRawSupplementForSizing", "creatorOrdinarySuffixCapacityForSizing",
+				"settlementAdoptionReserveFences", "settlementAdoptionReserveProtections"], "creatorOrdinarySuffixCapacityForSizing", {
+				CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
+				creatorSourceCustodyGeometryForSizing: () => undefined,
+				prepareJournalOrdinaryFinishingCapacityProjection,
+				decodeCanonical, compareBytes, canonicalBytesResourceForSizing, canonicalPrimitiveResourceForSizing, canonicalRecordResourceForSizing,
+				creatorOrdinarySizingRecord: (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value),
+				creatorOrdinarySizingRecordValue: decodeCanonical, closedRetirementEqual: equal, record: decodeCanonical,
+				settlementProfileFor: () => "v1", CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4194304, CREATOR_ORDINARY_PROOF_MAX_BYTES: 1310720,
+				LIVE_JOURNAL_RETIREMENT_LIMITS: {maxRows: 8192},
+				CLOSED_RETIREMENT_BYTES: {maxBytes: 786_432, maxItems: 65_536, maxDepth: 128},
+				maintenanceWidthSum: (parts: readonly number[]) => {const n = parts.reduce((a, b) => a + b, 0); if (n > 4194304) throw Error("finite arithmetic"); return n;},
+				creatorOrdinaryPreimageResourceGeometryForSizing: ({canonicalOperationByteLength: n}: any) =>
+					({canonicalPreimageByteLength: Math.max(512, n) + 1536, canonicalEpochVertexByteLength: Math.max(512, n) + 1400}),
+				evaluateCreatorNoneResourceProgramForSizing: (_p: unknown, params: ReadonlyMap<string, number>) => {
+					f.evaluated.push(new Map(params));
+					return new Map([["artifacts.chunkCount", 1], ["artifacts.payload.bytes", 4096], ["artifacts.manifest.bytes", 256],
+						["artifacts.anchor.bytes", 1024], ["membership.bytes", 2048], ...[0, 1, 2, 3].map(n => [`envelope.${n}`, 500000] as [string, number])]);
+				},
+				proofMaterialOwners: new WeakMap([[f.proof.accounting, {projectByteLengths: (known: readonly Uint8Array[]) =>
+					({whole: 10000 + known.reduce((n, raw) => n + raw.byteLength, 0)})}]]),
+				creatorOrdinaryNativeJournalFrames: () => {throw Error("validated held frames must be reused");},
+				creatorOrdinaryAssertCounterHorizon: () => undefined,
+				snapshotQuarantineContract: {recoveryContentBytes: (a: number, b: number) => a + b}, snapshotRetirementContract: {maxChunks: 256},
+				journalOrdinarySchemaFinishingCapacityWidths: () => ({additionalFrameByteLength: 9000, newHeaderFrame: {byteLength: 2000},
+					rowCount: 6, scopeCount: 2, canonicalRowByteLengthsTotal: 41000,
+					canonicalRows: {byteLength: 41000, items: 18, maxDepth: 1}, successorFenceFrameByteLength: 9000}),
+				issuanceOrdinaryFinishingCapacityWidths: () => ({
+					ordinaryPending: {nativeCensusBytes: fullWithCustody}, ordinaryFinal: {nativeCensusBytes: fullWithCustody},
+					observedNativeCensusBytes, nativeImageByteLength: 1000, nativeImageShape: {items: 30, maxDepth: 5},
+				}),
+				creatorOrdinaryFutureNativeResourceForSizing: () => ({rows: {byteLength: 5000, items: 50, maxDepth: 5},
+					unionRows: {byteLength: 4000, items: 40, maxDepth: 5}, futureLeaf: 9000}),
+				creatorOrdinaryFinishingLifetimeMaterialForSizing: () => ({currentTurnover: 20000, closeAdopt: 30000, successorJob: 20000, serial: 20000, cold: 20000}),
+			});
+			f.facts.proofFacts.capture.journalFrames = f.facts.proofFacts.capture.journal.canonicalRows.map((raw: Uint8Array) => {
+				const frame: any = decodeCanonical(raw); return {raw, frame, key: frame[1], row: frame[2]};});
+			return {res: preflight(f.facts, f.proof, preimage, f.result, f.suffix, {reader: f.source.capacity.readiness.reader}), evaluated: f.evaluated};
+		};
+		const tighter = make(observed);
+		expect(tighter.res).toBeDefined();
+		// Prospective ordinary.nativeUnknown still carries the full custody width.
+		expect(tighter.evaluated.at(-1)!.get("ordinary.nativeUnknown")).toBe(fullWithCustody);
+		// If observed live rows actually equal fullWithCustody, projectedI exceeds 1.25 MiB and refuses.
+		expect(make(fullWithCustody).res).toBeUndefined();
+	});
 });

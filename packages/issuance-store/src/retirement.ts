@@ -1916,6 +1916,9 @@ carried: ReadonlyMap<object, IssuanceWidthRowFacts> | undefined): Readonly<{
 	ordinaryFinal: IssuanceUnsignedPhaseWidths;
 	successorPending: IssuanceUnsignedPhaseWidths;
 	successorFinal: IssuanceUnsignedPhaseWidths;
+	/** Live nativeIssuance census observed during a same-epoch ordinary suffix
+	 * (rows.plans without hypothetical post-close sourceCustody growth). */
+	observedNativeCensusBytes: number;
 	/** A current issue is INCLUDED in maxAdditionalCurrentIssued: its pending
 	 * phase has N-1 committed pairs, not N pairs plus an extra intent. Only
 	 * aggregate numerical widths escape; these are not candidate/native rows. */
@@ -2153,9 +2156,19 @@ carried: ReadonlyMap<object, IssuanceWidthRowFacts> | undefined): Readonly<{
 	const planRewriteResource = issuanceRetirementPlanRewriteResourceForSizing(rows.plans,
 		input.sourceCustody === undefined ? undefined : {scope, maxSourceCount: custodySourceCount + fenceCount + reserveCount, geometry: input.sourceCustody,
 			maxHandBackOperationByteLength: handBackOperationBytes});
+	// Live nativeIssuance census observed during a same-epoch ordinary finishing
+	// suffix (all vertices have planEffect === undefined, so rows.plans is not
+	// expanded with post-close sourceCustody plans during the suffix). The
+	// terminal vertex's prospective quote still charges full ordinaryPending/
+	// ordinaryFinal (with sourceCustody) via nativeUnknown.
+	const existingPlanWidths = rows.plans.map(plan => canonicalWidth(plan, unsignedEncodingLimits));
+	const observedNativeCensusBytes = Math.max(
+		withImageCapacity(unsignedNativePhaseWidths(pendingLineages, issued, outbox, existingPlanWidths, encodedControlBytes)).nativeCensusBytes,
+		withImageCapacity(unsignedNativePhaseWidths(lineageWidths, issued, outbox, existingPlanWidths, encodedControlBytes)).nativeCensusBytes
+	);
 	return Object.freeze({ordinaryPending: withImageCapacity(ordinaryPending), ordinaryFinal: withImageCapacity(ordinaryFinal),
 		successorPending: withImageCapacity(successorPending), successorFinal: withImageCapacity(successorFinal),
-		currentAdmission, canonicalRowsShape, nativeImageByteLength, nativeImageShape,
+		observedNativeCensusBytes, currentAdmission, canonicalRowsShape, nativeImageByteLength, nativeImageShape,
 		...(planRewriteResource === undefined ? {} : {planRewriteResource})});
 }
 

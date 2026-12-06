@@ -40,6 +40,7 @@ interface SyntheticHeapSample {
 
 function syntheticR10Report(targetEpochs = R10_ACCEPTANCE_EPOCHS): {
 	completedTransitions: number;
+	creatorLullsMaintained: number;
 	creatorRestarts: number;
 	digestMismatches: number;
 	epochRecords: SyntheticEpochRecord[];
@@ -76,6 +77,7 @@ function syntheticR10Report(targetEpochs = R10_ACCEPTANCE_EPOCHS): {
 	}));
 	return {
 		completedTransitions: targetEpochs,
+		creatorLullsMaintained: Math.max(1, targetEpochs - 2),
 		creatorRestarts: Math.floor(targetEpochs / 10) + 1,
 		digestMismatches: 0,
 		epochRecords,
@@ -142,6 +144,10 @@ describe("Phase 6c-r / R10 64-active-writer continuous same-room endurance gate"
 		const missingRebase = syntheticR10Report();
 		missingRebase.totalDisplacedRecovered -= 1;
 		expect(() => evaluateR10Report(missingRebase)).toThrow("R10_DISPLACED_REBASE_INVALID");
+
+		const noLullRetirements = syntheticR10Report();
+		noLullRetirements.creatorLullsMaintained = 0;
+		expect(() => evaluateR10Report(noLullRetirements)).toThrow("R10_LULL_RETIREMENT_ABSENT");
 	});
 
 	it(

@@ -15433,11 +15433,12 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 		if (values === undefined) return undefined;
 		const freshJournalObservation = canonicalRecordResourceForSizing({...state.journalObservationFields,
 			canonicalRows: journal.canonicalRows}, limits);
+		const observedNativeCensusBytes = issuance.observedNativeCensusBytes ?? nativeUnknown;
 		const projectedI = sum(source.capacity.material.projectCurrentProtected(proof.accounting, source.replaceableJournalObservation?.bytes,
 			facts.proofFacts.capture.replacedRuntimeCensusObservation).whole,
 			facts.knownResourceTotals.unknownEncodedBytes, newRaw, freshJournalObservation.byteLength,
 			capture.journal.control === null ? 0 : state.journalContextControlWidth,
-			2 * nativeUnknown, runtimeWidths.currentClose);
+			observedNativeCensusBytes, nativeUnknown, runtimeWidths.currentClose);
 		if (projectedI > CREATOR_ORDINARY_PROOF_MAX_BYTES) return undefined;
 		if (freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
 		const envelopes = Object.freeze([0, 1, 2, 3].map(index => Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index]!, output(values, `envelope.${index}`))));

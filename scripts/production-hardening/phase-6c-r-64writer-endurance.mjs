@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { D110A_ABSOLUTE_LIMIT_BYTES, D110A_SLOPE_LIMIT_BYTES } from "../../tests/fixtures/phase-6c/retained-heap-contract.ts";
 import { workspacePackageImportHook } from "../../tests/fixtures/shared/workspace-package-subprocess.mjs";
@@ -142,6 +142,7 @@ export function evaluateR10Report(report) {
 		totalOfflineCohortReturns,
 		totalDisplacedRecovered,
 		creatorRestarts,
+		creatorLullsMaintained,
 		digestMismatches,
 		proofExhaustions,
 		peakMaintenanceProofBytes,
@@ -179,6 +180,9 @@ export function evaluateR10Report(report) {
 	}
 	if (proofExhaustions !== 0) {
 		throw new TypeError(`R10_PROOF_EXHAUSTION_OCCURRED:${String(proofExhaustions)}`);
+	}
+	if (!Number.isSafeInteger(creatorLullsMaintained) || creatorLullsMaintained <= 0) {
+		throw new TypeError(`R10_LULL_RETIREMENT_ABSENT:${String(creatorLullsMaintained)}`);
 	}
 	if (
 		!Number.isFinite(peakMaintenanceProofBytes) ||
@@ -262,6 +266,7 @@ export function evaluateR10Report(report) {
 		arrayBufferSlope,
 		completedTransitions,
 		creatorRestarts,
+		creatorLullsMaintained,
 		digestMismatches,
 		heapSlope,
 		maintenanceProofHeadroomBytes: R10_MAINTENANCE_PROOF_LIMIT_BYTES - peakMaintenanceProofBytes,
@@ -1171,7 +1176,7 @@ export async function runR10Subprocess(options = {}) {
 		"--expose-gc",
 		"--import=tsx",
 		importHook,
-		resolve(import.meta.dirname, "phase-6c-r-64writer-endurance.mjs"),
+		fileURLToPath(import.meta.url),
 		"worker",
 		"--epochs",
 		String(epochs),
@@ -1218,7 +1223,7 @@ async function runParent() {
 		`phase-6c-r-64writer-endurance PASS: transitions=${summary.completedTransitions}/${summary.targetEpochs}, ` +
 			`writers=${summary.writers}, moves=${summary.totalMovesAdmitted}, ` +
 			`offlineReturns=${summary.totalOfflineCohortReturns}, displacedRebased=${summary.totalDisplacedRecovered}, ` +
-			`restarts=${summary.creatorRestarts}, digestMismatches=${summary.digestMismatches}, ` +
+			`restarts=${summary.creatorRestarts}, lullsMaintained=${summary.creatorLullsMaintained}, digestMismatches=${summary.digestMismatches}, ` +
 			`maxOwnedMiB=${(evaluation.maximumOwnedBytes / BYTES_PER_MIB).toFixed(2)} (limit 488.28 MiB / 512 MB), ` +
 			`maxHeapMiB=${(evaluation.maximumHeapUsed / BYTES_PER_MIB).toFixed(2)}, ` +
 			`ownedSlope=${Math.round(evaluation.ownedBytesSlope)} B/epoch (limit ${evaluation.slopeLimit}), ` +
