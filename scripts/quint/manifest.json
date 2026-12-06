@@ -14653,6 +14653,502 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/issuance-store/formal/issuance-sequence-block-store.qnt",
+			"modules": [
+				{
+					"main": "issuanceSequenceBlockStore",
+					"step": "step",
+					"tests": [
+						"happyReserveSignFlushTest",
+						"crashGapAdoptPruneTest",
+						"corruptRowLatchesTest",
+						"mutantLatchOnGapTest",
+						"mutantFlushCapacityFailTest",
+						"mutantOldStoreFailsOpenTest",
+						"mutantReuseAfterCrashTest",
+						"mutantMissingRowPassesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"accountingExact"
+							],
+							"witnesses": [
+								"witnessAdopted",
+								"witnessPrunedGap",
+								"witnessCorruptLatch"
+							],
+							"samples": 5000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLatchOnGap",
+							"invariants": [
+								"noFalseLatchOnGap"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFlushCapacityFail",
+							"invariants": [
+								"flushNeverFailsCapacity"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOldStoreFailsOpen",
+							"invariants": [
+								"oldStoreFailsClosed"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReuseReservedAfterCrash",
+							"invariants": [
+								"noSequenceReuse"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMissingRowPasses",
+							"invariants": [
+								"corruptMissingRowLatches"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"inductiveInvariant": "inductiveSafety"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepLatchOnGap",
+							"invariants": [
+								"noFalseLatchOnGap"
+							],
+							"maxSteps": 6,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepFlushCapacityFail",
+							"invariants": [
+								"flushNeverFailsCapacity"
+							],
+							"maxSteps": 8,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepOldStoreFailsOpen",
+							"invariants": [
+								"oldStoreFailsClosed"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReuseReservedAfterCrash",
+							"invariants": [
+								"noSequenceReuse"
+							],
+							"maxSteps": 6,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMissingRowPasses",
+							"invariants": [
+								"corruptMissingRowLatches"
+							],
+							"maxSteps": 6,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/reserved-sequence-blocks.qnt",
+			"modules": [
+				{
+					"main": "reservedSequenceBlocks",
+					"step": "step",
+					"tests": [
+						"fixSkipsBlockTest",
+						"fixGapExplainsTest",
+						"fixAdoptExactTest",
+						"fixImportantFlushesPrefixTest",
+						"fixRecoveringBlocksSigningTest",
+						"fixRecoveredViaPeerTest",
+						"fixViaPeerTest",
+						"fixMoveBoundTest",
+						"fixFlushAtBoundTest",
+						"fixAgeBoundTest",
+						"fixGivenUpAfterCloseTest",
+						"fixOffRoomSavesTest",
+						"fixSwitchAtBoundaryTest",
+						"fixSwitchThenBehindTest",
+						"fixOldReaderRefusedTest",
+						"fixOldMemberKeepsOffTest",
+						"reuseAfterCrashTest",
+						"importantBeforeDurableTest",
+						"reSignRecoveredTest",
+						"unexplainedGapTest",
+						"noPrefixFlushTest",
+						"gapVoidsAdmittedTest",
+						"lateAdmitTest",
+						"noFlushBoundTest",
+						"oldReaderFailsOpenTest",
+						"switchWithOldMemberTest",
+						"switchBeforeBoundaryTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carriedExact"
+							],
+							"witnesses": [
+								"gapAdmitted",
+								"adoptedAfterCrash",
+								"genuineRowInGap",
+								"importantAfterCrash",
+								"twoCrashes",
+								"viaPeerAdmitted",
+								"recoveredByAuthor",
+								"switchedThenBehind",
+								"oldMemberKeptOff",
+								"boundsReached"
+							],
+							"samples": 10000,
+							"maxSteps": 25,
+							"timeoutMs": 900000
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReuseAfterCrash",
+							"invariants": [
+								"noReuse"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReuseAfterCrash",
+							"invariants": [
+								"noEquivocation"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepImportantBeforeDurable",
+							"invariants": [
+								"importantDurable"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReSignRecovered",
+							"invariants": [
+								"recoveredExact"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnexplainedGap",
+							"invariants": [
+								"gapResolved"
+							],
+							"samples": 10000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoPrefixFlush",
+							"invariants": [
+								"importantPrefix"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepGapVoidsAdmitted",
+							"invariants": [
+								"reachedHostSurvives"
+							],
+							"samples": 10000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLateAdmit",
+							"invariants": [
+								"givenUpFinal"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoFlushBound",
+							"invariants": [
+								"writeBehindBound"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOldReaderFailsOpen",
+							"invariants": [
+								"oldReaderFailsClosed"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSwitchWithOldMember",
+							"invariants": [
+								"oldReaderFailsClosed"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSwitchBeforeBoundary",
+							"invariants": [
+								"behindOnlyWhenOn"
+							],
+							"samples": 4000,
+							"maxSteps": 25
+						}
+					]
+				},
+				{
+					"main": "reservedSequenceBlocksRollout",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveRollout",
+							"invariants": [
+								"safetyRollout"
+							],
+							"maxSteps": 1,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepOldReaderFailsOpen",
+							"invariants": [
+								"oldReaderFailsClosed"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSwitchWithOldMember",
+							"invariants": [
+								"oldReaderFailsClosed"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSwitchBeforeBoundary",
+							"invariants": [
+								"behindOnlyWhenOn"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepLateAdmit",
+							"invariants": [
+								"givenUpFinal"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						}
+					]
+				},
+				{
+					"main": "reservedSequenceBlocksBounds",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveBounds",
+							"invariants": [
+								"safetyBounds"
+							],
+							"maxSteps": 1,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoFlushBound",
+							"invariants": [
+								"writeBehindBound"
+							],
+							"maxSteps": 5,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepImportantBeforeDurable",
+							"invariants": [
+								"importantDurable"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoPrefixFlush",
+							"invariants": [
+								"importantPrefix"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						}
+					]
+				},
+				{
+					"main": "reservedSequenceBlocksCore",
+					"step": "step",
+					"checks": [
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safetyCore"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReuseAfterCrash",
+							"invariants": [
+								"noReuse"
+							],
+							"maxSteps": 6,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReuseAfterCrash",
+							"invariants": [
+								"noEquivocation"
+							],
+							"maxSteps": 6,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReSignRecovered",
+							"invariants": [
+								"recoveredExact"
+							],
+							"maxSteps": 7,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnexplainedGap",
+							"invariants": [
+								"gapResolved"
+							],
+							"maxSteps": 7,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepGapVoidsAdmitted",
+							"invariants": [
+								"reachedHostSurvives"
+							],
+							"maxSteps": 8,
+							"expect": "violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }
