@@ -211,7 +211,7 @@ import {
 } from "./creator-close.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
-import { createWorkCheckpoint, yieldForegroundToHost, yieldToHost } from "./internal/cooperative-work.js";
+import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
@@ -9056,7 +9056,7 @@ async function authenticateV3Ingress(
 		// The existing FIFO owns only captured input here. Start the native and
 		// admission work in a foreground host turn (never inheriting an ambient
 		// background lane), then recheck the original live owner.
-		await yieldForegroundToHost();
+		await yieldToHost("foreground");
 		if (traced !== undefined) {
 			traced.yielded = moveTraceOpen();
 			tracedIngressRefusal = undefined;

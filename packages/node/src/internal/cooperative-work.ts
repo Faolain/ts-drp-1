@@ -212,20 +212,13 @@ export function runInBackgroundLane<T>(work: () => Promise<T>): Promise<T> {
  * Give timers and transport callbacks a host task. Awaiting an already resolved
  * native promise only advances the microtask queue and does not do this.
  * Callers keep their existing ownership and must recheck currency after yielding.
+ * Pass `"foreground"` when foreground work must never inherit an ambient
+ * background lane restored for the current microtask drain.
+ * @param lane - Optional explicit lane override (`"foreground"` never defers).
  * @returns Completion of the scheduling boundary.
  */
-export function yieldToHost(): Promise<void> {
-	return hostTurn(running);
-}
-
-/**
- * Foreground host turn (never classified as background even if invoked from a
- * microtask drain that restored the ambient background lane), so foreground
- * ingress cannot suffer priority inversion behind a queued local issue.
- * @returns Completion of the scheduling boundary.
- */
-export function yieldForegroundToHost(): Promise<void> {
-	return hostTurn(undefined);
+export function yieldToHost(lane?: "foreground"): Promise<void> {
+	return hostTurn(lane === "foreground" ? undefined : running);
 }
 
 /**
