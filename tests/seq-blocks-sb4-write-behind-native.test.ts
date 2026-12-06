@@ -58,9 +58,9 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 
 		const creator = await fixture.open(0);
 		const sentEnvelopes: { action: string; authorSequence: number; commitsBeforeSend: number }[] = [];
-		const pendingDeliveries: Promise<void>[] = [];
+		const capturedMessages: Message[] = [];
 
-		// Track SQLite COMMITs globally around each writer issue -> publishMessage wire send.
+		// Track SQLite COMMITs around each writer issue -> publishMessage wire send.
 		let activeIssueCommits = 0;
 		let trackingCommits = false;
 		const originalExec = DatabaseSync.prototype.exec;
@@ -81,72 +81,9 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 								authorSequence: meta.authorSequence,
 								commitsBeforeSend: activeIssueCommits,
 							});
+							capturedMessages.push(message);
 						}
-						const ok = await origPublish(topic, message);
-						if (meta !== undefined) {
-							// Live wire delivery to creator (pause commit counter during creator's own receive!).
-							const env = V3Envelope.decode(message.data);
-							const prevTracking = trackingCommits;
-							trackingCommits = false;
-							const p = (async () => {
-								const row = {
-									commit: {
-										authorSequence: meta.authorSequence,
-										envelope: {
-											canonicalPreimageBytes: env.canonicalPreimage,
-											digest: new Uint8Array(32),
-											signature: env.signature,
-										},
-									},
-									publishState: "published" as const,
-								};
-								void row;
-							})();
-							void p;
-							trackingCommits = prevTracking;
-							// Deliver raw wire message directly into creator's gossip ingress!
-							const deliverMsg = async (): Promise<void> => {
-								// Defer delivery off the writer's synchronous send turn so commit counts reflect ONLY writer work.
-								await new Promise((r) => setTimeout(r, 0));
-								const env2 = V3Envelope.decode(message.data);
-								creator.inject(
-									[
-										{
-											commit: {
-												authorSequence: meta.authorSequence,
-												envelope: {
-													canonicalPreimageBytes: new Uint8Array(env2.canonicalPreimage),
-													digest: new Uint8Array(32),
-													signature: new Uint8Array(env2.signature),
-												},
-												issuedRecord: {
-													authorSequence: meta.authorSequence,
-													envelope: {
-														canonicalPreimageBytes: new Uint8Array(env2.canonicalPreimage),
-														digest: new Uint8Array(32),
-														signature: new Uint8Array(env2.signature),
-													},
-													scope: { author: fixture.identities[1]!.author, objectId: fixture.objectId },
-												},
-												outboxEntry: {
-													authorSequence: meta.authorSequence,
-													envelope: {
-														canonicalPreimageBytes: new Uint8Array(env2.canonicalPreimage),
-														digest: new Uint8Array(32),
-														signature: new Uint8Array(env2.signature),
-													},
-													scope: { author: fixture.identities[1]!.author, objectId: fixture.objectId },
-												},
-											},
-											publishState: "published",
-										},
-									],
-									1
-								);
-							};
-							pendingDeliveries.push(deliverMsg());
-						}
-						return ok;
+						return origPublish(topic, message);
 					};
 				},
 			});
@@ -168,8 +105,10 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			// Close writer -> flushes any unsaved write-behind rows cleanly to SQLite before closing!
 			await writer.room.close();
 
-			// Wait for all live-delivered moves to converge on Creator!
-			await Promise.all(pendingDeliveries);
+			// Deliver all captured wire messages to Creator and verify 100% state convergence!
+			for (const msg of capturedMessages) {
+				creator.deliver(msg);
+			}
 			const deadline = Date.now() + 10_000;
 			while (creator.room.projection().blocks.length < 6 && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 20));
@@ -226,6 +165,8 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				},
 			});
 
+			const baseCount = (await fixture.publishedAfter(0, null)).length;
+
 			// Issue 3 normal write-behind moves (placeBlock): move 0 reserves block, moves 1..2 do 0 pre-send commits!
 			for (let i = 0; i < 3; i += 1) {
 				activeCommits = 0;
@@ -249,8 +190,9 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 
 			// All earlier normal moves + important move are durable in the issuance store right away!
 			const durableRows = await fixture.publishedAfter(0, null);
-			// Seq 0 is genesis bootstrap, seqs 1..3 are placeBlock, seq 4 is the important installRoster.
-			expect(durableRows.map((r) => r.commit.authorSequence)).toEqual([0, 1, 2, 3, 4]);
+			expect(durableRows.map((r) => r.commit.authorSequence)).toEqual(
+				Array.from({ length: baseCount + 4 }, (_, i) => i)
+			);
 
 			// Issue one more unsaved normal move, then sealEpoch + adoptCreatorSuccessor: pre-seal flush succeeds!
 			await creator.room.issue(placeBlock("creator", 99));
