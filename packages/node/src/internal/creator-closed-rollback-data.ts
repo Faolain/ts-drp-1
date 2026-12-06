@@ -15391,16 +15391,24 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 		// Original journal append mutation is exactly +1 per NEW row. Null
 		// control stays null; no idempotent retry spends an ordinal or revision.
 		creatorOrdinaryAssertCounterHorizon(capture.journal.control, count, 0);
+		// The serialized issueLocal producer owns this entire suffix: every future
+		// row is local-issued, so size the suffix journal with localCount = count,
+		// and size ordinary I with quoteCurrent (matching window sizing) while
+		// keeping the full post-close journal quote for M envelopes and close cap.
+		const suffixFutureRows = Object.freeze({localCount: count, receivedCount: 0, receivedPreimageBytes: 0});
 		const journalInput = {
 			maxAdditionalCurrentRows: count, canonicalPreimageByteLength: preimage,
 			canonicalAuthorByteLength: canonicalPrimitiveResourceForSizing(current.runtime.issuanceScope.author).byteLength,
 			successorAnchorByteLength: output(first, "artifacts.anchor.bytes"), parametersByteLength: parameterBytes.byteLength,
 			closedMembershipByteLength: output(first, "membership.bytes"), successorFenceCount: fence,
-			successorFencePreimageByteLength: fencePreimage};
+			successorFencePreimageByteLength: fencePreimage, futureRows: suffixFutureRows};
 		const journal = preparedJournal === undefined ? journalOrdinarySchemaFinishingCapacityWidths({...journalInput,
 			actualCanonicalRows: capture.journal.canonicalRows,
 			currentScope: {objectId: current.runtime.objectId, epoch: current.runtime.epoch, anchorDigest: current.runtime.anchorDigest}})
 			: preparedJournal.projection.quote(journalInput);
+		const currentJournal = preparedJournal === undefined ? journal : preparedJournal.projection.quoteCurrent({
+			maxAdditionalCurrentRows: count, canonicalPreimageByteLength: preimage,
+			canonicalAuthorByteLength: journalInput.canonicalAuthorByteLength, futureRows: suffixFutureRows});
 		const futureNative = creatorOrdinaryFutureNativeResourceForSizing(facts,
 			nativeCapacity, journal.successorFenceFrameByteLength);
 		parameters.set("issued.count", native.rows.issued.length + count + fence + settlementAdoptionReserveProtections(fence, count !== 0));
@@ -15457,7 +15465,9 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 		const values = evaluateCreatorNoneResourceProgramForSizing(profile.program, parameters);
 		if (values === undefined) return undefined;
 		const freshJournalObservation = canonicalRecordResourceForSizing({...state.journalObservationFields,
-			canonicalRows: journal.canonicalRows}, limits);
+			canonicalRows: currentJournal.canonicalRows}, limits);
+		const finishingJournalObservation = currentJournal === journal ? freshJournalObservation :
+			canonicalRecordResourceForSizing({...state.journalObservationFields, canonicalRows: journal.canonicalRows}, limits);
 		const observedNativeCensusBytes = issuance.observedNativeCensusBytes ?? nativeUnknown;
 		const projectedI = sum(source.capacity.material.projectCurrentProtected(proof.accounting, source.replaceableJournalObservation?.bytes,
 			facts.proofFacts.capture.replacedRuntimeCensusObservation, source.replaceableIssuanceObservation?.bytes).whole,
@@ -15465,7 +15475,7 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 			capture.journal.control === null ? 0 : state.journalContextControlWidth,
 			observedNativeCensusBytes, nativeUnknown, runtimeWidths.currentClose);
 		if (projectedI > CREATOR_ORDINARY_PROOF_MAX_BYTES) return undefined;
-		if (freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
+		if (Math.max(freshJournalObservation.byteLength, finishingJournalObservation.byteLength) > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
 		const envelopes = Object.freeze([0, 1, 2, 3].map(index => Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index]!, output(values, `envelope.${index}`))));
 		if (envelopes.some(value => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
 		const knownCarriers = Object.freeze([...actual.capacity.knownCarriers, encodedOperation.slice()]);

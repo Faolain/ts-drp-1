@@ -187,6 +187,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		expect(runtime.canonicalEpochVertexByteLength).toBe(1912);
 		expect(runtime.successorFencePreimageByteLength).toBe(1900); // Separate genuine producer fact, not a historical floor.
 		expect(issuer.maxCanonicalPreimageByteLength).toBe(2048); expect(journal.canonicalPreimageByteLength).toBe(2048);
+		expect(journal.futureRows).toEqual({localCount: 4, receivedCount: 0, receivedPreimageBytes: 0});
 		expect(issuer.rows).toBe(capture.nativeIssuance.rows); expect(issuer.rows.issued).toEqual([issued]);
 		expect(issuer.maxAdditionalCurrentIssued).toBe(4);
 		expect(journal.actualCanonicalRows).toBe(capture.journal.canonicalRows); expect(journal.maxAdditionalCurrentRows).toBe(4);
