@@ -15,7 +15,7 @@
 import type { Image } from "./codec.js";
 
 /** Bumped whenever a message shape or an adapter contract changes. */
-export const DURABLE_HOST_PROTOCOL = 6;
+export const DURABLE_HOST_PROTOCOL = 7;
 
 /** The export-map entry of the worker module. */
 export const DURABLE_WORKER_SPECIFIER = "@ts-drp/storage-node/durable-worker";
@@ -83,6 +83,8 @@ export type WorkerMessage =
 	| Readonly<{ t: "refused"; s: string; v: number; reason: string }>
 	/** Test controls with a commit watch only: a worker connection's COMMIT returned; the worker waits. */
 	| Readonly<{ t: "commit"; s: string }>
+	/** Test controls with a run gate set only (row 277): a statement run is about to start; the worker waits. */
+	| Readonly<{ t: "run"; s: string }>
 	/** Test controls with the statement observer on: one SQL call on a worker connection, under call `id` (0: none). */
 	| Readonly<{
 			t: "sql";

@@ -354,7 +354,7 @@ function start(): void {
 	if (isMainThread || parentPort === null) throw new Error("DURABLE_WORKER_MAIN_THREAD");
 	const port = parentPort;
 	const data = workerData as
-		| Readonly<{ session?: unknown; testControls?: unknown; commitShared?: unknown }>
+		| Readonly<{ session?: unknown; testControls?: unknown; commitShared?: unknown; runGateShared?: unknown }>
 		| undefined;
 	const session = typeof data?.session === "string" ? data.session : "";
 	const testControls = data?.testControls === true;
@@ -589,7 +589,41 @@ function start(): void {
 			if (statement.startsWith("COMMIT") || statement.endsWith("COMMIT")) paused(this, sql);
 			return result;
 		};
+		// A run gate (gateDurableWorkerRuns, row 277): while the JS thread has a gate set, publish each statement run
+		// before it starts and wait until the JS thread's gate decided it; a refusal throws its message here, where a
+		// native failure of the statement would throw.
+		const gateShared = data?.runGateShared instanceof SharedArrayBuffer ? data.runGateShared : undefined;
+		const prepare = DatabaseSync.prototype.prepare;
+		const preparedOn = new WeakMap<object, DatabaseSync>();
+		DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+			const statement = prepare.call(this, sql);
+			preparedOn.set(statement, this);
+			return statement;
+		} as DatabaseSync["prepare"];
+		let runs = 0;
+		const gated = (statement: StatementSync): void => {
+			if (gateShared === undefined) return;
+			const state = new Int32Array(gateShared, 0, 8);
+			if (Atomics.load(state, 5) !== 1) return;
+			let location: string | null = null;
+			try {
+				location = (preparedOn.get(statement) as unknown as { location(): string | null } | undefined)?.location() ?? null;
+			} catch {
+				/* a closed connection has no location */
+			}
+			const sql = String((statement as unknown as { sourceSQL?: string }).sourceSQL ?? "").slice(0, 8_192);
+			const bytes = new TextEncoder().encode(JSON.stringify({ location, sql }));
+			new Uint8Array(gateShared, 32, bytes.length).set(bytes);
+			Atomics.store(state, 2, bytes.length);
+			const sequence = ++runs;
+			Atomics.store(state, 0, sequence);
+			port.postMessage({ t: "run", s: session } satisfies WorkerMessage);
+			while (Atomics.load(state, 1) !== sequence) Atomics.wait(state, 1, Atomics.load(state, 1));
+			if (Atomics.load(state, 3) === 1)
+				throw new Error(new TextDecoder().decode(new Uint8Array(gateShared, 32, Atomics.load(state, 4)).slice()));
+		};
 		StatementSync.prototype.run = function (this: StatementSync, ...args: unknown[]) {
+			gated(this);
 			if (midArmed && inTransaction) process.exit(71);
 			return (run as (...a: unknown[]) => ReturnType<StatementSync["run"]>).apply(this, args);
 		} as StatementSync["run"];

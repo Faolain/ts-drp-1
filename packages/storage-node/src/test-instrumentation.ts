@@ -36,14 +36,21 @@ export {
 	durableHostStatistics,
 	enableDurableHostTestControls,
 	faultDurableWorkerSql,
+	gateDurableWorkerRuns,
 	observeDurableWorkerSql,
 	openDurableJournalStore,
 	takeDurableTrace,
 	takeDurableWorkerCommit,
+	takeDurableWorkerRun,
 	terminateDurableHost,
 	watchDurableWorkerCommits,
 } from "./internal/durable-host/host.js";
-export type { DurableTraceRecord, DurableWorkerCommit, DurableWorkerSqlEvent } from "./internal/durable-host/host.js";
+export type {
+	DurableTraceRecord,
+	DurableWorkerCommit,
+	DurableWorkerRun,
+	DurableWorkerSqlEvent,
+} from "./internal/durable-host/host.js";
 export type { DurableFaultPoint, DurableSqlFaultRule } from "./internal/durable-host/protocol.js";
 export { installNodeAheReclamationCountFault };
 export type { NodeAheReclamationCountFault, NodeAheReclamationCrashObserver };

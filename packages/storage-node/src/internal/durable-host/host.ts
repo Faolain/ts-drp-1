@@ -267,9 +267,23 @@ export async function faultDurableWorkerSql(rule: DurableSqlFaultRule | undefine
 	target.faultSql(rule ?? null);
 }
 
-/** Test seam only (test-instrumentation.ts): later spawned workers accept fault arming. */
+/** One statement run a durable worker connection is about to start (gateDurableWorkerRuns). */
+export type DurableWorkerRun = Readonly<{ location: string | null; sql: string }>;
+// Int32 slots: [0] runs the worker posted, [1] runs this thread answered, [2] the request's byte length, [3] the
+// verdict (0 run, 1 throw), [4] the verdict message's byte length, [5] 1 while a gate is set. Bytes from 32.
+const RUN_GATE_HEADER = 32;
+const RUN_GATE_BYTES = 16_384;
+let runGate: ((run: DurableWorkerRun) => void) | undefined;
+let runGateShared: SharedArrayBuffer | undefined;
+let takingRun = false;
+
+/**
+ * Test seam only (test-instrumentation.ts): later spawned workers accept fault arming, and can be gated by
+ * gateDurableWorkerRuns at any later time.
+ */
 export function enableDurableHostTestControls(): void {
 	testControls = true;
+	runGateShared ??= new SharedArrayBuffer(RUN_GATE_HEADER + RUN_GATE_BYTES);
 }
 
 /** One COMMIT a durable worker connection returned: the file, the COMMIT and the BEGIN that opened it. */
@@ -318,6 +332,67 @@ export function takeDurableWorkerCommit(): void {
 		Atomics.store(state, 1, posted);
 		Atomics.notify(state, 1);
 	}
+}
+
+/**
+ * Test seam only (test-instrumentation.ts), row 277: the worker-side counterpart of a test's node:sqlite
+ * `StatementSync.prototype.run` hook on this thread. While a gate is set, the worker pauses before each statement
+ * run on its connections (before it runs, inside its transaction) until `gate` ran on this thread with that run;
+ * if `gate` throws, the worker's run throws an Error with the same message instead of running, exactly where a
+ * native failure of that statement would throw. `gate` runs when the worker's notice arrives, or earlier, at
+ * `takeDurableWorkerRun()`, which the test's own run hook calls before this thread runs a statement, so the runs
+ * of both threads reach the hook in their true order and "the first write after X" is the same write whichever
+ * thread runs it. Undefined clears the gate (a paused run then runs). A worker that can be gated is one spawned
+ * after this was first called or after enableDurableHostTestControls(); gating an older live worker throws.
+ * Production never sets it. Model: formal/durable-close-retry.qnt (faultOnTarget, noDeadAttempt).
+ * @param gate - Decides each worker run (throw to fail it); undefined clears the gate.
+ */
+export function gateDurableWorkerRuns(gate: ((run: DurableWorkerRun) => void) | undefined): void {
+	testControls = true;
+	runGateShared ??= new SharedArrayBuffer(RUN_GATE_HEADER + RUN_GATE_BYTES);
+	const target = current;
+	if (gate !== undefined && target !== undefined && target.dead === undefined && !target.runGated)
+		throw new TypeError(
+			"DURABLE_HOST_RUN_GATE_UNAVAILABLE: the worker was spawned before the run gate (call enableDurableHostTestControls before the first durable store opens)"
+		);
+	runGate = gate;
+	Atomics.store(new Int32Array(runGateShared, 0, RUN_GATE_HEADER / 4), 5, gate === undefined ? 0 : 1);
+	// A run paused under the previous gate runs.
+	if (gate === undefined) takeDurableWorkerRun();
+}
+
+/** Test seam only: decides the worker run paused at the gate, if any (see gateDurableWorkerRuns). */
+export function takeDurableWorkerRun(): void {
+	// The gate's own native statements (the test's hook calls this again) never re-enter it.
+	if (runGateShared === undefined || takingRun) return;
+	const shared = runGateShared;
+	const state = new Int32Array(shared, 0, RUN_GATE_HEADER / 4);
+	const posted = Atomics.load(state, 0);
+	if (posted === Atomics.load(state, 1)) return;
+	const length = Atomics.load(state, 2);
+	const run = JSON.parse(
+		new TextDecoder().decode(new Uint8Array(shared, RUN_GATE_HEADER, length).slice())
+	) as DurableWorkerRun;
+	let verdict = 0,
+		message = "";
+	const gate = runGate;
+	if (gate !== undefined) {
+		takingRun = true;
+		try {
+			gate(run);
+		} catch (error) {
+			verdict = 1;
+			message = error instanceof Error ? error.message : String(error);
+		} finally {
+			takingRun = false;
+		}
+	}
+	const bytes = new TextEncoder().encode(message).subarray(0, RUN_GATE_BYTES);
+	new Uint8Array(shared, RUN_GATE_HEADER, bytes.length).set(bytes);
+	Atomics.store(state, 3, verdict);
+	Atomics.store(state, 4, bytes.length);
+	Atomics.store(state, 1, posted);
+	Atomics.notify(state, 1);
 }
 
 function workerUrl(): URL {
@@ -375,6 +450,8 @@ class DurableHost {
 	dead: DurableHostUnknownOutcomeError | undefined;
 	/** Whether the worker reported test controls in its hello. */
 	testControls = false;
+	/** Row 277: spawned with the run gate's shared buffer (gateDurableWorkerRuns can gate it). */
+	readonly runGated: boolean;
 	/**
 	 * Messages each way, function crossings, and the JS thread's own time posting (image encode plus
 	 * postMessage) and taking replies (image decode), in ms: the hop budget's measure (row 200). */
@@ -442,8 +519,10 @@ class DurableHost {
 				session: this.session,
 				testControls,
 				...(testControls && commitShared !== undefined ? { commitShared } : {}),
+				...(testControls && runGateShared !== undefined ? { runGateShared } : {}),
 			},
 		});
+		this.runGated = testControls && runGateShared !== undefined;
 		this.worker.unref();
 		let greet!: (url: string) => void, refuse!: (error: unknown) => void;
 		this.ready = new Promise<string>((resolve, reject) => {
@@ -466,6 +545,7 @@ class DurableHost {
 				return;
 			}
 			if (message.t === "commit") return takeDurableWorkerCommit();
+			if (message.t === "run") return takeDurableWorkerRun();
 			if (message.t === "sqlFaulted") {
 				sqlFaultListener?.();
 				return;
