@@ -3364,13 +3364,13 @@ export async function acquireNodeRoomJournalRetirement(
 									if ("row" in item) {
 										const del = configuredStatement(
 											writer,
-											"DELETE FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
+											"DELETE FROM journal_accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
 										).run(...scopeParameters(item.scope), item.row.journalSequence);
 										if (Number(del.changes) !== 1) return failed("retirement-stale");
 									} else {
 										const del = configuredStatement(
 											writer,
-											"DELETE FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
+											"DELETE FROM journal_scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
 										).run(...scopeParameters(item.scope));
 										if (Number(del.changes) !== 1) return failed("retirement-stale");
 									}
@@ -3672,11 +3672,11 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 				try {
 					const delEntry = configuredStatement(
 						database,
-						"DELETE FROM accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
+						"DELETE FROM journal_accepted_entries WHERE object_id=? AND epoch=? AND anchor_digest=? AND journal_sequence=?"
 					);
 					const delScope = configuredStatement(
 						database,
-						"DELETE FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
+						"DELETE FROM journal_scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
 					);
 					for (const row of deletes) {
 						writeBook.write({ kind: "delete", owner: "journal", store: row.store });

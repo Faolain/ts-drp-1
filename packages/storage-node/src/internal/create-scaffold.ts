@@ -1177,11 +1177,15 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 						requirement.afterGenerationId === null
 							? cachedStatement(
 									this.connection,
-									`SELECT generation_id, record FROM ${t.generations} WHERE object_id = ? ORDER BY generation_id LIMIT ?`
+									this.#roomMode
+										? "SELECT generation_id, record FROM ahe_generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
+										: "SELECT generation_id, record FROM generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
 								).all(requirement.objectId, requirement.limitPlusOne)
 							: cachedStatement(
 									this.connection,
-									`SELECT generation_id, record FROM ${t.generations} WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?`
+									this.#roomMode
+										? "SELECT generation_id, record FROM ahe_generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
+										: "SELECT generation_id, record FROM generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
 								).all(requirement.objectId, requirement.afterGenerationId, requirement.limitPlusOne)
 					) as DatabaseRow[];
 					facts.push({
