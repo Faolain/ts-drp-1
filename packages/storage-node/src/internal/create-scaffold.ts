@@ -130,6 +130,15 @@ const REVISION_READ_REFUSED = Object.freeze({});
  * check proven by the revision) is cross-checked by the whole read it replaces, and refuses on divergence.
  */
 const REVISION_CROSS_CHECK = process.env.TS_DRP_REVISION_CROSS_CHECK === "1";
+/**
+ * The exact identity of one retirement-control admission (admitNodeRetirementControl): the bounded native image of
+ * `objectId` read on this connection and the charge of `bytes` (only its length enters the admission).
+ * @param objectId - The admitted object.
+ * @param bytes - The proposed or held control bytes, or null for observed absence.
+ * @returns The memo key.
+ */
+const retirementAdmissionKey = (objectId: StorageObjectId, bytes: Uint8Array | null): string =>
+	`retirement-admission:${bytes === null ? "absent" : String(bytes.byteLength)}:${objectId}`;
 class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	public readonly capabilities = STRICT_CAPABILITIES;
 	private locallyClosed = false;
@@ -368,7 +377,11 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			}
 			// An existing row's held bytes are the verified canonical encoding of `control`.
 			const expected = record?.bytes ?? encodeAheRetirementControl(control);
-			const admitted = admitNodeRetirementControl(this.connection, objectId, expected);
+			// Decision row 234 (formal/ahe-retirement-admission-memo.qnt): no write precedes this point in the
+			// transaction, so the admission is the connection's exact-revision memo answer when nothing changed.
+			const admitted = this.revisionRead(retirementAdmissionKey(objectId, expected), undefined, () =>
+				admitNodeRetirementControl(this.connection, objectId, expected)
+			);
 			if (!admitted.ok) {
 				this.connection.exec("ROLLBACK");
 				active = false;
@@ -460,7 +473,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
 			}
 			const bytes = encodeAheRetirementControl(next);
-			const admitted = admitNodeRetirementControl(this.connection, objectId, bytes);
+			// Row 234: still no write in this transaction; the memo answers an unchanged image.
+			const admitted = this.revisionRead(retirementAdmissionKey(objectId, bytes), undefined, () =>
+				admitNodeRetirementControl(this.connection, objectId, bytes)
+			);
 			if (!admitted.ok) {
 				this.connection.exec("ROLLBACK");
 				active = false;
@@ -563,7 +579,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					this.applyWrites(evaluation, prepared.value.command.kind as SqliteMutationOperation);
 				}
 			}
-			const after = admitNodeRetirementControl(this.connection, objectId, bytes);
+			// Row 234: with no mutation nothing was written since `admitted` in this same transaction, so the image is
+			// the one just admitted; after a mutation it is read in full (never from or into the memo: a later
+			// rollback would restore the rows but not total_changes).
+			const after = mutation === undefined ? admitted : admitNodeRetirementControl(this.connection, objectId, bytes);
 			if (!after.ok) {
 				this.connection.exec("ROLLBACK");
 				active = false;
@@ -631,7 +650,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			// `written` is the exact encodeAheRetirementControl(next) this owner just wrote.
 			const current = this.readControlRecord(objectId),
 				nextBytes = written ?? encodeAheRetirementControl(next),
-				image = admitNodeRetirementControl(this.connection, objectId, nextBytes);
+				// Row 234: a read transaction; the memo answers when the image is unchanged at this exact revision.
+				image = this.revisionRead(retirementAdmissionKey(objectId, nextBytes), undefined, () =>
+					admitNodeRetirementControl(this.connection, objectId, nextBytes)
+				);
 			const matches =
 				current !== null &&
 				Buffer.from(current.bytes).equals(nextBytes) &&

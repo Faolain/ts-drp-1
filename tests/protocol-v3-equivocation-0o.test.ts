@@ -243,7 +243,7 @@ function signWithNonce(message: Uint8Array, privateKeySeed: Uint8Array, nonce: b
 	scalarBytes[31] = ((scalarBytes[31] as number) & 63) | 64;
 	const secretScalar = littleEndianInteger(scalarBytes);
 	const publicKey = ed25519.getPublicKey(privateKeySeed);
-	const encodedR = ed25519.ExtendedPoint.BASE.multiply(nonce).toRawBytes();
+	const encodedR = ed25519.Point.BASE.multiply(nonce).toBytes();
 	const challenge =
 		littleEndianInteger(createHash("sha512").update(encodedR).update(publicKey).update(message).digest()) %
 		ED25519_ORDER;

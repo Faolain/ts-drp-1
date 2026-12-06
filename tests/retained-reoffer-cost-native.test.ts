@@ -84,7 +84,9 @@ const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
 
 // The factory runs while the first importer of the codec loads, before this file's own imports: import lazily.
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const { countingCanonical } = await import("./fixtures/perf-counts/counts.js");
+	// counting-canonical.js, not counts.js: counts.js loads the durable host graph, which imports @ts-drp/canonical,
+	// so importing it while this mock is created waits on the module being mocked (the file hung at collection).
+	const { countingCanonical } = await import("./fixtures/perf-counts/counting-canonical.js");
 	return countingCanonical(importOriginal, (key) => {
 		if (state.counting) bump(`${role()}.${key}`);
 	});

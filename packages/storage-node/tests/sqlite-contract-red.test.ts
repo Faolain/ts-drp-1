@@ -116,25 +116,34 @@ describe("Phase 2c-a Node SQLite strict store RED", () => {
 			exports?: Record<string, unknown>;
 			private?: unknown;
 		};
+		// The subpath list is the governed, versioned pin (fixtures/package-export-pin.json; its history is frozen and
+		// checked against the decision log by phase-3a1b-p4-node-live-journal-red). This test's own list, as it stood
+		// before the pin, is pin version 1 plus ./maintenance, which this store requires.
+		const pin = JSON.parse(await readFile(new URL("./fixtures/package-export-pin.json", import.meta.url), "utf8")) as {
+			exports: string[];
+			history: { version: number; adds: string[]; removes: string[] }[];
+		};
+		const original = [
+			".",
+			"./issuance",
+			"./issuance-maintenance",
+			"./live-journal",
+			"./maintenance",
+			// ea4eb158: room-head, seal evidence/vote and the shared v3 room host.
+			"./room-head",
+			"./seal-evidence",
+			"./seal-vote",
+			"./snapshot-transfer",
+			"./v3-room-host",
+		];
+		expect([...pin.history[0]!.adds, "./maintenance"].sort()).toEqual(original);
 		expect({
 			engines: manifest.engines,
 			exportSubpaths: Object.keys(manifest.exports ?? {}),
 			private: manifest.private,
 		}).toEqual({
 			engines: { node: ">=22.13.0" },
-			exportSubpaths: [
-				".",
-				"./issuance",
-				"./issuance-maintenance",
-				"./live-journal",
-				"./maintenance",
-				// ea4eb158: room-head, seal evidence/vote and the shared v3 room host.
-				"./room-head",
-				"./seal-evidence",
-				"./seal-vote",
-				"./snapshot-transfer",
-				"./v3-room-host",
-			],
+			exportSubpaths: [...pin.exports, "./maintenance"].sort(),
 			private: true,
 		});
 		// ea4eb158 added the archive storage factory to the root entry.

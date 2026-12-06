@@ -56,7 +56,7 @@ interface WorkerCustody {
 }
 
 interface StoreCustody {
-	readonly databaseVersion: 1;
+	readonly databaseVersion: 6;
 	readonly factoryCallEvents: readonly Readonly<{ readonly databaseName: string }>[];
 	readonly operationResults: readonly string[];
 	readonly recoveredImage: unknown;
@@ -322,8 +322,18 @@ test("publishes nine causal browser-surface records while the 60-tuple remainder
 		stored.store.factoryCallEvents[0]?.databaseName,
 		stored.store.factoryCallEvents[0]?.databaseName,
 	]);
-	expect(stored.store.databaseVersion).toBe(1);
-	expect(stored.store.storeNames).toEqual(["blobs", "generations", "objects", "promotions"]);
+	expect(stored.store.databaseVersion).toBe(6);
+	expect(stored.store.storeNames).toEqual([
+		"blobs",
+		"generations",
+		"objects",
+		"promotions",
+		"sealEvidence",
+		"signerState",
+		"storageMeta",
+		"voteOutbox",
+		"voteSlots",
+	]);
 	expect(stored.store.operationResults).toEqual(OPERATION_SEQUENCE.map(() => "OK"));
 	expect(stored.evidence).toEqual({
 		allResults: "OK",

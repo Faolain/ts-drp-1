@@ -1,4 +1,5 @@
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { ISSUANCE_RETIREMENT_LIMITS, issuanceRetirementControlKind } from "@ts-drp/issuance-store/maintenance";
 import { LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES } from "@ts-drp/live-journal";
 import {
@@ -983,7 +984,7 @@ function retirementBytes(value: unknown): Uint8Array {
 }
 function retirementEqual(left: unknown, right: unknown): boolean {
 	if (left === undefined || right === undefined) return left === right;
-	return compareBytes(retirementBytes(left), retirementBytes(right)) === 0;
+	return canonicalValuesEqual(left, right, RETIREMENT_ENCODING_LIMITS);
 }
 function retirementRefusal(message: string): never {
 	throw new TypeError(`closed epoch retirement refused: ${message}`);

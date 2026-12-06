@@ -1,0 +1,13 @@
+{
+	"extends": "./tsconfig.json",
+	"include": ["**/*"],
+	"exclude": [
+		"**/node_modules",
+		"**/dist",
+		"**/docs",
+		"**/doc",
+		"**/bundle",
+		"**/coverage",
+		"packages/protocol-v2/conformance/ahe-reference"
+	]
+}

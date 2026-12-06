@@ -31,6 +31,7 @@ const FREEZE_WORKFLOWS = [
 	"protocol-v3-ed25519-profile.yml",
 	"protocol-v3-equivocation-acl-reputation.yml",
 	"protocol-v3-equivocation-author-projection.yml",
+	"protocol-v3-equivocation-digest-identity.yml",
 	"protocol-v3-equivocation-evidence-projection.yml",
 	"protocol-v3-equivocation-gossip-budget.yml",
 	"protocol-v3-pacemaker-profile.yml",

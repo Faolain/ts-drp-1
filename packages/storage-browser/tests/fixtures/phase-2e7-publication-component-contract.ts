@@ -1,7 +1,11 @@
 // Phase 2g-a supersedes the old singleton roster with one additive, neutral
-// capacity binding while preserving the root-only package boundary.
+// capacity binding while preserving the root-only package boundary. The room head
+// authority and the native read reservation owner later joined the same root;
+// Phase 2g-a's own surface test pins the same four keys.
 export const PHASE_2E7_PUBLIC_RUNTIME_KEYS = Object.freeze([
+	"NativeReadReservationOwner",
 	"createBrowserAheDurableStore",
+	"createBrowserRoomHeadAuthority",
 	"createBrowserStorageCapacityPort",
 ] as const);
 

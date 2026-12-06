@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { consumeSnapshotVerificationReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import {
 	roomRetentionControlDigest,
@@ -929,7 +929,7 @@ function createSnapshotStoreOver(
 					throw failure("poisoned", "snapshot inherited postimage disagrees with exact source subset");
 				const sourceRow = prior === undefined ? row : { ...row, retention: "legacy-unclassified", descriptors: null };
 				if (prior !== undefined) remaining.delete(JSON.stringify(scopeKey(scope)));
-				metadataBytes += encodeCanonical(sourceRow, { maxDepth: 8, maxItems: 32768 }).byteLength;
+				metadataBytes += canonicalWidth(sourceRow, { maxDepth: 8, maxItems: 32768 });
 				if (metadataBytes > snapshotRetirementContract.maxImageBytes)
 					throw failure("recovery-full", "snapshot retirement metadata exceeds native entitlement");
 				declarations.set(JSON.stringify(scopeKey(scope)), observation.declaration);

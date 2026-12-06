@@ -8,7 +8,8 @@
 // refused with a sentinel), and no lull runs (creatorLull false). The epoch only grows.
 //
 // Every count belongs to exactly one step: "writer.issue" (the Writer's local issue), "creator.admit"
-// (the creator receiving and admitting that row), "creator.issue", "writer.receive". The driver's own
+// (the creator receiving and admitting that row), "creator.issue", "writer.receive". A statement belongs to the
+// step that ran it; a durable worker statement (durability E) to the step that posted the call it ran under. The driver's own
 // observation reads (published(): a separate observation handle) are counted apart and excluded.
 //
 // The run stays below 64 Writer moves (moves 0-63, deep window 48-63): the creator is silent after its
@@ -131,9 +132,17 @@ it("per steady move (rollover off): bounded SQLite statements, transactions, pre
 	let step = "setup";
 	let ordinal = -1;
 	let recording = false;
+	// A durable worker statement's posting-time stack (placed below), read instead of the arrival-time one.
+	let postedStack: string | undefined;
 	const callSite = () => {
 		const ours: string[] = [];
-		for (const frame of (new Error().stack ?? "").split("\n").slice(3)) {
+		const frames =
+			postedStack === undefined
+				? (new Error().stack ?? "").split("\n").slice(3)
+				: postedStack
+						.split("\n")
+						.filter((line) => !line.includes("/durable-host/") && !line.includes("deepDiagnosticStack"));
+		for (const frame of frames) {
 			const match = /at (?:async )?(?:(\S+) )?\(?.*?\/((?:packages|examples)\/[^:]+):(\d+)/u.exec(frame);
 			if (match === null) continue;
 			ours.push(`${match[1] ?? "<anon>"}@${match[2]?.replace(/^packages\//u, "")}:${match[3]}`);
@@ -161,7 +170,26 @@ it("per steady move (rollover off): bounded SQLite statements, transactions, pre
 	};
 	// Shared SQLite counters (tests/fixtures/perf-counts): statements by keyword, transactions by mode.
 	const restores: (() => void)[] = [];
-	if (!TIMING) restores.push(await installSqliteCountSeams(bump));
+	// A durable worker statement belongs to the step that posted its call (durability E, row 250): a JS-thread
+	// statement is counted in the step that runs it, and the worker runs a call's statements for the step that
+	// posted it; its event only arrives later (for a call posted as a step ends, during the next step).
+	if (!TIMING)
+		restores.push(
+			await installSqliteCountSeams(bump, {
+				tag: () => ({ step, ordinal, recording }),
+				at: (tag, stack, count) => {
+					const saved = { step, ordinal, recording };
+					({ step, ordinal, recording } = tag as typeof saved);
+					postedStack = stack;
+					try {
+						count();
+					} finally {
+						({ step, ordinal, recording } = saved);
+						postedStack = undefined;
+					}
+				},
+			})
+		);
 	// Prepares (the shared seam never touches prepare, so the statement cache stays native): a
 	// statement object executed for the first time counts as one prepare.
 	const seen = new WeakSet<object>();

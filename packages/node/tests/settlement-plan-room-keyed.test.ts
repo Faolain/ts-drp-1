@@ -4,6 +4,7 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import * as issuance from "@ts-drp/issuance-store";
 import { issuanceSettlementPlanStorageByteLength } from "@ts-drp/issuance-store/maintenance";
 import { describe, expect, it } from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7 at 5c0e1d465, tests/app-rollover-delivery-grid-migrated-native.test.ts: the redirected Writer
 // refuses every offer from about epoch 3 on (APP_ROLLOVER_MIGRATED_TIMEOUT); each receive throws
@@ -133,14 +134,14 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 		const plan = issuance.copySettlementPlan(
 			{ entries: [own, external], fenceSequence: null, revision: 1, scope },
 			scope
-		) as Plan | undefined;
+		);
 		expect(plan).toBeDefined();
 		const effect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2, sourceObjectId: SOURCE_ROOM });
 		expect(effect).toBeDefined();
-		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7) as Plan | undefined;
+		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7);
 		expect(next?.entries.map((entry) => entry.replacementSequence)).toEqual([null, 7]);
 		const ownEffect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2 });
-		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8) as Plan | undefined;
+		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8);
 		expect(ownNext?.entries.map((entry) => entry.replacementSequence)).toEqual([8, null]);
 	});
 
@@ -295,8 +296,8 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
 	).outputText;
 	try {
-		await (Function(...Object.keys(contextFor), "data", `"use strict";return eval(${JSON.stringify(js)});`)(
-			...Object.values(contextFor),
+		await (Function(...Object.keys(withExactStandIns(contextFor)), "data", `"use strict";return eval(${JSON.stringify(js)});`)(
+			...Object.values(withExactStandIns(contextFor)),
 			{ registration, targetTrust }
 		) as Promise<unknown>);
 		return { plan: stored };
@@ -395,8 +396,8 @@ async function merge(
 		...(row.sourceObjectId === undefined ? {} : { sourceObjectId: row.sourceObjectId }),
 	}));
 	return (await Function(
-		...Object.keys(contextFor),
+		...Object.keys(withExactStandIns(contextFor)),
 		"data",
 		`"use strict";return eval(${JSON.stringify(js)});`
-	)(...Object.values(contextFor), { current, sources })) as Plan;
+	)(...Object.values(withExactStandIns(contextFor)), { current, sources })) as Plan;
 }

@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { isWellFormedUtf16 } from "./internal/validation.js";
 import type { NativeReadReservation } from "./types.js";
@@ -274,8 +275,8 @@ export function captureRoomHeadRetirementPlan(
 			completedImageDigest: roomHeadImageDigest(completed),
 		}),
 		preparedImageDigest: roomHeadImageDigest(prepared),
-		preparedMetadataBytes: encodeCanonical(prepared, ROOM_HEAD_IMAGE_LIMITS).length,
-		completedMetadataBytes: encodeCanonical(completed, ROOM_HEAD_IMAGE_LIMITS).length,
+		preparedMetadataBytes: canonicalWidth(prepared, ROOM_HEAD_IMAGE_LIMITS),
+		completedMetadataBytes: canonicalWidth(completed, ROOM_HEAD_IMAGE_LIMITS),
 	});
 }
 

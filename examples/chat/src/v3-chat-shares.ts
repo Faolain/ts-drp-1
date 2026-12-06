@@ -1,5 +1,6 @@
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import type { V3OperationAdmissionPolicy, V3OperationAdmissionReservation } from "@ts-drp/node/v3-live";
 import type { V3RoomApplication } from "@ts-drp/node/v3-room";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
@@ -143,9 +144,9 @@ function objectId(value: unknown): string {
 }
 const identityOf = (message: Readonly<{ author: string; clientOperationId: string }>): string =>
 	`${message.author}\u0000${message.clientOperationId}`;
-const recordBytes = (message: ShippingChatMessage): number => encodeCanonical(message).byteLength;
+const recordBytes = (message: ShippingChatMessage): number => canonicalWidth(message);
 const sameValue = (left: unknown, right: unknown): boolean =>
-	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+	canonicalValuesEqual(left, right);
 
 // The window budget depends only on the basis and the row count; cached per (count, basis).
 const budgets = new Map<string, number>();
@@ -168,7 +169,7 @@ export function shippingChatSharesWindowBytes(
 	const key = `${version}\u0000${holders}\u0000${basisObjectId}`;
 	const cached = budgets.get(key);
 	if (cached !== undefined) return cached;
-	const empty = encodeCanonical(
+	const empty = canonicalWidth(
 		{
 			version,
 			messages: [],
@@ -182,7 +183,7 @@ export function shippingChatSharesWindowBytes(
 			...(version === 6 ? { charges: { total: WIDEST, byHolder: Array.from({ length: holders }, () => WIDEST) } } : {}),
 		},
 		LIMITS
-	).byteLength;
+	);
 	const budget = SHIPPING_CHAT_RETAINED_BYTES - 2 - empty;
 	if (budgets.size > 256) budgets.clear();
 	budgets.set(key, budget);
@@ -421,7 +422,7 @@ function captureSharesStateSized(
 				}
 			: { version, messages: Object.freeze(messages), capacity }
 	);
-	encodeCanonical(result, LIMITS);
+	canonicalWidth(result, LIMITS);
 	return { state: result, sizes };
 }
 /**
@@ -493,7 +494,7 @@ const emptySharesBytesByCapacity = new WeakMap<ShippingChatShares, number>();
 function emptySharesBytes(capacity: ShippingChatShares): number {
 	const known = emptySharesBytesByCapacity.get(capacity);
 	if (known !== undefined) return known;
-	const bytes = encodeCanonical(
+	const bytes = canonicalWidth(
 		capacity.version === 3
 			? {
 					version: 6,
@@ -503,7 +504,7 @@ function emptySharesBytes(capacity: ShippingChatShares): number {
 				}
 			: { version: 5, messages: [], capacity },
 		LIMITS
-	).byteLength;
+	);
 	emptySharesBytesByCapacity.set(capacity, bytes);
 	return bytes;
 }
@@ -584,7 +585,7 @@ export function continueShippingChatSharesCapture(
 	sharesCaptureMemos.set(result.messages, Object.freeze({ sizes: Object.freeze(sizes), byIdentity }));
 	if (debugFull()) {
 		const expected = full();
-		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
 	return result;
@@ -687,7 +688,7 @@ function continueSharedCapture(
 	});
 	if (debugFull()) {
 		const expected = full();
-		if (compareBytes(encodeCanonical(expected, LIMITS), encodeCanonical(result, LIMITS)) !== 0)
+		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
 	return result;
@@ -820,71 +821,135 @@ export function shippingChatShareUpdate(
 }
 
 /**
- * The reducer's reclaim rule, mirrored for the admission policy's own view of the window (the
- * joined-state check only). The compiled reducer remains the only owner of the replicated state.
- * @param messages - The window, mutated in place.
- * @param capacity - The rows in force.
+ * A window message's canonical record size: the capture memo's size for a proved (frozen) node, else measured.
+ * @param message - A captured message.
+ * @returns Its canonical record bytes.
  */
-function reclaim(messages: ShippingChatMessage[], capacity: ShippingChatShares): void {
-	const guarantees = new Map(capacity.allocations.map(([author, guarantee]) => [author, guarantee]));
-	const charges = new Map<string, number>();
+function windowSize(message: ShippingChatMessage): number {
+	return sharedRowProofs.get(message)?.size ?? recordBytes(message);
+}
+
+/**
+ * The admission policy's account of a window (row 183 amendment, admission): the window's total canonical record
+ * bytes, each author's bytes, and the identities it holds. It moves by each applied step's delta; the debug
+ * cross-check (`TS_DRP_DEBUG_PROJECTION_FOLD=1` or `TS_DRP_DEBUG_BLUEPRINT_PERSISTENT=1`) compares it with a full
+ * recomputation.
+ */
+interface WindowAccount {
+	total: number;
+	readonly charges: Map<string, number>;
+	readonly identities: Set<string>;
+}
+function accountOf(messages: readonly ShippingChatMessage[]): WindowAccount {
+	const account: WindowAccount = { total: 0, charges: new Map(), identities: new Set() };
+	for (const message of messages) {
+		const bytes = windowSize(message);
+		account.total += bytes;
+		account.charges.set(message.author, (account.charges.get(message.author) ?? 0) + bytes);
+		account.identities.add(identityOf(message));
+	}
+	return account;
+}
+function cloneAccount(account: WindowAccount): WindowAccount {
+	return { total: account.total, charges: new Map(account.charges), identities: account.identities };
+}
+function checkAccount(messages: readonly ShippingChatMessage[], account: WindowAccount, owned: boolean): void {
+	if (!debugFull()) return;
 	let total = 0;
+	const charges = new Map<string, number>();
 	for (const message of messages) {
 		const bytes = recordBytes(message);
 		total += bytes;
 		charges.set(message.author, (charges.get(message.author) ?? 0) + bytes);
 	}
-	while (total > capacity.windowBytes) {
-		let index = messages.findIndex((message) => !guarantees.has(message.author));
+	// The account holds exactly the window's authors (an author whose rows all left is dropped, so the account never
+	// grows with the room's history), and the committed account exactly the window's identities.
+	if (
+		total !== account.total ||
+		charges.size !== account.charges.size ||
+		[...charges].some(([author, bytes]) => account.charges.get(author) !== bytes) ||
+		(owned &&
+			(account.identities.size !== messages.length ||
+				messages.some((message) => !account.identities.has(identityOf(message)))))
+	)
+		throw new Error("Chat shares admission account diverged from the window");
+}
+
+/**
+ * The reducer's reclaim rule, mirrored for the admission policy's own view of the window (the
+ * joined-state check only). The compiled reducer remains the only owner of the replicated state.
+ * The account carries the window's charges, so a step reads only the messages it removes (and scans
+ * for the oldest departed or surplus message only while the window is over budget).
+ * @param messages - The window, mutated in place.
+ * @param capacity - The rows in force.
+ * @param account - The window's account, moved in place.
+ * @param owned - Whether `account.identities` may be changed (the committed account), or is shared.
+ */
+function reclaim(
+	messages: ShippingChatMessage[],
+	capacity: ShippingChatShares,
+	account: WindowAccount,
+	owned: boolean
+): void {
+	const guarantees = new Map(capacity.allocations.map(([author, guarantee]) => [author, guarantee]));
+	while (account.total > capacity.windowBytes) {
+		let holders = 0;
+		for (const [author] of capacity.allocations) holders += account.charges.get(author) ?? 0;
+		let index = account.total > holders ? messages.findIndex((message) => !guarantees.has(message.author)) : -1;
 		if (index < 0)
 			index = messages.findIndex(
-				(message) => (charges.get(message.author) ?? 0) > (guarantees.get(message.author) ?? 0)
+				(message) => (account.charges.get(message.author) ?? 0) > (guarantees.get(message.author) ?? 0)
 			);
 		if (index < 0) throw new TypeError("Chat shares window cannot fit");
 		const [removed] = messages.splice(index, 1) as [ShippingChatMessage];
-		const bytes = recordBytes(removed);
-		total -= bytes;
-		charges.set(removed.author, (charges.get(removed.author) ?? 0) - bytes);
+		const bytes = windowSize(removed);
+		account.total -= bytes;
+		const left = (account.charges.get(removed.author) ?? 0) - bytes;
+		if (left === 0) account.charges.delete(removed.author);
+		else account.charges.set(removed.author, left);
+		if (owned) account.identities.delete(identityOf(removed));
 	}
 }
 function applyMessage(
 	messages: ShippingChatMessage[],
 	capacity: ShippingChatShares,
-	message: ShippingChatMessage
+	message: ShippingChatMessage,
+	account: WindowAccount,
+	owned: boolean,
+	maybeHeld: boolean
 ): void {
-	const held = messages.findIndex((row) => identityOf(row) === identityOf(message));
+	// Only an identity the window may hold (the account's, or one this reservation placed) is looked up.
+	const held = maybeHeld ? messages.findIndex((row) => identityOf(row) === identityOf(message)) : -1;
 	if (held >= 0) {
 		messages.push(...messages.splice(held, 1));
 		return;
 	}
 	messages.push(message);
-	reclaim(messages, capacity);
+	const bytes = windowSize(message);
+	account.total += bytes;
+	account.charges.set(message.author, (account.charges.get(message.author) ?? 0) + bytes);
+	if (owned) account.identities.add(identityOf(message));
+	reclaim(messages, capacity, account, owned);
 }
 
 /**
- * A state of the given version over a window and share record (version 6 with its charges recomputed), for the
+ * A state of the given version over a window and share record (version 6 with the account's charges), for the
  * admission policy's joined-state check.
  * @param version - The room's state version.
  * @param messages - The window.
  * @param capacity - The rows in force.
+ * @param account - The window's account.
  * @returns The state record.
  */
 function sharesState(
 	version: ShippingChatSharesStateVersion,
 	messages: readonly ShippingChatMessage[],
-	capacity: ShippingChatShares
+	capacity: ShippingChatShares,
+	account: WindowAccount
 ): ShippingChatSharesState {
 	if (version === 5) return { version, messages, capacity };
-	const holders = holderIndex(capacity);
-	const byHolder = capacity.allocations.map(() => 0);
-	let total = 0;
-	for (const message of messages) {
-		const bytes = recordBytes(message);
-		total += bytes;
-		const holder = holders.get(message.author);
-		if (holder !== undefined) byHolder[holder] = (byHolder[holder] ?? 0) + bytes;
-	}
-	return { version, messages, capacity, charges: { total, byHolder } };
+	const byHolder = capacity.allocations.map(([author]) => account.charges.get(author) ?? 0);
+	return { version, messages, capacity, charges: { total: account.total, byHolder } };
 }
 
 interface EpochEntry {
@@ -965,12 +1030,37 @@ export function createShippingChatSharesAdmissionPolicy(
 	};
 	let capacity = base.capacity;
 	let updated = false;
-	// The authenticated base window's identities (conflicts and exact retries).
-	let held = new Map(base.messages.map((message) => [identityOf(message), encodeCanonical(message)]));
-	// This policy's view of the window after committed work (the joined-state check only).
+	// The authenticated base window's messages by identity (conflicts and exact retries; bytes encoded on a match).
+	let held = new Map(base.messages.map((message) => [identityOf(message), message]));
+	const heldBytes = (key: string): Uint8Array | undefined => {
+		const message = held.get(key);
+		return message === undefined ? undefined : encodeCanonical(message);
+	};
+	// This policy's view of the window after committed work (the joined-state check only), and its account (row 183
+	// amendment, admission): every reservation's joined window is the account plus its own steps.
 	let window = [...base.messages];
-	// Every identity reserved in this checkpoint, pending or committed.
+	let account = accountOf(window);
+	// Every identity reserved in this checkpoint, pending or committed, and each author's checkpoint charge: the bytes
+	// of its entries, moved when an entry is created or removed (row 183 amendment, admission), so the allowance check
+	// reads one number instead of every reservation made so far in the checkpoint.
 	const entries = new Map<string, EpochEntry>();
+	const checkpointCharges = new Map<string, number>();
+	const charge = (author: string, bytes: number): void => {
+		const next = (checkpointCharges.get(author) ?? 0) + bytes;
+		if (next === 0) checkpointCharges.delete(author);
+		else checkpointCharges.set(author, next);
+	};
+	const checkCharges = (): void => {
+		if (!debugFull()) return;
+		const full = new Map<string, number>();
+		for (const entry of entries.values())
+			full.set(entry.message.author, (full.get(entry.message.author) ?? 0) + entry.bytes.byteLength);
+		if (
+			full.size !== checkpointCharges.size ||
+			[...full].some(([author, bytes]) => checkpointCharges.get(author) !== bytes)
+		)
+			throw new Error("Chat shares checkpoint charges diverged from the checkpoint's entries");
+	};
 	const fresh = (commit: () => void, release: () => void = () => undefined): V3OperationAdmissionReservation =>
 		Object.freeze({
 			kind: "fresh",
@@ -986,7 +1076,7 @@ export function createShippingChatSharesAdmissionPolicy(
 			context?: Readonly<{ author: string }>
 		): V3OperationAdmissionReservation {
 			try {
-				encodeCanonical(operation, OPERATION_LIMITS);
+				canonicalWidth(operation, OPERATION_LIMITS);
 				if (operation.action === "causalJoin") {
 					if (operation.capacity !== undefined && !sameValue(operation.capacity, capacity)) return rejected();
 					return fresh(() => undefined);
@@ -1005,7 +1095,7 @@ export function createShippingChatSharesAdmissionPolicy(
 							closedPostimage !== undefined &&
 							sameValue(inherited.capacity, closedPostimage.capacity) &&
 							inherited.messages.every((message) => {
-								const retained = held.get(identityOf(message));
+								const retained = heldBytes(identityOf(message));
 								return retained !== undefined && compareBytes(retained, encodeCanonical(message)) === 0;
 							});
 						return exactClosedInheritance ? fresh(() => undefined) : rejected();
@@ -1016,7 +1106,8 @@ export function createShippingChatSharesAdmissionPolicy(
 							if (released) throw new TypeError("Chat shares inheritance was released");
 							capacity = inherited.capacity;
 							window = [...inherited.messages];
-							held = new Map(inherited.messages.map((message) => [identityOf(message), encodeCanonical(message)]));
+							held = new Map(inherited.messages.map((message) => [identityOf(message), message]));
+							account = accountOf(window);
 						},
 						() => {
 							released = true;
@@ -1056,7 +1147,7 @@ export function createShippingChatSharesAdmissionPolicy(
 						}),
 						key = identityOf(message),
 						bytes = encodeCanonical(message),
-						prior = planned.get(key)?.bytes ?? entries.get(key)?.bytes ?? held.get(key);
+						prior = planned.get(key)?.bytes ?? entries.get(key)?.bytes ?? heldBytes(key);
 					if (prior !== undefined && compareBytes(prior, bytes) !== 0) return Object.freeze({ kind: "conflict" });
 					planned.set(key, { message, bytes });
 					steps.push({ kind: "message", message });
@@ -1066,28 +1157,49 @@ export function createShippingChatSharesAdmissionPolicy(
 					const since = holders.get(author);
 					if (since === undefined || since > input.epoch) return rejected("capacity");
 					// This checkpoint's charge: every distinct identity of this author reserved in the
-					// checkpoint (pending or committed), exact retries of window messages included.
-					let charge = 0;
-					for (const entry of entries.values()) if (entry.message.author === author) charge += entry.bytes.byteLength;
-					for (const [key, value] of planned) if (!entries.has(key)) charge += value.bytes.byteLength;
-					if (charge > allowance) return rejected("capacity");
+					// checkpoint (pending or committed), exact retries of window messages included. The
+					// carried charge holds the entries' part; the reservation adds its identities new to it.
+					checkCharges();
+					let used = checkpointCharges.get(author) ?? 0;
+					for (const [key, value] of planned) if (!entries.has(key)) used += value.bytes.byteLength;
+					if (used > allowance) return rejected("capacity");
 				}
 				// The joined window (committed work plus this reservation) passes the state check under
-				// LIMITS before anything is admitted.
+				// LIMITS before anything is admitted. It is the account plus this reservation's steps; for a
+				// v6 room with the rows unchanged, the capture continuation checks only the new rows (the
+				// committed window's messages are proved nodes), else the full capture decides.
 				const joined = [...window];
+				const joinedAccount = cloneAccount(account);
+				const placed = new Set<string>();
 				let joinedCapacity = capacity;
 				for (const step of steps) {
 					if (step.kind === "update") {
 						joinedCapacity = step.capacity;
-						reclaim(joined, joinedCapacity);
-					} else applyMessage(joined, joinedCapacity, step.message);
+						reclaim(joined, joinedCapacity, joinedAccount, false);
+					} else {
+						const key = identityOf(step.message);
+						applyMessage(
+							joined,
+							joinedCapacity,
+							step.message,
+							joinedAccount,
+							false,
+							account.identities.has(key) || placed.has(key)
+						);
+						placed.add(key);
+					}
 				}
-				captureShippingChatSharesState(sharesState(version, joined, joinedCapacity), version);
+				checkAccount(joined, joinedAccount, false);
+				const joinedState = sharesState(version, joined, joinedCapacity, joinedAccount);
+				if (version === 6 && joinedCapacity === capacity)
+					continueShippingChatSharesCapture({ messages: window, capacity }, joinedState);
+				else captureShippingChatSharesState(joinedState, version);
 				const owned = [...planned].map(([key, value]) => {
 					let entry = entries.get(key);
 					if (entry === undefined) {
 						entry = { message: value.message, bytes: value.bytes, committed: false, owners: 0 };
 						entries.set(key, entry);
+						charge(entry.message.author, entry.bytes.byteLength);
 					}
 					entry.owners++;
 					return [key, entry] as const;
@@ -1101,17 +1213,30 @@ export function createShippingChatSharesAdmissionPolicy(
 							if (step.kind === "update") {
 								capacity = step.capacity;
 								updated = true;
-								reclaim(window, capacity);
-							} else applyMessage(window, capacity, step.message);
+								reclaim(window, capacity, account, true);
+							} else
+								applyMessage(
+									window,
+									capacity,
+									step.message,
+									account,
+									true,
+									account.identities.has(identityOf(step.message))
+								);
 						}
+						checkAccount(window, account, true);
 					},
 					() => {
 						if (released) return;
 						released = true;
 						for (const [key, entry] of owned) {
 							entry.owners--;
-							if (!entry.committed && entry.owners === 0) entries.delete(key);
+							if (!entry.committed && entry.owners === 0) {
+								entries.delete(key);
+								charge(entry.message.author, -entry.bytes.byteLength);
+							}
 						}
+						checkCharges();
 					}
 				);
 			} catch {
@@ -1198,7 +1323,12 @@ export async function createShippingChatSharesApplication(
 					// A projection this format made carries its charges; any other is recomputed by the capture.
 					charges:
 						projection.charges ??
-						sharesState(6, projection.messages, projection.capacity as ShippingChatShares).charges,
+						sharesState(
+							6,
+							projection.messages,
+							projection.capacity as ShippingChatShares,
+							accountOf(projection.messages)
+						).charges,
 				}
 			: { version, messages: projection.messages, capacity: projection.capacity as ShippingChatShares };
 	const admission = prepareBlueprintAdmission({

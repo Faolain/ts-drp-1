@@ -1,5 +1,6 @@
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { withAuthoredGenesisSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CompactMerkleAccumulator } from "@ts-drp/compaction";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
@@ -714,7 +715,12 @@ export interface V3RoomTransport {
 	 * requesting peer's summary says that peer holds (`held`; false asks that peer back).
 	 */
 	setRetainedSummary?(
-		provider: Readonly<{ read(): V3RetainedSummary | undefined; held(summary: V3RetainedSummary): boolean }>
+		provider: Readonly<{
+			read(): V3RetainedSummary | undefined;
+			held(summary: V3RetainedSummary): boolean;
+			/** Decision row 264: no received row still waits in this room's ingress (its durable admission included). */
+			settled?(): boolean;
+		}>
 	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
@@ -3165,8 +3171,8 @@ function migrationActivationOperation(
 		digestFields.some(
 			(field) => typeof decision[field] !== "string" || !/^[0-9a-f]{64}$/u.test(decision[field] as string)
 		) ||
-		encodeCanonical(decision).byteLength > 49_152 ||
-		encodeCanonical(operation).byteLength > 65_536
+		canonicalWidth(decision) > 49_152 ||
+		canonicalWidth(operation) > 65_536
 	) {
 		return undefined;
 	}
@@ -3293,7 +3299,7 @@ function validMigrationRecordOperation(
 			migrationTargetObjectId(sourceObjectId, nonce) === targetObjectId &&
 			record.sourceAnchorDigest !== record.targetAnchorDigest &&
 			record.applicationStateDigest === digest("ts-drp/v3-room-migration-state/v1", stateBytes) &&
-			encodeCanonical(record).byteLength <= 49_152
+			canonicalWidth(record) <= 49_152
 		);
 	} catch {
 		return false;
@@ -3451,7 +3457,7 @@ function createRoomOperationAdmissionPolicy(
 			if (additions === undefined) return Object.freeze({ kind: "rejected" as const });
 			let additionBytes = 0;
 			try {
-				additionBytes = additions.reduce((sum, op) => sum + encodeCanonical(op).byteLength, 0);
+				additionBytes = additions.reduce((sum, op) => sum + canonicalWidth(op), 0);
 			} catch {
 				return Object.freeze({ kind: "rejected" as const });
 			}
@@ -3542,7 +3548,7 @@ function createRoomOperationAdmissionPolicy(
 							input.author !== authority.creatorAuthor &&
 							authenticated?.author === input.author &&
 							prefix.every((entry) => entry.operation.action === "$drp.author-fence.v1") &&
-							sameBytes(encodeCanonical(operation), encodeCanonical(input.application.bootstrapOperation));
+							canonicalValuesEqual(operation, input.application.bootstrapOperation);
 						const creatorBootstrap =
 							authenticated?.author === authority.creatorAuthor &&
 							operation.action === input.application.bootstrapOperation.action &&
@@ -3552,7 +3558,7 @@ function createRoomOperationAdmissionPolicy(
 									entry.operation.action === "$drp.author-fence.v1" ||
 									(entry.author === input.author &&
 										input.author !== authority.creatorAuthor &&
-										sameBytes(encodeCanonical(entry.operation), encodeCanonical(input.application.bootstrapOperation)))
+										canonicalValuesEqual(entry.operation, input.application.bootstrapOperation))
 							);
 						imports.push(...additions);
 						importBytes += additionBytes;
@@ -3769,7 +3775,7 @@ function localSettlementPolicy(
 					(operation) =>
 						migration.containsInheritedOperation?.(operation, state, { sourceAuthor: context.sourceAuthor }) === true ||
 						prepared.importOperations.some((imported) =>
-							sameBytes(encodeCanonical(imported), encodeCanonical(operation))
+							canonicalValuesEqual(imported, operation)
 						)
 				);
 				if (membership.length === 0 || membership.some((value) => !value)) {
@@ -3810,7 +3816,7 @@ function localSettlementPolicy(
 					const first = transform === undefined ? undefined : detachedRoomOperation(transform(operation));
 					const second = transform === undefined ? undefined : detachedRoomOperation(transform(operation));
 					if (first === undefined || second === undefined ||
-						!sameBytes(encodeCanonical(first), encodeCanonical(second)) ||
+						!canonicalValuesEqual(first, second) ||
 						Reflect.get(first, "action") !== action || identityFor(first) !== identity)
 						throw new TypeError("v3 room displaced transform is unstable");
 					candidate = first;
@@ -6425,7 +6431,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					key === "version"
 				)
 					return true;
-				return sameBytes(encodeCanonical(record[key]), encodeCanonical(decision[key]));
+				return canonicalValuesEqual(record[key], decision[key]);
 			})
 		) {
 			throw new TypeError("v3 room retained migration prefix differs");
@@ -6821,6 +6827,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		openedTransport.setRetainedSummary?.({
 			read: () => (closed || activeHandle === undefined ? undefined : readV3RetainedSummary(activeHandle)),
 			held: (summary) => closed || activeHandle === undefined || v3RetainedSummaryHeld(activeHandle, summary),
+			// Decision row 264: an ingress job settles only after its durable admission, so a settled plane's summary
+			// includes every row this room received.
+			settled: () => closed || activeHandle === undefined || v3PlaneIngressSettled(activeHandle),
 		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
@@ -8377,20 +8386,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (left.replacementProgress === undefined || right.replacementProgress === undefined) {
 			return left.replacementProgress === right.replacementProgress;
 		}
-		return sameBytes(encodeCanonical(left.replacementProgress), encodeCanonical(right.replacementProgress));
+		return canonicalValuesEqual(left.replacementProgress, right.replacementProgress);
 	};
 	const sameSettlementEntry = (left: RoomSettlementPlanEntry, right: RoomSettlementPlanEntry): boolean =>
 		left.sourceObjectId === right.sourceObjectId &&
 		left.sourceSequence === right.sourceSequence &&
 		left.disposition === right.disposition &&
 		left.replacementSequence === right.replacementSequence &&
-		sameBytes(encodeCanonical(left.sourceContextDigest ?? null), encodeCanonical(right.sourceContextDigest ?? null)) &&
-		sameBytes(encodeCanonical(left.sourceResolutionDigest ?? null), encodeCanonical(right.sourceResolutionDigest ?? null)) &&
+		canonicalValuesEqual(left.sourceContextDigest ?? null, right.sourceContextDigest ?? null) &&
+		canonicalValuesEqual(left.sourceResolutionDigest ?? null, right.sourceResolutionDigest ?? null) &&
 		left.sourceResolutionKind === right.sourceResolutionKind &&
 		left.sourceResolutionScope === right.sourceResolutionScope &&
-		sameBytes(encodeCanonical(left.handedBack ?? null), encodeCanonical(right.handedBack ?? null)) &&
-		sameBytes(encodeCanonical(left.transformRefusal ?? null), encodeCanonical(right.transformRefusal ?? null)) &&
-		sameBytes(encodeCanonical(left.inheritance ?? null), encodeCanonical(right.inheritance ?? null)) &&
+		canonicalValuesEqual(left.handedBack ?? null, right.handedBack ?? null) &&
+		canonicalValuesEqual(left.transformRefusal ?? null, right.transformRefusal ?? null) &&
+		canonicalValuesEqual(left.inheritance ?? null, right.inheritance ?? null) &&
 		sameReplacementProgress(left, right) &&
 		sameBytes(left.sourceDigest, right.sourceDigest);
 	const settlementDisposition = (
@@ -8474,7 +8483,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					(prior.disposition !== disposition &&
 						!(expired && disposition === "expire" && prior.replacementSequence === null &&
 							prior.replacementProgress === undefined && prior.transformRefusal === undefined)) ||
-					!sameBytes(encodeCanonical(prior.inheritance ?? null), encodeCanonical(inheritance ?? null)))
+					!canonicalValuesEqual(prior.inheritance ?? null, inheritance ?? null))
 			) {
 				throw new TypeError("v3 room settlement plan source differs");
 			}
@@ -8528,8 +8537,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const unchanged =
 				current !== null &&
 				current.fenceSequence === fenceSequence &&
-				sameBytes(encodeCanonical(current.handBacks ?? null), encodeCanonical(selectedHandBacks ?? null)) &&
-				sameBytes(encodeCanonical(current.reissueOrigins ?? null), encodeCanonical(selectedOrigins ?? null)) &&
+				canonicalValuesEqual(current.handBacks ?? null, selectedHandBacks ?? null) &&
+				canonicalValuesEqual(current.reissueOrigins ?? null, selectedOrigins ?? null) &&
 				current.entries.length === entries.length &&
 				current.entries.every((entry, index) => {
 					const candidate = entries[index];
@@ -8969,7 +8978,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			before === undefined ||
 			before.replacementSequence !== null ||
 			entry.disposition !== before.disposition ||
-			!sameBytes(encodeCanonical(entry.transformRefusal ?? null), encodeCanonical(before.transformRefusal ?? null)) ||
+			!canonicalValuesEqual(entry.transformRefusal ?? null, before.transformRefusal ?? null) ||
 			!sameBytes(entry.sourceDigest, before.sourceDigest) ||
 			plan.entries.some(
 				(row, index) =>
@@ -8995,7 +9004,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			(previous.chunks.at(-1)?.throughIntent ?? 0) === effect.fromIntent &&
 			progress.chunks
 				.slice(0, -1)
-				.every((row, index) => sameBytes(encodeCanonical(row), encodeCanonical(previous.chunks[index]))) &&
+				.every((row, index) => canonicalValuesEqual(row, previous.chunks[index])) &&
 			sameBytes(previous.intentDigest, effect.intentDigest) &&
 			sameBytes(progress.intentDigest, effect.intentDigest) &&
 			chunk?.replacementSequence === authorSequence &&
@@ -9257,7 +9266,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const unchangedLineage = await issuanceStore.readLineage(settlementScope);
 			if (
 				unchangedPlan === null ||
-				!sameBytes(encodeCanonical(unchangedPlan), encodeCanonical(prior)) ||
+				!canonicalValuesEqual(unchangedPlan, prior) ||
 				unchangedLineage.next !== lineage.next
 			)
 				break;
@@ -9286,7 +9295,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			const observed = await issuanceStore.readSettlementPlan(settlementScope);
 			const linked = readSettlementEffect(prior, observed, lineage.next, effect, source?.sourceObjectId);
-			const unchanged = observed !== null && sameBytes(encodeCanonical(observed), encodeCanonical(prior));
+			const unchanged = observed !== null && canonicalValuesEqual(observed, prior);
 			if (!mayRecover || (!linked && !(signed && unchanged))) {
 				throw new TypeError(
 					`v3 room settlement issue failed: ${issued.kind}${"detail" in issued ? `: ${issued.detail}` : ""}`,
@@ -9309,7 +9318,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (
 					recoveredSource === undefined ||
 					recoveredSource.vertexDigest !== source.vertexDigest ||
-					!sameBytes(encodeCanonical(recoveredSource.intents), encodeCanonical(source.intents))
+					!canonicalValuesEqual(recoveredSource.intents, source.intents)
 				)
 					throw new TypeError("v3 room replacement recovery source differs");
 				if (
@@ -9554,7 +9563,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					selected === undefined ||
 					original === undefined ||
 					original.vertexDigest !== selected.vertexDigest ||
-					!sameBytes(encodeCanonical(original.intents), encodeCanonical(selected.intents))
+					!canonicalValuesEqual(original.intents, selected.intents)
 				)
 					throw new TypeError("v3 room replacement recovery source differs");
 				if (
@@ -9985,13 +9994,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								census.activeUnsettled.sourceSequence !== entry.sourceSequence ||
 								!sameBytes(census.activeUnsettled.sourceDigest, entry.sourceDigest) ||
 								actualPlan === undefined ||
-								!sameBytes(encodeCanonical(actualPlan), encodeCanonical(plan))
+								!canonicalValuesEqual(actualPlan, plan)
 							)
 								throw new TypeError("active settlement source/progress currency is stale");
 							await floorView.check();
 							if (roomHeadAuthority === undefined) throw new TypeError("active settlement room-head authority absent");
 							const after = await readRoomHeadAuthority(roomHeadAuthority, roomHeadScope);
-							if (!sameBytes(encodeCanonical(before), encodeCanonical(after)))
+							if (!canonicalValuesEqual(before, after))
 								throw new TypeError("active settlement floor changed");
 						});
 					} catch (error) {
@@ -10244,7 +10253,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (
 					first === undefined ||
 					second === undefined ||
-					!sameBytes(encodeCanonical(first), encodeCanonical(second)) ||
+					!canonicalValuesEqual(first, second) ||
 					Reflect.get(first, "action") !== action ||
 					input.application.displacedOperationIdentity(first) !== identity
 				) {
@@ -10516,7 +10525,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					}
 					return detached;
 				});
-				if (encodeCanonical(detachedImports).byteLength > 4_194_304) {
+				if (canonicalWidth(detachedImports) > 4_194_304) {
 					throw new TypeError("v3 room migration imports are unbounded");
 				}
 				return Object.freeze({
@@ -10543,7 +10552,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					new INTRINSIC_UINT8_ARRAY(exactSourceState),
 				]) as V3RoomMigrationProjection
 			);
-			if (!sameBytes(encodeCanonical(firstProjection), encodeCanonical(secondProjection))) {
+			if (!canonicalValuesEqual(firstProjection, secondProjection)) {
 				throw new TypeError("v3 room migration projection is unstable");
 			}
 			const currentSourceState = normalizeApplicationStateBytes(
@@ -10612,7 +10621,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					existingImports.length > firstProjection.importOperations.length ||
 					existingImports.some(
 						(row, index) =>
-							!sameBytes(encodeCanonical(row.operation), encodeCanonical(firstProjection.importOperations[index]))
+							!canonicalValuesEqual(row.operation, firstProjection.importOperations[index])
 					)
 				)
 					throw new TypeError("v3 room migration retained import prefix differs");
@@ -10624,7 +10633,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				const acceptedImportOperations = targetAccepted
 					.filter(({ operation }) => input.application.batchableOperationActions.includes(operation.action as string))
 					.map(({ operation }) => operation);
-				if (!sameBytes(encodeCanonical(acceptedImportOperations), encodeCanonical(firstProjection.importOperations))) {
+				if (!canonicalValuesEqual(acceptedImportOperations, firstProjection.importOperations)) {
 					throw new TypeError("v3 room migration target projection differs");
 				}
 				const exactTargetState = normalizeApplicationStateBytes(
@@ -10680,7 +10689,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (
 					priorRecords.length > 1 ||
 					(priorRecords.length === 1 &&
-						!sameBytes(encodeCanonical(priorRecords[0]?.operation), encodeCanonical(recordOperation)))
+						!canonicalValuesEqual(priorRecords[0]?.operation, recordOperation))
 				)
 					throw new TypeError("v3 room migration retained record differs");
 				if (priorRecords.length === 0) await openedTarget.issue(recordOperation);

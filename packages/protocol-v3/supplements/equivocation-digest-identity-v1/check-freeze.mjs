@@ -141,9 +141,10 @@ function validateWorkflow(source) {
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
 		`CHECKER: ${checkerPath}`,
 		`POLICY: ${policyPath}`,
-		'git show "$BASE_SHA:$CHECKER"',
-		'node "$RUNNER_TEMP/check-equivocation-digest-identity-freeze.mjs" "$BASE_SHA"',
-		`node ${checkerPath} "$BASE_SHA"`,
+		// Decision row 268: the governed freeze policy is the change control; this checker validates the head.
+		"GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-digest-identity.json",
+		'node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA"',
+		'node "$CHECKER"\n',
 	]) {
 		if (!source.includes(fragment)) fail(`workflow omits required structure: ${fragment}`);
 	}
@@ -152,6 +153,7 @@ function validateWorkflow(source) {
 		/\bcontinue-on-error\b/u,
 		/^\s*permissions:\s*write-all\s*$/mu,
 		/^\s+[A-Za-z-]+:\s+write\s*$/mu,
+		/RUNNER_TEMP/u,
 	]) {
 		if (forbidden.test(source)) fail(`workflow contains forbidden structure: ${forbidden}`);
 	}

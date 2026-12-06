@@ -23,6 +23,11 @@
 			"types": "./dist/src/index.d.ts",
 			"import": "./dist/src/index.js"
 		},
+		"./durable-worker": {
+			"types": "./dist/src/internal/durable-host/worker.d.ts",
+			"import": "./dist/src/internal/durable-host/worker.js",
+			"default": "./dist/src/internal/durable-host/worker.js"
+		},
 		"./issuance": {
 			"types": "./dist/src/issuance.d.ts",
 			"import": "./dist/src/issuance.js"

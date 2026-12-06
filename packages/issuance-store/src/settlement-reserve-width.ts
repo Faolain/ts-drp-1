@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { canonicalEmptyRecordWidth, canonicalKeyWidth } from "./canonical-key-width.js";
 
@@ -73,9 +73,9 @@ export function settlementReserveRowWidths(
 	if (typeof author !== "string" || typeof objectId !== "string") return undefined;
 	const scopePart =
 		canonicalKeyWidth("author") +
-		encodeCanonical(author).byteLength +
+		canonicalWidth(author) +
 		canonicalKeyWidth("objectId") +
-		encodeCanonical(objectId).byteLength +
+		canonicalWidth(objectId) +
 		canonicalKeyWidth("authorSequence");
 	const rowPart = scopePart + canonicalKeyWidth("canonicalPreimageBytes") + canonicalKeyWidth("digest");
 	const unsignedBase = recordHeaderWidth(UNSIGNED_ROW_KEYS.size) + rowPart;
@@ -85,7 +85,7 @@ export function settlementReserveRowWidths(
 		scopePart +
 		canonicalKeyWidth("digest") +
 		canonicalKeyWidth("publishState") +
-		(publishedWidth ??= encodeCanonical("published").byteLength);
+		(publishedWidth ??= canonicalWidth("published"));
 	return (row) => {
 		const keys = Object.keys(row);
 		const signed = keys.length === SIGNED_ROW_KEYS.size;

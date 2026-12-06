@@ -37,7 +37,7 @@ import {
 } from "./fixtures/phase-2h-a-registry.js";
 
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "../../..");
-const CURRENT_PLAYWRIGHT_VERSION = "1.62.1";
+const CURRENT_PLAYWRIGHT_VERSION = "1.65.2";
 const HISTORICAL_PLAYWRIGHT_VERSION = "1.61.1";
 const CONTROL_BROWSER_VERSIONS = Object.freeze({
 	chromium: "control-browser-1",
@@ -45,9 +45,9 @@ const CONTROL_BROWSER_VERSIONS = Object.freeze({
 	webkit: "control-browser-1",
 } as const);
 const CURRENT_BROWSER_VERSIONS = Object.freeze({
-	chromium: "151.0.7922.34",
-	firefox: "153.0",
-	webkit: "26.5",
+	chromium: "159.0.8154.6",
+	firefox: "159.0",
+	webkit: "27.2",
 } as const);
 
 interface VersionExpectation extends Phase2hRecordExpectation {
@@ -443,7 +443,7 @@ describe("Phase 2h invocation-owned Playwright version requalification RED", () 
 		[
 			"range",
 			(input: GraphInput): void => {
-				input.rootPin = "^1.62.1";
+				input.rootPin = "^1.65.2";
 			},
 		],
 		[
@@ -548,7 +548,7 @@ describe("Phase 2h invocation-owned Playwright version requalification RED", () 
 	it.each([
 		["matching", CURRENT_PLAYWRIGHT_VERSION, false],
 		["absent", undefined, true],
-		["malformed", "^1.62.1", true],
+		["malformed", "^1.65.2", true],
 		["forged", HISTORICAL_PLAYWRIGHT_VERSION, true],
 	] as const)("uses environment only as a mandatory child comparand: %s", (_label, transported, shouldThrow) => {
 		const environment: NodeJS.ProcessEnv = {};

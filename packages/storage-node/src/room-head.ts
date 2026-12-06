@@ -1,4 +1,5 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
 	captureRoomHead,
@@ -408,7 +409,7 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 					state: image.state,
 					control: image.control,
 					imageDigest: roomHeadImageDigest(image),
-					metadataBytes: encodeCanonical(image, ROOM_HEAD_IMAGE_LIMITS).byteLength,
+					metadataBytes: canonicalWidth(image, ROOM_HEAD_IMAGE_LIMITS),
 				});
 				retirementMemo = { revision, objectId: scope.objectId, pinned: scope.pinnedGenesisAnchorDigest, value };
 				return value;
@@ -472,7 +473,7 @@ export function createNodeRoomHeadAuthority(options: NodeRoomHeadOptions, sessio
 				state: original.state,
 				control: original.control,
 				imageDigest: roomHeadImageDigest(original),
-				metadataBytes: encodeCanonical(original, ROOM_HEAD_IMAGE_LIMITS).byteLength,
+				metadataBytes: canonicalWidth(original, ROOM_HEAD_IMAGE_LIMITS),
 				prepareFence: (value: RoomHeadFenceCommitment) => change("prepare", value),
 				abortPrepared: (value: RoomHeadFenceCommitment) => change("abort", value),
 				commitPrepared: (value: RoomHeadFenceCommitment) => change("commit", value),

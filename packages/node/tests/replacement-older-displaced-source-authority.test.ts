@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { describe, expect, it } from "vitest";
 
 // fix/browser-rollover-member-stall, blocker (c) of rule R (replacement retarget).
@@ -56,6 +57,8 @@ const context = {
 	ArrayIsArray: Array.isArray,
 	NumberIsSafeInteger: Number.isSafeInteger,
 	encodeCanonical,
+	canonicalWidth,
+	canonicalValuesEqual,
 	decodeCanonical,
 	hashDomain,
 	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0,

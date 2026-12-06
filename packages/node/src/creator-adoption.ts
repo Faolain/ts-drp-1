@@ -1,5 +1,6 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import { type CloseSetHistoryCommitment, CompactMerkleAccumulator } from "@ts-drp/compaction";
 import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
@@ -967,7 +968,7 @@ async function recoverCreatorArchiveCloseExport(
 			(nominee != null && (nominee.epoch !== original.successorTrust.currentEpoch ||
 				nominee.generationId !== original.generation.generationId || nominee.baseExpectedHead.kind !== "present" ||
 				!sameHead(nominee.baseExpectedHead, original.actualHead) || nominee.closureDigest !== original.generation.closureDigest ||
-				compareBytes(encodeCanonical(nominee.permittedReferences), encodeCanonical(original.generation.closure)) !== 0 ||
+				!canonicalValuesEqual(nominee.permittedReferences, original.generation.closure) ||
 				!recordDigest.ok || nominee.recordDigest !== recordDigest.value)))
 			throw new TypeError("archive Complete recovery native floor/nominee differs from the original certified intent");
 		return control;
@@ -982,7 +983,7 @@ async function recoverCreatorArchiveCloseExport(
 		await readCreatorSuccessorExportMaterial(input, { generationId: original.generation.generationId,
 			expectedHead: original.actualHead, accounting, checkFloor, capture: value => { fresh = value; } });
 		if (fresh === undefined || compareBytes(fresh.nativeGenerationBytes, original.nativeGenerationBytes) !== 0 ||
-			compareBytes(encodeCanonical(fresh.generation), encodeCanonical(original.generation)) !== 0 ||
+			!canonicalValuesEqual(fresh.generation, original.generation) ||
 			fresh.nativeBlobs.length !== original.nativeBlobs.length || fresh.nativeBlobs.some(blob => {
 				const captured = original.nativeBlobs.find(value => sameRef(value.ref, blob.ref));
 				return captured === undefined || !sameBytes(captured.bytes, blob.bytes);
@@ -1032,7 +1033,7 @@ async function recoverCreatorArchiveCloseExport(
 	await withCreatorRecoveryCensus(input.store, input.objectId, async reader => {
 		const generation = reader.generations.find(row => row.generationId === original.generation.generationId);
 		if (reader.head.kind !== "present" || !sameHead(reader.head, original.selectedHead) || generation?.state !== "Adopted" ||
-			compareBytes(encodeCanonical({ ...original.generation, state: "Adopted" }), encodeCanonical(generation)) !== 0 ||
+			!canonicalValuesEqual({ ...original.generation, state: "Adopted" }, generation) ||
 			recoveryCensusClosure(reader, generation.closure) === undefined)
 			throw new TypeError("archive Complete recovery original published native intent differs");
 		for (const bytes of [encodeCanonical(reader.head), encodeCanonical(reader.generations),
@@ -1373,7 +1374,7 @@ async function runReceivedRecoveryTurnoverPassScoped(
 			catalog: input.catalog,
 			objectId: source.objectId, store: source.store, snapshotStore: input.snapshotStore,
 			liveJournalStore: source.liveJournalStore}, sealed.hold, input.requireClosedWorkflowCompletion === true,
-			input.settle === true);
+			input.settle === true, source.currentTrust);
 		state.retired.push(...sealed.readRetiredGenerations());
 	} catch (error) {retirementFailed = true; retirementPrimary = error; throw error;}
 	finally {await releaseCreatorRecoveryReader(lifetime, retirementFailed, retirementPrimary, "creator recipient retirement dependencies cleanup failed");}
@@ -2267,7 +2268,7 @@ export async function receiveCreatorSuccessorAdoption(
 				promotionSource = await acquireReceivedPromotion(receivedCloseSnapshot);
 				const freshIdentity = resolveCreatorForwardPromotion(promotionSource.promotion);
 				if (freshIdentity === undefined || promotionIdentityBeforeTurnover === undefined ||
-					!sameBytes(encodeCanonical(freshIdentity), encodeCanonical(promotionIdentityBeforeTurnover)))
+					!canonicalValuesEqual(freshIdentity, promotionIdentityBeforeTurnover))
 					throw new TypeError("creator received promotion changed during turnover");
 				facts = Object.freeze({ ...facts, promotion: Object.freeze({
 					verified: promotionSource.promotion, source: promotionSource,
@@ -4854,7 +4855,7 @@ async function restoreLocalClosedAdoption(
 				await checkNativeArchiveSource();
 				const fresh = await captureQ();
 				if (fresh === undefined || !sameHead(fresh.head, closed.head) ||
-					compareBytes(encodeCanonical(fresh.generation), encodeCanonical(closed.generation)) !== 0)
+					!canonicalValuesEqual(fresh.generation, closed.generation))
 					throw new TypeError("archive local Q changed before its exact native archive readback");
 			} });
 	}
@@ -4895,10 +4896,10 @@ async function restoreLocalClosedAdoption(
 		if (!alive) throw new TypeError("archive restored local close owner is released");
 		const fresh = await captureQ();
 		if (!alive || fresh === undefined || !sameHead(fresh.head, closed.head) ||
-			compareBytes(encodeCanonical(fresh.generation), encodeCanonical(closed.generation)) !== 0 ||
+			!canonicalValuesEqual(fresh.generation, closed.generation) ||
 			!sameBytes(fresh.historyBytes, closed.historyBytes) ||
 			!sameBytes(fresh.snapshot.exactCanonicalPayloadBytes, closed.snapshot.exactCanonicalPayloadBytes) ||
-			compareBytes(encodeCanonical(fresh.promotion?.historicalSnapshots ?? []), encodeCanonical(closed.promotion?.historicalSnapshots ?? [])) !== 0)
+			!canonicalValuesEqual(fresh.promotion?.historicalSnapshots ?? [], closed.promotion?.historicalSnapshots ?? []))
 			throw new TypeError("archive restored local close source, snapshot or protected history changed");
 	};
 	const facts: SealedAdoptionFacts = Object.freeze({ origin: "local-close", proofAccounting: accounting,

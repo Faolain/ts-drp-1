@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
@@ -267,7 +268,7 @@ async function image(
 			// structured-clone substrate limitation, not a JS preallocation proof.
 			if (
 				count >= 65_536 ||
-				logicalBytes + encodeCanonical([name, key, null], imageLimits).byteLength > LIMITS.maxUnionBytes
+				logicalBytes + canonicalWidth([name, key, null], imageLimits) > LIMITS.maxUnionBytes
 			)
 				throw new Error("SIGNING_IMAGE_FULL");
 			while (issued < keys.length && issued < index + SIGNING_VALUE_WINDOW) {
@@ -611,7 +612,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		const held = await this.#reads.acquire({ objectId });
 		try {
@@ -683,7 +684,7 @@ export class SigningRetirementOwner {
 			scope.signerId.includes("\0")
 		)
 			throw new TypeError("INVALID_SIGNING_SCOPE");
-		encodeCanonical(scope, controlLimits);
+		canonicalWidth(scope, controlLimits);
 		await held.check();
 		const result = await this.#reads.runRead(async () => {
 			const transaction = this.#reads.readTransaction(stores);
@@ -787,7 +788,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0") ||
 			(role !== "vote" && role !== "evidence")) throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		let group = this.#sharedGroup;
 		if (group === undefined) {
@@ -903,7 +904,7 @@ export class SigningRetirementOwner {
 		if (typeof copied.objectId !== "string" || copied.objectId.length === 0 || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
 		const objectId = copied.objectId;
-		encodeCanonical(objectId, controlLimits);
+		canonicalWidth(objectId, controlLimits);
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		const held = await this.#reads.acquire({ objectId });
 		let captured: Image;
@@ -1132,7 +1133,7 @@ export async function acquireBrowserRoomSigningRetirement(
 	if (typeof copied.objectId !== "string" || copied.objectId.length === 0 || copied.objectId.includes("\0"))
 		throw new TypeError("INVALID_SIGNING_ADDRESS");
 	const objectId = copied.objectId;
-	encodeCanonical(objectId, controlLimits);
+	canonicalWidth(objectId, controlLimits);
 	const { incarnation, captured } = await session.run(async (transaction) => {
 		let incarnation = expectedIncarnation;
 		if (incarnation === undefined) {
@@ -1212,7 +1213,7 @@ export async function acquireBrowserRoomSigningRetirement(
 				scope.signerId.includes("\0")
 			)
 				throw new TypeError("INVALID_SIGNING_SCOPE");
-			encodeCanonical(scope, controlLimits);
+			canonicalWidth(scope, controlLimits);
 			return Object.freeze(
 				await session.run(async (transaction) => {
 					const refusal = await signingMutationRefusal(transaction, objectId, scope.epoch as number, incarnation);
@@ -1502,7 +1503,7 @@ export function browserRoomSigningRetentionSection(databaseName: string, store?:
 								if (cause instanceof RoomRetentionRefusal) throw cause;
 								return retentionStale("signing:transition");
 							}
-							const width = encodeCanonical(["storageMeta", row.key, row], controlLimits).byteLength;
+							const width = canonicalWidth(["storageMeta", row.key, row], controlLimits);
 							if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes)
 								throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
 							return Object.freeze({

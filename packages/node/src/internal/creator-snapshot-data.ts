@@ -1,6 +1,6 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import type { CloseSetHistoryCommitment } from "@ts-drp/compaction";
 import type { PromotionSource } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
@@ -498,7 +498,7 @@ export function creatorPromotedSnapshotProjectionMatches(
 			projection.historyRoot === anchor.historyRoot &&
 			projection.historySize === anchor.historySize &&
 			projection.archiveIndexRoot === anchor.archiveIndexRoot &&
-			compareBytes(encodeCanonical(projection.promotedSnapshotSource), encodeCanonical(source)) === 0 &&
+			canonicalValuesEqual(projection.promotedSnapshotSource, source) &&
 			projection.snapshotManifestDigest === source.manifestRef.digest &&
 			projection.snapshotPayloadDigest === source.payloadDigest &&
 			manifest.payloadDigest === source.payloadDigest &&

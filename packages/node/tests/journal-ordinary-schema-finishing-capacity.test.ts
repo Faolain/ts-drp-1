@@ -1,5 +1,6 @@
 import {readFileSync} from "node:fs";
 import * as canonical from "@ts-drp/canonical";
+import * as exact from "@ts-drp/canonical/exact";
 import * as resources from "@ts-drp/canonical/resource";
 import {AHE_BOUNDED_READ_LIMITS} from "@ts-drp/storage";
 import * as ts from "typescript";
@@ -33,7 +34,7 @@ const bodies = ["record", "integer", "digest", "scope", "equalNative", "dense", 
 	"varUintWidth", "futureWidths", "decodeNativeFrames", "journalUnsignedSuccessorHeaderFields", "journalOrdinaryFinishingCapacityProjection",
 	"journalOrdinaryFinishingCapacityFromGeometry", "journalOrdinarySchemaCapacityFromGeometry", "journalOrdinarySchemaFinishingCapacityWidths"];
 const code = `const ${hex[0]!.getText(tree)};\n${bodies.map(extract).join("\n")}\njournalOrdinarySchemaFinishingCapacityWidths;`;
-const bindings = {...codec, ...canonical, ...resources, AHE_BOUNDED_READ_LIMITS};
+const bindings = {...codec, ...canonical, ...exact, ...resources, AHE_BOUNDED_READ_LIMITS};
 const emitted = ts.transpileModule(code, {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
 const owner = Function(...Object.keys(bindings), `"use strict"; return eval(${JSON.stringify(emitted)});`)(...Object.values(bindings)) as (input: Input) => Capacity;
 function countedOwner() {

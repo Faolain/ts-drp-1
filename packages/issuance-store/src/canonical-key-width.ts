@@ -1,11 +1,11 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 /** Field names the width helpers charge are code literals; the memo stays bounded even if one is not. */
 const MAX_MEMOIZED_KEYS = 256;
 const keyWidths = new Map<string, number>();
 
 /**
- * The canonical width of a record key: exactly `encodeCanonical(key).byteLength`, encoded once per key.
+ * The canonical width of a record key: exactly `canonicalWidth(key)`, encoded once per key.
  * A key's width depends only on the key and the codec, so the memo never stands in for any data read.
  * @param key - A record field name.
  * @returns Its canonical byte width.
@@ -13,7 +13,7 @@ const keyWidths = new Map<string, number>();
 export function canonicalKeyWidth(key: string): number {
 	let width = keyWidths.get(key);
 	if (width === undefined) {
-		width = encodeCanonical(key).byteLength;
+		width = canonicalWidth(key);
 		if (keyWidths.size < MAX_MEMOIZED_KEYS) keyWidths.set(key, width);
 	}
 	return width;
@@ -31,9 +31,9 @@ export function isEmptyCanonicalRecord(value: object): boolean {
 }
 
 /**
- * The canonical width of the empty record, exactly `encodeCanonical({}).byteLength`, encoded once.
+ * The canonical width of the empty record, exactly `canonicalWidth({})`, encoded once.
  * @returns Its canonical byte width.
  */
 export function canonicalEmptyRecordWidth(): number {
-	return (emptyRecordWidth ??= encodeCanonical({}).byteLength);
+	return (emptyRecordWidth ??= canonicalWidth({}));
 }

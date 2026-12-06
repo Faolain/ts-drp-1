@@ -30,6 +30,37 @@ export const BACKGROUND_DEFERRAL_BOUND_MS = 1_000;
 type Lane = "background" | undefined;
 type Waiter = { readonly cohort: Set<object>; wake(reason: "released" | "idle" | "bound"): void };
 
+let hostTaskChannel: Readonly<{ queue: (() => void)[]; post(): void }> | undefined;
+/**
+ * Runs `callback` in the next host task, never inside the current one, and without a timer clamp:
+ * Node's setImmediate (the timers and poll phases run before it, so every ready timer and
+ * transport callback gets its task first), else a MessageChannel task (queued behind every task
+ * already queued), else setTimeout. A nested setTimeout(0) waits at least 1 ms on Node and 4 ms in
+ * a browser, which left the thread idle at every turn of a background walk with nothing else ready
+ * (decision row 285).
+ * The host's functions are read at each call, as setTimeout was, so installed test clocks still apply.
+ * @param callback - The continuation.
+ */
+export function scheduleHostTask(callback: () => void): void {
+	const immediate: unknown = Reflect.get(globalThis, "setImmediate");
+	if (typeof immediate === "function") {
+		Reflect.apply(immediate, globalThis, [callback]);
+		return;
+	}
+	const Channel: unknown = Reflect.get(globalThis, "MessageChannel");
+	if (typeof Channel === "function") {
+		if (hostTaskChannel === undefined) {
+			const channel = new (Channel as typeof MessageChannel)();
+			const queue: (() => void)[] = [];
+			channel.port1.onmessage = (): void => queue.shift()?.();
+			hostTaskChannel = Object.freeze({ queue, post: (): void => channel.port2.postMessage(undefined) });
+		}
+		hostTaskChannel.queue.push(callback);
+		hostTaskChannel.post();
+		return;
+	}
+	setTimeout(callback, 0);
+}
 const foreground = new Set<object>();
 const waiters = new Set<Waiter>();
 let running: Lane;
@@ -131,7 +162,7 @@ function deferBehindForeground(): Promise<void> | undefined {
 				laneCounts[reason]++;
 				clearTimeout(timer);
 				// Resume in a host task of its own, never inside the releasing turn.
-				setTimeout(resolve, 0);
+				scheduleHostTask(resolve);
 			},
 		};
 		const poll = (): void => {
@@ -150,7 +181,7 @@ function deferBehindForeground(): Promise<void> | undefined {
 
 function hostTurn(lane: Lane): Promise<void> {
 	running = undefined;
-	return new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => {
+	return new Promise<void>((resolve) => scheduleHostTask(resolve)).then(() => {
 		if (lane !== "background") {
 			progress++;
 			running = undefined;
@@ -239,7 +270,7 @@ export function backgroundCheckpoint(): Promise<void> | undefined {
 	if (performance.now() - sliceStarted < BACKGROUND_SLICE_MS) return undefined;
 	laneCounts.sliceTurns++;
 	const lane = running;
-	return new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => {
+	return new Promise<void>((resolve) => scheduleHostTask(resolve)).then(() => {
 		restore(lane);
 		markSlice();
 	});

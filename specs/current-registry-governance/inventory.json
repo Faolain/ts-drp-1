@@ -291,7 +291,7 @@
         "type": "blob",
         "mode": "100644"
       },
-      "sha256": "d9291e5966bed8887b86edb998f9745b221decf0040ac4754d290f3131fa44f3"
+      "sha256": "85e71b0bf8f0687529ea8c75a33ab6b5128a882d6ea83c5e062c10d92019496b"
     },
     {
       "file": "CODEOWNERS",
@@ -2647,7 +2647,7 @@
         "type": "blob",
         "mode": "100644"
       },
-      "sha256": "6c15cd76cf3197d8f08608f28909731d55b7f07a661fada577aaecbe4b81c610"
+      "sha256": "b1c2d8e6f23fe41574c2d8f550336b88398b1d61cfbfcd3234e5e8310606888d"
     },
     {
       "file": "vitest.workspace.ts",

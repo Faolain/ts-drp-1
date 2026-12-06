@@ -69,6 +69,13 @@ function must<T>(result: Readonly<{ ok: false }> | Readonly<{ ok: true; value: T
 	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
 	return result.value;
 }
+/**
+ * For the journal results that carry their fields beside `ok` instead of in `value` (install, append).
+ * @param result - The journal result; throws unless it is ok.
+ */
+function mustOk(result: Readonly<{ ok: boolean }>): void {
+	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
+}
 const ROWS = 120, EPOCHS = 20;
 type DrainingTemplate = {
 	directory: string;
@@ -110,10 +117,10 @@ async function buildDrainingJournal(): Promise<DrainingTemplate> {
 	const store = open(filename);
 	const materials = Array.from({ length: EPOCHS }, (_, epoch) => anchorMaterial(epoch));
 	const selector = { objectId: materials[0]!.scope.objectId };
-	must(await store.installGenesis(materials[0]!.install));
-	for (const material of materials.slice(1)) must(await store.installEpochAnchor(material.install));
+	mustOk(await store.installGenesis(materials[0]!.install));
+	for (const material of materials.slice(1)) mustOk(await store.installEpochAnchor(material.install));
 	for (let sequence = 0; sequence < ROWS; sequence++)
-		must(await store.appendAccepted({ scope: materials[1]!.scope, sourceKind: "local-issued", author: "creator",
+		mustOk(await store.appendAccepted({ scope: materials[1]!.scope, sourceKind: "local-issued", author: "creator",
 			authorSequence: sequence, vertexDigest: sequence.toString(16).padStart(64, "0") }));
 	const prepare = must(await store.acquireRetirementControl(selector));
 	must(await prepare.prepareFence({ throughEpoch: 18, protectedScopes: [materials[18]!.scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));

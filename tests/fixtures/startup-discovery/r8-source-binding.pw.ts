@@ -659,7 +659,7 @@ test(suspendHealthyGrid?"native Grid resumes renderer suspension during admitted
   if(fullFunctionCalls&&captureWindows.length!==2)criticalErrors.push({stage:"boundary-completeness",expected:2,actual:captureWindows.length});
   await attachJson("healthy-critical-capture-metadata",{reason,targetId,oneRendererSession:true,fullFunctionCalls,profileMode,exactFunctionCalls,captureModes,elapsedMilliseconds:performance.now()-cpuStarted,
    partial:reason==="predeadline",samplingIntervalMicroseconds:4000,windows:captureWindows,errors:criticalErrors,
-   protocolVersion:"playwright-core@1.62.1 CDP",qualifications:[
+   protocolVersion:"playwright-core@1.65.2 CDP",qualifications:[
     "Original product assertions/limits/deadline unchanged. Diagnostic instrumentation is not unprofiled performance acceptance.",
     "One renderer/isolate session; four client realms share it. Only execution contexts observed in that isolate are covered; native builtins/backend functions are not JavaScript call-count evidence.",
     "Precise function coverage includes bundled dependencies, uses callCount:true/detailed:false and resets at window boundaries; it prevents optimized execution. Counts are capture-interval work, not proof every call was caused by the selected API.",

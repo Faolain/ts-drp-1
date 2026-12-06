@@ -1,9 +1,20 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { defineConfig } from "vite";
+import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
+import { DurationShardSequencer } from "./scripts/vitest-shard-sequencer.mjs";
+
 const __dirname = import.meta.dirname;
+// The Test Packages workflow runs this suite as a matrix of shards: each job sets TEST_SHARD=<index>/<count>
+// and writes a blob report that carries its test results and its part of the coverage. The workflow's coverage
+// job merges every shard's blob (`vitest --merge-reports`) and checks the whole-suite coverage threshold once,
+// as a single run did. Unset, the suite runs whole with Vitest's default reporters. A shard leaves out the
+// long-test files (scripts/vitest-shard-weights.json `longFiles`), which the Long Tests workflow runs instead.
+// Inside a test worker (VITEST_WORKER_ID is set) TEST_SHARD is ignored: a test that spawns its own
+// `vitest run <file>` inherits the variable, and must not run as a shard of itself or write over this shard's blob.
+const testShard = process.env.VITEST_WORKER_ID === undefined ? process.env.TEST_SHARD || undefined : undefined;
+const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
 
 const config = defineConfig({
 	plugins: [{
@@ -157,6 +168,10 @@ const config = defineConfig({
 	test: {
 		// Compiled `.js` beside a `.ts` would run instead of it inside bundled fixtures.
 		globalSetup: ["./scripts/check-shadowed-sources.mjs"],
+		shard: testShard,
+		reporters: testShard === undefined ? [] : shardReporters,
+		// Shards are packed by measured file duration, and every run starts its longest files first.
+		sequence: { sequencer: DurationShardSequencer },
 		// `docs/` carries vendored review bundles that ship their own `node:test`
 		// suites. Vitest cannot run them, and globbing them turns the repo suite red
 		// for reasons unrelated to `packages/`.
@@ -168,6 +183,11 @@ const config = defineConfig({
 			"**/conformance/**",
 			"**/.stryker-tmp/**",
 			"docs/**",
+			// `node:test` suites: Vitest finds no suite in them; the Node Test Files workflow runs them with `node --test`.
+			"tests/forward-promotion-authority-red.test.mts",
+			"tests/forward-promotion-capture-regression.test.mts",
+			"tests/signed-anchor-close-regression-browser.test.mts",
+			"tests/signed-anchor-close-regression-node.test.mts",
 			// Historical tests exercise activation owners retired by slice 6d.
 			// The originals remain recoverable; current/mixed controls stay active.
 			"packages/object/tests/**",
@@ -243,9 +263,11 @@ const config = defineConfig({
 			include: ["packages/**/*.{ts,tsx}"],
 			exclude: ["**/node_modules/**", "**/__tests__/**", "**/tests/**", "**/proto/**", "**/dist/**", "**/version.ts"],
 			thresholds: { lines: 70 },
+			// One shard's coverage is only part of the suite's: the merge run checks the threshold above.
+			...(testShard === undefined ? {} : { thresholds: {} }),
 		},
 		testTimeout: 10000,
-	},
+	} as NonNullable<UserConfig["test"]> & { shard?: string },
 });
 
 export const workspaceAliases = Object.freeze({ ...(config.resolve?.alias as Record<string, string>) });

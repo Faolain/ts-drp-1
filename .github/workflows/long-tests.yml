@@ -1,0 +1,60 @@
+name: Long Tests
+# The long-test files (scripts/vitest-shard-weights.json `longFiles`): files holding a single test longer than a
+# 10-minute Test Packages shard can fit, and suites whose tests share one reference run in module state, so they
+# cannot be split into part files without changing the tests. The Test Packages shards leave exactly these files
+# out, so the shards and this workflow together run the whole root suite. Each file gets its own runner; the limit
+# is sized for the longest of them with room to spare.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.files.outputs.files }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: files
+        shell: bash
+        run: |
+          echo "files=$(node scripts/vitest-shard-sequencer.mjs long-files)" >> "$GITHUB_OUTPUT"
+
+  long:
+    needs: plan
+    name: long (${{ matrix.file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.plan.outputs.files) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - shell: bash
+        run: |
+          pnpm install --no-frozen-lockfile
+
+      # Coverage is measured by the Test Packages shards; these runs only have to pass.
+      - shell: bash
+        env:
+          LONG_TEST_FILE: ${{ matrix.file }}
+        run: |
+          pnpm exec vitest run "$LONG_TEST_FILE" --coverage.enabled=false

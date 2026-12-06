@@ -31,8 +31,11 @@ jobs:
           GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-freeze-successor.json
           EVIDENCE_CHECKER: packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs
           EVIDENCE_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-evidence-projection.json
+          DIGEST_CHECKER: packages/protocol-v3/supplements/equivocation-digest-identity-v1/check-freeze.mjs
+          DIGEST_GOVERNED_POLICY: packages/protocol-v3/conformance/governed-freeze/protocol-v3-equivocation-digest-identity.json
         run: |
-          node packages/protocol-v3/supplements/equivocation-digest-identity-v1/check-freeze.mjs "$BASE_SHA"
+          node packages/protocol-v3/scripts/governed-freeze-job.mjs "$DIGEST_GOVERNED_POLICY" "$BASE_SHA" "$DIGEST_CHECKER"
+          node "$DIGEST_CHECKER"
           node packages/protocol-v3/scripts/governed-freeze-job.mjs "$EVIDENCE_GOVERNED_POLICY" "$BASE_SHA" "$EVIDENCE_CHECKER"
           node "$EVIDENCE_CHECKER"
           node packages/protocol-v3/scripts/governed-freeze-job.mjs "$GOVERNED_POLICY" "$BASE_SHA" \

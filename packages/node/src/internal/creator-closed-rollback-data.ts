@@ -2,6 +2,7 @@ import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE, creatorSourceCustodyGeometry
 import type { CreatorAcquisitionAuthentication, CreatorCloseAuthenticationReplay } from "./creator-close-authentication-replay.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { canonicalRecordResourceForSizing,
 	canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing, canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing, canonicalCarrierResourceForSizing, canonicalValueResourceForSizing,
@@ -2511,7 +2512,7 @@ async function acquireRecoveryRoleCertificate(
 			// to the actual head and its exact persisted predecessor. This logical
 			// decision never supplies a generation identity or deletion authority.
 			const currentRows = reader.generations.filter((row) =>
-				compareBytes(encodeCanonical(row.closure), encodeCanonical(current.closure)) === 0);
+				canonicalValuesEqual(row.closure, current.closure));
 			const currentRow = currentRows[0];
 			const predecessorRow = currentRow?.baseExpectedHead.kind === "present"
 				? reader.generations.find((row) => currentRow.baseExpectedHead.kind === "present" &&
@@ -2539,8 +2540,8 @@ async function acquireRecoveryRoleCertificate(
 				 (receivedPendingFloor !== undefined && currentRow.state === "Complete" &&
 					predecessorRow.state === "Adopted" && sameRoleHead(currentRow.baseExpectedHead, expectedHead))) &&
 				sameRoleHead(currentRow.baseExpectedHead, roleHead(predecessorRow)) &&
-				compareBytes(encodeCanonical(currentRow.closure), encodeCanonical(current.closure)) === 0 &&
-				compareBytes(encodeCanonical(predecessorRow.closure), encodeCanonical(predecessor.closure)) === 0,
+				canonicalValuesEqual(currentRow.closure, current.closure) &&
+				canonicalValuesEqual(predecessorRow.closure, predecessor.closure),
 				`RECOVERY_CERTIFICATE_RECEIVED_LINEAGE:${n}`);
 			const reconstructed = deriveReceivedCreatorTransitionCandidates(predecessor.candidates, current.candidates, n - 1);
 			certificateLaw(reconstructed !== undefined, `RECOVERY_CERTIFICATE_RECEIVED_DECISION:${n}`);
@@ -2827,10 +2828,7 @@ async function acquireRecoveryRoleCertificate(
 			const identity = resolveCreatorForwardPromotion(originalPromotion.promotion);
 			certificateLaw(
 				identity !== undefined &&
-					compareBytes(
-						encodeCanonical(identity.source),
-						encodeCanonical((priorCut.forwardPromotion as Readonly<Record<string, unknown>>).source)
-					) === 0 &&
+					canonicalValuesEqual(identity.source, (priorCut.forwardPromotion as Readonly<Record<string, unknown>>).source) &&
 					identity.successorEpoch === n - 1 &&
 					identity.successorAnchorDigest === predecessorTrust.currentAnchorDigest,
 				"RECOVERY_CERTIFICATE_ORIGINAL_PROMOTION_INVALID"
@@ -2989,7 +2987,7 @@ async function acquireRecoveryRoleCertificate(
 					scope: { objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest },
 				}), input.objectId, input.pinnedGenesisAnchorDigest);
 				checkAvailable();
-				certificateLaw(floor.ok && compareBytes(encodeCanonical(floor.state), encodeCanonical(receivedPendingFloor)) === 0,
+				certificateLaw(floor.ok && canonicalValuesEqual(floor.state, receivedPendingFloor),
 					"RECOVERY_CERTIFICATE_RECEIVED_PENDING_FLOOR_CHANGED");
 			}
 			const actual = await retirementState();
@@ -4250,7 +4248,7 @@ async function authenticate(
 		requireLaw(
 			actual.ok &&
 				sameCreatorRoomHead(actual.state.stable, currentTrust) &&
-				compareBytes(encodeCanonical(actual.state), encodeCanonical(expectedWholeFloor)) === 0,
+				canonicalValuesEqual(actual.state, expectedWholeFloor),
 			"floor-stale"
 		);
 	}
@@ -5643,7 +5641,7 @@ function creatorOrdinaryReadinessJournalGeometryIsCompleteForSizing(journal: Cre
 			if (value.kind !== "drp-vertex" || typeof value.anchor !== "string" || typeof value.objectId !== "string" ||
 				typeof value.epoch !== "number" || !Array.isArray(value.dependencies) || value.operation === null ||
 				typeof value.operation !== "object" || Array.isArray(value.operation)) throw new TypeError("readiness PRE geometry");
-			encodeCanonical(creatorAuthenticatedEpochVertexFields({anchor: value.anchor, objectId: value.objectId,
+			canonicalWidth(creatorAuthenticatedEpochVertexFields({anchor: value.anchor, objectId: value.objectId,
 				epoch: value.epoch, dependencies: value.dependencies as string[], hash: digest, kind: "drp-vertex",
 				operation: value.operation as Record<string, unknown>}));
 		};
@@ -8460,17 +8458,14 @@ async function acquireClosedData(
 			const stage = reader.generations.find((row) => row.generationId === ownedStage.head.generationId);
 			requireLaw(
 				stage !== undefined &&
-					compareBytes(
-						encodeCanonical(stage),
-						encodeCanonical({
+					canonicalValuesEqual(stage, {
 							objectId: input.objectId,
 							generationId: ownedStage.head.generationId,
 							baseExpectedHead: old.head,
 							closureDigest: ownedStage.head.closureDigest,
 							closure: ownedStage.closure,
 							state: "Adopted",
-						})
-					) === 0,
+						}),
 				"ahe-rejected"
 			);
 			for (const original of old.generations) {
@@ -8478,7 +8473,7 @@ async function acquireClosedData(
 				const expected =
 					original.generationId === old.head.generationId ? { ...original, state: "Superseded" } : original;
 				requireLaw(
-					actual !== undefined && compareBytes(encodeCanonical(actual), encodeCanonical(expected)) === 0,
+					actual !== undefined && canonicalValuesEqual(actual, expected),
 					"ahe-rejected"
 				);
 			}
@@ -8647,7 +8642,7 @@ async function acquireClosedData(
 							);
 							requireLaw(
 								predecessorRows[0] !== undefined &&
-									compareBytes(encodeCanonical(predecessorRows[0]), encodeCanonical(predecessor)) === 0 &&
+									canonicalValuesEqual(predecessorRows[0], predecessor) &&
 									predecessorRows.some((row) => row.generationId === support.generationId),
 								"chain-invalid"
 							);
@@ -8699,7 +8694,7 @@ async function acquireClosedData(
 			const originalFrame = creatorClosedProofWork(reader);
 			requireLaw(originalFrame !== undefined && creatorClosedProofWorkAvailable(originalFrame), "internal-invariant");
 			const extra = reader.generations.filter(
-				(generation) => !required.some((row) => compareBytes(encodeCanonical(row), encodeCanonical(generation)) === 0)
+				(generation) => !required.some((row) => canonicalValuesEqual(row, generation))
 			);
 			if (extra.length !== 0) {
 				await authenticateExcludedHistoricalGenerations(
@@ -8715,7 +8710,7 @@ async function acquireClosedData(
 			for (const row of required)
 				requireLaw(
 					reader.generations.some(
-						(generation) => compareBytes(encodeCanonical(row), encodeCanonical(generation)) === 0
+						(generation) => canonicalValuesEqual(row, generation)
 					),
 					"chain-invalid"
 				);
@@ -8832,7 +8827,7 @@ async function acquireClosedData(
 							selected !== undefined &&
 							selected.row.objectId === input.objectId &&
 							(selected.row.state === "Adopted" || selected.row.state === "Superseded") &&
-							required.some((row) => compareBytes(encodeCanonical(row), encodeCanonical(selected.row)) === 0)
+							required.some((row) => canonicalValuesEqual(row, selected.row))
 					);
 					const carrier = readRecord(readUnique(selected.closure, "drp-anchor-trust-state", cut.epoch).bytes);
 					requireLaw(cut.objectId === input.objectId && carrier.currentAnchorDigest === cut.closedAnchorDigest);
@@ -8929,7 +8924,7 @@ async function acquireClosedData(
 					input.pinnedGenesisAnchorDigest
 				);
 				requireLaw(
-					actual.ok && compareBytes(encodeCanonical(actual.state), encodeCanonical(wholeFloor.state)) === 0,
+					actual.ok && canonicalValuesEqual(actual.state, wholeFloor.state),
 					"floor-stale"
 				);
 			}, signing);
@@ -9302,7 +9297,7 @@ export function resolveCreatorForwardPromotionSource(
 			requireLaw(
 				actual.ok &&
 					sameCreatorRoomHead(actual.state.stable, forward.currentTrust) &&
-					compareBytes(encodeCanonical(actual.state), encodeCanonical(forward.wholeFloor)) === 0,
+					canonicalValuesEqual(actual.state, forward.wholeFloor),
 				"floor-stale"
 			);
 		}
@@ -9457,7 +9452,7 @@ export function resolveCreatorForwardPromotionSource(
 				const key = JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]);
 				const original = scopes.get(key);
 				requireLaw(
-					original === undefined || compareBytes(encodeCanonical(original), encodeCanonical(scope)) === 0,
+					original === undefined || canonicalValuesEqual(original, scope),
 					"snapshot-invalid"
 				);
 				scopes.set(key, Object.freeze({ ...scope }));
@@ -11388,6 +11383,8 @@ const CLOSED_RETIREMENT_BYTES = Object.freeze({
 	maxDepth: 128,
 });
 function closedRetirementBytes(value: unknown): Uint8Array { return encodeCanonical(value, CLOSED_RETIREMENT_BYTES); }
+/** closedRetirementBytes(value).byteLength without the bytes (same refusals). */
+function closedRetirementWidth(value: unknown): number { return canonicalWidth(value, CLOSED_RETIREMENT_BYTES); }
 /**
  * One maintenance observation carrier under the close's per-carrier encode cap. A wider carrier
  * is the proof's typed budget refusal (callers charge undefined as "proof-budget-exceeded"), never
@@ -11417,8 +11414,10 @@ function closedObservationCarrierBytes(value: unknown): Uint8Array | undefined {
 		throw error;
 	}
 }
+/** compareBytes(closedRetirementBytes(left), closedRetirementBytes(right)) === 0: the same verdict and refusals,
+ * without encoding two plain-data values only to compare them. */
 function closedRetirementEqual(left: unknown, right: unknown): boolean {
-	return compareBytes(closedRetirementBytes(left), closedRetirementBytes(right)) === 0;
+	return canonicalValuesEqual(left, right, CLOSED_RETIREMENT_BYTES);
 }
 /**
  * Canonical equality of two live-journal row arrays, row by row: equal length, then each row's
@@ -12901,7 +12900,7 @@ function freezeMaintenanceSizing<T>(value: T): T {
  */
 function maintenanceCanonicalWidth(value: unknown, primitiveWidth?: (node: unknown) => number,
 	foldKey: unknown = primitiveWidth ?? maintenanceCanonicalWidth): number {
-	const leafWidth = primitiveWidth ?? ((node: unknown) => closedRetirementBytes(node).byteLength);
+	const leafWidth = primitiveWidth ?? ((node: unknown) => closedRetirementWidth(node));
 	const composition: MaintenanceFoldComposition | undefined = maintenanceCanonicalWidth.composition;
 	let compositionMemo = composition?.memos.get(foldKey);
 	if (composition !== undefined && compositionMemo === undefined)
@@ -13039,9 +13038,9 @@ function maintenanceCheckRuntimeNativeShape(runtime: Readonly<{ items: number; m
 }
 
 function maintenanceCanonicalCapacityWidth(value: unknown): number {
-	const integerWidth = closedRetirementBytes(Number.MAX_SAFE_INTEGER).byteLength;
+	const integerWidth = closedRetirementWidth(Number.MAX_SAFE_INTEGER);
 	return maintenanceCanonicalWidth(value, node => typeof node === "number" && Number.isSafeInteger(node)
-		? integerWidth : closedRetirementBytes(node).byteLength, maintenanceCanonicalCapacityWidth);
+		? integerWidth : closedRetirementWidth(node), maintenanceCanonicalCapacityWidth);
 }
 
 /** Same synchronous sizing tree only. Primitive values are immutable, so their
@@ -13063,7 +13062,7 @@ function createCreatorMaintenanceSizingSyntax() {
 		const key = Object.is(node, -0) ? negativeZero : node as string | number | boolean | bigint | null;
 		const prior = primitive ? widths.get(key) : undefined;
 		if (prior !== undefined) return prior;
-		const width = closedRetirementBytes(node).byteLength;
+		const width = closedRetirementWidth(node);
 		if (primitive && widths.size < maximumEntries && width <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
 			widths.set(key, width);
 			retainedBytes += width;
@@ -13862,7 +13861,7 @@ function creatorOrdinaryFinishingWindowCandidateUsageForSizing(current: CreatorO
 				return undefined;
 			rows = suffix.additionalLocalVertices;
 			const targetBytes = suffix.exactCanonicalApplicationOperationBytes.byteLength;
-			const joinBytes = encodeCanonical({action: "causalJoin"}).byteLength;
+			const joinBytes = canonicalWidth({action: "causalJoin"});
 			const geometry = (canonicalOperationByteLength: number) => creatorOrdinaryPreimageResourceGeometryForSizing({
 				objectId: current.runtime.objectId, author: current.runtime.issuanceScope.author,
 				anchor: current.runtime.anchorDigest, canonicalOperationByteLength});
@@ -13907,8 +13906,8 @@ function creatorOrdinaryFinishingWindowCanAdmitForSizing(readiness: NonNullable<
 			window.acceptedEpochVertexBytes + usage.vertexBytes > limits.maxAdditionalEpochVertexBytes ||
 			usage.operationMaximum > limits.maxCanonicalOperationByteLength || usage.preimageMaximum > limits.maxCanonicalPreimageByteLength ||
 			usage.vertexMaximum > limits.maxCanonicalEpochVertexByteLength) return false;
-		return usage.receivedRows === 0 || encodeCanonical(current.pendingIngress,
-			{maxBytes: limits.maxReceivedPendingIngressByteLength, maxDepth: 16, maxItems: 1024}).byteLength <= limits.maxReceivedPendingIngressByteLength;
+		return usage.receivedRows === 0 || canonicalWidth(current.pendingIngress,
+			{maxBytes: limits.maxReceivedPendingIngressByteLength, maxDepth: 16, maxItems: 1024}) <= limits.maxReceivedPendingIngressByteLength;
 	} catch {return false;}
 }
 function creatorOrdinarySizingRecordValue(bytes: Uint8Array): Readonly<Record<string, unknown>> {
@@ -14039,7 +14038,7 @@ export function closedJournalCurrentEpochPlanWidthForSizing(
 		{count: input.appendCount, frameByteLength: Math.max(0, after - before),
 			sourceKind: input.appendReceived ? "received" : "local-issued"}).get(key)!;
 	const digest = maintenanceEncodedWidth(66);
-	const author = maintenanceEncodedWidth(Math.max(closedRetirementBytes(input.author).byteLength, 66));
+	const author = maintenanceEncodedWidth(Math.max(closedRetirementWidth(input.author), 66));
 	// The plan codec's descriptors (captureJournalRetirementDrainPlan): local rows by reference, received rows with
 	// their exact native frame.
 	const local = {journalSequence: 0, vertexDigest: digest, author, authorSequence: 0, nativeFrameDigest: digest};
@@ -14573,10 +14572,10 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(input: Readonly<{
 		const lifetime = creatorOrdinaryFinishingLifetimeMaterialForSizing(source,
 			{whole: admission.whole, protected: retained.protected});
 		const currentKey = JSON.stringify([runtime.objectId, runtime.epoch, runtime.anchorDigest]);
-		const oldIssuedBytes = sum(...rows.issued.map(row => closedRetirementBytes(row).byteLength));
+		const oldIssuedBytes = sum(...rows.issued.map(row => closedRetirementWidth(row)));
 		const oldNativeControlBytes = closedJournalNativeControlCarriers(capture.journal);
 		// G22: plus the owed list at its bound over the observed one (journalRetirementOwedSizingControl).
-		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength),
+		const nativeJournalControlBound = sum(...oldNativeControlBytes.map(raw => raw.byteLength + canonicalWidth(Number.MAX_SAFE_INTEGER)),
 			capture.journal.control === null ? 0 : journalRetirementOwedSizingMargin(runtime.objectId, capture.journal.control.owedScopes));
 		const journalContextBound = capture.journal.control === null ? 0 : state.journalContextControlWidth;
 		// The ordinary domain has exactly the registered PRE fields and at most
@@ -16275,7 +16274,7 @@ export function createCreatorFinishingWidthCompiler() {
 	// A plain Uint8Array's is its tag, varuint length and payload, as the encoder
 	// writes it; one over the closed-retirement limit, or any other byte carrier,
 	// takes the original encode and its original refusal.
-	const integerWidth = closedRetirementBytes(Number.MAX_SAFE_INTEGER).byteLength;
+	const integerWidth = closedRetirementWidth(Number.MAX_SAFE_INTEGER);
 	const scalarWidths = new Map<string | number | boolean | null, number>();
 	let scalarBytes = 0;
 	const leafWidth = (node: unknown): number => {
@@ -16285,13 +16284,13 @@ export function createCreatorFinishingWidthCompiler() {
 				const width = 1 + maintenanceVarUintWidth(node.byteLength) + node.byteLength;
 				if (width <= CLOSED_RETIREMENT_BYTES.maxBytes) return width;
 			}
-			return closedRetirementBytes(node).byteLength;
+			return closedRetirementWidth(node);
 		}
 		if (node !== null && typeof node !== "string" && typeof node !== "number" && typeof node !== "boolean")
-			return closedRetirementBytes(node).byteLength;
+			return closedRetirementWidth(node);
 		const prior = scalarWidths.get(node);
 		if (prior !== undefined) return prior;
-		const width = closedRetirementBytes(node).byteLength;
+		const width = closedRetirementWidth(node);
 		if (scalarWidths.size < 65_536 && width <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - scalarBytes) {
 			scalarWidths.set(node, width);
 			scalarBytes += width;
@@ -16603,9 +16602,9 @@ export function creatorOrdinaryPreimageResourceGeometryForSizing(input: Readonly
 			!/^[A-Za-z0-9._:-]{1,256}$/u.test(input.objectId) || !/^[0-9a-f]{64}$/u.test(input.author) ||
 			!/^[0-9a-f]{64}$/u.test(input.anchor) || !Number.isSafeInteger(input.canonicalOperationByteLength) ||
 			input.canonicalOperationByteLength < 1 || input.canonicalOperationByteLength > 65_536) return undefined;
-		const integer = maintenanceEncodedWidth(encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength);
+		const integer = maintenanceEncodedWidth(canonicalWidth(Number.MAX_SAFE_INTEGER));
 		const operation = maintenanceEncodedWidth(Math.max(512, input.canonicalOperationByteLength), { items: 1_024, maxDepth: 8 });
-		const digest = maintenanceEncodedWidth(encodeCanonical(input.anchor).byteLength);
+		const digest = maintenanceEncodedWidth(canonicalWidth(input.anchor));
 		const dependencies = maintenanceEncodedArrayCapacity(16, digest);
 		const canonicalPreimageByteLength = maintenanceCanonicalWidth({
 			kind: "drp-vertex", protocolMajor: 3, objectId: input.objectId, epoch: integer,
@@ -16619,7 +16618,7 @@ export function creatorOrdinaryPreimageResourceGeometryForSizing(input: Readonly
 			kind: "drp-vertex", objectId: input.objectId, operation,
 		});
 		return Object.freeze({ canonicalPreimageByteLength, canonicalEpochVertexByteLength,
-			canonicalAuthorByteLength: encodeCanonical(input.author).byteLength });
+			canonicalAuthorByteLength: canonicalWidth(input.author) });
 	} catch {
 		return undefined;
 	}
@@ -17477,8 +17476,8 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 		const preimage = Math.max(dimensions.canonicalPreimageByteLength,
 			...native.rows.issued.map(row => row.canonicalPreimageBytes.byteLength));
 		set("membership.localWitnessCount", witnessCount); set("membership.preimage", preimage);
-		const protectionAuthorWidth = Math.max(closedRetirementBytes(unsigned.author).byteLength,
-			...native.rows.issued.map(row => closedRetirementBytes(row.author).byteLength));
+		const protectionAuthorWidth = Math.max(closedRetirementWidth(unsigned.author),
+			...native.rows.issued.map(row => closedRetirementWidth(row.author)));
 		set("protection.authorWidth", protectionAuthorWidth);
 		for (const context of ["current", "future"] as const) {
 			const sourceEpoch = currentScope.epoch - (context === "current" ? 1 : 0);
@@ -17521,7 +17520,7 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 				currentScope, originalWidths: widths, maxAdditionalCurrentRows: 0,
 				maxCanonicalPreimageByteLength: Math.max(dimensions.canonicalPreimageByteLength,
 					dimensions.canonicalSuccessorFencePreimageByteLength),
-				maxCanonicalAuthorByteLength: closedRetirementBytes(scope.author).byteLength,
+				maxCanonicalAuthorByteLength: closedRetirementWidth(scope.author),
 				maxClosedMembershipByteLength: context === "current" ? 0 : membership});
 			for (const field of ["canonicalRowsBytes", "nativeImageBytes", "canonicalRowByteLengthsTotal"] as const)
 				set(`journal.${context}.${phase}.${field}`, capacity[field]);
@@ -17950,8 +17949,8 @@ function creatorNextEpochAdmissionForecastDelta(input: Readonly<{
 	if (rows.some(row => row.classification !== "current")) return undefined;
 	const journal = input.capture.journal;
 	// The journal observation carrier's own control: a drain plan rides by digest (closedJournalObservationControl).
-	const journalNow = closedRetirementBytes({control: closedJournalObservationControl(journal.control), image: journal.image,
-		canonicalRows: journal.canonicalRows}).byteLength;
+	const journalNow = closedRetirementWidth({control: closedJournalObservationControl(journal.control), image: journal.image,
+		canonicalRows: journal.canonicalRows});
 	const journalNext = exactWidth({control: closedJournalObservationControl(input.finalJournalControl, () => input.digest),
 		image: input.journalImage,
 		canonicalRows: maintenanceEncodedWidth(input.finalJournal.canonicalRowsBytes, undefined,
@@ -18854,7 +18853,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				currentScope: immediateJournalAppend.scope, originalWidths: actual, maxAdditionalCurrentRows: 0,
 				maxCanonicalPreimageByteLength: Math.max(capacityDimensions.canonicalPreimageByteLength,
 					capacityDimensions.canonicalSuccessorFencePreimageByteLength),
-				maxCanonicalAuthorByteLength: closedRetirementBytes(issuanceScope.author).byteLength,
+				maxCanonicalAuthorByteLength: closedRetirementWidth(issuanceScope.author),
 				maxClosedMembershipByteLength: preclose ? 0 : closedMembershipByteLength});
 			const phase = actual === journal.afterLocal ? "afterLocal" : actual === journal.afterSuccessor ? "afterSuccessor" : "afterSuccessorLocal";
 			for (const field of ["canonicalRowsBytes", "nativeImageBytes", "canonicalRowByteLengthsTotal"] as const)
@@ -19024,7 +19023,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 			imageDigest: digest,
 			scopeCount: snapshots.length,
 			chunkCount: capture.snapshot.image.chunkCount + (preclose ? 0 : manifest.chunks.length),
-			metadataBytes: maintenanceEncodedWidth(closedRetirementBytes(AHE_BOUNDED_READ_LIMITS.maxUnionBytes).byteLength),
+			metadataBytes: maintenanceEncodedWidth(closedRetirementWidth(AHE_BOUNDED_READ_LIMITS.maxUnionBytes)),
 			scopes: snapshots,
 		};
 		observe({ control: capture.snapshot.control, image: snapshotImage });
@@ -19250,8 +19249,8 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				: []),
 		];
 		if (compiler !== undefined) {
-			const authorWidth = Math.max(closedRetirementBytes(unsigned.author).byteLength,
-				...native.rows.issued.map(row => closedRetirementBytes(row.author).byteLength));
+			const authorWidth = Math.max(closedRetirementWidth(unsigned.author),
+				...native.rows.issued.map(row => closedRetirementWidth(row.author)));
 			compiler.bind("protection.authorWidth", authorWidth);
 			compiler.bindArray(protectedRecords, `protection.${preclose ? "current" : "future"}.count`, protectedRecords.length,
 				{author: maintenanceEncodedWidth(authorWidth), authorSequence: Number.MAX_SAFE_INTEGER, digest});
@@ -19411,7 +19410,7 @@ function composeProspectiveCreatorMaintenancePrefixesForSizing(
 				// Keep all OLD nested facts and conservatively every scope; only the
 				// new survivor's descriptor/content scalar can change in this episode.
 				const contentScalar = maintenanceEncodedWidth(
-					encodeCanonical(futureOwner.limits.maxRecoveryContentBytes).byteLength
+					canonicalWidth(futureOwner.limits.maxRecoveryContentBytes)
 				);
 				coldSnapshotInventoryWidths.push(
 					maintenanceCanonicalWidth({
@@ -22688,13 +22687,13 @@ async function installClosedRetirementSource(source: ClosedRetirementSource, ack
 			// Pre-admit the complete role/marker/owner and both native postimage
 			// envelopes under the original cumulative U. Unknown digests are sizing
 			// leaves only, never native evidence or an eligibility grant.
-			const imageWidth = closedRetirementBytes({control: snapshot.control, image: {...snapshot.image,
-				metadataBytes: Number.MAX_SAFE_INTEGER, imageDigest: "0".repeat(64)}}).byteLength;
+			const imageWidth = closedRetirementWidth({control: snapshot.control, image: {...snapshot.image,
+				metadataBytes: Number.MAX_SAFE_INTEGER, imageDigest: "0".repeat(64)}});
 			requireLaw(accounting.charge(closedRetirementBytes(facts)) &&
 				accounting.charge(closedRetirementBytes(prospective.owner)) &&
 				accounting.charge(closedRetirementBytes(prospective.owner.classificationIntent ?? null)) &&
-				accounting.chargeUnknownEncodedLength(imageWidth * 2 + closedRetirementBytes({...currentInventory,
-					owner: prospective.owner}).byteLength), "proof-budget-exceeded");
+				accounting.chargeUnknownEncodedLength(imageWidth * 2 + closedRetirementWidth({...currentInventory,
+					owner: prospective.owner})), "proof-budget-exceeded");
 			retirementDecisions.set(decision, Object.freeze({owner: input.snapshotStore, custody: currentInventory.custody,
 				protectedScopes, decision: facts}));
 			try {
@@ -23778,8 +23777,8 @@ function roomRetentionExcludedKey(source: Pick<AheBoundedActiveRead, "generation
 function roomRetentionTrustBytes(trust: CurrentAnchorTrust): number | undefined {
 	const material = resolveSealRecoveryTrust(trust);
 	if (material === undefined) return undefined;
-	return closedRetirementBytes({ objectId: trust.objectId, genesisAnchorDigest: trust.genesisAnchorDigest, profileId: trust.profileId,
-		currentEpoch: trust.currentEpoch, currentAnchorDigest: trust.currentAnchorDigest }).byteLength +
+	return closedRetirementWidth({ objectId: trust.objectId, genesisAnchorDigest: trust.genesisAnchorDigest, profileId: trust.profileId,
+		currentEpoch: trust.currentEpoch, currentAnchorDigest: trust.currentAnchorDigest }) +
 		material.detachedCurrentAnchorSignature.byteLength + material.exactCanonicalCurrentAnchorPreimageBytes.byteLength +
 		material.exactCanonicalProfileBytes.byteLength + material.exactCanonicalSignerSetBytes.byteLength + material.publicKey.byteLength;
 }
@@ -24188,7 +24187,7 @@ async function authenticateRoomRetentionRetainedCuts(context: Readonly<{
 		const selected = matches[0];
 		requireLaw(matches.length === 1 && selected !== undefined && selected.row.objectId === input.objectId &&
 			(selected.row.state === "Adopted" || selected.row.state === "Superseded") &&
-			context.required.some((row) => compareBytes(encodeCanonical(row), encodeCanonical(selected.row)) === 0));
+			context.required.some((row) => canonicalValuesEqual(row, selected.row)));
 		const carrier = parsing.record(parsing.unique(selected.closure, "drp-anchor-trust-state", cut.epoch).bytes);
 		requireLaw(cut.objectId === input.objectId && carrier.currentAnchorDigest === cut.closedAnchorDigest);
 		const key = roomRetentionCutKey(cut, selected.row);
@@ -24395,7 +24394,7 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 					if (forward.predecessorTrust.currentEpoch > 1) {
 						const predecessorRows = selectedRoleRows(admitted, forward.predecessorTrust.currentEpoch, debt, parsing);
 						requireLaw(predecessorRows[0] !== undefined &&
-							compareBytes(encodeCanonical(predecessorRows[0]), encodeCanonical(predecessor)) === 0 &&
+							canonicalValuesEqual(predecessorRows[0], predecessor) &&
 							predecessorRows.some((row) => row.generationId === support.generationId), "chain-invalid");
 						const authenticated = await authenticateRole(input, admitted, predecessorRows, {
 							epoch: forward.predecessorTrust.currentEpoch, objectId: input.objectId,
@@ -24418,14 +24417,14 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 		}
 		const collector = roomRetentionLedgerCollector();
 		const extra = source.generations.filter((generation) =>
-			!required.some((row) => compareBytes(encodeCanonical(row), encodeCanonical(generation)) === 0));
+			!required.some((row) => canonicalValuesEqual(row, generation)));
 		if (extra.length !== 0) {
 			await authenticateRoomRetentionExcludedGenerations({ input, reader: admitted, currentTrust: forward.currentTrust,
 				pin: pin.trust, frame: work, rows: extra, parsing, prior, collector });
 			work.authenticatedExcludedGenerations = Object.freeze(extra.map(detachedGeneration));
 		}
 		for (const row of required)
-			requireLaw(source.generations.some((generation) => compareBytes(encodeCanonical(row), encodeCanonical(generation)) === 0),
+			requireLaw(source.generations.some((generation) => canonicalValuesEqual(row, generation)),
 				"chain-invalid");
 		const whole = Object.freeze({ ...forward, wholeCensus: true as const });
 		// The lull hold's lifetime, resolved by the authenticated current trust.
@@ -24497,7 +24496,7 @@ async function planRoomRetentionFromLedger(context: Readonly<{
 			anchor: String(item.target.cut.previousAnchor), manifestDigest: String(item.target.cut.snapshotManifestDigest) })),
 		...whole.certificates.flatMap((proof) => proof.protectedScopes)]) {
 			const original = unionScopes.get(scopeKey(scope));
-			requireLaw(original === undefined || compareBytes(encodeCanonical(original), encodeCanonical(scope)) === 0, "snapshot-invalid");
+			requireLaw(original === undefined || canonicalValuesEqual(original, scope), "snapshot-invalid");
 			unionScopes.set(scopeKey(scope), Object.freeze({ ...scope }));
 		}
 		const snapshotScopes = Object.freeze([...unionScopes.values()]);
@@ -24866,6 +24865,9 @@ async function reconcileCreatorReceivedRoomRetentionFromLedger(
  * Pending and inherited unclassified roles conservatively forbid retirement.
  * @param value - Genuine borrowed owners and independent pinned floor, never caller role lists.
  * @param closeHold - Genuine live close's joined native dependency census, when available.
+ * @param receivedTurnover - Row 257: the recipient's received-turnover pass. It is the recipient for room retention
+ * although it supplies its registration's trust (row 233); every other pass is the creator exactly when it supplies a
+ * trust. Explicit, because drainSuppressedJournalPrefixes is also set by the creator's maintenance job.
  */
 async function reconcileSnapshotRecoveryRoles(
 	value: CreatorClosedRollbackDataInput,
@@ -24874,7 +24876,8 @@ async function reconcileSnapshotRecoveryRoles(
 	requireClosedWorkflowCompletion = false,
 	currentTrust?: CurrentAnchorTrust,
 	ownedMaintenance?: CreatorRecoveryMaintenanceFacts,
-	drainSuppressedJournalPrefixes = false
+	drainSuppressedJournalPrefixes = false,
+	receivedTurnover = false
 ): Promise<boolean> {
 	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
 		left.objectId === right.objectId &&
@@ -24883,6 +24886,10 @@ async function reconcileSnapshotRecoveryRoles(
 	const input = ownedMaintenance?.input ?? capture(value);
 	if (input === undefined) throw new Refusal(failure("malformed-input"));
 	checkAbort(input.signal);
+	// Decision row 233: the received-turnover pass is the recipient even when it supplies its registration's current
+	// trust. Row 257: it says so itself; the creator's maintenance job also drains suppressed journal prefixes, with the
+	// creator's trust, and stays the creator (formal/room-retention-pass-role.qnt).
+	const retentionRole = currentTrust === undefined || receivedTurnover ? "recipient" as const : "creator" as const;
 	const inventoryRead = bindMethod<
 		NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
 	>(input.snapshotStore, "captureRecoveryRoleInventory");
@@ -25349,7 +25356,7 @@ async function reconcileSnapshotRecoveryRoles(
 				retentionOpen = undefined;
 				// Slice 14b stage 2 (shadow evidence): stage 1 declined a boundary the ledger planned.
 				compareRoomRetentionShadow(input.store as object, floor.state.stable.epoch,
-					currentTrust === undefined ? "recipient" : "creator", undefined);
+					retentionRole, undefined);
 			} else retentionDeferred = retentionMode === "apply";
 			if (retentionOpen !== undefined && retiring.length !== 0 && authorizedTurnover !== undefined)
 				// The existing turnover's facts; when deferred, its writes move into step B.
@@ -25670,7 +25677,7 @@ async function reconcileSnapshotRecoveryRoles(
 					after.owner.migration === inventory.owner.migration &&
 					after.owner.legacyUnclassifiedScopes === inventory.owner.legacyUnclassifiedScopes &&
 					after.owner.legacyUnclassifiedContentBytes === inventory.owner.legacyUnclassifiedContentBytes &&
-					compareBytes(encodeCanonical(after.owner.limits), encodeCanonical(inventory.owner.limits)) === 0,
+					canonicalValuesEqual(after.owner.limits, inventory.owner.limits),
 				"snapshot-invalid"
 			);
 			await checkHeldCurrent();
@@ -25697,7 +25704,7 @@ async function reconcileSnapshotRecoveryRoles(
 							);
 							requireLaw(
 								compareBytes(canonicalRows(final.scopes), canonicalRows(after.scopes)) === 0 &&
-									compareBytes(encodeCanonical(final.owner), encodeCanonical(after.owner)) === 0,
+									canonicalValuesEqual(final.owner, after.owner),
 								"snapshot-invalid"
 							);
 							await checkHeldCurrent();
@@ -26175,7 +26182,6 @@ async function reconcileSnapshotRecoveryRoles(
 				census, unclassifiedSigning, unclassifiedGenerationReplay, journalDetails, journal: journal.value, retiring,
 				turnover: retentionTurnover, journalHeaders, signingEntries: signingDetails.entries, signingRows, generationData,
 				aheControl: aheControl.value, snapshotImage, classificationTrusts });
-			const retentionRole = currentTrust === undefined ? "recipient" as const : "creator" as const;
 			if ("declined" in built) {
 				observeRoomRetention({ kind: "room-retention-declined", epoch: roles.floor.stable.epoch, reason: built.declined });
 				if (retentionDeferred) roomRetentionFallbacks.set(input.store as object, built.declined);
@@ -26272,12 +26278,18 @@ export async function reconcileCreatorSnapshotRecoveryRoles(
  * @param acknowledgeCompletedJournalDrain - A recipient lull acknowledges its completed
  * journal drain, as the creator's readiness and pool boundaries do, so its next pass
  * decides afresh on the drained journal instead of resuming the drain's reconstruction.
+ * @param currentTrust - Decision row 233: the registration's genuine current trust, the same capability
+ * that binds `closeHold`. As on the creator's lull, it replaces the preliminary acquisition that derived
+ * this trust outside the hold; the complete protected acquisition inside the hold must expose the same
+ * latest epoch and anchor (chain-invalid otherwise) and the hold's lifetime is re-checked before commit
+ * (recipient-lull-registration-trust.qnt). Nothing is carried across passes.
  */
 export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 	value: CreatorClosedRollbackDataInput,
 	closeHold: CreatorSnapshotRecoveryCloseHold,
 	requireClosedWorkflowCompletion = false,
-	acknowledgeCompletedJournalDrain = false
+	acknowledgeCompletedJournalDrain = false,
+	currentTrust?: CurrentAnchorTrust
 ): Promise<"complete" | "fresh-summary-required"> {
 	try {
 		// Slice 14b stage 2: an opted-in room host's ledger decision on this same sealed hold;
@@ -26287,7 +26299,7 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 			if (ledger !== undefined) return ledger;
 		}
 		return (await reconcileSnapshotRecoveryRoles(value, closeHold, acknowledgeCompletedJournalDrain, requireClosedWorkflowCompletion,
-			undefined, undefined, true))
+			currentTrust, undefined, true, true))
 			? "fresh-summary-required" : "complete";
 	} catch (error) {
 		throwCreatorSnapshotRecoveryFailure(error);
@@ -26844,7 +26856,7 @@ async function authenticateHeldPendingRole(
 	const finalFloor = captureCreatorRoomHeadState(rawFloor, input.objectId, input.pinnedGenesisAnchorDigest);
 	requireLaw(
 		finalFloor.ok &&
-			compareBytes(encodeCanonical(finalFloor.state), encodeCanonical(floor)) === 0 &&
+			canonicalValuesEqual(finalFloor.state, floor) &&
 			sameCreatorRoomHead(finalFloor.state.stable, stable.currentTrust),
 		"floor-stale"
 	);

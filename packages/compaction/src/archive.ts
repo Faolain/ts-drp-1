@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
@@ -107,8 +108,8 @@ export function measureArchiveAppendCapacityForSizing(input: Readonly<{
 	let artifactBytes = 0,artifactCount = 0,indexEntries = 0,maxArtifactBytes = 0;
 	const segments: Array<{descriptorByteLength:number;indexEntryByteLength:number}> = [];
 	let pending: Array<{ordinal:number;width:number}> = [];
-	const base = (startOrdinal: number): number => encodeCanonical({kind:"drp-archive-segment-payload",protocolMajor:3,
-		schemaVersion:1,objectId:input.objectId,epoch:input.epoch,startOrdinal,records:[]}).byteLength;
+	const base = (startOrdinal: number): number => canonicalWidth({kind:"drp-archive-segment-payload",protocolMajor:3,
+		schemaVersion:1,objectId:input.objectId,epoch:input.epoch,startOrdinal,records:[]});
 	const payloadWidth = (rows: typeof pending): number => rows.length === 0 ? 0 :
 		add(base(rows[0]!.ordinal),add(rows.reduce((n,row) => add(n,row.width),0),countWidth(rows.length) - 1));
 	const flush = (): void => {
@@ -121,11 +122,11 @@ export function measureArchiveAppendCapacityForSizing(input: Readonly<{
 		const chunks = Array.from({length:count},(_,index) => ({index,digest:"0".repeat(64),
 			byteLength:Math.min(limits.chunkBytes,payloadBytes - index * limits.chunkBytes)}));
 		// Fixed-width digest placeholders are exclusively serializer measurements.
-		const descriptorWidth = encodeCanonical({kind:"drp-archive-segment",protocolMajor:3,encodingVersion:"drp-canonical-profile-1",
+		const descriptorWidth = canonicalWidth({kind:"drp-archive-segment",protocolMajor:3,encodingVersion:"drp-canonical-profile-1",
 			schemaVersion:1,objectId:input.objectId,epoch:input.epoch,startOrdinal,endOrdinal,recordCount:pending.length,
-			payloadDigest:"0".repeat(64),totalBytes:payloadBytes,chunks},{maxBytes:limits.maxSegmentBytes,maxDepth:8,maxItems:1_000_000}).byteLength;
-		const indexWidth = encodeCanonical({objectId:input.objectId,startOrdinal,endOrdinal,recordCount:pending.length,
-			segmentDigest:"0".repeat(64),payloadDigest:"0".repeat(64)},INDEX_LIMITS).byteLength;
+			payloadDigest:"0".repeat(64),totalBytes:payloadBytes,chunks},{maxBytes:limits.maxSegmentBytes,maxDepth:8,maxItems:1_000_000});
+		const indexWidth = canonicalWidth({objectId:input.objectId,startOrdinal,endOrdinal,recordCount:pending.length,
+			segmentDigest:"0".repeat(64),payloadDigest:"0".repeat(64)},INDEX_LIMITS);
 		artifactBytes = add(artifactBytes,add(payloadBytes,add(descriptorWidth,indexWidth)));
 		artifactCount = add(artifactCount,2 + count);
 		segments.push(Object.freeze({descriptorByteLength:descriptorWidth,indexEntryByteLength:indexWidth}));
@@ -137,8 +138,8 @@ export function measureArchiveAppendCapacityForSizing(input: Readonly<{
 		integer(row.ordinal,"archive capacity ordinal");integer(row.preimageByteLength,"archive capacity preimage bytes",1);
 		if (prior !== -1 && row.ordinal !== prior + 1) throw new TypeError("archive capacity membership is not contiguous");
 		prior = row.ordinal;
-		const width = add(encodeCanonical({ordinal:row.ordinal,vertexDigest:"0".repeat(64),exactCanonicalPreimageBytes:new Uint8Array(0),
-			detachedSignature:new Uint8Array(0)}).byteLength,add(row.preimageByteLength + countWidth(row.preimageByteLength) - 1,64));
+		const width = add(canonicalWidth({ordinal:row.ordinal,vertexDigest:"0".repeat(64),exactCanonicalPreimageBytes:new Uint8Array(0),
+			detachedSignature:new Uint8Array(0)}),add(row.preimageByteLength + countWidth(row.preimageByteLength) - 1,64));
 		const next = {ordinal:row.ordinal,width};
 		if (pending.length >= limits.maxRecordsPerSegment || (pending.length > 0 && payloadWidth([...pending,next]) > limits.maxSegmentBytes)) flush();
 		pending.push(next);
@@ -386,7 +387,7 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			dependencies: vertex.dependencies,
 			operation: vertex.operation,
 		};
-		if (compareBytes(encodeCanonical(projected), encodeCanonical(expected)) !== 0)
+		if (!canonicalValuesEqual(projected, expected))
 			throw new TypeError("archive source operation/dependencies differ from the closed fold");
 		sources.set(vertexDigest, { vertexDigest, exactCanonicalPreimageBytes: bytes, detachedSignature: signature });
 		sourcePreimages = add(sourcePreimages, bytes.byteLength);
@@ -424,17 +425,17 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		recordBytes = 0;
 	};
 	for (const entry of ordered) {
-		const size = encodeCanonical(entry, {
+		const size = canonicalWidth(entry, {
 			maxBytes: limits.maxSegmentBytes,
 			maxDepth: 128,
 			maxItems: 1_000_000,
-		}).byteLength;
+		});
 		// startOrdinal zero versus actual ordinal can change its varuint length.
 		const first = pending[0] ?? entry;
 		const firstSize =
 			first === entry
 				? size
-				: encodeCanonical(first, { maxBytes: limits.maxSegmentBytes, maxDepth: 128, maxItems: 1_000_000 }).byteLength;
+				: canonicalWidth(first, { maxBytes: limits.maxSegmentBytes, maxDepth: 128, maxItems: 1_000_000 });
 		const base = payloadBytes(objectId, epoch, [first], limits.maxSegmentBytes).byteLength - firstSize;
 		if (
 			pending.length >= limits.maxRecordsPerSegment ||

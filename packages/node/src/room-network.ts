@@ -1,6 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
 import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
@@ -31,6 +32,11 @@ const MISSING_HISTORY_REQUEST_INTERVAL_MS = 1_000;
 // direct send carries this deadline, so a send that never completes cannot leave the
 // recipient unable to ask again.
 const HISTORY_REQUEST_SEND_DEADLINE_MS = 10_000;
+// Decision row 264 (formal/retained-summary-settled.qnt): the retained exchange waits for the room's ingress to settle
+// (every received row saved by its durable admission) before it reads the room's summary, at most this long: a busy
+// room still repairs (unsettled, the exchange is at worst redundant, never wrong).
+const RETAINED_SETTLED_WAIT_BOUND_MS = 2_000;
+const RETAINED_SETTLED_RETRY_MS = 5;
 // Track AA (decision row 73): the creator's delivery repair. When the creator's live plane
 // refuses a first copy at one of its capacity bounds, or holds an authenticated row for a
 // missing dependency, it names the peer that sent the copy. Once the plane has room again
@@ -91,19 +97,19 @@ const SELECTION_BODY_LIMITS = Object.freeze({
 });
 const SELECTION_REQUEST_FIXED_BYTES =
 	SELECTION_REQUEST_PREFIX.byteLength +
-	encodeCanonical({
+	canonicalWidth({
 		requestId: "0".repeat(32),
 		digest: new Uint8Array(32),
 		exactCanonicalSelectionBytes: new Uint8Array(),
-	}).byteLength +
+	}) +
 	8;
 const MAX_SELECTION_RESPONSE_BYTES =
 	SELECTION_RESPONSE_PREFIX.byteLength +
-	encodeCanonical({
+	canonicalWidth({
 		requestId: "0".repeat(32),
 		digest: new Uint8Array(32),
 		signature: new Uint8Array(64),
-	}).byteLength;
+	});
 
 /** Exact proposal bytes; neither this DTO nor authenticated transport grants approval. */
 export interface NodeRoomSettlementSourceRequest {
@@ -154,6 +160,12 @@ export interface NodeRoomRetainedSummary {
 export interface NodeRoomRetainedSummaryProvider {
 	read(): NodeRoomRetainedSummary | undefined;
 	held(summary: NodeRoomRetainedSummary): boolean;
+	/**
+	 * Decision row 264: whether no received row still waits in the room's ingress (queued, running, or in its
+	 * durable admission). The summary leaves such a row out, so the transport reads it, answers a summarized request
+	 * and decides an ask-back only once this holds (or after RETAINED_SETTLED_WAIT_BOUND_MS).
+	 */
+	settled?(): boolean;
 }
 
 export interface NodeRoomDeliveryGap {
@@ -718,8 +730,18 @@ export class NodeRoomNetworkAdapter {
 		}
 		if (gossipTopic !== undefined || !this.#networkNode.getAllPeers().includes(message.sender)) return true;
 		if (request.summary !== undefined && this.#summaryPeersScoped) this.#summaryPeers.add(message.sender);
-		void registration.publisher(message.sender, request.summary).catch(() => undefined);
-		if (request.summary !== undefined && request.kind === "ask") this.#askBack(registration, message.sender, request.summary);
+		const sender = message.sender;
+		const summary = request.summary;
+		const answer = (): void => {
+			void registration.publisher(sender, summary).catch(() => undefined);
+			if (summary !== undefined && request.kind === "ask") this.#askBack(registration, sender, summary);
+		};
+		// Row 264: answered (and asked back) from this room's settled holdings: at once when settled, as before.
+		if (retainedSettled(registration)) answer();
+		else
+			void settledRetained(registration).then(() => {
+				if (!registration.closed) answer();
+			});
 		return true;
 	}
 
@@ -1533,6 +1555,11 @@ export class NodeRoomNetworkAdapter {
 			await registration.publisher().catch(() => undefined);
 			return;
 		}
+		// Row 264: the summary this request carries is read once the room's received rows are saved.
+		if (!retainedSettled(registration)) {
+			await settledRetained(registration);
+			if (registration.closed) return;
+		}
 		const message = this.#historyRequest(registration, "ask", creatorPeerId);
 		// A summarized request pushes nothing blind: the creator asks back for exactly the rows this
 		// room holds that it lacks (track 51 f). Without a summary (a creator not known to understand one,
@@ -1556,6 +1583,30 @@ function repairReadyAt(entry: DeliveryRepairPeer, now: number): number {
 			DELIVERY_REPAIR_MAX_BACKOFF_MS
 		)
 	);
+}
+
+/**
+ * Decision row 264 (formal/retained-summary-settled.qnt): resolves once the room's ingress is settled (no received
+ * row queued, running or in its durable admission), the room closed, or RETAINED_SETTLED_WAIT_BOUND_MS passed.
+ * @param registration - The room.
+ */
+async function settledRetained(registration: RoomRegistration): Promise<void> {
+	const deadline = performance.now() + RETAINED_SETTLED_WAIT_BOUND_MS;
+	while (!retainedSettled(registration) && !registration.closed && performance.now() < deadline)
+		await new Promise<void>((resolve) => setTimeout(resolve, RETAINED_SETTLED_RETRY_MS));
+}
+
+/**
+ * Decision row 264: whether the room's ingress is settled (a provider without the signal, or one that throws, is).
+ * @param registration - The room.
+ * @returns Whether the room's summary includes every row it received.
+ */
+function retainedSettled(registration: RoomRegistration): boolean {
+	try {
+		return registration.summary?.settled?.() !== false;
+	} catch {
+		return true;
+	}
 }
 
 function roomSummary(registration: RoomRegistration): NodeRoomRetainedSummary | undefined {

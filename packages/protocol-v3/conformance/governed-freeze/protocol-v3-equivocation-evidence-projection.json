@@ -2,18 +2,18 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-equivocation-evidence-projection",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 2,
+	"version": 3,
 	"protected": {
 		".github/workflows/protocol-v3-equivocation-evidence-projection.yml": "22beed170c09780d47caf42d1163b99bf0d7c70d22ee7d1ed91fb2515f963de1",
 		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
 		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
-		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs": "05b666566fc204230f0edb28562eaa51838cf1680347ccc93e8f6324bcda26c5",
-		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json": "4b44194f565219f974c47b51690a129e4e07bb30ed30b3ccacbe7530c9d7d168",
+		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs": "adbdab50355c75fe11b0cb56c4b9e4eaad70fefccad01466aa7898fbeae71823",
+		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json": "23e727dd811d9c808bcdb44f7fdb9a6651eff7ea8e80595081a50e7d3e4712b8",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/profile.json": "39e766753cb6988a6c1db99b4dc7cac6d5ae3adbdf07173b6eb37edb2e505e61",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/spec.md": "f49a3e08b2966ccdd363320a3d6eb66f6a9042aa0711a064e45255fbaafb08da",
 		"tests/fixtures/phase-0o-b1a-v3/built-package-type-audit.ts": "f4936250ca0a834ab6406044fd7512537923105c54bc251bb39e90f8a61f0cbd",
 		"tests/fixtures/phase-0o-b1a-v3/controlled-equivocation-projection.ts": "55699b90744c37695ac174b9f8622b85e4294cf645fee6f7ab52a3a59fc0cab0",
-		"tests/fixtures/phase-0o-b1a-v3/projection-contract.json": "75ebe830d7b7d83b26d7dc5e9cca4f4a704c202424471f00c1520b2ddaf86ea8",
+		"tests/fixtures/phase-0o-b1a-v3/projection-contract.json": "219ab1a5eacb28373de3f67f5fbdca075cf36af1ca0f79b2ca111aece702a8cd",
 		"tests/fixtures/phase-0o-b1a-v3/public-entry-type-audit.ts": "5952ffb93f8c4c5942e6defa6486233a6c538674515031a31c817062adb8d125",
 		"tests/fixtures/phase-0o-b1a-v3/public-reexport-mutant.ts": "03b0190cbe97f3888b753ad2181da49c89d72d699e3280b422b3bb10a78c180e",
 		"tests/fixtures/phase-0o-b1a-v3/tsconfig.built-package-audit.json": "dd19c38d26a7be4ab49de11ccdc1329c0b1bd9721ba559d403e8322576fa6279",
@@ -51,6 +51,16 @@
 				"tests/protocol-v3-equivocation-projection-0o-b1a.test.ts"
 			],
 			"reason": "Governed freeze gate adopted: the evidence projection head checker runs after this policy, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker and its no-change transition rule)."
+		},
+		{
+			"version": 3,
+			"row": 268,
+			"paths": [
+				"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json",
+				"tests/fixtures/phase-0o-b1a-v3/projection-contract.json"
+			],
+			"reason": "Re-pin the equivocation-digest-identity-v1 base tuple after its 0o Point API fix and governed-freeze adoption (owner #32)."
 		}
 	]
 }

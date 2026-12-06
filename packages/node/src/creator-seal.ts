@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import type { SealEvidenceProtocolPort } from "@ts-drp/network/seal";
 import { openCreatorSuccessorTrust } from "@ts-drp/protocol-v3/creator-close";
 import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
@@ -100,7 +101,7 @@ function verifiedEvidence(
 		if (!plainRecord(value) || Reflect.ownKeys(value).length !== 6 || value.kind !== "drp-creator-seal-evidence") {
 			return undefined;
 		}
-		if (encodeCanonical(value).byteLength > maxEvidenceBytes) {
+		if (canonicalWidth(value) > maxEvidenceBytes) {
 			return undefined;
 		}
 		if (!plainRecord(value.carrier) || Reflect.ownKeys(value.carrier).length !== 2) {

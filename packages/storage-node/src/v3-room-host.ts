@@ -15,6 +15,7 @@ import { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 
 import { createSqliteAheDurableStore } from "./index.js";
 import { createNodeDurableIssuanceStore } from "./issuance.js";
+import { openDurableJournalStore } from "./internal/durable-host/host.js";
 import { createNodeDurableLiveJournalStore } from "./live-journal.js";
 import { acquireNodeDisposableSessionAccount, acquireNodeDisposableSessionSigning, createNodeRoomHeadAuthority, openNodeDisposableSessionRoomHead, resolveNodeDisposableSessionAccount, withNodeRoomGenesisCreation,
 	type NodeDisposableSessionAccountLease, type NodeRoomHeadAuthority } from "./room-head.js";
@@ -87,9 +88,11 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			const { filename: primaryFilename, initialization } = storeOptions(name, "issuance");
 			return createNodeDurableIssuanceStore({ primaryFilename, initialization });
 		},
+		// Durability E (row 200): the journal lives in the durable worker, so its FULL commits (and
+		// their fsyncs) never block this thread; an append still resolves only once durable.
 		openJournal: async (name: string) => {
 			const { filename: primaryFilename, initialization } = storeOptions(name, "journal");
-			return createNodeDurableLiveJournalStore({ primaryFilename, initialization });
+			return openDurableJournalStore<ReturnType<typeof createNodeDurableLiveJournalStore>>({ primaryFilename, initialization });
 		},
 		openSnapshots: async (name: string) => {
 			const { filename: primaryFilename, initialization } = storeOptions(name, "snapshots");

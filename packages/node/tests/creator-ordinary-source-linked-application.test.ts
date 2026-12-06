@@ -3,6 +3,7 @@ import {compareBytes, decodeCanonical, encodeCanonical} from "@ts-drp/canonical"
 import {settlementProfileFor} from "@ts-drp/protocol-v3/settlement-profile";
 import * as ts from "typescript";
 import {describe, expect, it} from "vitest";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the changed original bodies, with explicitly controlled authenticated
 // membership/native verifier boundaries. These tests do not mint capabilities or
@@ -18,7 +19,7 @@ function declaration(source: string, name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None}}).outputText;
-	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
+	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;\n${js}`)(withExactStandIns(bindings)) as T;
 }
 const record = (bytes: Uint8Array): Record<string, any> => decodeCanonical(bytes) as Record<string, any>;
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0;

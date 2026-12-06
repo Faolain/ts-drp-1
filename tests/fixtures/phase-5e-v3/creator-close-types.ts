@@ -89,7 +89,10 @@ export interface CreatorCloseModule {
 }
 
 export interface CreatorAnchorSigningRequestModule {
-	consumeCreatorAnchorSigningRequest(request: CreatorAnchorSigningRequest): Uint8Array | undefined;
+	/** The captured request ({digest, scope, admission} since ea4eb158); these tests read only its digest. */
+	consumeCreatorAnchorSigningRequest(
+		request: CreatorAnchorSigningRequest
+	): Readonly<{ digest: Uint8Array }> | undefined;
 }
 
 export interface CreatorSealModule {

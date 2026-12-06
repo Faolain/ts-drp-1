@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { encodeGenerationRecordV1 } from "./codecs.js";
 import { bytesEqual, copyExpectedHead, hasSharedBacking, isStorageObjectId } from "./internal/validation.js";
@@ -281,7 +282,7 @@ export function readAheBoundRetirementControlWidthsForSizing(
 	};
 	const width = (value: unknown): number => {
 		if (value === null || typeof value !== "object" || value instanceof Uint8Array)
-			return encodeCanonical(value, AHE_RETIREMENT_CONTROL_LIMITS).byteLength;
+			return canonicalWidth(value, AHE_RETIREMENT_CONTROL_LIMITS);
 		if (Object.hasOwn(value, atom)) return (value as Readonly<{ [atom]: number }>)[atom];
 		if (Array.isArray(value)) return add([prefix(value.length), ...value.map(width)]);
 		const entries = Object.entries(value);
@@ -572,7 +573,7 @@ export function aheRetirementReclamationMatches(
 		drain.phase !== "pending" ||
 		current.revision === Number.MAX_SAFE_INTEGER ||
 		imageDigest !== source.sourceImageDigest ||
-		!bytesEqual(encodeCanonical(drain.source), encodeCanonical(source)) ||
+		!canonicalValuesEqual(drain.source, source) ||
 		JSON.stringify(source.generations.recordDigests) !== JSON.stringify(actual.map((g) => g.recordDigest)) ||
 		JSON.stringify(source.generations.identities) !==
 			JSON.stringify(actual.map(({ generationId, identityDigest }) => ({ generationId, identityDigest })))
@@ -588,7 +589,7 @@ export function aheRetirementReclamationMatches(
 			generationDrain: { source, phase: "complete" },
 		},
 	};
-	return bytesEqual(encodeCanonical(expected), encodeCanonical(next));
+	return canonicalValuesEqual(expected, next);
 }
 
 /**
@@ -884,7 +885,7 @@ function depth(value: unknown): number {
 }
 /** Schema-derived ceiling, not an increase to F7/G7/U or recovery admission limits. */
 const maximumRecord = captureAheRetirementControl(maximum);
-export const AHE_LEGACY_RETIREMENT_CONTROL_MAX_BYTES = encodeCanonical(maximumRecord).byteLength;
+export const AHE_LEGACY_RETIREMENT_CONTROL_MAX_BYTES = canonicalWidth(maximumRecord);
 const maximumModern = captureAheRetirementControl({
 	...maximum,
 	kind: "ahe-retirement-control-3",
@@ -990,10 +991,10 @@ const maximumReclaim = captureAheRetirementControl({
 });
 export const AHE_RETIREMENT_CONTROL_LIMITS = Object.freeze({
 	maxBytes: Math.max(
-		encodeCanonical(maximumRecord).byteLength,
-		encodeCanonical(maximumModern).byteLength,
-		encodeCanonical(maximumNominated).byteLength,
-		encodeCanonical(maximumReclaim).byteLength
+		canonicalWidth(maximumRecord),
+		canonicalWidth(maximumModern),
+		canonicalWidth(maximumNominated),
+		canonicalWidth(maximumReclaim)
 	),
 	maxItems: Math.max(count(maximumRecord), count(maximumModern), count(maximumNominated), count(maximumReclaim)),
 	maxDepth: Math.max(depth(maximumRecord), depth(maximumModern), depth(maximumNominated), depth(maximumReclaim)),
@@ -1145,9 +1146,9 @@ export function createAheRetirementControlRead(
 			if (
 				(phase === "stage" &&
 					ownControl.nominee !== null &&
-					!bytesEqual(encodeCanonical(ownControl.nominee), encodeCanonical(nominated))) ||
+					!canonicalValuesEqual(ownControl.nominee, nominated)) ||
 				(phase === "publish" &&
-					(!ownControl.nominee || !bytesEqual(encodeCanonical(ownControl.nominee), encodeCanonical(nominated))))
+					(!ownControl.nominee || !canonicalValuesEqual(ownControl.nominee, nominated)))
 			)
 				return Promise.resolve({ ok: false, reason: "ILLEGAL_TRANSITION" });
 			const next = captureAheRetirementControl(nominatedFutureControlFields({ ...ownControl }, phase, nominated));
@@ -1227,7 +1228,7 @@ export function createAheRetirementControlRead(
 				if (
 					preparation.generationSource &&
 					(preparation.generationSource.sourceImageDigest !== ownImageDigest ||
-						!bytesEqual(encodeCanonical(preparation.generationSource.generations), encodeCanonical(binding)) ||
+						!canonicalValuesEqual(preparation.generationSource.generations, binding) ||
 						!sameOwnHead(preparation.generationSource.reclamation.expectedHead) ||
 						preparation.generationSource.reclamation.closedEpoch !== preparation.floorEpoch)
 				)
@@ -1237,7 +1238,7 @@ export function createAheRetirementControlRead(
 					(preparation.floorEpoch < completed.throughEpoch ||
 						preparation.snapshotScopes
 							.filter((s, i) => preparation.protectedIndices.includes(i) && s.epoch <= completed.throughEpoch)
-							.some((s) => !completed.snapshotHoles.some((h) => bytesEqual(encodeCanonical(h), encodeCanonical(s)))))
+							.some((s) => !completed.snapshotHoles.some((h) => canonicalValuesEqual(h, s))))
 				)
 					return Promise.resolve({ ok: false, reason: "RETIREMENT_FENCED" });
 				if (ownControl.revision === Number.MAX_SAFE_INTEGER || ownControl.sequence === Number.MAX_SAFE_INTEGER)

@@ -1,4 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { type AccumulatorSnapshot, CompactMerkleAccumulator } from "@ts-drp/compaction";
 import { AHE_BOUNDED_READ_LIMITS, digestBlob, type GenerationRef } from "@ts-drp/storage";
 
@@ -14,10 +15,10 @@ export function creatorCloseHistoryFields(cutValueDigest: unknown, compactHistor
 const MAX_LEVELS = Number.MAX_SAFE_INTEGER.toString(2).length;
 // The maximal valid compact accumulator has one 32-byte peak per safe-integer bit.
 // This derives an exact schema ceiling, independently of any executed workload.
-export const CREATOR_CLOSE_HISTORY_MAX_BYTES = encodeCanonical(creatorCloseHistoryFields("0".repeat(64), {
+export const CREATOR_CLOSE_HISTORY_MAX_BYTES = canonicalWidth(creatorCloseHistoryFields("0".repeat(64), {
 		size: Number.MAX_SAFE_INTEGER,
 		peaks: Array.from({ length: MAX_LEVELS }, () => new Uint8Array(32)),
-})).byteLength;
+}));
 const LIMITS = { maxBytes: CREATOR_CLOSE_HISTORY_MAX_BYTES, maxDepth: 4, maxItems: MAX_LEVELS * 2 + 16 };
 function hex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");

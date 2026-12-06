@@ -1,5 +1,6 @@
 import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 import type { CurrentAnchorTrust } from "./index.js";
 import {
@@ -242,13 +243,13 @@ export function creatorRetirementEncodingWidths(
 		throw new TypeError("invalid retirement sizing fields");
 	const unknown64Width = 1 + 1 + 64; // STRING64 digest or BYTES64 signature.
 	const qcRefWidth =
-		encodeCanonical({ byteLength: commitQcByteLength }).byteLength +
-		encodeCanonical("digest").byteLength +
+		canonicalWidth({ byteLength: commitQcByteLength }) +
+		canonicalWidth("digest") +
 		unknown64Width;
 	const unsignedPreimageByteLength =
-		encodeCanonical(known).byteLength + encodeCanonical("commitQcRef").byteLength + qcRefWidth;
+		canonicalWidth(known) + canonicalWidth("commitQcRef") + qcRefWidth;
 	const signedRecordByteLength =
-		unsignedPreimageByteLength + encodeCanonical(signatureField).byteLength + unknown64Width;
+		unsignedPreimageByteLength + canonicalWidth(signatureField) + unknown64Width;
 	return Object.freeze({ unsignedPreimageByteLength, signedRecordByteLength });
 }
 

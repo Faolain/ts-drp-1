@@ -15,6 +15,10 @@ interface CanonicalModule {
 	hashDomain(domain: string, ...parts: readonly Uint8Array[]): Uint8Array;
 }
 
+interface CanonicalExactModule {
+	canonicalWidth(value: unknown, ...rest: readonly unknown[]): number;
+}
+
 interface Ed25519Module {
 	ed25519: {
 		verify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, options?: unknown): boolean;
@@ -65,6 +69,22 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 			const digest = actual.hashDomain(domain, ...parts);
 			if (domain === VERTEX_DOMAIN) calls.lastVertexDigest = digest;
 			return digest;
+		},
+	};
+});
+
+// Decision row 240: the operation byte-budget check measures the operation with canonicalWidth (the encoder's length
+// and refusals, no bytes) instead of encodeCanonical(...).byteLength. That measurement is the protocol pass's one
+// canonical encode-equivalent, so `encode` counts it and the projection poison still installs right after it.
+vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
+	const actual = await importOriginal<CanonicalExactModule>();
+	return {
+		...actual,
+		canonicalWidth(value: unknown, ...rest: readonly unknown[]): number {
+			calls.encode++;
+			const width = actual.canonicalWidth(value, ...rest);
+			calls.afterEncode?.();
+			return width;
 		},
 	};
 });

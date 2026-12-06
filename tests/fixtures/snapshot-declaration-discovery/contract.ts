@@ -581,11 +581,11 @@ export async function runDiscoveryCase(name: string, env: DiscoveryEnvironment, 
 					// damage (env.put below). The browser owner has no such bound and still opens it.
 					if (env.backend === "sqlite")
 						check(
-							(await outcome(() => store.openScope(declaration))).code,
+							(await outcome(() => owner.openScope(declaration))).code,
 							"malformed-input",
 							"native owner refuses an over-long object identifier"
 						);
-					else await store.openScope(declaration);
+					else await owner.openScope(declaration);
 					rejectedMetadata = { value: key.objectId, maxBytes: 0 };
 				}
 			}

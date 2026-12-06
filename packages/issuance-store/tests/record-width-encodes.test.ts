@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { countingCanonical } from "../../../tests/fixtures/perf-counts/counts.js";
+import { countingCanonical } from "../../../tests/fixtures/perf-counts/counting-canonical.js";
 import { issuanceSourceCustodyPlanResourceForSizing } from "../src/retirement.js";
 
 // Track 49 item 5 (docs/realtime-latency/tracks/49-per-move-storage): the unsigned width helpers charge

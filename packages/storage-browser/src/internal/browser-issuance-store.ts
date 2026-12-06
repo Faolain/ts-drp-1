@@ -1,4 +1,5 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
 	applySettlementPlanEffects,
@@ -616,11 +617,11 @@ async function browserRetirementRows(
 				if (!Array.isArray(key) || key.length !== expected.length || !key.every((part, index) => part === expected[index]))
 					seed.keysMatch = false;
 			}
-			bytes += encodeCanonical(row, {
+			bytes += canonicalWidth(row, {
 				maxBytes: limits.maxBytes,
 				maxDepth: 16,
 				maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
-			}).length;
+			});
 			if (bytes > limits.maxBytes)
 				throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
 			if (seed !== undefined) seed.encodedRowBytes = bytes;
@@ -1775,7 +1776,7 @@ class BrowserIssuanceImplementation {
 				scope
 			);
 			// Only the SAME intent (bytes, context, incarnation) resumes an existing one, of either phase.
-			if (existing !== undefined && !this.#bytesEqual(encodeCanonical({ ...existing, phase: "entered" }), encodeCanonical(pending)))
+			if (existing !== undefined && !canonicalValuesEqual({ ...existing, phase: "entered" }, pending))
 				throw issuanceRetirementRefusal("another unsigned intent owns the selected ordinal");
 			await browserRetirementRow(marker, scope, prior.next, captured.bytes, captured.digest);
 			if (raw === undefined) rows = { ...rows, lineages: [...rows.lineages, { ...scope, ...lineage }] };
@@ -1928,7 +1929,7 @@ class BrowserIssuanceImplementation {
 					!control ||
 					control.incarnation !== owned.pending.incarnation ||
 					!current?.pendingUnsigned ||
-					!this.#bytesEqual(encodeCanonical(current.pendingUnsigned), encodeCanonical(owned.pending))
+					!canonicalValuesEqual(current.pendingUnsigned, owned.pending)
 				)
 					throw issuanceRetirementRefusal("unsigned native job changed");
 				await browserRetirementRow(
@@ -2123,7 +2124,7 @@ class BrowserIssuanceImplementation {
 					scope
 				);
 				// Only the SAME whole batch may resume an existing marker: exact bytes, effects, plan, incarnation.
-				if (existing !== undefined && !this.#bytesEqual(encodeCanonical({ ...existing, phase: "entered" }), encodeCanonical(requested)))
+				if (existing !== undefined && !canonicalValuesEqual({ ...existing, phase: "entered" }, requested))
 					throw issuanceRetirementRefusal("another unsigned intent owns the selected ordinal");
 				if (raw === undefined) rows = { ...rows, lineages: [...rows.lineages, { ...scope, ...lineage }] };
 				const markedRows = {
@@ -2180,7 +2181,7 @@ class BrowserIssuanceImplementation {
 					!control ||
 					control.incarnation !== expected.incarnation ||
 					!current?.pendingUnsigned ||
-					!this.#bytesEqual(encodeCanonical(current.pendingUnsigned), encodeCanonical(expected))
+					!canonicalValuesEqual(current.pendingUnsigned, expected)
 				)
 					throw issuanceRetirementRefusal("native batch job changed");
 			});
@@ -2280,7 +2281,7 @@ class BrowserIssuanceImplementation {
 			if (
 				marker === undefined
 					? pending !== undefined
-					: pending === undefined || !this.#bytesEqual(encodeCanonical(pending), encodeCanonical(marker))
+					: pending === undefined || !canonicalValuesEqual(pending, marker)
 			)
 				refuse(issuanceRetirementRefusal("issued batch does not own the exact unsigned intents"));
 			for (const candidate of candidates)
@@ -2378,7 +2379,7 @@ class BrowserIssuanceImplementation {
 		if (present !== candidates.length) throw this.#latchCorruption("batch committed partially");
 		if (
 			expectedPlan !== null &&
-			(stored === null || stored === undefined || !this.#bytesEqual(encodeCanonical(stored), encodeCanonical(expectedPlan)))
+			(stored === null || stored === undefined || !canonicalValuesEqual(stored, expectedPlan))
 		)
 			throw this.#latchCorruption("settlement plan differs from the committed batch effects");
 		return Object.freeze(candidates.map((candidate) => cloneDurableIssueCommit(candidate)));
@@ -2631,13 +2632,10 @@ class BrowserIssuanceImplementation {
 						job === undefined
 							? "pendingUnsigned" in current
 							: !("pendingUnsigned" in current) ||
-								!this.#bytesEqual(encodeCanonical(current.pendingUnsigned), encodeCanonical(job.pending)) ||
+								!canonicalValuesEqual(current.pendingUnsigned, job.pending) ||
 								!this.#bytesEqual(candidate.envelope.canonicalPreimageBytes, job.pending.canonicalPreimageBytes) ||
 								!this.#bytesEqual(candidate.envelope.digest, job.pending.digest) ||
-								!this.#bytesEqual(
-									encodeCanonical(candidate.planEffect ?? null),
-									encodeCanonical(job.pending.planEffect ?? null)
-								)
+								!canonicalValuesEqual(candidate.planEffect ?? null, job.pending.planEffect ?? null)
 					) {
 						reason = issuanceRetirementRefusal("issued candidate does not own the exact unsigned intent");
 						transaction.abort();
@@ -3318,11 +3316,11 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				for (const row of [...rows.lineages, ...rows.issued, ...rows.outbox, ...rows.plans])
 					book.charge(
 						"issuance",
-						encodeCanonical(row, {
+						canonicalWidth(row, {
 							maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
 							maxDepth: 16,
 							maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
-						}).byteLength
+						})
 					);
 				const protectedRecords = chosen.protectedRecords.map((record) => ({ ...record }));
 				// Rule H: the selection's floor (present exactly when it selected under control-2).
@@ -3348,7 +3346,7 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 					return retentionStale(`issuance:rows:${cause instanceof Error ? cause.message : ""}`);
 				}
 				const targetRows = issuanceRetirementCommitRows(current, probe, rows);
-				book.charge("issuance", encodeCanonical(probe).byteLength);
+				book.charge("issuance", canonicalWidth(probe));
 				const rewrites = Object.freeze(rows.plans.flatMap((before, index) => {
 					const after = targetRows.plans[index]!;
 					if (after === before) return [];

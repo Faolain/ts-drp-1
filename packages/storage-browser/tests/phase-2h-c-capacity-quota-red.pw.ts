@@ -60,7 +60,7 @@ const ENGINE_FACTS = Object.freeze({
 	webkit: Object.freeze({ brand: "Playwright WebKit", profile: "Desktop Safari" }),
 } as const);
 const ACCEPTED_SURFACE_SCENARIOS = Object.freeze(["crypto-digest", "worker-responsiveness", "browser-store"]);
-const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-05-put-objects/settlement";
+const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-06-put-objects/settlement";
 const REPRESENTATIVE_EDGE = derivePhase2gQuotaEdges(declaredPhase2gObservations()).find(
 	({ id }) => id === REPRESENTATIVE_EDGE_ID
 );

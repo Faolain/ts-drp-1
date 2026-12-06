@@ -8,7 +8,7 @@ import protocolConfig from "../playwright.protocol-v2.config.js";
 import { declaredPhase2gObservations, derivePhase2gQuotaEdges } from "./fixtures/phase-2g-c-quota-fault-contract.js";
 import { PHASE_2H_TUPLES } from "./fixtures/phase-2h-a-registry.js";
 
-const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-05-put-objects/settlement";
+const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-06-put-objects/settlement";
 const packageDirectory = path.resolve(import.meta.dirname, "..");
 
 describe("Phase 2h-c bounded capacity/quota producer census", () => {
@@ -48,7 +48,7 @@ describe("Phase 2h-c bounded capacity/quota producer census", () => {
 		expect(edges.filter(({ id }) => id === REPRESENTATIVE_EDGE_ID)).toEqual([
 			{
 				id: REPRESENTATIVE_EDGE_ID,
-				requestIndex: 5,
+				requestIndex: 6,
 				scenarioId: "swap-head-certificate-match",
 				target: "settlement",
 			},
