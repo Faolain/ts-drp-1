@@ -20,8 +20,16 @@ import {
 	V3RoomStateLimitRefused,
 	V3RoomSuccessorInstallExpired,
 } from "@ts-drp/node/v3-room";
-import { errorCodec, type RoomWorkerErrorCodec } from "@ts-drp/room-worker";
+import {
+	errorCodec,
+	type RoomWorkerErrorCodec,
+	type RoomWorkerEphemeralFrame,
+	type RoomWorkerEphemeralPublishInput,
+} from "@ts-drp/room-worker";
+import type { RoomWorkerContext, RoomWorkerEphemeralHandler } from "@ts-drp/room-worker/worker";
 import type { DRPNodeConfig } from "@ts-drp/types";
+
+import type { V3RoomEphemeralManager } from "./ephemeral.js";
 
 import { V3RoomPlayerDatabaseMigrationUnavailable } from "./player-database.js";
 import {
@@ -198,4 +206,58 @@ export function createV3RoomWorkerReservations(): V3RoomWorkerReservations {
 			return held.size;
 		},
 	};
+}
+
+/**
+ * Connects a worker-side `V3RoomEphemeralManager` to a `@ts-drp/room-worker` server context.
+ * - Subscribes to the manager ONLY while the page has active ephemeral subscribers (zero overhead when unused).
+ * - Forwards delivered frames to `context.emitEphemeral` across epoch rollovers and redirects.
+ * - Routes page `publishEphemeral` / `sendEphemeral` calls to `manager.publishEphemeral` / `publishEphemeralTo`.
+ * @param context - The room worker context from `RoomWorkerApp.open`.
+ * @param manager - The worker-side v3 room ephemeral manager.
+ * @returns The `RoomWorkerEphemeralHandler` to attach to `RoomWorkerSession.ephemeral`.
+ */
+export function bindV3RoomWorkerEphemeral(
+	context: Pick<RoomWorkerContext, "emitEphemeral" | "ephemeralSubscribed">,
+	manager: V3RoomEphemeralManager
+): RoomWorkerEphemeralHandler {
+	let unsubscribe: (() => void) | undefined;
+	const syncSubscription = (active: boolean): void => {
+		if (active && !manager.closed()) {
+			if (unsubscribe !== undefined) return;
+			unsubscribe = manager.subscribeEphemeral((frame) => {
+				const workerFrame: RoomWorkerEphemeralFrame = {
+					class: frame.class,
+					key: frame.key,
+					payload: frame.payload,
+					sequence: frame.sequence,
+					sender: frame.sender,
+				};
+				context.emitEphemeral(workerFrame);
+			});
+			return;
+		}
+		if (unsubscribe !== undefined) {
+			const detach = unsubscribe;
+			unsubscribe = undefined;
+			detach();
+		}
+	};
+	if (context.ephemeralSubscribed) syncSubscription(true);
+	return Object.freeze({
+		publish(input: RoomWorkerEphemeralPublishInput): Promise<boolean> {
+			if (manager.closed()) return Promise.resolve(false);
+			const payloadInput = {
+				class: input.class,
+				key: input.key,
+				payload: input.payload,
+			};
+			return input.recipients === undefined
+				? manager.publishEphemeral(payloadInput)
+				: manager.publishEphemeralTo(input.recipients, payloadInput);
+		},
+		onSubscriptionChange(active: boolean): void {
+			syncSubscription(active);
+		},
+	});
 }

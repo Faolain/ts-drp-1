@@ -5,6 +5,12 @@
  */
 import { contractEntry, type RoomWorkerContract } from "./contract.js";
 import {
+	isValidEphemeralPublishInput,
+	prepareEphemeralPayload,
+	type RoomWorkerEphemeralFrame,
+	type RoomWorkerEphemeralPublishInput,
+} from "./ephemeral.js";
+import {
 	decodeError,
 	encodeError,
 	RoomWorkerClosed,
@@ -121,6 +127,21 @@ export interface RoomWorkerClient<Commands extends CommandMap = CommandMap> {
 	crash(reason: string): void;
 	/** Posts an RTC bridge message to the worker (page.ts). */
 	postRtc(message: unknown, transfer?: Transferable[]): void;
+	/**
+	 * Publishes an ephemeral frame across the worker boundary and resolves with whether it was accepted.
+	 * Rejects with RoomWorkerClosed / RoomWorkerCrashed after close or disconnect (G4).
+	 */
+	publishEphemeral(input: RoomWorkerEphemeralPublishInput): Promise<boolean>;
+	/**
+	 * Fire-and-forget ephemeral publish for high-rate 60-128 Hz streams.
+	 * Throws RoomWorkerClosed / RoomWorkerCrashed after close or disconnect (G4).
+	 */
+	sendEphemeral(input: RoomWorkerEphemeralPublishInput): void;
+	/**
+	 * Subscribes to delivered ephemeral frames from the worker.
+	 * Throws RoomWorkerClosed / RoomWorkerCrashed after close or disconnect (G4).
+	 */
+	subscribeEphemeral(listener: (frame: RoomWorkerEphemeralFrame) => void): () => void;
 }
 
 interface Pending {
@@ -195,9 +216,11 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 	let crashError: RoomWorkerCrashed | undefined;
 	let nextId = 1;
 	const pending = new Map<number, Pending>();
-	const queued: PageMessage[] = [];
+	const pendingEphemeral = new Map<number, Pending>();
+	const queued: Array<{ readonly message: PageMessage; readonly transfer: Transferable[] }> = [];
 	const latestValues = new Map<string, unknown>();
 	const listeners = new Map<string, Set<(value: unknown) => void>>();
+	const ephemeralListeners = new Set<(frame: RoomWorkerEphemeralFrame) => void>();
 	const refusalListeners = new Set<(refusal: RoomWorkerSendRefusal) => void>();
 	const crashListeners = new Set<(error: RoomWorkerCrashed) => void>();
 	const creditScheduled = new Set<string>();
@@ -229,6 +252,7 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 		if (stopped) return;
 		stopped = true;
 		port.removeEventListener("message", onMessage);
+		ephemeralListeners.clear();
 		handles.clear();
 		for (const controller of aborts.values()) controller.abort(new RoomWorkerClosed());
 		aborts.clear();
@@ -242,6 +266,8 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 		readyReject(cause ?? crashError);
 		for (const entry of pending.values()) entry.reject(crashError);
 		pending.clear();
+		for (const entry of pendingEphemeral.values()) entry.reject(crashError);
+		pendingEphemeral.clear();
 		queued.length = 0;
 		closeResolve?.();
 		// Stopped for good first (onStopped: the page terminates the worker, and no message of this
@@ -259,6 +285,8 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 		readyReject(closed);
 		for (const entry of pending.values()) entry.reject(closed);
 		pending.clear();
+		for (const entry of pendingEphemeral.values()) entry.reject(closed);
+		pendingEphemeral.clear();
 		queued.length = 0;
 		closeResolve?.();
 		stop();
@@ -270,9 +298,9 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 		return undefined;
 	};
 
-	const dispatch = (message: PageMessage): void => {
-		if (state === "starting") queued.push(message);
-		else post(message);
+	const dispatch = (message: PageMessage, transfer: Transferable[] = []): void => {
+		if (state === "starting") queued.push({ message, transfer });
+		else post(message, transfer);
 	};
 
 	// --- host hooks: values the page hands the worker -------------------------------------------
@@ -399,7 +427,7 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 			case "ready":
 				if (state !== "starting") return;
 				state = "ready";
-				for (const entry of queued.splice(0)) post(entry);
+				for (const entry of queued.splice(0)) post(entry.message, entry.transfer);
 				readyResolve(message.info);
 				return;
 			case "result": {
@@ -461,6 +489,26 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 			case "rtc":
 				options.rtc?.receive(message.m);
 				return;
+			case "eph-pub-result": {
+				const entry = pendingEphemeral.get(message.id);
+				if (entry === undefined) return;
+				pendingEphemeral.delete(message.id);
+				if (message.ok) entry.resolve(message.accepted);
+				else entry.reject(decodeError(message.error, codecs));
+				return;
+			}
+			case "eph-frame": {
+				if (ephemeralListeners.size === 0) return;
+				const frame: RoomWorkerEphemeralFrame = Object.freeze({
+					class: message.class,
+					key: message.key,
+					payload: message.payload,
+					sequence: message.sequence,
+					sender: message.sender,
+				});
+				for (const listener of [...ephemeralListeners]) listener(frame);
+				return;
+			}
 		}
 	}
 
@@ -542,6 +590,10 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 			});
 			const wasStarting = state === "starting";
 			state = "closing";
+			const closed = new RoomWorkerClosed();
+			for (const entry of pendingEphemeral.values()) entry.reject(closed);
+			pendingEphemeral.clear();
+			ephemeralListeners.clear();
 			if (wasStarting) queued.length = 0;
 			post({ ...header, k: "close" });
 			return closing;
@@ -549,6 +601,69 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 		crash: (reason) => crash(reason),
 		postRtc(message: unknown, transfer: Transferable[] = []): void {
 			if (!stopped) post({ ...header, k: "rtc", m: message }, transfer);
+		},
+		publishEphemeral(input: RoomWorkerEphemeralPublishInput): Promise<boolean> {
+			const refused = unavailable();
+			if (refused !== undefined) return Promise.reject(refused);
+			if (!isValidEphemeralPublishInput(input)) {
+				return Promise.reject(new TypeError("room worker ephemeral publish input is invalid"));
+			}
+			if (pending.size + pendingEphemeral.size >= maxInFlight) {
+				return Promise.reject(new RoomWorkerLimit("calls", maxInFlight));
+			}
+			const prepared = prepareEphemeralPayload(input.payload, input.transfer === true);
+			const id = nextId++;
+			return new Promise<boolean>((resolve, reject) => {
+				pendingEphemeral.set(id, { resolve: resolve as (value: unknown) => void, reject });
+				dispatch(
+					{
+						...header,
+						k: "eph-pub",
+						id,
+						class: input.class,
+						key: input.key,
+						payload: prepared.payload,
+						recipients: input.recipients === undefined ? null : [...input.recipients],
+					},
+					prepared.transfer
+				);
+			});
+		},
+		sendEphemeral(input: RoomWorkerEphemeralPublishInput): void {
+			const refused = unavailable();
+			if (refused !== undefined) throw refused;
+			if (!isValidEphemeralPublishInput(input)) {
+				throw new TypeError("room worker ephemeral publish input is invalid");
+			}
+			const prepared = prepareEphemeralPayload(input.payload, input.transfer === true);
+			dispatch(
+				{
+					...header,
+					k: "eph-send",
+					class: input.class,
+					key: input.key,
+					payload: prepared.payload,
+					recipients: input.recipients === undefined ? null : [...input.recipients],
+				},
+				prepared.transfer
+			);
+		},
+		subscribeEphemeral(listener: (frame: RoomWorkerEphemeralFrame) => void): () => void {
+			const refused = unavailable();
+			if (refused !== undefined) throw refused;
+			if (typeof listener !== "function") throw new TypeError("room worker ephemeral listener must be a function");
+			const wasEmpty = ephemeralListeners.size === 0;
+			ephemeralListeners.add(listener);
+			if (wasEmpty) dispatch({ ...header, k: "eph-sub", active: true });
+			let active = true;
+			return () => {
+				if (!active) return;
+				active = false;
+				ephemeralListeners.delete(listener);
+				if (ephemeralListeners.size === 0 && !stopped && state !== "closing" && state !== "closed" && state !== "crashed") {
+					dispatch({ ...header, k: "eph-sub", active: false });
+				}
+			};
 		},
 	};
 }

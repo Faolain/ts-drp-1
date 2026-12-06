@@ -116,7 +116,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 		let delivered = 0;
 		let unreliableGate: Promise<void> | undefined;
 		let releaseUnreliableGate: (() => void) | undefined;
-		const adoptionListeners = new Set<(epoch: number) => void>();
+		const adoptionListeners = new Set<(adopted: Readonly<{ epoch: number; source: "retry" }>) => void>();
 
 		const openEphemeral = (options: EphemeralChannelOptions): EphemeralChannel => {
 			if (currentChannel !== undefined) return currentChannel;
@@ -177,7 +177,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 			objectId,
 			authority: () => ({ epoch: authority.epoch, profileId: "settlement" }) as never,
 			openEphemeral,
-			onAdopted: (listener: (epoch: number) => void): (() => void) => {
+			onAdopted: (listener: (adopted: Readonly<{ epoch: number; source: "retry" }>) => void): (() => void) => {
 				adoptionListeners.add(listener);
 				return () => adoptionListeners.delete(listener);
 			},
@@ -199,7 +199,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 				rawAvailable = available;
 			},
 			emitAdopted: (epoch: number): void => {
-				for (const listener of [...adoptionListeners]) listener(epoch);
+				for (const listener of [...adoptionListeners]) listener(Object.freeze({ epoch, source: "retry" as const }));
 			},
 			createSuccessorRoom: (nextObjectId: string, nextEpoch: number): PairedPeerHarness =>
 				makePeer(peerId, nextObjectId, nextEpoch),

@@ -5,6 +5,7 @@ import {
 	type EphemeralChannel,
 	type EphemeralChannelOptions,
 	type EphemeralIngress,
+	type EphemeralReceiveRateLimit,
 	type EphemeralTransportPort,
 	inspectEphemeralDeliveryClass,
 } from "@ts-drp/ephemeral";
@@ -108,7 +109,19 @@ export class NodeEphemeralAdapter {
 		provider: EphemeralAuthorizationProvider,
 		options: EphemeralChannelOptions
 	): EphemeralChannel {
-		if (Object.keys(options).sort().join(",") !== "maxMessageBytes,maxSequencedKeys,maxSequencedSenders") {
+		const optionKeys = Object.keys(options);
+		if (
+			!Object.hasOwn(options, "maxMessageBytes") ||
+			!Object.hasOwn(options, "maxSequencedKeys") ||
+			!Object.hasOwn(options, "maxSequencedSenders") ||
+			!optionKeys.every(
+				(key) =>
+					key === "maxMessageBytes" ||
+					key === "maxSequencedKeys" ||
+					key === "maxSequencedSenders" ||
+					key === "receiveRateLimit"
+			)
+		) {
 			throw new TypeError("ephemeral channel options differ");
 		}
 		const existing = this.#byObject.get(objectId);
@@ -116,7 +129,8 @@ export class NodeEphemeralAdapter {
 			if (
 				existing.options.maxMessageBytes !== options.maxMessageBytes ||
 				existing.options.maxSequencedKeys !== options.maxSequencedKeys ||
-				existing.options.maxSequencedSenders !== options.maxSequencedSenders
+				existing.options.maxSequencedSenders !== options.maxSequencedSenders ||
+				!sameReceiveRateLimit(existing.options.receiveRateLimit, options.receiveRateLimit)
 			) {
 				throw new Error("ephemeral channel options differ from the active object channel");
 			}
@@ -230,7 +244,14 @@ export class NodeEphemeralAdapter {
 		const channel = createEphemeralChannel(nativeTransport, options);
 		this.#byObject.set(objectId, {
 			channel,
-			options: { ...options },
+			options: {
+				maxMessageBytes: options.maxMessageBytes,
+				maxSequencedKeys: options.maxSequencedKeys,
+				maxSequencedSenders: options.maxSequencedSenders,
+				...(options.receiveRateLimit === undefined
+					? {}
+					: { receiveRateLimit: { ...options.receiveRateLimit } }),
+			},
 			rawRoute,
 			reconcileRaw,
 		});
@@ -310,6 +331,20 @@ export class NodeEphemeralAdapter {
 		);
 		return results.every(({ status }) => status === "fulfilled");
 	}
+}
+
+function sameReceiveRateLimit(
+	left: EphemeralReceiveRateLimit | undefined,
+	right: EphemeralReceiveRateLimit | undefined
+): boolean {
+	if (left === right) return true;
+	if (left === undefined || right === undefined) return false;
+	return (
+		left.messagesPerSecond === right.messagesPerSecond &&
+		left.burstMessages === right.burstMessages &&
+		left.bytesPerSecond === right.bytesPerSecond &&
+		left.burstBytes === right.burstBytes
+	);
 }
 
 function ephemeralTopicFor(objectId: string): string {

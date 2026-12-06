@@ -118,6 +118,7 @@ export {
 	v3RoomPlayerDatabaseName,
 } from "./player-database.js";
 export {
+	bindV3RoomWorkerEphemeral,
 	createV3RoomWorkerReservations,
 	V3_ROOM_WORKER_ERROR_CODECS,
 	v3RoomWorkerNodeConfig,
@@ -125,6 +126,16 @@ export {
 	type V3RoomWorkerIdentity,
 	v3RoomWorkerPeerCacheKeys,
 } from "./worker.js";
+export {
+	createV3RoomEphemeralManager,
+	openEphemeralChannel,
+	publishEphemeral,
+	subscribeEphemeral,
+	type V3RoomEphemeralManager,
+	type V3RoomEphemeralManagerOptions,
+	type V3RoomEphemeralRebindEvent,
+	type V3RoomEphemeralRoom,
+} from "./ephemeral.js";
 export { forwardV3RoomWorkerObservation } from "./worker-observation.js";
 
 const browserStorageHost: V3RoomStorageHost = Object.freeze({
