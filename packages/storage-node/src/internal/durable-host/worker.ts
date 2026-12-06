@@ -607,7 +607,8 @@ function start(): void {
 			if (Atomics.load(state, 5) !== 1) return;
 			let location: string | null = null;
 			try {
-				location = (preparedOn.get(statement) as unknown as { location(): string | null } | undefined)?.location() ?? null;
+				location =
+					(preparedOn.get(statement) as unknown as { location(): string | null } | undefined)?.location() ?? null;
 			} catch {
 				/* a closed connection has no location */
 			}
