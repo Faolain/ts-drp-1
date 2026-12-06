@@ -5130,7 +5130,9 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 					slots, duplicate, vertices});
 				const issued = new Map<number, Readonly<Record<string, unknown>>>();
 				for (const row of rows.issued) {
-					const preimage = decodeCanonical(row.canonicalPreimageBytes);
+					const preimage = typeof readOrdinarySettlementIssuedPreimageFacts === "function"
+						? readOrdinarySettlementIssuedPreimageFacts(row.canonicalPreimageBytes)
+						: decodeCanonical(row.canonicalPreimageBytes);
 					if (!sameScope(row, scope) || !prospectiveCensusRecord(preimage) ||
 						!NumberIsSafeInteger(preimage.epoch) || (preimage.epoch as number) < 0 || (preimage.epoch as number) > epoch ||
 						!isDigestHex(preimage.anchor) || issued.has(row.authorSequence) || Object.hasOwn(preimage, "settlementSource") &&
@@ -10859,6 +10861,148 @@ function vertexFactFingerprint(bytes: Uint8Array): string {
 	const length = bytes.byteLength;
 	for (let index = 0; index < length; index += 1) hash = MathImul(hash ^ (bytes[index] as number), 0x01000193);
 	return `${length}:${hash >>> 0}`;
+}
+
+/**
+ * Bounded exact-bytes verified-once memo for issued-row preimage facts consumed by
+ * readOrdinarySettlementCapacity (Vertical Slice E, rows 309-312;
+ * creator-carrier-width-and-preimage-memo.qnt).
+ * Keyed strictly by private detached copies of exact canonicalPreimageBytes (never row slot or
+ * digest alone). Never caches decode errors or invalid-shape records (preserving G5/G10/G11).
+ */
+const ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_ENTRIES = 256;
+const ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES = 4 * 1024 * 1024;
+type OrdinarySettlementIssuedPreimageFacts = Readonly<{
+	epoch: number;
+	anchor: string;
+	operation?: Readonly<{ action: typeof AUTHOR_FENCE_ACTION; version: 1; fenceSequence: number }>;
+	settlementSource?: true;
+}>;
+type OrdinarySettlementPreimageMemoEntry = Readonly<{
+	fingerprint: string;
+	bytes: Uint8Array;
+	facts: OrdinarySettlementIssuedPreimageFacts;
+}>;
+const ordinarySettlementPreimageBuckets = new IntrinsicMap<string, OrdinarySettlementPreimageMemoEntry[]>();
+const ordinarySettlementPreimageLru = new IntrinsicSet<OrdinarySettlementPreimageMemoEntry>();
+let ordinarySettlementPreimageMemoBytes = 0;
+
+function extractOrdinarySettlementIssuedPreimageFacts(
+	preimage: unknown
+): OrdinarySettlementIssuedPreimageFacts | undefined {
+	if (
+		!prospectiveCensusRecord(preimage) ||
+		!NumberIsSafeInteger(preimage.epoch) ||
+		(preimage.epoch as number) < 0 ||
+		!isDigestHex(preimage.anchor)
+	) {
+		return undefined;
+	}
+	const operation = prospectiveCensusRecord(preimage.operation) ? preimage.operation : undefined;
+	const fenceOperation =
+		operation !== undefined &&
+		operation.action === AUTHOR_FENCE_ACTION &&
+		operation.version === 1 &&
+		NumberIsSafeInteger(operation.fenceSequence)
+			? ObjectFreeze({
+					action: AUTHOR_FENCE_ACTION,
+					version: 1 as const,
+					fenceSequence: operation.fenceSequence as number,
+				})
+			: undefined;
+	const hasSettlementSource = Object.hasOwn(preimage, "settlementSource");
+	return ObjectFreeze({
+		epoch: preimage.epoch as number,
+		anchor: preimage.anchor as string,
+		...(fenceOperation === undefined ? {} : { operation: fenceOperation }),
+		...(hasSettlementSource ? { settlementSource: true as const } : {}),
+	});
+}
+
+function ordinarySettlementPreimageDebugEnabled(): boolean {
+	const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	return env?.TS_DRP_DEBUG_QUOTE_STATE === "1";
+}
+
+function readOrdinarySettlementIssuedPreimageFacts(bytes: Uint8Array): unknown {
+	const fingerprint = vertexFactFingerprint(bytes);
+	const bucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [fingerprint]) as
+		| OrdinarySettlementPreimageMemoEntry[]
+		| undefined;
+	if (bucket !== undefined) {
+		for (const entry of bucket) {
+			if (!sameBytes(entry.bytes, bytes)) continue;
+			ReflectApply(SetPrototypeDelete, ordinarySettlementPreimageLru, [entry]);
+			ReflectApply(SetPrototypeAdd, ordinarySettlementPreimageLru, [entry]);
+			if (ordinarySettlementPreimageDebugEnabled()) {
+				const fresh = extractOrdinarySettlementIssuedPreimageFacts(decodeCanonical(bytes));
+				const cached = entry.facts;
+				if (
+					fresh === undefined ||
+					fresh.epoch !== cached.epoch ||
+					fresh.anchor !== cached.anchor ||
+					Object.hasOwn(fresh, "settlementSource") !== Object.hasOwn(cached, "settlementSource") ||
+					fresh.operation?.action !== cached.operation?.action ||
+					fresh.operation?.version !== cached.operation?.version ||
+					fresh.operation?.fenceSequence !== cached.operation?.fenceSequence
+				) {
+					throw new TypeError("ordinary settlement preimage memo debug divergence");
+				}
+			}
+			return entry.facts;
+		}
+	}
+	const decoded = decodeCanonical(bytes);
+	const facts = extractOrdinarySettlementIssuedPreimageFacts(decoded);
+	if (facts === undefined) return decoded;
+	const captured = new Uint8ArrayConstructor(bytes);
+	if (captured.byteLength <= ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES) {
+		while (
+			ordinarySettlementPreimageLru.size >= ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_ENTRIES ||
+			ordinarySettlementPreimageMemoBytes + captured.byteLength > ORDINARY_SETTLEMENT_PREIMAGE_MEMO_MAX_BYTES
+		) {
+			const oldest = ReflectApply(SetPrototypeValues, ordinarySettlementPreimageLru, []).next().value as
+				| OrdinarySettlementPreimageMemoEntry
+				| undefined;
+			if (oldest === undefined) break;
+			ReflectApply(SetPrototypeDelete, ordinarySettlementPreimageLru, [oldest]);
+			ordinarySettlementPreimageMemoBytes -= oldest.bytes.byteLength;
+			const oldBucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [oldest.fingerprint]) as
+				| OrdinarySettlementPreimageMemoEntry[]
+				| undefined;
+			if (oldBucket !== undefined) {
+				const idx = oldBucket.indexOf(oldest);
+				if (idx >= 0) oldBucket.splice(idx, 1);
+				if (oldBucket.length === 0)
+					ReflectApply(MapPrototypeDelete, ordinarySettlementPreimageBuckets, [oldest.fingerprint]);
+			}
+		}
+		const added: OrdinarySettlementPreimageMemoEntry = ObjectFreeze({ fingerprint, bytes: captured, facts });
+		const targetBucket = ReflectApply(MapPrototypeGet, ordinarySettlementPreimageBuckets, [fingerprint]) as
+			| OrdinarySettlementPreimageMemoEntry[]
+			| undefined;
+		if (targetBucket === undefined) ReflectApply(MapPrototypeSet, ordinarySettlementPreimageBuckets, [fingerprint, [added]]);
+		else targetBucket.push(added);
+		ReflectApply(SetPrototypeAdd, ordinarySettlementPreimageLru, [added]);
+		ordinarySettlementPreimageMemoBytes += captured.byteLength;
+	}
+	return facts;
+}
+
+/**
+ * Test seam for the exact-bytes settlement preimage memo (Vertical Slice E, rows 309-312).
+ * @param bytes - Raw canonicalPreimageBytes to read.
+ * @returns Extracted frozen preimage facts or raw decoded value for invalid-shape inputs.
+ */
+export function readOrdinarySettlementIssuedPreimageFactsForTest(bytes: Uint8Array): unknown {
+	return readOrdinarySettlementIssuedPreimageFacts(bytes);
+}
+
+/** Test seam that clears the exact-bytes settlement preimage memo. Never required for soundness. */
+export function clearOrdinarySettlementIssuedPreimageFactsForTest(): void {
+	ReflectApply(MapPrototypeClear, ordinarySettlementPreimageBuckets, []);
+	ReflectApply(SetPrototypeClear, ordinarySettlementPreimageLru, []);
+	ordinarySettlementPreimageMemoBytes = 0;
 }
 
 /** The exact result extractAdmittedReceivedVertex returns when authentication fails. */

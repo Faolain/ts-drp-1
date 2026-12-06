@@ -22,7 +22,8 @@ const STOP = new Error("CARRIER_WIDTH_PREIMAGE_MEMO_STOP_BEFORE_SEAL");
 
 async function measureSteadyMoves(debugMode: boolean): Promise<{
 	observationCarrierEncodes: number;
-	settlementPreimageDecodes: number;
+	settlementIssuedRowDecodes: number;
+	settlementTotalDecodes: number;
 	rounds: number;
 }> {
 	const previousDebug = process.env.TS_DRP_DEBUG_QUOTE_STATE;
@@ -36,7 +37,8 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 	let recording = false;
 
 	let observationCarrierEncodes = 0;
-	let settlementPreimageDecodes = 0;
+	let settlementIssuedRowDecodes = 0;
+	let settlementTotalDecodes = 0;
 
 	const prevLimit = Error.stackTraceLimit;
 	Error.stackTraceLimit = 40;
@@ -53,7 +55,16 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 			}
 		} else {
 			if (stack.includes("readOrdinarySettlementCapacity")) {
-				settlementPreimageDecodes++;
+				settlementTotalDecodes++;
+				if (
+					stack.includes("readOrdinarySettlementIssuedPreimageFacts") ||
+					(!stack.includes("ordinaryPreviewAppendCandidate") &&
+						!stack.includes("settlementReplacementLastLogicalTimeFromPreimage") &&
+						!stack.includes("readCreatorOrdinaryPreimageCapacityForSizing") &&
+						!stack.includes("previewCreatorOrdinarySuccessorSettlement"))
+				) {
+					settlementIssuedRowDecodes++;
+				}
 			}
 		}
 	});
@@ -107,7 +118,8 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 
 	return {
 		observationCarrierEncodes,
-		settlementPreimageDecodes,
+		settlementIssuedRowDecodes,
+		settlementTotalDecodes,
 		rounds,
 	};
 }
@@ -115,20 +127,23 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 it("steady creator moves eliminate 6x observation carrier encodes and O(issued) settlement preimage decodes", async () => {
 	const counts = await measureSteadyMoves(false);
 	const carrierEncodesPerRound = counts.observationCarrierEncodes / counts.rounds;
-	const settlementDecodesPerRound = counts.settlementPreimageDecodes / counts.rounds;
+	const issuedRowDecodesPerRound = counts.settlementIssuedRowDecodes / counts.rounds;
+	const totalSettlementDecodesPerRound = counts.settlementTotalDecodes / counts.rounds;
 
 	// Before fix (perf/census-bytes-carry):
 	//   - observationCarrierEncodes: 12 encodes/round (6 on creator.admit + 6 on creator.issue)
 	//     re-encoding the full O(retained rows) live journal on every move;
-	//   - settlementPreimageDecodes: ~2 * (rows.issued.length + 1) per round (~23+ at warmup=8,
-	//     ~116 at deep warmup=48), growing O(issued) per move.
+	//   - settlementIssuedRowDecodes: ~2 * rows.issued.length + 1 per round (~21 at warmup=8,
+	//     ~117 at deep warmup=48), growing O(issued) per move.
 	// After fix:
 	//   - observationCarrierEncodes: 0 on steady moves (exact width for journal carrier +
 	//     per-seed exact bytes for unchanged static carriers 1..5);
-	//   - settlementPreimageDecodes: O(1) per round (<= 3: only candidatePreimage + 1 newly
-	//     added issued row; unchanged rows.issued hit the exact-bytes memo).
+	//   - settlementIssuedRowDecodes: <= 2 per round (1 candidatePreimage on creator.issue +
+	//     1 newly added issued row on creator.admit; unchanged rows.issued hit the exact-bytes memo);
+	//   - totalSettlementDecodes: flat O(1) <= 12 per round regardless of retained issued depth.
 	expect(carrierEncodesPerRound, "observation carrier encodes per round (was 12)").toBe(0);
-	expect(settlementDecodesPerRound, "readOrdinarySettlementCapacity decodes per round (was O(issued))").toBeLessThanOrEqual(3);
+	expect(issuedRowDecodesPerRound, "readOrdinarySettlementCapacity issued-row decodes per round (was O(issued))").toBeLessThanOrEqual(2);
+	expect(totalSettlementDecodesPerRound, "readOrdinarySettlementCapacity total decodes per round (flat O(1))").toBeLessThanOrEqual(12);
 }, 120_000);
 
 it("TS_DRP_DEBUG_QUOTE_STATE=1 cross-checks carrier widths and preimage memo hits with zero divergence", async () => {

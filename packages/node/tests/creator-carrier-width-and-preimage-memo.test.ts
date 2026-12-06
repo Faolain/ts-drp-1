@@ -5,7 +5,7 @@
 //   2. Exact-bytes-keyed preimage settlement-capacity memo for readOrdinarySettlementCapacity
 //      (G5/G10/G11: 0 repeat decodes on unchanged bytes, fail-closed on in-place or copied
 //      byte mutation, never caches malformed bytes or invalid-shape preimages, bounded LRU).
-import { CanonicalEncodingError, encodeCanonical } from "@ts-drp/canonical";
+import { CanonicalDecodingError, encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -83,7 +83,9 @@ describe("observation carrier exact width accounting (G22)", () => {
 		expect(chargeWidth, "chargeObservationWidthForTest must exist").toBeTypeOf("function");
 
 		const seedBlob = encodeCanonical({ kind: "blob", v: 1 });
-		const ref = { digest: "d".repeat(64), byteLength: seedBlob.byteLength };
+		const ref = { digest: "d".repeat(64), byteLength: seedBlob.byteLength } as unknown as Parameters<
+			typeof rollbackData.createCreatorClosedRollbackProofAccounting
+		>[0][number]["ref"];
 		const widthBook = rollbackData.createCreatorClosedRollbackProofAccounting([{ ref, bytes: seedBlob }]);
 		const exactBook = rollbackData.createCreatorClosedRollbackProofAccounting([{ ref, bytes: seedBlob }]);
 
@@ -159,12 +161,12 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		const mutable = validRows[0]!.slice();
 		expect((readFacts!(mutable) as Record<string, unknown>).epoch).toBe(1);
 		expect(decodes).toBe(11);
-		// Corrupt canonical bytes in place -> must throw CanonicalEncodingError, NOT return cached epoch=1!
+		// Corrupt canonical bytes in place -> must throw CanonicalDecodingError, NOT return cached epoch=1!
 		mutable[0] = 0xff;
-		expect(() => readFacts!(mutable)).toThrow(CanonicalEncodingError);
+		expect(() => readFacts!(mutable)).toThrow(CanonicalDecodingError);
 		expect(decodes).toBe(12);
 		// Repeat malformed call -> MUST still throw (never cached!).
-		expect(() => readFacts!(mutable)).toThrow(CanonicalEncodingError);
+		expect(() => readFacts!(mutable)).toThrow(CanonicalDecodingError);
 		expect(decodes).toBe(13);
 
 		// Altered valid bytes (different epoch) -> MUST miss cache and return new epoch!
