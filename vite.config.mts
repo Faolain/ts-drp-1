@@ -9,8 +9,11 @@ const __dirname = import.meta.dirname;
 // The Test Packages workflow runs this suite as a matrix of shards: each job sets TEST_SHARD=<index>/<count>
 // and writes a blob report that carries its test results and its part of the coverage. The workflow's coverage
 // job merges every shard's blob (`vitest --merge-reports`) and checks the whole-suite coverage threshold once,
-// as a single run did. Unset, the suite runs whole with Vitest's default reporters.
-const testShard = process.env.TEST_SHARD || undefined;
+// as a single run did. Unset, the suite runs whole with Vitest's default reporters. A shard leaves out the
+// long-test files (scripts/vitest-shard-weights.json `longFiles`), which the Long Tests workflow runs instead.
+// Inside a test worker (VITEST_WORKER_ID is set) TEST_SHARD is ignored: a test that spawns its own
+// `vitest run <file>` inherits the variable, and must not run as a shard of itself or write over this shard's blob.
+const testShard = process.env.VITEST_WORKER_ID === undefined ? process.env.TEST_SHARD || undefined : undefined;
 const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
 
 const config = defineConfig({
