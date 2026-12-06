@@ -18,6 +18,7 @@ import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRecoveryCensus,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementImage,
 } from "@ts-drp/issuance-store/maintenance";
@@ -107,14 +108,19 @@ function rawConnection(primaryFilename: string): DatabaseSync {
 	return database;
 }
 
-function readCensus(store: DurableIssuanceStore) {
-	return durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!({
+function readCensus(store: DurableIssuanceStore): Promise<DurableIssuanceRecoveryCensus> {
+	const reader = durableIssuancePruningMaintenanceForStore(store)?.readBoundedRecoveryCensus;
+	if (reader === undefined) throw new Error("readBoundedRecoveryCensus unavailable");
+	return reader({
 		objectId: OBJECT_ID,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
 }
 
-async function freshReopenCensus(primaryFilename: string) {
+async function freshReopenCensus(primaryFilename: string): Promise<{
+	census: DurableIssuanceRecoveryCensus;
+	page: Awaited<ReturnType<DurableIssuanceStore["readOutboxPage"]>>;
+}> {
 	const verifier = createNodeDurableIssuanceStore({ primaryFilename, initialization: "reopen" });
 	try {
 		const census = await readCensus(verifier);
@@ -125,18 +131,23 @@ async function freshReopenCensus(primaryFilename: string) {
 	}
 }
 
-/** Counts SQLite rows returned by `get()`, `all()`, and `iterate()` across all StatementSync calls in `run`. */
+// Counts SQLite rows returned by `get()`, `all()`, and `iterate()` across all StatementSync calls in `run`.
 async function countSqliteRows<T>(run: () => Promise<T>): Promise<{ result: T; rows: number; scanRows: number }> {
 	const prototype = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 	const methods = ["get", "all", "iterate"] as const;
-	const originals = new Map<string, (...args: unknown[]) => unknown>(methods.map((m) => [m, prototype[m]!]));
+	const originals = new Map<string, (...args: unknown[]) => unknown>();
+	for (const method of methods) {
+		const fn = prototype[method];
+		if (fn !== undefined) originals.set(method, fn);
+	}
 	let rows = 0;
 	let scanRows = 0;
 	const isTableScan = (sql: string): boolean =>
 		/\bFROM\s+(?:lineages|issued_records|issuance_outbox|settlement_plans)\b/iu.test(sql) &&
 		(/\bORDER\s+BY\b/iu.test(sql) || /\bLEFT\s+JOIN\b/iu.test(sql));
 	for (const method of methods) {
-		const original = originals.get(method)!;
+		const original = originals.get(method);
+		if (original === undefined) continue;
 		prototype[method] = function (this: StatementSync, ...args: unknown[]): unknown {
 			const scan = isTableScan(this.sourceSQL);
 			const result = original.apply(this, args);
@@ -150,7 +161,7 @@ async function countSqliteRows<T>(run: () => Promise<T>): Promise<{ result: T; r
 			} else if (method === "iterate") {
 				const iterator = result as IterableIterator<unknown>;
 				const next = iterator.next.bind(iterator);
-				iterator.next = (...values: [] | [unknown]) => {
+				iterator.next = (...values: [] | [unknown]): IteratorResult<unknown> => {
 					const item = next(...values);
 					if (item.done !== true) {
 						rows += 1;
@@ -209,7 +220,9 @@ it("steady issue, publish, outbox page, and recovery census scan O(1) SQLite row
 	if (!DEBUG_QUOTE_STATE) {
 		// Base scans O(retained rows): ~300+ table-scan rows at depth 36 vs ~40 at depth 4.
 		// With the migration-free incremental summary, table-scan rows on the steady move are O(1) (0!).
-		expect(deep.scanRows, `deep table-scan rows (early=${early.scanRows}, deep=${deep.scanRows})`).toBeLessThanOrEqual(4);
+		expect(deep.scanRows, `deep table-scan rows (early=${early.scanRows}, deep=${deep.scanRows})`).toBeLessThanOrEqual(
+			4
+		);
 		expect(
 			deep.rows - early.rows,
 			`SQLite row growth from 4 to 36 retained rows (early=${early.rows}, deep=${deep.rows})`
@@ -225,7 +238,11 @@ it("preserves exact sorted multi-author row order (including SQLite BINARY vs UT
 	// Insert out of sorted order across 4 authors.
 	for (const s of [scopeB, scopeSurrogate, scopeA, scopePrivateUse]) {
 		const c = await admittedIssue(store, s, 0);
-		await store.compareAndMarkOutboxPublished({ scope: s, authorSequence: c.authorSequence, digest: c.envelope.digest });
+		await store.compareAndMarkOutboxPublished({
+			scope: s,
+			authorSequence: c.authorSequence,
+			digest: c.envelope.digest,
+		});
 	}
 	await admittedIssue(store, scopeA, 0);
 
@@ -250,19 +267,21 @@ it("invalidates on foreign SQLite connection writes and DDL, falling back to ide
 	// Warm summaries on main + writer.
 	const beforeCensus = await readCensus(store);
 	const beforePage = await store.readOutboxPage({ limit: 128 });
-	expect(beforePage[0]!.publishState).toBe("pending");
+	expect(beforePage[0]?.publishState).toBe("pending");
 
 	// Foreign connection updates publish_state in place (data_version bump).
 	const foreign = rawConnection(primaryFilename);
 	foreign
-		.prepare("UPDATE issuance_outbox SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=?")
+		.prepare(
+			"UPDATE issuance_outbox SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=?"
+		)
 		.run(OBJECT_ID, scopeA.author, c0.authorSequence);
 
 	const afterForeignCensus = await readCensus(store);
 	const afterForeignPage = await store.readOutboxPage({ limit: 128 });
 	expect(afterForeignCensus.image.imageDigest).not.toBe(beforeCensus.image.imageDigest);
-	expect(afterForeignCensus.rows.outbox[0]!.publishState).toBe("published");
-	expect(afterForeignPage[0]!.publishState).toBe("published");
+	expect(afterForeignCensus.rows.outbox[0]?.publishState).toBe("published");
+	expect(afterForeignPage[0]?.publishState).toBe("published");
 	expect(afterForeignCensus).toEqual((await freshReopenCensus(primaryFilename)).census);
 
 	// Foreign DDL (schema_version bump).
@@ -309,7 +328,8 @@ it("invalidates on rolled-back own transactions and close/reopen, matching fresh
 	await expect(
 		store.transactIssue(scopeA, async (sequence, admit) => {
 			const commit = commitFor(scopeA, sequence, 0);
-			await admit!(commit.envelope.canonicalPreimageBytes, () => Promise.reject(new Error("boom-sign")));
+			if (admit === undefined) throw new Error("admit unavailable");
+			await admit(commit.envelope.canonicalPreimageBytes, () => Promise.reject(new Error("boom-sign")));
 			return commit;
 		})
 	).rejects.toThrow();
@@ -337,7 +357,11 @@ it("keeps incremental summary exact across settlement plan writes and published-
 	for (let i = 0; i < 4; i++) {
 		const c = await admittedIssue(store, scopeA, 0);
 		commits.push(c);
-		await store.compareAndMarkOutboxPublished({ scope: scopeA, authorSequence: c.authorSequence, digest: c.envelope.digest });
+		await store.compareAndMarkOutboxPublished({
+			scope: scopeA,
+			authorSequence: c.authorSequence,
+			digest: c.envelope.digest,
+		});
 	}
 	await readCensus(store);
 	await store.readOutboxPage({ limit: 128 });
@@ -348,6 +372,8 @@ it("keeps incremental summary exact across settlement plan writes and published-
 		digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes),
 		exactCanonicalContextBytes: contextBytes,
 	};
+	const commit2 = commits[2];
+	if (commit2 === undefined) throw new Error("missing commit 2");
 	await store.transactWriteSettlementPlan({
 		scope: scopeA,
 		expectedRevision: null,
@@ -360,7 +386,7 @@ it("keeps incremental summary exact across settlement plan writes and published-
 				{
 					sourceContextDigest: context.digest,
 					sourceSequence: 2,
-					sourceDigest: commits[2]!.envelope.digest,
+					sourceDigest: commit2.envelope.digest,
 					disposition: "rebase",
 					replacementSequence: 3,
 				},
@@ -371,7 +397,8 @@ it("keeps incremental summary exact across settlement plan writes and published-
 	expect(await store.readOutboxPage({ limit: 128 })).toEqual((await freshReopenCensus(primaryFilename)).page);
 
 	// Prune published prefix [0..1].
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+	const maintenance = durableIssuancePruningMaintenanceForStore(store);
+	if (maintenance === undefined) throw new Error("maintenance unavailable");
 	const state = await maintenance.inspectPruningState(scopeA);
 	await maintenance.prunePublishedPrefix(d109bPruningInput(state, 0, 1));
 

@@ -105,7 +105,10 @@ it("steady writer.issue, creator.admit, and creator.issue SQLite scanned rows st
 
 	if (DEBUG_QUOTE_STATE) return;
 	for (const name of ["writer.issue", "creator.admit", "creator.issue"] as const) {
-		const { early, deep, delta } = summary[name]!;
+		const row = summary[name];
+		expect(row, `missing summary for ${name}`).toBeDefined();
+		if (row === undefined) continue;
+		const { early, deep, delta } = row;
 		expect(
 			delta,
 			`${name} SQLite rows grew linearly with retained history (early=${early}, deep=${deep}, delta=${delta})`
