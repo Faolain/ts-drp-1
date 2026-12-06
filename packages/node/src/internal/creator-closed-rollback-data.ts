@@ -26588,6 +26588,8 @@ async function reconcileSnapshotRecoveryRoles(
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
 			if (typeof observer === "function") observer({kind: "closed-retirement-selection", epoch: roles.floor.stable.epoch,
+				proofChargedBytes: classificationAccounting.chargedBytes,
+				proofMaxBytes: classificationAccounting.maxBytes,
 				unclassifiedSigning, unclassifiedGenerationReplay,
 				trustEpochs: [...sourceFrame.recoveryTrusts].map(trust => trust.currentEpoch),
 				pendingVoteEpochs: signingRows.flatMap(bytes => {const row = decodeCanonical(bytes) as unknown[];
@@ -27552,6 +27554,8 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 					kind: "closed-retirement-selection",
 					epoch: roles.floor.stable.epoch,
 					speculative: true,
+					proofChargedBytes: classificationAccounting.chargedBytes,
+					proofMaxBytes: classificationAccounting.maxBytes,
 					unclassifiedSigning,
 					unclassifiedGenerationReplay,
 					trustEpochs: [...classificationTrusts].map((trust) => trust.currentEpoch),
