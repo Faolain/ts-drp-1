@@ -3465,6 +3465,7 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		// evidence job owns one, else this call's own, never kept past the call). Every selected candidate's exact
 		// bytes are still opened and authenticated below.
 		const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
+		const authenticate: CreatorAuthenticationOpener = evidence?.authenticate ?? ((_name, open, ...args) => open(...args));
 		// A received point's exact native capsule authenticates its historical
 		// snapshot identity independently of absent remote epochs. This creates
 		// no local CAS, writable session, replay or retirement authorization.
@@ -3486,7 +3487,7 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 				!Number.isSafeInteger(n) || n < 2 || n > currentTrust.currentEpoch ||
 				(n === currentTrust.currentEpoch && trustRecord.currentAnchorDigest !== currentTrust.currentAnchorDigest) ||
 				closure.candidates.length !== 7) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const opened = openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+			const opened = authenticate("checkpoint-trust", openCreatorCheckpointTrust, {detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 				exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
 				exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
@@ -3526,14 +3527,14 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 			// signed-branch verifier. Its own signed anchor authenticates DATA;
 			// the caller separately owns the current native partition and floor.
 			const predecessor = capturePromotionClosure(adjacent.predecessorClosure, charge);
-			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state"),
+			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
 				own = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
-				parent = predecessor === undefined ? undefined : uniqueCreatorTransitionCandidate(predecessor.candidates, "drp-anchor-trust-state"),
+				parent = predecessor === undefined ? undefined : uniqueCreatorTransitionCandidate(predecessor.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
 				parentRecord = parent === undefined ? undefined : canonicalCreatorDataRecord(parent.bytes);
 			if (!(own?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
 				!(own.detachedCurrentAnchorSignature instanceof Uint8Array) || parent === undefined || parentRecord === undefined)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const ownTrust = openCreatorSettlementSourceTrust(branchTrust, own.exactCanonicalCurrentAnchorPreimageBytes,
+			const ownTrust = authenticate("settlement-source-trust", openCreatorSettlementSourceTrust, branchTrust, own.exactCanonicalCurrentAnchorPreimageBytes,
 				own.detachedCurrentAnchorSignature, branchTrust.objectId, branchTrust.genesisAnchorDigest);
 			const pinRecord = canonicalCreatorDataRecord(pinBytes);
 			if (ownTrust === undefined || pinRecord === undefined || ownTrust.currentEpoch < 1 || ownTrust.currentEpoch > branchTrust.currentEpoch ||
@@ -3543,16 +3544,16 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 					exactCanonicalCurrentAnchorPreimageBytes: own.exactCanonicalCurrentAnchorPreimageBytes,
 					detachedCurrentAnchorSignature: own.detachedCurrentAnchorSignature})) !== 0)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", ownTrust.currentEpoch - 1),
-				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", ownTrust.currentEpoch - 1, "commit");
+			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", ownTrust.currentEpoch - 1, undefined, syntax),
+				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", ownTrust.currentEpoch - 1, "commit", syntax);
 			if (cut === undefined || qc === undefined || !charge(parent.bytes)) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const pin = openCurrentAnchorTrust({exactCanonicalTrustStateRecordBytes: pinBytes, expectedObjectId: branchTrust.objectId,
+			const pin = authenticate("pin-trust", openCurrentAnchorTrust, {exactCanonicalTrustStateRecordBytes: pinBytes, expectedObjectId: branchTrust.objectId,
 				pinnedGenesisAnchorDigest: branchTrust.genesisAnchorDigest});
 			if (!pin.ok || (ownTrust.currentEpoch === 1 && compareBytes(parent.bytes, pinBytes) !== 0))
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const opened = ownTrust.currentEpoch === 1 ? openCreatorSuccessorTrust({currentTrust: pin.trust,
+			const opened = ownTrust.currentEpoch === 1 ? authenticate("successor-trust", openCreatorSuccessorTrust, {currentTrust: pin.trust,
 				exactCanonicalTrustStateRecordBytes: carrier!.bytes, exactCanonicalCutValueBytes: cut.bytes, exactCanonicalCommitQcBytes: qc.bytes}) :
-				openCreatorCheckpointTrust({detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+				authenticate("checkpoint-trust", openCreatorCheckpointTrust, {detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 					exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
 					exactCanonicalPredecessorTrustStateRecordBytes: parent.bytes, exactCanonicalCurrentTrustStateRecordBytes: carrier!.bytes,
 					exactCanonicalCutValueBytes: cut.bytes, exactCanonicalCommitQcBytes: qc.bytes,

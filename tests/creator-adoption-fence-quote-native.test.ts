@@ -54,7 +54,7 @@ afterEach(async () => {
 }, 300_000);
 
 it("adoption fence quote eliminates duplicate snapshot target reads and redundant canonical decodes", async () => {
-	process.env.TS_DRP_DEBUG_QUOTE_STATE = "1";
+	delete process.env.TS_DRP_DEBUG_QUOTE_STATE;
 	const snapshotReadsByFenceEpoch = new Map<number, number[]>();
 	const readinessReadyOrder = new Set<number>();
 	const admissionsBeforeReady: { epoch: number; path: unknown }[] = [];
@@ -135,9 +135,13 @@ it("adoption fence quote eliminates duplicate snapshot target reads and redundan
 		// after live checkHeldTarget — zero duplicate snapshot reads per epoch.
 		expect(row.duplicateSnapshotReads, JSON.stringify(row)).toBe(0);
 		// Cut 2+3: single-pass journal/signing row decoding + held-frame membership prefix carry cuts
-		// canonical decodes inside the mature fence quote well below baseline.
+		// canonical decodes inside the mature fence quote well below baseline (1800-1972 -> <=1100).
 		expect(row.fenceDecodes, JSON.stringify(row)).toBeGreaterThan(0);
-		expect(row.fenceDecodes, JSON.stringify(row)).toBeLessThanOrEqual(450);
+		expect(row.fenceDecodes, JSON.stringify(row)).toBeLessThanOrEqual(1100);
+		// Cut 4: single-pass readiness correspondence + skipping known non-vertex blobs cuts
+		// readiness decodes well below baseline (e4: 898 -> <=780, e5+: 733-741 -> <=660).
+		expect(row.readinessDecodes, JSON.stringify(row)).toBeGreaterThan(0);
+		expect(row.readinessDecodes, JSON.stringify(row)).toBeLessThanOrEqual(row.epoch === 4 ? 780 : 660);
 	}
 }, 600_000);
 

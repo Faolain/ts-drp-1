@@ -178,6 +178,7 @@ import {
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
 import {
 	type CreatorCloseAuthenticationReplay,
+	createCreatorAdoptionFenceAuthenticationReplay,
 	createCreatorCloseAuthenticationReplay,
 } from "./internal/creator-close-authentication-replay.js";
 import {
@@ -2220,6 +2221,17 @@ function creatorOrdinaryFinishingCapacityDimensions(
 }
 
 /**
+ * Single-use pure-opener authentication replay seeded by a succeeded close() for the immediate
+ * successor epoch's adoption fence quote (rows 313-316). Holds ONLY pure deterministic opener
+ * records (exact bytes + nominal capability identity, never native handles, floors, or currency
+ * verdicts), consumed once and disposed immediately after the fence quote completes or on stop().
+ */
+const pendingSuccessorFenceReplay = new WeakMap<
+	object,
+	Readonly<{ objectId: string; epoch: number; replay: CreatorCloseAuthenticationReplay }>
+>();
+
+/**
  * Captures and sizes one exact operation in the existing complete proof frame.
  * @param registration - Original captured registration facts.
  * @param input - Original captured input facts.
@@ -2471,21 +2483,40 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 		});
 	};
 	let prepared: Omit<CreatorIssuanceMaintenanceQuote, "proof"> | undefined;
-	const proof = await acquireCreatorIssuanceMaintenanceProof(
-		{
-			...input.promotionContext,
-			objectId: registration.objectId,
-			store: registration.store,
-			snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
-			liveJournalStore: registration.liveJournalStore,
-		},
-		hold,
-		registration.currentTrust,
-		planEffect?.kind === "fence",
-		false,
-		undefined,
-		input.archive === undefined ? async data => { prepared = await prepare(data); } : undefined
-	);
+	let fenceReplay: CreatorCloseAuthenticationReplay | undefined;
+	if (planEffect?.kind === "fence") {
+		const seeded = pendingSuccessorFenceReplay.get(registration.store);
+		if (seeded !== undefined) {
+			pendingSuccessorFenceReplay.delete(registration.store);
+			if (seeded.objectId === registration.objectId && seeded.epoch === registration.currentTrust.currentEpoch) {
+				fenceReplay = seeded.replay;
+			} else {
+				seeded.replay.dispose();
+			}
+		}
+		fenceReplay ??= createCreatorAdoptionFenceAuthenticationReplay(isCreatorAuthenticationCapability);
+	}
+	let proof: CreatorIssuanceMaintenanceProof;
+	try {
+		proof = await acquireCreatorIssuanceMaintenanceProof(
+			{
+				...input.promotionContext,
+				objectId: registration.objectId,
+				store: registration.store,
+				snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
+				liveJournalStore: registration.liveJournalStore,
+			},
+			hold,
+			registration.currentTrust,
+			planEffect?.kind === "fence",
+			false,
+			undefined,
+			input.archive === undefined ? async data => { prepared = await prepare(data); } : undefined,
+			fenceReplay === undefined ? undefined : Object.freeze({ replay: fenceReplay, lane: "adoption-fence" })
+		);
+	} finally {
+		fenceReplay?.dispose();
+	}
 	try {
 		// An ineligible source keeps the existing held path. A detached source's
 		// prepared data is not returned until its genuine proof has qualified.
@@ -4938,6 +4969,19 @@ export async function bindCreatorLiveClose(
 					throw new TypeError("creator adoption facts already exist");
 				}
 				finishRetainedReplayClose(true);
+				const priorFenceReplay = pendingSuccessorFenceReplay.get(registration.store);
+				priorFenceReplay?.replay.dispose();
+				pendingSuccessorFenceReplay.set(
+					registration.store,
+					Object.freeze({
+						objectId: registration.objectId,
+						epoch: registration.currentTrust.currentEpoch + 1,
+						replay: createCreatorAdoptionFenceAuthenticationReplay(
+							isCreatorAuthenticationCapability,
+							authentication
+						),
+					})
+				);
 				return result;
 			})().finally(() => {
 				releaseForeground?.();
@@ -5070,6 +5114,13 @@ export async function bindCreatorLiveClose(
 				if (stopTask !== undefined) return stopTask;
 				stopping = true;
 				ordinaryProofSource = undefined; ordinaryTemplateReady = false;
+				const staleFenceReplay = pendingSuccessorFenceReplay.get(registration.store);
+				if (staleFenceReplay !== undefined &&
+					staleFenceReplay.objectId === registration.objectId &&
+					staleFenceReplay.epoch === registration.currentTrust.currentEpoch) {
+					pendingSuccessorFenceReplay.delete(registration.store);
+					staleFenceReplay.replay.dispose();
+				}
 				revokeMaintenanceConsumer?.();
 				stopTask = (async (): Promise<void> => {
 					await Promise.allSettled([acquisitionTask, closeTask, ...maintenanceJobs]);
