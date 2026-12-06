@@ -146,8 +146,8 @@ function observeVisible(view:any){
 // peer id, as the worker route does; authority comes from the room provider.
 let childId="",childConnected:string[]=[];
 let ephemeralListener:((ingress:{bytes:Uint8Array;sender:string})=>void)|undefined;
-// The page harness's message listeners. Node tests import this module (via r8-source-binding.ts) for its exports
-// only; there is no window there, so the listeners are not registered.
+// The page harness's message listeners and ready signal. Node tests import this module (via r8-source-binding.ts)
+// for its exports only; there is no window there, so neither is registered.
 const harnessWindow=typeof window==="undefined"?undefined:window;
 function openFixtureEphemeral(provider:any,options:any){
  const writer=(peerId:string)=>{const author=provider.authorForPeer(peerId);return author!==undefined&&provider.isCurrentWriter(author);};
@@ -386,7 +386,7 @@ harnessWindow?.addEventListener("message",event=>{
  void run().then(value=>window.parent.postMessage({kind:"r8-grid-rpc-result",token,ok:true,value},event.origin),
   error=>window.parent.postMessage({kind:"r8-grid-rpc-result",token,ok:false,error:errorEvidence(error)},event.origin));
 });
-if(window!==window.parent)window.parent.postMessage({kind:"r8-grid-ready"},"*");
+if(harnessWindow!==undefined&&harnessWindow!==harnessWindow.parent)harnessWindow.parent.postMessage({kind:"r8-grid-ready"},"*");
 
 // Representative healthy path, not an unchanged capacity-test replay.
 export async function runHealthyGrid(identity:string,origins:readonly string[],rollovers=4,profileId="creator-trusted-settlement-v1") {
