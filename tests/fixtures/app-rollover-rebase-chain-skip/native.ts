@@ -1,31 +1,32 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
+// Shared cases and helpers of tests/app-rollover-rebase-chain-skip-native.part*.test.ts: the suite is split into
+// part files (tests moved unchanged) so each fits one 10-minute Test Packages shard (row 271).
+
 import { decodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
-import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
+import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, expect, it } from "vitest";
+import { afterAll, afterEach, expect } from "vitest";
 
-import { callSite, installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
-import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
-import { openRole, type RoleEnvironment } from "./fixtures/track-m-apps/long-room-core.js";
+import { readV3SettlementWorkCounts } from "../../../packages/node/src/v3-live.js";
 import {
-	fromBase64,
-	type RoleEndpoint,
-	successorWire,
-	type WireRow,
-} from "./fixtures/track-m-apps/long-room-driver.js";
-import { observeEd25519Verifications } from "@ts-drp/protocol-v3/instrumentation";
-import { readV3SettlementWorkCounts, V3_SETTLEMENT_DRAIN_TURN_ROWS } from "../packages/node/src/v3-live.js";
-import { readV3RoomSettlementBatchCounts, readV3RoomStageTimes, V3_ROOM_LOCAL_BACKLOG_LIMIT } from "../packages/node/src/v3-room.js";
+	readV3RoomSettlementBatchCounts,
+	readV3RoomStageTimes,
+	V3_ROOM_LOCAL_BACKLOG_LIMIT,
+} from "../../../packages/node/src/v3-room.js";
 import {
 	nodeIssuanceReadCounts,
 	nodeRecoveryCensusCounts,
-} from "../packages/storage-node/src/internal/node-issuance-store.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
+} from "../../../packages/storage-node/src/internal/node-issuance-store.js";
+import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import { callSite, installSqliteCountSeams } from "../perf-counts/counts.js";
+import { installEnvironment, nodeHostFor } from "../track-m-apps/app-long-room.js";
+import { openRole, type RoleEnvironment } from "../track-m-apps/long-room-core.js";
+import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "../track-m-apps/long-room-driver.js";
 
 // Found by fix/int7-slow-member-landing (tests/app-rollover-slow-member-native.test.ts under host
 // load 120-180: the member's room closed at epoch 29 with "creator snapshot role reconciliation
@@ -39,16 +40,16 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // for good: once such a scope is older than the retirement's recovery trusts (current - 4) the
 // Writer's next install refuses and its room closes.
 
-const track = {
+export const track = {
 	rooms: new Set<{ close(): Promise<void> }>(),
 	heads: new Set<{ close(): Promise<void> }>(),
 	ports: new Set<SnapshotChunkProtocolPort>(),
 };
-const directories: string[] = [];
+export const directories: string[] = [];
 
 // Reported, not asserted: Ed25519 checks made by scanOwnFences' own-fence row authentication over a
 // window, split into computed and answered by the exact-byte memo (attributed by stack).
-const ownFenceVerifies = { computed: 0, memo: 0 };
+export const ownFenceVerifies = { computed: 0, memo: 0 };
 observeEd25519Verifications((outcome) => {
 	const limit = Error.stackTraceLimit;
 	Error.stackTraceLimit = 80;
@@ -56,7 +57,13 @@ observeEd25519Verifications((outcome) => {
 	Error.stackTraceLimit = limit;
 	if (stack.includes("authenticateOwnFenceRow")) ownFenceVerifies[outcome === "computed" ? "computed" : "memo"] += 1;
 });
-const ownFenceVerifiesSince = (before: { computed: number; memo: number }) => ({
+/**
+ *
+ * @param before
+ * @param before.computed
+ * @param before.memo
+ */
+export const ownFenceVerifiesSince = (before: { computed: number; memo: number }) => ({
 	computed: ownFenceVerifies.computed - before.computed,
 	memo: ownFenceVerifies.memo - before.memo,
 });
@@ -75,17 +82,36 @@ afterEach(async () => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-type RowValue = { epoch: number; author: string; authorSequence: number; operation: Record<string, unknown> };
-const rowValue = (row: WireRow) => decodeCanonical(fromBase64(row.preimage)) as RowValue;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const idOf = (operation: string): string | undefined => {
+export type RowValue = { epoch: number; author: string; authorSequence: number; operation: Record<string, unknown> };
+/**
+ *
+ * @param row
+ */
+export const rowValue = (row: WireRow) => decodeCanonical(fromBase64(row.preimage)) as RowValue;
+/**
+ *
+ * @param ms
+ */
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ *
+ * @param operation
+ */
+export const idOf = (operation: string): string | undefined => {
 	const value = JSON.parse(operation) as Record<string, unknown> | null;
 	return typeof value?.id === "string" ? value.id : undefined;
 };
 
-type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> & Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
+export type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> &
+	Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
 
-async function openPair(
+/**
+ *
+ * @param directory
+ * @param member
+ * @param rolloverBudget
+ */
+export async function openPair(
 	directory: string,
 	member: MemberHooks = {},
 	rolloverBudget?: Readonly<{ movesPerAuthor: number; idleMs: number }>
@@ -121,8 +147,12 @@ async function openPair(
 	return { creator, writer };
 }
 
-/** The scripted row wire: each side's rows reach the other only in the receiver's current epoch. */
-function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
+/**
+ * The scripted row wire: each side's rows reach the other only in the receiver's current epoch.
+ * @param creator
+ * @param writer
+ */
+export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 	const cursor = { creator: null as number | null, writer: null as number | null };
 	const carry = async (from: RoleEndpoint, to: RoleEndpoint, key: "creator" | "writer") => {
 		const published = await from.published(cursor[key]);
@@ -145,14 +175,26 @@ function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 // bounded (32 KiB canonical, about 850 blocks): a creator placing a new id per move would reach that
 // bound in a long run (about 850 moves) and fail as "outside the bounded canonical domain" instead of
 // on what the test measures.
-const CREATOR_BLOCK_IDS = 64;
-function creatorMove(creator: RoleEndpoint, ordinal: { next: number }) {
+export const CREATOR_BLOCK_IDS = 64;
+/**
+ *
+ * @param creator
+ * @param ordinal
+ * @param ordinal.next
+ */
+export function creatorMove(creator: RoleEndpoint, ordinal: { next: number }) {
 	const k = ordinal.next++;
 	return creator.issue(k, k % CREATOR_BLOCK_IDS);
 }
 
-/** Creator moves (with the creator's rows carried to the Writer) until its policy rolls the epoch. */
-async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, ordinal: { next: number }) {
+/**
+ * Creator moves (with the creator's rows carried to the Writer) until its policy rolls the epoch.
+ * @param creator
+ * @param carry
+ * @param ordinal
+ * @param ordinal.next
+ */
+export async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, ordinal: { next: number }) {
 	const before = (await creator.rollover?.())?.epoch ?? 0;
 	for (;;) {
 		await creatorMove(creator, ordinal);
@@ -162,7 +204,19 @@ async function rollCreator(creator: RoleEndpoint, carry: () => Promise<void>, or
 	}
 }
 
-async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 60_000) {
+/**
+ *
+ * @param label
+ * @param read
+ * @param done
+ * @param timeoutMs
+ */
+export async function waitFor<T>(
+	label: string,
+	read: () => Promise<T>,
+	done: (value: T) => boolean,
+	timeoutMs = 60_000
+) {
 	const deadline = performance.now() + timeoutMs;
 	for (;;) {
 		const value = await read();
@@ -172,14 +226,23 @@ async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T
 	}
 }
 
-/** Accepted vertices of `author` carrying each move id, on one replica. */
-async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[]) {
+/**
+ * Accepted vertices of `author` carrying each move id, on one replica.
+ * @param role
+ * @param author
+ * @param ids
+ */
+export async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[]) {
 	const vertices = (await role.acceptedVertices?.()) ?? [];
 	return ids.map((id) => vertices.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
 }
 
-
-async function rebaseChainThenSkip(chainInstalls: number, followEpochs: number) {
+/**
+ *
+ * @param chainInstalls
+ * @param followEpochs
+ */
+export async function rebaseChainThenSkip(chainInstalls: number, followEpochs: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-rebase-chain-skip-"));
 	directories.push(directory);
@@ -193,7 +256,17 @@ async function rebaseChainThenSkip(chainInstalls: number, followEpochs: number) 
 		let epoch = 0;
 		const observe = async (label: string) =>
 			process.stdout.write(
-				`REBASE_CHAIN ${JSON.stringify({ label, epoch, member: await writer.authorityEpoch(), settlement: await writer.settlementStatus?.().then((value) => { const status = value as { unsettledEpochs?: number; undelivered?: unknown[] } | null; return { unsettled: status?.unsettledEpochs, undelivered: status?.undelivered?.length }; }), plan: (await writer.settlementAudit()).dispositions, delivery: await writer.successorDelivery?.() })}\n`
+				`REBASE_CHAIN ${JSON.stringify({
+					label,
+					epoch,
+					member: await writer.authorityEpoch(),
+					settlement: await writer.settlementStatus?.().then((value) => {
+						const status = value as { unsettledEpochs?: number; undelivered?: unknown[] } | null;
+						return { unsettled: status?.unsettledEpochs, undelivered: status?.undelivered?.length };
+					}),
+					plan: (await writer.settlementAudit()).dispositions,
+					delivery: await writer.successorDelivery?.(),
+				})}\n`
 			);
 		try {
 			// Connected for two epochs: rows both ways.
@@ -268,19 +341,17 @@ async function rebaseChainThenSkip(chainInstalls: number, followEpochs: number) 
 	}
 }
 
-it(
-	"moves replaced on two one-epoch installs and then retained by a skip install land once, and the Writer keeps following",
-	() => rebaseChainThenSkip(2, 8),
-	900_000
-);
-
 // A Writer whose rows never reach the creator (silent) keeps following through a pattern of one-epoch
 // installs (its moves replaced: chains of rows) and skip installs (the chains' newest rows retained and
 // resolved from the frontier) for well past the retirement's recovery depth. Its room must keep
 // installing (no refusal, never closed); once its rows are carried again every move lands once.
 // Measured failing under host load (paced-01): "creator snapshot role reconciliation refused:
 // chain-invalid ... RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED:12" at epoch 29, protected [12,13,14,17,22,26].
-async function silentChainsAndSkips(cycles: number) {
+/**
+ *
+ * @param cycles
+ */
+export async function silentChainsAndSkips(cycles: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-silent-chain-skip-"));
 	directories.push(directory);
@@ -294,7 +365,20 @@ async function silentChainsAndSkips(cycles: number) {
 		let epoch = 0;
 		const observe = async (label: string) =>
 			process.stdout.write(
-				`SILENT_CHAIN ${JSON.stringify({ label, epoch, member: await writer.authorityEpoch(), plan: (await writer.settlementAudit()).dispositions, status: await writer.rolloverStatus?.().then((value) => { const status = value as { state?: string; kept?: unknown[]; unsettledEpochs?: number } | null; return [status?.state, status?.kept?.length, status?.unsettledEpochs]; }), delivery: await writer.successorDelivery?.().then((value) => { const delivery = value as { installed?: number; refused?: number; refusals?: string[] } | undefined; return [delivery?.installed, delivery?.refused, delivery?.refusals?.slice(0, 2)]; }) })}\n`
+				`SILENT_CHAIN ${JSON.stringify({
+					label,
+					epoch,
+					member: await writer.authorityEpoch(),
+					plan: (await writer.settlementAudit()).dispositions,
+					status: await writer.rolloverStatus?.().then((value) => {
+						const status = value as { state?: string; kept?: unknown[]; unsettledEpochs?: number } | null;
+						return [status?.state, status?.kept?.length, status?.unsettledEpochs];
+					}),
+					delivery: await writer.successorDelivery?.().then((value) => {
+						const delivery = value as { installed?: number; refused?: number; refusals?: string[] } | undefined;
+						return [delivery?.installed, delivery?.refused, delivery?.refusals?.slice(0, 2)];
+					}),
+				})}\n`
 			);
 		const move = async () => {
 			try {
@@ -366,12 +450,6 @@ async function silentChainsAndSkips(cycles: number) {
 	}
 }
 
-it(
-	"a silent Writer that follows through replaced-row chains and skip installs past the recovery depth keeps installing, and its moves land once",
-	() => silentChainsAndSkips(6),
-	1_800_000
-);
-
 // A skip install resolving N retained rows from the creator's frontier (each never admitted: its
 // move is given back). Measured before the fix on a quiet 8-vCPU host (cost-02, int7 2d825dec):
 // 8 rows 1.4 s, 16 rows 4.7 s, 32 rows 17.8 s -- quadratic. Each row ran its own charged native
@@ -379,7 +457,11 @@ it(
 // costing time in proportion to the author's whole settlement state), its own retained contract
 // preparations and its own plan write, so the work per row grew with the number of rows. The
 // assertions count native work (host independent); the wall clock is printed for the record.
-async function retainedResolutionCost(count: number) {
+/**
+ *
+ * @param count
+ */
+export async function retainedResolutionCost(count: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-retained-cost-"));
 	directories.push(directory);
@@ -469,7 +551,15 @@ async function retainedResolutionCost(count: number) {
 				ownFenceAuthentications: nextAfter.ownFenceAuthentications - nextBefore.ownFenceAuthentications,
 				ownFenceVerifies: ownFenceVerifiesSince(nextVerifiesBefore),
 			};
-			const result = { count, installMs: Math.round(ms), cpuMs, perRowMs: Math.round(ms / count), givenBack: status?.undelivered?.length, work, next };
+			const result = {
+				count,
+				installMs: Math.round(ms),
+				cpuMs,
+				perRowMs: Math.round(ms / count),
+				givenBack: status?.undelivered?.length,
+				work,
+				next,
+			};
 			process.stdout.write(`RETAINED_COST ${JSON.stringify(result)}\n`);
 			return result;
 		} finally {
@@ -480,61 +570,16 @@ async function retainedResolutionCost(count: number) {
 	}
 }
 
-it("a skip install resolving retained rows pays the native settlement turn once per drain, not once per row", async () => {
-	const small = await retainedResolutionCost(8);
-	const large = await retainedResolutionCost(32);
-	// Every retained row is resolved: signed once, its move given back once.
-	expect([small.givenBack, large.givenBack]).toEqual([8, 32]);
-	expect([small.work.sourceExpirySignatures, large.work.sourceExpirySignatures]).toEqual([8, 32]);
-	// The charged dependency turn and the retained contract preparation do not repeat per row.
-	expect(large.work.dependencyTurns, "dependency turns, 32 rows vs 8").toBeLessThanOrEqual(small.work.dependencyTurns + 2);
-	expect(large.work.retainedContractPreparations, "retained contract preparations, 32 rows vs 8").toBeLessThanOrEqual(
-		small.work.retainedContractPreparations + 2
-	);
-	// Each further row adds at most its own signature's currency checks (two census reads around the
-	// signing), not another turn's.
-	expect(large.work.recoveryCensusReads - small.work.recoveryCensusReads, "census reads per further row").toBeLessThanOrEqual(
-		(32 - 8) * 2.5
-	);
-	// Those currency checks read a database the settlement turn's reservation holds unchanged: proven by
-	// the connection's revision, they read and encode no row, so the census reads that read every row
-	// do not grow with the number of rows (they grew by two per row, each costing time in proportion to
-	// the author's whole settlement state: O(rows x state) per install).
-	expect(large.work.fullCensusReads, "full census reads, 32 rows vs 8").toBeLessThanOrEqual(
-		small.work.fullCensusReads + 2
-	);
-	// One dependency turn classifies its census once: the seal. The first check after the hold owns the
-	// turn's issuance reservation is an actual complete native and page read with the replay verified,
-	// byte-identical to the classified inputs, so it reuses that classification (decision row 90; it was
-	// a second complete census before). Every later check of the turn (the turn's own two, and the two
-	// around its signing) reuses the held read: the reservation excludes every issuance writer for the
-	// whole turn, and each reuse still checks the native current probe, the replay and the bound context
-	// (six complete reads per turn originally).
-	expect(
-		[small.work.dependencyTurnCensusReads, large.work.dependencyTurnCensusReads],
-		"complete census reads per dependency turn"
-	).toEqual([small.work.dependencyTurns, large.work.dependencyTurns]);
-	// The same holds for the issuance reads the turn's dependency checks repeat (outbox pages, plans,
-	// lineages, issued closures already read): under the reservation they read no row again, so each
-	// further row adds only its own reads (about 12 full reads per row; 23 when every re-read read
-	// every row).
-	expect(
-		large.work.fullIssuanceReads - small.work.fullIssuanceReads,
-		"full issuance reads per further row"
-	).toBeLessThanOrEqual((32 - 8) * 16);
-	// Wall clock, generous: per-row time does not grow with the number of rows, and 32 rows resolve
-	// well inside the quiet-host time they took before (15.7-17.8 s; 1.1 s after the fix under host
-	// load ~30).
-	expect(large.perRowMs, "per-row time, 32 rows vs 8").toBeLessThanOrEqual(small.perRowMs * 1.5);
-	expect(large.installMs, "32-row skip install").toBeLessThanOrEqual(8_000);
-}, 1_500_000);
-
 // A one-epoch install replacing `count` displaced rows (moves the creator never received): the
 // drain prepares and issues each replacement. Each row used to pay its own dependency turns (a
 // preparation turn, then the issue's), each re-reading the author's whole census: census reads per
 // drain grew by about a dozen per row, each costing time in proportion to the author's settlement
 // state (O(rows^2) per install).
-async function rebaseDrainCost(count: number) {
+/**
+ *
+ * @param count
+ */
+export async function rebaseDrainCost(count: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-rebase-drain-cost-"));
 	directories.push(directory);
@@ -589,24 +634,6 @@ async function rebaseDrainCost(count: number) {
 	}
 }
 
-it("a drain replacing displaced rows pays its dependency turns once per drain, not once per row", async () => {
-	const small = await rebaseDrainCost(4);
-	const large = await rebaseDrainCost(16);
-	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 16]);
-	// The drain's dependency turns do not repeat per row: one preparation turn per chunk of
-	// V3_SETTLEMENT_DRAIN_TURN_ROWS rows and one issue turn.
-	const chunks = (rows: number) => Math.ceil(rows / V3_SETTLEMENT_DRAIN_TURN_ROWS);
-	expect(large.work.dependencyTurns, "dependency turns, 16 rows vs 4").toBeLessThanOrEqual(
-		small.work.dependencyTurns + (chunks(16) - chunks(4)) + 2
-	);
-	// The drain's complete census reads are bounded per chunk: they do not grow with the rows a chunk
-	// replaces (six per row before: each row's own turn sealed, borrowed and checked the whole census).
-	expect(
-		[small.work.recoveryCensusReads, large.work.recoveryCensusReads],
-		"complete census reads per drain chunk, 4 rows vs 16"
-	).toSatisfy(([few, many]: number[]) => many! / chunks(16) <= few! / chunks(4) + 2);
-}, 1_500_000);
-
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 1). A drain's batched preparation
 // turn classified its whole recovery census six times: the seal, the borrow check, the turn's own
 // checkWhile pair and a nested checkWhile pair inside the preparation. A turn with active sources was
@@ -618,24 +645,6 @@ it("a drain replacing displaced rows pays its dependency turns once per drain, n
 // of the same turn reuse that classification only while every input reads back byte-identical (native
 // census, each active source's exact native row, outbox pages, replay) under the same bound trust
 // context and the same held reservation.
-it("a drain's preparation turn classifies its census once: N and 2N rows per chunk", async () => {
-	const small = await rebaseDrainCost(4);
-	const large = await rebaseDrainCost(8);
-	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
-	expect([small.work.preparationTurns, large.work.preparationTurns], "one preparation turn per chunk").toEqual([1, 1]);
-	// Complete census reads per preparation turn: the seal only (six before), for N and 2N rows.
-	expect(
-		[small.work.preparationTurnCensusReads, large.work.preparationTurnCensusReads],
-		"complete census reads per preparation turn, 4 rows vs 8"
-	).toEqual([small.work.preparationTurns, large.work.preparationTurns]);
-	// Each complete census authenticates every active source again: per further row, one
-	// authentication per preparation turn (six before).
-	const authentications = (work: typeof small.work, rows: number) => work.preparationTurnCensusReads * rows;
-	expect(
-		authentications(large.work, 8) - authentications(small.work, 4),
-		"active-source authentications per further row"
-	).toBeLessThanOrEqual(4);
-}, 1_500_000);
 
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step 2). A batched drain chunk reads its
 // recovery census once, then derived every row's sign context from it with two native custody checks per
@@ -644,17 +653,6 @@ it("a drain's preparation turn classifies its census once: N and 2N rows per chu
 // after the read covers them all. Each row keeps its own checks inside the batched transaction (before
 // its signature) and at its delivery (finishCommittedLocalVertex, twice): those are made outside any
 // snapshot the chunk's check read. Custody checks per further row: three (five before).
-it("a drain chunk checks its custody once for its sign contexts: N and 2N rows per chunk", async () => {
-	const small = await rebaseDrainCost(4);
-	const large = await rebaseDrainCost(8);
-	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
-	expect([small.work.preparationTurns, large.work.preparationTurns], "one chunk").toEqual([1, 1]);
-	const perRow = (large.work.replacementCustodyChecks - small.work.replacementCustodyChecks) / 4;
-	process.stdout.write(
-		`CHUNK_CUSTODY_CHECKS ${JSON.stringify({ small: small.work.replacementCustodyChecks, large: large.work.replacementCustodyChecks, perRow })}\n`
-	);
-	expect(perRow, "replacement custody checks per further row, 4 rows vs 8 (five before)").toBeLessThanOrEqual(3);
-}, 1_500_000);
 
 // cand/int7-c3 settlement drain (perf/settlement-drain-amortise, step R: IDB round trips per install). The
 // pending-publication walk published one row per call: each call read the outbox again from the
@@ -667,23 +665,6 @@ it("a drain chunk checks its custody once for its sign contexts: N and 2N rows p
 // one serial gate, and a walk that published a whole page in one task held the member's own issue tasks
 // behind up to a page of sends and marks (Ryzen 1x: worst member issue 3.8 s against 2.1 s, and moves
 // not reaching the host). The page is cached on the registration and served one row per task.
-it("a drain publishes its accepted rows from one outbox page per walk: N and 2N rows", async () => {
-	const small = await rebaseDrainCost(4);
-	const large = await rebaseDrainCost(8);
-	expect([small.plan.rebase, large.plan.rebase], "replaced rows").toEqual([4, 8]);
-	const perRow = (large.work.publicationOutboxReads - small.work.publicationOutboxReads) / 4;
-	process.stdout.write(
-		`PUBLICATION_OUTBOX_READS ${JSON.stringify({ small: small.work.publicationOutboxReads, large: large.work.publicationOutboxReads, perRow, rows: [small.work.publicationOutboxRows, large.work.publicationOutboxRows] })}\n`
-	);
-	expect(
-		perRow,
-		"publication outbox page reads per further replaced row, 4 rows vs 8 (one or more before)"
-	).toBeLessThanOrEqual(0.5);
-	expect(
-		[small.work.publicationTasksOverOneRow, large.work.publicationTasksOverOneRow],
-		"pending-publication tasks that published more than one row (each holds the plane's serial gate)"
-	).toEqual([0, 0]);
-}, 1_500_000);
 
 // perf/prepare-pending-keyed-cell (lag loop T2). A member installing behind the creator holds a foreign row as
 // pending ingress while its drain runs: the creator's next-epoch rows reach it before its install (refused on the
@@ -694,7 +675,11 @@ it("a drain publishes its accepted rows from one outbox page per walk: N and 2N 
 // made while the Writer is still behind; only the second reaches the Writer, as soon as it has installed, so it
 // waits for its missing parent through the drain (this scripted wire repairs nothing). Two chunks of displaced rows
 // make sure at least one preparation turn seals with it.
-async function pendingDrainCost(count: number) {
+/**
+ *
+ * @param count
+ */
+export async function pendingDrainCost(count: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-pending-drain-cost-"));
 	directories.push(directory);
@@ -755,40 +740,20 @@ async function pendingDrainCost(count: number) {
 	}
 }
 
-it("a drain's preparation turn holding pending ingress classifies its census once", async () => {
-	const measured = await pendingDrainCost(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
-	expect(measured.plan.rebase, "replaced rows").toBe(2 * V3_SETTLEMENT_DRAIN_TURN_ROWS);
-	expect(measured.work.pendingPreparationTurns, "preparation turns sealed with pending ingress").toBeGreaterThanOrEqual(
-		1
-	);
-	// Complete census reads per such turn: the seal only (the seal and every check before).
-	expect(measured.work.pendingPreparationTurnCensusReads, "complete census reads by turns holding pending ingress").toBe(
-		measured.work.pendingPreparationTurns
-	);
-	expect(measured.work.preparationTurnCensusReads, "complete census reads per preparation turn").toBe(measured.work.preparationTurns);
-}, 1_500_000);
-
 // Debug mode (TS_DRP_DEBUG_CENSUS_REUSE=1) classifies every reuse afresh and refuses any divergence: the
 // drain's reused preparation checks must equal the complete census byte for byte, and the drain still
 // replaces every row.
-it("a drain's reused preparation checks equal the complete census byte for byte (debug cross-check)", async () => {
-	const prior = process.env.TS_DRP_DEBUG_CENSUS_REUSE;
-	process.env.TS_DRP_DEBUG_CENSUS_REUSE = "1";
-	try {
-		const checked = await rebaseDrainCost(8);
-		expect(checked.plan.rebase, "replaced rows under the cross-check").toBe(8);
-	} finally {
-		if (prior === undefined) delete process.env.TS_DRP_DEBUG_CENSUS_REUSE;
-		else process.env.TS_DRP_DEBUG_CENSUS_REUSE = prior;
-	}
-}, 1_500_000);
 
 // A move given back is no longer waiting in the room: the application holds it. Its expired row
 // only waits for retirement, so it must not count as unsettled. Counting it kept the member in
 // "not-reaching-host" (unsettledEpochs >= window - 2) for epochs after every move had been given
 // back, and in that state the application does not offer the given-back moves again
 // (tests/app-rollover-slow-member-native.test.ts: 45 given-back moves never re-offered).
-async function givenBackMovesAreNotWaiting(count: number) {
+/**
+ *
+ * @param count
+ */
+export async function givenBackMovesAreNotWaiting(count: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-given-back-"));
 	directories.push(directory);
@@ -820,9 +785,14 @@ async function givenBackMovesAreNotWaiting(count: number) {
 			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch);
-			const settlement = (await writer.settlementStatus?.()) as { unsettledEpochs: number; undelivered: unknown[] } | null;
+			const settlement = (await writer.settlementStatus?.()) as {
+				unsettledEpochs: number;
+				undelivered: unknown[];
+			} | null;
 			const status = (await writer.rolloverStatus?.()) as { state: string } | null;
-			process.stdout.write(`GIVEN_BACK ${JSON.stringify({ epoch, settlement: { unsettledEpochs: settlement?.unsettledEpochs, undelivered: settlement?.undelivered.length }, status, plan: (await writer.settlementAudit()).dispositions })}\n`);
+			process.stdout.write(
+				`GIVEN_BACK ${JSON.stringify({ epoch, settlement: { unsettledEpochs: settlement?.unsettledEpochs, undelivered: settlement?.undelivered.length }, status, plan: (await writer.settlementAudit()).dispositions })}\n`
+			);
 			expect(settlement?.undelivered.length, "moves given back").toBe(count);
 			expect(settlement?.unsettledEpochs, "epochs any own move still waits").toBe(0);
 			expect(status?.state, "the member's rollover state").not.toBe("not-reaching-host");
@@ -848,10 +818,12 @@ async function givenBackMovesAreNotWaiting(count: number) {
 	}
 }
 
-it("moves given back by a skip install do not count as waiting, and land once when offered again", () => givenBackMovesAreNotWaiting(4), 900_000);
-
-/** CPU profile (the format of node --cpu-prof) of `run`, written when CATCH_UP_PROFILE_DIR is set. */
-async function profiled<T>(name: string, run: () => Promise<T>): Promise<T> {
+/**
+ * CPU profile (the format of node --cpu-prof) of `run`, written when CATCH_UP_PROFILE_DIR is set.
+ * @param name
+ * @param run
+ */
+export async function profiled<T>(name: string, run: () => Promise<T>): Promise<T> {
 	const dir = process.env.CATCH_UP_PROFILE_DIR;
 	if (dir === undefined || dir === "") return run();
 	const session = new Session();
@@ -883,9 +855,14 @@ async function profiled<T>(name: string, run: () => Promise<T>): Promise<T> {
 // 32 KiB (CREATOR_BLOCK_IDS), and budget plus the behind phase and the final exactly-once check stay
 // inside the test's 1 h timeout. The real-time bar is far tighter than this; the budget names a slow
 // catch-up as slow rather than measuring it (the CATCH_UP line does that).
-const CATCH_UP_STALL_MS = Number(process.env.CATCH_UP_STALL_MS ?? 300_000);
-const CATCH_UP_S_PER_MOVE = Number(process.env.CATCH_UP_S_PER_MOVE ?? 12);
-async function catchUp(moves: number, epochs: number) {
+export const CATCH_UP_STALL_MS = Number(process.env.CATCH_UP_STALL_MS ?? 300_000);
+export const CATCH_UP_S_PER_MOVE = Number(process.env.CATCH_UP_S_PER_MOVE ?? 12);
+/**
+ *
+ * @param moves
+ * @param epochs
+ */
+export async function catchUp(moves: number, epochs: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-catch-up-"));
 	directories.push(directory);
@@ -913,7 +890,10 @@ async function catchUp(moves: number, epochs: number) {
 			const dumpDir = process.env.CATCH_UP_DUMP_DIR;
 			if (dumpDir === undefined || dumpDir === "") return;
 			const action = (operation: unknown) => {
-				const value = (typeof operation === "string" ? JSON.parse(operation) : operation) as Record<string, unknown> | null;
+				const value = (typeof operation === "string" ? JSON.parse(operation) : operation) as Record<
+					string,
+					unknown
+				> | null;
 				return typeof value?.action === "string" ? value.action : "?";
 			};
 			const published: [number, number, string][] = [];
@@ -928,11 +908,19 @@ async function catchUp(moves: number, epochs: number) {
 			}
 			const author = rowValue((await writer.published(null))[0]!).author;
 			mkdirSync(dumpDir, { recursive: true });
-			writeFileSync(join(dumpDir, `plan-${moves}x${epochs}-${label}.json`), JSON.stringify({
-				label, creator: (await creator.rollover?.())?.epoch, member: await writer.authorityEpoch(),
-				plan: await writer.settlementPlanDump?.(), published,
-				creatorAccepted: ((await creator.acceptedVertices?.()) ?? []).filter((vertex) => vertex.author === author)
-					.map((vertex) => [vertex.authorSequence, vertex.epoch, action(vertex.operation)]) }));
+			writeFileSync(
+				join(dumpDir, `plan-${moves}x${epochs}-${label}.json`),
+				JSON.stringify({
+					label,
+					creator: (await creator.rollover?.())?.epoch,
+					member: await writer.authorityEpoch(),
+					plan: await writer.settlementPlanDump?.(),
+					published,
+					creatorAccepted: ((await creator.acceptedVertices?.()) ?? [])
+						.filter((vertex) => vertex.author === author)
+						.map((vertex) => [vertex.authorSequence, vertex.epoch, action(vertex.operation)]),
+				})
+			);
 		};
 		try {
 			while (epoch < 2) {
@@ -967,13 +955,25 @@ async function catchUp(moves: number, epochs: number) {
 			let traceLast = "";
 			const describe = async () => {
 				const status = (await writer.rolloverStatus?.()) as Record<string, unknown> | undefined;
-				const settlement = (await writer.settlementStatus?.()) as { unsettledEpochs?: number; undelivered?: unknown[] } | null;
-				return JSON.stringify({ creator: (await creator.rollover?.())?.epoch, member: await writer.authorityEpoch(),
+				const settlement = (await writer.settlementStatus?.()) as {
+					unsettledEpochs?: number;
+					undelivered?: unknown[];
+				} | null;
+				return JSON.stringify({
+					creator: (await creator.rollover?.())?.epoch,
+					member: await writer.authorityEpoch(),
 					settlement: [settlement?.unsettledEpochs, settlement?.undelivered?.length],
-					state: status?.state, kept: Array.isArray(status?.kept) ? status.kept.length : undefined,
-					delivery: await writer.successorDelivery?.(), memberEpochs: memberEpochs.slice(-12),
-					creatorErrors: ((await creator.rollover?.())?.errors ?? []).slice(-3).map((error) => String(error).slice(0, 300)),
-					memberErrors: ((await writer.rollover?.())?.errors ?? []).slice(-3).map((error) => String(error).slice(0, 300)) });
+					state: status?.state,
+					kept: Array.isArray(status?.kept) ? status.kept.length : undefined,
+					delivery: await writer.successorDelivery?.(),
+					memberEpochs: memberEpochs.slice(-12),
+					creatorErrors: ((await creator.rollover?.())?.errors ?? [])
+						.slice(-3)
+						.map((error) => String(error).slice(0, 300)),
+					memberErrors: ((await writer.rollover?.())?.errors ?? [])
+						.slice(-3)
+						.map((error) => String(error).slice(0, 300)),
+				});
 			};
 			await profiled(`catch-up-${moves}-${epochs}`, async () => {
 				for (;;) {
@@ -982,8 +982,11 @@ async function catchUp(moves: number, epochs: number) {
 					counts = await acceptedCounts(creator, writerAuthor, ids);
 					const memberEpoch = (await writer.authorityEpoch()) ?? 0;
 					if (memberEpoch !== memberEpochs.at(-1)?.member) {
-						memberEpochs.push({ at: Math.round(performance.now() - started), member: memberEpoch,
-							creator: (await creator.rollover?.())?.epoch ?? 0 });
+						memberEpochs.push({
+							at: Math.round(performance.now() - started),
+							member: memberEpoch,
+							creator: (await creator.rollover?.())?.epoch ?? 0,
+						});
 						await dumpPlan(`m${memberEpoch}`);
 					}
 					const now = counts.filter((count) => count >= 1).length;
@@ -993,9 +996,11 @@ async function catchUp(moves: number, epochs: number) {
 						const status = (await writer.rolloverStatus?.()) as
 							| { state?: string; kept?: unknown[]; unsettledEpochs?: number; window?: number }
 							| undefined;
-						const settlement = (await writer.settlementStatus?.()) as
-							| { unsettledEpochs?: number; undelivered?: unknown[]; deferred?: number }
-							| null;
+						const settlement = (await writer.settlementStatus?.()) as {
+							unsettledEpochs?: number;
+							undelivered?: unknown[];
+							deferred?: number;
+						} | null;
 						const line = JSON.stringify({
 							at: Math.round(performance.now() - started),
 							creator: (await creator.rollover?.())?.epoch,
@@ -1032,7 +1037,10 @@ async function catchUp(moves: number, epochs: number) {
 			});
 			const ms = performance.now() - started;
 			const after = readV3SettlementWorkCounts();
-			const caughtUpAt = { creator: (await creator.rollover?.())?.epoch ?? 0, member: (await writer.authorityEpoch()) ?? 0 };
+			const caughtUpAt = {
+				creator: (await creator.rollover?.())?.epoch ?? 0,
+				member: (await writer.authorityEpoch()) ?? 0,
+			};
 			const result = {
 				moves: ids.length,
 				epochsBehind: behind.creator - 2,
@@ -1067,16 +1075,20 @@ async function catchUp(moves: number, epochs: number) {
 	}
 }
 
-const CATCH_UP_CASES = (process.env.CATCH_UP_CASES ?? "25x4,50x8,100x16").split(",").map((value) => value.split("x").map(Number) as [number, number]);
-for (const [moves, epochs] of CATCH_UP_CASES)
-	it(`catch-up: a member ${moves} moves and ${epochs} epochs behind lands every move once while the creator keeps rolling`, () => catchUp(moves, epochs), 3_600_000);
+export const CATCH_UP_CASES = (process.env.CATCH_UP_CASES ?? "25x4,50x8,100x16")
+	.split(",")
+	.map((value) => value.split("x").map(Number) as [number, number]);
 
 // A move that waited the settlement window through one-epoch installs is expired and given back;
 // its rows (the original and each replacement) stay in the outbox until retirement. Every complete
 // recovery census classifies each such row as settled (ownSourceSettlementIsComplete), and that
 // check scanned the author's whole outbox for its own fences once per row: a census cost the number
 // of expired rows times the outbox, and the member runs several census reads per row it settles.
-async function windowExpiredCensusCost(count: number) {
+/**
+ *
+ * @param count
+ */
+export async function windowExpiredCensusCost(count: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-window-expired-"));
 	directories.push(directory);
@@ -1125,18 +1137,6 @@ async function windowExpiredCensusCost(count: number) {
 	}
 }
 
-it("a census does not rescan the author's outbox for each expired row", async () => {
-	const result = await windowExpiredCensusCost(16);
-	expect((result.plan as Record<string, number>).expire ?? 0, "rows expired by the window").toBeGreaterThanOrEqual(16);
-	// One own-fence scan answers every row of one census check. A check the close hold's census cell answers
-	// with byte-identical complete reads (recoveryCensusReuses, decision row 90) was a complete census read
-	// before, so the bound counts both: reuses were reads before 5dc5fe20, so reads + reuses is the same
-	// quantity the bound always counted, not a relaxation (same box: base 60 reads / 68 scans; 5dc5fe20
-	// 28 reads plus reuses / 58 scans). The scans must not grow with the expired rows.
-	expect(result.ownFenceScans, "own-fence scans per census check").toBeLessThanOrEqual(
-		result.recoveryCensusReads + result.recoveryCensusReuses + 8);
-}, 900_000);
-
 // The undelivered-move bound must hold at the install that settles them. A Writer's moves of its
 // current epoch are undelivered until an install says otherwise, but the room counted them only from
 // that install on, so an offline Writer accepted any number of moves in one epoch. Its next skip
@@ -1148,7 +1148,11 @@ it("a census does not rescan the author's outbox for each expired row", async ()
 // 16, one more protected journal scope per epoch until the retirement preparation refused the
 // eighth ("journal retirement refused: malformed-input") or the recovery certificate no longer
 // covered the oldest (RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED).
-async function backlogBoundHoldsAtInstall(offered: number) {
+/**
+ *
+ * @param offered
+ */
+export async function backlogBoundHoldsAtInstall(offered: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-backlog-bound-"));
 	directories.push(directory);
@@ -1167,7 +1171,8 @@ async function backlogBoundHoldsAtInstall(offered: number) {
 				await writer.issue(epoch, n++);
 				await rows.toCreator();
 			}
-			const plan = async () => (await writer.settlementPlanDump?.()) as { fence: number | null; entries: { e: number; d: string }[] };
+			const plan = async () =>
+				(await writer.settlementPlanDump?.()) as { fence: number | null; entries: { e: number; d: string }[] };
 			const status = async () => (await writer.settlementStatus?.()) as { undelivered: unknown[] } | null;
 			// Offline: moves the creator never receives, straight to the room.
 			let accepted = 0;
@@ -1228,9 +1233,6 @@ async function backlogBoundHoldsAtInstall(offered: number) {
 	}
 }
 
-it("an offline Writer's moves of one epoch are bounded by the hand-back records its next skip install needs", () =>
-	backlogBoundHoldsAtInstall(V3_ROOM_LOCAL_BACKLOG_LIMIT + 6), 1_800_000);
-
 // The bound counts moves without admission evidence, not every move of the epoch. With rollover off a
 // healthy online Writer stays in one epoch indefinitely; the creator admits every move and, whenever
 // it moves, signs a row whose causal past reaches the Writer's rows. Those moves need no hand-back
@@ -1247,8 +1249,13 @@ it("an offline Writer's moves of one epoch are bounded by the hand-back records 
 // 100 moves. Unpaced, this loop's rows reached the creator 16-18 ms apart in some runs and the creator
 // rolled on capacity mid-test (.logs/realtime-resume-2026-11-10/lull/auth/). The online moves are paced at
 // WRITER_PACE_MS, well clear of every firing gap; load only widens the gaps.
-const WRITER_PACE_MS = 50;
-async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: number) {
+export const WRITER_PACE_MS = 50;
+/**
+ *
+ * @param moves
+ * @param creatorEvery
+ */
+export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-backlog-admitted-"));
 	directories.push(directory);
@@ -1294,7 +1301,20 @@ async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: number)
 		}
 		const epochAfter = (await writer.authorityEpoch()) ?? 0;
 		const rolls = (await creator.rollover!()).events.map((event) => event.trigger);
-		const summary = { moves, creatorEvery, accepted, refused: refusals.length, refusals: [...new Set(refusals)], admitted, unprovenAtEnd, silentAccepted, silentRefusal, epoch, epochAfter, rolls };
+		const summary = {
+			moves,
+			creatorEvery,
+			accepted,
+			refused: refusals.length,
+			refusals: [...new Set(refusals)],
+			admitted,
+			unprovenAtEnd,
+			silentAccepted,
+			silentRefusal,
+			epoch,
+			epochAfter,
+			rolls,
+		};
 		process.stdout.write(`BACKLOG_ADMITTED ${JSON.stringify(summary)}\n`);
 		// The guard on the premise: no app trigger rolled the room, row 92's capacity trigger included.
 		expect(rolls, "rollover off: the creator's policy rolled no epoch (capacity included)").toEqual([]);
@@ -1303,14 +1323,13 @@ async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: number)
 		expect(summary.refused, "admitted moves refused as undelivered").toBe(0);
 		// The bound still holds for moves without evidence: unproven moves since the last creator row.
 		expect(silentRefusal, "the silent creator's Writer is refused at the bound").toBe("V3RoomLocalBacklogFull");
-		expect(unprovenAtEnd + silentAccepted, "moves without admission evidence accepted").toBe(V3_ROOM_LOCAL_BACKLOG_LIMIT);
+		expect(unprovenAtEnd + silentAccepted, "moves without admission evidence accepted").toBe(
+			V3_ROOM_LOCAL_BACKLOG_LIMIT
+		);
 	} finally {
 		restore();
 	}
 }
-
-it("an online Writer's admitted moves do not count against the undelivered bound (rollover off)", () =>
-	admittedMovesLeaveTheBacklog(V3_ROOM_LOCAL_BACKLOG_LIMIT + 36, 8), 1_800_000);
 
 // The undelivered-move bound counts moves, as hand-back records do. Grid batches the moves issued
 // together into one row ("applicationBatch"), and the backlog counted the plan's entries, one per
@@ -1320,7 +1339,11 @@ it("an online Writer's admitted moves do not count against the undelivered bound
 // and a member whose waiting rows never clear is not reaching its host (decoded in the 4-author
 // scorecard, .logs/realtime-resume-2026-11-10/landing/hold-sc/anchor-w3-o5-01: 64 records from 45
 // rows, one row with 16 moves, 16 rows left unresolved, no fence, RECOVERY_DEPENDENCY_ANCHOR_UNCOVERED).
-async function backlogCountsBatchedMoves(batch: number) {
+/**
+ *
+ * @param batch
+ */
+export async function backlogCountsBatchedMoves(batch: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-backlog-batched-"));
 	directories.push(directory);
@@ -1339,9 +1362,14 @@ async function backlogCountsBatchedMoves(batch: number) {
 				await writer.issue(epoch, n++);
 				await rows.toCreator();
 			}
-			const plan = async () => (await writer.settlementPlanDump?.()) as { fence: number | null; entries: { e: number; d: string }[] };
+			const plan = async () =>
+				(await writer.settlementPlanDump?.()) as { fence: number | null; entries: { e: number; d: string }[] };
 			const status = async () =>
-				(await writer.settlementStatus?.()) as { undelivered: unknown[]; unsettledEpochs: number; deferred?: number } | null;
+				(await writer.settlementStatus?.()) as {
+					undelivered: unknown[];
+					unsettledEpochs: number;
+					deferred?: number;
+				} | null;
 			// Offline (the creator never receives them): moves made together, which Grid batches into one row.
 			const together = await Promise.allSettled(Array.from({ length: batch }, () => writer.issueRoom!(epoch, n++)));
 			const acceptedTogether = together.filter((result) => result.status === "fulfilled").length;
@@ -1349,7 +1377,8 @@ async function backlogCountsBatchedMoves(batch: number) {
 			// A one-epoch install displaces that row; its plan write counts the Writer's backlog.
 			epoch = await rollCreator(creator, async () => undefined, ordinal);
 			await wire.caughtUp(epoch, 600_000);
-			for (let waited = 0; waited < 60_000 && !(await plan()).entries.some((entry) => entry.e >= 0); waited += 250) await sleep(250);
+			for (let waited = 0; waited < 60_000 && !(await plan()).entries.some((entry) => entry.e >= 0); waited += 250)
+				await sleep(250);
 			await sleep(2_000);
 			// Then one move at a time until the room refuses at the bound.
 			let acceptedAfter = 0;
@@ -1386,12 +1415,17 @@ async function backlogCountsBatchedMoves(batch: number) {
 				givenBack: after?.undelivered.length ?? 0,
 				unsettledEpochs: after?.unsettledEpochs,
 				deferred: after?.deferred,
-				dispositions: settled.entries.reduce<Record<string, number>>((counts, entry) => ((counts[entry.d] = (counts[entry.d] ?? 0) + 1), counts), {}),
+				dispositions: settled.entries.reduce<Record<string, number>>(
+					(counts, entry) => ((counts[entry.d] = (counts[entry.d] ?? 0) + 1), counts),
+					{}
+				),
 				fence: settled.fence,
 			};
 			process.stdout.write(`BACKLOG_BATCHED ${JSON.stringify(summary)}\n`);
 			// The bound counts moves: no more undelivered moves than hand-back records ...
-			expect(accepted, "undelivered moves accepted (the batched ones counted per move)").toBeLessThanOrEqual(V3_ROOM_LOCAL_BACKLOG_LIMIT);
+			expect(accepted, "undelivered moves accepted (the batched ones counted per move)").toBeLessThanOrEqual(
+				V3_ROOM_LOCAL_BACKLOG_LIMIT
+			);
 			// ... so the skip install gives every one of them back and leaves nothing unresolved.
 			expect(summary.dispositions["manual-review"] ?? 0, "rows left unresolved").toBe(0);
 			// The room's safety net agrees: no move waits for a hand-back record.
@@ -1404,9 +1438,6 @@ async function backlogCountsBatchedMoves(batch: number) {
 	}
 }
 
-it("the undelivered-move bound counts each move of a batched row, as hand-back records do", () =>
-	backlogCountsBatchedMoves(24), 1_800_000);
-
 // A given-back move counts against the undelivered bound only while its newest row has no admission
 // evidence. An offline Writer's GIVEN_BACK moves are given back by a skip install (that many records);
 // in the next epoch its policy offers them again (each reissue consumes its record). In this run the
@@ -1418,8 +1449,11 @@ it("the undelivered-move bound counts each move of a batched row, as hand-back r
 // refused the Writer after 64 - GIVEN_BACK new moves (in the 100x16 catch-up, about 24 kept moves per
 // install). The creator's budget (20 moves per author, under its own epoch's capacity of about 25)
 // holds the check in one epoch: the Writer's rows count 16 there and the creator signs one row.
-const GIVEN_BACK = 16;
-async function deliveredReissuesLeaveTheBacklog() {
+export const GIVEN_BACK = 16;
+/**
+ *
+ */
+export async function deliveredReissuesLeaveTheBacklog() {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-backlog-reissued-"));
 	directories.push(directory);
@@ -1463,8 +1497,9 @@ async function deliveredReissuesLeaveTheBacklog() {
 			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 600_000);
-			const givenBack = (await waitFor("moves given back", status, (value) => value?.undelivered.length === GIVEN_BACK, 120_000))
-				?.undelivered.length;
+			const givenBack = (
+				await waitFor("moves given back", status, (value) => value?.undelivered.length === GIVEN_BACK, 120_000)
+			)?.undelivered.length;
 			await phase("given-back");
 			// Connected: the next epoch, where the policy offers the given-back moves again.
 			await both();
@@ -1515,9 +1550,6 @@ async function deliveredReissuesLeaveTheBacklog() {
 	}
 }
 
-it("a consumed hand-back record whose reissued row the creator admitted leaves the undelivered bound", () =>
-	deliveredReissuesLeaveTheBacklog(), 1_800_000);
-
 // Profile (SKIP_PROFILE=1; measurement only, no budget): the skip install of the 100x16 catch-up's
 // steady state, which carries about 60 hand-back records. An offline Writer's SKIP_PROFILE_MOVES moves
 // are given back by a skip install over two closed epochs (install A: retained rows resolved from the
@@ -1528,7 +1560,11 @@ it("a consumed hand-back record whose reissued row the creator admitted leaves t
 // memoized, the settlement work counters), per record, and wall and process CPU time per stage
 // (readV3RoomStageTimes; nested stages overlap their parent). One process holds both roles: the
 // creator only serves the successor material during the window, and its stages are listed apart.
-async function profileHandBackSkipInstall(moves: number) {
+/**
+ *
+ * @param moves
+ */
+export async function profileHandBackSkipInstall(moves: number) {
 	const restore = await installEnvironment("node", () => undefined);
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-skip-profile-"));
 	directories.push(directory);
@@ -1551,7 +1587,7 @@ async function profileHandBackSkipInstall(moves: number) {
 	// Both protocol-v3 instances: the source this test's importers load, and the dist build the dist
 	// packages (storage, compaction, issuance-store) resolve through node.
 	const distVerifications = (
-		(await import(join(import.meta.dirname, "../packages/protocol-v3/dist/src/instrumentation.js"))) as {
+		(await import(join(import.meta.dirname, "../../../packages/protocol-v3/dist/src/instrumentation.js"))) as {
 			observeEd25519Verifications: typeof observeEd25519Verifications;
 		}
 	).observeEd25519Verifications;
@@ -1568,7 +1604,8 @@ async function profileHandBackSkipInstall(moves: number) {
 		let n = 0;
 		const status = async () =>
 			(await writer.settlementStatus?.()) as { undelivered: unknown[]; unsettledEpochs: number } | null;
-		const plan = async () => (await writer.settlementPlanDump?.()) as { handBacks: number; entries: { d: string }[] } | null;
+		const plan = async () =>
+			(await writer.settlementPlanDump?.()) as { handBacks: number; entries: { d: string }[] } | null;
 		// One measured skip install: from resuming the wire until the member's install (adoption and
 		// settlement drain) has completed and the room lists `listed` given-back moves.
 		const measured = async (label: string, listed: number) => {
@@ -1583,7 +1620,10 @@ async function profileHandBackSkipInstall(moves: number) {
 			await wire.caughtUp(epoch, 1_200_000);
 			await waitFor(
 				`${label}: install and drain complete`,
-				async () => ({ adopts: readV3RoomStageTimes()["member.install.adopt"]?.count ?? 0, listed: (await status())?.undelivered.length }),
+				async () => ({
+					adopts: readV3RoomStageTimes()["member.install.adopt"]?.count ?? 0,
+					listed: (await status())?.undelivered.length,
+				}),
 				(value) => value.adopts > adoptsBefore && value.listed === listed,
 				600_000
 			);
@@ -1592,18 +1632,35 @@ async function profileHandBackSkipInstall(moves: number) {
 			const snapshot = Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)));
 			const workAfter = readV3SettlementWorkCounts();
 			const work = Object.fromEntries(
-				Object.keys(workAfter).map((key) => [key, workAfter[key as keyof typeof workAfter] - workBefore[key as keyof typeof workBefore]])
+				Object.keys(workAfter).map((key) => [
+					key,
+					workAfter[key as keyof typeof workAfter] - workBefore[key as keyof typeof workBefore],
+				])
 			);
 			const stagesAfter = readV3RoomStageTimes();
 			const stages = Object.fromEntries(
 				Object.entries(stagesAfter)
-					.map(([stage, row]) => [stage, { ms: Math.round(row.ms - (stagesBefore[stage]?.ms ?? 0)), count: row.count - (stagesBefore[stage]?.count ?? 0) }] as const)
+					.map(
+						([stage, row]) =>
+							[
+								stage,
+								{
+									ms: Math.round(row.ms - (stagesBefore[stage]?.ms ?? 0)),
+									count: row.count - (stagesBefore[stage]?.count ?? 0),
+								},
+							] as const
+					)
 					.filter(([, row]) => row.count > 0)
 			);
 			const records = Math.max(1, listed);
 			const perRecord = Object.fromEntries(
 				[
-					["sqlStatements", Object.entries(snapshot).filter(([key]) => key.startsWith("sql.") && !/begin|commit|rollback|stmt/u.test(key)).reduce((sum, [, value]) => sum + value, 0)],
+					[
+						"sqlStatements",
+						Object.entries(snapshot)
+							.filter(([key]) => key.startsWith("sql.") && !/begin|commit|rollback|stmt/u.test(key))
+							.reduce((sum, [, value]) => sum + value, 0),
+					],
 					["sqlWriteTransactions", snapshot["sql.beginWrite"] ?? 0],
 					["sqlReadTransactions", snapshot["sql.beginRead"] ?? 0],
 					["canonicalEncodes", snapshot["canonical.encode"] ?? 0],
@@ -1629,7 +1686,14 @@ async function profileHandBackSkipInstall(moves: number) {
 			if (attribute)
 				for (const kind of ["canonical.encode |", "canonical.encodeBytes |", "sql.SELECT |"])
 					process.stdout.write(
-						`SKIP_PROFILE_SITES ${JSON.stringify({ label, kind, top: [...sites].filter(([site]) => site.startsWith(kind)).sort((a, b) => b[1] - a[1]).slice(0, 12) })}\n`
+						`SKIP_PROFILE_SITES ${JSON.stringify({
+							label,
+							kind,
+							top: [...sites]
+								.filter(([site]) => site.startsWith(kind))
+								.sort((a, b) => b[1] - a[1])
+								.slice(0, 12),
+						})}\n`
 					);
 			return result;
 		};
@@ -1650,7 +1714,12 @@ async function profileHandBackSkipInstall(moves: number) {
 			await wire.caughtUp(epoch, 600_000);
 			const reissued = await waitFor(
 				"given-back moves offered again (records consumed)",
-				async () => ({ listed: (await status())?.undelivered.length ?? -1, policy: (({ state, kept }) => ({ state, kept: kept?.length }))(((await writer.rolloverStatus?.()) ?? {}) as { state?: string; kept?: unknown[] }) }),
+				async () => ({
+					listed: (await status())?.undelivered.length ?? -1,
+					policy: (({ state, kept }) => ({ state, kept: kept?.length }))(
+						((await writer.rolloverStatus?.()) ?? {}) as { state?: string; kept?: unknown[] }
+					),
+				}),
 				(value) => value.listed === 0,
 				300_000
 			).catch((error: unknown) => ({ timedOut: String(error).slice(0, 600) }));
@@ -1667,9 +1736,3 @@ async function profileHandBackSkipInstall(moves: number) {
 		restore();
 	}
 }
-
-it.runIf(process.env.SKIP_PROFILE === "1")(
-	"profile: a skip install carrying about 60 hand-back records (deterministic counts and stage times)",
-	() => profileHandBackSkipInstall(Number(process.env.SKIP_PROFILE_MOVES ?? 60)),
-	1_800_000
-);
