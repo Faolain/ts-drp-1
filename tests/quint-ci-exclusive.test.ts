@@ -212,15 +212,15 @@ describe("scripts/quint/quint-ci.mjs exclusive scheduling", () => {
 
 	it("exports heap parser, exclusive classifier, and deterministic scheduler", async () => {
 		const mod = (await import("../scripts/quint/quint-ci.mjs")) as {
-			isExclusiveEntry?: (entry: Record<string, unknown>) => boolean;
-			parseJvmMaxHeapMiB?: (jvmArgs?: string) => number | null;
-			scheduleJobs?: <T extends { exclusive?: boolean; kind: string; argv?: string[] }, R>(
+			isExclusiveEntry?(entry: Record<string, unknown>): boolean;
+			parseJvmMaxHeapMiB?(jvmArgs?: string): number | null;
+			scheduleJobs?<T extends { exclusive?: boolean; kind: string; argv?: string[] }, R>(
 				list: readonly T[],
 				hooks: {
-					runJob: (job: T) => Promise<R>;
-					runPool: (items: readonly T[], worker: (job: T) => Promise<R>) => Promise<R[]>;
+					runJob(job: T): Promise<R>;
+					runPool(items: readonly T[], worker: (job: T) => Promise<R>): Promise<R[]>;
 				}
-			) => Promise<R[]>;
+			): Promise<R[]>;
 		};
 
 		expect(typeof mod.parseJvmMaxHeapMiB).toBe("function");

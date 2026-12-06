@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable @typescript-eslint/explicit-function-return-type, jsdoc/require-jsdoc -- Plain JavaScript CLI verifier. */
 // Verifies docs/production-hardening/shadow-soak-ledger.json schema, monotonic append-only
 // accumulation, zero-mismatch nightly reports, and the Phase 6 30-day / 100,000-epoch exit bar.
 //
@@ -228,7 +229,9 @@ function readJsonFile(filePath, label) {
 	try {
 		return JSON.parse(readFileSync(filePath, "utf8"));
 	} catch (error) {
-		throw new TypeError(`failed to read ${label} at ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+		throw new TypeError(
+			`failed to read ${label} at ${filePath}: ${error instanceof Error ? error.message : String(error)}`
+		);
 	}
 }
 

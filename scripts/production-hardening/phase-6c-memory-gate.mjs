@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type, jsdoc/require-jsdoc -- Plain JavaScript CLI runner. */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -72,7 +73,7 @@ function createBenchmarkEntry(name, observations, unit, normalizingFactor) {
 	const variance = observations.reduce((sum, value) => sum + (value - avg) ** 2, 0) / observations.length;
 	const stdDev = Math.sqrt(variance);
 	const value = avg / normalizingFactor;
-	const percentStdDev = value === 0 ? 0 : ((stdDev / normalizingFactor) / Math.abs(value)) * 100;
+	const percentStdDev = value === 0 ? 0 : (stdDev / normalizingFactor / Math.abs(value)) * 100;
 	return {
 		extra: `${observations.length} steady-state epochs sampled (window=${PHASE6C_CI_ACTIVE_ROOMS})`,
 		name,
@@ -173,6 +174,7 @@ async function postGcReading() {
 async function runWorker() {
 	installBrowserStoreEnvironment();
 
+	/* eslint-disable import/no-unresolved -- Worker resolves built workspace subpaths via workspacePackageImportHook. */
 	const canonicalMod = await import("@ts-drp/canonical");
 	const issuanceStoreMod = await import("@ts-drp/issuance-store");
 	const creatorAdoptionMod = await import("@ts-drp/node/creator-adoption");
@@ -188,6 +190,7 @@ async function runWorker() {
 	const storageNodeIssuanceMaintMod = await import("@ts-drp/storage-node/issuance-maintenance");
 	const storageNodeJournalMod = await import("@ts-drp/storage-node/live-journal");
 	const storageNodeMaintMod = await import("@ts-drp/storage-node/maintenance");
+	/* eslint-enable import/no-unresolved */
 	const cleanupMod = await import(pathToFileURL(built("packages/node/dist/src/internal/closed-epoch-cleanup.js")).href);
 	const reclaimMod = await import(pathToFileURL(built("packages/node/dist/src/internal/runtime-reclamation.js")).href);
 	const adoptionContractMod = await import("../../tests/fixtures/phase-6a-v3/creator-adoption-contract.ts");

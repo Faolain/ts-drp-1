@@ -1,11 +1,11 @@
+// eslint-disable-next-line import/no-unresolved -- Private subpath aliased by Vite and built in packages/test-utils.
+import { appendShadowLedger, deriveShadowSeed as runnerDeriveSeed } from "@ts-drp/test-utils/shadow-runner";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-
-import { appendShadowLedger, deriveShadowSeed as runnerDeriveSeed } from "@ts-drp/test-utils/shadow-runner";
 
 import {
 	deriveShadowSeed,
@@ -186,7 +186,9 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 		const day1 = makeNightlyReport(1);
 
 		expect(() =>
-			validateNightlyReport(makeNightlyReport(0, { mismatches: [{ epoch: 1, kind: "state-mismatch", seed: day0.seed }] }))
+			validateNightlyReport(
+				makeNightlyReport(0, { mismatches: [{ epoch: 1, kind: "state-mismatch", seed: day0.seed }] })
+			)
 		).toThrow(/zero mismatches/u);
 		expect(() => validateNightlyReport(makeNightlyReport(0, { completedEpochs: 9_999 }))).toThrow(/counts|completion/u);
 		expect(() => validateNightlyReport(makeNightlyReport(0, { seed: day0.seed ^ 1 }))).toThrow(/seed/u);
@@ -200,9 +202,9 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 
 		// Tampered history row must fail closed.
 		const tamperedBase = [makeNightlyReport(0, { sha: "b".repeat(40) }), day1];
-		expect(() =>
-			verifyLedgerCandidate({ baseLedger: [day0], proposedLedger: tamperedBase, report: day1 })
-		).toThrow(/modified existing row 0/u);
+		expect(() => verifyLedgerCandidate({ baseLedger: [day0], proposedLedger: tamperedBase, report: day1 })).toThrow(
+			/modified existing row 0/u
+		);
 
 		// Non-nightly report skips cleanly only when caller opts in.
 		const dir = createTempDir();
@@ -269,8 +271,8 @@ describe("Phase 4d shadow soak ledger verifier and daily PR accumulation workflo
 		};
 
 		expect(prWorkflow.permissions).toEqual({
-			actions: "read",
-			contents: "write",
+			"actions": "read",
+			"contents": "write",
 			"pull-requests": "write",
 		});
 		expect(prWorkflow.on.workflow_run).toEqual({

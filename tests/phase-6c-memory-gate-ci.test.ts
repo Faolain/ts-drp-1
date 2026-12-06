@@ -136,12 +136,20 @@ describe("Phase 6c memory CI workflow and bounded gate", () => {
 		expect(() => evaluatePhase6cCiSamples(digestBad)).toThrow("PHASE6C_CI_SEMANTIC_DIGEST_INVALID");
 
 		const absBad = syntheticInput();
-		absBad.samples[PHASE6C_CI_SLOPE_START_INDEX]!.memory.heapUsed = D110A_ABSOLUTE_LIMIT_BYTES;
-		absBad.samples[PHASE6C_CI_SLOPE_START_INDEX]!.memory.ownedBytes = D110A_ABSOLUTE_LIMIT_BYTES + 2_000_000;
+		const absSample = absBad.samples[PHASE6C_CI_SLOPE_START_INDEX];
+		expect(absSample).toBeDefined();
+		if (absSample !== undefined) {
+			absSample.memory.heapUsed = D110A_ABSOLUTE_LIMIT_BYTES;
+			absSample.memory.ownedBytes = D110A_ABSOLUTE_LIMIT_BYTES + 2_000_000;
+		}
 		expect(() => evaluatePhase6cCiSamples(absBad)).toThrow("PHASE6C_CI_HEAP_ABSOLUTE_EXCEEDED");
 
 		const windowBad = syntheticInput();
-		windowBad.samples[PHASE6C_CI_SLOPE_START_INDEX]!.activeSuccessors = PHASE6C_CI_ACTIVE_ROOMS - 1;
+		const windowSample = windowBad.samples[PHASE6C_CI_SLOPE_START_INDEX];
+		expect(windowSample).toBeDefined();
+		if (windowSample !== undefined) {
+			windowSample.activeSuccessors = PHASE6C_CI_ACTIVE_ROOMS - 1;
+		}
 		expect(() => evaluatePhase6cCiSamples(windowBad)).toThrow("PHASE6C_CI_STEADY_WINDOW_INVALID");
 
 		const leakBad = syntheticInput();
