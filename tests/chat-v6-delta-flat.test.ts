@@ -49,7 +49,7 @@ function instrumentedReducers(): Reducers {
 	const counts = { heldRowChecks: 0 };
 	const held = new WeakSet<object>();
 	const scope = context as Record<string, unknown>;
-	for (const name of ["captureMessage", "recordBytes", "exactKeys"]) {
+	for (const name of ["captureMessage", "flatRecordBytes", "exactKeys"]) {
 		const original = scope[name] as ((value: unknown, ...rest: unknown[]) => unknown) | undefined;
 		if (typeof original !== "function") continue;
 		scope[name] = (value: unknown, ...rest: unknown[]): unknown => {
@@ -89,11 +89,20 @@ function reducerWork(size: number): { checks: number; held: number } {
 				executionContext: { author: n % 2 === 0 ? A : B },
 			}).state
 		);
-	const messages = (state as { messages: readonly object[] }).messages;
-	for (const message of messages) reducers.held.add(message);
+	const lanes = (state as { lanes: readonly (readonly [string, number, readonly (readonly object[])[], unknown])[] })
+		.lanes;
+	let heldCount = 0;
+	for (const lane of lanes) {
+		for (const chunk of lane[2]) {
+			for (const row of chunk) {
+				reducers.held.add(row);
+				heldCount++;
+			}
+		}
+	}
 	reducers.counts.heldRowChecks = 0;
 	reducers.messageReducer({ state, operation: tiny("next"), executionContext: { author: A } });
-	return { checks: reducers.counts.heldRowChecks, held: messages.length };
+	return { checks: reducers.counts.heldRowChecks, held: heldCount };
 }
 
 const acl = encodeCanonical({
@@ -253,16 +262,30 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 				.map((author) => [author, Math.max(allowance, Math.floor(windowBytes / authors.length)), 0]),
 		});
 		type Held = {
-			messages: readonly { author: string }[];
+			lanes: readonly (readonly [
+				string,
+				number,
+				readonly (readonly (readonly [string, number, string, number])[])[],
+				readonly (readonly number[])[],
+			])[];
 			capacity: { allocations: readonly (readonly [string, number, number])[] };
-			charges: { total: number; byHolder: readonly number[] };
+			charges: { total: number };
+			seq: number;
 		};
-		const recomputed = (state: Held) => ({
-			total: state.messages.reduce((sum, m) => sum + encodeCanonical(m).byteLength, 0),
-			byHolder: state.capacity.allocations.map(([holder]) =>
-				state.messages.filter((m) => m.author === holder).reduce((sum, m) => sum + encodeCanonical(m).byteLength, 0)
-			),
-		});
+		const recomputed = (state: Held) => {
+			let total = 0;
+			const byLane = state.lanes.map(([author, , chunks]) => {
+				let sum = 0;
+				for (const chunk of chunks) {
+					for (const [clientOperationId, displayTimeMs, text] of chunk) {
+						sum += encodeCanonical({ author, clientOperationId, displayTimeMs, text }).byteLength;
+					}
+				}
+				total += sum;
+				return sum;
+			});
+			return { total, byLane };
+		};
 		let seed = 0xc4a7;
 		const next = (bound: number) => {
 			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
@@ -310,17 +333,24 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 			if (kind === 0) updates++;
 			state = result.state;
 			const held = state as Held;
-			expect(held.charges, `step ${step}`).toEqual(recomputed(held));
+			const expected = recomputed(held);
+			expect(held.charges.total, `step ${step}`).toBe(expected.total);
+			expect(
+				held.lanes.map((lane) => lane[1]),
+				`step ${step}`
+			).toEqual(expected.byLane);
 		}
 		expect(accepted).toBeGreaterThan(300);
 		expect(updates).toBeGreaterThan(10);
 		// An inherited state keeps its full check: wrong charges are refused, right ones accepted, on both paths.
-		const empty = structuredClone(initial) as unknown as Held & Record<string, unknown>;
-		const inherited = {
-			...empty,
-			messages: [{ author: A, clientOperationId: "i1", displayTimeMs: 1, text: "inherited" }],
-			charges: { total: 0, byHolder: empty.capacity.allocations.map(() => 0) },
-		};
+		const sample = applyPreparedBlueprintOperationShared({
+			expectedBlueprintDigest: v6.blueprintDigest,
+			preparedBlueprintRuntime: runtime,
+			state: structuredClone(initial),
+			operation: { action: "message", clientOperationId: "i1", displayTimeMs: 1, text: "inherited" },
+			executionContext: { author: A },
+		}).state as Held;
+		const inherited = { ...structuredClone(sample), charges: { total: 0 } };
 		const inherit = (applicationState: unknown) => () =>
 			applyPreparedBlueprintOperation({
 				expectedBlueprintDigest: v6.blueprintDigest,
@@ -342,7 +372,6 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 				executionContext: { author: A },
 			});
 		expect(inherit(inherited)).toThrow();
-		const right = { ...inherited, charges: recomputed(inherited as unknown as Held) };
-		expect((inherit(right)().state as Held).charges).toEqual(recomputed(right as unknown as Held));
+		expect((inherit(structuredClone(sample))().state as Held).charges.total).toBe(recomputed(sample).total);
 	});
 });
