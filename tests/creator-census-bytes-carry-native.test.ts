@@ -53,14 +53,16 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 				stack.includes("readBoundedRecoveryCensus") &&
 				!stack.includes("issuanceRetirementImage") &&
 				!stack.includes("issuanceRetirementRowFact") &&
-				!stack.includes("retirementRows")
+				!stack.includes("retirementRows") &&
+				!stack.includes("readRetirementControl") &&
+				!stack.includes("encodeIssuanceRetirementControl")
 			) {
 				censusReadEncodes++;
 			}
 			if (stack.includes("captureRecoveryCensusCurrentProbe")) censusProbeEncodes++;
-			if (stack.includes("closedWarmSourceBytes") && stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof"))
+			else if (stack.includes("readCarriedCensusBytes")) censusCarriedEncodes++;
+			else if (stack.includes("closedWarmSourceBytes") && stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof"))
 				censusWarmSourceEncodes++;
-			if (stack.includes("readCarriedCensusBytes")) censusCarriedEncodes++;
 			if (stack.includes("rawLineage")) rawLineageEncodes++;
 		} else {
 			if (stack.includes("rawLineage")) rawLineageDecodes++;

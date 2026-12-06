@@ -294,9 +294,11 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 	).rejects.toThrow();
 
 	expect(validPending).toBeInstanceOf(Uint8Array);
+	if (validPending === undefined) throw new Error("expected captured pending_unsigned");
+	const pendingBytes: Uint8Array = validPending;
 	raw
 		.prepare("UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?")
-		.run(validPending!, scope.objectId, scope.author);
+		.run(pendingBytes, scope.objectId, scope.author);
 	const rowBefore = { next: capturedNext };
 
 	// First readLineage verifies pending_unsigned; 10 subsequent reads of unchanged bytes perform 0 encodes and 0 decodes.
@@ -316,7 +318,7 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 		.prepare(
 			"INSERT INTO lineages (object_id, author, next, exhausted, pending_unsigned) VALUES (?, ?, ?, 0, ?)"
 		)
-		.run(otherScope.objectId, otherScope.author, rowBefore.next, validPending);
+		.run(otherScope.objectId, otherScope.author, rowBefore.next, pendingBytes);
 	await expect(store.readLineage(otherScope), "valid bytes under wrong scope must be refused").rejects.toThrow();
 
 	// Tamper 2: mutate `next` while keeping identical pending_unsigned bytes -> must fail closed.
@@ -332,7 +334,7 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 		.run(rowBefore.next, scope.objectId, scope.author);
 
 	// Tamper 3: flip one byte in pending_unsigned -> must fail closed (never hit memo).
-	const corrupted = new Uint8Array(validPending);
+	const corrupted = new Uint8Array(pendingBytes);
 	corrupted[corrupted.length - 1]! ^= 0xff;
 	raw
 		.prepare("UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?")

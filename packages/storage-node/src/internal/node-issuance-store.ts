@@ -1,5 +1,5 @@
 import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
@@ -46,6 +46,7 @@ import {
 	isClosedDurableIssuanceRecord,
 	isValidDurableAuthorSequence,
 	isValidDurableScopeField,
+	IssuanceVerifiedOnceBytes,
 	IssuanceVerifiedOnceText,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 	type SettlementPlan,
@@ -81,6 +82,7 @@ import {
 	type DurableIssuancePruningState,
 	DurableIssuanceRecordPrunedError,
 	type DurableIssuanceRecoveryCensus,
+	type DurableIssuanceRecoveryCensusCarryLimits,
 	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
 	type DurableIssuanceRecoveryCensusReader,
@@ -121,7 +123,7 @@ import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./nat
 import type { NodeNativeReadPort } from "../index.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo } from "./sqlite-revision.js";
+import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
 import { configuredStatement, iterationStatement } from "./sqlite-statement-cache.js";
 
 const DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
@@ -465,6 +467,70 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 	verifyAuthority(database);
 }
 
+// Fast exact structural equality of a caller-supplied census `left` against our private detached
+// `baseline` (`right`). Invokes zero getters on `left`; falls back to canonicalValuesEqual on any
+// exotic shape, mismatched key order, or deep nesting.
+function samePlainCensusValue(left: unknown, right: unknown, depth = 0): boolean {
+	if (depth > 32) return canonicalValuesEqual(left, right);
+	if (left === right) {
+		if (typeof left === "number") return Number.isFinite(left) && (!Number.isInteger(left) || Number.isSafeInteger(left));
+		if (left === null || typeof left === "boolean" || typeof left === "string") return true;
+		return canonicalValuesEqual(left, right);
+	}
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+	if (left instanceof Uint8Array || right instanceof Uint8Array) {
+		if (
+			!(left instanceof Uint8Array) ||
+			!(right instanceof Uint8Array) ||
+			Object.getPrototypeOf(left) !== Uint8Array.prototype ||
+			Object.hasOwn(left, "buffer") ||
+			Object.hasOwn(left, "byteLength") ||
+			Object.hasOwn(left, "byteOffset") ||
+			Object.hasOwn(left, "length")
+		) {
+			return canonicalValuesEqual(left, right);
+		}
+		return issuanceRetirementBytesEqual(left, right);
+	}
+	if (Array.isArray(right)) {
+		if (!Array.isArray(left) || Object.getPrototypeOf(left) !== Array.prototype) return canonicalValuesEqual(left, right);
+		if (left.length !== right.length) return false;
+		for (let index = 0; index < left.length; index++) {
+			const ld = Reflect.getOwnPropertyDescriptor(left, index);
+			if (ld === undefined || !Object.hasOwn(ld, "value")) return canonicalValuesEqual(left, right);
+			if (!samePlainCensusValue(ld.value, right[index], depth + 1)) return false;
+		}
+		return true;
+	}
+	const leftProto: unknown = Object.getPrototypeOf(left);
+	if (leftProto !== Object.prototype && leftProto !== null) return canonicalValuesEqual(left, right);
+	const leftKeys = Reflect.ownKeys(left);
+	const rightRecord = right as Record<string, unknown>;
+	const rightKeys = Object.keys(rightRecord);
+	if (leftKeys.length !== rightKeys.length) return canonicalValuesEqual(left, right);
+	for (let index = 0; index < leftKeys.length; index++) {
+		const key = leftKeys[index]!;
+		if (typeof key !== "string" || key !== rightKeys[index]) return canonicalValuesEqual(left, right);
+		const ld = Reflect.getOwnPropertyDescriptor(left, key);
+		if (ld === undefined || !ld.enumerable || !Object.hasOwn(ld, "value")) return canonicalValuesEqual(left, right);
+		if (!samePlainCensusValue(ld.value, rightRecord[key], depth + 1)) return false;
+	}
+	return true;
+}
+
+// Verify-once memo for stored pending_unsigned lineage blobs, keyed by exact raw bytes
+// (formal/issuance-census-bytes-carry.qnt). Verification (decode -> captureIssuancePendingUnsignedIntent
+// -> re-encode -> exact compare) is a pure function of (scope, exact rawPending bytes); invalid
+// blobs throw a sentinel so refusals are never memoized, and every hit checks scope and returns
+// a fresh detached frozen copy.
+const INVALID_PENDING_UNSIGNED = Symbol("invalid-pending-unsigned");
+const verifiedPendingUnsigned = new IssuanceVerifiedOnceBytes<
+	Readonly<{ objectId: string; author: string; intent: DurableIssuancePendingUnsignedIntent }>
+>({
+	maxEntries: 64,
+	maxBytes: 4 * 1024 * 1024,
+});
+
 function rawLineage(value: unknown, present: boolean, scope?: DurableIssueScope): NativeLineage | undefined {
 	if (!present) return { exhausted: false, next: 0, present: false, prunedThroughAuthorSequence: null };
 	if (typeof value !== "object" || value === null) return undefined;
@@ -485,11 +551,21 @@ function rawLineage(value: unknown, present: boolean, scope?: DurableIssueScope)
 	if (rawPending !== null && rawPending !== undefined) {
 		if (!(rawPending instanceof Uint8Array) || scope === undefined) return undefined;
 		try {
-			pendingUnsigned = captureIssuancePendingUnsignedIntent(decodeCanonical(rawPending), scope);
+			const verified = verifiedPendingUnsigned.verify(rawPending, () => {
+				let parsed: DurableIssuancePendingUnsignedIntent;
+				try {
+					parsed = captureIssuancePendingUnsignedIntent(decodeCanonical(rawPending), scope);
+				} catch {
+					throw INVALID_PENDING_UNSIGNED;
+				}
+				if (!issuanceRetirementBytesEqual(encodeCanonical(parsed), rawPending)) throw INVALID_PENDING_UNSIGNED;
+				return Object.freeze({ objectId: scope.objectId, author: scope.author, intent: parsed });
+			});
+			if (verified.objectId !== scope.objectId || verified.author !== scope.author) return undefined;
+			pendingUnsigned = Object.freeze(detachIssuanceVerifiedValue(verified.intent));
 		} catch {
 			return undefined;
 		}
-		if (!issuanceRetirementBytesEqual(encodeCanonical(pendingUnsigned), rawPending)) return undefined;
 		if (pendingUnsigned.authorSequence !== next || exhausted === 1) return undefined;
 	}
 	return {
@@ -1268,10 +1344,33 @@ class NodeIssuanceImplementation {
 	#censusEnrollment?: {
 		readonly leaseToken: object;
 		readonly token: object;
-		readonly observations: WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
-			input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
-		}>>;
+		readonly observations: WeakMap<
+			DurableIssuanceRecoveryCensus,
+			Readonly<{
+				input: DurableIssuanceRecoveryCensusInput;
+				baseline: DurableIssuanceRecoveryCensus;
+			}>
+		>;
 	};
+	// Carried census baseline and lazily encoded bytes for the currently held lease, cleared on release/close.
+	// Escaping probes hold only tokens and never retain these bytes (formal/issuance-census-bytes-carry.qnt).
+	#censusCarried?: {
+		readonly leaseToken: object;
+		readonly imageToken: object;
+		readonly revision: string;
+		readonly inputKey: string;
+		readonly baseline: DurableIssuanceRecoveryCensus;
+		readonly encodedByLimitKey: Map<string, Uint8Array | "exceeded">;
+	};
+	// One exact canonical encoding of the most recent recovery census materialized on THIS connection,
+	// valid only while this connection's exact SQLite revision and input/limits match and the new
+	// observation equals its private baseline. Cleared on close/poison; never shared across connections.
+	#lastCensusBytes?: Readonly<{
+		readonly revision: string;
+		readonly key: string;
+		readonly baseline: DurableIssuanceRecoveryCensus;
+		readonly result: Uint8Array | "exceeded";
+	}>;
 
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
@@ -1349,6 +1448,7 @@ class NodeIssuanceImplementation {
 			// never an observation, its encoded image, or this native lease.
 			lease.releasing = true;
 			if (this.#censusEnrollment?.leaseToken === token) this.#censusEnrollment = undefined;
+			if (this.#censusCarried?.leaseToken === token) this.#censusCarried = undefined;
 			if (this.#censusLease === lease) this.#censusMemo.clear();
 			return terminal ??= Promise.allSettled([...pending]).then(async () => {
 				try { await native.release(); }
@@ -1389,7 +1489,6 @@ class NodeIssuanceImplementation {
 			// Outside a held reservation every read is full (the memo is not begun: load reads through).
 			if (reserved) memo.begin(this.#database, hold);
 			let observation: DurableIssuanceRecoveryCensus;
-			let exactValueBytes: Uint8Array | undefined;
 			try {
 				observation = memo.load(`census\u0000${key}`, () => {
 					recoveryCensusCounts.fullReads += 1;
@@ -1401,14 +1500,6 @@ class NodeIssuanceImplementation {
 				});
 				if (observation.image.logicalBytes > captured.limits.maxBytes)
 					throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
-				// The enrollment's exact encoding is a pure function of the observation: remembered with it.
-				const value = observation;
-				if (reserved)
-					try {
-						exactValueBytes = memo.load(`bytes\u0000${key}`, () => encodeCanonicalSized(value));
-					} catch {
-						/* Optional capture: retried below exactly as before. */
-					}
 			} finally {
 				memo.end();
 			}
@@ -1420,11 +1511,21 @@ class NodeIssuanceImplementation {
 				// The original complete native read above has validated every row,
 				// preimage, plan and issued/outbox pair. Enrollment is optional DATA
 				// correspondence for this exact held writer exclusion, not authority.
+				// Enroll a private deep copy without eagerly encoding the whole census
+				// (formal/issuance-census-bytes-carry.qnt); exact bytes are materialized
+				// lazily if the warm-source charge requests them.
 				try {
-					const observations = new WeakMap<DurableIssuanceRecoveryCensus, Readonly<{
-						input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array;
-					}>>();
-					observations.set(observation, {input: captured, exactValueBytes: exactValueBytes ?? encodeCanonicalSized(observation)});
+					const observations = new WeakMap<
+						DurableIssuanceRecoveryCensus,
+						Readonly<{
+							input: DurableIssuanceRecoveryCensusInput;
+							baseline: DurableIssuanceRecoveryCensus;
+						}>
+					>();
+					observations.set(observation, {
+						input: captured,
+						baseline: detachIssuanceVerifiedValue(observation),
+					});
 					this.#censusEnrollment = {leaseToken: lease.token, token: Object.freeze({}), observations};
 				} catch { /* Optional capture cannot narrow the original full read. */ }
 			}
@@ -1448,17 +1549,30 @@ class NodeIssuanceImplementation {
 			this.#readReservations.current() !== lease.native) return undefined;
 		const enrolled = basis.observations.get(observation);
 		if (enrolled === undefined) return undefined;
+		let captured: DurableIssuanceRecoveryCensusInput;
 		try {
-			const captured = captureDurableIssuanceRecoveryCensusInput(input);
+			captured = captureDurableIssuanceRecoveryCensusInput(input);
 			if (captured.objectId !== enrolled.input.objectId || captured.limits.maxRows !== enrolled.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrolled.input.limits.maxBytes ||
 				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
-				!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), enrolled.exactValueBytes) ||
+				!samePlainCensusValue(observation, enrolled.baseline) ||
+				(ownWriteImageDebug() &&
+					!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), encodeCanonicalSized(enrolled.baseline))) ||
 				this.#censusEnrollment !== basis || this.#censusLease !== lease || lease.releasing ||
 				this.#readReservations.current() !== lease.native) return undefined;
 		} catch { return undefined; }
 		basis.observations.delete(observation);
-		return this.#createCensusCurrentProbe(lease.token, basis.token, this.#heldRevisionNow());
+		const revision = this.#heldRevisionNow();
+		const inputKey = `${captured.objectId}\u0000${String(captured.limits.maxRows)}\u0000${String(captured.limits.maxBytes)}`;
+		this.#censusCarried = {
+			leaseToken: lease.token,
+			imageToken: basis.token,
+			revision,
+			inputKey,
+			baseline: enrolled.baseline,
+			encodedByLimitKey: new Map(),
+		};
+		return this.#createCensusCurrentProbe(lease.token, basis.token, revision);
 	}
 
 	// The connection's revision now: inside a proven, natively open hold and outside any transaction, the revision
@@ -1475,8 +1589,125 @@ class NodeIssuanceImplementation {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
 				return implementation.#checkCensusCurrent(leaseToken, imageToken, revision);
 			},
+			readCarriedExactBytes: function (
+				this: DurableIssuanceRecoveryCensusCurrentProbe,
+				observation: DurableIssuanceRecoveryCensus,
+				limits: DurableIssuanceRecoveryCensusCarryLimits
+			): Uint8Array | "exceeded" | undefined {
+				if (this !== probe) return undefined;
+				return implementation.#readCarriedCensusBytes(leaseToken, imageToken, revision, observation, limits);
+			},
 		});
 		return probe;
+	}
+
+	#readCarriedCensusBytes(
+		leaseToken: object,
+		imageToken: object,
+		revision: string,
+		observation: DurableIssuanceRecoveryCensus,
+		limits: DurableIssuanceRecoveryCensusCarryLimits
+	): Uint8Array | "exceeded" | undefined {
+		if (this.#closed || this.#poison !== undefined) return undefined;
+		const lease = this.#censusLease;
+		const carried = this.#censusCarried;
+		if (
+			lease === undefined ||
+			lease.releasing ||
+			lease.token !== leaseToken ||
+			this.#readReservations.current() !== lease.native ||
+			carried === undefined ||
+			carried.leaseToken !== leaseToken ||
+			carried.imageToken !== imageToken
+		) {
+			return undefined;
+		}
+		if (
+			typeof limits !== "object" ||
+			limits === null ||
+			!Number.isSafeInteger(limits.maxBytes) ||
+			limits.maxBytes <= 0 ||
+			!Number.isSafeInteger(limits.maxItems) ||
+			limits.maxItems <= 0 ||
+			!Number.isSafeInteger(limits.maxDepth) ||
+			limits.maxDepth <= 0
+		) {
+			return undefined;
+		}
+		try {
+			this.#assertAvailable();
+			if (this.#heldRevisionNow() !== revision || carried.revision !== revision) return undefined;
+			if (
+				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
+				!samePlainCensusValue(observation, carried.baseline)
+			) {
+				return undefined;
+			}
+		} catch {
+			return undefined;
+		}
+		const exactLimits = { maxBytes: limits.maxBytes, maxItems: limits.maxItems, maxDepth: limits.maxDepth };
+		const limitKey = `${String(exactLimits.maxBytes)}:${String(exactLimits.maxItems)}:${String(exactLimits.maxDepth)}`;
+		const cacheKey = `${carried.inputKey}\u0000${limitKey}`;
+		let result = carried.encodedByLimitKey.get(limitKey);
+		if (result === undefined) {
+			const last = this.#lastCensusBytes;
+			if (
+				last !== undefined &&
+				last.revision === revision &&
+				last.key === cacheKey &&
+				sameReadResult(carried.baseline, last.baseline)
+			) {
+				result = last.result;
+				carried.encodedByLimitKey.set(limitKey, result);
+			}
+		}
+		if (result === undefined) {
+			try {
+				result = encodeCanonicalSized(carried.baseline, exactLimits);
+			} catch (error) {
+				if (
+					error instanceof CanonicalEncodingError &&
+					(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+				) {
+					result = "exceeded";
+				} else {
+					return undefined;
+				}
+			}
+			carried.encodedByLimitKey.set(limitKey, result);
+			this.#lastCensusBytes = {
+				revision,
+				key: cacheKey,
+				baseline: carried.baseline,
+				result,
+			};
+		}
+		if (ownWriteImageDebug()) {
+			let actual: Uint8Array | "exceeded";
+			try {
+				actual = encodeCanonicalSized(observation, exactLimits);
+			} catch (error) {
+				if (
+					error instanceof CanonicalEncodingError &&
+					(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+				) {
+					actual = "exceeded";
+				} else {
+					throw error;
+				}
+			}
+			const equal =
+				result === "exceeded"
+					? actual === "exceeded"
+					: actual !== "exceeded" && issuanceRetirementBytesEqual(result, actual);
+			if (!equal) {
+				this.#censusCarried = undefined;
+				this.#lastCensusBytes = undefined;
+				throw new Error("CENSUS_CARRIED_BYTES_DIVERGED");
+			}
+		}
+		return result === "exceeded" ? "exceeded" : result.slice();
 	}
 
 	#checkCensusCurrent(leaseToken: object, imageToken: object, revision: string): Promise<boolean> {
@@ -1496,7 +1727,11 @@ class NodeIssuanceImplementation {
 				this.#assertAvailable();
 				return this.#censusLease === lease && !lease.releasing && currentImage() &&
 					this.#readReservations.current() === lease.native;
-			} catch (cause) { this.#censusEnrollment = undefined; throw cause; }
+			} catch (cause) {
+				this.#censusEnrollment = undefined;
+				this.#censusCarried = undefined;
+				throw cause;
+			}
 		});
 		lease?.pending.add(task); this.#signOperations.add(task);
 		void task.then(() => {lease?.pending.delete(task); this.#signOperations.delete(task);},
@@ -1852,6 +2087,8 @@ class NodeIssuanceImplementation {
 		if (this.#closePromise !== undefined) return this.#closePromise;
 		this.#closed = true;
 		this.#censusEnrollment = undefined;
+		this.#censusCarried = undefined;
+		this.#lastCensusBytes = undefined;
 		this.#readReservations.revoke();
 		try {
 			this.#database.close();
@@ -3711,6 +3948,9 @@ class NodeIssuanceImplementation {
 	}
 
 	#latchCorruption(message: string): DurableIssuanceContractError {
+		this.#censusEnrollment = undefined;
+		this.#censusCarried = undefined;
+		this.#lastCensusBytes = undefined;
 		this.#poison ??= Object.freeze(failure("ISSUANCE_RECOVERY_CORRUPT", message));
 		return this.#poison;
 	}

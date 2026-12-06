@@ -7209,7 +7209,21 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			requireLaw(bytes !== undefined && chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
 		for (const bytes of closedJournalNativeControlCarriers(journal.value))
 			requireLaw(chargeProofObservation(accounting, bytes), "proof-budget-exceeded");
-		requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		const encodeWarmSourceBytes = closedWarmSourceBytes;
+		{
+			const closedWarmSourceBytes = (value: unknown): Uint8Array => {
+				if (value === nativeIssuance && issuanceProbe !== undefined) {
+					const carried = issuanceProbe.readCarriedExactBytes?.(nativeIssuance, CLOSED_RETIREMENT_BYTES);
+					if (carried === "exceeded") requireLaw(false, "proof-budget-exceeded");
+					if (carried !== undefined) {
+						requireLaw(carried.byteLength <= CLOSED_RETIREMENT_BYTES.maxBytes, "proof-budget-exceeded");
+						return carried;
+					}
+				}
+				return encodeWarmSourceBytes(value);
+			};
+			requireLaw(chargeProofObservation(accounting, closedWarmSourceBytes(nativeIssuance)), "proof-budget-exceeded");
+		}
 		const replacedRuntimeCensusObservation = deferredRuntimeCensusObservation !== undefined &&
 			creatorOrdinaryRuntimeCensusHasFreshReplacement(seed, runtime, nativeIssuance, journalCorrespondence.currentRows)
 			? deferredRuntimeCensusObservation : undefined;

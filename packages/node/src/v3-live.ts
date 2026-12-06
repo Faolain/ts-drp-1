@@ -4974,6 +4974,19 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 						return captured.probe.checkCurrent();
 					});
 				},
+				readCarriedExactBytes: function (
+					this: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe,
+					candidate: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus,
+					limits: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCarryLimits
+				): Uint8Array | "exceeded" | undefined {
+					if (this !== current) return undefined;
+					if (facts.readPhaseEnded || facts.releasing || !issuanceBorrowAvailable ||
+						issuanceChild === undefined || !nativeChildren.has(issuanceChild)) return undefined;
+					if (captured.observation.deref() !== candidate) return undefined;
+					const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(facts.registration));
+					if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return undefined;
+					return captured.probe.readCarriedExactBytes?.(candidate, limits);
+				},
 			});
 			return current;
 		},
