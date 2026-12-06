@@ -9299,6 +9299,7 @@
 							],
 							"maxSteps": 9,
 							"jvmArgs": "-Xmx12g",
+							"exclusive": true,
 							"expect": "hold"
 						}
 					]
@@ -12900,6 +12901,7 @@
 							],
 							"maxSteps": 5,
 							"jvmArgs": "-Xmx12g",
+							"exclusive": true,
 							"expect": "hold",
 							"timeoutMs": 1800000
 						}
