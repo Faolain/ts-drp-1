@@ -211,7 +211,7 @@ import {
 } from "./creator-close.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
-import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
+import { createWorkCheckpoint, scheduleHostTask, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
@@ -25624,32 +25624,12 @@ const applicationStateBounds = new WeakMap<V3PlaneRegistration, ApplicationState
 const APPLICATION_STATE_SEED_TURN_MS = 0.8;
 /** Base bytes per seed step (a few dozen Grid blocks): one step is a small fraction of a turn. */
 const APPLICATION_STATE_SEED_STEP_BYTES = 512;
-const HostSetImmediate: unknown = Reflect.get(globalThis, "setImmediate");
-const HostMessageChannel: unknown = Reflect.get(globalThis, "MessageChannel");
-let seedTurnChannel: Readonly<{ queue: (() => void)[]; post(): void }> | undefined;
 /**
  * Runs a seed turn in the next host task, back to back with the previous one but never inside it: the
- * host's own work (I/O, timers, a browser's frames) runs between turns. Node's setImmediate, else a
- * MessageChannel task (unclamped, unlike a nested setTimeout), else setTimeout.
+ * host's own work (I/O, timers, a browser's frames) runs between turns (cooperative-work's unclamped
+ * host task).
  */
-function scheduleSeedTurn(turn: () => void): void {
-	if (typeof HostSetImmediate === "function") {
-		ReflectApply(HostSetImmediate, globalThis, [turn]);
-		return;
-	}
-	if (typeof HostMessageChannel === "function") {
-		if (seedTurnChannel === undefined) {
-			const channel = new (HostMessageChannel as typeof MessageChannel)();
-			const queue: (() => void)[] = [];
-			channel.port1.onmessage = () => queue.shift()?.();
-			seedTurnChannel = ObjectFreeze({ queue, post: () => channel.port2.postMessage(undefined) });
-		}
-		seedTurnChannel.queue.push(turn);
-		seedTurnChannel.post();
-		return;
-	}
-	setTimeout(turn, 0);
-}
+const scheduleSeedTurn = (turn: () => void): void => scheduleHostTask(turn);
 /**
  * Seeds each plane's bound after its machine install, in host turns of under 1 ms run back to back (one
  * live seed per plane), so the seed has usually finished before the first move after the install.
