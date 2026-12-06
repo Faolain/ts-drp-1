@@ -340,14 +340,16 @@ describe.sequential("Track P2-e authoring guide and injected-proven-digest integ
 		expect(catalog.blueprintDigests).toEqual(expected);
 		const firstResolved = catalog.resolve(firstA.blueprintDigest);
 		const secondResolved = catalog.resolve(secondA.blueprintDigest);
-		expect(firstResolved.exactArtifactBytes).toEqual(firstA.artifactBytes);
-		expect(secondResolved.exactArtifactBytes).toEqual(secondA.artifactBytes);
-		expect(firstResolved.canonicalBlueprintPackageBytes).toEqual(firstA.packageBytes);
-		expect(secondResolved.canonicalBlueprintPackageBytes).toEqual(secondA.packageBytes);
+		expect(firstResolved.exactArtifactBytes).toEqual(new Uint8Array(firstA.artifactBytes));
+		expect(secondResolved.exactArtifactBytes).toEqual(new Uint8Array(secondA.artifactBytes));
+		expect(firstResolved.canonicalBlueprintPackageBytes).toEqual(new Uint8Array(firstA.packageBytes));
+		expect(secondResolved.canonicalBlueprintPackageBytes).toEqual(new Uint8Array(secondA.packageBytes));
 		firstResolved.exactArtifactBytes.fill(0);
 		firstResolved.canonicalBlueprintPackageBytes.fill(0);
-		expect(catalog.resolve(firstA.blueprintDigest).exactArtifactBytes).toEqual(firstA.artifactBytes);
-		expect(catalog.resolve(firstA.blueprintDigest).canonicalBlueprintPackageBytes).toEqual(firstA.packageBytes);
+		expect(catalog.resolve(firstA.blueprintDigest).exactArtifactBytes).toEqual(new Uint8Array(firstA.artifactBytes));
+		expect(catalog.resolve(firstA.blueprintDigest).canonicalBlueprintPackageBytes).toEqual(
+			new Uint8Array(firstA.packageBytes)
+		);
 		expect(() => catalog.resolve("00".repeat(32))).toThrowError(
 			expect.objectContaining({ code: "BLUEPRINT_NOT_CATALOGUED" })
 		);
@@ -474,6 +476,7 @@ describe.sequential("Track P2-e authoring guide and injected-proven-digest integ
 		expect(catalogManifest.files).toEqual(contract.catalogPackageFiles);
 		expect(catalogManifest.exports).toEqual({
 			".": { types: "./dist/src/index.d.ts", import: "./dist/src/index.js" },
+			"./bytes": { types: "./dist/src/bytes.d.ts", import: "./dist/src/bytes.js" },
 		});
 		expect(catalogManifest.types).toBe("./dist/src/index.d.ts");
 		expect(catalogManifest.dependencies).toEqual(contract.catalogPackageDependencies);
@@ -592,11 +595,17 @@ describe.sequential("Track P2-e authoring guide and injected-proven-digest integ
 		fs.renameSync(path.join(scope, "package"), path.join(scope, "blueprint-catalog"));
 		for (const dependency of ["canonical", "errors", "protocol-v3"])
 			fs.symlinkSync(path.join(REPOSITORY_ROOT, "packages", dependency), path.join(scope, dependency), "dir");
-		fs.symlinkSync(
-			fs.realpathSync(path.join(REPOSITORY_ROOT, "packages/blueprint-catalog/node_modules/es-module-lexer")),
-			path.join(consumer, "node_modules/es-module-lexer"),
-			"dir"
-		);
+		// Every declared external runtime dependency resolves from the package's own install, as a registry consumer's would.
+		for (const dependency of Object.keys(contract.catalogPackageDependencies).filter(
+			(name) => !name.startsWith("@ts-drp/")
+		)) {
+			fs.mkdirSync(path.dirname(path.join(consumer, "node_modules", dependency)), { recursive: true });
+			fs.symlinkSync(
+				fs.realpathSync(path.join(REPOSITORY_ROOT, "packages/blueprint-catalog/node_modules", dependency)),
+				path.join(consumer, "node_modules", dependency),
+				"dir"
+			);
+		}
 		fs.writeFileSync(
 			path.join(consumer, "consumer.mjs"),
 			'import * as catalog from "@ts-drp/blueprint-catalog";\nprocess.stdout.write(JSON.stringify(Object.keys(catalog).sort()));\n'

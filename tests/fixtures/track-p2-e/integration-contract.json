@@ -28,6 +28,7 @@
 	"nightlyTests": ["tests/track-p2-c-generic-conformance-red.test.ts"],
 	"catalogPackageFiles": ["src", "dist", "!dist/test", "!**/*.tsbuildinfo"],
 	"catalogPackageDependencies": {
+		"@noble/hashes": "^1.7.1",
 		"@ts-drp/canonical": "0.11.0",
 		"@ts-drp/errors": "0.11.0",
 		"@ts-drp/protocol-v3": "0.11.0",
@@ -42,10 +43,18 @@
 	],
 	"catalogRuntimeExports": ["BlueprintCatalogError", "openTrustedBlueprintCatalog"],
 	"catalogPackedFiles": [
+		"package/dist/src/bytes.d.ts",
+		"package/dist/src/bytes.d.ts.map",
+		"package/dist/src/bytes.js",
+		"package/dist/src/catalog-validation.d.ts",
+		"package/dist/src/catalog-validation.d.ts.map",
+		"package/dist/src/catalog-validation.js",
 		"package/dist/src/index.d.ts",
 		"package/dist/src/index.d.ts.map",
 		"package/dist/src/index.js",
 		"package/package.json",
+		"package/src/bytes.ts",
+		"package/src/catalog-validation.ts",
 		"package/src/index.ts"
 	]
 }

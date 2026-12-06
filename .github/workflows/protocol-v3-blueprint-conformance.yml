@@ -25,7 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
-      - run: pnpm exec vitest run tests/protocol-v3-blueprint-conformance-0j-c.test.ts
+      - run: pnpm exec vitest run tests/protocol-v3-blueprint-conformance-0j-c.test.ts --coverage.enabled=false
       - run: node packages/protocol-v3/scripts/run-shipped-electron-conformance-v1.mjs --tier pr
 
   phase-0j-c-nightly:
@@ -42,5 +42,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
-      - run: RUN_PHASE_0J_C_NIGHTLY=true pnpm exec vitest run tests/protocol-v3-blueprint-conformance-0j-c.test.ts
+      - run: RUN_PHASE_0J_C_NIGHTLY=true pnpm exec vitest run tests/protocol-v3-blueprint-conformance-0j-c.test.ts --coverage.enabled=false
       - run: node packages/protocol-v3/scripts/run-shipped-electron-conformance-v1.mjs --tier nightly

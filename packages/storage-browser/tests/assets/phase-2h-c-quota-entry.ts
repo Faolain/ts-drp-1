@@ -1,7 +1,7 @@
 import { declaredPhase2gObservations, derivePhase2gQuotaEdges } from "../fixtures/phase-2g-c-quota-fault-contract.js";
 import { runPhase2gQuotaCaseObservation } from "../fixtures/phase-2g-c-quota-fault-instrument.js";
 
-const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-05-put-objects/settlement";
+const REPRESENTATIVE_EDGE_ID = "swap-head-certificate-match/request-06-put-objects/settlement";
 const REPRESENTATIVE_EDGE = derivePhase2gQuotaEdges(declaredPhase2gObservations()).find(
 	({ id }) => id === REPRESENTATIVE_EDGE_ID
 );
