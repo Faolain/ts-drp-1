@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { defineConfig } from "vite";
+import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
 import { DurationShardSequencer } from "./scripts/vitest-shard-sequencer.mjs";
@@ -267,7 +267,7 @@ const config = defineConfig({
 			...(testShard === undefined ? {} : { thresholds: {} }),
 		},
 		testTimeout: 10000,
-	},
+	} as NonNullable<UserConfig["test"]> & { shard?: string },
 });
 
 export const workspaceAliases = Object.freeze({ ...(config.resolve?.alias as Record<string, string>) });

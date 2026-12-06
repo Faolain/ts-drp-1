@@ -2647,7 +2647,7 @@
         "type": "blob",
         "mode": "100644"
       },
-      "sha256": "ad1a965c729b89eb876593d1f60c25c5ec609fed9ab37c7723028774c830b2a5"
+      "sha256": "b1c2d8e6f23fe41574c2d8f550336b88398b1d61cfbfcd3234e5e8310606888d"
     },
     {
       "file": "vitest.workspace.ts",
