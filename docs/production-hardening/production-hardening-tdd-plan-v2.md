@@ -28123,7 +28123,7 @@ no equivocation-proof retention, gossip/rate policy, reputation storage or evide
 The corrected pre-GREEN tuple is:
 
 - `tests/protocol-v3-equivocation-0o.test.ts`
-  `5a3066fe2dce562c547a66834435dab162a91c42414b4c1c4a099cb8f6c73198`;
+  `84e320d30732bdabeef8fe77473c2543ba3aa94e063fcf8512eaa214c9815d75`;
 - `tests/fixtures/phase-0o-v3/equivocation-contract.json`
   `d4063a6c008dba96c1b8428779b91c1fb838d8e8d40ba3cce2b23db89615d642`.
 
@@ -28193,7 +28193,7 @@ The accepted production and RED tuple is:
   `d51f1a7f85d9a8b085a7d3eec83575063b7b09331afc5e1e3232f0b6e667aa26`;
 - original corrected RED
   `tests/protocol-v3-equivocation-0o.test.ts`
-  `5a3066fe2dce562c547a66834435dab162a91c42414b4c1c4a099cb8f6c73198`;
+  `84e320d30732bdabeef8fe77473c2543ba3aa94e063fcf8512eaa214c9815d75`;
 - first remediation RED
   `tests/protocol-v3-equivocation-remediation-0o-a.test.ts`
   `3bb60c1d2f69d4a09dd191b3ef9329dfc79d28d0ef9196036648d9912ce220d4`;
@@ -28214,7 +28214,7 @@ The additive governed supplement is:
 - model
   `653d5f4c459a3380744ee155b21985dfa005144a09e43fafec425ca0a99cee2d`;
 - freeze policy
-  `14310e7a599cc0cf7bdcb7568de0935a691f927d8c543b1a965ded7f9e33a181`;
+  `87c7707d18e134d06a55dc52dd62c1426f2a1c2ba63736d88bad345837c22dbc`;
 - profile
   `542a28c5d858d346a61d08da0b89ecc1ce3526ecf923f237b3e2e53ac9877fb6`;
 - specification
