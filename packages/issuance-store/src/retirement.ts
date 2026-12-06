@@ -706,16 +706,23 @@ function unsignedFinalRows(
 	>
 ): UnsignedFinalRows {
 	const current = rows.lineages.find((l) => l.author === scope.author && l.objectId === scope.objectId);
-	if (current === undefined || current.next !== pending.authorSequence || current.exhausted)
+	const effectiveNext = current?.sequenceBlockIssuedThrough ?? current?.next;
+	if (current === undefined || effectiveNext !== pending.authorSequence || current.exhausted)
 		throw issuanceRetirementRefusal("unsigned postimage lineage changed");
 	const { pendingUnsigned: _pending, ...rest } = current;
+	const nextSeq =
+		pending.authorSequence === Number.MAX_SAFE_INTEGER ? pending.authorSequence : pending.authorSequence + 1;
+	const insideOpenBlock =
+		current.sequenceBlockIssuedThrough !== undefined && pending.authorSequence < current.next;
 	const lineages = rows.lineages.map((l) =>
 		l === current
 			? {
 					...rest,
 					exhausted: pending.authorSequence === Number.MAX_SAFE_INTEGER,
-					next:
-						pending.authorSequence === Number.MAX_SAFE_INTEGER ? pending.authorSequence : pending.authorSequence + 1,
+					next: insideOpenBlock ? current.next : nextSeq,
+					...(current.sequenceBlockIssuedThrough === undefined
+						? {}
+						: { sequenceBlockIssuedThrough: nextSeq }),
 				}
 			: l
 	);
@@ -1632,8 +1639,13 @@ function carriedIssuanceWidthRowFacts(
 	for (const l of lineages) {
 		if (l.pendingUnsigned !== undefined) return undefined;
 		lineageBy.set(l.author, l);
+		const effectiveNext = l.sequenceBlockIssuedThrough ?? l.next;
+		const gapCount = l.sequenceBlockGapCount ?? 0;
 		const count =
-			l.next + (l.exhausted ? 1 : 0) - (l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1);
+			effectiveNext +
+			(l.exhausted ? 1 : 0) -
+			(l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1) -
+			gapCount;
 		const held = issuedBy.get(l.author) ?? 0;
 		if (count !== held || (outboxBy.get(l.author) ?? 0) !== held) return undefined;
 	}
@@ -2366,7 +2378,8 @@ export function issuanceUnsignedSuccessorFenceWidths(
 		scope,
 		exactCanonicalUnsignedVertexBytes: input.canonicalPreimageBytes,
 	});
-	const originalNext = rows.lineages.find(row => row.author === scope.author)?.next;
+	const originalLineage = rows.lineages.find(row => row.author === scope.author);
+	const originalNext = originalLineage?.sequenceBlockIssuedThrough ?? originalLineage?.next;
 	const beforeSequence = captured?.sequence ?? (typeof originalNext === "number" ? originalNext - 1 : NaN);
 	const plan = copySettlementPlan(successor.plan, scope);
 	if (
@@ -2391,7 +2404,8 @@ export function issuanceUnsignedSuccessorFenceWidths(
 	const immediate = continuation?.finalRows ?? (input === undefined ? initialRows : unsignedFinalRows(initialRows, scope, input));
 	const sequence = (successor.continuation?.at(-1)?.intent.authorSequence ?? beforeSequence) + 1;
 	const selectedLineage = immediate.lineages.find((l) => l.author === scope.author);
-	if (selectedLineage === undefined || selectedLineage.exhausted || selectedLineage.next !== sequence) throw invalid();
+	const selectedNext = selectedLineage?.sequenceBlockIssuedThrough ?? selectedLineage?.next;
+	if (selectedLineage === undefined || selectedLineage.exhausted || selectedNext !== sequence) throw invalid();
 	const previousPlan = immediate.plans.find((p) => p.scope.author === scope.author);
 	const planChanged =
 		previousPlan === undefined || !canonicalValuesEqual(previousPlan, plan);
@@ -3356,13 +3370,13 @@ function classifyIssuanceRetirementRows(
 	)
 		throw invalid();
 	for (const l of rows.lineages) {
+		const effectiveNext = l.sequenceBlockIssuedThrough ?? l.next;
 		if (l.pendingUnsigned !== undefined) {
 			const pending = captureIssuancePendingUnsignedIntent(l.pendingUnsigned, { objectId: l.objectId, author: l.author });
-			if (l.exhausted || pending.authorSequence !== l.next) throw issuanceRetirementRefusal("issuance pending ordinal differs from lineage");
+			if (l.exhausted || pending.authorSequence !== effectiveNext) throw issuanceRetirementRefusal("issuance pending ordinal differs from lineage");
 		}
 		const issued = rows.issued.filter((r) => r.author === l.author),
 			outbox = rows.outbox.filter((r) => r.author === l.author);
-		const effectiveNext = l.sequenceBlockIssuedThrough ?? l.next;
 		const gapCount = l.sequenceBlockGapCount ?? 0;
 		if (
 			l.sequenceBlockIssuedThrough !== undefined &&

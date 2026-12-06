@@ -2566,6 +2566,11 @@ class NodeIssuanceImplementation {
 			throw this.#mapOperationError(error, "lineage selection failed");
 		}
 		if (prior.exhausted) throw failure("ISSUANCE_EXHAUSTED", "author sequence is exhausted");
+		const activeBlockKey = sequenceBlockScopeKey(detached);
+		const activeBlock = this.#activeBlocks.get(activeBlockKey);
+		if (activeBlock !== undefined && activeBlock.unsaved.length === 0 && activeBlock.cursor < activeBlock.to) {
+			return this.#transactIssueFromActiveBlock(detached, prior, activeBlockKey, activeBlock, buildAndSign, enter);
+		}
 		let database: DatabaseSync | undefined;
 		let issueWriterIdentity: Readonly<{ dev: number; ino: number }> | undefined;
 		let releaseWriter: (() => void) | undefined;
@@ -2954,6 +2959,283 @@ class NodeIssuanceImplementation {
 					throw primaryFailed
 						? new AggregateError([primary, cleanup], "native issue and release failed", { cause: primary })
 						: cleanup;
+			}
+		}
+	}
+
+	async #transactIssueFromActiveBlock(
+		detached: DurableIssueScope,
+		prior: NativeLineage,
+		activeKey: string,
+		active: ActiveInMemoryBlock,
+		buildAndSign: DurableBuildAndSign,
+		enter: () => void
+	): Promise<DurableIssueCommit> {
+		const targetSequence = active.cursor;
+		let database: DatabaseSync | undefined;
+		let issueWriterIdentity: Readonly<{ dev: number; ino: number }> | undefined;
+		let releaseWriter: (() => void) | undefined;
+		let admitted: ReturnType<typeof captureIssuanceNativeSignInput> | undefined;
+		let hookEnded = false;
+		let signing: Promise<Uint8Array> | undefined;
+		let primaryFailed = false;
+		try {
+			let admissionDeferred = false;
+			const admitSign = (
+				bytes: Uint8Array,
+				sign: () => Promise<Uint8Array>,
+				context: Parameters<NonNullable<Parameters<DurableBuildAndSign>[1]>>[2],
+				waited: boolean
+			): Promise<Uint8Array> => {
+				this.#assertAvailable();
+				if ((!waited && (hookEnded || admissionDeferred)) || admitted !== undefined)
+					throw invalid("native issue sign admission is one-use");
+				const captured = captureIssuanceNativeSignInput({ scope: detached, exactCanonicalUnsignedVertexBytes: bytes });
+				const capturedContext = captureIssuanceNativeSignContext(context);
+				if (captured.sequence !== targetSequence || typeof sign !== "function")
+					throw invalid("native issue sign input changed");
+				if (!waited) {
+					const contended = this.#writerFree("issuance write failed");
+					if (contended !== undefined) {
+						admissionDeferred = true;
+						signing = contended.then(() => admitSign(bytes, sign, context, true));
+						void signing.catch(() => undefined);
+						return signing;
+					}
+				}
+				enter();
+				admitted = captured;
+				const idle = this.#takeIdleIssueWriter();
+				if (idle !== undefined) {
+					database = idle.database;
+					issueWriterIdentity = idle;
+					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
+				} else {
+					database = new DatabaseSync(this.#filename, {
+						allowExtension: false,
+						enableDoubleQuotedStringLiterals: false,
+						enableForeignKeyConstraints: false,
+					});
+					if (this.session === undefined) {
+						const opened = statSync(this.#filename);
+						issueWriterIdentity = { dev: opened.dev, ino: opened.ino };
+					}
+					enforceNativeLocalSessionFile(database, this.#filename, this.session, false);
+					database.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT}`);
+					database.exec("PRAGMA synchronous=FULL");
+					registerRetirementConnection(database);
+				}
+				releaseWriter = holdNativeWriter(this.#filename);
+				beginWriteTransaction(database);
+				verifyAuthority(database);
+				const current = readNativeLineage(database, detached, "writer");
+				const sbLineage = readSequenceBlockLineage(database, detached);
+				if (
+					!current ||
+					!sameLineage(current, prior) ||
+					current.exhausted ||
+					sbLineage === null ||
+					sbLineage.issuedThrough !== targetSequence ||
+					current.next !== active.to
+				) {
+					throw issuanceRetirementRefusal("native sign sequence block lineage changed");
+				}
+				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
+					const facts: IssuanceRetirementRowFact[] = [];
+					const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
+					const image = issuanceRetirementImage(rows, detached.objectId, facts);
+					const control = readRetirementControlRecord(database, detached.objectId);
+					const actualControlBytes = control === null ? null : control.bytes;
+					const expectedControlBytes = capturedContext.expectedIssuanceControlBytes ?? null;
+					if (
+						image.imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						(actualControlBytes === null
+							? expectedControlBytes !== null
+							: expectedControlBytes === null || !issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
+					) {
+						throw issuanceRetirementRefusal("native issuance quote currency changed");
+					}
+				}
+				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
+				signing = Promise.resolve()
+					.then(() => {
+						this.#assertAvailable();
+						return this.session ? this.session.withOwnedOperationSigning(captured.digest, sign) : sign();
+					})
+					.then((signature) => {
+						this.#assertAvailable();
+						if (!(signature instanceof Uint8Array) || signature.byteLength !== 64)
+							throw invalid("native registered signature is malformed");
+						return signature;
+					});
+				void signing.catch(() => undefined);
+				return signing;
+			};
+			const nativeSignAdmission: NonNullable<Parameters<DurableBuildAndSign>[1]> = (bytes, sign, context) =>
+				admitSign(bytes, sign, context, false);
+			const built = await buildAndSign(targetSequence, nativeSignAdmission);
+			hookEnded = true;
+			if (signing !== undefined) await signing;
+			const candidate = copyAndValidateDurableIssueCommit(built, detached, targetSequence);
+			this.#assertAvailable();
+			if (
+				admitted !== undefined &&
+				(!issuanceRetirementBytesEqual(candidate.envelope.canonicalPreimageBytes, admitted.bytes) ||
+					!issuanceRetirementBytesEqual(candidate.envelope.digest, admitted.digest))
+			)
+				throw invalid("native issue candidate differs from admitted unsigned bytes");
+			if (database === undefined) {
+				const contended = this.#writerFree("issuance write failed");
+				if (contended !== undefined) await contended;
+			}
+			const commitDb = database ?? this.#database;
+			const alreadyBegan = database !== undefined;
+			let began = alreadyBegan;
+			let expectedPlan: SettlementPlan | undefined;
+			try {
+				if (!alreadyBegan) beginWriteTransaction(commitDb);
+				began = true;
+				const current = readNativeLineage(commitDb, detached, "writer");
+				const sbLineage = readSequenceBlockLineage(commitDb, detached);
+				if (
+					current === undefined ||
+					sbLineage === null ||
+					!sameLineage(current, prior) ||
+					current.exhausted ||
+					sbLineage.issuedThrough !== targetSequence ||
+					current.next !== active.to ||
+					this.#activeBlocks.get(activeKey) !== active ||
+					active.cursor !== targetSequence ||
+					active.unsaved.length !== 0
+				) {
+					commitDb.exec("ROLLBACK");
+					began = false;
+					throw failure("ISSUANCE_RETRY_REQUIRED", "sequence block cursor changed while signing");
+				}
+				assertRetirementRow(
+					commitDb,
+					detached,
+					candidate.authorSequence,
+					candidate.envelope.canonicalPreimageBytes,
+					candidate.envelope.digest
+				);
+				if (candidate.planEffect !== undefined) {
+					const plan = readSettlementPlanRow(commitDb, detached);
+					if (plan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
+					if (plan === null) throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
+					const updated = applySettlementPlanEffect(
+						plan,
+						candidate.planEffect,
+						candidate.authorSequence,
+						settlementReplacementLastLogicalTime(candidate)
+					);
+					expectedPlan = updated;
+					const planChanges = configuredStatement(
+						commitDb,
+						"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
+					).run(
+						updated.revision,
+						updated.fenceSequence,
+						settlementPlanEntriesJson(updated),
+						detached.objectId,
+						detached.author,
+						plan.revision
+					).changes;
+					if (planChanges !== 1) throw this.#latchCorruption("settlement plan effect changed an impossible row count");
+				}
+				const newIssuedThrough = targetSequence + 1;
+				const remaining = Math.max(0, current.next - newIssuedThrough);
+				const remainingBytes =
+					remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, sbLineage.reservedMaxRowBytes, true) : 0;
+				const sbChanges = configuredStatement(
+					commitDb,
+					"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+				).run(newIssuedThrough, remainingBytes, detached.objectId, detached.author, targetSequence).changes;
+				if (sbChanges !== 1) throw this.#latchCorruption("sequence block cursor CAS changed an impossible row count");
+				const issuedChanges = configuredStatement(
+					commitDb,
+					"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
+				).run(
+					detached.objectId,
+					detached.author,
+					candidate.authorSequence,
+					candidate.envelope.canonicalPreimageBytes,
+					candidate.envelope.digest,
+					candidate.envelope.signature
+				).changes;
+				if (issuedChanges !== 1) throw this.#latchCorruption("issued insert changed an impossible row count");
+				const outboxChanges = configuredStatement(
+					commitDb,
+					"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
+				).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, "pending").changes;
+				if (outboxChanges !== 1) throw this.#latchCorruption("outbox insert changed an impossible row count");
+				if (expectedPlan !== undefined) {
+					const retired = readRetirementControl(commitDb, detached.objectId);
+					if (retired)
+						assertIssuanceRetirementPlanAllowed(retired, expectedPlan, retirementRows(commitDb, detached.objectId));
+				}
+				bumpRetirement(commitDb, detached.objectId);
+				commitDb.exec("COMMIT");
+				began = false;
+				active.cursor = newIssuedThrough;
+				if (newIssuedThrough >= active.to) {
+					this.#activeBlocks.delete(activeKey);
+				}
+				return cloneDurableIssueCommit(candidate);
+			} catch (error) {
+				if (began) {
+					try {
+						commitDb.exec("ROLLBACK");
+					} catch {
+						// Preserve primary failure.
+					}
+				}
+				if (error === this.#poison) throw error;
+				if (this.#hasCode(error, "ISSUANCE_RETRY_REQUIRED")) throw error;
+				if (this.#isConstraint(error)) throw this.#latchCorruption("issuance child-key collision");
+				throw mapSubstrate(error, "issuance write failed");
+			}
+		} catch (error) {
+			primaryFailed = true;
+			throw error;
+		} finally {
+			hookEnded = true;
+			if (signing !== undefined) await signing.catch(() => undefined);
+			if (database !== undefined) {
+				let cleanup: unknown;
+				try {
+					try {
+						database.exec("ROLLBACK");
+					} catch {
+						/* already committed or rolled back */
+					}
+				} catch (error) {
+					cleanup = error;
+				}
+				if (
+					!primaryFailed &&
+					cleanup === undefined &&
+					issueWriterIdentity !== undefined &&
+					this.session === undefined &&
+					!this.#closed &&
+					this.#idleIssueWriter === undefined &&
+					(database as { isTransaction?: boolean }).isTransaction === false
+				) {
+					this.#idleIssueWriter = Object.freeze({
+						database,
+						dev: issueWriterIdentity.dev,
+						ino: issueWriterIdentity.ino,
+					});
+				} else {
+					try {
+						database.close();
+					} catch (error) {
+						cleanup =
+							cleanup === undefined ? error : new AggregateError([cleanup, error], "native issue release failed");
+					}
+				}
+				releaseWriter?.();
+				if (cleanup !== undefined && !primaryFailed) throw cleanup;
 			}
 		}
 	}
@@ -3376,6 +3658,23 @@ class NodeIssuanceImplementation {
 						after.exhausted ? 1 : 0
 					).changes;
 			if (lineageChanges !== 1) throw this.#latchCorruption("lineage CAS changed an impossible row count");
+			if (isV7SequenceBlockStore(database)) {
+				const sbLineage = readSequenceBlockLineage(database, scope);
+				if (sbLineage !== null) {
+					if (sbLineage.issuedThrough < prior.next) {
+						database.exec("ROLLBACK");
+						began = false;
+						throw failure(
+							"ISSUANCE_RETRY_REQUIRED",
+							"abandoned or open sequence block tail must be closed before batch transactIssue"
+						);
+					}
+					configuredStatement(
+						database,
+						"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=0 WHERE object_id=? AND author=?"
+					).run(after.next, scope.objectId, scope.author);
+				}
+			}
 			for (const candidate of candidates) {
 				const issuedChanges = configuredStatement(
 					database,
@@ -4366,6 +4665,23 @@ class NodeIssuanceImplementation {
 				).run(next, exhausted ? 1 : 0, scope.objectId, scope.author, prior.next, prior.exhausted ? 1 : 0).changes;
 			}
 			if (lineageChanges !== 1) throw this.#latchCorruption("lineage CAS changed an impossible row count");
+			if (isV7SequenceBlockStore(database)) {
+				const sbLineage = readSequenceBlockLineage(database, scope);
+				if (sbLineage !== null) {
+					if (sbLineage.issuedThrough < prior.next) {
+						database.exec("ROLLBACK");
+						began = false;
+						throw failure(
+							"ISSUANCE_RETRY_REQUIRED",
+							"abandoned or open sequence block tail must be closed before single transactIssue"
+						);
+					}
+					configuredStatement(
+						database,
+						"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=0 WHERE object_id=? AND author=?"
+					).run(next, scope.objectId, scope.author);
+				}
+			}
 			const issuedChanges = configuredStatement(
 				database,
 				"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"

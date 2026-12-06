@@ -18440,13 +18440,22 @@ async function ensureActiveSequenceBlockCapacity(
 		registration.writeBehindBlockCursor >= registration.writeBehindBlockEnd
 	) {
 		await flushWriteBehindPrefix(registration);
-		const reserved = await sequenceBlocks.reserveBlock({
-			blockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
-			maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
-			scope,
-		});
-		registration.writeBehindBlockCursor = reserved.from;
-		registration.writeBehindBlockEnd = reserved.to;
+		const existingState = await sequenceBlocks.inspectSequenceBlockState(scope);
+		if (
+			existingState.activeReservation !== null &&
+			existingState.activeReservation.cursor < existingState.activeReservation.to
+		) {
+			registration.writeBehindBlockCursor = existingState.activeReservation.cursor;
+			registration.writeBehindBlockEnd = existingState.activeReservation.to;
+		} else {
+			const reserved = await sequenceBlocks.reserveBlock({
+				blockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
+				maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+				scope,
+			});
+			registration.writeBehindBlockCursor = reserved.from;
+			registration.writeBehindBlockEnd = reserved.to;
+		}
 	}
 }
 
@@ -19938,23 +19947,32 @@ async function issueAuthorFence(
 	// caller's fenceSequence is the position it read before queueing; own moves queued ahead of the fence (the
 	// author's own adoption does not hold them) commit first and move it on, so it is only a lower bound.
 	let fenceLineage;
+	let fenceNextSequence: number;
 	try {
 		fenceLineage = await registration.issuanceStore.readLineage(registration.issuanceScope);
+		const sb = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+		const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(registration.issuanceScope);
+		fenceNextSequence =
+			sbState?.activeReservation !== null &&
+			sbState?.activeReservation !== undefined &&
+			sbState.activeReservation.cursor < sbState.activeReservation.to
+				? sbState.activeReservation.cursor
+				: fenceLineage.next;
 	} catch {
 		return localIssueFailure("issuance-rejected", "v3 author fence lineage read failed");
 	}
 	if (!currentRegistration(registration)) return localIssueFailure("not-active", "v3 plane is not active");
 	const requestedFenceSequence = Reflect.get(first.operation, "fenceSequence");
 	if (
-		!NumberIsSafeInteger(fenceLineage.next) ||
-		fenceLineage.next < 0 ||
+		!NumberIsSafeInteger(fenceNextSequence) ||
+		fenceNextSequence < 0 ||
 		fenceLineage.exhausted ||
 		!NumberIsSafeInteger(requestedFenceSequence) ||
 		(requestedFenceSequence as number) < 0 ||
-		(requestedFenceSequence as number) > fenceLineage.next
+		(requestedFenceSequence as number) > fenceNextSequence
 	)
 		return localIssueFailure("issuance-rejected", "v3 author fence lineage is unavailable");
-	const fenceOperation = ObjectFreeze({ action: AUTHOR_FENCE_ACTION, fenceSequence: fenceLineage.next, version: 1 });
+	const fenceOperation = ObjectFreeze({ action: AUTHOR_FENCE_ACTION, fenceSequence: fenceNextSequence, version: 1 });
 	// issueOneVertex owns the transactIssue call; this dedicated path supplies the atomic fence planEffect.
 	const tips = registration.index.tips();
 	if (tips.length === 0 || tips.length > registration.payload.parameters.maxDependencies) {

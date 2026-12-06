@@ -2193,6 +2193,11 @@ class BrowserIssuanceImplementation {
 		const detached = copyDurableIssueScope(scope);
 		const prior = await this.readLineage(detached);
 		if (prior.exhausted) throw createDurableIssuanceFailure("ISSUANCE_EXHAUSTED", "author sequence is exhausted");
+		const activeKey = sequenceBlockScopeKey(detached);
+		const activeBlock = this.#activeBlocks.get(activeKey);
+		if (activeBlock !== undefined && activeBlock.unsaved.length === 0 && activeBlock.cursor < activeBlock.to) {
+			return this.#transactIssueFromActiveBlock(detached, prior, activeKey, activeBlock, buildAndSign);
+		}
 		let job: NativeIssueJob | undefined;
 		let hookEntered = false;
 		let inheritedEntered = false;
@@ -2296,6 +2301,170 @@ class BrowserIssuanceImplementation {
 		} finally {
 			resolveJoined?.();
 		}
+	}
+
+	async #transactIssueFromActiveBlock(
+		detached: DurableIssueScope,
+		prior: DurableLineage,
+		activeKey: string,
+		active: ActiveBrowserSequenceBlock,
+		buildAndSign: DurableBuildAndSign
+	): Promise<DurableIssueCommit> {
+		const targetSequence = active.cursor;
+		let hookEntered = false;
+		let admitted: ReturnType<typeof captureIssuanceNativeSignInput> | undefined;
+		let admittedSigning: Promise<Uint8Array> | undefined;
+		const enterNativeAdmission: DurableUnsignedVertexSignAdmission = async (bytes, sign, context) => {
+			this.#assertAvailable();
+			if (typeof sign !== "function") throw invalid("sign must be a function");
+			if (this.#readReservations.view())
+				throw issuanceRetirementRefusal("join issuance native read view before signing");
+			const captured = captureIssuanceNativeSignInput({ scope: detached, exactCanonicalUnsignedVertexBytes: bytes });
+			const capturedContext = captureIssuanceNativeSignContext(context);
+			if (captured.sequence !== targetSequence) throw invalid("native issue sign input changed");
+			admitted = captured;
+			if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
+				const transaction = this.#startTransaction("readonly");
+				const terminal = transactionResult(transaction);
+				try {
+					const rows = await browserRetirementRows(transaction, detached.objectId);
+					const control = await browserRetirementControl(transaction, detached.objectId);
+					const actualControlBytes = control === null ? null : encodeIssuanceRetirementControl(control);
+					const expectedControlBytes = capturedContext.expectedIssuanceControlBytes ?? null;
+					if (
+						issuanceRetirementImage(rows, detached.objectId).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						(actualControlBytes === null
+							? expectedControlBytes !== null
+							: expectedControlBytes === null || !issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
+					) {
+						throw issuanceRetirementRefusal("native issuance quote currency changed");
+					}
+					await terminal;
+				} catch (error) {
+					try {
+						transaction.abort();
+					} catch {
+						// Ignore abort error.
+					}
+					await terminal.catch(() => undefined);
+					throw error;
+				}
+			}
+			const signature = await sign();
+			this.#assertAvailable();
+			if (!(signature instanceof Uint8Array) || signature.byteLength !== 64)
+				throw invalid("native registered signature is malformed");
+			return new Uint8Array(signature);
+		};
+		const nativeAdmission: DurableUnsignedVertexSignAdmission = (bytes, sign, context) => {
+			this.#assertAvailable();
+			if (hookEntered) throw issuanceRetirementRefusal("issuance native job already entered");
+			hookEntered = true;
+			admittedSigning = enterNativeAdmission(bytes, sign, context);
+			void admittedSigning.catch(() => undefined);
+			return admittedSigning;
+		};
+		const built = await buildAndSign(targetSequence, nativeAdmission);
+		await admittedSigning;
+		const candidate = copyAndValidateDurableIssueCommit(built, detached, targetSequence);
+		this.#assertAvailable();
+		if (
+			admitted !== undefined &&
+			(!issuanceRetirementBytesEqual(candidate.envelope.canonicalPreimageBytes, admitted.bytes) ||
+				!issuanceRetirementBytesEqual(candidate.envelope.digest, admitted.digest))
+		) {
+			throw invalid("native issue candidate differs from admitted unsigned bytes");
+		}
+		const transaction = this.#startTransaction("readwrite");
+		const terminal = transactionResult(transaction);
+		try {
+			const lineages = transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages"));
+			const issued = transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuedRecords"));
+			const outbox = transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox"));
+			const plans = transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"));
+			const rawCurrent = await requestResult(lineages.get([detached.objectId, detached.author]));
+			const current = copyNativeLineage(rawCurrent, detached);
+			if (
+				current === undefined ||
+				current.sequenceBlock === undefined ||
+				current.exhausted ||
+				current.next !== prior.next ||
+				current.next !== active.to ||
+				current.sequenceBlock.issuedThrough !== targetSequence ||
+				this.#activeBlocks.get(activeKey) !== active ||
+				active.cursor !== targetSequence ||
+				active.unsaved.length !== 0
+			) {
+				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "sequence block cursor changed while signing");
+			}
+			await browserRetirementRow(
+				transaction,
+				detached,
+				candidate.authorSequence,
+				candidate.envelope.canonicalPreimageBytes,
+				candidate.envelope.digest
+			);
+			let updatedPlan: SettlementPlan | undefined;
+			if (candidate.planEffect !== undefined) {
+				const rawPlan = await requestResult(plans.get([detached.objectId, detached.author]));
+				const existingPlan = rawPlan === undefined ? null : copySettlementPlan(rawPlan, detached);
+				if (existingPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
+				if (existingPlan === null)
+					throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
+				updatedPlan = applySettlementPlanEffect(
+					existingPlan,
+					candidate.planEffect,
+					candidate.authorSequence,
+					settlementReplacementLastLogicalTime(candidate)
+				);
+			}
+			const newIssuedThrough = targetSequence + 1;
+			const remaining = Math.max(0, current.next - newIssuedThrough);
+			const remainingBytes =
+				remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, current.sequenceBlock.reservedMaxRowBytes, true) : 0;
+			const nextRecord = {
+				...detached,
+				exhausted: false,
+				next: current.next,
+				...(current.prunedThroughAuthorSequence === null
+					? {}
+					: { prunedThroughAuthorSequence: current.prunedThroughAuthorSequence }),
+				sequenceBlock: serializeSequenceBlockState({
+					...current.sequenceBlock,
+					issuedThrough: newIssuedThrough,
+					reservedCapacityBytes: remainingBytes,
+				}),
+			};
+			await requestResult(lineages.put(nextRecord));
+			await requestResult(issued.add(nativeIssued(candidate)));
+			await requestResult(outbox.add(nativeOutbox(candidate)));
+			if (updatedPlan !== undefined) {
+				await requestResult(plans.put(nativeSettlementPlan(updatedPlan)));
+				const retired = await browserRetirementControl(transaction, detached.objectId);
+				if (retired) {
+					assertIssuanceRetirementPlanAllowed(
+						retired,
+						updatedPlan,
+						await browserRetirementRows(transaction, detached.objectId)
+					);
+				}
+			}
+			await browserBumpRetirement(transaction, detached.objectId);
+			await terminal;
+		} catch (error) {
+			try {
+				transaction.abort();
+			} catch {
+				// Ignore abort error.
+			}
+			await terminal.catch(() => undefined);
+			throw error;
+		}
+		active.cursor = targetSequence + 1;
+		if (active.cursor >= active.to) {
+			this.#activeBlocks.delete(activeKey);
+		}
+		return cloneDurableIssueCommit(candidate);
 	}
 
 	/**

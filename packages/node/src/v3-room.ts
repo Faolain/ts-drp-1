@@ -24,7 +24,10 @@ import {
 	settlementSourceContextsForEntries,
 	settlementWindowHandBacks,
 } from "@ts-drp/issuance-store";
-import { nativeIssuanceSignAdmissionForStore } from "@ts-drp/issuance-store/maintenance";
+import {
+	durableIssuanceSequenceBlocksForStore,
+	nativeIssuanceSignAdmissionForStore,
+} from "@ts-drp/issuance-store/maintenance";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { createSnapshotChunkProtocolPort, CREATOR_SUCCESSOR_PROTOCOL } from "@ts-drp/network/snapshot-transfer";
 import {
@@ -9733,7 +9736,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		plan = await timedStage("drain.declineSuperseded", () => declineSupersededSources(plan, eligible, sourceByKey));
 		if (plan.fenceSequence === null) {
 			const lineage = await issuanceStore.readLineage(settlementScope);
-			if (!Number.isSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
+			const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+			const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(settlementScope);
+			const fenceNext =
+				sbState?.activeReservation !== null &&
+				sbState?.activeReservation !== undefined &&
+				sbState.activeReservation.cursor < sbState.activeReservation.to
+					? sbState.activeReservation.cursor
+					: lineage.next;
+			if (!Number.isSafeInteger(fenceNext) || fenceNext < 0 || lineage.exhausted) {
 				throw new TypeError("v3 room settlement fence lineage is unavailable");
 			}
 			// Test seam, like __creatorFenceQuoteHold: a hook may run between this lineage read and the fence's
@@ -9751,7 +9762,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						// any own move queued ahead of it (issueAuthorFence).
 						operation: Object.freeze({
 							action: "$drp.author-fence.v1",
-							fenceSequence: lineage.next,
+							fenceSequence: fenceNext,
 							version: 1,
 						}),
 					}),

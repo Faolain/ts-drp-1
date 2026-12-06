@@ -116,10 +116,8 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 				Array.from({ length: writerBaseCount + 6 }, (_, i) => i)
 			);
 
-			// Deliver flushed rows to Creator in sequence order and verify 100% state convergence!
-			for (const row of flushedRows) {
-				await creator.receive([row], 1);
-			}
+			// Deliver flushed rows (including bootstrap + fence + all 6 moves) to Creator and verify 100% state convergence!
+			await creator.receive(flushedRows, 1);
 			expect(creator.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				Array.from({ length: 6 }, (_, i) => `writer-blk-${i}`).sort()
 			);
@@ -203,6 +201,9 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-blk-99");
+			// Issuing another normal write-behind move in Epoch 1 adopts the remaining open sequence block cleanly!
+			await creator.room.issue(placeBlock("creator", 100));
+			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-blk-100");
 		} finally {
 			tracking = false;
 			DatabaseSync.prototype.exec = originalExec;
