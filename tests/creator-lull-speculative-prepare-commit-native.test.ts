@@ -2,6 +2,8 @@ import { afterEach, expect, it } from "vitest";
 
 import { installMoveTraceSink, type MoveTraceSpan } from "../packages/node/src/internal/move-trace.js";
 import { closeLongRooms, runLongRoom } from "./fixtures/canvas-chat-lull/node-long-room.js";
+import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { creatorRetirementControl, gridRoom, lullRollover, type LullRecord } from "./fixtures/track-s/first-lull-reopen.js";
 
 // Vertical Slice G (Track 3b — Row 286 Option 1, Slice 1): Speculative Lull Prepare Outside Hold
 // + Exact-Revision Commit Inside Hold (`packages/node/formal/maintenance-speculative-prepare-commit.qnt`).
@@ -150,5 +152,41 @@ it("aborts with zero stale writes on an intervening write between prepare and co
 	} finally {
 		if (previousDebug === undefined) delete process.env.TS_DRP_DEBUG_SPECULATIVE_STEP;
 		else process.env.TS_DRP_DEBUG_SPECULATIVE_STEP = previousDebug;
+	}
+}, 600_000);
+
+it("skips unheld speculative preparation on room-retention hosts during epoch-4 birth passes", async () => {
+	const retentionPasses: Readonly<Record<string, unknown>>[] = [];
+	const speculativeDeclined: Readonly<Record<string, unknown>>[] = [];
+	const restore = installEnvironment((event) => {
+		if (event.kind === "room-retention-pass") retentionPasses.push(event);
+		else if (event.kind === "recovery-pool-lull-speculative-prepare-declined") speculativeDeclined.push(event);
+	});
+	try {
+		const fixture = await gridRoom("room-retention", "speculative-skip-room-retention-birth");
+		const peers = [await fixture.open(0), await fixture.open(1)] as const;
+		const delivered: (number | null)[] = [null, null];
+		const lulls: LullRecord[] = [];
+		for (let epoch = 0; !lulls.some((lull) => lull.creator.kind === "maintained"); epoch++) {
+			expect(epoch, JSON.stringify(lulls)).toBeLessThan(8);
+			lulls.push(await lullRollover(fixture, peers, delivered, epoch));
+		}
+		const lulled = required(lulls.at(-1)).epoch;
+		expect(required(lulls.at(-1)).creator, JSON.stringify(lulls)).toEqual({ kind: "maintained" });
+		// Epoch-4 birth falls through from the ledger step into the bounded room-retention pass.
+		expect(
+			retentionPasses.some((event) => event.epoch === lulled),
+			JSON.stringify(retentionPasses)
+		).toBe(true);
+		// Room-retention hosts must skip unheld speculative preparation before sealing replay/census
+		// or borrowing signing dependencies (never calling prepareSpeculative only to decline
+		// "room-retention-host" on every birth pass).
+		expect(speculativeDeclined, JSON.stringify({ lulled, speculativeDeclined })).toEqual([]);
+		const control = required(await creatorRetirementControl(fixture));
+		expect(control.active).toBeNull();
+		expect(control.completed?.throughEpoch).toBe(lulled - 1);
+	} finally {
+		restore();
+		expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 	}
 }, 600_000);
