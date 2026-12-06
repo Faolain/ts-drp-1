@@ -219,6 +219,16 @@ export function yieldToHost(): Promise<void> {
 }
 
 /**
+ * Foreground host turn (never classified as background even if invoked from a
+ * microtask drain that restored the ambient background lane), so foreground
+ * ingress cannot suffer priority inversion behind a queued local issue.
+ * @returns Completion of the scheduling boundary.
+ */
+export function yieldForegroundToHost(): Promise<void> {
+	return hostTurn(undefined);
+}
+
+/**
  * A slice boundary of a background walk, for a caller between two complete steps (never inside a
  * native transaction). While a walk is active, in a drain the lane was restored for, or in any
  * drain while no foreground work is registered (a walk's continuation can resume in a drain the

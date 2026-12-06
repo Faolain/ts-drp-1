@@ -26333,6 +26333,1395 @@ function throwCreatorSnapshotRecoveryFailure(error: unknown): never {
  * release, one admitted call joins, and then all retained facts are discarded.
  * Reopen starts another job; concurrent stages never share mutable progress.
  */
+/** Opaque pure-data speculative preparation result for one creator lull step (Vertical Slice G).
+ * Holds zero native read reservations, zero live holds, and zero write authority; must be
+ * exact-witness-qualified inside a held maintenance boundary before any write can execute. */
+export interface CreatorSpeculativeRecoveryPass {
+	readonly __speculativeRecoveryPassBrand: unique symbol;
+}
+
+interface SpeculativeRecoveryPassFacts {
+	readonly input: Captured;
+	readonly currentTrust: CurrentAnchorTrust;
+	readonly roleInput: CreatorProtectedRecoveryRoleInput;
+	readonly roles: Pick<CreatorProtectedRecoveryRoleSummary, "head" | "floor">;
+	readonly accounting: CreatorClosedRollbackProofAccounting;
+	readonly witnesses: Readonly<{
+		floor: CreatorProtectedRecoveryRoleSummary["floor"];
+		floorImage: ClosedRetirementSource["floorImage"];
+		aheControl: AheRetirementControl;
+		aheHead: PresentHead;
+		aheImageDigest: string;
+		snapshotImage: SnapshotRetirementImageObservation;
+		inventory: SnapshotRecoveryRoleInventory;
+		journal: LiveJournalRetirementImageObservation;
+		signingPhysicalRows: readonly Uint8Array[];
+		censusBytes: Uint8Array;
+		dependencyAnchors: readonly Readonly<{ epoch: number; anchorDigest: string }>[];
+		sourceTrust: CurrentAnchorTrust | undefined;
+	}>;
+	readonly snapshotTurnover?: Readonly<{
+		retiring: readonly SnapshotRecoveryRoleInventory["scopes"][number][];
+		protectedScopes: readonly SnapshotQuarantineScopeKey[];
+		protectedKeys: ReadonlySet<string>;
+		certificateDigest: string;
+		survivorScope: SnapshotQuarantineScopeKey;
+		priorSnapshotControl: SnapshotRetirementImageObservation["control"];
+	}>;
+	readonly unchangedSnapshotCandidate?: Readonly<{ snapshotBytes: Uint8Array; inventoryBytes: Uint8Array }>;
+	readonly retirementDraft: Omit<ClosedRetirementSource, "signingOwners" | "acquireIssuance">;
+	readonly debugInput?: Readonly<{
+		canPurePrepareJournal: boolean;
+		pureClassification: Readonly<{
+			objectId: string;
+			image: LiveJournalRetirementImageObservation;
+			summary: Summary;
+			resumePlan?: LiveJournalRetirementDrainPlan;
+			floor: CreatorProtectedRecoveryRoleSummary["floor"];
+			censusBytes: Uint8Array;
+			sourceTrust: CurrentAnchorTrust | undefined;
+			unclassifiedReplay: boolean;
+			protectedRoleScopes: readonly SnapshotQuarantineScopeKey[];
+			authenticatedScopes: readonly Readonly<{ objectId: string; epoch: number; anchorDigest: string }>[];
+			journalMembershipAuthorities: readonly ClosedJournalMembershipAuthority[];
+			verifyVertex: typeof verifyReceivedVertex;
+		}>;
+		generationData: ClosedGenerationClassificationData;
+		classificationTrusts: readonly CurrentAnchorTrust[];
+		unclassifiedSigning: boolean;
+		unclassifiedGenerationReplay: boolean;
+		continuingGeneration: boolean;
+		capturedHeaderScopes: readonly LiveJournalScope[] | undefined;
+		journalReconstructed: boolean;
+		journalPlan: LiveJournalRetirementDrainPlan | undefined;
+		decisionBytes: Uint8Array;
+	}>;
+	readonly declinedJournalIdentity?: string;
+}
+
+const speculativeRecoveryPasses = new WeakMap<CreatorSpeculativeRecoveryPass, SpeculativeRecoveryPassFacts>();
+
+function speculativeStepDebugEnabled(): boolean {
+	try {
+		return typeof process !== "undefined" && process.env?.TS_DRP_DEBUG_SPECULATIVE_STEP === "1";
+	} catch {
+		return false;
+	}
+}
+
+async function prepareSpeculativeSnapshotRecoveryRoles(
+	value: CreatorClosedRollbackDataInput,
+	speculativeHold: CreatorSnapshotRecoveryCloseHold,
+	currentTrust: CurrentAnchorTrust,
+	ownedMaintenance: CreatorRecoveryMaintenanceFacts
+): Promise<CreatorSpeculativeRecoveryPass | undefined> {
+	const decline = (reason: string): undefined => {
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-prepare-declined", epoch: currentTrust.currentEpoch, reason });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return undefined;
+	};
+	const input = ownedMaintenance.input;
+	if (v3RoomRetentionOpener(input.store) !== undefined) return decline("room-retention-host");
+	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
+		left.objectId === right.objectId &&
+		left.epoch === right.epoch &&
+		left.currentAnchorDigest === right.currentAnchorDigest;
+	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(speculativeHold, {
+		store: input.store,
+		liveJournalStore: input.liveJournalStore,
+		currentTrust,
+	});
+	if (lifetime === undefined || lifetime.canDetachNativePreparation !== true) {
+		await lifetime?.release().catch(() => undefined);
+		return decline(lifetime === undefined ? "lifetime-unavailable" : "cannot-detach");
+	}
+	let closeUnionMaterial: CreatorForwardPromotionSourceMaterial | undefined;
+	let lifetimeReleased = false;
+	const releaseSpeculative = async (): Promise<void> => {
+		const tasks: Promise<unknown>[] = [];
+		if (closeUnionMaterial !== undefined) {
+			const mat = closeUnionMaterial;
+			closeUnionMaterial = undefined;
+			tasks.push(mat.release());
+		}
+		if (!lifetimeReleased) {
+			lifetimeReleased = true;
+			tasks.push(lifetime.release());
+		}
+		if (tasks.length !== 0) await Promise.allSettled(tasks);
+	};
+	try {
+		checkAbort(input.signal);
+		if (
+			resolveSealRecoveryTrust(currentTrust) === undefined ||
+			currentTrust.genesisAnchorDigest !== input.pinnedGenesisAnchorDigest
+		)
+			return undefined;
+		const inventoryRead = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
+		>(input.snapshotStore, "captureRecoveryRoleInventory");
+		const inherited = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+		if (inherited.owner.migration !== "ready" || inherited.legacyScopes !== undefined) return undefined;
+		const floor = captureCreatorRoomHeadState(
+			await input.floorRead({
+				scope: { objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest },
+			}),
+			input.objectId,
+			input.pinnedGenesisAnchorDigest
+		);
+		if (
+			!floor.ok ||
+			floor.state.pending !== null ||
+			floor.state.stable.epoch < 2 ||
+			!sameCreatorRoomHead(floor.state.stable, currentTrust)
+		)
+			return undefined;
+		const nativeObject = parseStorageObjectId(input.objectId);
+		if (!nativeObject.ok) return undefined;
+		const readAheControl = bindMethod<NonNullable<AheBoundedRecoveryRoleStore["readRetirementControl"]>>(
+			input.store,
+			"readRetirementControl"
+		);
+		const control0 = await readAheControl(nativeObject.value);
+		if (!control0.ok || control0.value === null) return undefined;
+		const readJournal = bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
+			input.liveJournalStore,
+			"readRetirementImage"
+		);
+		const readSnapshot = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>
+		>(input.snapshotStore, "readRetirementImage");
+		const readFloor = bindMethod<
+			(arg: Readonly<{ scope: Readonly<{ objectId: string; pinnedGenesisAnchorDigest: string }> }>) => Promise<
+				ClosedRetirementSource["floorImage"]
+			>
+		>(input.roomHeadAuthority, "readRetirementImage");
+		const floorRequest = {
+			scope: { objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest },
+		};
+		const captureImages = async () => {
+			const journal = await readJournal({ objectId: input.objectId });
+			requireLaw(journal.ok, "anchor-unavailable");
+			const snapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
+			const ahe = await readAheControl(nativeObject.value);
+			requireLaw(ahe.ok, "ahe-rejected");
+			const floorImage = await readFloor(floorRequest);
+			const inventory = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+			return { journal: journal.value, snapshot, ahe: ahe.value, floorImage, inventory };
+		};
+		const accounting = createCreatorClosedRollbackProofAccounting([], true);
+		const chargeImages = (images: Awaited<ReturnType<typeof captureImages>>): void => {
+			for (const bytes of [
+				...images.journal.canonicalRows,
+				...closedJournalNativeControlCarriers(images.journal),
+				closedRetirementBytes(images.snapshot),
+				images.ahe === null ? closedRetirementBytes(null) : encodeAheRetirementControl(images.ahe),
+				closedRetirementBytes(images.floorImage),
+				creatorClosedSnapshotRoleInventoryBytes(images.inventory),
+			])
+				requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
+		};
+		const original = await captureImages();
+		if (
+			original.ahe === null ||
+			!closedRetirementEqual(original.ahe, control0.value) ||
+			!closedRetirementEqual(original.inventory.scopes, inherited.scopes) ||
+			!closedRetirementEqual(original.inventory.owner, inherited.owner) ||
+			original.inventory.legacyScopes !== undefined
+		)
+			return undefined;
+		chargeImages(original);
+		const snapshotPreparation: CapturedSnapshot["snapshotPreparation"] = Object.freeze({
+			inventory: original.inventory,
+			read: inventoryRead,
+			inventoryCarrier: "complete" as const,
+			targets: [],
+		});
+		// Speculative preparation holds ZERO native read reservations; exact held qualification runs
+		// in commitSpeculativeSnapshotRecoveryRoles inside the held maintenance boundary.
+		// Wrap via ownJournalHeaderHold so the internal frame checks succeed during pure preparation
+		// while still taking zero native store locks; released in releaseSpeculative() before commit.
+		const speculativeHeaderHold = ownJournalHeaderHold(
+			input.liveJournalStore,
+			Object.freeze({
+				check: () => Promise.resolve(),
+				release: () => Promise.resolve(),
+			})
+		);
+		const nativePreparation: Parameters<typeof acquireClosedData>[12] = Object.freeze({
+			journal: original.journal,
+			accounting,
+			qualify: async (book: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation> => {
+				requireLaw(book === accounting, "internal-invariant");
+				const actual = await captureImages();
+				requireLaw(closedJournalNativeObservationEqual(actual.journal, original.journal), "anchor-unavailable");
+				requireLaw(closedRetirementEqual(actual.snapshot, original.snapshot), "snapshot-invalid");
+				requireLaw(closedRetirementEqual(actual.ahe, original.ahe), "ahe-rejected");
+				requireLaw(closedRetirementEqual(actual.floorImage, original.floorImage), "floor-stale");
+				requireLaw(
+					closedRetirementEqual(actual.inventory.scopes, original.inventory.scopes) &&
+						closedRetirementEqual(actual.inventory.owner, original.inventory.owner) &&
+						actual.inventory.legacyScopes === undefined,
+					"snapshot-invalid"
+				);
+				return speculativeHeaderHold;
+			},
+		});
+		const closeObserved = await acquireClosedData(
+			value,
+			undefined,
+			undefined,
+			true,
+			speculativeHold,
+			undefined,
+			false,
+			undefined,
+			true,
+			undefined,
+			ownedMaintenance,
+			snapshotPreparation,
+			nativePreparation
+		);
+		if (!closeObserved.ok) return decline(`acquire-closed:${closeObserved.kind}:${closeObserved.cause?.reason ?? ""}`);
+		closeUnionMaterial = resolveCreatorForwardPromotionSource(
+			closeObserved.observation,
+			input.store,
+			input.snapshotStore
+		);
+		if (closeUnionMaterial === undefined) return undefined;
+		const latest = closeUnionMaterial.sources[0];
+		if (
+			latest === undefined ||
+			latest.closedEpoch !== floor.state.stable.epoch - 1 ||
+			latest.successorEpoch !== currentTrust.currentEpoch ||
+			latest.successorAnchorDigest !== currentTrust.currentAnchorDigest ||
+			!sameCreatorRoomHead(floor.state.stable, closeUnionMaterial.currentTrust) ||
+			closeUnionMaterial.currentTrust.genesisAnchorDigest !== currentTrust.genesisAnchorDigest ||
+			closeUnionMaterial.currentTrust.profileId !== currentTrust.profileId
+		)
+			return undefined;
+		const closeUnion = await closeUnionMaterial.acquireProtectedUnion();
+		if (closeUnion.readSealedCloseDependencies() === null) return undefined;
+		await closeUnion.check();
+		const summary = resolveCreatorClosedRollbackDataObservation(closeObserved.observation);
+		const roles = creatorClosedReconciliationRoleBasis(closeObserved.observation, input, currentTrust, floor.state);
+		if (
+			summary === undefined ||
+			roles === undefined ||
+			!sameRoleHead(summary.head, roles.head) ||
+			!sameFloor(summary.floor, roles.floor.stable)
+		)
+			return undefined;
+		const transferRoles =
+			closeUnionMaterial.recoveryRoleTransfer === null
+				? undefined
+				: resolveOwnedRecoveryRoles(closeUnionMaterial.recoveryRoleTransfer);
+		if (transferRoles !== undefined) {
+			const dependencyAnchors = closeUnionMaterial.recoveryDependencyAnchors;
+			const source = lifetime.sourceTrust;
+			if (
+				source !== undefined &&
+				!(
+					source.objectId === closeUnionMaterial.predecessorTrust.objectId &&
+					source.genesisAnchorDigest === closeUnionMaterial.predecessorTrust.genesisAnchorDigest &&
+					source.profileId === closeUnionMaterial.predecessorTrust.profileId &&
+					source.currentEpoch === closeUnionMaterial.predecessorTrust.currentEpoch &&
+					source.currentAnchorDigest === closeUnionMaterial.predecessorTrust.currentAnchorDigest
+				)
+			)
+				return undefined;
+			if (
+				dependencyAnchors === null ||
+				!lifetime.dependencyAnchors.every((dependency) =>
+					dependencyAnchors.some(
+						(anchor) => anchor.epoch === dependency.epoch && anchor.anchorDigest === dependency.anchorDigest
+					)
+				)
+			)
+				return undefined;
+		}
+		const authorizedTurnover =
+			transferRoles !== undefined &&
+			closeUnionMaterial.retirementProtectedScopes !== null &&
+			closeUnionMaterial.recoveryCertificateDigest !== null
+				? {
+						lifetime,
+						transferRoles,
+						protectedScopes: closeUnionMaterial.retirementProtectedScopes,
+						certificateDigest: closeUnionMaterial.recoveryCertificateDigest,
+					}
+				: undefined;
+		const nativeScope = (scope: SnapshotQuarantineScopeKey): SnapshotQuarantineScopeKey =>
+			Object.freeze({
+				objectId: scope.objectId,
+				epoch: scope.epoch,
+				anchor: scope.anchor,
+				manifestDigest: scope.manifestDigest,
+			});
+		let protectedScopes = [
+			...new Map(
+				(authorizedTurnover ? authorizedTurnover.protectedScopes : closeUnionMaterial.protectedScopes).map((scope) => [
+					JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]),
+					scope,
+				])
+			).values(),
+		].map(nativeScope);
+		if (
+			protectedScopes.length <
+				(observations.get(closeObserved.observation)?.forward?.nativePublication === true &&
+				closeUnionMaterial.predecessorTrust.currentEpoch === 0
+					? 1
+					: 2) ||
+			protectedScopes.length > 4
+		)
+			return undefined;
+		const inventory = original.inventory;
+		let unchangedSnapshotCandidate: Readonly<{ snapshotBytes: Uint8Array; inventoryBytes: Uint8Array }> | undefined;
+		const closeFacts = observations.get(closeObserved.observation);
+		const forward = closeFacts?.forward;
+		const sourceFrame = forward === undefined ? undefined : frames.get(forward.reader);
+		if (
+			closeFacts === undefined ||
+			forward === undefined ||
+			sourceFrame === undefined ||
+			!sourceFrame.alive ||
+			sourceFrame.signingDependencies === undefined ||
+			sourceFrame.closeDependencies === undefined ||
+			sourceFrame.sourceLifetime === undefined
+		)
+			return undefined;
+		if (authorizedTurnover !== undefined) {
+			const authenticated = selectAuthenticatedSnapshotTurnoverInventory(
+				closeUnionMaterial,
+				authorizedTurnover.lifetime,
+				inventory
+			);
+			if (authenticated === undefined) return undefined;
+			const snapshotBytes = closedRetirementBytes(original.snapshot);
+			requireLaw(sourceFrame.accounting.charge(snapshotBytes), "proof-budget-exceeded");
+			let coordinatorActive: Readonly<{ decisionDigest: string; sourceProofDigest: string }> | null = null;
+			if (original.snapshot.control?.active != null) {
+				requireLaw(
+					sourceFrame.accounting.charge(encodeAheRetirementControl(original.ahe)),
+					"proof-budget-exceeded"
+				);
+				coordinatorActive = original.ahe.active?.preparation ?? null;
+			}
+			const selection = selectCurrentSnapshotTurnoverInventory(
+				authenticated,
+				inventory,
+				original.snapshot,
+				floor.state.stable,
+				coordinatorActive
+			);
+			if (selection === undefined) return undefined;
+			protectedScopes = selection.survivingScopes.map(nativeScope);
+			if (protectedScopes.length < 2 || protectedScopes.length > 4) return undefined;
+			if (selection.retiringScopes.length === 0) {
+				const inventoryBytes = creatorClosedSnapshotRoleInventoryBytes(inventory);
+				requireLaw(sourceFrame.accounting.charge(inventoryBytes), "proof-budget-exceeded");
+				unchangedSnapshotCandidate = Object.freeze({ snapshotBytes, inventoryBytes });
+			}
+		}
+		if (lifetime.sourceTrust !== undefined) {
+			const source = lifetime.sourceTrust;
+			if (
+				!protectedScopes.some(
+					(scope) =>
+						scope.objectId === source.objectId &&
+						scope.epoch === source.currentEpoch &&
+						scope.anchor === source.currentAnchorDigest &&
+						inventory.scopes.some(
+							(row) =>
+								row.scope.objectId === scope.objectId &&
+								row.scope.epoch === scope.epoch &&
+								row.scope.anchor === scope.anchor &&
+								row.scope.manifestDigest === scope.manifestDigest
+						)
+				)
+			)
+				return undefined;
+		}
+		const protectedKeys = new Set(
+			protectedScopes.map((scope) => JSON.stringify([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest]))
+		);
+		const retiring = inventory.scopes.filter(
+			(row) =>
+				!protectedKeys.has(
+					JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+				)
+		);
+		// Legacy genesis turnover without authorizedTurnover keeps the held path.
+		if (retiring.length !== 0 && authorizedTurnover === undefined) return undefined;
+		for (const row of retiring) {
+			const classified = authorizedTurnover!.transferRoles.classifiedScopes.some(
+				(scope) =>
+					scope.objectId === row.scope.objectId &&
+					scope.epoch === row.scope.epoch &&
+					scope.anchor === row.scope.anchor &&
+					scope.manifestDigest === row.scope.manifestDigest
+			);
+			if (!classified) return undefined;
+		}
+		if (retiring.length !== 0) {
+			// Verify pre-turnover snapshot inventory consistency and charge the turnover decision snapshot.
+			requireLaw(sourceFrame.accounting.charge(closedRetirementBytes(original.snapshot)), "proof-budget-exceeded");
+			if (
+				!inventory.scopes.every((row) =>
+					original.snapshot.image.scopes.some((pair) =>
+						closedRetirementEqual(pair, { scope: row.scope, incarnation: row.incarnation })
+					)
+				)
+			)
+				return undefined;
+		}
+		const census = closeUnion.readSealedCloseDependencies();
+		if (census === null) return undefined;
+		const signingRows = sourceFrame.signingDependencies.readExactCanonicalRows();
+		const journal = original.journal;
+		let journalProof: LiveJournalRetirementImageObservation = journal;
+		const snapshotImage = original.snapshot;
+		for (const bytes of [
+			...journal.canonicalRows,
+			...journalProof.canonicalRows,
+			...closedJournalNativeControlCarriers(journal),
+			...closedJournalNativeControlCarriers(journalProof),
+			...(retiring.length === 0 ? [closedRetirementBytes(snapshotImage)] : []),
+		])
+			requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		const aheControl = original.ahe;
+		const journalPlan = journal.control?.drain?.plan;
+		const originalJournalP = journalPlan?.baseControl.completed;
+		const coordinatorP = aheControl.active?.preparation ?? aheControl.completed;
+		const declined = declinedClosedJournalReconstructions.get(input.liveJournalStore);
+		const journalReconstructed =
+			(originalJournalP == null || declined !== closedJournalDrainIdentity(originalJournalP)) &&
+			journal.drainSource !== undefined &&
+			originalJournalP != null &&
+			coordinatorP != null &&
+			originalJournalP.decisionDigest === coordinatorP.decisionDigest &&
+			originalJournalP.sourceProofDigest === coordinatorP.sourceProofDigest &&
+			originalJournalP.throughEpoch === summary.floor.epoch - 1 &&
+			coordinatorP.sourceProofDigest === journal.drainSource.control.completed?.sourceProofDigest;
+		if (journalReconstructed) {
+			const restored = journal.drainSource!;
+			journalProof = Object.freeze({
+				control: restored.control,
+				exactCanonicalControlCarriers: Object.freeze(closedJournalReconstructedControlCarriers(restored.control)),
+				image: restored.image,
+				canonicalRows: restored.canonicalRows,
+			});
+			for (const bytes of [...restored.canonicalRows, ...journalProof.exactCanonicalControlCarriers])
+				requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		}
+		const floorImage = original.floorImage;
+		for (const bytes of [encodeAheRetirementControl(aheControl), closedRetirementBytes(floorImage)])
+			requireLaw(sourceFrame.accounting.charge(bytes), "proof-budget-exceeded");
+		if (
+			retiring.length === 0 &&
+			(!completeSnapshotRecoveryInventoryIsPresent(inventory, snapshotImage, roles.floor.stable) ||
+				!inventory.scopes.every((row) =>
+					protectedKeys.has(
+						JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+					)
+				))
+		)
+			return decline("snapshot-inventory-mismatch");
+		const journalScopes = Object.freeze(
+			[...sourceFrame.recoveryTrusts].map((trust) =>
+				Object.freeze({
+					objectId: trust.objectId,
+					epoch: trust.currentEpoch,
+					anchorDigest: trust.currentAnchorDigest,
+				})
+			)
+		);
+		const roleProofs = [...forward.certificates, ...(forward.pending?.certificates ?? [])];
+		let unclassifiedGenerationReplay = closedGenerationReplayIsUnclassified(
+			forward,
+			sourceFrame,
+			closeUnion.snapshotScopes,
+			roleProofs
+		);
+		let unclassifiedReplay =
+			forward.installed.length !== 0 ||
+			(forward.pending?.installed.length ?? 0) !== 0 ||
+			roleProofs.some((proof) => proof.roles.operationalSources.length !== 0);
+		const receivedRead = bindMethod<
+			SnapshotRecoveryStore<SnapshotVerificationReceipt>["lookupReceivedRecoveryCertificate"]
+		>(input.snapshotStore, "lookupReceivedRecoveryCertificate");
+		for (const row of inventory.scopes.filter((row) =>
+			protectedKeys.has(
+				JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+			)
+		)) {
+			const received = await snapshotCall(() =>
+				receivedRead({
+					objectId: row.scope.objectId,
+					epoch: row.scope.epoch,
+					anchor: row.scope.anchor,
+				})
+			);
+			if (received !== null) {
+				requireLaw(sourceFrame.accounting.charge(closedRetirementBytes(received)), "proof-budget-exceeded");
+				const covered = closedReceivedGenerationConsumersCovered({
+					frame: sourceFrame,
+					scope: row.scope,
+					bytes: received.exactReceivedCertificateBytes,
+					protectedScopes: closeUnion.snapshotScopes,
+					proofs: roleProofs,
+				});
+				const replayProtected = closeUnion.snapshotScopes.some(
+					(scope) =>
+						scope.objectId === row.scope.objectId &&
+						scope.epoch === row.scope.epoch &&
+						scope.anchor === row.scope.anchor &&
+						scope.manifestDigest === row.scope.manifestDigest
+				);
+				unclassifiedReplay ||= !covered || !replayProtected;
+				unclassifiedGenerationReplay ||= !covered;
+			}
+		}
+		const classificationAccounting = sourceFrame.accounting;
+		const classificationTrusts = Object.freeze([...sourceFrame.recoveryTrusts]);
+		const generationData: ClosedGenerationClassificationData = Object.freeze({
+			input: Object.freeze({ objectId: input.objectId }),
+			reader: Object.freeze({ generations: forward.reader.generations, blobs: forward.reader.blobs }),
+			...(sourceFrame.authenticatedExcludedGenerations === undefined
+				? {}
+				: { authenticatedExcludedGenerations: sourceFrame.authenticatedExcludedGenerations }),
+		});
+		const protectedRoleScopes = closeUnion.snapshotScopes;
+		const journalMembershipAuthorities = roleProofs.flatMap((proof) => proof.journalMembershipAuthorities);
+		const pureClassificationInput = {
+			objectId: input.objectId,
+			image: journalProof,
+			summary: closeFacts.summary,
+			...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+			floor: roles.floor,
+			censusBytes: census,
+			sourceTrust: lifetime.sourceTrust,
+			unclassifiedReplay,
+			protectedRoleScopes,
+			authenticatedScopes: journalScopes,
+			journalMembershipAuthorities,
+			accounting: classificationAccounting,
+		};
+		const canPurePrepareJournal = canPrepareClosedJournalDetails(pureClassificationInput);
+		const capturedHeaderScopes =
+			!unclassifiedReplay && roles.floor.pending === null && forward.wholeCensus === true
+				? collectClosedJournalHeaderScopes({
+						frame: sourceFrame,
+						forward,
+						closeAnchors: sourceFrame.closeDependencies.dependencyAnchors,
+						protectedScopes: closeUnion.snapshotScopes,
+						proofs: roleProofs,
+					})
+				: undefined;
+		const verifyVertex = lifetime.captureVertexVerificationFacts?.() ?? verifyReceivedVertex;
+		const savedDependencyAnchors = lifetime.dependencyAnchors;
+		const savedSourceTrust = lifetime.sourceTrust;
+		const savedRows = Object.freeze(generationData.reader.generations.map(detachedGeneration));
+		const savedSigningRows = Object.freeze(signingRows.map((bytes) => Uint8Array.from(bytes)));
+		const savedCensus = Uint8Array.from(census);
+		let journalDetails: ClosedJournalDetailClassification;
+		if (canPurePrepareJournal) {
+			// Release ALL speculative source holds (including signingDependencies) BEFORE pure classification.
+			await releaseSpeculative();
+			checkAbort(input.signal);
+			journalDetails = await prepareClosedJournalDetails({ ...pureClassificationInput, verifyVertex });
+		} else {
+			// Drained/empty closed scopes take the read-only page classifier (zero native leases, zero writes).
+			journalDetails = await classifyClosedJournalDetails({
+				objectId: input.objectId,
+				journal: input.liveJournalStore,
+				image: journalProof,
+				physical: journal,
+				...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+				summary: closeFacts.summary,
+				floor: roles.floor,
+				censusBytes: savedCensus,
+				sourceTrust: savedSourceTrust,
+				unclassifiedReplay,
+				protectedRoleScopes,
+				authenticatedScopes: journalScopes,
+				journalMembershipAuthorities,
+				verifyVertex,
+				...(lifetime.readSettledLocalSource === undefined
+					? {}
+					: ((walk: object) => ({
+							readSettledLocalSource: (source: CreatorSettledLocalSource) =>
+								lifetime.readSettledLocalSource!(source, walk),
+						}))({})),
+				...(lifetime.readClosedJournalAuthority === undefined
+					? {}
+					: {
+							readClosedJournalAuthority: (arg) =>
+								lifetime.readClosedJournalAuthority!({
+									...arg,
+									exactCanonicalPinnedGenesisTrustStateRecordBytes:
+										sourceFrame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+								}),
+						}),
+				accounting: classificationAccounting,
+				check: () => Promise.resolve(),
+				checkAvailable: () => undefined,
+			});
+			await releaseSpeculative();
+		}
+		checkAbort(input.signal);
+		const censusFacts = record(savedCensus);
+		const unclassifiedSigning =
+			unclassifiedReplay ||
+			roles.floor.pending !== null ||
+			censusFacts.activeUnsettled !== undefined ||
+			censusFacts.pendingIngress !== undefined;
+		const nativeGenerationSource =
+			aheControl.active != null
+				? aheControl.active.preparation.generationSource
+				: aheControl.completed?.generationDrain?.source;
+		const continuingGeneration =
+			nativeGenerationSource !== undefined &&
+			nativeGenerationSource.reclamation.closedEpoch + 1 === roles.floor.stable.epoch &&
+			closedRetirementEqual(nativeGenerationSource.reclamation.expectedHead, closeFacts.summary.head) &&
+			(aheControl.active !== null || aheControl.completed?.generationDrain?.phase === "pending");
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const signingSummaries = continuingGeneration
+			? undefined
+			: classifyClosedSigningSummaries({
+					objectId: input.objectId,
+					rows: savedSigningRows,
+					reader: generationData.reader,
+					trusts: classificationTrusts,
+					journal: journalDetails,
+					unclassified: unclassifiedSigning,
+					coordinator: aheControl,
+					summary: closeFacts.summary,
+					accounting: classificationAccounting,
+				});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const signingDetails =
+			signingSummaries !== undefined || continuingGeneration
+				? { rows: savedSigningRows, reconstructed: false, entries: Object.freeze([]) }
+				: classifyClosedSigningEvidence({
+						objectId: input.objectId,
+						rows: savedSigningRows,
+						reader: generationData.reader,
+						trusts: classificationTrusts,
+						journal: journalDetails,
+						unclassified: unclassifiedSigning,
+						coordinator: aheControl,
+						summary: closeFacts.summary,
+						accounting: classificationAccounting,
+					});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const retirementJournal = signingSummaries === undefined ? journalProof : journal;
+		const journalHeaders =
+			capturedHeaderScopes === undefined || unclassifiedSigning
+				? undefined
+				: prepareClosedJournalHeaders({
+						journal: retirementJournal,
+						protectedHeaderScopes: capturedHeaderScopes,
+						...(signingSummaries === undefined && journalReconstructed ? { resumePlan: journalPlan! } : {}),
+						pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+						accounting: classificationAccounting,
+					});
+		{
+			const turn = backgroundCheckpoint();
+			if (turn !== undefined) await turn;
+		}
+		const generationSource =
+			continuingGeneration || (signingSummaries === undefined && signingDetails.entries.length === 0)
+				? classifyClosedGenerationSource({
+						frame: generationData,
+						summary: closeFacts.summary,
+						control: aheControl,
+						resumeCompleted: journalReconstructed,
+						unclassified:
+							unclassifiedGenerationReplay ||
+							roles.floor.pending !== null ||
+							censusFacts.activeUnsettled !== undefined ||
+							censusFacts.pendingIngress !== undefined,
+					})
+				: undefined;
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({
+					kind: "closed-retirement-selection",
+					epoch: roles.floor.stable.epoch,
+					speculative: true,
+					unclassifiedSigning,
+					unclassifiedGenerationReplay,
+					trustEpochs: [...classificationTrusts].map((trust) => trust.currentEpoch),
+					pendingVoteEpochs: savedSigningRows.flatMap((bytes) => {
+						const row = decodeCanonical(bytes) as unknown[];
+						return row[0] === "voteOutbox" && (row[2] as { dispatched?: boolean }).dispatched !== true
+							? [(row[1] as unknown[])[1]]
+							: [];
+					}),
+					journalProtectedEpochs: journalDetails.protectedReplayScopes.map((scope) => scope.epoch),
+					journalCollectible: journalDetails.collectiblePrefixes.map((prefix) => ({
+						epoch: prefix.scope.epoch,
+						rows: prefix.rows.length,
+					})),
+					journalRetained: journalDetails.retainedScopes.map((scope) => ({
+						epoch: scope.scope.epoch,
+						reason: scope.reason,
+					})),
+					evidenceEpochs: signingDetails.entries.map((entry) => entry.key[1]),
+					summaryEpochs: signingSummaries?.entries.map((entry) => entry.key[1]),
+					generationDrain: generationSource !== undefined,
+				});
+		} catch {
+			/* Observations cannot grant retirement eligibility or currency. */
+		}
+		let sourceSigningRows: readonly Uint8Array[] = signingDetails.rows;
+		const summaryControl = closedSigningControl(savedSigningRows, input.objectId),
+			summaryDrain = summaryControl?.drain;
+		if (
+			signingSummaries !== undefined &&
+			summaryDrain != null &&
+			isSigningSummaryRetirementPlan(summaryDrain.plan) &&
+			summaryDrain.plan.resumeBasisDigest === signingSummaries.resumeBasisDigest
+		) {
+			sourceSigningRows = Object.freeze(
+				savedSigningRows.map((bytes) => {
+					const frame = decodeCanonical(bytes) as unknown[];
+					return frame[0] === "storageMeta" && frame[1] === `signing-retirement:${input.objectId}`
+						? closedRetirementBytes([frame[0], frame[1], { key: frame[1], value: summaryDrain.plan.baseControl }])
+						: bytes;
+				})
+			);
+			for (const bytes of sourceSigningRows)
+				requireLaw(classificationAccounting.charge(bytes), "proof-budget-exceeded");
+		}
+		const retirementDraft: Omit<ClosedRetirementSource, "signingOwners" | "acquireIssuance"> = Object.freeze({
+			...(!unclassifiedSigning && !unclassifiedGenerationReplay ? { issuanceDependenciesClassified: true as const } : {}),
+			...(journalHeaders === undefined ? {} : { journalHeaders }),
+			input,
+			summary: closeFacts.summary,
+			floor: roles.floor,
+			rows: savedRows,
+			census: savedCensus,
+			signingRows: Object.freeze(sourceSigningRows.map((bytes) => Uint8Array.from(bytes))),
+			signingPhysicalRows: savedSigningRows,
+			signingReconstructed: signingDetails.reconstructed,
+			signingDetails: signingDetails.entries,
+			...(signingSummaries === undefined ? {} : { signingSummaries }),
+			...(generationSource === undefined ? {} : { generationSource }),
+			journal: retirementJournal,
+			journalPhysical: journal,
+			journalReconstructed: signingSummaries === undefined && journalReconstructed,
+			snapshots: Object.freeze(
+				snapshotImage.image.scopes.map((row) => Object.freeze({ scope: row.scope, incarnation: row.incarnation }))
+			),
+			snapshotImage,
+			aheControl,
+			floorImage,
+			accounting: classificationAccounting,
+			journalScopes,
+			journalDetails,
+		});
+		const roleInput: CreatorProtectedRecoveryRoleInput = {
+			objectId: input.objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+			exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+			roomHeadAuthority: input.roomHeadAuthority,
+			catalog: input.catalog,
+			store: input.store as AheBoundedRecoveryRoleStore,
+			snapshotStore: input.snapshotStore,
+			...(input.signal === undefined ? {} : { signal: input.signal }),
+		};
+		const debugDecisionBytes = speculativeStepDebugEnabled()
+			? closedRetirementBytes({
+					journalPrefixes: journalDetails.collectiblePrefixes.map((p) => ({
+						scope: p.scope,
+						highWatermark: p.highWatermark,
+						rows: p.rows,
+					})),
+					journalHeaders: journalHeaders ?? null,
+					signingDetails: signingDetails.entries,
+					signingSummaries: signingSummaries ?? null,
+					generationSource: generationSource ?? null,
+				})
+			: undefined;
+		const debugInput =
+			debugDecisionBytes === undefined
+				? undefined
+				: Object.freeze({
+						canPurePrepareJournal,
+						pureClassification: Object.freeze({
+							objectId: input.objectId,
+							image: journalProof,
+							summary: closeFacts.summary,
+							...(journalReconstructed ? { resumePlan: journalPlan! } : {}),
+							floor: roles.floor,
+							censusBytes: savedCensus,
+							sourceTrust: savedSourceTrust,
+							unclassifiedReplay,
+							protectedRoleScopes,
+							authenticatedScopes: journalScopes,
+							journalMembershipAuthorities,
+							verifyVertex,
+						}),
+						generationData,
+						classificationTrusts,
+						unclassifiedSigning,
+						unclassifiedGenerationReplay,
+						continuingGeneration,
+						capturedHeaderScopes,
+						journalReconstructed,
+						journalPlan,
+						decisionBytes: debugDecisionBytes,
+					});
+		const token = Object.freeze({}) as CreatorSpeculativeRecoveryPass;
+		speculativeRecoveryPasses.set(
+			token,
+			Object.freeze({
+				input,
+				currentTrust,
+				roleInput,
+				roles,
+				accounting: classificationAccounting,
+				witnesses: Object.freeze({
+					floor: roles.floor,
+					floorImage,
+					aheControl,
+					aheHead: closeFacts.summary.head,
+					aheImageDigest: closedAheDataImage(closeFacts.summary.head, savedRows),
+					snapshotImage,
+					inventory,
+					journal,
+					signingPhysicalRows: savedSigningRows,
+					censusBytes: savedCensus,
+					dependencyAnchors: savedDependencyAnchors,
+					sourceTrust: savedSourceTrust,
+				}),
+				...(retiring.length === 0
+					? {}
+					: {
+							snapshotTurnover: Object.freeze({
+								retiring: Object.freeze(retiring),
+								protectedScopes: Object.freeze(protectedScopes),
+								protectedKeys,
+								certificateDigest: authorizedTurnover!.certificateDigest,
+								survivorScope: nativeScope(authorizedTurnover!.transferRoles.currentClose),
+								priorSnapshotControl: original.snapshot.control,
+							}),
+						}),
+				...(unchangedSnapshotCandidate === undefined ? {} : { unchangedSnapshotCandidate }),
+				retirementDraft,
+				...(debugInput === undefined ? {} : { debugInput }),
+				...(declined === undefined ? {} : { declinedJournalIdentity: declined }),
+			})
+		);
+		return token;
+	} catch (error) {
+		// Speculative preparation never fails a lull or writes anything; any concurrent write,
+		// busy owner or refusal falls back cleanly to the held step with zero side effects.
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({
+					kind: "recovery-pool-lull-speculative-prepare-declined",
+					epoch: currentTrust.currentEpoch,
+					reason:
+						error instanceof Refusal
+							? error.result.kind
+							: error instanceof Error
+								? `${error.name}:${error.message.slice(0, 120)}`
+								: String(error),
+				});
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return undefined;
+	} finally {
+		await releaseSpeculative();
+	}
+}
+
+async function commitSpeculativeSnapshotRecoveryRoles(
+	preparedToken: CreatorSpeculativeRecoveryPass,
+	closeHold: CreatorSnapshotRecoveryCloseHold,
+	acknowledgeCompletedJournalDrain = true,
+	drainSuppressedJournalPrefixes = true
+): Promise<Readonly<{ kind: "committed"; freshSummaryRequired: boolean }> | Readonly<{ kind: "aborted"; reason: string }>> {
+	const prepared = speculativeRecoveryPasses.get(preparedToken);
+	if (prepared === undefined) return Object.freeze({ kind: "aborted", reason: "unknown-prepared-pass" });
+	// One-use: consume the prepared pass immediately so it can never be reused across steps/retries (G10/G22).
+	speculativeRecoveryPasses.delete(preparedToken);
+	const { input, currentTrust, witnesses, accounting } = prepared;
+	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(closeHold, {
+		store: input.store,
+		liveJournalStore: input.liveJournalStore,
+		currentTrust,
+	});
+	if (lifetime === undefined) throw new Refusal(failure("malformed-input"));
+	const nativeReservations: NativeReadReservation[] = [];
+	let ownedHeaderHold: NativeReadReservation | undefined;
+	let snapshotExclusion: NativeReadReservation | undefined;
+	let depRead: CreatorSnapshotRecoveryCloseDependencyRead | undefined;
+	const checkpoint = createWorkCheckpoint();
+	const checkNativeReservations = async (): Promise<void> => {
+		await checkpoint();
+		checkAbort(input.signal);
+		for (const reservation of nativeReservations) await reservation.check();
+		await snapshotExclusion?.check();
+	};
+	const emitAbort = (reason: string): Readonly<{ kind: "aborted"; reason: string }> => {
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-abort", epoch: currentTrust.currentEpoch, reason });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return Object.freeze({ kind: "aborted", reason });
+	};
+	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
+		left.objectId === right.objectId &&
+		left.epoch === right.epoch &&
+		left.currentAnchorDigest === right.currentAnchorDigest;
+	const sameOptionalTrust = (left: CurrentAnchorTrust | undefined, right: CurrentAnchorTrust | undefined): boolean =>
+		left === right ||
+		(left !== undefined &&
+			right !== undefined &&
+			left.objectId === right.objectId &&
+			left.genesisAnchorDigest === right.genesisAnchorDigest &&
+			left.profileId === right.profileId &&
+			left.currentEpoch === right.currentEpoch &&
+			left.currentAnchorDigest === right.currentAnchorDigest);
+
+	let abortReason: string | undefined;
+	let finalSource: ClosedRetirementSource | undefined;
+	let primary: unknown;
+	try {
+		const acquireNative = (
+			owner: object
+		): ((input: Readonly<{ objectId: string }>) => Promise<NativeReadReservation>) =>
+			bindMethod(owner, "acquireNativeReadReservation");
+		const acquireFloorReservation = bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(
+			input.roomHeadAuthority,
+			"acquireNativeReadReservation"
+		);
+		const floorScope = Object.freeze({
+			objectId: input.objectId,
+			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		});
+		ownedHeaderHold = await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
+		nativeReservations.push(await acquireNative(input.store)({ objectId: input.objectId }));
+		nativeReservations.push(borrowJournalHeaderHold(ownedHeaderHold, input.liveJournalStore));
+		nativeReservations.push(await lifetime.acquireNativeIssuanceReservation());
+		nativeReservations.push(await acquireFloorReservation({ scope: floorScope }));
+		await checkNativeReservations();
+		await lifetime.check();
+
+		// 1. Census & runtime witnesses (catches any local move, remote arrival, or issuance write).
+		depRead = await lifetime.borrowDependencies();
+		const freshCensus = depRead.readExactCanonicalCensus();
+		if (
+			compareBytes(freshCensus, witnesses.censusBytes) !== 0 ||
+			!closedRetirementEqual(lifetime.dependencyAnchors, witnesses.dependencyAnchors) ||
+			!sameOptionalTrust(lifetime.sourceTrust, witnesses.sourceTrust)
+		) {
+			abortReason = "census-drift";
+		}
+
+		// 2. Floor witness.
+		if (abortReason === undefined) {
+			const freshFloor = captureCreatorRoomHeadState(
+				await input.floorRead({ scope: floorScope }),
+				input.objectId,
+				input.pinnedGenesisAnchorDigest
+			);
+			const freshFloorImage = await bindMethod<
+				(arg: Readonly<{ scope: typeof floorScope }>) => Promise<ClosedRetirementSource["floorImage"]>
+			>(input.roomHeadAuthority, "readRetirementImage")({ scope: floorScope });
+			if (
+				!freshFloor.ok ||
+				!closedRetirementEqual(freshFloor.state, witnesses.floor) ||
+				!closedRetirementEqual(freshFloorImage, witnesses.floorImage)
+			)
+				abortReason = "floor-drift";
+			else requireLaw(accounting.charge(closedRetirementBytes(freshFloorImage)), "proof-budget-exceeded");
+		}
+
+		// 3. AHE witness (exact control + head + complete data imageDigest).
+		const nativeObject = parseStorageObjectId(input.objectId);
+		requireLaw(nativeObject.ok, "internal-invariant");
+		if (abortReason === undefined) {
+			const freshAhe = await bindMethod<NonNullable<AheBoundedRecoveryRoleStore["readRetirementImage"]>>(
+				input.store,
+				"readRetirementImage"
+			)(nativeObject.value);
+			if (
+				!freshAhe.ok ||
+				freshAhe.value.control === null ||
+				!closedRetirementEqual(freshAhe.value.control, witnesses.aheControl) ||
+				!closedRetirementEqual(freshAhe.value.head, witnesses.aheHead) ||
+				freshAhe.value.imageDigest !== witnesses.aheImageDigest
+			)
+				abortReason = "ahe-drift";
+			else requireLaw(accounting.charge(encodeAheRetirementControl(freshAhe.value.control)), "proof-budget-exceeded");
+		}
+
+		// 4. Snapshot & inventory witnesses.
+		const inventoryRead = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>
+		>(input.snapshotStore, "captureRecoveryRoleInventory");
+		const readSnapshot = bindMethod<
+			NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["readRetirementImage"]>
+		>(input.snapshotStore, "readRetirementImage");
+		let freshSnapshot: SnapshotRetirementImageObservation | undefined;
+		let freshInventory: SnapshotRecoveryRoleInventory | undefined;
+		if (abortReason === undefined) {
+			freshSnapshot = await snapshotCall(() => readSnapshot({ objectId: input.objectId }));
+			freshInventory = await snapshotCall(() => inventoryRead({ objectId: input.objectId }, { signal: input.signal }));
+			if (
+				!closedRetirementEqual(freshSnapshot, witnesses.snapshotImage) ||
+				!closedRetirementEqual(freshInventory.scopes, witnesses.inventory.scopes) ||
+				!closedRetirementEqual(freshInventory.owner, witnesses.inventory.owner) ||
+				freshInventory.legacyScopes !== undefined
+			)
+				abortReason = "snapshot-drift";
+			else {
+				requireLaw(accounting.charge(closedRetirementBytes(freshSnapshot)), "proof-budget-exceeded");
+				requireLaw(accounting.charge(creatorClosedSnapshotRoleInventoryBytes(freshInventory)), "proof-budget-exceeded");
+			}
+		}
+
+		// 5. Live journal witness.
+		let freshJournal: LiveJournalRetirementImageObservation | undefined;
+		if (abortReason === undefined) {
+			const jRes = await bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
+				input.liveJournalStore,
+				"readRetirementImage"
+			)({ objectId: input.objectId });
+			if (!jRes.ok || !closedJournalNativeObservationEqual(jRes.value, witnesses.journal))
+				abortReason = "journal-drift";
+			else {
+				freshJournal = jRes.value;
+				for (const bytes of [...freshJournal.canonicalRows, ...closedJournalNativeControlCarriers(freshJournal)])
+					requireLaw(accounting.charge(bytes), "proof-budget-exceeded");
+			}
+		}
+
+		// 6. Signing witness (exact byte-for-byte vote + evidence canonical rows).
+		const signingOwners = abortReason === undefined ? lifetime.captureSigningRetirementOwners() : undefined;
+		if (abortReason === undefined && signingOwners !== undefined) {
+			const signingReads: SigningRetirementObservation[] = [];
+			try {
+				signingReads.push(await signingOwners.acquireVote());
+				signingReads.push(await signingOwners.acquireEvidence());
+				const freshSigningRows = signingReads.flatMap((read) => read.readExactCanonicalRows());
+				for (const read of signingReads) await read.check();
+				if (
+					freshSigningRows.length !== witnesses.signingPhysicalRows.length ||
+					!freshSigningRows.every((bytes, index) => compareBytes(bytes, witnesses.signingPhysicalRows[index]!) === 0)
+				)
+					abortReason = "signing-drift";
+			} finally {
+				const released = await Promise.allSettled(signingReads.map((read) => read.release()));
+				const errors = released.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
+				if (errors.length !== 0)
+					throw new AggregateError(errors, "speculative signing witness release failed");
+			}
+		}
+
+		if (abortReason === undefined) {
+			await checkNativeReservations();
+			await lifetime.check();
+			if (depRead !== undefined) {
+				await depRead.release();
+				depRead = undefined;
+			}
+		}
+
+		if (abortReason === undefined) {
+			// Optional debug cross-check (TS_DRP_DEBUG_SPECULATIVE_STEP=1): re-derive decision bytes
+			// from the verified fresh held inputs and verify byte-for-byte equality BEFORE any write.
+			if (prepared.debugInput !== undefined) {
+				const dbg = prepared.debugInput;
+				const scratch = createCreatorClosedRollbackProofAccounting([], true);
+				const dbgJournal = dbg.canPurePrepareJournal
+					? await prepareClosedJournalDetails({
+							...dbg.pureClassification,
+							accounting: scratch,
+						})
+					: await classifyClosedJournalDetails({
+							...dbg.pureClassification,
+							journal: input.liveJournalStore,
+							physical: freshJournal!,
+							...(lifetime.readSettledLocalSource === undefined
+								? {}
+								: ((walk: object) => ({
+										readSettledLocalSource: (source: CreatorSettledLocalSource) =>
+											lifetime.readSettledLocalSource!(source, walk),
+									}))({})),
+							...(lifetime.readClosedJournalAuthority === undefined
+								? {}
+								: {
+										readClosedJournalAuthority: (arg) =>
+											lifetime.readClosedJournalAuthority!({
+												...arg,
+												exactCanonicalPinnedGenesisTrustStateRecordBytes:
+													input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+											}),
+									}),
+							accounting: scratch,
+							check: checkNativeReservations,
+							checkAvailable: () => undefined,
+						});
+				const dbgSummaries = dbg.continuingGeneration
+					? undefined
+					: classifyClosedSigningSummaries({
+							objectId: input.objectId,
+							rows: witnesses.signingPhysicalRows,
+							reader: dbg.generationData.reader,
+							trusts: dbg.classificationTrusts,
+							journal: dbgJournal,
+							unclassified: dbg.unclassifiedSigning,
+							coordinator: witnesses.aheControl,
+							summary: prepared.retirementDraft.summary,
+							accounting: scratch,
+						});
+				const dbgDetails =
+					dbgSummaries !== undefined || dbg.continuingGeneration
+						? { rows: witnesses.signingPhysicalRows, reconstructed: false, entries: Object.freeze([]) }
+						: classifyClosedSigningEvidence({
+								objectId: input.objectId,
+								rows: witnesses.signingPhysicalRows,
+								reader: dbg.generationData.reader,
+								trusts: dbg.classificationTrusts,
+								journal: dbgJournal,
+								unclassified: dbg.unclassifiedSigning,
+								coordinator: witnesses.aheControl,
+								summary: prepared.retirementDraft.summary,
+								accounting: scratch,
+							});
+				const dbgRetJournal = dbgSummaries === undefined ? dbg.pureClassification.image : freshJournal!;
+				const dbgHeaders =
+					dbg.capturedHeaderScopes === undefined || dbg.unclassifiedSigning
+						? undefined
+						: prepareClosedJournalHeaders({
+								journal: dbgRetJournal,
+								protectedHeaderScopes: dbg.capturedHeaderScopes,
+								...(dbgSummaries === undefined && dbg.journalReconstructed ? { resumePlan: dbg.journalPlan! } : {}),
+								pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+								accounting: scratch,
+							});
+				const dbgGen =
+					dbg.continuingGeneration || (dbgSummaries === undefined && dbgDetails.entries.length === 0)
+						? classifyClosedGenerationSource({
+								frame: dbg.generationData,
+								summary: prepared.retirementDraft.summary,
+								control: witnesses.aheControl,
+								resumeCompleted: dbg.journalReconstructed,
+								unclassified: dbg.unclassifiedGenerationReplay || dbg.unclassifiedSigning,
+							})
+						: undefined;
+				const freshDecisionBytes = closedRetirementBytes({
+					journalPrefixes: dbgJournal.collectiblePrefixes.map((p) => ({
+						scope: p.scope,
+						highWatermark: p.highWatermark,
+						rows: p.rows,
+					})),
+					journalHeaders: dbgHeaders ?? null,
+					signingDetails: dbgDetails.entries,
+					signingSummaries: dbgSummaries ?? null,
+					generationSource: dbgGen ?? null,
+				});
+				if (compareBytes(freshDecisionBytes, dbg.decisionBytes) !== 0)
+					throw new TypeError("SPECULATIVE_STEP_DEBUG_DIVERGENCE");
+			}
+
+			// Consume the one-shot declined reconstruction marker only once witnesses matched.
+			if (
+				prepared.declinedJournalIdentity !== undefined &&
+				declinedClosedJournalReconstructions.get(input.liveJournalStore) === prepared.declinedJournalIdentity
+			)
+				declinedClosedJournalReconstructions.delete(input.liveJournalStore);
+
+			// All witnesses matched under held reservations! Run snapshot turnover if planned (Pass 1),
+			// otherwise run the exact unchanged snapshot readback verification.
+			let commitSnapshotImage = freshSnapshot!;
+			if (prepared.snapshotTurnover !== undefined) {
+				const turnover = prepared.snapshotTurnover;
+				const exclude = bindMethod<
+					NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["acquireRecoveryRetirementExclusion"]>
+				>(input.snapshotStore, "acquireRecoveryRetirementExclusion");
+				snapshotExclusion = await snapshotCall(() =>
+					exclude({ scopes: turnover.retiring.map((row) => row.scope) })
+				);
+				await checkNativeReservations();
+				await lifetime.check();
+				const reconcile = bindMethod<
+					NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["reconcileRecoveryRoles"]>
+				>(input.snapshotStore, "reconcileRecoveryRoles");
+				const retirementDecision = Object.freeze({});
+				retirementDecisions.set(
+					retirementDecision,
+					Object.freeze({
+						owner: input.snapshotStore,
+						custody: freshInventory!.custody,
+						protectedScopes: Object.freeze(turnover.protectedScopes.map((scope) => Object.freeze({ ...scope }))),
+						decision: Object.freeze({
+							certificateDigest: turnover.certificateDigest,
+							currentHead: Object.freeze({ ...witnesses.floor.stable }),
+							survivorScope: turnover.survivorScope,
+							...(turnover.priorSnapshotControl === null
+								? {}
+								: { priorRetirementControl: turnover.priorSnapshotControl }),
+						}),
+					})
+				);
+				let transactionFailure: unknown;
+				try {
+					await checkNativeReservations();
+					await reconcile(
+						{
+							custody: freshInventory!.custody,
+							protectedScopes: turnover.protectedScopes,
+							retirementDecision,
+						},
+						{ signal: input.signal }
+					).catch((error) => {
+						const refused = snapshotFailure(error);
+						throw new Refusal(
+							failure(
+								refused.kind,
+								"snapshot",
+								`RECOVERY_NATIVE_RECONCILE:${refused.cause?.reason ?? "unknown"}:${error instanceof Error ? error.message : "native failure"}`
+							)
+						);
+					});
+				} catch (error) {
+					transactionFailure = error;
+				} finally {
+					retirementDecisions.delete(retirementDecision);
+				}
+				let readbackFailure: unknown;
+				try {
+					await checkNativeReservations();
+					await lifetime.check();
+					const readback = await observeCreatorProtectedRecoveryRoles(prepared.roleInput);
+					if (!readback.ok) throw new RoleRefusal(readback);
+					const current = resolveCreatorProtectedRecoveryRoleObservation(readback.observation);
+					requireLaw(
+						current !== undefined &&
+							current.pending === null &&
+							sameRoleHead(current.head, prepared.roles.head) &&
+							sameFloor(current.floor.stable, prepared.roles.floor.stable),
+						"floor-stale"
+					);
+				} catch (error) {
+					readbackFailure = error;
+				}
+				if (transactionFailure !== undefined) throw transactionFailure;
+				if (readbackFailure !== undefined) throw readbackFailure;
+				await checkNativeReservations();
+				commitSnapshotImage = await readSnapshot({ objectId: input.objectId });
+				requireLaw(accounting.charge(closedRetirementBytes(commitSnapshotImage)), "proof-budget-exceeded");
+				const afterScopes = await snapshotCall(() =>
+					inventoryRead({ objectId: input.objectId }, { signal: input.signal })
+				);
+				requireLaw(
+					completeSnapshotRecoveryInventoryIsPresent(afterScopes, commitSnapshotImage, witnesses.floor.stable) &&
+						afterScopes.scopes.every((row) =>
+							turnover.protectedKeys.has(
+								JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+							)
+						),
+					"snapshot-invalid"
+				);
+			} else if (prepared.unchangedSnapshotCandidate !== undefined) {
+				verifyCreatorClosedUnchangedSnapshotReadback({
+					basis: prepared.unchangedSnapshotCandidate,
+					snapshot: freshSnapshot!,
+					inventory: freshInventory!,
+					accounting,
+				});
+			}
+
+			lifetime.enrollCurrentJournalObservation?.(freshJournal!);
+			const acquireIssuance = lifetime.captureIssuanceRetirementOwner();
+			await checkNativeReservations();
+			await lifetime.check();
+			finalSource = Object.freeze({
+				...prepared.retirementDraft,
+				snapshots: Object.freeze(
+					commitSnapshotImage.image.scopes.map((row) =>
+						Object.freeze({ scope: row.scope, incarnation: row.incarnation })
+					)
+				),
+				snapshotImage: commitSnapshotImage,
+				signingOwners: signingOwners!,
+				acquireIssuance,
+			});
+		}
+	} catch (error) {
+		primary = error;
+	} finally {
+		const releases = await Promise.allSettled([
+			...(depRead === undefined ? [] : [depRead.release()]),
+			lifetime.release(),
+		]);
+		const exclusionsReleased = await Promise.allSettled([
+			...(snapshotExclusion === undefined ? [] : [snapshotExclusion.release()]),
+			...nativeReservations.map((reservation) => reservation.release()),
+			...(ownedHeaderHold === undefined ? [] : [ownedHeaderHold.release()]),
+		]);
+		const failures = [...releases, ...exclusionsReleased].flatMap((result) =>
+			result.status === "rejected" ? [result.reason] : []
+		);
+		if (failures.length !== 0)
+			primary =
+				primary === undefined && failures.length === 1
+					? failures[0]
+					: new AggregateError(
+							[...(primary === undefined ? [] : [primary]), ...failures],
+							"speculative creator snapshot reconciliation cleanup failed"
+						);
+	}
+	if (primary !== undefined) throw primary;
+	if (abortReason !== undefined || finalSource === undefined) return emitAbort(abortReason ?? "unavailable");
+	try {
+		const freshSummaryRequired = await installClosedRetirementSourceInRoom(
+			finalSource,
+			acknowledgeCompletedJournalDrain,
+			drainSuppressedJournalPrefixes
+		);
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "recovery-pool-lull-speculative-commit", epoch: currentTrust.currentEpoch });
+		} catch {
+			/* Observation cannot alter maintenance. */
+		}
+		return Object.freeze({ kind: "committed", freshSummaryRequired });
+	} catch (error) {
+		if (!(error instanceof ClosedJournalReconstructionDeclined)) throw error;
+		declinedClosedJournalReconstructions.set(input.liveJournalStore, error.identity);
+		return Object.freeze({ kind: "committed", freshSummaryRequired: true });
+	}
+}
+
 export function createCreatorSnapshotRecoveryMaintenanceJob(
 	value: CreatorClosedRollbackDataInput, currentTrust?: CurrentAnchorTrust
 ) {
@@ -26346,7 +27735,7 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 		snapshotStore: input.snapshotStore, liveJournalStore: input.liveJournalStore,
 		...(input.signal === undefined ? {} : {signal: input.signal})});
 	const ownedMaintenance = Object.freeze({input, parsing: createCreatorClosedAcquisitionSyntax()});
-	let released = false, pending: Promise<"complete" | "fresh-summary-required"> | undefined,
+	let released = false, pending: Promise<unknown> | undefined,
 		releaseTask: Promise<void> | undefined;
 	return Object.freeze({
 		reconcile(closeHold?: CreatorSnapshotRecoveryCloseHold, acknowledgeCompletedJournalDrain = false,
@@ -26359,6 +27748,38 @@ export function createCreatorSnapshotRecoveryMaintenanceJob(
 					// remains available; the fresh pass retains all original checks.
 					return (await reconcileSnapshotRecoveryRoles(fixedValue, closeHold, acknowledgeCompletedJournalDrain,
 						requireClosedWorkflowCompletion, currentTrust, ownedMaintenance, true)) ? "fresh-summary-required" : "complete";
+				} catch (error) { throwCreatorSnapshotRecoveryFailure(error); }
+			});
+			pending = task;
+			void task.then(() => {if (pending === task) pending = undefined;}, () => {if (pending === task) pending = undefined;});
+			return task;
+		},
+		prepareSpeculative(speculativeHold: CreatorSnapshotRecoveryCloseHold): Promise<CreatorSpeculativeRecoveryPass | undefined> {
+			if (released || pending !== undefined || currentTrust === undefined)
+				return Promise.resolve(undefined);
+			const task = Promise.resolve().then(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> =>
+				prepareSpeculativeSnapshotRecoveryRoles(fixedValue, speculativeHold, currentTrust, ownedMaintenance)
+			);
+			pending = task;
+			void task.then(() => {if (pending === task) pending = undefined;}, () => {if (pending === task) pending = undefined;});
+			return task;
+		},
+		commitSpeculative(prepared: CreatorSpeculativeRecoveryPass, closeHold: CreatorSnapshotRecoveryCloseHold,
+			acknowledgeCompletedJournalDrain = false): Promise<
+			Readonly<{ kind: "committed"; outcome: "complete" | "fresh-summary-required" }> | Readonly<{ kind: "aborted"; reason: string }>
+		> {
+			if (released || pending !== undefined) return Promise.reject(new TypeError("creator recovery maintenance job is released or busy"));
+			const task = Promise.resolve().then(async () => {
+				try {
+					const result = await commitSpeculativeSnapshotRecoveryRoles(prepared, closeHold, acknowledgeCompletedJournalDrain, true);
+					return result.kind === "aborted"
+						? result
+						: Object.freeze({
+								kind: "committed" as const,
+								outcome: (result.freshSummaryRequired ? "fresh-summary-required" : "complete") as
+									| "complete"
+									| "fresh-summary-required",
+							});
 				} catch (error) { throwCreatorSnapshotRecoveryFailure(error); }
 			});
 			pending = task;

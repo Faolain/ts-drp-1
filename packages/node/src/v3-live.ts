@@ -211,7 +211,7 @@ import {
 } from "./creator-close.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
-import { createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
+import { createWorkCheckpoint, yieldForegroundToHost, yieldToHost } from "./internal/cooperative-work.js";
 import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import { encodeCreatorCloseMembership, openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses } from "./internal/creator-close-membership.js";
@@ -9054,8 +9054,9 @@ async function authenticateV3Ingress(
 	};
 	try {
 		// The existing FIFO owns only captured input here. Start the native and
-		// admission work in a host turn, then recheck the original live owner.
-		await yieldToHost();
+		// admission work in a foreground host turn (never inheriting an ambient
+		// background lane), then recheck the original live owner.
+		await yieldForegroundToHost();
 		if (traced !== undefined) {
 			traced.yielded = moveTraceOpen();
 			tracedIngressRefusal = undefined;
@@ -14713,7 +14714,7 @@ async function sealCreatorRecoveryDependencies(
 	required = false,
 	activeSource?: ClassifiedRebaseRow | readonly ClassifiedRebaseRow[],
 	closePlane: V3PlaneHandle = registration.handle,
-	observation?: "issuance-preview" | "received-replacement" | "received-append",
+	observation?: "issuance-preview" | "received-replacement" | "received-append" | "speculative-prepare",
 	received?: Readonly<{ signing: CreatorSigningRecoveryOwner; completeRetirement(observation: object): Promise<void> }>,
 	ownedIssueCustody?: LocalReplacementCustody,
 	ownedReceivedAppend?: ReceivedAppendFacts,
@@ -14721,8 +14722,13 @@ async function sealCreatorRecoveryDependencies(
 ): Promise<CreatorSnapshotRecoveryCloseHold | undefined> {
 	// Observational presign capture shares the original census/held owners but
 	// can never authorize retirement of the unsigned prospective operation.
+	const speculativePrepare = observation === "speculative-prepare";
 	const activeObservation =
-		activeSource !== undefined || observation === "issuance-preview" || observation === "received-replacement" || observation === "received-append";
+		activeSource !== undefined ||
+		observation === "issuance-preview" ||
+		observation === "received-replacement" ||
+		observation === "received-append" ||
+		speculativePrepare;
 	const drainingReceived = (observation === "received-replacement" || observation === "received-append") && registration.drainingPendingIngress;
 	// Only the entered terminal capability may obtain its original presign
 	// maintenance observation while the ordinary-issue barrier is held. This
@@ -14738,10 +14744,33 @@ async function sealCreatorRecoveryDependencies(
 	};
 	if (quiescentBoundary !== undefined && (activeObservation || received !== undefined || !quiescentBoundary.available()))
 		return unavailable();
+	if (
+		speculativePrepare &&
+		(registration.receiveOnly ||
+			registration.mode !== "genesis-active" ||
+			registration.blueprintClosing ||
+			registration.blueprintFolded ||
+			registration.operationAdmissionHalted ||
+			registration.terminalTransitionQueued ||
+			registration.terminalPublicationEntered ||
+			registration.terminalBarrier !== undefined ||
+			registration.receivedTransition === true ||
+			registration.pendingIngress.size !== 0 ||
+			registration.pendingIngressBytes !== 0 ||
+			(registration.rebaseSnapshot !== undefined && registration.rebaseSnapshot.length !== 0) ||
+			registration.rebaseCursor !== undefined ||
+			registration.drainingPendingIngress ||
+			registration.retainedBootstrapHold ||
+			registration.currentReplacementCustody !== undefined ||
+			preparedMigrationTargetFloors.has(registration))
+	)
+		return unavailable();
 	const runtime = captureCreatorRecoveryRuntime(registration, activeObservation, drainingReceived, terminalIssuanceObservation,
 		quiescentBoundary?.available);
 	const { graphVersion, index, pendingIngress, pendingIngressBytes, pendingCurrent, currentTrust,
 		nativeBranchSource, migrationSource, sourceTrust, sourceBound, rebaseSnapshot, rebaseCursor } = runtime;
+	if (speculativePrepare && (!sourceBound || nativeBranchSource !== undefined || migrationSource !== undefined))
+		return unavailable();
 	const live = (): boolean => runtime.live(received !== undefined);
 	if (!live()) {
 		stage = `live:${Number(currentRegistration(registration))}:${Number(registration.blueprintFolded)}:${Number(registration.blueprintClosing)}:${registration.terminalState}:${registration.pendingIngress.size}:${registration.pendingIngressBytes}:${Number(registration.drainingPendingIngress)}:${Number(registration.retainedBootstrapHold)}:${Number(registration.displacedSource !== undefined)}:${Number(registration.rebaseSnapshot !== undefined)}:${Number(registration.rebaseCursor !== undefined)}`;
@@ -14766,7 +14795,7 @@ async function sealCreatorRecoveryDependencies(
 		sourceBound,
 		live,
 		replay,
-		...(activeObservation || runtime.custodyOnlyRebase
+		...((activeObservation && !speculativePrepare) || runtime.custodyOnlyRebase
 			? {
 					active: {
 						registration,
@@ -27426,6 +27455,8 @@ function creatorCloseRegistration(
 			options?: Parameters<V3CreatorCloseRegistration["runOrdinaryReadinessMaintenance"]>[2]
 		) =>
 			runCreatorOrdinaryReadinessMaintenance(registration, closePlane, snapshots, consume, options),
+		sealSpeculativeRecoveryDependencies: (): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
+			sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare"),
 		sealOrdinaryIssuanceMaintenanceRuntime: (receipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined> =>
 			Promise.resolve(sealCreatorOrdinaryIssuanceRuntime(registration, closePlane, receipt)),
 		readOrdinaryRuntimeCapacityWidths: (input: CreatorOrdinaryRuntimeCapacityWidthInput) =>

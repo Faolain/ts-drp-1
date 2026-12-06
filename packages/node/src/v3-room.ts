@@ -12714,17 +12714,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							return Object.freeze({ kind: "deferred" as const, reason: "busy" as const });
 						await rebasePromise;
 						await migrationCompletionBarrier;
-						// Decision row 118, amended: the barrier holds local moves for a lull step only. It holds from
-						// the lull's start through its first step; the lull opens it once a step has released its
-						// boundary and holds it again right before it requests the next one, joining the moves it let
-						// through, so no move runs inside a step and none waits behind a later one.
-						let open!: () => void;
-						let barrier = new Promise<void>((resolve) => { open = resolve; });
-						poolMaintenanceBarrier = barrier;
-						let held = true;
+						// Decision row 118, amended & Vertical Slice G (speculative lull prepare/commit):
+						// the barrier holds local moves only during a held lull step's commit/fallback
+						// boundary, never during unheld speculative preparation or between steps.
+						let open: (() => void) | undefined;
+						let barrier: Promise<void> | undefined;
+						let held = false;
 						// Measurement: the lull, and each interval it held the creator's new local moves.
 						const traceBarrier = activeMoveTrace === undefined ? undefined : performance.now();
-						let traceHeldFrom = traceBarrier;
+						let traceHeldFrom: number | undefined;
 						let traceKind = "thrown";
 						const traceHold = (): void => {
 							if (traceHeldFrom !== undefined)
@@ -12737,7 +12735,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							held = false;
 							traceHold();
 							if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
-							open();
+							open?.();
+							open = undefined;
+							barrier = undefined;
 						};
 						const holdLocalIssues = async (): Promise<void> => {
 							if (!held) {
@@ -12749,7 +12749,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							await drainPendingIssues();
 						};
 						try {
-							await drainPendingIssues();
 							assertSessionOpen();
 							const plane = activeHandle;
 							if (plane === undefined) return Object.freeze({kind: "deferred", reason: "unsupported"});
