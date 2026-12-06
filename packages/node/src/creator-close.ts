@@ -5494,10 +5494,11 @@ export async function bindCreatorLiveClose(
 						// syntax and signed facts are kept between steps (G10). A resume run (the close's
 						// own resume rule, or a halted admission's recovery request) stays one boundary.
 						const splitSteps = !resumeOwed;
+						const roomRetentionHost = v3RoomRetentionOpener(registration.store) !== undefined;
 						let ledgerPending =
 							input.promotionContext !== undefined &&
 							!resumeOwed &&
-							v3RoomRetentionOpener(registration.store) !== undefined;
+							roomRetentionHost;
 						let passes: CreatorBoundedRecoveryMaintenancePasses | undefined;
 						let interrupted = false;
 						let preparedPass: CreatorSpeculativeRecoveryPass | undefined;
@@ -5739,10 +5740,11 @@ export async function bindCreatorLiveClose(
 								}
 								// Speculatively prepare this pass completely outside the local-issue hold and
 								// plane closing boundary (zero writes, zero native read reservations). Skip
-								// speculative preparation when a close is already waiting (yieldTo).
+								// speculative preparation on room-retention hosts (which run room-retention
+								// passes directly inside the held boundary) or when a close is waiting (yieldTo).
 								preparedPass = undefined;
 								stepBoundaryAlreadyAnnounced = false;
-								if (splitSteps && !ledgerPending && yieldTo?.() !== true && registration.sealSpeculativeRecoveryDependencies !== undefined) {
+								if (splitSteps && !roomRetentionHost && !ledgerPending && yieldTo?.() !== true && registration.sealSpeculativeRecoveryDependencies !== undefined) {
 									await Promise.allSettled([...maintenanceJobs]);
 									await yieldToHost();
 									if (!available()) throw new TypeError("creator pool maintenance admission was revoked");

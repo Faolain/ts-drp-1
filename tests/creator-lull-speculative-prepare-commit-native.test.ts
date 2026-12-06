@@ -1,9 +1,14 @@
 import { afterEach, expect, it } from "vitest";
 
-import { installMoveTraceSink, type MoveTraceSpan } from "../packages/node/src/internal/move-trace.js";
 import { closeLongRooms, runLongRoom } from "./fixtures/canvas-chat-lull/node-long-room.js";
 import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { creatorRetirementControl, gridRoom, lullRollover, type LullRecord } from "./fixtures/track-s/first-lull-reopen.js";
+import {
+	creatorRetirementControl,
+	gridRoom,
+	type LullRecord,
+	lullRollover,
+} from "./fixtures/track-s/first-lull-reopen.js";
+import { installMoveTraceSink, type MoveTraceSpan } from "../packages/node/src/internal/move-trace.js";
 
 // Vertical Slice G (Track 3b — Row 286 Option 1, Slice 1): Speculative Lull Prepare Outside Hold
 // + Exact-Revision Commit Inside Hold (`packages/node/formal/maintenance-speculative-prepare-commit.qnt`).

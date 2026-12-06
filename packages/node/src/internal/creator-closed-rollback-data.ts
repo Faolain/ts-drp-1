@@ -26918,7 +26918,6 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		return undefined;
 	};
 	const input = ownedMaintenance.input;
-	if (v3RoomRetentionOpener(input.store) !== undefined) return decline("room-retention-host");
 	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
 		left.objectId === right.objectId &&
 		left.epoch === right.epoch &&
@@ -26928,6 +26927,10 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		liveJournalStore: input.liveJournalStore,
 		currentTrust,
 	});
+	if (v3RoomRetentionOpener(input.store) !== undefined) {
+		await lifetime?.release().catch(() => undefined);
+		return decline("room-retention-host");
+	}
 	if (lifetime === undefined || lifetime.canDetachNativePreparation !== true) {
 		await lifetime?.release().catch(() => undefined);
 		return decline(lifetime === undefined ? "lifetime-unavailable" : "cannot-detach");
