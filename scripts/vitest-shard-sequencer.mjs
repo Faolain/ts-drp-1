@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Plain ESM read by Node and the Vitest config; JSDoc carries the types. */
 /**
  * The Test Packages workflow runs the root suite as a matrix of shards (`TEST_SHARD=<index>/<count>`), each on its
  * own runner with a 10-minute limit. Vitest's built-in shard cuts the file list into equal counts by path hash, so one
@@ -5,12 +6,14 @@
  * sequencer packs files into shards by their measured duration instead (longest first, each into the lightest
  * shard), and runs each shard's files longest first so a long file never starts last.
  *
- * `longFiles` in the weights table are files holding a single test longer than any 10-minute shard can fit. A shard
- * leaves them out and the Long Tests workflow (.github/workflows/long-tests.yml) runs each of them on its own runner,
+ * `longFiles` in the weights table are files holding a single test longer than any 10-minute shard can fit, or a suite
+ * whose tests share one reference run in module state (it cannot be split into part files unchanged). A shard leaves
+ * them out and the Long Tests workflow (.github/workflows/long-tests.yml) runs each of them on its own runner,
  * so the sharded runs and the long-test runs together cover exactly the files of one unsharded run.
  *
  * Every other file lands in exactly one shard: the weights only decide which. A file missing from the table (new or
- * renamed) weighs the table's median, so it runs too. Refresh the table from the JSON reports of a complete run
+ * renamed) weighs the table's median, so it runs too. Every file also weighs a fixed second for its import and collection,
+ * which its JSON report time leaves out, so the many sub-second files spread over the shards instead of piling into one. Refresh the table from the JSON reports of a complete run
  * (one unsharded run, or every shard of one sharded run):
  * `node scripts/vitest-shard-sequencer.mjs weights <checkout-root-of-that-run> <vitest-json-report>...`.
  * `node scripts/vitest-shard-sequencer.mjs long-files` prints the long files as a JSON array (the workflow matrix).
@@ -21,6 +24,8 @@ import { pathToFileURL } from "node:url";
 
 const repositoryRoot = join(import.meta.dirname, "..");
 const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
+/** Seconds of import and collection per file, on top of its measured run time. */
+const FILE_OVERHEAD_SECONDS = 1;
 
 /**
  * Reads the weights table.
@@ -78,23 +83,23 @@ export class DurationShardSequencer {
 	/**
 	 * Weighs one test file.
 	 * @param specification - Vitest test specification.
-	 * @returns Its stable key (project and repository-relative path) and measured or median seconds.
+	 * @returns Its stable key (project and repository-relative path) and measured or median seconds plus the per-file overhead.
 	 */
 	#weigh(specification) {
 		const path = repositoryPath(specification.moduleId);
 		return {
 			specification,
 			key: `${specification.project.name}:${path}`,
-			weight: this.#weights.table[path] ?? this.#weights.median,
+			weight: (this.#weights.table[path] ?? this.#weights.median) + FILE_OVERHEAD_SECONDS,
 		};
 	}
 
 	/**
 	 * Selects this shard's files from a duration-balanced packing of every file except the long files.
 	 * @param files - Every test file of one pool.
-	 * @returns The files of shard `config.shard.index`.
+	 * @returns A promise of the files of shard `config.shard.index`.
 	 */
-	async shard(files) {
+	shard(files) {
 		const { index, count } = this.ctx.config.shard;
 		const sharded = files.filter((file) => !this.#weights.longFiles.has(repositoryPath(file.moduleId)));
 		const bins = packByWeight(
@@ -103,19 +108,21 @@ export class DurationShardSequencer {
 			this.#loads
 		);
 		this.#loads = bins.map((bin) => bin.load);
-		return bins[index - 1].items.map((item) => item.specification);
+		return Promise.resolve(bins[index - 1].items.map((item) => item.specification));
 	}
 
 	/**
 	 * Orders files longest first.
 	 * @param files - The files to run.
-	 * @returns The files, heaviest first, ties by key.
+	 * @returns A promise of the files, heaviest first, ties by key.
 	 */
-	async sort(files) {
-		return packByWeight(
-			files.map((file) => this.#weigh(file)),
-			1
-		)[0].items.map((item) => item.specification);
+	sort(files) {
+		return Promise.resolve(
+			packByWeight(
+				files.map((file) => this.#weigh(file)),
+				1
+			)[0].items.map((item) => item.specification)
+		);
 	}
 }
 

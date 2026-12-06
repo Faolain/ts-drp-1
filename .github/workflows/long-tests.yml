@@ -1,8 +1,9 @@
 name: Long Tests
-# Files holding a single test longer than any 10-minute Test Packages shard can fit
-# (scripts/vitest-shard-weights.json `longFiles`). The Test Packages shards leave exactly these files out, so the
-# shards and this workflow together run the whole root suite. Each file gets its own runner; the limit is sized for
-# the longest of them (about 20 minutes on a runner) with room to spare.
+# The long-test files (scripts/vitest-shard-weights.json `longFiles`): files holding a single test longer than a
+# 10-minute Test Packages shard can fit, and suites whose tests share one reference run in module state, so they
+# cannot be split into part files without changing the tests. The Test Packages shards leave exactly these files
+# out, so the shards and this workflow together run the whole root suite. Each file gets its own runner; the limit
+# is sized for the longest of them with room to spare.
 on:
   push:
     branches: [main]
