@@ -48,14 +48,19 @@ import {
 } from "@ts-drp/issuance-store";
 import {
 	bindDurableIssuancePruningMaintenance,
+	bindDurableIssuanceSequenceBlocks,
 	captureIssuanceNativeSignInput,
 	durableIssuanceLineageConsumed,
 	durableIssuanceLineagesEqual,
 	durableIssuancePruningMaintenanceForStore,
+	durableIssuanceSequenceBlocksForStore,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuanceRetirementControl,
 	encodeIssuanceRetirementControl,
 	ISSUANCE_RETIREMENT_LIMITS,
+	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+	SEQUENCE_BLOCK_DEFAULT_SIZE,
+	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
 	type IssuanceRetirementRows,
 	type IssuanceUnsignedContinuationJob,
 	issuanceUnsignedContinuationWidths,
@@ -143,7 +148,9 @@ import parameterRegistry from "@ts-drp/protocol-v3/registry/registry-v1.json" wi
 import {
 	ROOM_APPLICATION_STATE_DEFAULT_BYTES,
 	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
 	roomApplicationStateLimit,
+	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import {
@@ -1355,6 +1362,7 @@ interface PreparedV3LivePayload {
 
 interface AcceptedParameters {
 	readonly authorShareMultiplier: number;
+	readonly authorSequenceBlocks: boolean;
 	readonly maxDependencies: number;
 	readonly maxEpochBytes: number;
 	readonly maxEpochVertices: number;
@@ -1752,15 +1760,18 @@ function acceptedParameterDigest(bytes: Uint8Array, expectedDigest: string): Acc
 		const reencoded = encodeCanonical(snapshot);
 		if (!sameBytes(reencoded, bytes)) return undefined;
 		const digest = bytesToLowerHex(hashDomain(PARAMETER_SCHEMA.domain, reencoded));
-		// The supported profile is judged on the registry fields; the room's own limit (the registered
-		// extension, absent in every room before the setting) is judged by its owner.
+		// The supported profile is judged on the registry fields; registered extensions
+		// (`maxApplicationStateBytes`, `authorSequenceBlocks`) are judged by their owner.
 		const maxApplicationStateBytes = roomApplicationStateLimit(snapshot);
+		const authorSequenceBlocks = roomAuthorSequenceBlocksEnabled(snapshot);
 		const profile = ObjectCreate(null) as Record<string, unknown>;
 		for (const key of ReflectOwnKeys(snapshot) as string[])
-			if (key !== ROOM_APPLICATION_STATE_LIMIT_PARAMETER) profile[key] = snapshot[key];
+			if (key !== ROOM_APPLICATION_STATE_LIMIT_PARAMETER && key !== ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER)
+				profile[key] = snapshot[key];
 		const profileDigest = bytesToLowerHex(hashDomain(PARAMETER_SCHEMA.domain, encodeCanonical(profile)));
 		if (
 			maxApplicationStateBytes === undefined ||
+			authorSequenceBlocks === undefined ||
 			digest !== expectedDigest ||
 			(profileDigest !== SUPPORTED_PARAMETER_PROFILE.parametersDigest &&
 				profileDigest !== SUPPORTED_PARAMETER_PROFILE.legacyParametersDigest)
@@ -1793,6 +1804,7 @@ function acceptedParameterDigest(bytes: Uint8Array, expectedDigest: string): Acc
 			NumberIsSafeInteger(snapshotChunkBytes)
 			? ObjectFreeze({
 					authorShareMultiplier,
+					authorSequenceBlocks,
 					maxDependencies,
 					maxEpochBytes,
 					maxEpochVertices,
@@ -3304,6 +3316,23 @@ type V3RetainedReplayReadPhase =
 
 interface V3PlaneRegistration {
 	readonly receiveOnly: boolean;
+	/** SB4 (Owner #35): host-local write-behind actions, active ONLY when room parameter authorSequenceBlocks === 1. */
+	writeBehindActions?: ReadonlySet<string>;
+	writeBehindBlockCursor?: number;
+	writeBehindBlockEnd?: number;
+	writeBehindUnsaved?: Array<
+		Readonly<{
+			readonly author: string;
+			readonly authorSequence: number;
+			readonly commit: DurableIssueCommit;
+			readonly scope: DurableIssueScope;
+			readonly vertexDigest: string;
+		}>
+	>;
+	writeBehindPublishedDigests?: Set<string>;
+	writeBehindIdleTimer?: ReturnType<typeof setTimeout>;
+	writeBehindMaxAgeTimer?: ReturnType<typeof setTimeout>;
+	writeBehindFlushInFlight?: Promise<void>;
 	/** Track 51 (f): the exact copies (preimage digest and signature) whose authentication this plane
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
@@ -7743,6 +7772,7 @@ function aliasCreatorSuccessorHandle(rawHandle: object, wrapper: object): boolea
 }
 
 function deactivateRegistration(registration: V3PlaneRegistration): boolean {
+	clearWriteBehindTimers(registration);
 	registration.active = false;
 	registration.vertexFacts.release();
 	registration.roomRetentionLedger?.release();
@@ -16407,6 +16437,10 @@ function creatorFilteredIssuanceStore(
 	if (maintenance !== undefined && !bindDurableIssuancePruningMaintenance(filtered, maintenance)) {
 		throw new TypeError("filtered issuance maintenance was already bound");
 	}
+	const sequenceBlocks = durableIssuanceSequenceBlocksForStore(issuanceStore);
+	if (sequenceBlocks !== undefined) {
+		bindDurableIssuanceSequenceBlocks(filtered, sequenceBlocks);
+	}
 	if (historicalIssuance !== undefined) historicalIssuance.filteredIssuanceStore = filtered;
 	return filtered;
 }
@@ -18269,6 +18303,187 @@ async function localSnapshotAdmissionFailure(
 	return undefined;
 }
 
+const WRITE_BEHIND_IDLE_FLUSH_MS = 10 as const;
+const WRITE_BEHIND_MAX_AGE_FLUSH_MS = 1_000 as const;
+
+function clearWriteBehindTimers(registration: V3PlaneRegistration): void {
+	if (registration.writeBehindIdleTimer !== undefined) {
+		clearTimeout(registration.writeBehindIdleTimer);
+		registration.writeBehindIdleTimer = undefined;
+	}
+	if (registration.writeBehindMaxAgeTimer !== undefined) {
+		clearTimeout(registration.writeBehindMaxAgeTimer);
+		registration.writeBehindMaxAgeTimer = undefined;
+	}
+}
+
+async function appendWriteBehindJournalRows(
+	registration: V3PlaneRegistration,
+	rows: readonly Readonly<{ readonly author: string; readonly authorSequence: number; readonly vertexDigest: string }>[]
+): Promise<
+	Readonly<{
+		readonly rows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+		readonly nativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+	}>
+> {
+	const scope = liveJournalScope(registration.payload);
+	const appendBatch = registration.liveJournalStore.appendAcceptedLocalBatch;
+	if (typeof appendBatch === "function") {
+		const res = await appendBatch({ rows, scope });
+		if (!res.ok || res.rows.length !== rows.length) {
+			throw new TypeError(`v3 write-behind journal batch append failed: ${res.ok ? "length-mismatch" : res.kind}`);
+		}
+		return ObjectFreeze({ nativeImage: res.nativeImage, rows: res.rows });
+	}
+	const out: Array<Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>> = [];
+	for (const row of rows) {
+		const res = await registration.liveJournalStore.appendAccepted({
+			author: row.author,
+			authorSequence: row.authorSequence,
+			scope,
+			sourceKind: "local-issued",
+			vertexDigest: row.vertexDigest,
+		});
+		if (!res.ok) throw new TypeError(`v3 write-behind journal append failed: ${res.kind}`);
+		out.push(ObjectFreeze({ journalSequence: res.journalSequence, vertexDigest: res.vertexDigest }));
+	}
+	return ObjectFreeze({ rows: ObjectFreeze(out) });
+}
+
+async function flushWriteBehindPrefix(registration: V3PlaneRegistration): Promise<void> {
+	for (;;) {
+		if (registration.writeBehindFlushInFlight !== undefined) {
+			await registration.writeBehindFlushInFlight;
+			if ((registration.writeBehindUnsaved?.length ?? 0) === 0) return;
+			continue;
+		}
+		const unsaved = registration.writeBehindUnsaved;
+		if (unsaved === undefined || unsaved.length === 0) {
+			clearWriteBehindTimers(registration);
+			return;
+		}
+		const sequenceBlocks = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+		if (sequenceBlocks === undefined) return;
+		const run = (async (): Promise<void> => {
+			clearWriteBehindTimers(registration);
+			while (unsaved.length > 0) {
+				const chunk = unsaved.splice(0, SEQUENCE_BLOCK_MAX_UNSAVED_ROWS);
+				try {
+					await sequenceBlocks.flushIssued({
+						commits: chunk.map((entry) => entry.commit),
+						publishState: "published",
+						scope: registration.issuanceScope,
+					});
+					await appendWriteBehindJournalRows(
+						registration,
+						chunk.map((entry) =>
+							ObjectFreeze({
+								author: entry.author,
+								authorSequence: entry.authorSequence,
+								vertexDigest: entry.vertexDigest,
+							})
+						)
+					);
+					ordinaryRuntimeCapacityGeometry.delete(registration);
+				} catch (error) {
+					unsaved.unshift(...chunk);
+					registration.operationAdmissionHalted = true;
+					throw error;
+				}
+			}
+		})();
+		registration.writeBehindFlushInFlight = run;
+		try {
+			await run;
+		} finally {
+			if (registration.writeBehindFlushInFlight === run) registration.writeBehindFlushInFlight = undefined;
+		}
+		if ((registration.writeBehindUnsaved?.length ?? 0) === 0) return;
+	}
+}
+
+function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
+	if (!registration.active || (registration.writeBehindUnsaved?.length ?? 0) === 0) return;
+	if (registration.writeBehindIdleTimer !== undefined) {
+		clearTimeout(registration.writeBehindIdleTimer);
+	}
+	const trigger = (): void => {
+		if (!registration.active) return;
+		void flushWriteBehindPrefix(registration).catch(() => undefined);
+	};
+	const idleTimer = setTimeout(trigger, WRITE_BEHIND_IDLE_FLUSH_MS);
+	if (typeof (idleTimer as { unref?: () => void }).unref === "function") {
+		(idleTimer as { unref: () => void }).unref();
+	}
+	registration.writeBehindIdleTimer = idleTimer;
+	if (registration.writeBehindMaxAgeTimer === undefined) {
+		const maxAgeTimer = setTimeout(trigger, WRITE_BEHIND_MAX_AGE_FLUSH_MS);
+		if (typeof (maxAgeTimer as { unref?: () => void }).unref === "function") {
+			(maxAgeTimer as { unref: () => void }).unref();
+		}
+		registration.writeBehindMaxAgeTimer = maxAgeTimer;
+	}
+}
+
+async function ensureActiveSequenceBlockCapacity(
+	registration: V3PlaneRegistration,
+	sequenceBlocks: NonNullable<ReturnType<typeof durableIssuanceSequenceBlocksForStore>>,
+	scope: DurableIssueScope,
+	maxUnsavedBeforeSign: number
+): Promise<void> {
+	if ((registration.writeBehindUnsaved?.length ?? 0) >= maxUnsavedBeforeSign) {
+		await flushWriteBehindPrefix(registration);
+	}
+	if (
+		registration.writeBehindBlockCursor === undefined ||
+		registration.writeBehindBlockEnd === undefined ||
+		registration.writeBehindBlockCursor >= registration.writeBehindBlockEnd
+	) {
+		await flushWriteBehindPrefix(registration);
+		const reserved = await sequenceBlocks.reserveBlock({
+			blockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
+			maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
+			scope,
+		});
+		registration.writeBehindBlockCursor = reserved.from;
+		registration.writeBehindBlockEnd = reserved.to;
+	}
+}
+
+/**
+ * Binds host-local `writeBehindOperationActions` to a live plane handle (SB4, Owner #35).
+ * Inert unless the room's authenticated parameters carry `authorSequenceBlocks === 1`.
+ * @param handle - Exact live plane handle.
+ * @param actions - Validated write-behind action names.
+ */
+export function bindV3PlaneWriteBehindPolicy(handle: V3PlaneHandle, actions: readonly string[]): void {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !registration.payload.parameters.authorSequenceBlocks || actions.length === 0) {
+		return;
+	}
+	registration.writeBehindActions = new Set(actions);
+}
+
+/**
+ * Flushes all unsaved write-behind rows on a live plane to both issuance and journal stores (SB4/SB5).
+ * @param handle - Exact live plane handle.
+ */
+export async function flushV3PlaneWriteBehind(handle: V3PlaneHandle): Promise<void> {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined) return;
+	await flushWriteBehindPrefix(registration);
+}
+
+/**
+ * Returns true (once) when `digest` was already published directly on the write-behind normal-move send path.
+ * @param handle - Exact live plane handle.
+ * @param digest - Issued vertex digest.
+ */
+export function consumeV3WriteBehindPublished(handle: V3PlaneHandle, digest: string): boolean {
+	const registration = v3HandleRegistrations.get(handle);
+	return registration?.writeBehindPublishedDigests?.delete(digest) === true;
+}
+
 async function issueOneVertex(
 	registration: V3PlaneRegistration,
 	input: CapturedLocalIssueInput,
@@ -18360,6 +18575,247 @@ async function issueOneVertex(
 	let signerResolved = false;
 	let terminalTransactionStarted = false;
 	let maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined;
+	const sequenceBlocks =
+		registration.payload.parameters.authorSequenceBlocks &&
+		registration.writeBehindActions !== undefined &&
+		registration.writeBehindActions.size > 0
+			? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
+			: undefined;
+	const isWriteBehindNormal =
+		sequenceBlocks !== undefined &&
+		!controlOperation &&
+		!requireTerminalAuthorization &&
+		planEffect === undefined &&
+		input.settlementSource === undefined &&
+		input.operations.every((entry) => {
+			const actionName = Reflect.get(entry.operation, "action");
+			return typeof actionName === "string" && registration.writeBehindActions!.has(actionName);
+		});
+	const isWriteBehindImportantInBlock =
+		sequenceBlocks !== undefined &&
+		!isWriteBehindNormal &&
+		!controlOperation &&
+		!requireTerminalAuthorization &&
+		planEffect === undefined &&
+		input.settlementSource === undefined &&
+		registration.writeBehindBlockCursor !== undefined &&
+		registration.writeBehindBlockEnd !== undefined;
+	if (isWriteBehindNormal || isWriteBehindImportantInBlock) {
+		try {
+			const maxUnsavedBeforeSign = isWriteBehindNormal
+				? SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
+				: SEQUENCE_BLOCK_MAX_UNSAVED_ROWS - 1;
+			await ensureActiveSequenceBlockCapacity(registration, sequenceBlocks!, scope, maxUnsavedBeforeSign);
+			const signViaBlock = async (
+				selectedScope: DurableIssueScope,
+				buildAndSign: DurableBuildAndSign
+			): Promise<DurableIssueCommit> =>
+				sequenceBlocks!.signFromBlock({
+					scope: selectedScope,
+					buildAndSign: async (authorSequence) => {
+						if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
+							throw new V3LocalLineageBehindFrontier(selectedScope.author, authorSequence, admittedFrontier);
+						}
+						const builtCommit = await buildAndSign(authorSequence, undefined);
+						const candidateRow = outboxRowSnapshot(
+							ObjectFreeze({ commit: builtCommit, publishState: "pending" as const }),
+							selectedScope
+						);
+						if (
+							candidateRow !== undefined &&
+							!hasGraphCapacity(registration, selectedScope.author, candidateRow.canonicalPreimageBytes.byteLength)
+						) {
+							capacityRejected = true;
+							throw new TypeError("v3 local issue graph is at capacity");
+						}
+						if (
+							candidateRow !== undefined &&
+							!stateBoundAdmits(candidateRow.canonicalPreimageBytes, selectedScope.author)
+						) {
+							stateLimitRejected = true;
+							throw new TypeError("v3 local operation would pass the room's application state limit");
+						}
+						return builtCommit;
+					},
+				});
+			const blockIssuer = createAdmissionBoundTransactionalVertexIssuer({
+				author: scope.author,
+				preparedBlueprintAdmission: registration.payload.admission,
+				publicKey: authorized,
+				signRegisteredVertexDigest: async (digest, request) => {
+					cryptoEntered = true;
+					const signature = await input.signRegisteredVertexDigest(digest, request);
+					signerResolved = true;
+					return signature;
+				},
+				transactIssue: signViaBlock,
+			});
+			const signedCommit = await blockIssuer.issue({
+				anchor: registration.payload.provenance.anchorDigest,
+				dependencies,
+				epoch: registration.payload.provenance.epoch,
+				logicalTime,
+				objectId: registration.payload.provenance.objectId,
+				operation,
+			});
+			registration.writeBehindBlockCursor = (registration.writeBehindBlockCursor ?? signedCommit.authorSequence) + 1;
+			const committedFailure: CommittedLocalFailure = (kind, detail) => {
+				registration.operationAdmissionHalted = true;
+				return localIssueFailure(kind, detail);
+			};
+			const prepared = prepareCommittedLocalVertex(
+				registration,
+				input,
+				scope,
+				signedCommit,
+				controlOperation,
+				false,
+				committedFailure
+			);
+			if ("ok" in prepared) return prepared;
+			const { row, authenticated, retained, acceptedAcl } = prepared;
+			if (isWriteBehindNormal) {
+				// Normal write-behind move (SB4): 0 storage commits on send path!
+				// Admit in memory -> send immediately -> queue background batch flush.
+				const updatedEpochBytes = nextEpochBytes(
+					registration.epochBytes,
+					authenticated.byteCharge,
+					registration.payload.parameters.maxEpochBytes
+				);
+				if (updatedEpochBytes === undefined) {
+					return committedFailure("graph-rejected", "v3 local issue graph is at capacity");
+				}
+				const appendOutcome = registration.index.append(authenticated.digest, authenticated.vertex, authenticated.byteCharge);
+				if (appendOutcome !== undefined) return committedFailure("graph-rejected", "v3 local issue graph is at capacity");
+				registration.epochBytes = updatedEpochBytes;
+				recordRetainedCheckpoint(registration);
+				retainCloseVertex(
+					registration.closeVertices,
+					registration.closeAuthors,
+					registration.authorVertexCounts,
+					authenticated,
+					registration.closeCharges,
+					false,
+					retained.value,
+					registration.vertexFacts
+				);
+				registration.graphVersion += 1;
+				if (acceptedAcl !== null && acceptedAcl !== undefined) {
+					registration.latchedOperations.set(acceptedAcl.digest, acceptedAcl);
+				}
+				if (!commitOperationReservation(reservation)) {
+					registration.operationAdmissionHalted = true;
+					return localIssueFailure("admission-rejected", "v3 local operation policy commit failed");
+				}
+				ordinaryRuntimeCapacityGeometry.delete(registration);
+				if (currentRegistration(registration)) {
+					try {
+						await registration.onAdmittedVertex(
+							ObjectFreeze({
+								vertex: authenticated.admitted,
+								exactReceivedCanonicalPreimageBytes: new Uint8ArrayConstructor(row.canonicalPreimageBytes),
+								signature: new Uint8ArrayConstructor(row.signature),
+								transportSender: registration.networkNode.peerId,
+							})
+						);
+					} catch {
+						ingressFailureLog("sink-rejected");
+					}
+				}
+				// Send immediately on the wire with 0 pre-send commits!
+				const wireData = V3Envelope.encode({
+					canonicalPreimage: new Uint8ArrayConstructor(row.canonicalPreimageBytes),
+					signature: new Uint8ArrayConstructor(row.signature),
+				}).finish();
+				const wireMessage = Message.create({
+					data: wireData,
+					objectId: registration.topic,
+					sender: registration.networkNode.peerId,
+					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+				});
+				if (currentRegistration(registration)) {
+					await registration.networkNode.publishMessage(registration.topic, wireMessage);
+				}
+				registration.writeBehindUnsaved ??= [];
+				registration.writeBehindUnsaved.push(
+					ObjectFreeze({
+						author: scope.author,
+						authorSequence: row.authorSequence,
+						commit: signedCommit,
+						scope,
+						vertexDigest: authenticated.digest,
+					})
+				);
+				registration.writeBehindPublishedDigests ??= new Set();
+				registration.writeBehindPublishedDigests.add(authenticated.digest);
+				scheduleWriteBehindFlush(registration);
+				return localIssueSuccess(row.authorSequence, authenticated.digest);
+			}
+			// Important action inside active block (SB4): flush ALL unsaved normal prefix + commit own row
+			// atomically in 1 issuance txn + 1 journal txn BEFORE sending (`importantDurable` + `importantPrefix`).
+			clearWriteBehindTimers(registration);
+			const prefixRows = registration.writeBehindUnsaved?.splice(0) ?? [];
+			const allCommits = [...prefixRows.map((entry) => entry.commit), signedCommit];
+			const allJournalRows = [
+				...prefixRows.map((entry) =>
+					ObjectFreeze({
+						author: entry.author,
+						authorSequence: entry.authorSequence,
+						vertexDigest: entry.vertexDigest,
+					})
+				),
+				ObjectFreeze({
+					author: scope.author,
+					authorSequence: row.authorSequence,
+					vertexDigest: authenticated.digest,
+				}),
+			];
+			await sequenceBlocks!.flushIssued({
+				commits: allCommits,
+				publishState: "pending",
+				scope,
+			});
+			const journaled = await appendWriteBehindJournalRows(registration, allJournalRows);
+			ordinaryRuntimeCapacityGeometry.delete(registration);
+			const ownJournalRow = journaled.rows[journaled.rows.length - 1]!;
+			return finishCommittedLocalVertex(
+				registration,
+				input,
+				scope,
+				prepared,
+				ObjectFreeze({
+					journalSequence: ownJournalRow.journalSequence,
+					...(journaled.nativeImage === undefined ? {} : { nativeImage: journaled.nativeImage }),
+				}),
+				controlOperation,
+				reservation,
+				undefined,
+				committedFailure
+			);
+		} catch (error) {
+			if (capacityRejected || stateLimitRejected) {
+				releaseOperationReservation(reservation);
+			} else if (cryptoEntered) {
+				registration.operationAdmissionHalted = true;
+			} else {
+				releaseOperationReservation(reservation);
+			}
+			return capacityRejected
+				? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
+				: stateLimitRejected
+					? localIssueFailure(
+							"application-state-limit",
+							`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
+						)
+					: localIssueFailure(
+							"issuance-rejected",
+							`v3 local issue write-behind failed: ${error instanceof Error ? error.message : String(error)}`
+						);
+		}
+	}
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		await flushWriteBehindPrefix(registration);
+	}
 	try {
 		try {
 			const quotedReplacementContext =
@@ -19006,6 +19462,9 @@ async function issueReplacementBatch(
 	expectedPlanRevision: number,
 	stopBefore?: () => boolean
 ): Promise<V3ReplacementBatchResult> {
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		await flushWriteBehindPrefix(registration);
+	}
 	const unavailable = (detail: string): V3ReplacementBatchResult =>
 		ObjectFreeze({ ok: false as const, kind: "batch-unavailable" as const, detail });
 	const transactIssueBatch = registration.issuanceStore.transactIssueBatch;
@@ -19443,6 +19902,9 @@ async function issueAuthorFence(
 	registration: V3PlaneRegistration,
 	input: CapturedLocalIssueInput
 ): Promise<V3LocalIssueResult> {
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		await flushWriteBehindPrefix(registration);
+	}
 	if (settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1") {
 		return localIssueFailure("malformed-input", "v3 local issue operation is unknown");
 	}
@@ -20897,6 +21359,9 @@ async function readRebaseOutbox(
 	openProgressSources?: ReadonlySet<number>,
 	openExternalSources?: ReadonlySet<number>
 ): Promise<V3RebaseOutboxResult> {
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		await flushWriteBehindPrefix(registration);
+	}
 	const checkpoint = createWorkCheckpoint();
 	if (!currentRegistration(registration)) {
 		return ObjectFreeze({ detail: "v3 plane is not active", kind: "not-active" as const, ok: false as const });
@@ -23015,6 +23480,9 @@ function beginTerminalTransition(registration: V3PlaneRegistration): Promise<V3T
 	};
 	// eslint-disable-next-line @typescript-eslint/require-await -- queue tasks share one async result contract.
 	return enqueueRegistrationTask(registration, () => async () => {
+		if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+			await flushWriteBehindPrefix(registration);
+		}
 		if (!currentRegistration(registration) || registration.blueprintClosing || registration.blueprintFolded) {
 			releaseBarrier();
 			return ObjectFreeze({ detail: "v3 plane is not active", kind: "not-active" as const, ok: false as const });
@@ -29702,6 +30170,9 @@ export function requestV3RetainedRepair(
 export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promise<void> {
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) throw new TypeError("v3 plane deactivation owner is unavailable");
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0 || registration.writeBehindFlushInFlight !== undefined) {
+		await flushWriteBehindPrefix(registration).catch(() => undefined);
+	}
 	const revoked = !registration.active || deactivateRegistration(registration);
 	// Room shutdown joins retained/completion sends from every retired epoch on
 	// this stable topic before its host may discard the network and native stores.
@@ -29732,6 +30203,9 @@ async function readSettlementSources(
 	registration: V3PlaneRegistration,
 	settlementFrontier?: SettlementFrontierContext
 ): Promise<V3RebaseOutboxResult> {
+	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		await flushWriteBehindPrefix(registration);
+	}
 	let plan;
 	try {
 		plan = copySettlementPlan(

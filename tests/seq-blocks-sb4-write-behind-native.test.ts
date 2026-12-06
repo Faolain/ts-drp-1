@@ -316,19 +316,19 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 		// 2. Validation refusal: action not in batchableOperationActions.
 		const badActionFixture = await readinessHoldRoom({
 			writers: 0,
-			parameters: { authorSequenceBlocks: 1 } as never,
+			parameters: {},
 			wrapApplication: (zone) =>
 				Object.freeze({
 					...zone,
 					writeBehindOperationActions: Object.freeze(["installRoster"]),
 				}) as typeof zone,
 		});
-		await expect(badActionFixture.open(0)).rejects.toThrow(TypeError);
+		await expect(badActionFixture.open(0)).rejects.toThrow(/write-behind operation actions/iu);
 
 		// 3. Validation refusal: action with manual-review displacement policy.
 		const manualReviewFixture = await readinessHoldRoom({
 			writers: 0,
-			parameters: { authorSequenceBlocks: 1 } as never,
+			parameters: {},
 			wrapApplication: (zone) =>
 				Object.freeze({
 					...zone,
@@ -336,7 +336,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 					writeBehindOperationActions: Object.freeze(["placeBlock"]),
 				}) as typeof zone,
 		});
-		await expect(manualReviewFixture.open(0)).rejects.toThrow(TypeError);
+		await expect(manualReviewFixture.open(0)).rejects.toThrow(/write-behind operation actions/iu);
 		expect(required(legacyFixture.application.batchableOperationActions)).toContain("placeBlock");
 	}, 60_000);
 });

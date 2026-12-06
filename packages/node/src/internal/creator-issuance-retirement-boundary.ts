@@ -7,6 +7,7 @@ import {
 	type DurableLineage,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 } from "@ts-drp/issuance-store";
+import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
 import { CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 
 export interface CreatorIssuanceRetirementBoundaryInput {
@@ -94,7 +95,14 @@ export async function deriveCreatorIssuanceRetirementBoundary(
 		if (page.length < limit) break;
 	}
 	const firstExpected = input.priorAdmittedAuthorSequence === null ? 0 : input.priorAdmittedAuthorSequence + 1;
-	if (rows.length > input.maxEpochVertices || lineage.next !== firstExpected + rows.length) {
+	const sbState = await durableIssuanceSequenceBlocksForStore(input.issuanceStore)?.inspectSequenceBlockState(
+		input.issuanceScope
+	);
+	const effectiveEnd =
+		sbState !== undefined && sbState.activeReservation !== null && sbState.issuedThrough <= lineage.next
+			? sbState.issuedThrough
+			: lineage.next;
+	if (rows.length > input.maxEpochVertices || effectiveEnd !== firstExpected + rows.length) {
 		throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
 	}
 	let admitted = input.priorAdmittedAuthorSequence;

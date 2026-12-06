@@ -80,7 +80,10 @@ import {
 	bindV3CreatorSupersession,
 	bindV3IngressPresentation,
 	bindV3MissingDependencyRequest,
+	bindV3PlaneWriteBehindPolicy,
+	consumeV3WriteBehindPublished,
 	deactivateV3LivePlaneJoined,
+	flushV3PlaneWriteBehind,
 	prepareV3LiveGeneration,
 	prepareV3TerminalMigrationSource,
 	queryV3RetainedHashes,
@@ -776,6 +779,13 @@ export interface V3RoomApplication<Projection extends V3RoomProjectionAuthority 
 	/** Requester access only; snapshot sources and application writes remain separately authenticated. */
 	readonly snapshotReadPolicy?: "authenticated-public" | "current-writers";
 	readonly batchableOperationActions: readonly string[];
+	/**
+	 * Optional host-local opt-in (Owner #35, SB4): actions permitted to sign from reserved sequence
+	 * blocks and write behind. Must be a frozen subset of `batchableOperationActions` whose
+	 * `displacementPolicies[action]` is `"expire"`, `"rebase"`, or `"transform"` (NEVER `"manual-review"`).
+	 * Active ONLY when the room's authenticated parameters carry `authorSequenceBlocks === 1`.
+	 */
+	readonly writeBehindOperationActions?: readonly string[];
 	readonly bootstrapOperation: Readonly<Record<string, unknown>>;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly catalog: Parameters<typeof prepareV3LiveGeneration>[0]["catalog"];
@@ -3714,6 +3724,28 @@ function validateDisplacementPolicy(application: V3RoomApplication): void {
 	if (typeof application.displacedOperationIdentity !== "function") {
 		throw new TypeError("v3 room displacement authority is invalid");
 	}
+	if (application.writeBehindOperationActions !== undefined) {
+		const wb = application.writeBehindOperationActions;
+		if (!Array.isArray(wb) || !Object.isFrozen(wb)) {
+			throw new TypeError("v3 room write-behind operation actions are invalid");
+		}
+		const seen = new Set<string>();
+		for (const action of wb) {
+			if (
+				typeof action !== "string" ||
+				action.length === 0 ||
+				seen.has(action) ||
+				!application.batchableOperationActions.includes(action) ||
+				application.displacementPolicies[action] === "manual-review" ||
+				(application.displacementPolicies[action] !== "expire" &&
+					application.displacementPolicies[action] !== "rebase" &&
+					application.displacementPolicies[action] !== "transform")
+			) {
+				throw new TypeError("v3 room write-behind operation actions are invalid");
+			}
+			seen.add(action);
+		}
+	}
 }
 
 /**
@@ -6600,6 +6632,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						});
 						if (!activated.ok) throw new TypeError(`v3 room activation failed: ${activated.kind}`);
 						activeHandle = activated.handle as RoomPlaneHandle;
+						if (
+							input.application.writeBehindOperationActions !== undefined &&
+							input.application.writeBehindOperationActions.length > 0
+						) {
+							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+						}
 					} else {
 						if (roomHeadAuthority === undefined || openedRoomHeadState === undefined) {
 							return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
@@ -6713,6 +6751,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							);
 						}
 						activeHandle = reopened.handle as RoomPlaneHandle;
+						if (
+							input.application.writeBehindOperationActions !== undefined &&
+							input.application.writeBehindOperationActions.length > 0
+						) {
+							bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+						}
 						successorProjectionAuthority = successorAuthority(reopened.trust, activeHandle);
 						installSuccessorProjectionBase(activeHandle, successorProjectionAuthority);
 						await commitSuccessorProjection();
@@ -7762,7 +7806,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		else if (handBackSupersession !== undefined && handBackSupersession.head !== -1)
 			void refreshHandBackListing().catch(() => undefined);
 		try {
-			await publishAccepted();
+			if (!consumeV3WriteBehindPublished(activeHandle, issued.digest)) {
+				await publishAccepted();
+			}
 			for (const request of owned) traceMark(request.logicalTime, "published", true);
 			for (const request of owned) request.resolve(issued.digest);
 		} catch (error) {
@@ -11295,6 +11341,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			const predecessor = activeHandle;
 			try {
+				await flushV3PlaneWriteBehind(predecessor);
 				await Promise.resolve(predecessor.deactivate());
 			} catch (error) {
 				return await throwAfterReplacementCleanup(error);
@@ -11338,6 +11385,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			if (rebound !== undefined && !rebound.ok) return await failCloseRebind();
 			activeHandle = replacement;
+			if (
+				input.application.writeBehindOperationActions !== undefined &&
+				input.application.writeBehindOperationActions.length > 0
+			) {
+				bindV3PlaneWriteBehindPolicy(activeHandle, input.application.writeBehindOperationActions);
+			}
 			replacementOwned = false;
 			successorProjectionAuthority = authority;
 			creatorCloseHandle = rebound?.ok ? rebound.handle : undefined;
@@ -11985,6 +12038,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await rebasePromise;
 			await migrationCompletionBarrier;
 			await drainPendingIssues();
+			if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
 			assertSessionOpen();
 			const owner = creatorCloseHandle;
 			if (owner === undefined) throw new TypeError("creator promotion authority is unavailable");
@@ -12111,6 +12165,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			await rebasePromise;
 			await migrationCompletionBarrier;
 			await drainPendingIssues();
+			if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
 			assertSessionOpen();
 			// Current bootstrap/publication debt must join while its original
 			// plane can still publish it. Historical replay is not an ACK.
