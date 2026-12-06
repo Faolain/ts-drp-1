@@ -1,6 +1,11 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
-import { ROOM_APPLICATION_STATE_LIMIT_PARAMETER, roomApplicationStateLimit } from "@ts-drp/protocol-v3/room-parameters";
+import {
+	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	roomApplicationStateLimit,
+	roomAuthorSequenceBlocksEnabled,
+} from "@ts-drp/protocol-v3/room-parameters";
 import { parseStorageObjectId } from "@ts-drp/storage";
 
 import { LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES, LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS, LIVE_JOURNAL_DOMAINS } from "./types.js";
@@ -364,6 +369,7 @@ function validateParameters(parameters: Readonly<Record<string, unknown>>): bool
 	}
 	// The record's one registered extension (protocol-v3 room-parameters): absent, or a valid limit.
 	if (roomApplicationStateLimit(parameters) === undefined) return false;
+	if (roomAuthorSequenceBlocksEnabled(parameters) === undefined) return false;
 	for (const [key, minimum, maximum] of [
 		["maxEpochVertices", 32, 1_000_000],
 		["maxEpochBytes", 65_536, 1_073_741_824],
@@ -499,7 +505,11 @@ function validateUnsignedInstallMaterial(
 	readonly stored: Omit<LiveJournalStoredScope, "detachedAnchorSignature">;
 }> {
 	const anchor = exactDecoded(anchorBytes, ANCHOR_KEYS);
-	const parameters = exactDecoded(parametersBytes, PARAMETER_KEYS, ["authorShareMultiplier", ROOM_APPLICATION_STATE_LIMIT_PARAMETER]);
+	const parameters = exactDecoded(parametersBytes, PARAMETER_KEYS, [
+		"authorShareMultiplier",
+		ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
+		ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	]);
 	if (anchor === undefined || parameters === undefined || !validateAnchor(anchor) || !validateParameters(parameters)) {
 		return failure("noncanonical-preimage");
 	}
@@ -750,11 +760,18 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 	Readonly<{
 		scope: LiveJournalScope;
 		rows: readonly Extract<LiveJournalPendingRow, { readonly sourceKind: "local-issued" }>[];
-		expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
+		expectedNativeImage?: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 	}>
 > {
 	try {
-		const record = snapshotRecord(input, ["expectedNativeImage", "rows", "scope"]);
+		const hasExpected =
+			typeof input === "object" &&
+			input !== null &&
+			getOwnPropertyDescriptor(input, "expectedNativeImage") !== undefined;
+		const record = snapshotRecord(
+			input,
+			hasExpected ? ["expectedNativeImage", "rows", "scope"] : ["rows", "scope"]
+		);
 		if (record === undefined || !arrayIsArray(record.rows)) return failure("malformed-input");
 		const lengthDescriptor = getOwnPropertyDescriptor(record.rows, "length");
 		const length: unknown = lengthDescriptor !== undefined && "value" in lengthDescriptor ? lengthDescriptor.value : undefined;
@@ -768,16 +785,30 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 			if (descriptor === undefined || !("value" in descriptor)) return failure("malformed-input");
 			const row = snapshotRecord(descriptor.value, ["author", "authorSequence", "vertexDigest"]);
 			if (row === undefined) return failure("malformed-input");
-			const captured = captureSourceBoundJournalAppendInput({
-				author: row.author,
-				authorSequence: row.authorSequence,
-				expectedNativeImage: record.expectedNativeImage,
-				scope: record.scope,
-				sourceKind: "local-issued",
-				vertexDigest: row.vertexDigest,
-			});
-			if (!captured.ok) return captured;
-			const value = captured.value.row;
+			let value: LiveJournalPendingRow;
+			if (hasExpected) {
+				const captured = captureSourceBoundJournalAppendInput({
+					author: row.author,
+					authorSequence: row.authorSequence,
+					expectedNativeImage: record.expectedNativeImage,
+					scope: record.scope,
+					sourceKind: "local-issued",
+					vertexDigest: row.vertexDigest,
+				});
+				if (!captured.ok) return captured;
+				value = captured.value.row;
+				expectedNativeImage ??= captured.value.expectedNativeImage;
+			} else {
+				const captured = captureAppend({
+					author: row.author,
+					authorSequence: row.authorSequence,
+					scope: record.scope,
+					sourceKind: "local-issued",
+					vertexDigest: row.vertexDigest,
+				});
+				if (!captured.ok) return captured;
+				value = captured.value;
+			}
 			if (value.sourceKind !== "local-issued") return failure("malformed-input");
 			if (
 				rows.some(
@@ -788,11 +819,17 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 			)
 				return failure("malformed-input");
 			scope ??= value.scope;
-			expectedNativeImage ??= captured.value.expectedNativeImage;
 			rows.push(value);
 		}
-		if (scope === undefined || expectedNativeImage === undefined) return failure("malformed-input");
-		return objectFreeze({ ok: true, value: objectFreeze({ scope, rows: objectFreeze(rows), expectedNativeImage }) });
+		if (scope === undefined || (hasExpected && expectedNativeImage === undefined)) return failure("malformed-input");
+		return objectFreeze({
+			ok: true,
+			value: objectFreeze({
+				scope,
+				rows: objectFreeze(rows),
+				...(expectedNativeImage === undefined ? {} : { expectedNativeImage }),
+			}),
+		});
 	} catch {
 		return failure("malformed-input");
 	}

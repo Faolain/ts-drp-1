@@ -30,21 +30,34 @@
 export const ROOM_APPLICATION_STATE_DEFAULT_BYTES = 32_768 as const;
 export const ROOM_APPLICATION_STATE_CEILING_BYTES = 131_072 as const;
 export const ROOM_APPLICATION_STATE_LIMIT_PARAMETER = "maxApplicationStateBytes" as const;
+/**
+ * Room-parameter extension activating reserved author-sequence blocks (Owner #35, Track 2b SB1).
+ * Absent: off (existing rooms keep byte-identical parameters and save-then-send semantics).
+ * Present: must equal version 1; any other value fails closed, and older readers fail closed on
+ * the unknown parameter field (G25).
+ */
+export const ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER = "authorSequenceBlocks" as const;
+export const ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION = 1 as const;
 
 /**
  * Whether a parameters record field outside the registry is a registered extension with a valid value.
  * @param name - The field name.
  * @param value - The field value.
- * @returns True only for `maxApplicationStateBytes` with a safe integer in [default, ceiling].
+ * @returns True only for registered extensions (`maxApplicationStateBytes` in [default, ceiling] or `authorSequenceBlocks === 1`).
  */
 export function isRegisteredRoomParameterExtension(name: string, value: unknown): boolean {
-	return (
-		name === ROOM_APPLICATION_STATE_LIMIT_PARAMETER &&
-		typeof value === "number" &&
-		Number.isSafeInteger(value) &&
-		value >= ROOM_APPLICATION_STATE_DEFAULT_BYTES &&
-		value <= ROOM_APPLICATION_STATE_CEILING_BYTES
-	);
+	if (name === ROOM_APPLICATION_STATE_LIMIT_PARAMETER) {
+		return (
+			typeof value === "number" &&
+			Number.isSafeInteger(value) &&
+			value >= ROOM_APPLICATION_STATE_DEFAULT_BYTES &&
+			value <= ROOM_APPLICATION_STATE_CEILING_BYTES
+		);
+	}
+	if (name === ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER) {
+		return value === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION;
+	}
+	return false;
 }
 
 /**
@@ -56,4 +69,18 @@ export function roomApplicationStateLimit(parameters: Readonly<Record<string, un
 	if (!Object.hasOwn(parameters, ROOM_APPLICATION_STATE_LIMIT_PARAMETER)) return ROOM_APPLICATION_STATE_DEFAULT_BYTES;
 	const value = Object.getOwnPropertyDescriptor(parameters, ROOM_APPLICATION_STATE_LIMIT_PARAMETER)?.value;
 	return isRegisteredRoomParameterExtension(ROOM_APPLICATION_STATE_LIMIT_PARAMETER, value) ? (value as number) : undefined;
+}
+
+/**
+ * Whether the room's parameters record enables reserved author-sequence blocks.
+ * @param parameters - The decoded parameters record.
+ * @returns `false` when absent, `true` when `authorSequenceBlocks === 1`, or `undefined` when invalid.
+ */
+export function roomAuthorSequenceBlocksEnabled(parameters: Readonly<Record<string, unknown>>): boolean | undefined {
+	if (!Object.hasOwn(parameters, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER)) return false;
+	const descriptor = Object.getOwnPropertyDescriptor(parameters, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER);
+	if (descriptor === undefined || !Object.hasOwn(descriptor, "value") || descriptor.enumerable !== true) {
+		return undefined;
+	}
+	return isRegisteredRoomParameterExtension(ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER, descriptor.value) ? true : undefined;
 }

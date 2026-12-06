@@ -3,11 +3,21 @@ import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { CurrentAnchorTrust } from "../index.js";
 import { mintCreatorAnchorTrustSourceContext, resolveCreatorAnchorTrustMaterial } from "./seal-authority-custody.js";
 
-export { copyCanonicalForAdmittedView, digestReceivedVertexPreimage, openAuthorFenceOperation, vertexCanonicalBytes, verifyReceivedVertex } from "../index.js";
+export {
+	AUTHOR_GAP_ACTION,
+	copyCanonicalForAdmittedView,
+	decodeAuthorGapOperation,
+	digestReceivedVertexPreimage,
+	encodeAuthorGapOperation,
+	openAuthorFenceOperation,
+	openAuthorGapOperation,
+	vertexCanonicalBytes,
+	verifyReceivedVertex,
+} from "../index.js";
 
 export { verifyCreatorSourceExpiryReceipt } from "./creator-source-expiry.js";
 
-export type { RegisteredVertexVerification, VerifyReceivedVertexInput } from "../index.js";
+export type { AuthorGapOperation, RegisteredVertexVerification, VerifyReceivedVertexInput } from "../index.js";
 
 /** Reads the original authenticated fixed creator identity; supplied signer functions grant nothing. */
 export function resolveCreatorSettlementAuthor(trust: CurrentAnchorTrust): string | undefined {

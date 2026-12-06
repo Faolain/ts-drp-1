@@ -6,6 +6,12 @@
  */
 import { contractEntry, type RoomWorkerContract } from "./contract.js";
 import {
+	isValidEphemeralFrame,
+	prepareEphemeralPayload,
+	type RoomWorkerEphemeralFrame,
+	type RoomWorkerEphemeralPublishInput,
+} from "./ephemeral.js";
+import {
 	decodeError,
 	encodeError,
 	RoomWorkerClosed,
@@ -44,6 +50,18 @@ export interface RoomWorkerContext<Init = unknown> {
 	/** Whether the page asked for diagnostics. */
 	readonly diagnosticsEnabled: boolean;
 	diagnostic(name: string, value: unknown): void;
+	/**
+	 * Emits a delivered ephemeral frame to the page when the page has active ephemeral subscribers.
+	 * Zero-overhead no-op when unsubscribed or after close (G4).
+	 */
+	emitEphemeral(frame: RoomWorkerEphemeralFrame): void;
+	/** Whether the page currently has at least one ephemeral subscriber. */
+	readonly ephemeralSubscribed: boolean;
+}
+
+export interface RoomWorkerEphemeralHandler {
+	publish(input: RoomWorkerEphemeralPublishInput): boolean | Promise<boolean>;
+	onSubscriptionChange?(active: boolean): void;
 }
 
 export interface RoomWorkerSession {
@@ -51,6 +69,8 @@ export interface RoomWorkerSession {
 	readonly info?: unknown;
 	/** The contract's commands, by name (own properties only are ever called). */
 	readonly commands: Readonly<Record<string, (...args: never[]) => unknown>>;
+	/** Optional ephemeral channel proxy for apps exposing ephemeral traffic across the worker boundary. */
+	readonly ephemeral?: RoomWorkerEphemeralHandler;
 	/** Closes the room (it joins admitted work) and its node. */
 	close?(): void | Promise<void>;
 }
@@ -138,6 +158,7 @@ export function createRoomWorkerServer(options: RoomWorkerServerOptions): RoomWo
 	let opening = false;
 	let closing = false;
 	let closed = false;
+	let ephemeralSubscribed = false;
 	const waiting: PageMessage[] = [];
 	const streams = new Map<string, Stream>();
 	for (const name of Object.keys(app.contract.streams))
@@ -331,6 +352,26 @@ export function createRoomWorkerServer(options: RoomWorkerServerOptions): RoomWo
 			diagnostic(name: string, value: unknown): void {
 				if (diagnosticsEnabled && !closed) post({ ...header(), k: "diagnostic", name, value });
 			},
+			emitEphemeral(frame: RoomWorkerEphemeralFrame): void {
+				if (closing || closed || !ephemeralSubscribed) return;
+				if (!isValidEphemeralFrame(frame)) throw new TypeError("room worker ephemeral frame is invalid");
+				const prepared = prepareEphemeralPayload(frame.payload, false);
+				post(
+					{
+						...header(),
+						k: "eph-frame",
+						class: frame.class,
+						key: frame.key,
+						payload: prepared.payload,
+						sequence: frame.sequence,
+						sender: frame.sender,
+					},
+					prepared.transfer
+				);
+			},
+			get ephemeralSubscribed(): boolean {
+				return ephemeralSubscribed;
+			},
 		});
 	};
 
@@ -376,9 +417,54 @@ export function createRoomWorkerServer(options: RoomWorkerServerOptions): RoomWo
 		}, refuse);
 	};
 
+	const handleEphemeralPublish = (message: Extract<PageMessage, { k: "eph-pub" | "eph-send" }>): void => {
+		const refuse = (error: unknown): void => {
+			if (message.k === "eph-pub")
+				reply({ ...header(), k: "eph-pub-result", id: message.id, ok: false, error: encodeError(error, codecs()) });
+		};
+		if (closing || closed || opened === undefined) {
+			refuse(new RoomWorkerClosed());
+			return;
+		}
+		const handler = opened.ephemeral;
+		if (handler === undefined) {
+			refuse(new RoomWorkerProtocolError(`ephemeral channel is not enabled on ${app.contract.name}`));
+			return;
+		}
+		const input: RoomWorkerEphemeralPublishInput = {
+			class: message.class,
+			key: message.key,
+			payload: message.payload,
+			...(message.recipients === null ? {} : { recipients: message.recipients }),
+		};
+		let result: boolean | Promise<boolean>;
+		try {
+			result = handler.publish(input);
+		} catch (error) {
+			refuse(error);
+			return;
+		}
+		if (message.k === "eph-send") {
+			void Promise.resolve(result).catch(() => undefined);
+			return;
+		}
+		Promise.resolve(result).then((accepted) => {
+			if (closed) return;
+			reply({ ...header(), k: "eph-pub-result", id: message.id, ok: true, accepted: Boolean(accepted) });
+		}, refuse);
+	};
+
 	const close = async (): Promise<void> => {
 		if (closing) return;
 		closing = true;
+		if (ephemeralSubscribed) {
+			ephemeralSubscribed = false;
+			try {
+				opened?.ephemeral?.onSubscriptionChange?.(false);
+			} catch {
+				// Best-effort teardown before room close.
+			}
+		}
 		try {
 			await opened?.close?.();
 		} catch (error) {
@@ -465,6 +551,26 @@ export function createRoomWorkerServer(options: RoomWorkerServerOptions): RoomWo
 				return;
 			case "rtc":
 				options.rtc?.receive(message.m);
+				return;
+			case "eph-pub":
+			case "eph-send":
+				if (opening && opened === undefined && !closed) waiting.push(message);
+				else handleEphemeralPublish(message);
+				return;
+			case "eph-sub":
+				if (opening && opened === undefined && !closed) {
+					waiting.push(message);
+					return;
+				}
+				if (closing || closed) return;
+				if (ephemeralSubscribed !== message.active) {
+					ephemeralSubscribed = message.active;
+					try {
+						opened?.ephemeral?.onSubscriptionChange?.(message.active);
+					} catch {
+						// Subscription change notifications cannot terminate the worker.
+					}
+				}
 				return;
 		}
 	}

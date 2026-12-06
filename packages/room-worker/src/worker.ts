@@ -24,6 +24,7 @@ export {
 	defineRoomWorkerApp,
 	type RoomWorkerApp,
 	type RoomWorkerContext,
+	type RoomWorkerEphemeralHandler,
 	type RoomWorkerServer,
 	type RoomWorkerServerOptions,
 	type RoomWorkerSession,

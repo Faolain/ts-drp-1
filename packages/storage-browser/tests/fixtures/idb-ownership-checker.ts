@@ -21,6 +21,7 @@ const SEAL_EVIDENCE_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/seal-evid
 const SIGNING_BACKEND_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/signing-backend.ts");
 const SIGNING_RETIREMENT_OWNER = path.join(PACKAGE_DIRECTORY, "src/internal/signing-retirement.ts");
 const ROOM_HEAD_OWNER = path.join(PACKAGE_DIRECTORY, "src/room-head.ts");
+const ARCHIVE_OWNER = path.join(PACKAGE_DIRECTORY, "src/archive.ts");
 const STRICT_MUTATION_OWNERS = new Set([
 	IDB_ADAPTER_OWNER,
 	SCHEMA_IDB_OWNER,
@@ -32,6 +33,7 @@ const STRICT_MUTATION_OWNERS = new Set([
 	SIGNING_BACKEND_OWNER,
 	SIGNING_RETIREMENT_OWNER,
 	ROOM_HEAD_OWNER,
+	ARCHIVE_OWNER,
 ]);
 // Raw-IDB ownership governs production modules only (test harnesses drive
 // IndexedDB directly and are type-checked, not owner-governed). Each owner may
@@ -281,6 +283,24 @@ const DEFAULT_OWNER_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 			"get",
 			"getAllKeys",
 			"includes",
+			"objectStore",
+			"open",
+			"put",
+			"transaction",
+		]),
+	],
+	[
+		ARCHIVE_OWNER,
+		new Set([
+			"abort",
+			"add",
+			"addEventListener",
+			"bound",
+			"close",
+			"contains",
+			"createObjectStore",
+			"get",
+			"getAll",
 			"objectStore",
 			"open",
 			"put",

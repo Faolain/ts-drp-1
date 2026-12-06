@@ -2364,6 +2364,7 @@ const EQUIVOCATION_PROFILE_ID = "equivocation-digest-identity-v1";
 const EQUIVOCATION_PROOF_KIND = "drp-equivocation-proof";
 const EQUIVOCATION_PROOF_DOMAIN = "ts-drp/equivocation-proof/v1";
 export const AUTHOR_FENCE_ACTION = "$drp.author-fence.v1" as const;
+export const AUTHOR_GAP_ACTION = "$drp.author-gap.v1" as const;
 const textEncoder = new TextEncoder();
 const blueprintArtifactProfile = compileBlueprintArtifactProfile(blueprintArtifactProfileJson);
 const BLUEPRINT_ARTIFACT_DOMAIN = blueprintArtifactProfile.artifactDigestDomain;
@@ -2738,6 +2739,9 @@ function compileOperation(
 	if (name === AUTHOR_FENCE_ACTION) {
 		throw new TypeError(`blueprint operation ${AUTHOR_FENCE_ACTION} is globally reserved`);
 	}
+	if (name === AUTHOR_GAP_ACTION) {
+		throw new TypeError(`blueprint operation ${AUTHOR_GAP_ACTION} is globally reserved`);
+	}
 	if (previousOperationName !== undefined && compareCodePointStrings(previousOperationName, name) >= 0) {
 		throw new TypeError("blueprint manifest operations must have unique names in codepoint order");
 	}
@@ -2975,6 +2979,122 @@ export function openAuthorFenceOperation(
 	return operation === undefined
 		? Object.freeze({ ok: false, reason: "AUTHOR_FENCE_INVALID" })
 		: Object.freeze({ ok: true, operation });
+}
+
+export type AuthorGapOperation = Readonly<{
+	readonly action: typeof AUTHOR_GAP_ACTION;
+	readonly from: number;
+	readonly to: number;
+	readonly version: 1;
+}>;
+
+function copiedAuthorGapOperation(operation: unknown, authorSequence: unknown): AuthorGapOperation | undefined {
+	if (
+		!Number.isSafeInteger(authorSequence) ||
+		(authorSequence as number) < 0 ||
+		!isPlainRecord(operation) ||
+		Reflect.ownKeys(operation).length !== 4
+	) {
+		return undefined;
+	}
+	for (const key of ["action", "from", "to", "version"] as const) {
+		const descriptor = Object.getOwnPropertyDescriptor(operation, key);
+		if (descriptor === undefined || !Object.hasOwn(descriptor, "value") || descriptor.enumerable !== true) {
+			return undefined;
+		}
+	}
+	const from = operation.from;
+	const to = operation.to;
+	return operation.action === AUTHOR_GAP_ACTION &&
+		operation.version === 1 &&
+		Number.isSafeInteger(from) &&
+		Number.isSafeInteger(to) &&
+		(from as number) >= 0 &&
+		(from as number) < (to as number) &&
+		(to as number) <= (authorSequence as number)
+		? Object.freeze({
+				action: AUTHOR_GAP_ACTION,
+				from: from as number,
+				to: to as number,
+				version: 1 as const,
+			})
+		: undefined;
+}
+
+/**
+ * Opens the globally reserved author-gap control operation (`$drp.author-gap.v1`).
+ * Requires a non-empty abandoned range `0 <= from < to <= authorSequence` and exact closed-record shape.
+ * @param input - Outer author sequence and candidate control operation.
+ * @returns A detached exact gap operation or a fail-closed rejection.
+ */
+export function openAuthorGapOperation(
+	input: unknown
+): Readonly<
+	| { readonly ok: false; readonly reason: "AUTHOR_GAP_INVALID" }
+	| { readonly ok: true; readonly operation: AuthorGapOperation }
+> {
+	if (!isPlainRecord(input) || Reflect.ownKeys(input).length !== 2) {
+		return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+	}
+	for (const key of ["authorSequence", "operation"] as const) {
+		const descriptor = Object.getOwnPropertyDescriptor(input, key);
+		if (descriptor === undefined || !Object.hasOwn(descriptor, "value") || descriptor.enumerable !== true) {
+			return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+		}
+	}
+	const operation = copiedAuthorGapOperation(input.operation, input.authorSequence);
+	return operation === undefined
+		? Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" })
+		: Object.freeze({ ok: true, operation });
+}
+
+/**
+ * Validates and canonically encodes `$drp.author-gap.v1` at `authorSequence`.
+ * @param input - Outer author sequence and candidate control operation.
+ * @returns Exact canonical bytes of `{ action, from, to, version: 1 }`.
+ */
+export function encodeAuthorGapOperation(input: unknown): Uint8Array {
+	const opened = openAuthorGapOperation(input);
+	if (!opened.ok) {
+		throw new TypeError("invalid $drp.author-gap.v1 operation");
+	}
+	return encodeCanonical(opened.operation);
+}
+
+/**
+ * Decodes and validates exact canonical bytes of `$drp.author-gap.v1` at `authorSequence`.
+ * @param input - Outer author sequence and exact canonical operation bytes.
+ * @returns A detached exact gap operation or a fail-closed rejection.
+ */
+export function decodeAuthorGapOperation(
+	input: unknown
+): Readonly<
+	| { readonly ok: false; readonly reason: "AUTHOR_GAP_INVALID" }
+	| { readonly ok: true; readonly operation: AuthorGapOperation }
+> {
+	if (!isPlainRecord(input) || Reflect.ownKeys(input).length !== 2) {
+		return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+	}
+	for (const key of ["authorSequence", "bytes"] as const) {
+		const descriptor = Object.getOwnPropertyDescriptor(input, key);
+		if (descriptor === undefined || !Object.hasOwn(descriptor, "value") || descriptor.enumerable !== true) {
+			return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+		}
+	}
+	if (!(input.bytes instanceof intrinsicUint8Array) || input.bytes.byteLength === 0) {
+		return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+	}
+	try {
+		const copy = new intrinsicUint8Array(input.bytes);
+		const decoded = decodeCanonical(copy);
+		const operation = copiedAuthorGapOperation(decoded, input.authorSequence);
+		if (operation === undefined || compareBytes(encodeCanonical(operation), copy) !== 0) {
+			return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+		}
+		return Object.freeze({ ok: true, operation });
+	} catch {
+		return Object.freeze({ ok: false, reason: "AUTHOR_GAP_INVALID" });
+	}
 }
 
 function operationWithinCanonicalByteBudget(
@@ -3936,6 +4056,13 @@ function authenticateReceivedVertex(input: VerifyReceivedVertexInput): Authentic
 			isPlainRecord(preimage.operation) &&
 			preimage.operation.action === AUTHOR_FENCE_ACTION &&
 			copiedAuthorFenceOperation(preimage.operation, preimage.authorSequence) === undefined
+		) {
+			return undefined;
+		}
+		if (
+			isPlainRecord(preimage.operation) &&
+			preimage.operation.action === AUTHOR_GAP_ACTION &&
+			copiedAuthorGapOperation(preimage.operation, preimage.authorSequence) === undefined
 		) {
 			return undefined;
 		}
@@ -5191,7 +5318,10 @@ function decideReceivedVertex(input: AdmitReceivedVertexInput): ReceivedVertexDe
 		return { kind: "admission-rejected" };
 	}
 	const operation = authenticated.preimage.operation;
-	if (isPlainRecord(operation) && operation.action === AUTHOR_FENCE_ACTION) {
+	if (
+		isPlainRecord(operation) &&
+		(operation.action === AUTHOR_FENCE_ACTION || operation.action === AUTHOR_GAP_ACTION)
+	) {
 		return { authenticated, kind: "admitted" };
 	}
 	const schema = operationSchemaForPreparedAdmission(operation, preparedState);

@@ -18069,7 +18069,8 @@ function isAuthenticatedInitialAdoptionDrain(input: ProspectiveCreatorMaintenanc
 		const native = census.nativeIssuance as Readonly<{rows: IssuanceRetirementRows}>;
 		const lineages = native.rows.lineages.filter(row => row.objectId === frame.input.objectId && row.author === unsigned.author),
 			plans = native.rows.plans.filter(row => row.scope.objectId === frame.input.objectId && row.scope.author === unsigned.author);
-		if (lineages.length !== 1 || lineages[0]?.next !== unsigned.authorSequence || lineages[0]?.exhausted ||
+		const expectedNext = lineages[0]?.sequenceBlockIssuedThrough ?? lineages[0]?.next;
+		if (lineages.length !== 1 || expectedNext !== unsigned.authorSequence || lineages[0]?.exhausted ||
 			lineages[0]?.pendingUnsigned !== undefined || plans.length !== 1 || plans[0]?.fenceSequence !== null ||
 			plans[0].entries.length !== 0) return false;
 		const head = forward.reader.head, whole = forward.wholeFloor.stable;
