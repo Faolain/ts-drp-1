@@ -146,6 +146,9 @@ function observeVisible(view:any){
 // peer id, as the worker route does; authority comes from the room provider.
 let childId="",childConnected:string[]=[];
 let ephemeralListener:((ingress:{bytes:Uint8Array;sender:string})=>void)|undefined;
+// The page harness's message listeners. Node tests import this module (via r8-source-binding.ts) for its exports
+// only; there is no window there, so the listeners are not registered.
+const harnessWindow=typeof window==="undefined"?undefined:window;
 function openFixtureEphemeral(provider:any,options:any){
  const writer=(peerId:string)=>{const author=provider.authorForPeer(peerId);return author!==undefined&&provider.isCurrentWriter(author);};
  const authorizedPeers=()=>provider.currentAuthority()===undefined?[]:childConnected.filter(writer).sort();
@@ -159,7 +162,7 @@ function openFixtureEphemeral(provider:any,options:any){
   authorForPeer:(peerId:string)=>provider.authorForPeer(peerId),currentAuthority:()=>provider.currentAuthority(),
   isCurrentWriter:(author:string)=>provider.isCurrentWriter(author),onPeerDisconnect:()=>()=>undefined} as any,options);
 }
-window.addEventListener("message",event=>{
+harnessWindow?.addEventListener("message",event=>{
  if(event.source!==window.parent||event.data?.kind!=="r8-grid-ephemeral-delivery")return;
  ephemeralListener?.({bytes:new Uint8Array(event.data.bytes),sender:event.data.source});
 });
@@ -179,7 +182,7 @@ function completedObserverCheckpoint(observer:any){
   proofEventCount:observer.proofEvents.length,proofEventsTruncated:observer.proofEventsTruncated,
   proofObserverMilliseconds:observer.proofObserverMilliseconds,publicationCount:observer.publications.length,transferCount:observer.transfers.length};
 }
-window.addEventListener("message",event=>{
+harnessWindow?.addEventListener("message",event=>{
  if(event.source!==window.parent||event.data?.kind!=="r8-grid-rpc")return;
  const {token,command,args}=event.data;
  context.rpcToken=token;
