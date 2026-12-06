@@ -13597,6 +13597,99 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/creator-carrier-width-and-preimage-memo.qnt",
+			"modules": [
+				{
+					"main": "creatorCarrierWidthAndPreimageMemo",
+					"step": "step",
+					"tests": [
+						"fixCarrierWidthZeroEncodesTest",
+						"fixCarrierOverCapAndBudgetRefusedTest",
+						"fixPreimageMemoAndMutationTest",
+						"fixPreimageMutationAndMalformedTest",
+						"fullViolatesBoundsTest",
+						"underChargeCarrierWidthViolatesSoundTest",
+						"skipMaxBytesCapViolatesCapTest",
+						"stalePreimageCapacityViolatesSoundTest",
+						"cacheMalformedPreimageViolatesSoundTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"witnesses": [
+								"reachedWidthChargeHit",
+								"reachedCarrierOverCapRefused",
+								"reachedProofBudgetRefused",
+								"reachedPreimageMemoHit",
+								"reachedPreimageMutationMiss",
+								"reachedMalformedRefused"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"carrierEncodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initFull",
+							"invariants": [
+								"preimageDecodesBounded"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderChargeCarrierWidth",
+							"invariants": [
+								"carrierAccountingSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipMaxBytesCap",
+							"invariants": [
+								"carrierCapSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initStalePreimageCapacity",
+							"invariants": [
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "initCacheMalformedPreimage",
+							"invariants": [
+								"noMalformedCached",
+								"preimageMemoSound"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety",
+								"carrierEncodesBounded",
+								"preimageDecodesBounded"
+							],
+							"maxSteps": 10,
+							"expect": "hold"
+						}
+					]
+				}
+			]
 		}
 	]
 }
