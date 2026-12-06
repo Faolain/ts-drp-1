@@ -2,9 +2,13 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	admitReceivedVertex,
+	extractAdmittedReceivedVertex,
 	installCreatorAnchorTrustRoot,
 	prepareBlueprintAdmission,
 } from "@ts-drp/protocol-v3";
+import {
+	vertexCanonicalBytes,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { openSealAuthority, prepareSealVote } from "@ts-drp/protocol-v3/seal";
 import { describe, expect, it } from "vitest";
 
@@ -241,11 +245,11 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 		const author = hex(publicKey);
 		const anchor = "a".repeat(64);
 		const signVertex = (authorSequence: number, operation: Record<string, unknown>) => {
-			const preimageBytes = encodeCanonical({
+			const preimageBytes = vertexCanonicalBytes({
 				anchor,
 				author,
 				authorSequence,
-				dependencies: [],
+				dependencies: [anchor],
 				epoch: 0,
 				kind: "drp-vertex",
 				logicalTime: 1,
@@ -260,6 +264,7 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 
 		const good = signVertex(3, { action: "$drp.author-gap.v1", from: 0, to: 3, version: 1 });
 		const admitted = admitReceivedVertex({
+			domain: "ts-drp/vertex/v3",
 			expectedAnchor: anchor,
 			preparedBlueprintAdmission: prepared,
 			receivedCanonicalPreimageBytes: good.preimageBytes,
@@ -267,11 +272,22 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 			signature: good.signature,
 			suiteId: "ed25519-sha256-v3",
 		});
-		expect(admitted.kind).toBe("admitted");
+		expect(admitted.admitted).toBe(true);
+		const extractedGood = extractAdmittedReceivedVertex({
+			domain: "ts-drp/vertex/v3",
+			expectedAnchor: anchor,
+			preparedBlueprintAdmission: prepared,
+			receivedCanonicalPreimageBytes: good.preimageBytes,
+			resolveAuthorPublicKey: (id) => (id === author ? { bytes: publicKey, format: "raw" } : undefined),
+			signature: good.signature,
+			suiteId: "ed25519-sha256-v3",
+		});
+		expect(extractedGood.ok).toBe(true);
 
 		// Invalid gap (from === to) must NOT be authenticated/admitted even with a valid signature.
 		const badEmpty = signVertex(3, { action: "$drp.author-gap.v1", from: 3, to: 3, version: 1 });
-		const rejectedEmpty = admitReceivedVertex({
+		const rejectedEmpty = extractAdmittedReceivedVertex({
+			domain: "ts-drp/vertex/v3",
 			expectedAnchor: anchor,
 			preparedBlueprintAdmission: prepared,
 			receivedCanonicalPreimageBytes: badEmpty.preimageBytes,
@@ -279,11 +295,12 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 			signature: badEmpty.signature,
 			suiteId: "ed25519-sha256-v3",
 		});
-		expect(rejectedEmpty.kind).toBe("not-authenticated");
+		expect(rejectedEmpty).toEqual({ ok: false, reason: "not-authenticated" });
 
 		// Invalid gap (to > authorSequence) must NOT be authenticated/admitted.
 		const badOob = signVertex(3, { action: "$drp.author-gap.v1", from: 0, to: 4, version: 1 });
-		const rejectedOob = admitReceivedVertex({
+		const rejectedOob = extractAdmittedReceivedVertex({
+			domain: "ts-drp/vertex/v3",
 			expectedAnchor: anchor,
 			preparedBlueprintAdmission: prepared,
 			receivedCanonicalPreimageBytes: badOob.preimageBytes,
@@ -291,7 +308,7 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 			signature: badOob.signature,
 			suiteId: "ed25519-sha256-v3",
 		});
-		expect(rejectedOob.kind).toBe("not-authenticated");
+		expect(rejectedOob).toEqual({ ok: false, reason: "not-authenticated" });
 	});
 });
 
