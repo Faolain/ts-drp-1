@@ -249,7 +249,12 @@ export function auditSuccessorWorkflowRouting(
 		violations.push("upstream-byte-authority");
 	}
 	if (identity.jobKey === GOSSIP_JOB) {
-		if (!invokesLiteral(reachable, "node", GOSSIP_DIGEST_CHECKER)) violations.push("gossip-digest-checker");
+		if (
+			!invokesLiteral(reachable, "node", GOSSIP_DIGEST_CHECKER) &&
+			!(governed !== undefined && nodeTargets.includes(GOSSIP_DIGEST_CHECKER))
+		) {
+			violations.push("gossip-digest-checker");
+		}
 		if (
 			!invokesLiteral(reachable, "node", GOSSIP_EVIDENCE_CHECKER) &&
 			!(governed !== undefined && nodeTargets.includes(GOSSIP_EVIDENCE_CHECKER))
