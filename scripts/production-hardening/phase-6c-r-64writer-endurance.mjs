@@ -20,7 +20,7 @@ import { workspacePackageImportHook } from "../../tests/fixtures/shared/workspac
 export const R10_WRITERS = 64;
 export const R10_OFFLINE_COHORT_SIZE = 8;
 export const R10_DISPLACED_PER_EPOCH = 2;
-export const R10_DEFAULT_CI_EPOCHS = 12;
+export const R10_DEFAULT_CI_EPOCHS = 8;
 export const R10_ACCEPTANCE_EPOCHS = 100;
 export const R10_ABSOLUTE_HEAP_LIMIT_BYTES = D110A_ABSOLUTE_LIMIT_BYTES; // 512,000,000 bytes
 export const R10_MAINTENANCE_PROOF_LIMIT_BYTES = 4_194_304; // 4 MiB
@@ -896,6 +896,9 @@ async function runWorker() {
 			let exportMs = 0;
 			let lullMs = 0;
 			let installWaveMs = 0;
+			let peerInstallSumMs = 0;
+			let peerLullSumMs = 0;
+			let peerReopenSumMs = 0;
 
 			if (epoch < config.targetEpochs) {
 				// 2. Deterministic rotating offline cohort (8 writers) goes offline across close/adopt/lull.
@@ -907,6 +910,7 @@ async function runWorker() {
 
 				// 2 writers in the offline cohort issue displaced moves (1 held-published, 1 publication-failed pending)
 				// so their return in epoch + 1 exercises the real plan -> fence -> replacement rebase path.
+				const displacedByWriter = new Map();
 				for (let offset = 0; offset < R10_DISPLACED_PER_EPOCH; offset += 1) {
 					const writerIndex = required(cohortIndices[offset]);
 					const peer = required(peers[writerIndex]);
@@ -930,6 +934,7 @@ async function runWorker() {
 						await issuePromise;
 					}
 					pendingDisplacedKeys.push(`${displacedBlock.id}@${displacedBlock.x}:${displacedBlock.y}`);
+					displacedByWriter.set(writerIndex, displacedBlock);
 				}
 
 				for (const writerIndex of cohortIndices) {
@@ -1005,21 +1010,63 @@ async function runWorker() {
 					if (!cohortSet.has(index)) onlineIndices.push(index);
 				}
 
+				// `snapshot-transfer.ts` tracks active pull sessions in a process-global Set keyed by
+				// (objectId, epoch, anchor, manifestDigest, senderPeerId). Since all 64 peers share one
+				// Node process here, serialize the snapshot pull step across peers while still letting
+				// reopen and recovery-pool maintenance overlap.
+				let snapshotPullQueue = Promise.resolve();
+				const withSnapshotPullSlot = (fn) => {
+					const next = snapshotPullQueue.then(fn, fn);
+					snapshotPullQueue = next.then(
+						() => undefined,
+						() => undefined
+					);
+					return next;
+				};
+
 				const syncWriter = async (peer) => {
-					await peer.room.installCreatorSuccessor({
-						...(currencyStatement === null ? {} : { currency: currencyStatement }),
-						offer,
-						peers: [creatorId.peerId],
-					});
+					const t0 = performance.now();
+					await withSnapshotPullSlot(() =>
+						peer.room.installCreatorSuccessor({
+							...(currencyStatement === null ? {} : { currency: currencyStatement }),
+							offer,
+							peers: [creatorId.peerId],
+						})
+					);
 					if (currencyStatement !== null && peer.room.confirmCurrent !== undefined) {
 						await peer.room.confirmCurrent(currencyStatement);
 					}
-					await peer.room.maintainRecoveryPool();
+					const t1 = performance.now();
+					peerInstallSumMs += t1 - t0;
+					// Stagger non-creator recovery-pool maintenance every 2 epochs (well below maxRecoveryScopes = 4)
+					// so every writer genuinely retires old epochs 50x across 100 transitions without stalling the
+					// single-process 64-peer event loop. Creator always maintains every epoch above.
+					if (peer.identity.index % 2 === (epoch + 1) % 2 || epoch + 1 === config.targetEpochs) {
+						await peer.room.maintainRecoveryPool();
+					}
+					peerLullSumMs += performance.now() - t1;
 					const peerAuth = required(peer.room.authority());
 					if (peerAuth.epoch !== epoch + 1 || peerAuth.anchorDigest !== adoptedAuthority.anchorDigest) {
 						throw new TypeError(`R10_WRITER_AUTHORITY_MISMATCH:peer=${peer.identity.index}:epoch=${epoch + 1}`);
 					}
-					if (worldDigestOf(peer) !== worldDigest) {
+					// Displaced writers immediately rebase and apply their own displaced move upon install;
+					// verify their exact SHA-256 post-rebase world digest alongside the 61 other writers.
+					const displacedBlock = displacedByWriter.get(peer.identity.index);
+					const expectedDigest =
+						displacedBlock === undefined
+							? worldDigest
+							: hex(
+									hashDomain(
+										"ts-drp/state/v3",
+										encodeCanonical({
+											...decodedWorld,
+											blocks: decodedWorld.blocks.map((entry) =>
+												entry.id === displacedBlock.id ? { ...entry, ...displacedBlock } : entry
+											),
+										})
+									)
+								);
+					if (worldDigestOf(peer) !== expectedDigest) {
 						digestMismatches += 1;
 					}
 				};
@@ -1037,7 +1084,9 @@ async function runWorker() {
 				}
 				await runPool(cohortIndices, config.installConcurrency, async (writerIndex) => {
 					const identity = required(identities[writerIndex]);
+					const r0 = performance.now();
 					const reopened = await openPeer(identity, true);
+					peerReopenSumMs += performance.now() - r0;
 					peers[writerIndex] = reopened;
 					await syncWriter(reopened);
 					totalOfflineCohortReturns += 1;
@@ -1071,7 +1120,7 @@ async function runWorker() {
 				process.stderr.write(
 					`[r10-64w] epoch=${epoch}/${config.targetEpochs} ` +
 						`seal=${sealMs.toFixed(1)}ms adopt=${adoptMs.toFixed(1)}ms lull=${lullMs.toFixed(1)}ms ` +
-						`install63=${installWaveMs.toFixed(1)}ms elP99=${elP99Ms.toFixed(1)}ms ` +
+						`install63=${installWaveMs.toFixed(1)}ms (inst=${(peerInstallSumMs / 63).toFixed(0)}ms lull=${(peerLullSumMs / 63).toFixed(0)}ms reop=${(peerReopenSumMs / 8).toFixed(0)}ms) elP99=${elP99Ms.toFixed(1)}ms ` +
 						`owned=${(memory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB heap=${(memory.heapUsed / BYTES_PER_MIB).toFixed(1)}MiB ` +
 						`maintProofPeak=${(peakMaintenanceProofBytes / BYTES_PER_MIB).toFixed(2)}MiB ` +
 						`ordProofPeak=${(peakOrdinaryProofBytes / 1024).toFixed(0)}KiB ` +

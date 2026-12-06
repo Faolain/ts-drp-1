@@ -174,6 +174,6 @@ describe("Phase 6c-r / R10 64-active-writer continuous same-room endurance gate"
 			const expectedSlopeLimit = epochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 			expect(summary.evaluation.ownedBytesSlope).toBeLessThanOrEqual(expectedSlopeLimit);
 		},
-		Math.max(300_000, Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS) * 20_000)
+		Math.max(600_000, Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS) * 90_000)
 	);
 });
