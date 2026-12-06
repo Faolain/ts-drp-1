@@ -43,6 +43,9 @@ importers:
       "@eslint/js":
         specifier: ^9.18.0
         version: 9.23.0
+      "@grpc/grpc-js":
+        specifier: ^1.12.2
+        version: 1.13.2
       "@informalsystems/quint":
         specifier: 0.32.0
         version: 0.32.0
