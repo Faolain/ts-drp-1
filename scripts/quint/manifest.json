@@ -13653,6 +13653,87 @@
 			]
 		},
 		{
+			"file": "packages/storage-node/formal/durable-close-retry.qnt",
+			"modules": [
+				{
+					"main": "durableCloseRetry",
+					"step": "step",
+					"tests": [
+						"gateOnceTest",
+						"gatePersistentTest",
+						"gateRefusesWorkTest",
+						"jsOnlyStuckTest",
+						"postedEscapesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"retriedWitness",
+								"persistentWitness"
+							],
+							"maxSteps": 40,
+							"samples": 20000,
+							"claim": "rows 277-280: with the durable worker's statements gated through the JS thread's hook, an in-process fault lands on the first write after the close's scope reaches recovery retention (the worker's membership write); the session retries the interrupted close until it adopts, every write committed exactly once, and no ordinary work is admitted while it is pending"
+						},
+						{
+							"kind": "violate",
+							"init": "initJsOnly",
+							"invariants": [
+								"faultOnTarget"
+							],
+							"maxSteps": 40,
+							"claim": "the seam as found: a node:sqlite hook on the JS thread only misses the worker's membership write and fails the seal evidence write instead"
+						},
+						{
+							"kind": "violate",
+							"init": "initJsOnly",
+							"invariants": [
+								"noDeadAttempt"
+							],
+							"maxSteps": 40,
+							"claim": "the seam as found: the evidence failure turns the seal actor terminal (AMBIGUOUS_OUTCOME), so every retry fails before any write (persistent: one failure, never 3-10; once: never adopted)"
+						},
+						{
+							"kind": "violate",
+							"init": "initPosted",
+							"invariants": [
+								"faultOnTarget"
+							],
+							"maxSteps": 40,
+							"claim": "a fault rule posted to the worker when the scope commits can arrive after the worker ran the membership write"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 10,
+							"expect": "hold",
+							"timeoutMs": 1800000,
+							"claim": "Apalache: the gated seam and the retry exact to 10 steps"
+						},
+						{
+							"kind": "verify",
+							"init": "initJsOnly",
+							"invariants": [
+								"noDeadAttempt"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000,
+							"claim": "Apalache pins the dead retry of the JS-thread-only seam"
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/retained-summary-settled.qnt",
 			"modules": [
 				{
