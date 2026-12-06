@@ -9,12 +9,14 @@ WORKDIR /ts-drp
 # The root postinstall builds every workspace package, and a package's build compiles against its
 # devDependencies (worker-host's listed worker entry imports @ts-drp/canonical and @ts-drp/compaction,
 # which stay devDependencies: the package itself has no runtime dependencies). So the build stage
-# installs everything, then drops the devDependencies; the image carries only production packages.
+# installs everything, then reinstalls with --prod: devDependencies are unlinked and, with no orphan cache, removed from
+# the virtual store (`pnpm prune` is not used: in a workspace it empties every package's node_modules). --ignore-scripts
+# keeps the built tree (the root postinstall would rebuild without devDependencies); native builds are already in place.
 FROM base AS build
 ENV CI=true
 COPY . .
 RUN pnpm install --frozen-lockfile
-RUN pnpm prune --prod --ignore-scripts
+RUN pnpm install --prod --frozen-lockfile --offline --ignore-scripts --config.modules-cache-max-age=0
 
 FROM base
 COPY --from=build /ts-drp /ts-drp
