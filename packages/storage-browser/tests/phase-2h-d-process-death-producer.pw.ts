@@ -21,7 +21,7 @@ import { resolvePhase2hPlaywrightIdentity } from "./fixtures/phase-2h-playwright
 
 const PROCESS_FOREST_COMMAND = "LC_ALL=C ps -A -ww -o pid=,ppid=,pgid=,lstart=,state=,command=";
 const ARMING_EDGE = PHASE_2E6_DECLARED_EDGES.find(
-	({ id }) => id === "swap-head-certificate-match/request-05-put-objects/after"
+	({ id }) => id === "swap-head-certificate-match/request-06-put-objects/after"
 );
 if (
 	ARMING_EDGE === undefined ||
@@ -159,7 +159,7 @@ async function armingMeasurement(engine: Phase2hEngineName, page: Page): Promise
 		mechanism: "idb-success-callback-sab-atomics-wait/v1",
 		notifyWoken: observed.notifyWoken,
 		outcome: "supported",
-		probeEdgeId: "swap-head-certificate-match/request-05-put-objects/after",
+		probeEdgeId: "swap-head-certificate-match/request-06-put-objects/after",
 		schemaVersion: 1,
 		transactionTerminalAfterResume: observed.transactionTerminalAfterResume,
 		transactionTerminalWhileBlocked: observed.transactionTerminalWhileBlocked,

@@ -33,11 +33,9 @@
 		"typecheck": "tsc --noEmit",
 		"watch": "tsc -b tsconfig.build.json -w"
 	},
-	"dependencies": {
-		"@ts-drp/canonical": "workspace:*",
-		"@ts-drp/compaction": "workspace:*"
-	},
 	"devDependencies": {
+		"@ts-drp/canonical": "workspace:*",
+		"@ts-drp/compaction": "workspace:*",
 		"esbuild": "^0.25.3",
 		"typescript": "^5.7.3"
 	}

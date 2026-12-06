@@ -3,8 +3,8 @@
 // invariant must hold, which pre-fix variant must violate which invariant) lives in
 // scripts/quint/manifest.json; this file only executes it.
 //
-//   node scripts/quint/quint-ci.mjs run [--tier pr|nightly] [--jobs N] [--filter REGEX] [--json FILE]
-//   node scripts/quint/quint-ci.mjs list [--tier pr|nightly] [--filter REGEX]
+//   node scripts/quint/quint-ci.mjs run [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]
+//   node scripts/quint/quint-ci.mjs list [--tier pr|nightly] [--filter REGEX] [--shard K/N]
 //   node scripts/quint/quint-ci.mjs coverage
 //   node scripts/quint/quint-ci.mjs lint [--jobs N] [--filter REGEX] [FILE.qnt ...]
 //
@@ -37,7 +37,11 @@
 // `// quint-lint-expect: <rule>`; lint fails if the findings there differ from the marks.
 //
 // Every simulation is single-threaded (--n-threads 1) with a fixed seed, so a result reproduces
-// with the printed command and --jobs is the only parallelism knob.
+// with the printed command and --jobs is the only parallelism knob on one host.
+//
+// --shard K/N runs only the checks whose index in the tier's check list is K-1 modulo N, so N hosts
+// (a CI matrix) together run every check exactly once with the same arguments: sharding changes where
+// a check runs, never what it checks. Coverage problems are reported by every shard.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
@@ -59,6 +63,14 @@ if (!["pr", "nightly"].includes(tier)) throw new Error(`unknown tier ${tier}`);
 const filter = new RegExp(opt("filter", "."));
 const jobs = Number(opt("jobs", Math.max(1, Math.min(4, Math.floor(cpus().length / 2)))));
 const seed = String(opt("seed", manifest.defaults.seed));
+const shard = (() => {
+	const raw = opt("shard", "1/1");
+	const m = /^(\d+)\/(\d+)$/.exec(raw);
+	const k = m ? Number(m[1]) : NaN;
+	const n = m ? Number(m[2]) : NaN;
+	if (!(n >= 1 && k >= 1 && k <= n)) throw new Error(`--shard wants K/N with 1 <= K <= N, got ${raw}`);
+	return { k, n };
+})();
 const quint = existsSync(join(repo, "node_modules/.bin/quint")) ? join(repo, "node_modules/.bin/quint") : "quint";
 const apalacheVersion = process.env.APALACHE_VERSION ?? manifest.defaults.apalacheVersion;
 const scale = tier === "nightly" ? manifest.defaults.nightly.sampleScale : 1;
@@ -186,7 +198,7 @@ function buildJobs() {
 			list.push({ kind: "external", file: x.name, argv: x.argv, timeout: x.timeoutMs });
 		}
 	}
-	return list;
+	return shard.n === 1 ? list : list.filter((_, i) => i % shard.n === shard.k - 1);
 }
 
 // ---- judgement ----------------------------------------------------------------------------------------
@@ -391,7 +403,7 @@ async function run() {
 	const problems = coverageProblems();
 	for (const p of problems) console.log(`FAIL coverage  ${p}`);
 	const list = buildJobs();
-	console.log(`quint-ci: tier ${tier}, ${list.length} checks, ${jobs} jobs, seed ${seed}`);
+	console.log(`quint-ci: tier ${tier}, ${list.length} checks${shard.n > 1 ? ` (shard ${shard.k}/${shard.n})` : ""}, ${jobs} jobs, seed ${seed}`);
 	// quint verify talks to one Apalache server (it starts one on the endpoint if none is running), so
 	// verify jobs run one at a time in their own lane, beside the pool.
 	const work = async (j) => {
@@ -416,8 +428,8 @@ async function run() {
 	const results = [...warm, ...(await pool(pooled, work)), ...(await lane)];
 	const failed = results.filter((r) => !r.pass).length + problems.length;
 	const cpu = results.reduce((s, r) => s + r.ms, 0);
-	console.log(`\nquint-ci ${tier}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`);
-	if (opt("json")) writeFileSync(opt("json"), JSON.stringify({ tier, jobs, seed, problems, results }, null, 2) + "\n");
+	console.log(`\nquint-ci ${tier}${shard.n > 1 ? ` shard ${shard.k}/${shard.n}` : ""}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`);
+	if (opt("json")) writeFileSync(opt("json"), JSON.stringify({ tier, jobs, seed, shard, problems, results }, null, 2) + "\n");
 	process.exit(failed ? 1 : 0);
 }
 
@@ -432,6 +444,6 @@ else if (command === "list") {
 } else if (command === "lint") {
 	await lint();
 } else {
-	console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--json FILE]");
+	console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]");
 	process.exit(2);
 }

@@ -22,23 +22,23 @@ export const PHASE_2H_NON_KILL_SCENARIOS = Object.freeze([
 ] as const);
 
 export const PHASE_2H_CONTRACT_EDGE_IDS = Object.freeze([
-	"begin-generation-empty/request-02-put-generations/after",
+	"begin-generation-empty/request-03-put-generations/after",
 	"begin-generation-empty/transaction-terminal-complete/after",
-	"begin-generation-certificate-match/request-02-put-generations/after",
+	"begin-generation-certificate-match/request-03-put-generations/after",
 	"begin-generation-certificate-match/transaction-terminal-complete/after",
-	"put-cached-blob-staged/request-03-add-blobs/after",
+	"put-cached-blob-staged/request-04-add-blobs/after",
 	"put-cached-blob-staged/transaction-terminal-complete/after",
-	"promote-reference-staged/request-04-add-promotions/after",
+	"promote-reference-staged/request-05-add-promotions/after",
 	"promote-reference-staged/transaction-terminal-complete/after",
-	"complete-generation-empty-recovery/request-05-put-generations/after",
+	"complete-generation-empty-recovery/request-06-put-generations/after",
 	"complete-generation-empty-recovery/transaction-terminal-complete/after",
-	"swap-head-certificate-match/request-04-put-generations/after",
-	"swap-head-certificate-match/request-05-put-objects/after",
+	"swap-head-certificate-match/request-05-put-generations/after",
+	"swap-head-certificate-match/request-06-put-objects/after",
 	"swap-head-certificate-match/transaction-terminal-complete/after",
-	"swap-head-fresh-recovery/request-05-put-generations/after",
-	"swap-head-fresh-recovery/request-06-put-objects/after",
+	"swap-head-fresh-recovery/request-06-put-generations/after",
+	"swap-head-fresh-recovery/request-07-put-objects/after",
 	"swap-head-fresh-recovery/transaction-terminal-complete/after",
-	"discard-generation-staged/request-02-put-generations/after",
+	"discard-generation-staged/request-03-put-generations/after",
 	"discard-generation-staged/transaction-terminal-complete/after",
 ] as const);
 

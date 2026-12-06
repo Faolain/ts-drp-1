@@ -45,6 +45,16 @@ const PAYLOAD_B = Uint8Array.of(2, 4, 6, 8, 10);
 const UNRELATED_PAYLOAD = Uint8Array.of(91, 92, 93, 94, 95, 96);
 const GLOBAL_PAYLOAD = Uint8Array.of(201, 202, 203, 204, 205, 206, 207);
 const STORE_NAMES = ["blobs", "generations", "objects", "promotions"] as const;
+// The declared trace vocabulary: requests touch the four data stores and the retirement control (storageMeta);
+// strict transactions span the AHE local-control set, all nine native stores of the schema-v6 database.
+const TRACE_REQUEST_STORES: readonly string[] = [...STORE_NAMES, "storageMeta"];
+const TRACE_TRANSACTION_STORES: readonly string[] = [
+	...TRACE_REQUEST_STORES,
+	"sealEvidence",
+	"signerState",
+	"voteOutbox",
+	"voteSlots",
+];
 
 type PresentHead = Exclude<ExpectedHead, NoHead>;
 
@@ -274,7 +284,7 @@ function physicalRows(
 
 async function rawWholeImage(databaseName: string): Promise<Phase2gWholeImage> {
 	if ((await rawPhase2e6DatabaseIdentity(databaseName)) !== databaseName)
-		throw new Error("quota oracle did not find one exact schema-v1 database");
+		throw new Error("quota oracle did not find one exact current-schema database");
 	const image = await rawPhase2e6PersistentImage(databaseName);
 	return Object.freeze({
 		schemaVersion: 1,
@@ -309,7 +319,7 @@ async function observeScenario(scenarioId: string): Promise<Phase2e5ObservedRow>
 		scenario = await createScenario(scenarioId, databaseName);
 		const trace = await withPhase2e5RequestInventoryTrace(scenario.run);
 		for (const request of trace.requests) {
-			if (!STORE_NAMES.includes(request.store as (typeof STORE_NAMES)[number]))
+			if (!TRACE_REQUEST_STORES.includes(request.store))
 				throw new Error(`quota trace observed unknown store: ${request.store}`);
 		}
 		for (const transaction of trace.transactions) {
@@ -318,7 +328,7 @@ async function observeScenario(scenarioId: string): Promise<Phase2e5ObservedRow>
 				(transaction.mode !== "readonly" && transaction.mode !== "readwrite") ||
 				(transaction.requestedDurability !== null && transaction.requestedDurability !== "strict") ||
 				(transaction.terminal !== "abort" && transaction.terminal !== "complete") ||
-				transaction.stores.some((store) => !STORE_NAMES.includes(store as (typeof STORE_NAMES)[number]))
+				transaction.stores.some((store) => !TRACE_TRANSACTION_STORES.includes(store))
 			)
 				throw new Error("quota trace observed transaction metadata outside the declared vocabulary");
 		}
@@ -456,8 +466,8 @@ async function rejectedInputEvidence(semantic: boolean): Promise<Phase2gRejected
 			if (!first.ok) throw new Error(`semantic rejection seed failed: ${first.reason}`);
 		}
 		const stagedEdge: Phase2gQuotaEdge = {
-			id: "rejected-input/request-02-put-generations/creation",
-			requestIndex: 2,
+			id: "rejected-input/request-03-put-generations/creation",
+			requestIndex: 3,
 			scenarioId: "rejected-input",
 			target: "creation",
 		};

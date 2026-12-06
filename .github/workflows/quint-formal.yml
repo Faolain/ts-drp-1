@@ -18,12 +18,17 @@ concurrency:
 
 jobs:
   quint-formal-pr:
-    name: Quint models (PR tier)
+    name: Quint models (PR tier, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
-    # The PR tier is ~1200 checks: ~70 cpu-minutes, ~17 minutes wall at --jobs 4 on a 4-vCPU runner
-    # (run 47515675368: 1193 checks, wall 1038 s). The precedence lint runs in its own job below. Whether to raise this
-    # timeout is the owner's call (c11 does not relax timeouts).
+    # The PR tier is ~1250 checks, ~70 cpu-minutes on a 4-vCPU runner: one job took 1038 s wall at --jobs 4 (run
+    # 47515675368, 1193 checks), too close to 20 minutes. Two shards (`--shard K/2`: every second check of the same
+    # list, so together they run every check once, unchanged) take ~540 s and ~500 s on that run's durations. The
+    # precedence lint runs in its own job below. The timeout is not raised.
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -44,7 +49,7 @@ jobs:
           path: ~/.quint
           key: quint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run the Quint PR tier
-        run: pnpm run formal --jobs 4 --json "$RUNNER_TEMP/quint-pr.json"
+        run: pnpm run formal --jobs 4 --shard ${{ matrix.shard }}/2 --json "$RUNNER_TEMP/quint-pr.json"
       - name: Save the quint cache
         if: always() && steps.quint-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -55,7 +60,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quint-pr-results
+          name: quint-pr-results-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/quint-pr.json
           if-no-files-found: ignore
 

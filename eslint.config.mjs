@@ -110,7 +110,9 @@ const config = tsLintConfig(
 				ecmaVersion: 2021,
 				sourceType: "module",
 				tsconfigRootDir: import.meta.dirname,
-				project: "./tsconfig.json",
+				// The lint program lists the lintable sources and leaves build outputs out (dist, coverage, ...):
+				// the root tsconfig has no include, so its program also parsed every built dist file.
+				project: "./tsconfig.eslint.json",
 			},
 			globals: {
 				...globals.node,

@@ -18,7 +18,19 @@ const READY_TIMEOUT_MS = 10_000;
 const RESULT_TIMEOUT_MS = 30_000;
 const TOTAL_VERTICES = 4_097;
 const MAX_REPETITIONS = 256;
-const STORE_NAMES = Object.freeze(["blobs", "generations", "objects", "promotions"]);
+// The production AHE durable store's database: schema version 6, nine native stores in native name order.
+const SCHEMA_VERSION = 6;
+const STORE_NAMES = Object.freeze([
+	"blobs",
+	"generations",
+	"objects",
+	"promotions",
+	"sealEvidence",
+	"signerState",
+	"storageMeta",
+	"voteOutbox",
+	"voteSlots",
+]);
 const OPERATION_SEQUENCE = Object.freeze([
 	"beginGeneration",
 	"putCachedBlob",
@@ -456,7 +468,7 @@ async function browserStore(): Promise<unknown> {
 		)
 			throw new Error("production browser store recovered a different head from the committed swap");
 		const schema = await rawPhase2hDatabaseSchema(databaseName);
-		if (schema.version !== 1 || schema.storeNames.join("\0") !== STORE_NAMES.join("\0"))
+		if (schema.version !== SCHEMA_VERSION || schema.storeNames.join("\0") !== STORE_NAMES.join("\0"))
 			throw new Error("production browser store schema drifted during Phase 2h-b");
 		const recoveredHead = recovery.head;
 		return Object.freeze({

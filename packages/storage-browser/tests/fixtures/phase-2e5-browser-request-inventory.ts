@@ -1,17 +1,29 @@
 export type Phase2e5RequestKind = "add" | "get" | "getAll" | "put";
 export type Phase2e5TerminalKind = "abort" | "complete";
 
+/** The AHE durable-store database's native stores (schema version 6), in native name order. */
+export type Phase2e5StoreName =
+	| "blobs"
+	| "generations"
+	| "objects"
+	| "promotions"
+	| "sealEvidence"
+	| "signerState"
+	| "storageMeta"
+	| "voteOutbox"
+	| "voteSlots";
+
 export interface Phase2e5DeclaredRequest {
 	readonly count?: number;
 	readonly kind: Phase2e5RequestKind;
-	readonly store: "blobs" | "generations" | "objects" | "promotions";
+	readonly store: "blobs" | "generations" | "objects" | "promotions" | "storageMeta";
 }
 
 export interface Phase2e5DeclaredTransaction {
 	readonly durability: "default" | "strict";
 	readonly mode: "readonly" | "readwrite";
 	readonly requestedDurability: "strict" | null;
-	readonly stores: readonly ("blobs" | "generations" | "objects" | "promotions")[];
+	readonly stores: readonly Phase2e5StoreName[];
 	readonly terminal: Phase2e5TerminalKind;
 }
 
@@ -40,9 +52,19 @@ export interface Phase2e5InventoryRow {
 const OBJECTS = ["objects"] as const;
 const GENERATIONS = ["generations"] as const;
 const BLOBS = ["blobs"] as const;
-const GENERATIONS_OBJECTS = ["generations", "objects"] as const;
-const BLOBS_GENERATIONS_OBJECTS = ["blobs", "generations", "objects"] as const;
-const ALL_AUTHORITY = ["blobs", "generations", "objects", "promotions"] as const;
+// Every mutation and explicit recovery runs in one strict transaction over the AHE local-control store set
+// (browserAheControlStores: all nine native stores), so it can read the object's retirement control first.
+const AHE_LOCAL_CONTROL = [
+	"blobs",
+	"generations",
+	"objects",
+	"promotions",
+	"sealEvidence",
+	"signerState",
+	"storageMeta",
+	"voteOutbox",
+	"voteSlots",
+] as const;
 
 const readTransaction = (stores: Phase2e5DeclaredTransaction["stores"]): Phase2e5DeclaredTransaction => ({
 	durability: "default",
@@ -69,6 +91,8 @@ const request = (
 	count?: number
 ): Phase2e5DeclaredRequest => (count === undefined ? { kind, store } : { count, kind, store });
 
+// The retirement control read (storageMeta, keyed by object) precedes every head read in a strict transaction.
+const control = request("get", "storageMeta");
 const head = request("get", "objects");
 const generation = request("get", "generations");
 const generationScan = request("getAll", "generations", 129);
@@ -121,9 +145,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "begin-generation-empty",
 		operation: "beginGeneration",
 		path: "ordinary",
-		requests: [head, generation, putGeneration],
+		requests: [control, head, generation, putGeneration],
 		result: "OK",
-		transaction: strictTransaction(GENERATIONS_OBJECTS),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration],
 	},
 	{
@@ -131,9 +155,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "begin-generation-certificate-match",
 		operation: "beginGeneration",
 		path: "ordinary",
-		requests: [head, generation, putGeneration],
+		requests: [control, head, generation, putGeneration],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration],
 	},
 	{
@@ -141,9 +165,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "put-cached-blob-staged",
 		operation: "putCachedBlob",
 		path: "ordinary",
-		requests: [head, generation, blob, addBlob],
+		requests: [control, head, generation, blob, addBlob],
 		result: "OK",
-		transaction: strictTransaction(BLOBS_GENERATIONS_OBJECTS),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [addBlob],
 	},
 	{
@@ -151,9 +175,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "promote-reference-staged",
 		operation: "promoteReference",
 		path: "ordinary",
-		requests: [head, generation, blob, promotion, addPromotion],
+		requests: [control, head, generation, blob, promotion, addPromotion],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [addPromotion],
 	},
 	{
@@ -161,9 +185,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "complete-generation-empty-recovery",
 		operation: "completeGeneration",
 		path: "mutation-recovery",
-		requests: [head, generationScan, generation, promotion, blob, putGeneration],
+		requests: [control, head, generationScan, generation, promotion, blob, putGeneration],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration],
 	},
 	{
@@ -171,9 +195,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "swap-head-certificate-match",
 		operation: "swapHead",
 		path: "ordinary",
-		requests: [head, generation, promotion, blob, putGeneration, putHead],
+		requests: [control, head, generation, promotion, blob, putGeneration, putHead],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration, putHead],
 	},
 	{
@@ -181,9 +205,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "swap-head-fresh-recovery",
 		operation: "swapHead",
 		path: "mutation-recovery",
-		requests: [head, generationScan, generation, promotion, blob, putGeneration, putHead],
+		requests: [control, head, generationScan, generation, promotion, blob, putGeneration, putHead],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration, putHead],
 	},
 	{
@@ -191,9 +215,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "discard-generation-staged",
 		operation: "discardGeneration",
 		path: "ordinary",
-		requests: [head, generation, putGeneration],
+		requests: [control, head, generation, putGeneration],
 		result: "OK",
-		transaction: strictTransaction(GENERATIONS_OBJECTS),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration],
 	},
 	{
@@ -201,9 +225,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "recover-active-empty",
 		operation: "recoverActiveGeneration",
 		path: "explicit-recovery",
-		requests: [head, generationScan],
+		requests: [control, head, generationScan],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [],
 	},
 	{
@@ -211,9 +235,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "recover-active-adopted",
 		operation: "recoverActiveGeneration",
 		path: "explicit-recovery",
-		requests: [head, generationScan, promotion, blob],
+		requests: [control, head, generationScan, promotion, blob],
 		result: "OK",
-		transaction: strictTransaction(ALL_AUTHORITY),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [],
 	},
 	{
@@ -221,9 +245,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "begin-generation-stale-certificate-recovery",
 		operation: "beginGeneration",
 		path: "mutation-recovery",
-		requests: [head, generationScan, promotion],
+		requests: [control, head, generationScan, promotion],
 		result: "ADOPTED_BLOB_UNPROMOTED",
-		transaction: strictTransaction(ALL_AUTHORITY, "abort"),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL, "abort"),
 		writes: [],
 	},
 	{
@@ -231,9 +255,9 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "recover-active-queued-poison",
 		operation: "recoverActiveGeneration",
 		path: "queued-poison",
-		requests: [head, generationScan, promotion],
+		requests: [control, head, generationScan, promotion],
 		result: ["ADOPTED_BLOB_UNPROMOTED", "STORE_POISONED"],
-		transaction: strictTransaction(ALL_AUTHORITY, "abort"),
+		transaction: strictTransaction(AHE_LOCAL_CONTROL, "abort"),
 		writes: [],
 	},
 	{
