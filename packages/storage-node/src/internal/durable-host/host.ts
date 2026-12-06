@@ -476,6 +476,8 @@ class DurableHost {
 	};
 	/** Measurement only (TS_DRP_DURABLE_OPSTATS=1 in the worker): calls, JS ms and reply image nodes by member. */
 	readonly opStatistics = new Map<string, { calls: number; postMs: number; replyMs: number; nodes: number }>();
+	/** Round trips per opened durable store (keyed by store id, its open call's id). */
+	readonly storeCalls = new Map<number, { calls: number; file: string }>();
 	private readonly postCost = new Map<number, number>();
 	/** Route A: granted holds by their check handle; their release handle and hold id map back to it. */
 	/** Route A: granted holds by check handle (the hold's id, release handle and store, when known). */
@@ -1022,12 +1024,20 @@ class DurableHost {
 	}
 
 	open(family: DurableFamily, args: readonly unknown[]): Promise<unknown> {
+		const opts = args[0] as { primaryFilename?: unknown; filename?: unknown } | undefined;
+		const file =
+			typeof opts?.primaryFilename === "string"
+				? opts.primaryFilename
+				: typeof opts?.filename === "string"
+					? opts.filename
+					: "";
 		return this.begin(undefined, (id) => {
+			this.storeCalls.set(id, { calls: 1, file });
 			if (traceOn) {
 				const record = traceById.get(id);
 				if (record !== undefined) {
 					record.store = id;
-					record.file = String((args[0] as { filename?: unknown } | undefined)?.filename ?? "");
+					record.file = file;
 				}
 			}
 			const image = this.encode(args);
@@ -1068,6 +1078,8 @@ class DurableHost {
 			pending.view = this.controlViews.get(handle);
 			const store = this.storeOf.get(handle);
 			if (store === undefined) return;
+			const storeEntry = this.storeCalls.get(store);
+			if (storeEntry !== undefined) storeEntry.calls++;
 			pending.store = store;
 			pending.pure = this.pureHandles.has(handle);
 			// Row 208: a pure read posted while the snapshot stands may fill its memo from an ok reply.
@@ -1398,10 +1410,14 @@ export async function durableHostStatistics(): Promise<
 		localReleases: number;
 		workerUrl: string;
 		ops: Readonly<Record<string, Readonly<{ calls: number; postMs: number; replyMs: number; nodes: number }>>>;
+		callsByStore: Readonly<Record<string, Readonly<{ calls: number; file: string }>>>;
 	}>
 > {
 	const target = host();
 	const workerUrl = await target.ready;
 	const ops = Object.fromEntries([...target.opStatistics].map(([op, entry]) => [op, { ...entry }]));
-	return Object.freeze({ ...target.statistics, workerUrl, ops });
+	const callsByStore = Object.fromEntries(
+		[...target.storeCalls].map(([store, entry]) => [String(store), Object.freeze({ ...entry })])
+	);
+	return Object.freeze({ ...target.statistics, workerUrl, ops, callsByStore });
 }

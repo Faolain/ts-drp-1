@@ -387,6 +387,39 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		await again.release();
 		await remote.close();
 	});
+
+	test("row 333: callsByStore attributes posted round trips strictly to each opened store", async () => {
+		const root = await directory("per-store-stats");
+		const fileA = join(root, "store-a.sqlite");
+		const fileB = join(root, "store-b.sqlite");
+		const storeA = await openDurableJournalStore<Store>({ primaryFilename: fileA });
+		const storeB = await openDurableJournalStore<Store>({ primaryFilename: fileB });
+		const callsFor = (
+			stats: Awaited<ReturnType<typeof durableHostStatistics>>,
+			file: string
+		): number =>
+			Object.values(stats.callsByStore)
+				.filter((entry) => entry.file === file)
+				.reduce((sum, entry) => sum + entry.calls, 0);
+		try {
+			const s0 = await durableHostStatistics();
+			expect(callsFor(s0, fileA)).toBe(1);
+			expect(callsFor(s0, fileB)).toBe(1);
+			await storeA.installGenesis(material.install);
+			const s1 = await durableHostStatistics();
+			expect(callsFor(s1, fileA) - callsFor(s0, fileA)).toBe(1);
+			expect(callsFor(s1, fileB) - callsFor(s0, fileB)).toBe(0);
+			expect(s1.calls - s0.calls).toBe(1);
+			await storeB.installGenesis(material.install);
+			const s2 = await durableHostStatistics();
+			expect(callsFor(s2, fileA) - callsFor(s1, fileA)).toBe(0);
+			expect(callsFor(s2, fileB) - callsFor(s1, fileB)).toBe(1);
+			expect(s2.calls - s1.calls).toBe(1);
+		} finally {
+			await storeA.close();
+			await storeB.close();
+		}
+	});
 });
 
 describe("row 208: the closed-membership image read and its CAS record are one durable operation", () => {

@@ -15,6 +15,7 @@
 // Before row 260 (09b903c09, box n8): creator rollover with a retirement export 177-178 trips, the Writer's first
 // move after a retirement 25-41, its admission of the creator's first move 12-39 (decision row 254): RED. Every
 // count rises until K=3 closed epochs are retained and then stays (nothing grows past K).
+import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
@@ -27,19 +28,36 @@ afterEach(async () => {
 const ROLLOVERS = 6;
 
 /**
- * One bound per operation, for every epoch (rows 260-263; the worst of 5 runs on boxes n8 and eb at a88b8f990 was
- * creator move 9, Writer admits it 25, Writer move 27, creator admits it 6, creator rollover 142, member 17; the
- * first move after a retirement carries that member's retirement pass, every later move is 3/1/1/5).
+ * One bound per operation, for every epoch (rows 260-263, per-store attribution row 333).
+ *
+ * Each role's journal store is attributed separately via `durableHostStatistics().callsByStore`, so the creator's
+ * store calls are bounded strictly at their designed minimums (`creatorMove <= 3`, `creatorAdmitsWriterMove <= 5`)
+ * with zero overlap noise from the Writer's async background recipient lull (`runReceivedRecoveryTurnoverPass`),
+ * while Writer store calls (both foreground operations and any background overlap during creator phases) are
+ * bounded separately by the same epoch-constant retirement budget.
  */
 const BOUND = Object.freeze({
-	creatorMove: 10,
+	creatorMove: 3,
 	writerAdmitsCreatorMove: 28,
 	writerMove: 30,
-	creatorAdmitsWriterMove: 6,
+	creatorAdmitsWriterMove: 5,
 	creatorRollover: 150,
 	memberRollover: 17,
+	writerBackground: 30,
+	creatorBackground: 0,
 });
 type Op = keyof typeof BOUND;
+type PrimaryOp = Exclude<Op, "writerBackground" | "creatorBackground">;
+const OP_OWNER: Readonly<Record<PrimaryOp, "creator" | "writer">> = Object.freeze({
+	creatorMove: "creator",
+	writerAdmitsCreatorMove: "writer",
+	writerMove: "writer",
+	creatorAdmitsWriterMove: "creator",
+	creatorRollover: "creator",
+	memberRollover: "writer",
+});
+const journalBasename = (name: "creator" | "recipient") =>
+	`${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite`;
 
 it("durable worker round trips per operation are bounded by one constant in every epoch, retirement exports included", async () => {
 	const perEpoch: Record<Op, number[]> = {
@@ -49,11 +67,24 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		creatorAdmitsWriterMove: [],
 		creatorRollover: [],
 		memberRollover: [],
+		writerBackground: [],
+		creatorBackground: [],
 	};
+	const creatorFileSuffix = journalBasename("creator");
+	const writerFileSuffix = journalBasename("recipient");
 	const trips = async () => {
 		const value = await durableHostStatistics();
-		return value.calls;
+		let creatorCalls = 0,
+			writerCalls = 0,
+			otherCalls = 0;
+		for (const entry of Object.values(value.callsByStore)) {
+			if (entry.file.endsWith(creatorFileSuffix)) creatorCalls += entry.calls;
+			else if (entry.file.endsWith(writerFileSuffix)) writerCalls += entry.calls;
+			else otherCalls += entry.calls;
+		}
+		return { total: value.calls, creator: creatorCalls, writer: writerCalls, other: otherCalls };
 	};
+	const beforeOpen = await trips();
 	const roles = await openLongRoom({
 		app: "grid",
 		host: "node",
@@ -62,6 +93,9 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		epochs: 1,
 		moves: 1,
 	});
+	const afterOpen = await trips();
+	expect(afterOpen.creator - beforeOpen.creator, "creator journal store must be attributed in callsByStore").toBeGreaterThan(0);
+	expect(afterOpen.writer - beforeOpen.writer, "writer journal store must be attributed in callsByStore").toBeGreaterThan(0);
 	const { creator, recipient } = roles;
 	type Role = "creator" | "writer";
 	const endpoint = (role: Role): RoleEndpoint => (role === "creator" ? creator : recipient);
@@ -70,14 +104,36 @@ it("durable worker round trips per operation are bounded by one constant in ever
 	const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
 	let epoch = 0;
 	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-	const note = (op: Op, count: number) => {
+	const noteMax = (op: PrimaryOp, count: number) => {
 		const row = perEpoch[op];
 		row[epoch] = Math.max(row[epoch] ?? 0, count);
 	};
-	const count = async <R>(op: Op | undefined, work: () => Promise<R>): Promise<R> => {
+	const noteSum = (op: "writerBackground" | "creatorBackground", count: number) => {
+		const row = perEpoch[op];
+		row[epoch] = (row[epoch] ?? 0) + count;
+	};
+	const count = async <R>(op: PrimaryOp | undefined, work: () => Promise<R>): Promise<R> => {
 		const before = await trips();
 		const result = await work();
-		if (op !== undefined) note(op, (await trips()) - before);
+		if (op !== undefined) {
+			const after = await trips();
+			const totalDelta = after.total - before.total;
+			const creatorDelta = after.creator - before.creator;
+			const writerDelta = after.writer - before.writer;
+			const otherDelta = after.other - before.other;
+			expect(otherDelta, `${op} in epoch ${epoch} had unattributed store calls`).toBe(0);
+			expect(
+				creatorDelta + writerDelta,
+				`${op} in epoch ${epoch} total=${totalDelta} !== creator=${creatorDelta} + writer=${writerDelta}`
+			).toBe(totalDelta);
+			if (OP_OWNER[op] === "creator") {
+				noteMax(op, creatorDelta);
+				noteSum("writerBackground", writerDelta);
+			} else {
+				noteMax(op, writerDelta);
+				noteSum("creatorBackground", creatorDelta);
+			}
+		}
 		return result;
 	};
 	const deliver = async (from: Role, again = false) => {
