@@ -13300,6 +13300,210 @@
 			]
 		},
 		{
+			"file": "packages/node/formal/chat-shares-v6-lanes.qnt",
+			"modules": [
+				{
+					"main": "chatSharesV6Lanes",
+					"step": "step",
+					"tests": [
+						"fixAppendChunkTest",
+						"fixRetryTest",
+						"fixConflictTest",
+						"fixDepartedFirstTest",
+						"approximateByteBudgetTest",
+						"wrongEvictionOrderTest",
+						"staleSeqTest",
+						"staleIdentityIndexTest",
+						"skipMigrationRebuildTest",
+						"missNoScanTest",
+						"mutateSharedTest",
+						"fullCopyTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"retried",
+								"refused",
+								"changedCapacity",
+								"migrated",
+								"twoChunks",
+								"reclaimedDepartedFirst"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepApproximateByteBudget",
+							"invariants": [
+								"budgetChargesExactRowBytes"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWrongEvictionOrder",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleSeq",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleIdentityIndex",
+							"invariants": [
+								"indexMatchesWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipMigrationRebuild",
+							"invariants": [
+								"indexMatchesWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMissNoScan",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMutateShared",
+							"invariants": [
+								"memoEqualsFull"
+							]
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFullCopy",
+							"invariants": [
+								"workBounded"
+							]
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "step",
+							"invariants": [
+								"safety"
+							],
+							"inductiveInvariant": "inductiveInv",
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepApproximateByteBudget",
+							"invariants": [
+								"budgetChargesExactRowBytes"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepWrongEvictionOrder",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleSeq",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleIdentityIndex",
+							"invariants": [
+								"indexMatchesWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipMigrationRebuild",
+							"invariants": [
+								"indexMatchesWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMissNoScan",
+							"invariants": [
+								"lanesEqualFlatWindow"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMutateShared",
+							"invariants": [
+								"memoEqualsFull"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepFullCopy",
+							"invariants": [
+								"workBounded"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/room-retention-pass-role.qnt",
 			"modules": [
 				{
