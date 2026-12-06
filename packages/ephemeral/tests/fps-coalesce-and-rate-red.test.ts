@@ -519,27 +519,28 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 				// Steady-state v2 frames (epoch 0): verify byte-exact wire layout and 0 hex re-parses per frame.
 				const parseIntSpy = vi.spyOn(Number, "parseInt");
 				const regexSpy = vi.spyOn(RegExp.prototype, "test");
+				let firstV2Wire: Uint8Array | undefined;
 
 				for (let index = 1; index <= 100; index += 1) {
 					const payload = Uint8Array.of(index & 0xff, 0x42);
-					expect(
-						await channelA.publish({
-							class: "unreliable-sequenced",
-							key: "aim",
-							payload,
-						})
-					).toBe(true);
+					const published = await channelA.publish({
+						class: "unreliable-sequenced",
+						key: "aim",
+						payload,
+					});
+					if (!published) throw new Error(`v2 publish ${index} failed`);
 					const wire = portA.sent.at(-1)?.bytes;
 					if (wire === undefined) throw new Error("missing v2 wire frame");
-					if (index === 1) {
-						expect(wire).toEqual(expectedFirstV2);
-					}
+					if (index === 1) firstV2Wire = wire;
 					portB.inject("peer-a", wire);
 				}
 
+				const v2ParseIntCalls = parseIntSpy.mock.calls.length;
+				const v2RegexCalls = regexSpy.mock.calls.length;
+				expect(v2ParseIntCalls).toBe(0);
+				expect(v2RegexCalls).toBe(0);
+				expect(firstV2Wire).toEqual(expectedFirstV2);
 				expect(deliveredB).toHaveLength(100);
-				expect(parseIntSpy).toHaveBeenCalledTimes(0);
-				expect(regexSpy).toHaveBeenCalledTimes(0);
 
 				// Tampering a single byte in anchorDigest or aclDigest must be rejected.
 				const validV2 = portA.sent.at(-1)?.bytes;
@@ -556,38 +557,38 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 				portA.setAuthority(epoch1);
 				parseIntSpy.mockClear();
 				regexSpy.mockClear();
-				expect(
-					await channelA.publish({
-						class: "unreliable-sequenced",
-						key: "aim",
-						payload: Uint8Array.of(0x77),
-					})
-				).toBe(true);
+				const publishedV3 = await channelA.publish({
+					class: "unreliable-sequenced",
+					key: "aim",
+					payload: Uint8Array.of(0x77),
+				});
+				const parsesOnRollover = parseIntSpy.mock.calls.length;
+				expect(publishedV3).toBe(true);
 				const v3Wire = portA.sent.at(-1)?.bytes;
 				if (v3Wire === undefined) throw new Error("missing v3 wire frame");
 				expect(v3Wire).toEqual(expectedFirstV3);
 				// First publish after rollover parses the new authority's two 32-byte digests once (64 hex bytes).
-				const parsesOnRollover = parseIntSpy.mock.calls.length;
 				expect(parsesOnRollover).toBeLessThanOrEqual(64);
 
 				// Subsequent steady-state v3 publishes and receives must do 0 hex re-parses.
 				parseIntSpy.mockClear();
 				regexSpy.mockClear();
 				for (let index = 0; index < 10; index += 1) {
-					expect(
-						await channelA.publish({
-							class: "unreliable-sequenced",
-							key: "aim",
-							payload: Uint8Array.of(index),
-						})
-					).toBe(true);
+					const ok = await channelA.publish({
+						class: "unreliable-sequenced",
+						key: "aim",
+						payload: Uint8Array.of(index),
+					});
+					if (!ok) throw new Error(`v3 publish ${index} failed`);
 					const nextV3 = portA.sent.at(-1)?.bytes;
 					if (nextV3 === undefined) throw new Error("missing next v3 frame");
 					portB.inject("peer-a", nextV3);
 				}
+				const v3ParseIntCalls = parseIntSpy.mock.calls.length;
+				const v3RegexCalls = regexSpy.mock.calls.length;
+				expect(v3ParseIntCalls).toBe(0);
+				expect(v3RegexCalls).toBe(0);
 				expect(deliveredB).toHaveLength(110);
-				expect(parseIntSpy).toHaveBeenCalledTimes(0);
-				expect(regexSpy).toHaveBeenCalledTimes(0);
 
 				// Invalid hex digests on currentAuthority must fail closed (rejected on send and receive).
 				portA.setAuthority({ ...epoch1, anchorDigest: "ZZ".repeat(32) });
