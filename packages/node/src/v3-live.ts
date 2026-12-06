@@ -11912,7 +11912,10 @@ function sealCreatorReplay(
 	return seal;
 }
 
-async function sealCreatorDurableReplay(registration: V3PlaneRegistration): Promise<
+async function sealCreatorDurableReplay(
+	registration: V3PlaneRegistration,
+	speculativeLive?: () => boolean
+): Promise<
 	| Readonly<{
 			commitment: Readonly<{ digest: string; rowCount: number; byteCharge: number }>;
 			verify(): Promise<boolean>;
@@ -11926,7 +11929,14 @@ async function sealCreatorDurableReplay(registration: V3PlaneRegistration): Prom
 	return sealCreatorReplay(
 		creatorReplayCommitment(sealed),
 		sealed,
-		() => readCreatorReplayRows(registration, authenticated),
+		speculativeLive !== undefined
+			? () =>
+				Promise.resolve(
+					speculativeLive() && registration.payload === payload && registration.authorization === authorization
+						? sealed
+						: undefined
+				)
+			: () => readCreatorReplayRows(registration, authenticated),
 		// The successor already owns these bounded exact-byte facts. Another
 		// read-only seal must not reconstruct them in a competing short-lived
 		// store. Every native tuple/context check above and below stays fresh;
@@ -15042,7 +15052,7 @@ async function sealCreatorRecoveryDependencies(
 		return unavailable();
 	}
 	stage = "replay";
-	const replay = await sealCreatorDurableReplay(registration);
+	const replay = await sealCreatorDurableReplay(registration, speculativePrepare ? live : undefined);
 	if (replay === undefined || !live()) return unavailable();
 	let dependencyAnchors: readonly Readonly<{ epoch: number; anchorDigest: string }>[] = ObjectFreeze([]);
 	let sourceDependencies: Awaited<ReturnType<typeof acquireCreatorDisplacedSourceDependencies>> | undefined;

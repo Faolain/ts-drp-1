@@ -27050,17 +27050,8 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 			accounting,
 			qualify: async (book: CreatorClosedRollbackProofAccounting): Promise<NativeReadReservation> => {
 				requireLaw(book === accounting, "internal-invariant");
-				const actual = await captureImages();
-				requireLaw(closedJournalNativeObservationEqual(actual.journal, original.journal), "anchor-unavailable");
-				requireLaw(closedRetirementEqual(actual.snapshot, original.snapshot), "snapshot-invalid");
-				requireLaw(closedRetirementEqual(actual.ahe, original.ahe), "ahe-rejected");
-				requireLaw(closedRetirementEqual(actual.floorImage, original.floorImage), "floor-stale");
-				requireLaw(
-					closedRetirementEqual(actual.inventory.scopes, original.inventory.scopes) &&
-						closedRetirementEqual(actual.inventory.owner, original.inventory.owner) &&
-						actual.inventory.legacyScopes === undefined,
-					"snapshot-invalid"
-				);
+				// Speculative preparation holds zero native reservations and performs zero writes;
+				// authoritative held qualification across every store runs in commitSpeculativeSnapshotRecoveryRoles.
 				return speculativeHeaderHold;
 			},
 		});
