@@ -15214,6 +15214,93 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/creator-adoption-fence-quote.qnt",
+			"modules": [
+				{
+					"main": "creatorAdoptionFenceQuote",
+					"step": "step",
+					"tests": [
+						"cleanAdoptionFenceTest",
+						"foreignWriteMidQuoteFallbackTest",
+						"staleCarryMutantFailsTest",
+						"underChargeMutantFailsTest",
+						"skipReadinessRecheckMutantFailsTest",
+						"admitBeforeReadyMutantFailsTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedReadyAndAdmitted",
+								"reachedForeignRefetchReady"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initStaleCarry",
+							"invariants": [
+								"servedExactInv"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initUnderCharge",
+							"invariants": [
+								"exactChargeG22"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initSkipReadinessRecheck",
+							"invariants": [
+								"readinessCurrentG11"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initAdmitBeforeReady",
+							"invariants": [
+								"noAdmissionBeforeReady"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "initNoReuse",
+							"invariants": [
+								"noDuplicateWork"
+							],
+							"samples": 2000,
+							"maxSteps": 12
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 9,
+							"expect": "hold",
+							"timeoutMs": 3600000
+						}
+					]
+				}
+			]
 		}
 	]
 }
