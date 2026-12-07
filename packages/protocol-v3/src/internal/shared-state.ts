@@ -592,23 +592,9 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 	state.active.add(value);
 	try {
 		if (Array.isArray(value)) {
-			const length = value.length;
-			if (length > MAX_ITEMS) throw new SharedStateRefusal("array exceeds item limit");
-			state.bytes += 1 + varUintWidth(length);
-			state.items += 1 + length;
-			const copy = new Array<unknown>(length);
-			const childDepth = depth + 1;
-			for (let index = 0; index < length; index += 1) {
-				const descriptor = Reflect.getOwnPropertyDescriptor(value, index);
-				if (descriptor === undefined) {
-					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
-				}
-				if (!Object.hasOwn(descriptor, "value")) {
-					throw new SharedStateRefusal(`accessor array element ${index} is outside the canonical domain`);
-				}
-				copy[index] = clonePlainCanonicalValue(descriptor.value as unknown, childDepth, state);
-			}
-			return copy;
+			// Fall back to canonical encode+decode for array-containing reducer outputs so
+			// Proxy/getter element-access semantics stay 100% identical without extra reads.
+			throw new NotStable();
 		}
 		const prototype: unknown = Object.getPrototypeOf(value);
 		if (prototype !== Object.prototype && prototype !== null) {

@@ -2039,12 +2039,14 @@ function createSnapshotStoreOver(
 					});
 					return hasExpiredTemporary ? undefined : existing.incarnation;
 				});
+				let freshlyOpened = false;
 				const incarnation =
 					reusedIncarnation ??
 					(await transact(database, "readwrite", async (transaction) => {
 						await sweep(transaction, Date.now());
 						const existing = await recorded(transaction, declaration);
 						if (existing !== undefined) return existing.incarnation;
+						freshlyOpened = true;
 						await guardScope(transaction, declaration.scope);
 						await mutable(transaction);
 						// Reserve the complete declaration before scope birth. Remaining
@@ -2527,7 +2529,7 @@ function createSnapshotStoreOver(
 							});
 						}),
 				};
-				if (declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
+				if (freshlyOpened && declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
 					Object.defineProperty(scope, SMALL_SNAPSHOT_BATCH_SYMBOL, {
 						enumerable: false,
 						value: Object.freeze({
