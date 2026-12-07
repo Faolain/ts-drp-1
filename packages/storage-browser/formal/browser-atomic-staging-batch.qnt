@@ -199,12 +199,12 @@ module browserAtomicStagingBatch {
       viewSnap' = viewSnap,
       viewHolders' = viewHolders,
       ownerObservedSnap' = ownerObservedSnap,
-      everRelaxedCommit' = everRelaxedCommit or not(txStrict),
+      everRelaxedCommit' = (everRelaxedCommit or not(txStrict)),
       everTornRead' = everTornRead,
       everAtomicCommit' = true,
       everMidTxCrashRollback' = everMidTxCrashRollback,
       everSharedViewAllFive' = everSharedViewAllFive,
-      everPostReleaseCommit' = everPostReleaseCommit or everSharedViewAllFive,
+      everPostReleaseCommit' = (everPostReleaseCommit or everSharedViewAllFive),
     }
   }
 
@@ -235,7 +235,7 @@ module browserAtomicStagingBatch {
       everTornRead' = everTornRead,
       everAtomicCommit' = everAtomicCommit,
       everMidTxCrashRollback' = everMidTxCrashRollback,
-      everSharedViewAllFive' = everSharedViewAllFive or (nextHolders == OWNERS),
+      everSharedViewAllFive' = (everSharedViewAllFive or (nextHolders == OWNERS)),
       everPostReleaseCommit' = everPostReleaseCommit,
     }
   }
@@ -263,7 +263,7 @@ module browserAtomicStagingBatch {
       viewHolders' = viewHolders,
       ownerObservedSnap' = ownerObservedSnap.set(o, observed),
       everRelaxedCommit' = everRelaxedCommit,
-      everTornRead' = everTornRead or (observed != viewSnap),
+      everTornRead' = (everTornRead or (observed != viewSnap)),
       everAtomicCommit' = everAtomicCommit,
       everMidTxCrashRollback' = everMidTxCrashRollback,
       everSharedViewAllFive' = everSharedViewAllFive,
