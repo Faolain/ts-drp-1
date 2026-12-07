@@ -42,6 +42,7 @@ import {
 	type CreatorRecipientRecoveryContext,
 	type CreatorSuccessorOffer,
 	maintainCreatorRecipientRecoveryPool,
+	prepareCreatorRecipientRecoveryPoolStep,
 	stepCreatorRecipientRecoveryPool,
 	readCreatorSuccessorExport,
 	receiveCreatorSuccessorAdoption,
@@ -11592,6 +11593,28 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		ingressSettled: () => {
 			const plane = activeHandle;
 			return plane === undefined || v3PlaneIngressSettled(plane);
+		},
+		localIdle: () => pendingIssues.length === 0 && !draining,
+		beforeAdmit: async (reason: string): Promise<void> => {
+			if (
+				reason !== "recipient-turnover" ||
+				closed ||
+				terminalFailure !== undefined ||
+				creatorRecipientRecoveryRequired ||
+				creatorSuccessorAdoptionTask !== undefined
+			)
+				return;
+			const plane = activeHandle,
+				roomHead = openedRoomHeadState?.stable;
+			if (plane === undefined || roomHead === undefined || openedRoomHeadState?.pending !== null || roomHead.epoch < 2)
+				return;
+			await prepareCreatorRecipientRecoveryPoolStep({
+				plane,
+				catalog: input.application.catalog,
+				expectedRoomHead: roomHead,
+				snapshotStore: await ownRecipientSnapshots(),
+				recoveryContext: await recipientRecoveryContext(),
+			});
 		},
 		admit: (step) =>
 			enqueueLifetimeTransition(async () => {

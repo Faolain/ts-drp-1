@@ -15567,7 +15567,7 @@ async function sealCreatorRecoveryDependencies(
 			sourceTrust: runtime.checkpointSourceBound ? undefined : sourceTrust,
 			exactCanonicalCensusBytes: sealed,
 			pending: new Set(),
-			retirementAllowed: received !== undefined || !activeObservation,
+			retirementAllowed: !speculativePrepare && (received !== undefined || !activeObservation),
 			...((ownedIssueCustody ?? registration.currentReplacementCustody) === undefined
 				? {}
 				: { replacementCustody: ownedIssueCustody ?? registration.currentReplacementCustody }),
@@ -28393,6 +28393,19 @@ function prepareCreatorClosedArchive(
 	return task;
 }
 
+async function sealCreatorSpeculativeReceivedRecoveryDependencies(
+	registration: V3PlaneRegistration,
+	closePlane: V3PlaneHandle,
+	signing: CreatorSigningRecoveryOwner
+): Promise<CreatorSnapshotRecoveryCloseHold | undefined> {
+	const original = resolveCreatorSigningRecoveryOwner(signing, registration.payload.trust.trust);
+	if (original === undefined) return undefined;
+	return sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare", {
+		signing: original,
+		completeRetirement: () => Promise.reject(new TypeError("speculative received recovery prepare cannot retire")),
+	});
+}
+
 async function sealCreatorReceivedRecoveryDependencies(
 	registration: V3PlaneRegistration,
 	closePlane: V3PlaneHandle,
@@ -28861,6 +28874,10 @@ function creatorCloseRegistration(
 			runCreatorOrdinaryReadinessMaintenance(registration, closePlane, snapshots, consume, options),
 		sealSpeculativeRecoveryDependencies: (): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
 			sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare"),
+		sealSpeculativeReceivedRecoveryDependencies: (
+			signing: CreatorSigningRecoveryOwner
+		): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
+			sealCreatorSpeculativeReceivedRecoveryDependencies(registration, closePlane, signing),
 		sealOrdinaryIssuanceMaintenanceRuntime: (receipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined> =>
 			Promise.resolve(sealCreatorOrdinaryIssuanceRuntime(registration, closePlane, receipt)),
 		readOrdinaryRuntimeCapacityWidths: (input: CreatorOrdinaryRuntimeCapacityWidthInput) =>
