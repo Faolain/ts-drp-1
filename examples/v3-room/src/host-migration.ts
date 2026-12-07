@@ -492,7 +492,8 @@ function sealStoreDatabaseName(objectId: string, authorHex: string, generation: 
  */
 export function createV3RoomHostMigrationChannel(
 	node: V3RoomHostMigrationNode,
-	objectId: string
+	objectId: string,
+	roomPeers?: () => readonly string[]
 ): V3RoomHostMigrationChannel {
 	const queueId = `ts-drp-v3-host-migration/${objectId}`;
 	if (
@@ -533,7 +534,10 @@ export function createV3RoomHostMigrationChannel(
 
 	return Object.freeze({
 		localPeerId: node.networkNode.peerId,
-		peers: () => node.networkNode.getAllPeers().filter((peerId) => !bootstrapPeers.has(peerId)),
+		peers: () => {
+			const raw = roomPeers !== undefined ? roomPeers() : node.networkNode.getAllPeers();
+			return raw.filter((peerId) => peerId !== node.networkNode.peerId && !bootstrapPeers.has(peerId));
+		},
 		send: (peerId: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> =>
 			node.networkNode.sendMessage(
 				peerId,
@@ -551,7 +555,9 @@ export function createV3RoomHostMigrationChannel(
 		},
 		onPeerConnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerConnections?.((peerId) => {
-				if (!bootstrapPeers.has(peerId)) listener(peerId);
+				if (bootstrapPeers.has(peerId)) return;
+				if (roomPeers !== undefined && !roomPeers().includes(peerId)) return;
+				listener(peerId);
 			}) ?? ((): void => undefined),
 		onPeerDisconnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerDisconnects?.((peerId) => {
@@ -599,9 +605,10 @@ export function openV3RoomHostMigration(
 		readonly objectId: string;
 		readonly onStateChange?: (state: HostMigrationState) => void;
 		readonly openSealStore?: HostMigrationSealStoreFactory;
+		readonly roomPeers?: () => readonly string[];
 	}>
 ): V3RoomHostMigrationController {
-	const channel = createV3RoomHostMigrationChannel(input.node, input.objectId);
+	const channel = createV3RoomHostMigrationChannel(input.node, input.objectId, input.roomPeers);
 	const identity = createV3RoomHostMigrationIdentity(input.node);
 	return createV3RoomHostMigrationController({
 		...(input.allowProfileSwitch === undefined ? {} : { allowProfileSwitch: input.allowProfileSwitch }),

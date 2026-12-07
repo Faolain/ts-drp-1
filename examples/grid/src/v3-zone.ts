@@ -941,6 +941,7 @@ export function createV3ZoneApi(
 					node,
 					objectId: zoneId,
 					onStateChange: () => emit(),
+					roomPeers: () => room?.connectedPeers() ?? [],
 				});
 				hostMigration = hm;
 				await hm.start();

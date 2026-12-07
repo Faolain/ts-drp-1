@@ -509,6 +509,7 @@ export function createArenaRoom(
 				node,
 				objectId: selectedArenaId,
 				onStateChange: () => emit(),
+				roomPeers: () => room?.connectedPeers() ?? [],
 			});
 			await hostMigration.start();
 
