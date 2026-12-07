@@ -19,6 +19,7 @@ import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 
 const EPHEMERAL_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-ephemeral-topic-v1\u0000");
 const EPHEMERAL_TRANSPORT_MAX_BYTES = 65_536;
+const RECONCILE_REFRESH_INTERVAL_MS = 1_000;
 
 interface ObjectRegistration {
 	readonly channel: EphemeralChannel;
@@ -148,6 +149,7 @@ export class NodeEphemeralAdapter {
 		let reconciledEpoch = -1;
 		let reconciledAnchorDigest = "";
 		let reconciledAclDigest = "";
+		let lastReconcileAt = Number.NEGATIVE_INFINITY;
 		const currentAuthority = (): ReturnType<EphemeralAuthorizationProvider["currentAuthority"]> => {
 			const authority = provider.currentAuthority();
 			return authority?.objectId === objectId ? authority : undefined;
@@ -172,6 +174,7 @@ export class NodeEphemeralAdapter {
 		};
 		const reconcileRaw = (): void => {
 			if (rawRoute === undefined) return;
+			lastReconcileAt = globalThis.performance.now();
 			const authority = currentAuthority();
 			if (authority === undefined) {
 				reconciledPeers.clear();
@@ -238,6 +241,8 @@ export class NodeEphemeralAdapter {
 							if (author !== undefined && provider.isCurrentWriter(author)) {
 								reconcileRaw();
 							}
+						} else if (globalThis.performance.now() - lastReconcileAt >= RECONCILE_REFRESH_INTERVAL_MS) {
+							reconcileRaw();
 						}
 					}) ?? ((): void => undefined);
 				return (): void => {
@@ -256,6 +261,9 @@ export class NodeEphemeralAdapter {
 				}
 				if (recipients.length === 0) return false;
 				if (rawRoute === undefined) return false;
+				if (authorized.some((peerId) => !reconciledPeers.has(peerId))) {
+					reconcileRaw();
+				}
 				if (input.recipients === "all") {
 					const results = await Promise.all(recipients.map((peerId) => rawRoute.send([peerId], input.bytes)));
 					return results.some(Boolean);

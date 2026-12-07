@@ -191,10 +191,10 @@ function adoptValue(
 				minId = Infinity;
 			const childDepth = depth + 1;
 			for (let index = 0; index < length; index++) {
-				const item = value[index];
-				if (item === undefined && !Object.hasOwn(value, index)) {
+				if (!Object.hasOwn(value, index)) {
 					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
 				}
+				const item = value[index];
 				// Inline primitive fast path (eliminates recursive call + 2 wrapper objects per number/string/bool/null).
 				if (typeof item === "number") {
 					if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
@@ -550,6 +550,137 @@ export function adoptSharedState(value: unknown): { readonly state: unknown; rea
 	separateKept(state);
 	for (const node of state.created) Object.freeze(node);
 	return { state: result.value, copied: state.copied };
+}
+
+interface DetachedCloneCounters {
+	readonly active: Set<object>;
+	bytes: number;
+	items: number;
+}
+
+function clonePlainCanonicalValue(value: unknown, depth: number, state: DetachedCloneCounters): unknown {
+	if (depth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+	if (value === null || value === true || value === false) {
+		state.bytes += 1;
+		state.items += 1;
+		return value;
+	}
+	if (typeof value === "string") {
+		state.bytes += stringBytes(value);
+		state.items += 1;
+		return value;
+	}
+	if (typeof value === "number") {
+		if (!Number.isFinite(value)) throw new SharedStateRefusal("NaN and Infinity are outside the canonical domain");
+		const normalized = value === 0 ? 0 : value;
+		if (!Number.isInteger(normalized)) {
+			state.bytes += 9;
+			state.items += 1;
+			return normalized;
+		}
+		if (!Number.isSafeInteger(normalized)) {
+			throw new SharedStateRefusal("integer must be within JavaScript's safe range");
+		}
+		const zigZag = normalized >= 0 ? normalized * 2 : -normalized * 2 - 1;
+		state.bytes += 1 + varUintWidth(zigZag);
+		state.items += 1;
+		return normalized;
+	}
+	if (typeof value !== "object") throw new SharedStateRefusal(`${typeof value} is outside the canonical domain`);
+	if (state.active.has(value)) throw new SharedStateRefusal("cyclic values are outside the canonical domain");
+	if (!isPlainContainerKind(value)) throw new SharedStateRefusal("non-plain canonical value");
+	state.active.add(value);
+	try {
+		if (Array.isArray(value)) {
+			const length = value.length;
+			if (length > MAX_ITEMS) throw new SharedStateRefusal("array exceeds item limit");
+			state.bytes += 1 + varUintWidth(length);
+			state.items += 1 + length;
+			const copy = new Array<unknown>(length);
+			const childDepth = depth + 1;
+			for (let index = 0; index < length; index += 1) {
+				if (!Object.hasOwn(value, index)) {
+					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
+				}
+				copy[index] = clonePlainCanonicalValue(value[index], childDepth, state);
+			}
+			return copy;
+		}
+		const prototype: unknown = Object.getPrototypeOf(value);
+		if (prototype !== Object.prototype && prototype !== null) {
+			throw new SharedStateRefusal("class instances require an explicit snapshot codec");
+		}
+		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
+		for (const ownKey of Reflect.ownKeys(value)) {
+			if (typeof ownKey !== "string") {
+				throw new SharedStateRefusal("symbol keys are outside the canonical domain");
+			}
+			const descriptor = Reflect.getOwnPropertyDescriptor(value, ownKey);
+			if (descriptor === undefined || !descriptor.enumerable) continue;
+			if (!Object.hasOwn(descriptor, "value")) {
+				throw new SharedStateRefusal(`accessor property ${ownKey} is outside the canonical domain`);
+			}
+			let cachedBytes = KEY_BYTES.get(ownKey);
+			if (cachedBytes === undefined) {
+				if (ownKey.charCodeAt(0) === 0xfeff) throw new NotStable();
+				utf8Length(ownKey);
+				cachedBytes = keyBytes(ownKey);
+			}
+			entries.push({ key: ownKey, bytes: cachedBytes, value: descriptor.value as unknown });
+		}
+		if (entries.length > 1) {
+			if (entries.length <= 8) {
+				for (let i = 1; i < entries.length; i += 1) {
+					const cur = entries[i] as { key: string; bytes: Uint8Array; value: unknown };
+					let j = i - 1;
+					while (j >= 0 && compareKeyBytes((entries[j] as { bytes: Uint8Array }).bytes, cur.bytes) > 0) {
+						entries[j + 1] = entries[j] as { key: string; bytes: Uint8Array; value: unknown };
+						j -= 1;
+					}
+					entries[j + 1] = cur;
+				}
+			} else {
+				entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
+			}
+		}
+		state.bytes += 1 + varUintWidth(entries.length);
+		state.items += 1 + 2 * entries.length;
+		const copy = Object.create(null) as Record<string, unknown>;
+		const childDepth = depth + 1;
+		for (const entry of entries) {
+			state.bytes += entry.bytes.byteLength;
+			state.items += 1;
+			copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state);
+		}
+		return copy;
+	} finally {
+		state.active.delete(value);
+	}
+}
+
+/**
+ * Produces a fresh, mutable, detached canonical clone of a plain-data value (exact parity with
+ * `deepCloneCanonical(value)` without binary encode+decode, never sharing adopted state nodes and never freezing),
+ * or returns `undefined` when the value contains a non-plain canonical type (such as `Uint8Array`) or a leading
+ * `U+FEFF` string so the caller falls back to `deepCloneCanonical`.
+ * @param value - Candidate reducer output.
+ * @returns `{ value }` on plain-data fast path, or `undefined` to fall back to `deepCloneCanonical`.
+ */
+export function clonePlainCanonicalOutput(value: unknown): { readonly value: unknown } | undefined {
+	const borrowed = reusedActiveSet.size === 0;
+	const active = borrowed ? reusedActiveSet : new Set<object>();
+	const state: DetachedCloneCounters = { active, bytes: 0, items: 0 };
+	let cloned: unknown;
+	try {
+		cloned = clonePlainCanonicalValue(value, 0, state);
+	} catch (error) {
+		if (borrowed) active.clear();
+		if (error instanceof NotStable || error instanceof SharedStateRefusal) return undefined;
+		throw error;
+	}
+	if (borrowed) active.clear();
+	if (state.bytes > MAX_BYTES || state.items > MAX_ITEMS) return undefined;
+	return { value: cloned };
 }
 
 /**

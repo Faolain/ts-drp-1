@@ -143,6 +143,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 		view.setUint16(2, bomBytes.byteLength, false);
 		view.setUint32(8, 1, false);
 		bomFrame.set(bomBytes, 16);
+		expect(inspectEphemeralDeliveryClass(bomFrame)).toBeUndefined();
 		expect(() => decodeEphemeralFrame(bomFrame)).toThrow(TypeError);
 
 		const badUtf8 = Uint8Array.of(0xff, 0xfe);
@@ -153,6 +154,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 		badView.setUint16(2, badUtf8.byteLength, false);
 		badView.setUint32(8, 1, false);
 		badFrame.set(badUtf8, 16);
+		expect(inspectEphemeralDeliveryClass(badFrame)).toBeUndefined();
 		expect(() => decodeEphemeralFrame(badFrame)).toThrow(TypeError);
 	});
 

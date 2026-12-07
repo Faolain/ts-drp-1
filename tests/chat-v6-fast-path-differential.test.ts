@@ -7,17 +7,19 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openShippingChatCatalogs } from "../examples/chat/src/chat-catalogs.js";
-import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
+import {
+	createShippingV3ChatApplication,
+	type ShippingChatProjection,
+} from "../examples/chat/src/v3-chat-application.js";
 import {
 	continueShippingChatSharesCapture,
 	createShippingChatSharesGenesisStateBytes,
 	restoreShippingChatSharesState,
 	shippingChatSharesStateBytes,
-	type ShippingChatSharesState,
 } from "../examples/chat/src/v3-chat-shares.js";
 import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
-import { adoptSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
+import { adoptSharedState, isAdoptedSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -66,8 +68,8 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			catalog: v6.catalog,
 			blueprintDigest: v6.blueprintDigest,
 			exactCanonicalGenesisLatchedAclBytes: acl,
-		})) as unknown as V3RoomApplication<ShippingChatSharesState> & {
-			foldAcceptedOperations: NonNullable<V3RoomApplication<ShippingChatSharesState>["foldAcceptedOperations"]>;
+		})) as V3RoomApplication<ShippingChatProjection> & {
+			foldAcceptedOperations: NonNullable<V3RoomApplication<ShippingChatProjection>["foldAcceptedOperations"]>;
 		};
 
 		let projection = app.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] });
@@ -94,8 +96,10 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			const op = makeOp(author, id, text, ts);
 			try {
 				projection = app.foldAcceptedOperations({ projection, operations: [op] });
-			} catch {
-				// Identity conflicts are expected on reused ids with different payloads; debug cross-check still ran!
+			} catch (error) {
+				// Only ignore expected reducer identity-conflict refusals; never suppress debug cross-check divergence.
+				const code = (error as { code?: unknown } | null)?.code;
+				if (code !== "BLUEPRINT_REDUCER_FAILED") throw error;
 			}
 		}
 
@@ -251,6 +255,12 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			});
 			expect(Buffer.from(encodeCanonical(s.output)).equals(Buffer.from(encodeCanonical(c.output)))).toBe(true);
 			expect(Buffer.from(encodeCanonical(s.state)).equals(Buffer.from(encodeCanonical(c.state)))).toBe(true);
+			// Output must remain detached and mutable (never frozen or sharing adopted state nodes).
+			if (s.output !== null && typeof s.output === "object") {
+				expect(Object.isFrozen(s.output)).toBe(false);
+				expect(isAdoptedSharedState(s.output)).toBe(false);
+				(s.output as Record<string, unknown>).callerScratch = true;
+			}
 			sharedState = s.state;
 			clonedState = c.state;
 		}
@@ -367,6 +377,14 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			for (const cb of peerDisconnectListeners) cb("peer-b");
 			rawIngress?.({ bytes: dummyV2, sender: "peer-b" });
 			expect(reconcileCalls).toHaveLength(4);
+
+			// Previously connected peer-d becomes authorized under unchanged authority -> discovered on publish/send
+			peers.push("peer-d");
+			roster.set("peer-d", "author-d");
+			writers.add("author-d");
+			await channel.publish({ class: "unreliable-unordered", key: null, payload: Uint8Array.of(1) });
+			expect(reconcileCalls).toHaveLength(5);
+			expect(reconcileCalls[4]).toContain("peer-d");
 		} finally {
 			channel.close();
 		}

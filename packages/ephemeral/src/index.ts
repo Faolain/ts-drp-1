@@ -549,6 +549,21 @@ export function inspectEphemeralDeliveryClass(bytes: Uint8Array): EphemeralDeliv
 	if (seqHi > 0x1fffff || length !== offset + HEADER_BYTES + keyLength + payloadLength) return undefined;
 	if (code === 2) {
 		if (keyLength === 0 || keyLength > KEY_BYTES_LIMIT || (seqHi === 0 && seqLo === 0)) return undefined;
+		const keyStart = offset + HEADER_BYTES;
+		let ascii = true;
+		for (let i = 0; i < keyLength; i += 1) {
+			if ((bytes[keyStart + i] as number) >= 0x80) {
+				ascii = false;
+				break;
+			}
+		}
+		if (!ascii) {
+			try {
+				decodeKeyBytes(bytes, keyStart, keyLength);
+			} catch {
+				return undefined;
+			}
+		}
 		return "unreliable-sequenced";
 	}
 	if (keyLength !== 0 || seqHi !== 0 || seqLo !== 0) return undefined;
