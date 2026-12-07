@@ -1551,11 +1551,7 @@ function futureWidths(
 	};
 	const canonicalRowBytes = frames.map((f, index) => {
 		const value = measured(f);
-		value.canonical ??= partWidth([f.table, f.key, f.table === "scopes" ? nativeScopeEncoding(f.row) : f.row], {
-			maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
-			maxItems: 144,
-			maxDepth: 17,
-		});
+		value.canonical ??= journalRetirementCanonicalRow(f.table, f.key, f.row).byteLength;
 		return value.canonical + missingAt(index);
 	});
 	let rowCharge = 0;
