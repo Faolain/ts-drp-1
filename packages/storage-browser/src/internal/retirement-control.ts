@@ -61,17 +61,17 @@ const BLOB_PREFETCH_WINDOW = 16;
  * Each value is consumed once by its own step and every check stays with that
  * step. Nothing outlives the drive; no other transaction or caller sees it.
  */
-const sameTransactionBlobCaches = new WeakMap<IDBTransaction, Map<string, Uint8Array | null>>();
+const sameTransactionBlobCaches = new WeakMap<object, Map<string, Uint8Array | null>>();
 
-export function enableSameTransactionBlobCache(transaction: IDBTransaction): void {
+export function enableSameTransactionBlobCache(transaction: object): void {
 	if (!sameTransactionBlobCaches.has(transaction)) sameTransactionBlobCaches.set(transaction, new Map());
 }
 
-export function recordSameTransactionBlob(transaction: IDBTransaction, digest: string, bytes: Uint8Array): void {
+export function recordSameTransactionBlob(transaction: object, digest: string, bytes: Uint8Array): void {
 	sameTransactionBlobCaches.get(transaction)?.set(digest, bytes);
 }
 
-export function disableSameTransactionBlobCache(transaction: IDBTransaction): void {
+export function disableSameTransactionBlobCache(transaction: object): void {
 	sameTransactionBlobCaches.delete(transaction);
 }
 
