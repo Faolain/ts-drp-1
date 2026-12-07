@@ -6,4 +6,5 @@ export default defineWorkspace([
 	"./examples/local-bootstrap/vite.config.mts",
 	"./examples/canvas/vite.config.mts",
 	"./examples/chat/vite.config.mts",
+	"./examples/threejs-arena/vite.config.mts",
 ]);
