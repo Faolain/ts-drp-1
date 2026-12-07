@@ -624,6 +624,22 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 			}
 			entries.push({ key: ownKey, bytes: cachedBytes, value: descriptor.value as unknown });
 		}
+		state.bytes += 1 + varUintWidth(entries.length);
+		state.items += 1 + 2 * entries.length;
+		const childDepth = depth + 1;
+		// Traverse children in original property enumeration order (matching `encodeCanonical`),
+		// then sort the detached entries by canonical key order before assembling `copy`.
+		for (const entry of entries) {
+			state.bytes += entry.bytes.byteLength;
+			state.items += 1;
+			if (state.usedFallback) {
+				if (entry.value !== null && typeof entry.value === "object" && state.active.has(entry.value)) {
+					throw new SharedStateRefusal("cyclic values are outside the canonical domain");
+				}
+			} else {
+				entry.value = clonePlainCanonicalValue(entry.value, childDepth, state);
+			}
+		}
 		if (entries.length > 1) {
 			if (entries.length <= 8) {
 				for (let i = 1; i < entries.length; i += 1) {
@@ -639,21 +655,9 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 				entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
 			}
 		}
-		state.bytes += 1 + varUintWidth(entries.length);
-		state.items += 1 + 2 * entries.length;
 		const copy = Object.create(null) as Record<string, unknown>;
-		const childDepth = depth + 1;
 		for (const entry of entries) {
-			state.bytes += entry.bytes.byteLength;
-			state.items += 1;
-			if (state.usedFallback) {
-				if (entry.value !== null && typeof entry.value === "object" && state.active.has(entry.value)) {
-					throw new SharedStateRefusal("cyclic values are outside the canonical domain");
-				}
-				copy[entry.key] = entry.value;
-			} else {
-				copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state);
-			}
+			copy[entry.key] = entry.value;
 		}
 		return copy;
 	} finally {

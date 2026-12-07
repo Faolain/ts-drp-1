@@ -1160,9 +1160,12 @@ export function createEphemeralChannel(
 				const keyLen = ((bytes[keyByteOffset - HEADER_BYTES + 2] as number) << 8) | (bytes[keyByteOffset - HEADER_BYTES + 3] as number);
 				if (cachedKey !== undefined) {
 					cachedKey.key = frame.key;
-					cachedKey.bytes = bytes.slice(keyByteOffset, keyByteOffset + keyLen);
+					cachedKey.bytes = Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyLen);
 				} else if (senderLastKey.size < SENDER_CONTEXT_CAPACITY) {
-					senderLastKey.set(sender, { key: frame.key, bytes: bytes.slice(keyByteOffset, keyByteOffset + keyLen) });
+					senderLastKey.set(sender, {
+						key: frame.key,
+						bytes: Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyLen),
+					});
 				}
 			}
 		} else if (advancing) {
