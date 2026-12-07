@@ -44,10 +44,18 @@ export const creatorAnchorTrustResolver: unique symbol = Symbol("creatorAnchorTr
 export const creatorAnchorTrustSourceContextMinter: unique symbol = Symbol("creatorAnchorTrustSourceContextMinter");
 export const creatorAnchorTrustSuccessorMinter: unique symbol = Symbol("creatorAnchorTrustSuccessorMinter");
 
+export interface CertifiedSignerRotationMaterial {
+	readonly exactCanonicalNextProfileBytes: Uint8Array;
+	readonly exactCanonicalNextSignerSetBytes: Uint8Array;
+	readonly nextQuorum: number;
+	readonly nextSignerCount: number;
+}
+
 type SealAuthorityResolver = (trust: CertifiedAnchorTrust) => CertifiedSealAuthorityMaterial | undefined;
 type CertifiedAnchorTrustSuccessorMinter = (
 	currentTrust: CertifiedAnchorTrust,
-	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array
+	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array,
+	rotation?: CertifiedSignerRotationMaterial
 ) => CertifiedAnchorTrust | undefined;
 
 let singletonResolver: SealAuthorityResolver | undefined;
@@ -105,9 +113,10 @@ export function installCertifiedAnchorTrustSuccessorMinter(minter: CertifiedAnch
  */
 export function mintCertifiedAnchorTrustSuccessor(
 	currentTrust: CertifiedAnchorTrust,
-	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array
+	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array,
+	rotation?: CertifiedSignerRotationMaterial
 ): CertifiedAnchorTrust | undefined {
-	return certifiedSuccessorMinter?.(currentTrust, exactCanonicalSuccessorAnchorPreimageBytes);
+	return certifiedSuccessorMinter?.(currentTrust, exactCanonicalSuccessorAnchorPreimageBytes, rotation);
 }
 
 /**

@@ -283,6 +283,11 @@ function validateRegisteredRecord(kindName: string, value: unknown): value is Re
 						kindName === "cutValue" &&
 						key === ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER &&
 						value[key] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+					) &&
+					!(
+						kindName === "cutValue" &&
+						key === "nextQuorum" &&
+						safeInteger(value[key], 1, 8)
 					))
 		) ||
 		kind.fields.some(({ name, required }) => required && !Object.hasOwn(value, name))

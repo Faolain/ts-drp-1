@@ -37,6 +37,9 @@ const registry = registryJson as unknown as {
 const digestHex = /^[0-9a-f]{64}$/u;
 const publicKeyHex = /^[0-9a-f]{64}$/u;
 const textEncoder = new TextEncoder();
+const MAXIMUM_CERTIFIED_SIGNERS = 8;
+const MAXIMUM_CERTIFIED_SIGNER_ID_BYTES = 64;
+const ACTIVE_CERTIFIED_PROFILE_SUITE = "ed25519-seal-v3";
 
 export interface CertifiedSignerInfo {
 	readonly publicKey: string;
@@ -75,8 +78,20 @@ export interface PrepareCertifiedCloseInput {
 	readonly exactCanonicalParametersBytes: Uint8Array;
 	readonly historyRoot: string;
 	readonly historySize: number;
+	readonly nextQuorum?: number;
 	readonly snapshotManifestDigest: string;
 	readonly stateDigest: string;
+}
+
+export interface ValidatedCertifiedSignerRotation {
+	readonly exactCanonicalNextProfileBytes: Uint8Array;
+	readonly exactCanonicalNextSignerSetBytes: Uint8Array;
+	readonly nextProfileDigest: string;
+	readonly nextQuorum: number;
+	readonly nextSignerCount: number;
+	readonly nextSignerSetDigest: string;
+	readonly ok: true;
+	readonly signers: readonly CertifiedSignerInfo[];
 }
 
 function failure<Reason extends string>(reason: Reason): Readonly<{ ok: false; reason: Reason }> {
@@ -134,10 +149,28 @@ function decodeExact(bytes: Uint8Array): unknown {
 	}
 }
 
+function isValidSignerId(value: unknown): value is string {
+	if (typeof value !== "string" || value.length === 0) return false;
+	if (textEncoder.encode(value).byteLength > MAXIMUM_CERTIFIED_SIGNER_ID_BYTES) return false;
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
+		if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false;
+		if (code >= 0xd800 && code <= 0xdbff) {
+			const trailing = value.charCodeAt(++index);
+			if (trailing < 0xdc00 || trailing > 0xdfff) return false;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function buildSuccessorAnchorBytes(
 	currentAnchor: Readonly<Record<string, unknown>>,
 	cut: Readonly<Record<string, unknown>>,
-	cutDigest: string
+	cutDigest: string,
+	nextSignerSetDigest: string,
+	nextProfileDigest: string
 ): Uint8Array {
 	return encodeCanonical({
 		aclDigest: cut.aclDigest,
@@ -152,27 +185,39 @@ function buildSuccessorAnchorBytes(
 		objectId: cut.objectId,
 		parametersDigest: currentAnchor.parametersDigest,
 		previousAnchor: cut.previousAnchor,
-		profileDigest: currentAnchor.profileDigest,
+		profileDigest: nextProfileDigest,
 		protocolMajor: 3,
-		signerSetDigest: currentAnchor.signerSetDigest,
+		signerSetDigest: nextSignerSetDigest,
 		stateDigest: cut.stateDigest,
 	});
 }
 
 function decodeSignerRoster(exactCanonicalSignerSetBytes: Uint8Array): readonly CertifiedSignerInfo[] | undefined {
 	const decoded = decodeExact(exactCanonicalSignerSetBytes);
-	if (!Array.isArray(decoded) || decoded.length === 0) return undefined;
+	if (!Array.isArray(decoded) || decoded.length === 0 || decoded.length > MAXIMUM_CERTIFIED_SIGNERS) return undefined;
 	const roster: CertifiedSignerInfo[] = [];
+	const seenIds = new Set<string>();
+	const seenKeys = new Set<string>();
+	let prevId: string | undefined;
 	for (const entry of decoded) {
+		if (!plainRecord(entry)) return undefined;
+		const keys = Reflect.ownKeys(entry);
 		if (
-			!plainRecord(entry) ||
-			typeof entry.signerId !== "string" ||
-			entry.signerId.length === 0 ||
+			keys.length !== 2 ||
+			!Object.hasOwn(entry, "publicKey") ||
+			!Object.hasOwn(entry, "signerId") ||
+			!isValidSignerId(entry.signerId) ||
 			typeof entry.publicKey !== "string" ||
-			!publicKeyHex.test(entry.publicKey)
+			!publicKeyHex.test(entry.publicKey) ||
+			seenIds.has(entry.signerId) ||
+			seenKeys.has(entry.publicKey)
 		) {
 			return undefined;
 		}
+		if (prevId !== undefined && compareUtf8(prevId, entry.signerId) >= 0) return undefined;
+		seenIds.add(entry.signerId);
+		seenKeys.add(entry.publicKey);
+		prevId = entry.signerId;
 		roster.push(
 			Object.freeze({
 				publicKey: entry.publicKey,
@@ -182,6 +227,71 @@ function decodeSignerRoster(exactCanonicalSignerSetBytes: Uint8Array): readonly 
 		);
 	}
 	return Object.freeze(roster);
+}
+
+/**
+ * Validates a candidate epoch-boundary nextSignerSet & quorum threshold against the active trust profile.
+ * - delegated-trusted-v1: 1 <= nextQuorum <= N (1 <= N <= 8)
+ * - attested-bft-v1: floor(2N/3) + 1 <= nextQuorum <= N (1 <= N <= 8, supporting N=1,q=1 -> N=4,q=3 upgrade)
+ */
+export function validateCertifiedSignerRotation(
+	input: Readonly<{
+		readonly exactCanonicalNextSignerSetBytes: Uint8Array;
+		readonly fallbackQuorum: number;
+		readonly nextQuorum?: number;
+		readonly profileId: "attested-bft-v1" | "delegated-trusted-v1";
+	}>
+): Readonly<{ ok: false; reason: "INVALID_NEXT_QUORUM" | "INVALID_NEXT_SIGNER_SET" } | ValidatedCertifiedSignerRotation> {
+	try {
+		if (
+			!plainRecord(input) ||
+			(input.profileId !== "delegated-trusted-v1" && input.profileId !== "attested-bft-v1") ||
+			!safeInteger(input.fallbackQuorum, 1, MAXIMUM_CERTIFIED_SIGNERS)
+		) {
+			return failure("INVALID_NEXT_SIGNER_SET");
+		}
+		const nextSignerSetBytes = copyExactBytes(input.exactCanonicalNextSignerSetBytes);
+		if (nextSignerSetBytes === undefined || nextSignerSetBytes.byteLength === 0) {
+			return failure("INVALID_NEXT_SIGNER_SET");
+		}
+		const signers = decodeSignerRoster(nextSignerSetBytes);
+		if (signers === undefined) return failure("INVALID_NEXT_SIGNER_SET");
+		const nextSignerCount = signers.length;
+		if (input.nextQuorum !== undefined && !safeInteger(input.nextQuorum, 1, MAXIMUM_CERTIFIED_SIGNERS)) {
+			return failure("INVALID_NEXT_QUORUM");
+		}
+		const resolvedQuorum = input.nextQuorum ?? input.fallbackQuorum;
+		const validQuorum =
+			input.profileId === "delegated-trusted-v1"
+				? resolvedQuorum >= 1 && resolvedQuorum <= nextSignerCount
+				: resolvedQuorum >= Math.floor((2 * nextSignerCount) / 3) + 1 && resolvedQuorum <= nextSignerCount;
+		if (!validQuorum) return failure("INVALID_NEXT_QUORUM");
+
+		const canonicalSigners = signers.map((entry) => ({
+			publicKey: entry.publicKey,
+			signerId: entry.signerId,
+		}));
+		const exactCanonicalNextProfileBytes = encodeCanonical({
+			cryptoSuiteId: ACTIVE_CERTIFIED_PROFILE_SUITE,
+			profileId: input.profileId,
+			quorum: resolvedQuorum,
+			signers: canonicalSigners,
+		});
+		const nextSignerSetDigest = hex(hashDomain("ts-drp/signer-set/v3", nextSignerSetBytes));
+		const nextProfileDigest = hex(hashDomain("ts-drp/profile/v3", exactCanonicalNextProfileBytes));
+		return Object.freeze({
+			exactCanonicalNextProfileBytes: Uint8Array.from(exactCanonicalNextProfileBytes),
+			exactCanonicalNextSignerSetBytes: Uint8Array.from(nextSignerSetBytes),
+			nextProfileDigest,
+			nextQuorum: resolvedQuorum,
+			nextSignerCount,
+			nextSignerSetDigest,
+			ok: true as const,
+			signers,
+		});
+	} catch {
+		return failure("INVALID_NEXT_SIGNER_SET");
+	}
 }
 
 /**
@@ -255,10 +365,18 @@ export function prepareCertifiedClose(
 			!plainRecord(currentAnchor) ||
 			availabilityBytes === undefined ||
 			nextSignerSetBytes === undefined ||
-			parametersBytes === undefined ||
-			compareBytes(nextSignerSetBytes, material.exactCanonicalSignerSetBytes) !== 0
+			parametersBytes === undefined
 		) {
 			return failure("CUT_VALUE_MISMATCH");
+		}
+		const validatedRotation = validateCertifiedSignerRotation({
+			exactCanonicalNextSignerSetBytes: nextSignerSetBytes,
+			fallbackQuorum: material.quorum,
+			...(input.nextQuorum === undefined ? {} : { nextQuorum: input.nextQuorum }),
+			profileId: material.profileId,
+		});
+		if (!validatedRotation.ok) {
+			return failure(validatedRotation.reason);
 		}
 		const parameters = decodeExact(parametersBytes);
 		const nextSignerSet = decodeExact(nextSignerSetBytes);
@@ -293,6 +411,9 @@ export function prepareCertifiedClose(
 			return failure("CUT_VALUE_MISMATCH");
 		}
 		const availabilityPolicyDigest = hex(hashDomain("ts-drp/availability-policy/v3", availabilityBytes));
+		const rotated =
+			compareBytes(nextSignerSetBytes, material.exactCanonicalSignerSetBytes) !== 0 ||
+			validatedRotation.nextQuorum !== material.quorum;
 		const cut = {
 			aclDigest: input.aclDigest,
 			archiveIndexRoot: input.archiveIndexRoot,
@@ -306,6 +427,7 @@ export function prepareCertifiedClose(
 			historyRoot: input.historyRoot,
 			historySize: input.historySize,
 			kind: "drp-hard-epoch-cut",
+			...(rotated ? { nextQuorum: validatedRotation.nextQuorum } : {}),
 			nextSignerSet,
 			objectId: material.objectId,
 			parameters,
@@ -322,7 +444,13 @@ export function prepareCertifiedClose(
 			return failure("CUT_VALUE_TOO_LARGE");
 		}
 		const valueDigest = hex(hashDomain(registry.kinds.cutValue?.domain ?? "", exactCanonicalCutValueBytes));
-		const exactCanonicalSuccessorAnchorPreimageBytes = buildSuccessorAnchorBytes(currentAnchor, cut, valueDigest);
+		const exactCanonicalSuccessorAnchorPreimageBytes = buildSuccessorAnchorBytes(
+			currentAnchor,
+			cut,
+			valueDigest,
+			validatedRotation.nextSignerSetDigest,
+			validatedRotation.nextProfileDigest
+		);
 		const successorAnchorDigest = hex(
 			hashDomain(registry.kinds.epochAnchor?.domain ?? "", exactCanonicalSuccessorAnchorPreimageBytes)
 		);
@@ -596,11 +724,23 @@ export function openCertifiedSuccessorTrust(
 			!safeInteger(currentAnchor.historySize, 0) ||
 			cut.historySize !== currentAnchor.historySize + cut.closeSetCount ||
 			!Array.isArray(cut.nextSignerSet) ||
-			compareBytes(encodeCanonical(cut.nextSignerSet), material.exactCanonicalSignerSetBytes) !== 0 ||
 			!plainRecord(cut.parameters) ||
 			hex(hashDomain("ts-drp/parameters/v3", encodeCanonical(cut.parameters))) !== currentAnchor.parametersDigest
 		) {
 			return failure("CERTIFIED_VALUE_MISMATCH");
+		}
+		if (Object.hasOwn(cut, "nextQuorum") && !safeInteger(cut.nextQuorum, 1, MAXIMUM_CERTIFIED_SIGNERS)) {
+			return failure("INVALID_NEXT_QUORUM");
+		}
+		const nextSignerSetBytes = encodeCanonical(cut.nextSignerSet);
+		const validatedRotation = validateCertifiedSignerRotation({
+			exactCanonicalNextSignerSetBytes: nextSignerSetBytes,
+			fallbackQuorum: material.quorum,
+			...(Object.hasOwn(cut, "nextQuorum") ? { nextQuorum: cut.nextQuorum as number } : {}),
+			profileId: material.profileId,
+		});
+		if (!validatedRotation.ok) {
+			return failure(validatedRotation.reason);
 		}
 		const verifierAuthority = openSealAuthority({
 			signerPublicKey: signers[0]!.publicKeyBytes,
@@ -616,11 +756,31 @@ export function openCertifiedSuccessorTrust(
 		const valueDigest = hex(hashDomain(registry.kinds.cutValue?.domain ?? "", cutBytes));
 		if (verified.valueDigest !== valueDigest) return failure("CERTIFIED_VALUE_MISMATCH");
 
-		const exactCanonicalSuccessorAnchorPreimageBytes = buildSuccessorAnchorBytes(currentAnchor, cut, valueDigest);
+		const exactCanonicalSuccessorAnchorPreimageBytes = buildSuccessorAnchorBytes(
+			currentAnchor,
+			cut,
+			valueDigest,
+			validatedRotation.nextSignerSetDigest,
+			validatedRotation.nextProfileDigest
+		);
 		const successorAnchorDigest = hex(
 			hashDomain(registry.kinds.epochAnchor?.domain ?? "", exactCanonicalSuccessorAnchorPreimageBytes)
 		);
-		const trust = mintCertifiedAnchorTrustSuccessor(input.currentTrust, exactCanonicalSuccessorAnchorPreimageBytes);
+		const rotated =
+			compareBytes(nextSignerSetBytes, material.exactCanonicalSignerSetBytes) !== 0 ||
+			validatedRotation.nextQuorum !== material.quorum;
+		const trust = mintCertifiedAnchorTrustSuccessor(
+			input.currentTrust,
+			exactCanonicalSuccessorAnchorPreimageBytes,
+			rotated
+				? Object.freeze({
+						exactCanonicalNextProfileBytes: validatedRotation.exactCanonicalNextProfileBytes,
+						exactCanonicalNextSignerSetBytes: validatedRotation.exactCanonicalNextSignerSetBytes,
+						nextQuorum: validatedRotation.nextQuorum,
+						nextSignerCount: validatedRotation.nextSignerCount,
+					})
+				: undefined
+		);
 		if (trust === undefined) return failure("CERTIFIED_VALUE_MISMATCH");
 		return Object.freeze({
 			exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array.from(exactCanonicalSuccessorAnchorPreimageBytes),

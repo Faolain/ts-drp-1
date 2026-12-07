@@ -12,6 +12,7 @@ import {
 	openCertifiedSuccessorTrust,
 	prepareCertifiedClose,
 	resolveCertifiedSigners,
+	validateCertifiedSignerRotation,
 } from "@ts-drp/protocol-v3/creator-close";
 import {
 	openSealAuthority,
@@ -57,8 +58,26 @@ export interface CertifiedEpochTransition {
 	readonly valueDigest: string;
 }
 
+export interface CertifiedNextSignerEntry {
+	readonly publicKey: string;
+	readonly signerId: string;
+}
+
+export interface MultiSignerLocalSignerConfig {
+	readonly expectedStorageIncarnation: string;
+	readonly signer: FinalitySigner;
+	readonly signerPublicKey: Uint8Array;
+	readonly store: SealStorePort;
+}
+
 export type MultiSignerWireMessage =
-	| Readonly<{ kind: "ms-close-intent"; epoch: number; closeReason: string }>
+	| Readonly<{
+			kind: "ms-close-intent";
+			epoch: number;
+			closeReason: string;
+			exactCanonicalNextSignerSetBytes?: Uint8Array;
+			nextQuorum?: number;
+	  }>
 	| Readonly<{
 			kind: "ms-vertex";
 			vertex: MultiSignerVertexEnvelope;
@@ -135,6 +154,8 @@ export interface MultiSignerSealResult {
 	readonly epoch: number;
 	readonly failoverOccurred: boolean;
 	readonly leaderId: string;
+	readonly nextQuorum: number;
+	readonly nextSignerIds: readonly string[];
 	readonly profileId: MultiSignerProfileId;
 	readonly qcDigest: string;
 	readonly quorum: number;
@@ -158,6 +179,7 @@ export interface MultiSignerCloseCoordinatorStatus {
 	readonly rejectedMessages: number;
 	readonly role: "observer" | "signer" | "writer";
 	readonly signerCount: number;
+	readonly signerIds: readonly string[];
 	readonly stateDigest: string;
 }
 
@@ -172,20 +194,26 @@ export interface CreateMultiSignerCloseCoordinatorInput {
 		readonly authorId: string;
 		signRegisteredVertexDigest(digest: Uint8Array): Promise<Uint8Array> | Uint8Array;
 	}>;
-	/** Optional local finality signer + durable SQLite/IDB SealStorePort (present for signers). */
-	readonly localSigner?: Readonly<{
-		readonly expectedStorageIncarnation: string;
-		readonly signer: FinalitySigner;
-		readonly signerPublicKey: Uint8Array;
-		readonly store: SealStorePort;
-	}>;
+	/** Optional local finality signer + durable SQLite/IDB SealStorePort (present for active or standby signers). */
+	readonly localSigner?: MultiSignerLocalSignerConfig;
 	readonly onEquivocation?: (evidence: MultiSignerEquivocationEvidence) => void;
 	readonly onPacemakerEvent?: (event: PacemakerEvent) => void;
 	readonly onRejection?: (rejection: MultiSignerRejectionRecord) => void;
 	readonly transport: MultiSignerRoomTransport;
 }
 
+export interface MultiSignerSealEpochOptions {
+	readonly closeReason?: string;
+	readonly nextQuorum?: number;
+	readonly nextSignerSet?: readonly CertifiedNextSignerEntry[];
+	readonly timeoutMs?: number;
+}
+
 export interface MultiSignerCloseCoordinatorHandle {
+	/** Attaches or updates local finality signer custody (e.g., when a late-joining writer is promoted to signer). */
+	attachLocalSigner(signer: MultiSignerLocalSignerConfig): Promise<void>;
+	/** Authorizes an additional writer public key (e.g., for a late-joining player). */
+	authorizeAuthor(authorId: string, publicKey: Uint8Array): void;
 	close(): Promise<void>;
 	currentTrust(): CertifiedAnchorTrust;
 	equivocations(): readonly MultiSignerEquivocationEvidence[];
@@ -198,8 +226,8 @@ export interface MultiSignerCloseCoordinatorHandle {
 	/** Requests certified epoch transitions + live vertices from peers to catch up on reopen. */
 	requestCatchUp(options?: Readonly<{ timeoutMs?: number }>): Promise<number>;
 	rejections(): readonly MultiSignerRejectionRecord[];
-	/** Triggers a live multi-signer epoch close (with automatic pacemaker failover if leader 0 stalls). */
-	sealEpoch(options?: Readonly<{ closeReason?: string; timeoutMs?: number }>): Promise<MultiSignerSealResult>;
+	/** Triggers a live multi-signer epoch close (optionally rotating nextSignerSet & nextQuorum at the epoch boundary). */
+	sealEpoch(options?: MultiSignerSealEpochOptions): Promise<MultiSignerSealResult>;
 	stateDigest(): string;
 	status(): MultiSignerCloseCoordinatorStatus;
 	transitions(): readonly CertifiedEpochTransition[];
@@ -355,22 +383,27 @@ export async function createMultiSignerCloseCoordinator(
 
 	let trust: CertifiedAnchorTrust = input.initialTrust;
 	let meta = initialMeta;
-	const signerRoster: readonly CertifiedSignerInfo[] = initialMeta.signers;
-	const signerIds: readonly string[] = Object.freeze(signerRoster.map((entry) => entry.signerId));
+	let signerRoster: readonly CertifiedSignerInfo[] = initialMeta.signers;
+	let signerIds: readonly string[] = Object.freeze(signerRoster.map((entry) => entry.signerId));
+	let localSignerConfig: MultiSignerLocalSignerConfig | undefined = input.localSigner;
 	let localSignerId: string | null = null;
-	if (input.localSigner !== undefined) {
-		const probe = openSealAuthority({
-			signerPublicKey: input.localSigner.signerPublicKey,
-			trust,
-		});
-		if (!probe.ok) {
-			throw new TypeError(`local signer not authorized in certified roster: ${probe.reason}`);
-		}
-		localSignerId = probe.signerId;
-	}
+	let role: "observer" | "signer" | "writer" = input.localAuthor !== undefined ? "writer" : "observer";
 
-	const role: "observer" | "signer" | "writer" =
-		localSignerId !== null ? "signer" : input.localAuthor !== undefined ? "writer" : "observer";
+	const refreshActiveRosterAndRole = (): void => {
+		signerRoster = meta.signers;
+		signerIds = Object.freeze(signerRoster.map((entry) => entry.signerId));
+		if (localSignerConfig !== undefined) {
+			const probe = openSealAuthority({
+				signerPublicKey: localSignerConfig.signerPublicKey,
+				trust,
+			});
+			localSignerId = probe.ok ? probe.signerId : null;
+		} else {
+			localSignerId = null;
+		}
+		role = localSignerId !== null ? "signer" : input.localAuthor !== undefined ? "writer" : "observer";
+	};
+	refreshActiveRosterAndRole();
 
 	const authorizedAuthors = new Map<string, Uint8Array>();
 	for (const [authorId, keyBytes] of input.authorizedAuthors.entries()) {
@@ -387,6 +420,8 @@ export async function createMultiSignerCloseCoordinator(
 	let closed = false;
 	let closeReasonCurrent = "scheduled";
 	let closeStartMs = 0;
+	let pendingNextSignerSetBytes: Uint8Array | null = null;
+	let pendingNextQuorum: number | undefined = undefined;
 
 	// Per-epoch consensus tracking (cleared on epoch advance).
 	const proposalsByRound = new Map<number, Readonly<{ bundle: CertifiedProposalBundle; snapshotBytes: Uint8Array; valueDigest: string }>>();
@@ -485,17 +520,19 @@ export async function createMultiSignerCloseCoordinator(
 		roundChangesByRound.clear();
 		proposedRounds.clear();
 		broadcastedRoundChanges.clear();
+		pendingNextSignerSetBytes = null;
+		pendingNextQuorum = undefined;
 	};
 
 	const ensureActiveClose = async (): Promise<EpochCloseState | null> => {
-		if (closed || input.localSigner === undefined || localSignerId === null) return null;
+		if (closed || localSignerConfig === undefined || localSignerId === null) return null;
 		if (activeClose !== null && activeClose.epoch === trust.currentEpoch) return activeClose;
 		if (activeClose !== null) {
 			await activeClose.pacemaker.stop();
 			activeClose = null;
 		}
 		const openedAuthority = openSealAuthority({
-			signerPublicKey: input.localSigner.signerPublicKey,
+			signerPublicKey: localSignerConfig.signerPublicKey,
 			trust,
 		});
 		if (!openedAuthority.ok) {
@@ -503,9 +540,9 @@ export async function createMultiSignerCloseCoordinator(
 		}
 		const createdVoter = await createSealVoter({
 			authority: openedAuthority.authority,
-			expectedStorageIncarnation: input.localSigner.expectedStorageIncarnation,
-			signer: input.localSigner.signer,
-			store: input.localSigner.store,
+			expectedStorageIncarnation: localSignerConfig.expectedStorageIncarnation,
+			signer: localSignerConfig.signer,
+			store: localSignerConfig.store,
 		});
 		if (!createdVoter.ok) {
 			throw new Error(`failed to create seal voter for epoch ${trust.currentEpoch}: ${createdVoter.reason}`);
@@ -528,7 +565,7 @@ export async function createMultiSignerCloseCoordinator(
 		const createdPacemaker = await createSealPacemaker({
 			authority: openedAuthority.authority,
 			metrics,
-			store: input.localSigner.store,
+			store: localSignerConfig.store,
 			voter: createdVoter.voter,
 		});
 		if (!createdPacemaker.ok) {
@@ -544,11 +581,11 @@ export async function createMultiSignerCloseCoordinator(
 	};
 
 	const publishLocalRoundChange = async (epoch: number, round: number): Promise<void> => {
-		if (closed || input.localSigner === undefined || localSignerId === null) return;
+		if (closed || localSignerConfig === undefined || localSignerId === null) return;
 		if (epoch !== trust.currentEpoch || round < 1 || broadcastedRoundChanges.has(round)) return;
 		const closeState = await ensureActiveClose();
 		if (closeState === null || closeState.epoch !== epoch) return;
-		const carrier = await readDurableCarrierFromStore(input.localSigner.store, {
+		const carrier = await readDurableCarrierFromStore(localSignerConfig.store, {
 			epoch,
 			objectId: trust.objectId,
 			phase: "round-change",
@@ -619,10 +656,11 @@ export async function createMultiSignerCloseCoordinator(
 			closeSetRoot,
 			currentTrust: trust,
 			exactCanonicalAvailabilityPolicyBytes: input.exactCanonicalAvailabilityPolicyBytes,
-			exactCanonicalNextSignerSetBytes: meta.exactCanonicalSignerSetBytes,
+			exactCanonicalNextSignerSetBytes: pendingNextSignerSetBytes ?? meta.exactCanonicalSignerSetBytes,
 			exactCanonicalParametersBytes: input.exactCanonicalParametersBytes,
 			historyRoot,
 			historySize,
+			...(pendingNextQuorum === undefined ? {} : { nextQuorum: pendingNextQuorum }),
 			snapshotManifestDigest,
 			stateDigest,
 		});
@@ -705,7 +743,7 @@ export async function createMultiSignerCloseCoordinator(
 		// Observe our own proposal in pacemaker so activeCutValueBytes/activeProposalRound are armed for commit voting!
 		await closeState.pacemaker.observeProposalBundle(built.bundle as unknown as Readonly<Record<string, unknown>>);
 
-		await recordVerifiedVote(closeState, "prepare", round, localSignerId, voted.stored);
+		// Broadcast proposal & leader prepare vote before evaluating local quorum (critical for q=1 seals!).
 		await broadcastSafe({
 			bundle: built.bundle,
 			epoch: closeState.epoch,
@@ -722,6 +760,7 @@ export async function createMultiSignerCloseCoordinator(
 			round,
 			signerId: localSignerId,
 		});
+		await recordVerifiedVote(closeState, "prepare", round, localSignerId, voted.stored);
 	};
 
 	const recordVerifiedRoundChange = async (
@@ -954,9 +993,9 @@ export async function createMultiSignerCloseCoordinator(
 				recordRejection("ms-qc-prepare", observed.reason ?? "pacemaker-rejected");
 				return;
 			}
-			if (input.localSigner === undefined || localSignerId === null) return;
+			if (localSignerConfig === undefined || localSignerId === null) return;
 			// Read durable commit vote cast by pacemaker (or cast now if proposal arrived separately).
-			let commitCarrier = await readDurableCarrierFromStore(input.localSigner.store, {
+			let commitCarrier = await readDurableCarrierFromStore(localSignerConfig.store, {
 				epoch: closeState.epoch,
 				objectId: trust.objectId,
 				phase: "commit",
@@ -976,7 +1015,6 @@ export async function createMultiSignerCloseCoordinator(
 				}
 			}
 			if (commitCarrier !== undefined) {
-				await recordVerifiedVote(closeState, "commit", round, localSignerId, commitCarrier);
 				await broadcastSafe({
 					carrier: commitCarrier,
 					epoch: closeState.epoch,
@@ -985,6 +1023,7 @@ export async function createMultiSignerCloseCoordinator(
 					round,
 					signerId: localSignerId,
 				});
+				await recordVerifiedVote(closeState, "commit", round, localSignerId, commitCarrier);
 			}
 		} else {
 			const observed = await closeState.pacemaker.observeCommitQc(exactCanonicalQcBytes);
@@ -1052,13 +1091,18 @@ export async function createMultiSignerCloseCoordinator(
 		});
 		certifiedTransitions.push(storedTransition);
 
-		// Advance trust, base snapshot, and reset per-epoch vertices & consensus state.
+		// Capture epoch e sealing roster & quorum BEFORE advancing to epoch e + 1's rotated roster.
+		const sealingSignerIds = signerIds;
+		const sealingQuorum = trust.quorum;
+
+		// Advance trust, base snapshot, rotated signer roster/role, and reset per-epoch vertices & consensus state.
 		trust = opened.trust;
 		const nextMeta = resolveCertifiedSigners(trust);
 		if (!nextMeta.ok) {
 			throw new Error(`internal error resolving minted certified successor trust: ${nextMeta.reason}`);
 		}
 		meta = nextMeta;
+		refreshActiveRosterAndRole();
 		baseSnapshot = decodedSnapshot;
 		epochVertices = new Map();
 		await clearEpochConsensusState();
@@ -1067,10 +1111,12 @@ export async function createMultiSignerCloseCoordinator(
 			elapsedMs: closeStartMs > 0 ? Math.max(0, Date.now() - closeStartMs) : 0,
 			epoch: storedTransition.epoch,
 			failoverOccurred: storedTransition.round > 0,
-			leaderId: leaderForRound(signerIds, storedTransition.round),
+			leaderId: leaderForRound(sealingSignerIds, storedTransition.round),
+			nextQuorum: trust.quorum,
+			nextSignerIds: signerIds,
 			profileId: meta.profileId,
 			qcDigest: opened.qcDigest,
-			quorum: trust.quorum,
+			quorum: sealingQuorum,
 			round: storedTransition.round,
 			signerIds: qcSignerIds,
 			stateDigest: decodedCut.stateDigest,
@@ -1160,6 +1206,21 @@ export async function createMultiSignerCloseCoordinator(
 			}
 			case "ms-close-intent": {
 				if (message.epoch !== trust.currentEpoch) return;
+				if (message.exactCanonicalNextSignerSetBytes !== undefined || message.nextQuorum !== undefined) {
+					const candidateBytes = message.exactCanonicalNextSignerSetBytes ?? meta.exactCanonicalSignerSetBytes;
+					const validated = validateCertifiedSignerRotation({
+						exactCanonicalNextSignerSetBytes: candidateBytes,
+						fallbackQuorum: trust.quorum,
+						...(message.nextQuorum === undefined ? {} : { nextQuorum: message.nextQuorum }),
+						profileId: meta.profileId,
+					});
+					if (!validated.ok) {
+						recordRejection("ms-close-intent", validated.reason);
+						return;
+					}
+					pendingNextSignerSetBytes = Uint8Array.from(validated.exactCanonicalNextSignerSetBytes);
+					pendingNextQuorum = validated.nextQuorum;
+				}
 				closeReasonCurrent = message.closeReason;
 				if (closeStartMs === 0) closeStartMs = Date.now();
 				const closeState = await ensureActiveClose();
@@ -1172,7 +1233,9 @@ export async function createMultiSignerCloseCoordinator(
 			}
 			case "ms-proposal": {
 				if (message.epoch !== trust.currentEpoch) {
-					recordRejection("ms-proposal", "epoch-mismatch");
+					if (message.epoch > trust.currentEpoch) {
+						recordRejection("ms-proposal", "epoch-mismatch");
+					}
 					return;
 				}
 				const closeState = await ensureActiveClose();
@@ -1189,9 +1252,20 @@ export async function createMultiSignerCloseCoordinator(
 				if (
 					!plainRecord(decodedCut) ||
 					typeof decodedCut.stateDigest !== "string" ||
-					computeStateDigest(message.snapshotBytes) !== decodedCut.stateDigest
+					computeStateDigest(message.snapshotBytes) !== decodedCut.stateDigest ||
+					!Array.isArray(decodedCut.nextSignerSet)
 				) {
 					recordRejection("ms-proposal", "SNAPSHOT_STATE_DIGEST_MISMATCH");
+					return;
+				}
+				const validatedProposalRotation = validateCertifiedSignerRotation({
+					exactCanonicalNextSignerSetBytes: encodeCanonical(decodedCut.nextSignerSet),
+					fallbackQuorum: trust.quorum,
+					...(Object.hasOwn(decodedCut, "nextQuorum") ? { nextQuorum: decodedCut.nextQuorum as number } : {}),
+					profileId: meta.profileId,
+				});
+				if (!validatedProposalRotation.ok) {
+					recordRejection("ms-proposal", validatedProposalRotation.reason);
 					return;
 				}
 				const existingProposal = proposalsByRound.get(message.round);
@@ -1241,8 +1315,8 @@ export async function createMultiSignerCloseCoordinator(
 					recordRejection("ms-proposal", observed.reason ?? "pacemaker-rejected");
 					return;
 				}
-				if (input.localSigner !== undefined && localSignerId !== null) {
-					const ownPrepare = await readDurableCarrierFromStore(input.localSigner.store, {
+				if (localSignerConfig !== undefined && localSignerId !== null) {
+					const ownPrepare = await readDurableCarrierFromStore(localSignerConfig.store, {
 						epoch: closeState.epoch,
 						objectId: trust.objectId,
 						phase: "prepare",
@@ -1250,7 +1324,6 @@ export async function createMultiSignerCloseCoordinator(
 						signerId: localSignerId,
 					});
 					if (ownPrepare !== undefined) {
-						await recordVerifiedVote(closeState, "prepare", message.round, localSignerId, ownPrepare);
 						await broadcastSafe({
 							carrier: ownPrepare,
 							epoch: closeState.epoch,
@@ -1259,6 +1332,7 @@ export async function createMultiSignerCloseCoordinator(
 							round: message.round,
 							signerId: localSignerId,
 						});
+						await recordVerifiedVote(closeState, "prepare", message.round, localSignerId, ownPrepare);
 					}
 				}
 				return;
@@ -1329,6 +1403,16 @@ export async function createMultiSignerCloseCoordinator(
 	let localNextLogicalTime = 0;
 
 	return Object.freeze({
+		attachLocalSigner(signer: MultiSignerLocalSignerConfig): Promise<void> {
+			return enqueue(async () => {
+				if (closed) throw new Error("COORDINATOR_CLOSED");
+				localSignerConfig = signer;
+				refreshActiveRosterAndRole();
+			});
+		},
+		authorizeAuthor(authorId: string, publicKey: Uint8Array): void {
+			authorizedAuthors.set(authorId, Uint8Array.from(publicKey));
+		},
 		async close(): Promise<void> {
 			closed = true;
 			unsubscribe();
@@ -1420,10 +1504,36 @@ export async function createMultiSignerCloseCoordinator(
 		rejections(): readonly MultiSignerRejectionRecord[] {
 			return Object.freeze([...rejectionLog]);
 		},
-		async sealEpoch(options?: Readonly<{ closeReason?: string; timeoutMs?: number }>): Promise<MultiSignerSealResult> {
-			const targetEpoch = trust.currentEpoch + 1;
+		async sealEpoch(options?: MultiSignerSealEpochOptions): Promise<MultiSignerSealResult> {
 			const closeReason = options?.closeReason ?? "scheduled";
 			const timeoutMs = options?.timeoutMs ?? 15_000;
+			let validatedNextSignerSetBytes: Uint8Array | undefined;
+			let validatedNextQuorum: number | undefined;
+			if (options?.nextSignerSet !== undefined || options?.nextQuorum !== undefined) {
+				let candidateBytes: Uint8Array;
+				try {
+					candidateBytes =
+						options?.nextSignerSet !== undefined
+							? encodeCanonical(options.nextSignerSet)
+							: meta.exactCanonicalSignerSetBytes;
+				} catch {
+					recordRejection("ms-seal-rotation", "INVALID_NEXT_SIGNER_SET");
+					throw new Error("INVALID_NEXT_SIGNER_SET");
+				}
+				const validated = validateCertifiedSignerRotation({
+					exactCanonicalNextSignerSetBytes: candidateBytes,
+					fallbackQuorum: trust.quorum,
+					...(options?.nextQuorum === undefined ? {} : { nextQuorum: options.nextQuorum }),
+					profileId: meta.profileId,
+				});
+				if (!validated.ok) {
+					recordRejection("ms-seal-rotation", validated.reason);
+					throw new Error(validated.reason);
+				}
+				validatedNextSignerSetBytes = Uint8Array.from(validated.exactCanonicalNextSignerSetBytes);
+				validatedNextQuorum = validated.nextQuorum;
+			}
+			const targetEpoch = trust.currentEpoch + 1;
 			const startEpoch = trust.currentEpoch;
 
 			const waiterPromise = new Promise<MultiSignerSealResult>((resolve, reject) => {
@@ -1459,7 +1569,19 @@ export async function createMultiSignerCloseCoordinator(
 				if (trust.currentEpoch >= targetEpoch) return;
 				closeReasonCurrent = closeReason;
 				closeStartMs = Date.now();
-				await broadcastSafe({ closeReason, epoch: startEpoch, kind: "ms-close-intent" });
+				if (validatedNextSignerSetBytes !== undefined) {
+					pendingNextSignerSetBytes = Uint8Array.from(validatedNextSignerSetBytes);
+					pendingNextQuorum = validatedNextQuorum;
+				}
+				await broadcastSafe({
+					closeReason,
+					epoch: startEpoch,
+					...(validatedNextSignerSetBytes === undefined
+						? {}
+						: { exactCanonicalNextSignerSetBytes: Uint8Array.from(validatedNextSignerSetBytes) }),
+					kind: "ms-close-intent",
+					...(validatedNextQuorum === undefined ? {} : { nextQuorum: validatedNextQuorum }),
+				});
 				const closeState = await ensureActiveClose();
 				if (closeState !== null && closeState.epoch === startEpoch && closeState.pacemaker.status().round === 0) {
 					await attemptLeaderProposal(closeState, 0);
@@ -1484,6 +1606,7 @@ export async function createMultiSignerCloseCoordinator(
 				rejectedMessages: rejectionLog.length,
 				role,
 				signerCount: trust.signerCount,
+				signerIds,
 				stateDigest: currentStateDigest(),
 			});
 		},

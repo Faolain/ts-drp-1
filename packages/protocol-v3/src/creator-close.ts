@@ -1356,9 +1356,11 @@ export {
 	openCertifiedSuccessorTrust,
 	prepareCertifiedClose,
 	resolveCertifiedSigners,
+	validateCertifiedSignerRotation,
 	type CertifiedProposalBundle,
 	type CertifiedRoundChangeCarrier,
 	type CertifiedSignerInfo,
 	type CertifiedVoteCarrier,
 	type PrepareCertifiedCloseInput,
+	type ValidatedCertifiedSignerRotation,
 } from "./certified-close.js";
