@@ -51,7 +51,11 @@ async function connectCreatorAndMember(
 				creatorPage.evaluate(async () => {
 					const session = await window.__TS_DRP_ARENA__?.session();
 					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
-					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "succeeded");
+					return events.some(
+						(event) =>
+							event.kind === "rendezvous-registration" &&
+							(event.outcome === "accepted" || event.outcome === "partial")
+					);
 				}),
 			{ timeout: 20_000 }
 		)
