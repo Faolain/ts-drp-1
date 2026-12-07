@@ -101,6 +101,8 @@ export async function readinessHoldRoom(
 		 * test whose path is the unscheduled one. Unset keeps the SDK default.
 		 */
 		scheduledLull?: false;
+		/** Optional Node storage layout (`"legacy-six-store"` default or `"room-database"` Slice 14b). */
+		storageLayout?: "legacy-six-store" | "room-database";
 	}> = {}
 ) {
 	const directory = options.directory ?? mkdtempSync(join(tmpdir(), "track-x-readiness-hold-"));
@@ -157,7 +159,8 @@ export async function readinessHoldRoom(
 			signGenesisAnchorDigest: (digest) => Promise.resolve(ed25519.sign(digest, creator.seed)),
 		});
 	const invite = await material(objectId);
-	const storageHost = createNodeV3RoomStorageHost({ directory, initialization: () => "create" });
+	const storageLayout = options.storageLayout ?? "legacy-six-store";
+	const storageHost = createNodeV3RoomStorageHost({ directory, initialization: () => "create", storageLayout });
 	let creatorRoom: Awaited<ReturnType<typeof createV3RoomSession>> | undefined;
 	const open = async (
 		index: number,
@@ -185,6 +188,9 @@ export async function readinessHoldRoom(
 			 * fault); unlike the hooks above, it may change results.
 			 */
 			host?: (host: V3RoomStorageHost) => V3RoomStorageHost;
+			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
+			authorSequenceBlocksRollout?: boolean;
+			memberSequenceBlocksSupport?(): ReadonlySet<string>;
 			/**
 			 * The test's own wrapper of this peer's vertex signer (for example, to fail one signature);
 			 * it may change results. `sign` is the peer's genuine Ed25519 signer.
@@ -241,17 +247,24 @@ export async function readinessHoldRoom(
 		const peerHost = openOptions.reopen
 			? createNodeV3RoomStorageHost({
 					directory,
-					initialization: ({ name, family }) =>
-						existsSync(
+					storageLayout,
+					initialization: ({ name, family }) => {
+						const keyFamily = storageLayout === "room-database" ? "room-database" : family;
+						const keyName =
+							storageLayout === "room-database" && family === "ahe" && name.endsWith("--ahe") && name.length > 5
+								? name.slice(0, -5)
+								: name;
+						return existsSync(
 							join(
 								directory,
 								`${createHash("sha256")
-									.update(JSON.stringify([family, name]))
+									.update(JSON.stringify([keyFamily, keyName]))
 									.digest("hex")}.sqlite`
 							)
 						)
 							? "reopen"
-							: "create",
+							: "create";
+					},
 				})
 			: storageHost;
 		const input: CreateV3RoomSessionInput<ReturnType<typeof application.projectAcceptedOperations>> = {
@@ -275,6 +288,12 @@ export async function readinessHoldRoom(
 				? {}
 				: { createOperationAdmissionPolicy: options.createOperationAdmissionPolicy }),
 			...(options.scheduledLull === false ? { recoveryPoolScheduledLull: false } : {}),
+			...(openOptions.authorSequenceBlocksRollout === undefined
+				? {}
+				: { authorSequenceBlocksRollout: openOptions.authorSequenceBlocksRollout }),
+			...(openOptions.memberSequenceBlocksSupport === undefined
+				? {}
+				: { memberSequenceBlocksSupport: openOptions.memberSequenceBlocksSupport }),
 			...(openOptions.presentation === undefined
 				? {}
 				: { presentation: { onPresentationEvent: (event: unknown) => openOptions.presentation?.(event) } }),
@@ -427,15 +446,27 @@ export async function readinessHoldRoom(
 		// this same thread: a second connection's admission fails busy. The delivery read waits on the
 		// in-process writer gate first, as the room's own writers do, and opens before any await.
 		const name = `peer-${index}`;
-		const issuanceFile = `${join(
-			directory,
-			`${createHash("sha256")
-				.update(JSON.stringify(["issuance", name]))
-				.digest("hex")}.sqlite`
-		)}.drp-issuance-v1.sqlite`;
+		const issuanceFile =
+			storageLayout === "room-database"
+				? `${join(
+						directory,
+						`${createHash("sha256")
+							.update(JSON.stringify(["room-database", name]))
+							.digest("hex")}.sqlite`
+					)}.issuance.rsv.lock`
+				: `${join(
+						directory,
+						`${createHash("sha256")
+							.update(JSON.stringify(["issuance", name]))
+							.digest("hex")}.sqlite`
+					)}.drp-issuance-v1.sqlite`;
 		if (!(await awaitNativeWriterFree(issuanceFile, DELIVERY_WRITER_WAIT_MS)))
 			throw new Error(`TRACK_X_DELIVERY_WRITER_HELD ${name}`);
-		const store = await storageHost.openIssuance(name);
+		const readHost =
+			storageLayout === "room-database"
+				? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen", storageLayout })
+				: storageHost;
+		const store = await readHost.openIssuance(name);
 		try {
 			const author = required(identities[index]).author;
 			return await store.readOutboxPage({

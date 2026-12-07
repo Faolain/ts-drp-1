@@ -7,10 +7,11 @@ import {
 	type DurableLineage,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 } from "@ts-drp/issuance-store";
-import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
+import { durableIssuanceSequenceBlocksForStore, findCoveringGapRange } from "@ts-drp/issuance-store/maintenance";
 import { CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 
 export interface CreatorIssuanceRetirementBoundaryInput {
+	readonly authorSequenceBlocks?: boolean;
 	readonly currentAnchorDigest: string;
 	readonly currentEpoch: number;
 	readonly graphVertexDigests: Readonly<{ has(digest: string): boolean }>;
@@ -95,45 +96,67 @@ export async function deriveCreatorIssuanceRetirementBoundary(
 		if (page.length < limit) break;
 	}
 	const firstExpected = input.priorAdmittedAuthorSequence === null ? 0 : input.priorAdmittedAuthorSequence + 1;
-	const sbState = await durableIssuanceSequenceBlocksForStore(input.issuanceStore)?.inspectSequenceBlockState(
-		input.issuanceScope
-	);
+	const sbState =
+		input.authorSequenceBlocks === false
+			? undefined
+			: await durableIssuanceSequenceBlocksForStore(input.issuanceStore)?.inspectSequenceBlockState(
+					input.issuanceScope
+				);
 	const effectiveEnd =
-		sbState !== undefined && sbState.activeReservation !== null && sbState.issuedThrough <= lineage.next
+		sbState !== undefined && sbState.owedRange === null && sbState.issuedThrough <= lineage.next
 			? sbState.issuedThrough
 			: lineage.next;
-	if (rows.length > input.maxEpochVertices || effectiveEnd !== firstExpected + rows.length) {
+	const abandonedRanges = sbState?.abandonedRanges ?? [];
+	if (rows.length > input.maxEpochVertices || effectiveEnd < firstExpected) {
+		throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+	}
+	// Fast path when no committed gap ranges exist: exact dense equality.
+	if (abandonedRanges.length === 0 && effectiveEnd !== firstExpected + rows.length) {
 		throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
 	}
 	let admitted = input.priorAdmittedAuthorSequence;
 	let expected = firstExpected;
+	let rowIndex = 0;
 	let truncated = false;
-	for (const row of rows) {
-		if (row.commit.authorSequence !== expected) throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
-		const issued = await input.issuanceStore.readIssued(input.issuanceScope, expected);
-		if (!exactIssuancePair(row, issued, input.issuanceScope, expected)) {
-			throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+	while (expected < effectiveEnd) {
+		const row = rowIndex < rows.length ? rows[rowIndex] : undefined;
+		if (row !== undefined && row.commit.authorSequence === expected) {
+			const issued = await input.issuanceStore.readIssued(input.issuanceScope, expected);
+			if (!exactIssuancePair(row, issued, input.issuanceScope, expected)) {
+				throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+			}
+			const bytes = row.commit.envelope.canonicalPreimageBytes;
+			const digest = hex(row.commit.envelope.digest);
+			const decoded = decodeCanonical(bytes);
+			if (
+				!plainRecord(decoded) ||
+				compareBytes(encodeCanonical(decoded), bytes) !== 0 ||
+				hex(hashDomain("ts-drp/vertex/v3", bytes)) !== digest ||
+				decoded.anchor !== input.currentAnchorDigest ||
+				decoded.author !== input.issuanceScope.author ||
+				decoded.epoch !== input.currentEpoch ||
+				decoded.objectId !== input.issuanceScope.objectId ||
+				decoded.authorSequence !== expected
+			) {
+				throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+			}
+			const inGraph = input.graphVertexDigests.has(digest);
+			if (inGraph && truncated) throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+			if (inGraph) admitted = expected;
+			else truncated = true;
+			rowIndex += 1;
+			expected += 1;
+			continue;
 		}
-		const bytes = row.commit.envelope.canonicalPreimageBytes;
-		const digest = hex(row.commit.envelope.digest);
-		const decoded = decodeCanonical(bytes);
-		if (
-			!plainRecord(decoded) ||
-			compareBytes(encodeCanonical(decoded), bytes) !== 0 ||
-			hex(hashDomain("ts-drp/vertex/v3", bytes)) !== digest ||
-			decoded.anchor !== input.currentAnchorDigest ||
-			decoded.author !== input.issuanceScope.author ||
-			decoded.epoch !== input.currentEpoch ||
-			decoded.objectId !== input.issuanceScope.objectId ||
-			decoded.authorSequence !== expected
-		) {
-			throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
-		}
-		const inGraph = input.graphVertexDigests.has(digest);
-		if (inGraph && truncated) throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
-		if (inGraph) admitted = expected;
-		else truncated = true;
-		expected += 1;
+		// SB8: missing slot is valid ONLY when covered by a committed `$drp.author-gap.v1` abandoned range.
+		// Jump in O(1) to the next present row or the end of the covering gap range (never walks slot-by-slot).
+		const gap = findCoveringGapRange(abandonedRanges, expected);
+		if (gap === undefined) throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
+		const nextBoundary = row !== undefined && row.commit.authorSequence < gap.to ? row.commit.authorSequence : gap.to;
+		expected = Math.min(nextBoundary, effectiveEnd);
+	}
+	if (rowIndex !== rows.length) {
+		throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);
 	}
 	if (admitted === null || lineage.next <= admitted) {
 		throw new TypeError(CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE);

@@ -1601,6 +1601,7 @@ export function createV3ZoneApplication(
 	});
 	return Object.freeze({
 		batchableOperationActions: Object.freeze(["placeBlock"]),
+		writeBehindOperationActions: Object.freeze(["placeBlock"]),
 		bootstrapOperation: Object.freeze({
 			action: "installRoster",
 			roster: Object.freeze({ entries: Object.freeze(members.map((entry) => Object.freeze({ ...entry }))) }),
