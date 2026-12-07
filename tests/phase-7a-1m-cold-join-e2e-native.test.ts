@@ -24,7 +24,7 @@ import {
 	digestBlob,
 	parseStorageObjectId,
 } from "@ts-drp/storage";
-import { Message, MessageType } from "@ts-drp/types";
+import { Message } from "@ts-drp/types";
 import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,10 +33,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
-import {
-	chatArchiveMessageKey,
-	createChatArchiveHistoryClient,
-} from "../examples/chat/src/archive-history.js";
+import { chatArchiveMessageKey, createChatArchiveHistoryClient } from "../examples/chat/src/archive-history.js";
 import { openShippingChatCatalogs } from "../examples/chat/src/chat-catalogs.js";
 import { CHAT_GENESIS_PROFILE } from "../examples/chat/src/profile.js";
 import {
@@ -122,10 +119,8 @@ afterEach(async () => {
 	directories.clear();
 });
 
-/**
- * Helper: wires two in-process fakeNetwork nodes + NodeRoomNetworkAdapters so direct
- * `sendMessage(peerId, message)` delivers cleanly into the recipient's `adapter.route(message)`.
- */
+// Wires two in-process fakeNetwork nodes + NodeRoomNetworkAdapters so direct
+// sendMessage(peerId, message) delivers cleanly into the recipient's adapter.route(message).
 function createLinkedRoomNetworkPair(peerA: string, peerB: string) {
 	const netA = fakeNetwork(peerA, false);
 	const netB = fakeNetwork(peerB, false);
@@ -164,10 +159,8 @@ function createLinkedRoomNetworkPair(peerA: string, peerB: string) {
 	return { netA, netB, adapterA, adapterB };
 }
 
-/**
- * Helper: builds a canonical archive segment matching `produceClosedEpochArchive` / `readArchiveSegment`
- * byte-for-byte, streaming records directly into canonical segment/chunk/index artifacts.
- */
+// Builds a canonical archive segment matching produceClosedEpochArchive / readArchiveSegment
+// byte-for-byte, streaming records directly into canonical segment/chunk/index artifacts.
 function buildCanonicalChatSegment(input: {
 	objectId: string;
 	epoch: number;
@@ -178,7 +171,7 @@ function buildCanonicalChatSegment(input: {
 	startAuthorSequence: number;
 	initialDependency: string;
 	chunkBytes: number;
-	signRecord?: (digest: Uint8Array, ordinal: number) => Uint8Array;
+	signRecord?(digest: Uint8Array, ordinal: number): Uint8Array;
 	fallbackSignature: Uint8Array;
 }): {
 	readonly segmentDigest: string;
@@ -313,7 +306,7 @@ function buildCanonicalChatSegment(input: {
 	};
 }
 
-/** Helper: commits one epoch's archive artifacts into `ArchiveStorage` (Node SQLite or Browser IDB). */
+// Commits one epoch's archive artifacts into ArchiveStorage (Node SQLite or Browser IDB).
 async function commitArchiveEpoch(input: {
 	store: ArchiveStorage;
 	objectId: string;
@@ -481,16 +474,36 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 			onAcceptedVertex: () => undefined,
 			onProjection: () => undefined,
 			openTransport: (id) =>
-				linked.adapterA.open(id, creatorPeerId, () => Promise.resolve(), () => undefined),
+				linked.adapterA.open(
+					id,
+					creatorPeerId,
+					() => Promise.resolve(),
+					() => undefined
+				),
 		});
 		openRooms.add(creator);
 		await waitForV3RoomStartupForDiagnostics(creator);
 		expect(creator.archiveRootDigest?.()).toBe(EMPTY_ROOT_HEX);
 
 		// Epoch 0 messages -> seal & adopt epoch 1
-		await creator.issue({ action: "message", clientOperationId: "e0-m0", displayTimeMs: 1_791_662_400_000, text: "epoch 0 alpha" });
-		await creator.issue({ action: "message", clientOperationId: "e0-m1", displayTimeMs: 1_791_662_400_001, text: "epoch 0 beta" });
-		await creator.issue({ action: "message", clientOperationId: "e0-m2", displayTimeMs: 1_791_662_400_002, text: "epoch 0 gamma" });
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e0-m0",
+			displayTimeMs: 1_791_662_400_000,
+			text: "epoch 0 alpha",
+		});
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e0-m1",
+			displayTimeMs: 1_791_662_400_001,
+			text: "epoch 0 beta",
+		});
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e0-m2",
+			displayTimeMs: 1_791_662_400_002,
+			text: "epoch 0 gamma",
+		});
 		const sealed0 = await creator.sealEpoch();
 		expect(sealed0).toMatchObject({ ok: true, successorEpoch: 1 });
 		await creator.adoptCreatorSuccessor();
@@ -498,8 +511,18 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		expect(rootAfterEpoch0).not.toBe(EMPTY_ROOT_HEX);
 
 		// Epoch 1 messages -> seal & adopt epoch 2
-		await creator.issue({ action: "message", clientOperationId: "e1-m0", displayTimeMs: 1_791_662_401_000, text: "epoch 1 delta" });
-		await creator.issue({ action: "message", clientOperationId: "e1-m1", displayTimeMs: 1_791_662_401_001, text: "epoch 1 epsilon" });
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e1-m0",
+			displayTimeMs: 1_791_662_401_000,
+			text: "epoch 1 delta",
+		});
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e1-m1",
+			displayTimeMs: 1_791_662_401_001,
+			text: "epoch 1 epsilon",
+		});
 		const sealed1 = await creator.sealEpoch();
 		expect(sealed1).toMatchObject({ ok: true, successorEpoch: 2 });
 		await creator.adoptCreatorSuccessor();
@@ -507,7 +530,12 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		expect(rootAfterEpoch1).not.toBe(rootAfterEpoch0);
 
 		// Live active epoch 2 message (stays in hot window)
-		await creator.issue({ action: "message", clientOperationId: "e2-live", displayTimeMs: 1_791_662_402_000, text: "live epoch 2 message" });
+		await creator.issue({
+			action: "message",
+			clientOperationId: "e2-live",
+			displayTimeMs: 1_791_662_402_000,
+			text: "live epoch 2 message",
+		});
 
 		// Prepare creator successor delivery port so cold peer joins cleanly at epoch 2
 		const host = createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" });
@@ -621,7 +649,12 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 			onAcceptedVertex: () => undefined,
 			onProjection: () => undefined,
 			openTransport: (id) =>
-				linked.adapterB.open(id, creatorPeerId, () => Promise.resolve(), () => undefined),
+				linked.adapterB.open(
+					id,
+					creatorPeerId,
+					() => Promise.resolve(),
+					() => undefined
+				),
 		});
 		openRooms.add(coldPeer);
 		await waitForV3RoomStartupForDiagnostics(coldPeer);
@@ -798,9 +831,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		const GENESIS_ANCHOR = "11".repeat(32);
 		const AUTHOR = "aa".repeat(32);
 		const keyPair = generateKeyPairSync("ed25519");
-		const fallbackSignature = new Uint8Array(
-			sign(null, Buffer.from("phase7a-1m-template-sig"), keyPair.privateKey)
-		);
+		const fallbackSignature = new Uint8Array(sign(null, Buffer.from("phase7a-1m-template-sig"), keyPair.privateKey));
 		expect(fallbackSignature.byteLength).toBe(64);
 
 		const limits: ArchiveLimits = Object.freeze({
@@ -855,12 +886,20 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 			});
 			const parityAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", parityAnchorBytes));
 			const vertices = new Map<string, EpochVertex>([
-				[parityAnchor, { kind: "drp-epoch-anchor", objectId: OBJECT_ID, epoch: 0, hash: parityAnchor, dependencies: [] }],
+				[
+					parityAnchor,
+					{ kind: "drp-epoch-anchor", objectId: OBJECT_ID, epoch: 0, hash: parityAnchor, dependencies: [] },
+				],
 			]);
 			const sources: ClosedArchiveSourceRecord[] = [];
 			let dep = parityAnchor;
 			for (let i = 0; i < 3; i++) {
-				const op = { action: "message", clientOperationId: `m${i}`, displayTimeMs: 1_791_662_400_000 + i, text: `archived chat message #${i} (epoch 0)` };
+				const op = {
+					action: "message",
+					clientOperationId: `m${i}`,
+					displayTimeMs: 1_791_662_400_000 + i,
+					text: `archived chat message #${i} (epoch 0)`,
+				};
 				const preimage = vertexCanonicalBytes({
 					kind: "drp-vertex",
 					protocolMajor: 3,
@@ -876,7 +915,15 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 				const d = digestReceivedVertexPreimage(preimage);
 				const vDigest = hex(d);
 				const sig = new Uint8Array(sign(null, d, keyPair.privateKey));
-				vertices.set(vDigest, { kind: "drp-vertex", objectId: OBJECT_ID, epoch: 0, anchor: parityAnchor, dependencies: [dep], hash: vDigest, operation: op });
+				vertices.set(vDigest, {
+					kind: "drp-vertex",
+					objectId: OBJECT_ID,
+					epoch: 0,
+					anchor: parityAnchor,
+					dependencies: [dep],
+					hash: vDigest,
+					operation: op,
+				});
 				sources.push({ vertexDigest: vDigest, exactCanonicalPreimageBytes: preimage, detachedSignature: sig });
 				dep = vDigest;
 			}
@@ -885,7 +932,9 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 					exactCanonicalEpochAnchorPreimageBytes: parityAnchorBytes,
 					vertices,
 					frontier: [dep],
-					authenticatedCanonicalPreimageByteLengths: new Map(sources.map((s) => [s.vertexDigest, s.exactCanonicalPreimageBytes.byteLength])),
+					authenticatedCanonicalPreimageByteLengths: new Map(
+						sources.map((s) => [s.vertexDigest, s.exactCanonicalPreimageBytes.byteLength])
+					),
 					maxEpochBytes: 65_536,
 					maxEpochVertices: 16,
 					previousHistorySnapshot: new CompactMerkleAccumulator().snapshot(),
@@ -980,8 +1029,18 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 
 		// Wire real NodeRoomNetworkAdapter peer-to-peer transport for the 1M-message archive!
 		const linked = createLinkedRoomNetworkPair("creator-1m-peer", "cold-joiner-1m-peer");
-		const creatorPort = linked.adapterA.open(OBJECT_ID, "creator-1m-peer", () => Promise.resolve(), () => undefined);
-		const joinerPort = linked.adapterB.open(OBJECT_ID, "creator-1m-peer", () => Promise.resolve(), () => undefined);
+		const creatorPort = linked.adapterA.open(
+			OBJECT_ID,
+			"creator-1m-peer",
+			() => Promise.resolve(),
+			() => undefined
+		);
+		const joinerPort = linked.adapterB.open(
+			OBJECT_ID,
+			"creator-1m-peer",
+			() => Promise.resolve(),
+			() => undefined
+		);
 		const storageProvider = createArchiveStorageSegmentProvider({
 			store,
 			objectId: OBJECT_ID,
@@ -992,8 +1051,10 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		let peerSegmentRequests = 0;
 		const coldJoinTransport: ArchiveSegmentTransport = {
 			getManifest: (req) =>
-				joinerPort.requestArchiveManifest?.("creator-1m-peer", req.signal === undefined ? {} : { signal: req.signal }) ??
-				Promise.resolve(null),
+				joinerPort.requestArchiveManifest?.(
+					"creator-1m-peer",
+					req.signal === undefined ? {} : { signal: req.signal }
+				) ?? Promise.resolve(null),
 			getSegment: (req) => {
 				peerSegmentRequests++;
 				return (
@@ -1003,9 +1064,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 							archiveRootDigest: req.archiveRootDigest,
 							archiveIndexSize: req.archiveIndexSize,
 							leafIndex: req.leafIndex,
-							...(req.expectedSegmentDigest === undefined
-								? {}
-								: { expectedSegmentDigest: req.expectedSegmentDigest }),
+							...(req.expectedSegmentDigest === undefined ? {} : { expectedSegmentDigest: req.expectedSegmentDigest }),
 						},
 						req.signal === undefined ? {} : { signal: req.signal }
 					) ?? Promise.resolve({ status: "unavailable" as const })
@@ -1103,7 +1162,12 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 				`${label} target record`
 			);
 			expect(
-				verify(null, digestReceivedVertexPreimage(targetRecord.exactCanonicalPreimageBytes), keyPair.publicKey, targetRecord.detachedSignature)
+				verify(
+					null,
+					digestReceivedVertexPreimage(targetRecord.exactCanonicalPreimageBytes),
+					keyPair.publicKey,
+					targetRecord.detachedSignature
+				)
 			).toBe(true);
 			// Verify hot edit applied & tombstone omitted (never resurrected)!
 			const editedMsg = required(

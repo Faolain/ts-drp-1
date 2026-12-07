@@ -143,7 +143,10 @@ function isRequestId(value: unknown): value is string {
 	return typeof value === "string" && REQUEST_ID.test(value);
 }
 
-function decodeExactCanonicalRecord(bytes: Uint8Array, limits: Readonly<{ maxBytes: number; maxDepth: number; maxItems: number }>): Record<string, unknown> {
+function decodeExactCanonicalRecord(
+	bytes: Uint8Array,
+	limits: Readonly<{ maxBytes: number; maxDepth: number; maxItems: number }>
+): Record<string, unknown> {
 	const decoded = decodeCanonical(bytes, limits);
 	if (!isPlainRecord(decoded) || compareBytes(encodeCanonical(decoded, limits), bytes) !== 0) {
 		throw new TypeError("archive wire record is not canonical");

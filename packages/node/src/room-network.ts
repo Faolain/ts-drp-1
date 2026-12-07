@@ -339,7 +339,10 @@ export interface NodeRoomNetworkPort {
 	/** Phase 7a: register local handler serving bounded archive manifest and segment fetches to peers. */
 	setArchiveSegmentHandler?(handler: ArchiveSegmentWireHandler | undefined): void;
 	/** Phase 7a: request a bounded archive manifest from a connected peer (0 segment bytes). */
-	requestArchiveManifest?(peerId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<ArchiveManifest | null>;
+	requestArchiveManifest?(
+		peerId: string,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<ArchiveManifest | null>;
 	/** Phase 7a: request one root-pinned archive segment leaf and Merkle inclusion proof from a peer. */
 	requestArchiveSegment?(
 		peerId: string,
@@ -370,9 +373,7 @@ export interface NodeRoomNetworkPort {
 		liveHandler: (message: Message) => void,
 		retainedHandler: (message: Message) => void
 	): void;
-	setRetainedPublisher(
-		publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>
-	): void;
+	setRetainedPublisher(publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>): void;
 	/** Track 51 (f): the room's retained summary, sent with each retained-history request. */
 	setRetainedSummary?(provider: NodeRoomRetainedSummaryProvider): void;
 	requestSettlementSourceAuthorization(
@@ -855,10 +856,7 @@ export class NodeRoomNetworkAdapter {
 		if (registration.closed || registration.advertisedAuthor === undefined) return;
 		const payload = concatBytes(
 			CAPABILITY_ADVERT_PREFIX,
-			encodeCanonical(
-				{ author: registration.advertisedAuthor, authorSequenceBlocks: 1 },
-				CAPABILITY_ADVERT_LIMITS
-			)
+			encodeCanonical({ author: registration.advertisedAuthor, authorSequenceBlocks: 1 }, CAPABILITY_ADVERT_LIMITS)
 		);
 		const message = Message.create({
 			data: payload,
@@ -1287,9 +1285,7 @@ export class NodeRoomNetworkAdapter {
 				controller.signal.throwIfAborted();
 				await this.#networkNode.sendMessage(peerId, wireMessage, { signal: controller.signal });
 			});
-			void send.catch((cause: unknown) =>
-				pending.reject(new TypeError("archive peer fetch send failed", { cause }))
-			);
+			void send.catch((cause: unknown) => pending.reject(new TypeError("archive peer fetch send failed", { cause })));
 			const result = response.then((value) => {
 				if (registration.closed || this.#byObjectId.get(registration.objectId) !== registration)
 					throw new TypeError("room network closed before archive response arrived");

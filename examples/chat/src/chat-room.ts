@@ -733,9 +733,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			room = opened;
 			archive = openedArchive;
 			const mirror = host.archiveMirror?.();
-			const segmentTransport = opened.createArchiveSegmentTransport?.(
-				mirror === undefined ? {} : { mirror }
-			);
+			const segmentTransport = opened.createArchiveSegmentTransport?.(mirror === undefined ? {} : { mirror });
 			verifiedArchiveHistory =
 				segmentTransport === undefined
 					? undefined
@@ -835,10 +833,7 @@ export function createChatRoom(started: DRPNode, host: ChatRoomHost, listeners: 
 			const currentRoot = selected.archiveRootDigest?.();
 			const stats = history.inspect();
 			if (!stats.bootstrapped || (currentRoot !== undefined && stats.pin?.archiveIndexRoot !== currentRoot)) {
-				const boot = await history.bootstrapFromSession(
-					selected,
-					mirror === undefined ? {} : { mirror }
-				);
+				const boot = await history.bootstrapFromSession(selected, mirror === undefined ? {} : { mirror });
 				if (!boot.ok) {
 					return Object.freeze({
 						ok: false as const,

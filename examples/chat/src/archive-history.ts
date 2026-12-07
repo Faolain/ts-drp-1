@@ -11,10 +11,10 @@ import {
 	createVerifiedArchivePager,
 	createVerifiedArchivePageSource,
 	type ResolvedArchivedItem,
+	type V3RoomSession,
 	type VerifiedArchivePage,
 	type VerifiedArchivePageErrorCode,
 	type VerifiedArchivePagerStats,
-	type V3RoomSession,
 } from "@ts-drp/node/v3-room";
 
 import { shippingChatDisplayOrder, type ShippingChatHistoryMessage } from "./v3-chat-archive.js";
