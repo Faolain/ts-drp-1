@@ -468,6 +468,14 @@ function defaultBrowserSealStoreFactory(): HostMigrationSealStoreFactory {
 	};
 }
 
+function certifiedObjectIdFor(objectId: string, profileId: MultiSignerProfileId, generation: number): string {
+	const suffix = hex(
+		hashDomain("ts-drp/host-migration-object-id/v1", textEncoder.encode(`${objectId}\u0000${profileId}\u0000${generation}`))
+	).slice(0, 32);
+	const prefix = profileId === "attested-bft-v1" ? "hm-bft" : "hm-del";
+	return `${prefix}:${suffix}`;
+}
+
 function sealStoreDatabaseName(objectId: string, authorHex: string, generation: number): string {
 	const suffix = hex(
 		hashDomain("ts-drp/host-migration-seal-store/v1", textEncoder.encode(`${objectId}\u0000${authorHex}\u0000${generation}`))
@@ -1105,7 +1113,7 @@ export function createV3RoomHostMigrationController(
 			throw new Error("ONLY_CREATOR_CAN_SWITCH_PROFILE");
 		}
 		const nextGen = Math.max(0, currentGeneration) + 1;
-		const certifiedObjectId = `${input.objectId}:hm:${targetProfileId}:g${nextGen}`;
+		const certifiedObjectId = certifiedObjectIdFor(input.objectId, targetProfileId, nextGen);
 		const created = await buildSignedSoloGenesis({
 			certifiedObjectId,
 			creatorPeerId: localPeerId,
@@ -1625,7 +1633,7 @@ export function createV3RoomHostMigrationController(
 
 			if (input.isCreator) {
 				await runSerialized(async () => {
-					const certifiedObjectId = `${input.objectId}:hm:${initialProfileId}:g0`;
+					const certifiedObjectId = certifiedObjectIdFor(input.objectId, initialProfileId, 0);
 					const created = await buildSignedSoloGenesis({
 						certifiedObjectId,
 						creatorPeerId: localPeerId,
