@@ -27023,6 +27023,13 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		);
 		const control0 = await readAheControl(nativeObject.value);
 		if (!control0.ok || control0.value === null) return undefined;
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "closed-native-preparation-detached", phase: "reconcile", epoch: currentTrust.currentEpoch });
+		} catch {
+			/* Observation cannot grant custody. */
+		}
 		const readJournal = bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
 			input.liveJournalStore,
 			"readRetirementImage"
