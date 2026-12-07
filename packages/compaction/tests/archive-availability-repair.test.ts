@@ -848,7 +848,13 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 			})
 		).toBe(false);
 
-		const resizableBuffer = new ArrayBuffer(origFirst.byteLength, { maxByteLength: origFirst.byteLength + 64 });
+		const ResizableArrayBuffer = ArrayBuffer as unknown as new (
+			byteLength: number,
+			options?: { maxByteLength?: number }
+		) => ArrayBuffer;
+		const resizableBuffer = new ResizableArrayBuffer(origFirst.byteLength, {
+			maxByteLength: origFirst.byteLength + 64,
+		});
 		const resizableView = new Uint8Array(resizableBuffer);
 		resizableView.set(origFirst);
 		const resizableChunks = new Map(validBlob.chunks);

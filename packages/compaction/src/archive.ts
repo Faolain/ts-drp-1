@@ -843,13 +843,14 @@ async function appendArchiveIndexInternal(
 	const leaves: Uint8Array[] = [];
 	for (let segIdx = 0; segIdx < input.segments.length; segIdx++) {
 		const segment = input.segments[segIdx]!;
+		const segmentDigest = digest(segment.segmentDigest, "segment digest");
 		let descriptor: Readonly<Record<string, unknown>>;
 		if (preverifiedDescriptors !== undefined) {
 			descriptor = preverifiedDescriptors[segIdx]!;
 		} else {
 			descriptor = readArchiveSegmentWithDescriptor({
 				exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
-				expectedSegmentDigest: segment.segmentDigest,
+				expectedSegmentDigest: segmentDigest,
 				chunks: new Map(segment.chunks.map((chunk) => [chunk.digest, chunk.bytes])),
 				limits,
 			}).descriptor;
@@ -864,7 +865,7 @@ async function appendArchiveIndexInternal(
 				)
 		)
 			throw new TypeError("archive index append is foreign, altered, overlapping or noncontiguous");
-		const leaf = indexEntry(descriptor, digest(segment.segmentDigest, "segment digest"));
+		const leaf = indexEntry(descriptor, segmentDigest);
 		if (compareBytes(leaf, segment.exactCanonicalIndexEntryBytes) !== 0)
 			throw new TypeError("archive index leaf differs from descriptor");
 		previous = integer(descriptor.endOrdinal, "archive end ordinal");
@@ -926,16 +927,18 @@ export async function deriveClosedEpochArchiveAppend(input: Readonly<{
 	let nextOrdinal = add(previousEndOrdinal, 1);
 	const previousHistorySize = nextOrdinal;
 	for (const sourceSegment of source.segments) {
+		const segmentDigest = digest(sourceSegment.segmentDigest, "archive append segment digest");
 		const descriptorBytes = copyExactByteCarrier(sourceSegment.exactCanonicalDescriptorBytes, "archive append descriptor", { maxBytes: limits.maxSegmentBytes });
 		const entryBytes = copyExactByteCarrier(sourceSegment.exactCanonicalIndexEntryBytes, "archive append entry", { maxBytes: INDEX_LIMITS.maxBytes });
-		if (!Array.isArray(sourceSegment.chunks) || sourceSegment.chunks.length < 1 || sourceSegment.chunks.length > limits.maxChunks)
+		const sourceChunks = sourceSegment.chunks;
+		if (!Array.isArray(sourceChunks) || sourceChunks.length < 1 || sourceChunks.length > limits.maxChunks)
 			throw new TypeError("archive append chunks are missing or unbounded");
-		const chunks = sourceSegment.chunks.map((chunk: ArchiveChunk) => Object.freeze({ index: chunk.index, digest: chunk.digest,
+		const chunks = sourceChunks.map((chunk: ArchiveChunk) => Object.freeze({ index: chunk.index, digest: chunk.digest,
 			bytes: copyExactByteCarrier(chunk.bytes, "archive append chunk", { maxBytes: limits.chunkBytes }) }));
 		const read = readArchiveSegmentWithDescriptor(
 			{
 				exactCanonicalDescriptorBytes: descriptorBytes,
-				expectedSegmentDigest: sourceSegment.segmentDigest,
+				expectedSegmentDigest: segmentDigest,
 				chunks: new Map(chunks.map((chunk: ArchiveChunk) => [chunk.digest, chunk.bytes])),
 				limits,
 			},
@@ -953,12 +956,12 @@ export async function deriveClosedEpochArchiveAppend(input: Readonly<{
 				throw new TypeError("archive append has foreign or duplicate original source bytes");
 			sourceIdentities.add(row.vertexDigest);
 		}
-		const segment = Object.freeze({ segmentDigest: sourceSegment.segmentDigest,
+		const segment = Object.freeze({ segmentDigest,
 			exactCanonicalDescriptorBytes: descriptorBytes, exactCanonicalIndexEntryBytes: entryBytes,
 			chunks: Object.freeze(chunks), startOrdinal: rows[0]!.ordinal, endOrdinal: rows[rows.length - 1]!.ordinal, recordCount: rows.length });
 		segments.push(segment);
 		verifiedDescriptors.push(descriptor);
-		const segmentRef = Object.freeze({ kind: "segment" as const, digest: segment.segmentDigest, byteLength: descriptorBytes.byteLength });
+		const segmentRef = Object.freeze({ kind: "segment" as const, digest: segmentDigest, byteLength: descriptorBytes.byteLength });
 		const entryRef = Object.freeze({ kind: "index-entry" as const,
 			digest: hashDomainHex("ts-drp-storage/blob/v1", entryBytes), byteLength: entryBytes.byteLength });
 		artifacts.push(Object.freeze({ ref: segmentRef, bytes: descriptorBytes }), Object.freeze({ ref: entryRef, bytes: entryBytes }));
