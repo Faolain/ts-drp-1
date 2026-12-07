@@ -58,6 +58,11 @@ export const ZONE_WORKER_CONTRACT = defineRoomWorkerContract({
 		"fabric.reset": call(),
 		"fabric.runTrial": call(),
 		"fabric.snapshot": call(),
+		"hostMigrationBackup": call(),
+		"hostMigrationQuorum2of3": call(),
+		"hostMigrationBft3of4": call(),
+		"hostMigrationHandoff": call(),
+		"hostMigrationSeal": call(),
 		"rtcStats": call(),
 		"session": call(),
 	},
@@ -129,6 +134,11 @@ export interface ZoneWorkerCommands {
 	"fabric.reset": ZoneFabricWorkbench["reset"];
 	"fabric.runTrial": ZoneFabricWorkbench["runTrial"];
 	"fabric.snapshot": ZoneFabricWorkbench["snapshot"];
+	"hostMigrationBackup": V3ZoneApi["hostMigrationBackup"];
+	"hostMigrationQuorum2of3": V3ZoneApi["hostMigrationQuorum2of3"];
+	"hostMigrationBft3of4": V3ZoneApi["hostMigrationBft3of4"];
+	"hostMigrationHandoff": V3ZoneApi["hostMigrationHandoff"];
+	"hostMigrationSeal": V3ZoneApi["hostMigrationSeal"];
 	"rtcStats"(): RoomWorkerRtcStats;
 	"session"(): ZoneWorkerSessionSnapshot;
 }

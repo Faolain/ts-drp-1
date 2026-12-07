@@ -55,6 +55,11 @@ export async function mainOnMainThread(): Promise<void> {
 		join: (invite) => arena.join(invite),
 		placeCell: (input) => arena.placeCell(input),
 		triggerRollover: () => arena.triggerRollover(),
+		hostMigrationBackup: (targetPeerId) => arena.hostMigrationBackup(targetPeerId),
+		hostMigrationQuorum2of3: (targetPeerIds) => arena.hostMigrationQuorum2of3(targetPeerIds),
+		hostMigrationBft3of4: (targetPeerIds) => arena.hostMigrationBft3of4(targetPeerIds),
+		hostMigrationHandoff: (targetPeerId) => arena.hostMigrationHandoff(targetPeerId),
+		hostMigrationSeal: () => arena.hostMigrationSeal(),
 		snapshot: () => arena.snapshot(),
 		refresh: () => Promise.resolve(arena.snapshot()),
 		session: (): Promise<ArenaWorkerSessionSnapshot> =>

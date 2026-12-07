@@ -105,6 +105,11 @@ export default defineRoomWorkerApp<ZoneWorkerInit>({
 			"fabric.reset": (trialId: string) => zone.fabric.reset(trialId),
 			"fabric.runTrial": (input: Parameters<typeof zone.fabric.runTrial>[0]) => zone.fabric.runTrial(input),
 			"fabric.snapshot": (trialId: string) => zone.fabric.snapshot(trialId),
+			"hostMigrationBackup": (targetPeerId?: string) => zone.hostMigrationBackup(targetPeerId),
+			"hostMigrationQuorum2of3": (targetPeerIds?: readonly string[]) => zone.hostMigrationQuorum2of3(targetPeerIds),
+			"hostMigrationBft3of4": (targetPeerIds?: readonly string[]) => zone.hostMigrationBft3of4(targetPeerIds),
+			"hostMigrationHandoff": (targetPeerId?: string) => zone.hostMigrationHandoff(targetPeerId),
+			"hostMigrationSeal": () => zone.hostMigrationSeal(),
 			"rtcStats": () => roomWorkerRtcStats(),
 			"session": () => session(),
 		};

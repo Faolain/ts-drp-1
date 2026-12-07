@@ -18,12 +18,16 @@ import {
 	createV3RoomEphemeralManager,
 	createV3RoomRolloverPolicy,
 	createV3RoomSession,
+	emptyHostMigrationState,
+	type HostMigrationState,
+	openV3RoomHostMigration,
 	openV3RoomSuccessorDelivery,
 	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomEphemeralManager,
 	type V3RoomHeadAuthority,
+	type V3RoomHostMigrationController,
 	type V3RoomMigrationProjection,
 	type V3RoomProjectionFoldInput,
 	type V3RoomProjectionInput,
@@ -138,6 +142,7 @@ export interface ArenaSnapshot {
 	readonly enrollment: string;
 	readonly ephemeral: ArenaEphemeralTelemetry;
 	readonly epoch: number;
+	readonly hostMigration: HostMigrationState;
 	readonly invite: string;
 	readonly issueCount: number;
 	readonly lastIssueMs: number | null;
@@ -156,6 +161,11 @@ export interface ArenaRoomApi {
 	join(invite: string): Promise<ArenaSnapshot>;
 	placeCell(input: ArenaCellInput): Promise<Readonly<{ readonly issueMs: number }>>;
 	triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>>;
+	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationSeal(): Promise<HostMigrationState>;
 	snapshot(): ArenaSnapshot;
 	close(): Promise<void>;
 }
@@ -244,6 +254,7 @@ export function createArenaRoom(
 	let ownedHead: BrowserRoomHeadAuthority | undefined;
 	let rollover: V3RoomRolloverPolicy | undefined;
 	let delivery: V3RoomSuccessorDelivery | undefined;
+	let hostMigration: V3RoomHostMigrationController | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
 	let acceptedOperationDigest = digest("ts-drp/threejs-arena-accepted/v1", encodeCanonical(projection.acceptedDigests));
 	let arenaId = "";
@@ -314,6 +325,7 @@ export function createArenaRoom(
 				stats: ephemeralManager.stats(),
 			}),
 			epoch: currentEpoch,
+			hostMigration: hostMigration?.state() ?? emptyHostMigrationState(localPeerId),
 			invite,
 			issueCount,
 			lastIssueMs,
@@ -395,7 +407,8 @@ export function createArenaRoom(
 			const rolloverHooks = ephemeralManager.wrapRolloverHooks({
 				publishSuccessor: (offer, epoch) => delivery?.publish(offer, epoch) ?? Promise.resolve(),
 				requestSuccessor: () => delivery?.request(),
-				creatorReachable: () => delivery?.creatorReachable() ?? true,
+				creatorReachable: () =>
+					(hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
 				onRollover: (event) => {
 					recordEpochTransition(event.successorEpoch);
 				},
@@ -492,6 +505,15 @@ export function createArenaRoom(
 				recordEpochTransition(adopted.epoch);
 			});
 
+			hostMigration = openV3RoomHostMigration({
+				isCreator,
+				node,
+				objectId: selectedArenaId,
+				onStateChange: () => emit(),
+				roomPeers: () => room?.connectedPeers() ?? [],
+			});
+			await hostMigration.start();
+
 			if (operation === "create") {
 				invite = encodeArenaInvite({ arenaId: selectedArenaId, roomInvite: opened.invite });
 			}
@@ -501,6 +523,8 @@ export function createArenaRoom(
 		} catch (error) {
 			stopRoomAdopted?.();
 			stopRoomAdopted = undefined;
+			await hostMigration?.close().catch(() => undefined);
+			hostMigration = undefined;
 			rollover?.close();
 			rollover = undefined;
 			delivery?.close();
@@ -582,16 +606,29 @@ export function createArenaRoom(
 			const issueMs = Math.round((performance.now() - start) * 100) / 100;
 			lastIssueMs = issueMs;
 			issueCount += 1;
+			void hostMigration?.recordOperation({
+				key: `cell:${input.x}:${input.z}`,
+				type: input.height <= 0 ? "delete" : "set",
+				value: { style: input.style, height: input.height },
+			});
 			emit();
 			return Object.freeze({ issueMs });
 		},
 		async triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> {
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("arena room is not open");
-			if (role !== "creator") throw new TypeError("only the arena creator can trigger an epoch rollover");
+			if (role !== "creator" && !(hostMigration?.isLocalHostAuthority() ?? false)) {
+				throw new TypeError("only the active arena host can trigger an epoch rollover");
+			}
 			if (manualRolloverInFlight !== undefined) return manualRolloverInFlight;
 			const run = (async (): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> => {
 				const start = performance.now();
+				if (role !== "creator" && hostMigration !== undefined) {
+					const sealed = await hostMigration.sealEpoch("arena:host-migration-rollover");
+					const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
+					emit();
+					return Object.freeze({ epoch: sealed.epoch, rolloverMs });
+				}
 				await rollover?.settled();
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
 				await selected.sealEpoch();
@@ -611,6 +648,36 @@ export function createArenaRoom(
 			manualRolloverInFlight = run;
 			return run;
 		},
+		async hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("arena room is not open");
+			const next = await hostMigration.addBackupHost(targetPeerId);
+			emit();
+			return next;
+		},
+		async hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("arena room is not open");
+			const next = await hostMigration.upgradeToLobbyQuorum(targetPeerIds);
+			emit();
+			return next;
+		},
+		async hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("arena room is not open");
+			const next = await hostMigration.upgradeToBft(targetPeerIds);
+			emit();
+			return next;
+		},
+		async hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("arena room is not open");
+			const next = await hostMigration.handoffHost(targetPeerId);
+			emit();
+			return next;
+		},
+		async hostMigrationSeal(): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("arena room is not open");
+			const next = await hostMigration.sealEpoch("arena:certified-seal");
+			emit();
+			return next;
+		},
 		snapshot,
 		close(): Promise<void> {
 			if (closing !== undefined) return closing;
@@ -622,6 +689,8 @@ export function createArenaRoom(
 				stopRoomAdopted = undefined;
 				const selected = room;
 				const head = ownedHead;
+				const hm = hostMigration;
+				hostMigration = undefined;
 				rollover?.close();
 				rollover = undefined;
 				delivery?.close();
@@ -630,7 +699,7 @@ export function createArenaRoom(
 				ownedHead = undefined;
 				ephemeralManager.close();
 				resetState();
-				await Promise.allSettled([selected?.close(), head?.close()]);
+				await Promise.allSettled([hm?.close(), selected?.close(), head?.close()]);
 			})().finally(() => {
 				if (closing === attempt) closing = undefined;
 				emit();

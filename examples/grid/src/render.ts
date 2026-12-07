@@ -139,6 +139,7 @@ export function renderZone(snapshot: ZoneSnapshot): void {
 	renderAoiBandwidth(snapshot);
 	renderAoiProjection(snapshot);
 	renderTradeIntent(snapshot);
+	renderHostMigration(snapshot);
 	const grid = document.getElementById("grid");
 	if (!(grid instanceof HTMLDivElement)) return;
 	const state = gridElements(grid);
@@ -329,4 +330,109 @@ function fabricMetric(name: string, text: string): HTMLElement {
 function setText(id: string, value: string): void {
 	const element = document.getElementById(id);
 	if (element !== null) element.textContent = value;
+}
+
+const lastRenderedHostMigration = new WeakMap<HTMLElement, string>();
+
+function renderHostMigration(snapshot: ZoneSnapshot): void {
+	const hm = snapshot.hostMigration;
+	if (hm === undefined) return;
+	const panel = document.getElementById("hostMigrationWorkbench");
+	if (!(panel instanceof HTMLElement)) return;
+	const signature = JSON.stringify({
+		ready: snapshot.ready && hm.ready,
+		topologyLabel: hm.topologyLabel,
+		epoch: hm.epoch,
+		quorum: hm.quorum,
+		signers: hm.signerIds.length,
+		localRole: hm.localRole,
+		failoverActive: hm.failoverActive,
+		failoverCount: hm.failoverCount,
+		pendingAction: hm.pendingAction,
+		peers: hm.availablePeers.filter((peer) => peer.connected).map((peer) => peer.peerId),
+	});
+	if (lastRenderedHostMigration.get(panel) === signature) return;
+	lastRenderedHostMigration.set(panel, signature);
+
+	setText("gridHmTopology", hm.topologyLabel);
+	setText(
+		"gridHmEpoch",
+		`Ep ${hm.epoch} · ${hm.signerIds.length} signer${hm.signerIds.length === 1 ? "" : "s"} · q=${hm.quorum}`
+	);
+	const roleLabels = { leader: "Leader", backup: "Backup", signer: "Signer", member: "Member" } as const;
+	setText("gridHmRole", roleLabels[hm.localRole]);
+
+	const failoverBadge = document.getElementById("gridHmFailoverBadge");
+	if (failoverBadge instanceof HTMLElement) {
+		failoverBadge.hidden = !hm.failoverActive;
+		if (hm.failoverActive) {
+			failoverBadge.textContent = hm.failoverCount > 1 ? `FAILOVER ACTIVE (×${hm.failoverCount})` : "FAILOVER ACTIVE";
+		}
+	}
+
+	const connectedPeers = hm.availablePeers.filter((peer) => peer.connected);
+	const peerSelect = document.getElementById("gridHmPeerSelect");
+	if (typeof HTMLSelectElement !== "undefined" && peerSelect instanceof HTMLSelectElement) {
+		const prev = peerSelect.value;
+		const peerSig = connectedPeers.map((peer) => peer.peerId).join(",");
+		if (peerSelect.dataset.peerSig !== peerSig) {
+			peerSelect.dataset.peerSig = peerSig;
+			peerSelect.replaceChildren();
+			if (connectedPeers.length === 0) {
+				const opt = document.createElement("option");
+				opt.value = "";
+				opt.textContent = "Waiting for peers…";
+				peerSelect.appendChild(opt);
+			} else {
+				for (const peer of connectedPeers) {
+					const opt = document.createElement("option");
+					opt.value = peer.peerId;
+					opt.textContent =
+						peer.peerId.length <= 14 ? peer.peerId : `${peer.peerId.slice(0, 6)}…${peer.peerId.slice(-4)}`;
+					peerSelect.appendChild(opt);
+				}
+				peerSelect.value = connectedPeers.some((peer) => peer.peerId === prev)
+					? prev
+					: (connectedPeers[0]?.peerId ?? "");
+			}
+		}
+		peerSelect.disabled = connectedPeers.length === 0;
+	}
+
+	const canManage = snapshot.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
+	const setBtn = (id: string, enabled: boolean, tip: string): void => {
+		const btn = document.getElementById(id);
+		if (btn instanceof HTMLButtonElement) {
+			btn.disabled = !enabled;
+			btn.title = tip;
+		}
+	};
+	setBtn(
+		"gridHmBackupBtn",
+		canManage && connectedPeers.length >= 1,
+		canManage && connectedPeers.length >= 1
+			? "Promote target peer to 1-of-2 Backup Co-Host"
+			: "Leader + 1 connected peer required"
+	);
+	setBtn(
+		"gridHmQuorum23Btn",
+		canManage && connectedPeers.length >= 2,
+		canManage && connectedPeers.length >= 2
+			? "Upgrade room to 2-of-3 Lobby Quorum"
+			: `Leader + 2 connected peers required (have ${connectedPeers.length})`
+	);
+	setBtn(
+		"gridHmBft34Btn",
+		canManage && connectedPeers.length >= 3,
+		canManage && connectedPeers.length >= 3
+			? "Upgrade room to 3-of-4 BFT Quorum"
+			: `Leader + 3 connected peers required (have ${connectedPeers.length})`
+	);
+	setBtn(
+		"gridHmHandoffBtn",
+		canManage && connectedPeers.length >= 1,
+		canManage && connectedPeers.length >= 1
+			? "Transfer sole 1-of-1 host authority to target peer"
+			: "Leader + 1 connected peer required"
+	);
 }
