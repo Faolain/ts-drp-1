@@ -374,5 +374,10 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 		expect(await asyncError(() => module.merkleNodeHash(spoofedShortNode, new Uint8Array(32)))).toBeInstanceOf(
 			TypeError
 		);
+		const spoofedRootA = new Uint8Array(32).fill(0xaa);
+		const spoofedRootB = new Uint8Array(32).fill(0xbb);
+		Object.defineProperty(spoofedRootA, "byteLength", { value: 0 });
+		Object.defineProperty(spoofedRootB, "byteLength", { value: 0 });
+		expect(await module.verifyConsistency(5, 5, spoofedRootA, spoofedRootB, [])).toBe(false);
 	});
 });

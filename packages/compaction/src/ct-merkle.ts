@@ -48,10 +48,14 @@ function intrinsicByteLength(value: Uint8Array): number {
 }
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-	if (left.byteLength !== right.byteLength) return false;
+	const safeLeft = isPlainUint8Array(left) ? left : new Uint8Array(left);
+	const safeRight = isPlainUint8Array(right) ? right : new Uint8Array(right);
+	const leftLength = intrinsicByteLength(safeLeft);
+	const rightLength = intrinsicByteLength(safeRight);
+	if (leftLength !== rightLength) return false;
 	let difference = 0;
-	for (let index = 0; index < left.byteLength; index++) {
-		difference |= (left[index] as number) ^ (right[index] as number);
+	for (let index = 0; index < leftLength; index++) {
+		difference |= (safeLeft[index] as number) ^ (safeRight[index] as number);
 	}
 	return difference === 0;
 }
