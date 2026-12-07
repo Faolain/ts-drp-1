@@ -163,9 +163,9 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		).toThrow(TypeError);
 	});
 
-	it("separateKept fast path preserves exact tree separation for disjoint, duplicate, nested, and >48 kept nodes", () => {
+	it("separateKept fast path preserves exact tree separation for disjoint, duplicate, nested, and >64 kept nodes", () => {
 		const base = adoptSharedState({
-			items: Array.from({ length: 60 }, (_, i) => ({ id: i, nested: [i, i + 1] })),
+			items: Array.from({ length: 70 }, (_, i) => ({ id: i, nested: [i, i + 1] })),
 			meta: { tag: "v1" },
 		})!.state as { items: readonly { id: number; nested: readonly number[] }[]; meta: { tag: string } };
 
@@ -197,13 +197,15 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		expect(nested.inner).not.toBe(base.items[0]!.nested);
 		expect(nested.inner).toEqual(base.items[0]!.nested);
 
-		// 4. > 48 kept nodes: falls back cleanly to O(K log K) path
+		// 4. > 64 kept nodes: falls back cleanly to O(K log K) path ("dup" sorts before "kept" in canonical key order)
 		const largeSiblings = adoptSharedState({
 			kept: [...base.items],
 			dup: base.items[55],
 		})!.state as { kept: readonly object[]; dup: object };
-		expect(largeSiblings.kept[55]).toBe(base.items[55]);
-		expect(largeSiblings.dup).not.toBe(base.items[55]);
+		expect(largeSiblings.kept[0]).toBe(base.items[0]);
+		expect(largeSiblings.dup).toBe(base.items[55]);
+		expect(largeSiblings.kept[55]).not.toBe(base.items[55]);
+		expect(largeSiblings.kept[55]).toEqual(base.items[55]);
 	});
 
 	it("applyPreparedBlueprintOperationShared output adoption matches clone path on plain objects and null", async () => {
