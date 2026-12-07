@@ -534,6 +534,13 @@ class ByteWriter {
 	public bytes(value: Uint8Array): void {
 		const len = value.byteLength;
 		if (this.offset + len > this.buffer.byteLength) this.reserve(len);
+		if (len <= 24) {
+			const buf = this.buffer;
+			let off = this.offset;
+			for (let i = 0; i < len; i++) buf[off++] = value[i]!;
+			this.offset = off;
+			return;
+		}
 		this.buffer.set(value, this.offset);
 		this.offset += len;
 	}
@@ -956,9 +963,8 @@ function writePlainObject(
 		let ordered = true;
 		let named = false;
 		let lastIndex = -1;
-		// First read ALL descriptors in Reflect.ownKeys order before touching writer (exact Proxy trap order!).
-		const keys = OWN_KEYS_POOL.pop() ?? [];
-		const vals = OWN_VALUES_POOL.pop() ?? [];
+		const keys: string[] = [];
+		const vals: unknown[] = [];
 		for (let i = 0; i < ownLen; i++) {
 			const key = ownKeys[i]!;
 			const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
@@ -975,8 +981,9 @@ function writePlainObject(
 				}
 			}
 			if (!descriptor.enumerable) continue;
-			const hasVal = Object.hasOwn(descriptor, "value");
-			const v = hasVal ? descriptor.value : ACCESSOR_SENTINEL;
+			const rawVal = descriptor.value;
+			const hasVal = rawVal !== undefined || Object.hasOwn(descriptor, "value");
+			const v = hasVal ? rawVal : ACCESSOR_SENTINEL;
 			keys.push(key);
 			vals.push(v);
 			if (allFast) {
@@ -995,16 +1002,11 @@ function writePlainObject(
 		}
 		count = keys.length;
 		if (count === 0) {
-			keys.length = 0;
-			vals.length = 0;
-			if (OWN_KEYS_POOL.length < 16) OWN_KEYS_POOL.push(keys);
-			if (OWN_VALUES_POOL.length < 16) OWN_VALUES_POOL.push(vals);
 			writer.byte(TAG.OBJECT);
 			writer.byte(0);
 			return;
 		}
 		if (allFast && ordered) {
-			// Sort keys into SMALL_KEY_BUF / SMALL_VAL_BUF and write directly with ZERO copyWithin!
 			let keyOk = true;
 			let filled = 0;
 			for (let i = 0; i < count; i++) {
@@ -1021,10 +1023,6 @@ function writePlainObject(
 				filled++;
 			}
 			if (keyOk) {
-				keys.length = 0;
-				vals.length = 0;
-				if (OWN_KEYS_POOL.length < 16) OWN_KEYS_POOL.push(keys);
-				if (OWN_VALUES_POOL.length < 16) OWN_VALUES_POOL.push(vals);
 				try {
 					writer.byte(TAG.OBJECT);
 					writer.byte(count);
@@ -1042,16 +1040,8 @@ function writePlainObject(
 			}
 			for (let i = 0; i < filled; i++) { SMALL_KEY_BUF[i] = undefined; SMALL_VAL_BUF[i] = undefined; }
 		}
-		// General path using the ALREADY-read keys/vals (zero duplicate reflection!).
-		try {
-			if (!ordered && count > 1) reorderArrayIndexKeys(keys, vals);
-			writePlainObjectEntries(writer, keys, vals, active, depth, limits);
-		} finally {
-			keys.length = 0;
-			vals.length = 0;
-			if (OWN_KEYS_POOL.length < 16) OWN_KEYS_POOL.push(keys);
-			if (OWN_VALUES_POOL.length < 16) OWN_VALUES_POOL.push(vals);
-		}
+		if (!ordered && count > 1) reorderArrayIndexKeys(keys, vals);
+		writePlainObjectEntries(writer, keys, vals, active, depth, limits);
 		return;
 	}
 	writePlainObjectGeneral(writer, value, active, depth, limits);
@@ -1384,13 +1374,19 @@ export function encodeCanonical(value: unknown, limits?: Partial<CanonicalLimits
 	writer.offset = 0;
 	try {
 		writeValue(writer, value, active, 0, configured);
-		if (writer.offset > configured.maxBytes) {
+		const len = writer.offset;
+		if (len > configured.maxBytes) {
 			throw new CanonicalEncodingError("canonical value exceeds byte limit");
 		}
-		if (callObserver !== undefined) callObserver("encode", writer.offset, writer.buffer.subarray(0, writer.offset));
-		return writer.buffer.slice(0, writer.offset);
+		if (callObserver !== undefined) callObserver("encode", len, writer.buffer.subarray(0, len));
+		if (len > 128) {
+			const out = new Uint8Array(len);
+			out.set(writer.buffer.subarray(0, len));
+			return out;
+		}
+		return writer.buffer.slice(0, len);
 	} finally {
-		active.clear();
+		if (active.size !== 0) active.clear();
 		if (ACTIVE_SET_POOL.length < 8) ACTIVE_SET_POOL.push(active);
 		if (writer.buffer.byteLength <= POOLED_WRITER_MAX_BYTES && WRITER_POOL.length < 8) WRITER_POOL.push(writer);
 	}
@@ -2251,19 +2247,32 @@ export interface CanonicalEncodedFragment<T = unknown> {
 	readonly maxStringBytes: number;
 }
 
+export interface EncodeCanonicalFragmentOptions {
+	/** When true and the root value is a plain object without an own `"__proto__"` key,
+	 * returns a frozen `Object.prototype` plain object (matching `{ ...decoded }`). */
+	readonly plainPrototype?: boolean;
+}
+
 /**
  * Encodes `value` and returns a WeakMap-branded immutable {@link CanonicalEncodedFragment}.
  * Creates a guaranteed non-Proxy deeply frozen primitive-leaf plain object/array so mutation
  * after branding is impossible; if `value` contains mutable leaves (Uint8Array/Map/Set/TypedArray),
  * it returns the encoded bytes and value without enrolling it for unsafe splicing.
  */
-export function encodeCanonicalFragment<T>(value: T, limits?: Partial<CanonicalLimits>): CanonicalEncodedFragment<T> {
+export function encodeCanonicalFragment<T>(
+	value: T,
+	limits?: Partial<CanonicalLimits>,
+	options?: EncodeCanonicalFragmentOptions
+): CanonicalEncodedFragment<T> {
 	const bytes = encodeCanonical(value, limits);
 	let target: unknown = value;
 	let stats: Readonly<{ maxDepth: number; maxCollectionItems: number; maxStringBytes: number }> | undefined;
 	if (value !== null && typeof value === "object") {
 		const existing = CANONICAL_FRAGMENTS.get(value);
-		if (existing !== undefined) {
+		if (
+			existing !== undefined &&
+			(options?.plainPrototype !== true || Object.getPrototypeOf(value) === Object.prototype)
+		) {
 			return Object.freeze({
 				value,
 				bytes,
@@ -2275,10 +2284,19 @@ export function encodeCanonicalFragment<T>(value: T, limits?: Partial<CanonicalL
 		// Only brand when exact round-trip holds (never brand BOM-stripped or non-exact decodes!).
 		const decoded = decodeCanonicalExactness(bytes, limits);
 		if (decoded.exact && decoded.value !== null && typeof decoded.value === "object") {
-			stats = measureImmutableFragment(decoded.value, true);
+			let candidate: object = decoded.value;
+			if (
+				options?.plainPrototype === true &&
+				!Array.isArray(candidate) &&
+				Object.getPrototypeOf(candidate) === null &&
+				!Object.hasOwn(candidate, "__proto__")
+			) {
+				candidate = { ...(candidate as Record<string, unknown>) };
+			}
+			stats = measureImmutableFragment(candidate, true);
 			if (stats !== undefined) {
-				target = decoded.value;
-				CANONICAL_FRAGMENTS.set(decoded.value, Object.freeze({ bytes: bytes.slice(), ...stats }));
+				target = candidate;
+				CANONICAL_FRAGMENTS.set(candidate, Object.freeze({ bytes: bytes.slice(), ...stats }));
 				hasCanonicalFragments = true;
 			}
 		}
@@ -2292,11 +2310,24 @@ export function encodeCanonicalFragment<T>(value: T, limits?: Partial<CanonicalL
 	});
 }
 
-/** Returns a defensive copy of the branded canonical bytes if `value` is a branded fragment. */
-export function getCanonicalEncodedFragmentBytes(value: unknown): Uint8Array | undefined {
+/** Returns a defensive copy of the branded canonical bytes if `value` is a branded fragment within `limits`. */
+export function getCanonicalEncodedFragmentBytes(
+	value: unknown,
+	limits?: Partial<CanonicalLimits>
+): Uint8Array | undefined {
 	if (value === null || typeof value !== "object") return undefined;
 	const fragment = CANONICAL_FRAGMENTS.get(value);
-	return fragment === undefined ? undefined : fragment.bytes.slice();
+	if (fragment === undefined) return undefined;
+	const configured = resolveLimits(limits);
+	if (
+		fragment.maxDepth > configured.maxDepth ||
+		fragment.maxCollectionItems > configured.maxItems ||
+		fragment.maxStringBytes > configured.maxBytes ||
+		fragment.bytes.byteLength > configured.maxBytes
+	) {
+		return undefined;
+	}
+	return fragment.bytes.slice();
 }
 
 export interface DecodeCanonicalExactnessOptions {
@@ -3174,7 +3205,7 @@ export function canonicalWidth(value: unknown, limits?: Partial<CanonicalLimits>
 		if (width > configured.maxBytes) throw new CanonicalEncodingError("canonical value exceeds byte limit");
 		return width;
 	} finally {
-		active.clear();
+		if (active.size !== 0) active.clear();
 		if (ACTIVE_SET_POOL.length < 8) ACTIVE_SET_POOL.push(active);
 	}
 }
@@ -3266,7 +3297,7 @@ export function encodeCanonicalSized(value: unknown, limits?: Partial<CanonicalL
 		if (callObserver !== undefined) callObserver("encode", width, bytes);
 		return bytes;
 	} finally {
-		active.clear();
+		if (active.size !== 0) active.clear();
 		if (ACTIVE_SET_POOL.length < 8) ACTIVE_SET_POOL.push(active);
 	}
 }

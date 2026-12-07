@@ -23,4 +23,5 @@ export {
 	type CanonicalWalkerOptions,
 	type CanonicalWalkKind,
 	type DecodeCanonicalExactnessOptions,
+	type EncodeCanonicalFragmentOptions,
 } from "./internal/codec.js";

@@ -1,6 +1,13 @@
 import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, scanCanonicalFields } from "@ts-drp/canonical/exact";
+
+const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
+const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
+const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
+const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
+const PRIOR_CUT_PROMOTION_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion"] as const);
+const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
 import { type AccumulatorSnapshot, type ArchiveLimits, type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend, deriveCloseSetHistoryCommitment, measureArchiveAppendCapacityForSizing, type EpochVertex } from "@ts-drp/compaction";
 import {
@@ -1006,20 +1013,15 @@ function uniqueRecordCandidate(
 ): InspectedHead["candidates"][number] | undefined {
 	const matches = candidates.filter((candidate) => {
 		try {
-			const value = decodeCanonical(candidate.bytes);
+			const value = scanCanonicalFields(candidate.bytes, CANDIDATE_RECORD_KEYS, { earlyExit: true });
+			if (value === undefined || value.kind !== kind) return false;
 			const selectedEpoch =
-				plainRecord(value) &&
-				(value.kind === "drp-anchor-trust-state"
+				value.kind === "drp-anchor-trust-state"
 					? value.currentEpoch
 					: value.kind === CREATOR_ISSUANCE_RETIREMENT_KIND || value.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND
 						? value.closedEpoch
-						: value.epoch);
-			return (
-				plainRecord(value) &&
-				value.kind === kind &&
-				(epoch === undefined || selectedEpoch === epoch) &&
-				(phase === undefined || value.phase === phase)
-			);
+						: value.epoch;
+			return (epoch === undefined || selectedEpoch === epoch) && (phase === undefined || value.phase === phase);
 		} catch {
 			return false;
 		}
@@ -1271,7 +1273,7 @@ async function deriveAuthorIssuanceFrontiers(
 	const aggregateCandidates = input.current.candidates.filter((candidate) => {
 		try {
 			return (
-				(decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>)?.kind ===
+				scanCanonicalFields(candidate.bytes, CANDIDATE_KIND_ONLY_KEYS, { earlyExit: true })?.kind ===
 				CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND
 			);
 		} catch {
@@ -1474,7 +1476,10 @@ function deriveAuthorSettlement(
 	}
 	const candidates = input.current.candidates.filter((candidate) => {
 		try {
-			return (decodeCanonical(candidate.bytes) as Record<string, unknown>).kind === CREATOR_AUTHOR_SETTLEMENT_KIND;
+			return (
+				scanCanonicalFields(candidate.bytes, CANDIDATE_KIND_ONLY_KEYS, { earlyExit: true })?.kind ===
+				CREATOR_AUTHOR_SETTLEMENT_KIND
+			);
 		} catch {
 			return false;
 		}
@@ -1794,10 +1799,16 @@ function creatorCloseRecoveryRoleFacts(source: CreatorForwardPromotionSourceMate
 }
 
 function creatorCloseNeedsRecoveryRoles(registration: V3CreatorCloseRegistration, current: InspectedHead): boolean {
-	const priorCut = current.candidates.map(candidate => decodeCanonical(candidate.bytes)).find(value =>
-		plainRecord(value) && value.kind === "drp-hard-epoch-cut" && value.epoch === registration.currentTrust.currentEpoch - 1);
+	let priorCut: Record<string, unknown> | undefined;
+	for (const candidate of current.candidates) {
+		const value = scanCanonicalFields(candidate.bytes, PRIOR_CUT_ROLE_KEYS, { earlyExit: true });
+		if (value !== undefined && value.kind === "drp-hard-epoch-cut" && value.epoch === registration.currentTrust.currentEpoch - 1) {
+			priorCut = value;
+			break;
+		}
+	}
 	return registration.currentTrust.currentEpoch >= 2 && (registration.currentTrust.currentEpoch === 2 ||
-		plainRecord(priorCut) && (priorCut.forwardPromotion !== undefined || priorCut.recoveryRoles !== undefined));
+		(priorCut !== undefined && (priorCut.forwardPromotion !== undefined || priorCut.recoveryRoles !== undefined)));
 }
 
 /**
@@ -2027,8 +2038,8 @@ async function prospectiveCreatorMetadataWidths(
 			v3RoomParametersAuthorSequenceBlocks(registration.exactCanonicalParametersBytes) === true ||
 			current.candidates.some((candidate) => {
 				try {
-					const decoded = decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>;
-					return decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
+					const decoded = scanCanonicalFields(candidate.bytes, CUT_SEQ_BLOCKS_KEYS, { earlyExit: true });
+					return decoded !== undefined && decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
 				} catch {
 					return false;
 				}
@@ -2136,16 +2147,18 @@ function prospectiveCreatorAdoptionBytes(
 	material: Awaited<ReturnType<typeof prepareProspectiveCreatorCloseMaterial>>
 ): Readonly<{ projection: Uint8Array; history: Uint8Array }> {
 	if (input.promotionContext === undefined) throw new TypeError("prospective creator catalog authority is unavailable");
-	const currentProjections = current.candidates
-		.map((candidate) => decodeCanonical(candidate.bytes))
-		.filter(
-			(value) =>
-				plainRecord(value) &&
-				value.kind ===
-					(registration.currentTrust.currentEpoch === 0 ? "v3-live-generation-1" : "v3-live-generation-2") &&
-				value.epoch === registration.currentTrust.currentEpoch &&
-				value.anchorDigest === registration.currentTrust.currentAnchorDigest
+	const expectedProjectionKind =
+		registration.currentTrust.currentEpoch === 0 ? "v3-live-generation-1" : "v3-live-generation-2";
+	const currentProjectionCandidates = current.candidates.filter((candidate) => {
+		const value = scanCanonicalFields(candidate.bytes, PROJECTION_CANDIDATE_KEYS, { earlyExit: true });
+		return (
+			value !== undefined &&
+			value.kind === expectedProjectionKind &&
+			value.epoch === registration.currentTrust.currentEpoch &&
+			value.anchorDigest === registration.currentTrust.currentAnchorDigest
 		);
+	});
+	const currentProjections = currentProjectionCandidates.map((candidate) => decodeCanonical(candidate.bytes));
 	const currentProjection = currentProjections[0];
 	if (currentProjections.length !== 1 || !plainRecord(currentProjection))
 		throw new TypeError("prospective creator current projection is unavailable");
@@ -4290,14 +4303,14 @@ export async function bindCreatorLiveClose(
 				}
 				if (promotionSource === undefined && promotedEpoch !== undefined) await acquirePromotionSource(promotedEpoch, true);
 				await promotionSource?.checkCurrent();
-				const priorCutCandidate = boundHead.candidates.find(({ bytes }) => {
-					const value = decodeCanonical(bytes);
-					return plainRecord(value) && value.kind === "drp-hard-epoch-cut" && value.epoch === epoch - 1;
-				});
-				const priorCutRecord =
-					priorCutCandidate === undefined
-						? undefined
-						: (decodeCanonical(priorCutCandidate.bytes) as Record<string, unknown>);
+				let priorCutRecord: Record<string, unknown> | undefined;
+				for (const { bytes } of boundHead.candidates) {
+					const value = scanCanonicalFields(bytes, PRIOR_CUT_PROMOTION_KEYS, { earlyExit: true });
+					if (value !== undefined && value.kind === "drp-hard-epoch-cut" && value.epoch === epoch - 1) {
+						priorCutRecord = value;
+						break;
+					}
+				}
 				if (
 					promotionSource === undefined &&
 					recoverySource === undefined &&
@@ -4528,8 +4541,8 @@ export async function bindCreatorLiveClose(
 					v3RoomParametersAuthorSequenceBlocks(registration.exactCanonicalParametersBytes) === true;
 				const cutSequenceBlocks = current.candidates.some((candidate) => {
 					try {
-						const decoded = decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>;
-						return decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
+						const decoded = scanCanonicalFields(candidate.bytes, CUT_SEQ_BLOCKS_KEYS, { earlyExit: true });
+						return decoded !== undefined && decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
 					} catch {
 						return false;
 					}

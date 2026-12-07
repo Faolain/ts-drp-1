@@ -6,7 +6,7 @@ import {
 	encodeCanonical,
 	hashDomain,
 } from "@ts-drp/canonical";
-import { canonicalWidth } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import {canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing,
 	canonicalArrayResourcesForSizing, canonicalRecordResourceForSizing,
@@ -155,8 +155,9 @@ export function captureJournalClosedMembershipInput(input: unknown): Readonly<{
 	};
 	const bytes = copy(r.exactCanonicalMembershipBytes, LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes);
 	const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 };
-	const decoded = decodeCanonical(bytes, limits);
-	if (!equalNative(bytes, encodeCanonical(decoded, limits))) throw new TypeError("malformed-input");
+	const decoded = decodeCanonicalExactness(bytes, limits);
+	if (!decoded.exact && compareBytes(bytes, encodeCanonical(decoded.value, limits)) !== 0)
+		throw new TypeError("malformed-input");
 	const expected = record(r.expectedNativeImage, ["imageDigest", "controlBytes"]);
 	const controlBytes =
 		expected.controlBytes === null ? null : copy(expected.controlBytes, LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES);
@@ -176,16 +177,19 @@ export function journalClosedMembershipCanExtend(existing: Uint8Array, proposed:
 		const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 };
 		if (existing.byteLength === 0 || proposed.byteLength === 0 ||
 			existing.byteLength > limits.maxBytes || proposed.byteLength > limits.maxBytes) return false;
-		const original = decodeCanonical(existing, limits);
-		const extended = record(decodeCanonical(proposed, limits), ["kind", "exactCanonicalMembershipBytes",
+		const origDecoded = decodeCanonicalExactness(existing, limits);
+		const propDecoded = decodeCanonicalExactness(proposed, limits);
+		const original = origDecoded.value;
+		const extended = record(propDecoded.value, ["kind", "exactCanonicalMembershipBytes",
 			"exactCanonicalCutValueBytes", "exactCanonicalCommitQcBytes", "exactCanonicalSuccessorTrustStateRecordBytes"]);
 		if (original === null || typeof original !== "object" || Array.isArray(original) ||
 			Reflect.get(original, "kind") !== "creator-close-membership-1" ||
 			extended.kind !== "creator-received-close-membership-1" ||
-			!equalNative(existing, encodeCanonical(original, limits)) ||
-			!equalNative(proposed, encodeCanonical(extended, limits))) return false;
+			(!origDecoded.exact && compareBytes(existing, encodeCanonical(original, limits)) !== 0) ||
+			(!(propDecoded.exact && canonicalValuesEqual(extended, propDecoded.value)) &&
+				compareBytes(proposed, encodeCanonical(extended, limits)) !== 0)) return false;
 		return extended.exactCanonicalMembershipBytes instanceof Uint8Array &&
-			equalNative(existing, extended.exactCanonicalMembershipBytes) &&
+			compareBytes(existing, extended.exactCanonicalMembershipBytes) === 0 &&
 			[extended.exactCanonicalCutValueBytes, extended.exactCanonicalCommitQcBytes,
 				extended.exactCanonicalSuccessorTrustStateRecordBytes].every(value =>
 				value instanceof Uint8Array && value.byteLength > 0);
@@ -411,9 +415,7 @@ function captureJournalRetirementControlWithPlan(
 }
 
 function equalNative(left: unknown, right: unknown): boolean {
-	const a = encodeCanonical(left),
-		b = encodeCanonical(right);
-	return a.length === b.length && compareBytes(a, b) === 0;
+	return canonicalValuesEqual(left, right);
 }
 function dense(value: unknown, maximum: number): readonly unknown[] {
 	if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) throw new TypeError("malformed-input");
@@ -834,13 +836,20 @@ function decodeCapturedJournalRetirementNativeCarriers(
 		digest(progress.planDigest) !== planDigest
 	)
 		throw new TypeError("store-poisoned");
-	const capturedPlan = unchanged ? previous.plan : captureJournalRetirementDrainPlan(decodeCanonical(plan));
+	const decodedPlan = unchanged
+		? undefined
+		: decodeCanonicalExactness(plan, { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxDepth: 32 });
+	const capturedPlan = unchanged ? previous.plan : captureJournalRetirementDrainPlan(decodedPlan!.value);
 	if (!unchanged) {
-		const encoded = encodeCanonical(capturedPlan, {
-			maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32,
-		});
-		if (encoded.length !== plan.length || compareBytes(plan, encoded) !== 0)
-			throw new TypeError("store-poisoned");
+		if (
+			!(decodedPlan!.exact && plan.byteLength <= 65_536 && canonicalValuesEqual(capturedPlan, decodedPlan!.value))
+		) {
+			const encoded = encodeCanonical(capturedPlan, {
+				maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32,
+			});
+			if (encoded.length !== plan.length || compareBytes(plan, encoded) !== 0)
+				throw new TypeError("store-poisoned");
+		}
 	}
 	const capturedSyntax = unchanged ? previous : Object.freeze({bytes: plan, digest: planDigest, plan: capturedPlan});
 	const control = captureJournalRetirementControlWithPlan({
@@ -964,10 +973,16 @@ export function decodeJournalRetirementControl(value: unknown): LiveJournalRetir
 	// A hit is the verification of byte-identical input; each caller still
 	// receives its own complete capture with detached byte leaves.
 	if (known !== undefined) return captureJournalRetirementControl(known);
-	const control = captureJournalRetirementControl(decodeCanonical(own));
-	const encoded = encodeCapturedJournalRetirementControl(control);
-	if (own.length !== encoded.length) throw new TypeError("store-poisoned");
-	for (let index = 0; index < own.length; index++) if (own[index] !== encoded[index]) throw new TypeError("store-poisoned");
+	const decoded = decodeCanonicalExactness(own, {
+		maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+		maxDepth: 32,
+	});
+	const control = captureJournalRetirementControl(decoded.value);
+	if (!(decoded.exact && own.byteLength <= 65_536 && canonicalValuesEqual(control, decoded.value))) {
+		const encoded = encodeCapturedJournalRetirementControl(control);
+		if (own.length !== encoded.length) throw new TypeError("store-poisoned");
+		for (let index = 0; index < own.length; index++) if (own[index] !== encoded[index]) throw new TypeError("store-poisoned");
+	}
 	rememberJournalControl(own, captureJournalRetirementControl(control));
 	return control;
 }
@@ -1143,6 +1158,18 @@ function encodeNativeImagePart(value: unknown, limits: Partial<CanonicalLimits>)
 	} catch (error) {
 		// Only the frozen codec's exact byte-ceiling refusals are budget failures.
 		// Malformed canonical values and native/parser failures retain their cause.
+		if (
+			error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+		)
+			throw new TypeError("retirement-fenced", { cause: error });
+		throw error;
+	}
+}
+function nativeImagePartWidth(value: unknown, limits: Partial<CanonicalLimits>): number {
+	try {
+		return canonicalWidth(value, limits);
+	} catch (error) {
 		if (
 			error instanceof CanonicalEncodingError &&
 			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
@@ -1361,11 +1388,11 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
  * @returns Its bounded canonical encoded byte length.
  */
 export function journalRetirementRowCharge(row: unknown): number {
-	return encodeNativeImagePart(nativeScopeEncoding(row), {
+	return nativeImagePartWidth(nativeScopeEncoding(row), {
 		maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 		maxItems: 128,
 		maxDepth: 16,
-	}).byteLength;
+	});
 }
 /**
  * Encodes one original native row and its actual address under the existing image ceiling.
@@ -1512,7 +1539,11 @@ function futureWidths(
 	// standalone row charges, then the RAW image (scopes before rows).
 	const canonicalRowBytes = frames.map((f, index) => {
 		const value = measured(f);
-		value.canonical ??= journalRetirementCanonicalRow(f.table, f.key, f.row).length;
+		value.canonical ??= nativeImagePartWidth([f.table, f.key, f.table === "scopes" ? nativeScopeEncoding(f.row) : f.row], {
+			maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
+			maxItems: 144,
+			maxDepth: 17,
+		});
 		return value.canonical + missingAt(index);
 	});
 	let rowCharge = 0;
@@ -1534,23 +1565,23 @@ function futureWidths(
 			1 + varUintWidth(scopes.length) + 1 + varUintWidth(rows.length);
 		for (const frame of [...scopes, ...rows]) {
 			const value = measured(frame);
-			value.raw ??= encodeNativeImagePart(frame.row, {
+			value.raw ??= nativeImagePartWidth(frame.row, {
 				maxBytes: limit, maxItems: 1 + frames.length * 128, maxDepth: 14,
-			}).length;
+			});
 			rawImageBytes += value.raw;
 		}
 		if (rawImageBytes > limit)
 			throw new TypeError("retirement-fenced", { cause: new CanonicalEncodingError("canonical value exceeds byte limit") });
 	} else {
 		// Keep the ORIGINAL complete PRE image serialization and all its bounds.
-		rawImageBytes = encodeNativeImagePart(
+		rawImageBytes = nativeImagePartWidth(
 			{ scopes: scopes.map((f) => f.row), rows: rows.map((f) => f.row) },
 			{
 				maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 				maxItems: 1 + frames.length * 128,
 				maxDepth: 16,
 			}
-		).length;
+		);
 	}
 	const nativeImageBytes = rawImageBytes + missing + missingDigest;
 	if (rowCharge > limit || nativeImageBytes > limit || canonicalRowBytes.reduce((n, length) => n + length, 0) > limit)
@@ -2066,7 +2097,7 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 	const recordWidth = (known: Readonly<Record<string, unknown>>, unknown: Readonly<Record<string, number>>): number => {
 		const knownKeys = Object.keys(known), unknownKeys = Object.keys(unknown);
 		if (unknownKeys.some(key => knownKeys.includes(key))) throw new TypeError("malformed-input");
-		let width = encodeNativeImagePart(known, { maxBytes: limit, maxItems: 128, maxDepth: 14 }).byteLength -
+		let width = nativeImagePartWidth(known, { maxBytes: limit, maxItems: 128, maxDepth: 14 }) -
 			varUintWidth(knownKeys.length) + varUintWidth(knownKeys.length + unknownKeys.length);
 		for (const key of unknownKeys) {
 			const length = unknown[key];

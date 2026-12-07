@@ -1,5 +1,13 @@
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
+import {
+	canonicalValuesEqual,
+	canonicalWidth,
+	decodeCanonicalExactness,
+	encodeCanonicalSized,
+	scanCanonicalFields,
+} from "@ts-drp/canonical/exact";
+
+const SETTLEMENT_SOURCE_SCAN_KEYS = Object.freeze(["settlementSource"] as const);
 
 import { canonicalEmptyRecordWidth, canonicalKeyWidth, isEmptyCanonicalRecord } from "./canonical-key-width.js";
 import {
@@ -226,8 +234,15 @@ export function captureIssuancePendingUnsignedIntent(
 	if (hasEffect && (planEffect === undefined || planBytes === undefined || planBytes.byteLength === 0 ||
 		planBytes.byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes)) throw invalid();
 	if (planBytes !== undefined) {
-		const plan = copySettlementPlan(decodeCanonical(planBytes), scope);
-		if (plan === undefined || !issuanceRetirementBytesEqual(encodeCanonical(plan), planBytes)) throw invalid();
+		const decodedPlan = decodeCanonicalExactness(planBytes);
+		const plan = copySettlementPlan(decodedPlan.value, scope);
+		if (
+			plan === undefined ||
+			(decodedPlan.exact
+				? !canonicalValuesEqual(plan, decodedPlan.value)
+				: !issuanceRetirementBytesEqual(encodeCanonical(plan), planBytes))
+		)
+			throw invalid();
 	}
 	const followingIntents = hasFollowing
 		? captureIssuancePendingFollowingIntents(input.followingIntents, scope, {
@@ -2648,17 +2663,20 @@ export function captureIssuanceNativeSignInput(input: unknown): Readonly<{
 	const raw = input.exactCanonicalUnsignedVertexBytes;
 	if (!(raw instanceof Uint8Array) || raw.byteLength === 0 || raw.byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 		throw invalid();
-	const bytes = new Uint8Array(raw),
-		value = decodeCanonical(bytes);
+	const bytes = new Uint8Array(raw);
+	const signInputLimits = {
+		maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+		maxDepth: 32,
+		maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 128,
+	};
+	const decoded = decodeCanonicalExactness(bytes, {
+		maxBytes: signInputLimits.maxBytes,
+		maxDepth: signInputLimits.maxDepth,
+	});
+	const value = decoded.value;
 	if (
-		!issuanceRetirementBytesEqual(
-			encodeCanonical(value, {
-				maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
-				maxDepth: 32,
-				maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 128,
-			}),
-			bytes
-		)
+		!(decoded.exact && bytes.byteLength <= signInputLimits.maxItems) &&
+		!issuanceRetirementBytesEqual(encodeCanonical(value, signInputLimits), bytes)
 	)
 		throw invalid();
 	if (value === null || typeof value !== "object" || !("authorSequence" in value)) throw invalid();
@@ -3040,9 +3058,17 @@ export function decodeIssuanceRetirementControl(value: unknown): DurableIssuance
 		throw invalid();
 	const own = new Uint8Array(value);
 	return detachIssuanceRetirementControl(verifiedControls.verify(own, () => {
-		const control = captureIssuanceRetirementControl(decodeCanonical(own));
-		const exact = encodeIssuanceRetirementControl(control);
-		if (!issuanceRetirementBytesEqual(own, exact)) throw invalid();
+		const controlMaxItems = ISSUANCE_RETIREMENT_LIMITS.maxRows * 16 + 64;
+		const decoded = decodeCanonicalExactness(own, {
+			maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+			maxDepth: 12,
+		});
+		const control = captureIssuanceRetirementControl(decoded.value);
+		if (
+			!(decoded.exact && own.byteLength <= controlMaxItems && canonicalValuesEqual(control, decoded.value)) &&
+			!issuanceRetirementBytesEqual(own, encodeIssuanceRetirementControl(control))
+		)
+			throw invalid();
 		return control;
 	}));
 }
@@ -3676,10 +3702,9 @@ export function closeIssuanceRetirementProtectedRecords(input: Readonly<{
 		// descriptor does not independently discharge that native verification law.
 		for (const row of rows.issued) {
 			if (!retirementKeepsRow(control, p, row)) continue;
-			const vertex = decodeCanonical(row.canonicalPreimageBytes);
-			if (typeof vertex !== "object" || vertex === null || Array.isArray(vertex) ||
-				!Object.hasOwn(vertex, "settlementSource")) continue;
-			const source: unknown = Reflect.get(vertex, "settlementSource");
+			const scanned = scanCanonicalFields(row.canonicalPreimageBytes, SETTLEMENT_SOURCE_SCAN_KEYS);
+			if (scanned === undefined || !Object.hasOwn(scanned, "settlementSource")) continue;
+			const source: unknown = scanned.settlementSource;
 			if (typeof source !== "object" || source === null || Array.isArray(source))
 				throw issuanceRetirementRefusal("issuance portable source is malformed");
 			const objectId: unknown = Reflect.get(source, "sourceObjectId"), author: unknown = Reflect.get(source, "sourceAuthor"),

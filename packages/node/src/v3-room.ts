@@ -1,6 +1,12 @@
 import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import {
+	canonicalValuesEqual,
+	canonicalWidth,
+	decodeCanonicalExactness,
+	encodeCanonicalFragment,
+	getCanonicalEncodedFragmentBytes,
+} from "@ts-drp/canonical/exact";
 import { withAuthoredGenesisSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	applyArchiveOverlayMutation,
@@ -2846,12 +2852,38 @@ function captureRoomOperation(
 			byteCharge: number;
 	  }>
 	| undefined {
-	const bytes = encodeCanonical(value, maxBytes === undefined ? {} : { maxBytes });
-	const decoded = decodeCanonical(bytes);
+	const limits = maxBytes === undefined ? undefined : { maxBytes };
+	const existingBytes = getCanonicalEncodedFragmentBytes(value, limits);
+	if (
+		existingBytes !== undefined &&
+		value !== null &&
+		typeof value === "object" &&
+		!Array.isArray(value) &&
+		Object.getPrototypeOf(value) === Object.prototype
+	) {
+		return Object.freeze({
+			operation: value as Readonly<Record<string, unknown>>,
+			byteCharge: existingBytes.byteLength,
+		});
+	}
+	const fragment = encodeCanonicalFragment(value, limits, { plainPrototype: true });
+	if (
+		getCanonicalEncodedFragmentBytes(fragment.value, limits) !== undefined &&
+		fragment.value !== null &&
+		typeof fragment.value === "object" &&
+		!Array.isArray(fragment.value) &&
+		Object.getPrototypeOf(fragment.value) === Object.prototype
+	) {
+		return Object.freeze({
+			operation: fragment.value as Readonly<Record<string, unknown>>,
+			byteCharge: fragment.bytes.byteLength,
+		});
+	}
+	const decoded = decodeCanonical(fragment.bytes);
 	if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return undefined;
 	return Object.freeze({
 		operation: Object.freeze({ ...(decoded as Record<string, unknown>) }),
-		byteCharge: bytes.byteLength,
+		byteCharge: fragment.bytes.byteLength,
 	});
 }
 
@@ -3686,7 +3718,10 @@ function createRoomOperationAdmissionPolicy(
 										operation: op,
 										operationCount: 1,
 										operationIndex: 0,
-										vertexDigest: digest("ts-drp/v3-room-migration-prefix-check/v1", encodeCanonical(op)),
+										vertexDigest: digest(
+											"ts-drp/v3-room-migration-prefix-check/v1",
+											getCanonicalEncodedFragmentBytes(op) ?? encodeCanonical(op)
+										),
 									})
 								);
 						if (
@@ -11077,13 +11112,25 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			new INTRINSIC_UINT8_ARRAY(recordBacking, recordByteOffset, recordByteLength),
 		]);
 		let decodedRecord: unknown;
+		let decodedRecordExact = false;
 		try {
-			decodedRecord = decodeCanonical(exactCanonicalRecordBytes, { maxBytes: 49_152, maxDepth: 16, maxItems: 16_384 });
+			const decoded = decodeCanonicalExactness(exactCanonicalRecordBytes, {
+				maxBytes: 49_152,
+				maxDepth: 16,
+				maxItems: 16_384,
+			});
+			decodedRecord = decoded.value;
+			decodedRecordExact = decoded.exact;
 		} catch {
 			throw new TypeError("v3 room migration activation record is invalid");
 		}
 		const record = migrationRecord(decodedRecord);
-		if (record === undefined || !sameBytes(encodeCanonical(record), exactCanonicalRecordBytes)) {
+		if (
+			record === undefined ||
+			(decodedRecordExact
+				? !canonicalValuesEqual(record, decodedRecord)
+				: !sameBytes(encodeCanonical(record), exactCanonicalRecordBytes))
+		) {
 			throw new TypeError("v3 room migration activation record is invalid");
 		}
 		const recordVertexDigest = fields.recordVertexDigest;
