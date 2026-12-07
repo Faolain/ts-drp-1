@@ -16976,18 +16976,18 @@
 							"invariants": [
 								"epochChainVerifiedAndConvergent"
 							],
-							"maxSteps": 8,
+							"maxSteps": 7,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						},
 						{
 							"kind": "verify",
-							"init": "init",
+							"init": "initLockedView0",
 							"step": "stepSkipLockOnViewChange",
 							"invariants": [
 								"lockRespectsCommitQc"
 							],
-							"maxSteps": 9,
+							"maxSteps": 5,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						},

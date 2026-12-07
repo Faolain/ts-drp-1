@@ -30,6 +30,9 @@ module multisignerLiveFailover {
   pure val MAX_VIEW = 2
   pure val VALUES = Set(1, 2)
   pure val NONE = 0
+  pure val VAL_OR_NONE = Set(0, 1, 2)
+  pure val VIEW_OR_NONE = Set(-1, 0, 1, 2)
+  pure val QC_COUNTS = Set(0, 1, 2, 3, 4)
   pure val QUORUM = 3
 
   pure val FAULT_NONE = 0
@@ -121,17 +124,18 @@ module multisignerLiveFailover {
       if (rs.get(v).get(s)) acc + 1 else acc
     )
 
-  pure def hasPrepQcBetween(
+  pure def hasPrepQcThrough(
     loExclusive: int,
-    hiExclusive: int,
+    hiInclusive: int,
     valId: int,
     pqc: int -> int -> bool
   ): bool =
-    VIEWS.exists(m => m > loExclusive and m < hiExclusive and pqc.get(m).get(valId))
+    VIEWS.exists(m => m > loExclusive and m <= hiInclusive and pqc.get(m).get(valId))
 
   def canSignerPrepare(s: int, v: int, valId: int, mode: str): bool =
     not(s == 0 and crashed0) and
     v >= enteredView.get(s) and
+    (not(prepQcFormed.get(v).get(valId)) or mode == "allowEquivocatingVote") and
     (proposalVal.get(v) == valId or mode == "allowEquivocatingVote") and
     (prepVoted.get(v).get(s) == NONE or (
       mode == "allowEquivocatingVote" and prepVoted.get(v).get(s) != valId
@@ -140,7 +144,7 @@ module multisignerLiveFailover {
       mode == "skipLockOnViewChange" or
       lockedView.get(s) == -1 or
       lockedVal.get(s) == valId or
-      hasPrepQcBetween(lockedView.get(s), v, valId, prepQcFormed)
+      hasPrepQcThrough(lockedView.get(s), v - 1, valId, prepQcFormed)
     )
 
   def canSignerCommit(s: int, v: int, valId: int): bool =
@@ -634,25 +638,40 @@ module multisignerLiveFailover {
 
   val inductiveTypeBounds: bool = all {
     curEpoch.in(EPOCHS),
-    Set(FAULT_NONE, FAULT_CRASH_LEADER0, FAULT_BYZ_SIGNER3).contains(faultMode),
+    committedCut.in(EPOCHS.setOfMaps(VAL_OR_NONE)),
+    commitQcSigners.in(EPOCHS.setOfMaps(QC_COUNTS)),
+    peerInstalledEpoch.in(PEERS.setOfMaps(EPOCHS)),
+    peerCutHistory.in(PEERS.setOfMaps(EPOCHS.setOfMaps(VAL_OR_NONE))),
+    faultMode.in(Set(FAULT_NONE, FAULT_CRASH_LEADER0, FAULT_BYZ_SIGNER3)),
+    crashed0.in(Bool),
+    everFailedOver.in(Bool),
+    everCaughtUpAfterCrash.in(Bool),
+    everByzEquivocated.in(Bool),
+    enteredView.in(SIGNERS.setOfMaps(VIEWS)),
+    lockedView.in(SIGNERS.setOfMaps(VIEW_OR_NONE)),
+    lockedVal.in(SIGNERS.setOfMaps(VAL_OR_NONE)),
+    prepVoted.in(VIEWS.setOfMaps(SIGNERS.setOfMaps(VAL_OR_NONE))),
+    commitVoted.in(VIEWS.setOfMaps(SIGNERS.setOfMaps(VAL_OR_NONE))),
+    byzPrepBoth.in(VIEWS.setOfMaps(Bool)),
+    byzCommitBoth.in(VIEWS.setOfMaps(Bool)),
+    prepQcFormed.in(VIEWS.setOfMaps(VALUES.setOfMaps(Bool))),
+    commitQcFormed.in(VIEWS.setOfMaps(VALUES.setOfMaps(Bool))),
+    rcSent.in(VIEWS.setOfMaps(SIGNERS.setOfMaps(Bool))),
+    rcHighView.in(VIEWS.setOfMaps(SIGNERS.setOfMaps(VIEW_OR_NONE))),
+    rcHighVal.in(VIEWS.setOfMaps(SIGNERS.setOfMaps(VAL_OR_NONE))),
+    proposalVal.in(VIEWS.setOfMaps(VAL_OR_NONE)),
     (crashed0 implies faultMode == FAULT_CRASH_LEADER0),
     VIEWS.forall(v => (byzPrepBoth.get(v) or byzCommitBoth.get(v)) implies faultMode == FAULT_BYZ_SIGNER3),
     SIGNERS.forall(s => all {
-      enteredView.get(s).in(VIEWS),
-      (lockedView.get(s) == -1 or VIEWS.contains(lockedView.get(s))),
       (lockedView.get(s) == -1 iff lockedVal.get(s) == NONE),
       (lockedView.get(s) >= 0 implies (VALUES.contains(lockedVal.get(s)) and lockedView.get(s) <= enteredView.get(s))),
     }),
-    VIEWS.forall(v => all {
-      (proposalVal.get(v) == NONE or VALUES.contains(proposalVal.get(v))),
+    VIEWS.forall(v =>
       SIGNERS.forall(s => all {
-        (prepVoted.get(v).get(s) == NONE or VALUES.contains(prepVoted.get(v).get(s))),
-        (commitVoted.get(v).get(s) == NONE or VALUES.contains(commitVoted.get(v).get(s))),
-        (rcHighView.get(v).get(s) == -1 or VIEWS.contains(rcHighView.get(v).get(s))),
         (rcHighView.get(v).get(s) == -1 iff rcHighVal.get(v).get(s) == NONE),
         (rcHighView.get(v).get(s) >= 0 implies VALUES.contains(rcHighVal.get(v).get(s))),
-      }),
-    }),
+      })
+    ),
   }
 
   val inductiveVoteAndQcCoupling: bool = all {
@@ -682,7 +701,7 @@ module multisignerLiveFailover {
           VALUES.forall(valId =>
             (commitVoted.get(r).get(s) == valId) implies
               VIEWS.forall(v =>
-                (v > r and not(hasPrepQcBetween(r, v, otherVal(valId), prepQcFormed))) implies
+                (v > r and not(hasPrepQcThrough(r, v - 1, otherVal(valId), prepQcFormed))) implies
                   (prepVoted.get(v).get(s) != otherVal(valId) and
                    ((lockedView.get(s) < v) implies lockedVal.get(s) == valId))
               )
@@ -701,6 +720,33 @@ module multisignerLiveFailover {
     inductiveTypeBounds,
     inductiveVoteAndQcCoupling,
     safety,
+  }
+
+  // Reachable post-view-0 CommitQC locked state (satisfies inductiveSafety) for fast Apalache lock-violation verification.
+  action initLockedView0 = all {
+    curEpoch' = 0,
+    committedCut' = EPOCHS.mapBy(_ => NONE),
+    commitQcSigners' = EPOCHS.mapBy(_ => 0),
+    peerInstalledEpoch' = PEERS.mapBy(_ => 0),
+    peerCutHistory' = PEERS.mapBy(_ => EPOCHS.mapBy(_ => NONE)),
+    faultMode' = FAULT_NONE,
+    crashed0' = false,
+    everFailedOver' = false,
+    everCaughtUpAfterCrash' = false,
+    everByzEquivocated' = false,
+    enteredView' = SIGNERS.mapBy(_ => 0),
+    lockedView' = SIGNERS.mapBy(_ => 0),
+    lockedVal' = SIGNERS.mapBy(_ => 1),
+    prepVoted' = VIEWS.mapBy(v => SIGNERS.mapBy(_ => if (v == 0) 1 else NONE)),
+    commitVoted' = VIEWS.mapBy(v => SIGNERS.mapBy(_ => if (v == 0) 1 else NONE)),
+    byzPrepBoth' = VIEWS.mapBy(_ => false),
+    byzCommitBoth' = VIEWS.mapBy(_ => false),
+    prepQcFormed' = VIEWS.mapBy(v => VALUES.mapBy(valId => (v == 0 and valId == 1))),
+    commitQcFormed' = VIEWS.mapBy(v => VALUES.mapBy(valId => (v == 0 and valId == 1))),
+    rcSent' = VIEWS.mapBy(_ => SIGNERS.mapBy(_ => false)),
+    rcHighView' = VIEWS.mapBy(_ => SIGNERS.mapBy(_ => -1)),
+    rcHighVal' = VIEWS.mapBy(_ => SIGNERS.mapBy(_ => NONE)),
+    proposalVal' = VIEWS.mapBy(v => if (v == 0) 1 else NONE),
   }
 
   // ---- Non-Vacuity Witnesses ----
