@@ -3768,8 +3768,15 @@ function applyPreparedBlueprintOperationWith(
 	try {
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
 		if (stateField === "shared") {
-			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
+			const rawOutput: unknown = ownDataProperty(result, "output", "blueprint reducer result");
 			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
+			let output: unknown;
+			try {
+				const adoptedOutput = adoptSharedState(rawOutput);
+				output = adoptedOutput !== undefined ? adoptedOutput.state : deepCloneCanonical(rawOutput);
+			} catch {
+				output = deepCloneCanonical(rawOutput);
+			}
 			const adoptedResult = adoptSharedState(returned);
 			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });
 			// Not stable under the codec: the clone path's own result (unbranded), cloned again by the next call.

@@ -143,6 +143,11 @@ export class NodeEphemeralAdapter {
 		let unsubscribeRaw = (): void => undefined;
 		let unsubscribeGroupPeers = (): void => undefined;
 		let unsubscribePeerConnections = (): void => undefined;
+		let unsubscribePeerDisconnects = (): void => undefined;
+		let reconciledPeers = new Set<string>();
+		let reconciledEpoch = -1;
+		let reconciledAnchorDigest = "";
+		let reconciledAclDigest = "";
 		const currentAuthority = (): ReturnType<EphemeralAuthorizationProvider["currentAuthority"]> => {
 			const authority = provider.currentAuthority();
 			return authority?.objectId === objectId ? authority : undefined;
@@ -167,8 +172,23 @@ export class NodeEphemeralAdapter {
 		};
 		const reconcileRaw = (): void => {
 			if (rawRoute === undefined) return;
+			const authority = currentAuthority();
+			if (authority === undefined) {
+				reconciledPeers.clear();
+				reconciledEpoch = -1;
+				reconciledAnchorDigest = "";
+				reconciledAclDigest = "";
+				return;
+			}
 			const peers = authorizedPeers();
-			if (peers.length === 0) return;
+			reconciledEpoch = authority.epoch;
+			reconciledAnchorDigest = authority.anchorDigest;
+			reconciledAclDigest = authority.aclDigest;
+			if (peers.length === 0) {
+				reconciledPeers.clear();
+				return;
+			}
+			reconciledPeers = new Set(peers);
 			void rawRoute.reconcile(peers).catch(() => undefined);
 		};
 		const nativeTransport: EphemeralTransportPort &
@@ -204,7 +224,21 @@ export class NodeEphemeralAdapter {
 						const deliveryClass = inspectEphemeralDeliveryClass(ingress.bytes);
 						if (deliveryClass === "reliable-unordered") return;
 						listener(ingress);
-						reconcileRaw();
+						const authority = currentAuthority();
+						const authorityChanged =
+							authority === undefined
+								? reconciledEpoch !== -1
+								: authority.epoch !== reconciledEpoch ||
+									authority.anchorDigest !== reconciledAnchorDigest ||
+									authority.aclDigest !== reconciledAclDigest;
+						if (authorityChanged) {
+							reconcileRaw();
+						} else if (!reconciledPeers.has(ingress.sender)) {
+							const author = provider.authorForPeer(ingress.sender);
+							if (author !== undefined && provider.isCurrentWriter(author)) {
+								reconcileRaw();
+							}
+						}
 					}) ?? ((): void => undefined);
 				return (): void => {
 					registration.listener = undefined;
@@ -216,7 +250,7 @@ export class NodeEphemeralAdapter {
 			send: async (input): Promise<boolean> => {
 				const authorized = authorizedPeers();
 				const recipients = input.recipients === "all" ? authorized : input.recipients;
-				if (!recipients.every((peerId) => authorized.includes(peerId))) return false;
+				if (input.recipients !== "all" && !recipients.every((peerId) => authorized.includes(peerId))) return false;
 				if (input.class === "reliable-unordered") {
 					return this.#sendDirect(topic, input.bytes, recipients, input.signal);
 				}
@@ -233,6 +267,8 @@ export class NodeEphemeralAdapter {
 					unsubscribeRaw();
 					unsubscribeGroupPeers();
 					unsubscribePeerConnections();
+					unsubscribePeerDisconnects();
+					reconciledPeers.clear();
 					rawRoute?.close();
 					this.#networkNode.unsubscribe(topic);
 				} finally {
@@ -268,6 +304,12 @@ export class NodeEphemeralAdapter {
 				const subscribePeerConnections = this.#networkNode.subscribeToPeerConnections;
 				if (typeof subscribePeerConnections === "function") {
 					unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, reconcileRaw);
+				}
+				const subscribePeerDisconnects = this.#networkNode.subscribeToPeerDisconnects;
+				if (typeof subscribePeerDisconnects === "function") {
+					unsubscribePeerDisconnects = subscribePeerDisconnects.call(this.#networkNode, (peerId): void => {
+						reconciledPeers.delete(peerId);
+					});
 				}
 				reconcileRaw();
 			}

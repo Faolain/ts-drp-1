@@ -205,12 +205,11 @@ function adoptValue(
 		if (prototype !== Object.prototype && prototype !== null) {
 			throw new SharedStateRefusal("class instances require an explicit snapshot codec");
 		}
-		if (Object.getOwnPropertySymbols(value).length !== 0) {
-			throw new SharedStateRefusal("symbol keys are outside the canonical domain");
-		}
 		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
 		for (const ownKey of Reflect.ownKeys(value)) {
-			if (typeof ownKey !== "string") continue;
+			if (typeof ownKey !== "string") {
+				throw new SharedStateRefusal("symbol keys are outside the canonical domain");
+			}
 			const descriptor = Reflect.getOwnPropertyDescriptor(value, ownKey);
 			if (descriptor === undefined || !descriptor.enumerable) continue;
 			if (!Object.hasOwn(descriptor, "value")) {
@@ -220,7 +219,9 @@ function adoptValue(
 			utf8Length(ownKey);
 			entries.push({ key: ownKey, bytes: keyBytes(ownKey), value: descriptor.value as unknown });
 		}
-		entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
+		if (entries.length > 1) {
+			entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
+		}
 		const copy = Object.create(null) as Record<string, unknown>;
 		let bytes = 1 + varUintWidth(entries.length),
 			items = 1 + 2 * entries.length,
@@ -317,7 +318,39 @@ function childrenOf(node: object): unknown[] {
  * @param state - The adoption in progress.
  */
 function separateKept(state: Adoption): void {
-	if (state.kept.length < 2) return;
+	const kept = state.kept;
+	const count = kept.length;
+	if (count < 2) return;
+	// Fast path for the common small-sibling case (e.g. persistent chunked lanes): every branded node has a strictly
+	// unique monotonic `id` and every strict descendant `t` of `n` satisfies `n.minId <= t.id < n.id && t.height < n.height`.
+	// When no two kept nodes share an id and no kept node's `[minId, id)` interval encloses another of smaller height,
+	// all kept nodes are already disjoint siblings — skip all Set/array allocations and sorting.
+	if (count <= 48) {
+		let conflict = false;
+		for (let i = 0; i < count; i += 1) {
+			const mi = (kept[i] as Occurrence).metrics;
+			const idi = mi.id;
+			const minIdi = mi.minId;
+			const hi = mi.height;
+			for (let j = i + 1; j < count; j += 1) {
+				const mj = (kept[j] as Occurrence).metrics;
+				const idj = mj.id;
+				if (idi === idj) {
+					conflict = true;
+					break;
+				}
+				if (
+					(idj < idi && idj >= minIdi && mj.height < hi) ||
+					(idi < idj && idi >= mj.minId && hi < mj.height)
+				) {
+					conflict = true;
+					break;
+				}
+			}
+			if (conflict) break;
+		}
+		if (!conflict) return;
+	}
 	const seen = new Set<object>();
 	const seenEntries: { readonly node: object; readonly metrics: Metrics }[] = [];
 	const replace = new Set<Occurrence>();
