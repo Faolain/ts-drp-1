@@ -187,7 +187,7 @@ export async function readinessHoldRoom(
 			host?: (host: V3RoomStorageHost) => V3RoomStorageHost;
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
-			memberSequenceBlocksSupport?: () => ReadonlySet<string>;
+			memberSequenceBlocksSupport?(): ReadonlySet<string>;
 			/**
 			 * The test's own wrapper of this peer's vertex signer (for example, to fail one signature);
 			 * it may change results. `sign` is the peer's genuine Ed25519 signer.

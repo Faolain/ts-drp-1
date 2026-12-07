@@ -1,24 +1,24 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test helpers keep clean inferred types. */
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
+import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
+import { AUTHOR_GAP_ACTION } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import type { DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
-import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
-import { AUTHOR_GAP_ACTION } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
-import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { deriveCreatorIssuanceRetirementBoundary } from "../packages/node/src/internal/creator-issuance-retirement-boundary.js";
-import registryJson from "../packages/protocol-v3/registry/registry-v1.json" with { type: "json" };
 import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
+import { deriveCreatorIssuanceRetirementBoundary } from "../packages/node/src/internal/creator-issuance-retirement-boundary.js";
+import registryJson from "../packages/protocol-v3/registry/registry-v1.json" with { type: "json" };
+import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
 
 // Track 2f SB6–SB10 (Owner #35, decision rows 216–221):
 // End-to-end native verification covering:
@@ -52,9 +52,18 @@ const placeBlock = (owner: string, ordinal: number) =>
 		y: Math.floor(ordinal / 16),
 	});
 
-function decodeEnvelopeMeta(
-	message: Message
-): { action: string; authorSequence: number; canonicalPreimageHex: string; from?: number; signatureHex: string; to?: number; topic: string; wireHex: string } | undefined {
+function decodeEnvelopeMeta(message: Message):
+	| {
+			action: string;
+			authorSequence: number;
+			canonicalPreimageHex: string;
+			from?: number;
+			signatureHex: string;
+			to?: number;
+			topic: string;
+			wireHex: string;
+	  }
+	| undefined {
 	if (message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE) return undefined;
 	try {
 		const env = V3Envelope.decode(message.data);
@@ -178,208 +187,220 @@ async function runSigkillCrashChild(
 	};
 }
 
-describe.skipIf(INNER)("SB8: settlement frontier gap-stepping & creator retirement boundary density modulo gaps", () => {
-	it("deriveCreatorAuthorSettlementFrontier steps over genuine $drp.author-gap.v1 ranges, keeps admitted rows inside gap, and never skips unexplained holes", async () => {
-		const { deriveCreatorAuthorSettlementFrontier } = await import("@ts-drp/node/creator-close");
-		const author = "aa".repeat(32);
-		const other = "bb".repeat(32);
+describe.skipIf(INNER)(
+	"SB8: settlement frontier gap-stepping & creator retirement boundary density modulo gaps",
+	() => {
+		it("deriveCreatorAuthorSettlementFrontier steps over genuine $drp.author-gap.v1 ranges, keeps admitted rows inside gap, and never skips unexplained holes", async () => {
+			const { deriveCreatorAuthorSettlementFrontier } = await import("../packages/node/src/creator-close.js");
+			const author = "aa".repeat(32);
+			const other = "bb".repeat(32);
 
-		// 1. Gap [1, 4) committed at slot 4, with NO rows at 1..3, plus normal rows at 0 and 5.
-		const slotsWithGap = new Map<number, string>([
-			[0, "d0"],
-			[4, "d4"],
-			[5, "d5"],
-		]);
-		const verticesWithGap = new Map([
-			["d0", { operation: { action: "placeBlock", id: "b0" } }],
-			["d4", { operation: { action: AUTHOR_GAP_ACTION, from: 1, to: 4, version: 1 } }],
-			["d5", { operation: { action: "placeBlock", id: "b5" } }],
-		]);
-		expect(
-			deriveCreatorAuthorSettlementFrontier({
-				author,
-				issuanceAuthor: other,
-				admissionEpoch: 0,
-				boundary: null,
-				slots: slotsWithGap,
-				duplicate: false,
-				vertices: verticesWithGap,
-			})
-		).toEqual([author, 0, 5]);
+			// 1. Gap [1, 4) committed at slot 4, with NO rows at 1..3, plus normal rows at 0 and 5.
+			const slotsWithGap = new Map<number, string>([
+				[0, "d0"],
+				[4, "d4"],
+				[5, "d5"],
+			]);
+			const verticesWithGap = new Map([
+				["d0", { operation: { action: "placeBlock", id: "b0" } }],
+				["d4", { operation: { action: AUTHOR_GAP_ACTION, from: 1, to: 4, version: 1 } }],
+				["d5", { operation: { action: "placeBlock", id: "b5" } }],
+			]);
+			expect(
+				deriveCreatorAuthorSettlementFrontier({
+					author,
+					issuanceAuthor: other,
+					admissionEpoch: 0,
+					boundary: null,
+					slots: slotsWithGap,
+					duplicate: false,
+					vertices: verticesWithGap,
+				})
+			).toEqual([author, 0, 5]);
 
-		// 2. Late/pre-crash genuine row at slot 2 inside gap [1, 4): row is NOT voided, and frontier is identical (5)!
-		const slotsWithLateInGap = new Map<number, string>([
-			[0, "d0"],
-			[2, "d2"],
-			[4, "d4"],
-			[5, "d5"],
-		]);
-		const verticesWithLateInGap = new Map([
-			...verticesWithGap,
-			["d2", { operation: { action: "placeBlock", id: "b2" } }],
-		]);
-		expect(
-			deriveCreatorAuthorSettlementFrontier({
-				author,
-				issuanceAuthor: other,
-				admissionEpoch: 0,
-				boundary: null,
-				slots: slotsWithLateInGap,
-				duplicate: false,
-				vertices: verticesWithLateInGap,
-			})
-		).toEqual([author, 0, 5]);
-		expect(slotsWithLateInGap.has(2)).toBe(true);
+			// 2. Late/pre-crash genuine row at slot 2 inside gap [1, 4): row is NOT voided, and frontier is identical (5)!
+			const slotsWithLateInGap = new Map<number, string>([
+				[0, "d0"],
+				[2, "d2"],
+				[4, "d4"],
+				[5, "d5"],
+			]);
+			const verticesWithLateInGap = new Map([
+				...verticesWithGap,
+				["d2", { operation: { action: "placeBlock", id: "b2" } }],
+			]);
+			expect(
+				deriveCreatorAuthorSettlementFrontier({
+					author,
+					issuanceAuthor: other,
+					admissionEpoch: 0,
+					boundary: null,
+					slots: slotsWithLateInGap,
+					duplicate: false,
+					vertices: verticesWithLateInGap,
+				})
+			).toEqual([author, 0, 5]);
+			expect(slotsWithLateInGap.has(2)).toBe(true);
 
-		// 3. Unexplained hole at slot 1 (gap covers only [2, 4) at slot 4): frontier MUST stop at 0!
-		const slotsUnexplained = new Map<number, string>([
-			[0, "d0"],
-			[4, "d4"],
-			[5, "d5"],
-		]);
-		const verticesUnexplained = new Map([
-			["d0", { operation: { action: "placeBlock", id: "b0" } }],
-			["d4", { operation: { action: AUTHOR_GAP_ACTION, from: 2, to: 4, version: 1 } }],
-			["d5", { operation: { action: "placeBlock", id: "b5" } }],
-		]);
-		expect(
-			deriveCreatorAuthorSettlementFrontier({
-				author,
-				issuanceAuthor: other,
-				admissionEpoch: 0,
-				boundary: null,
-				slots: slotsUnexplained,
-				duplicate: false,
-				vertices: verticesUnexplained,
-			})
-		).toEqual([author, 0, 0]);
-	});
+			// 3. Unexplained hole at slot 1 (gap covers only [2, 4) at slot 4): frontier MUST stop at 0!
+			const slotsUnexplained = new Map<number, string>([
+				[0, "d0"],
+				[4, "d4"],
+				[5, "d5"],
+			]);
+			const verticesUnexplained = new Map([
+				["d0", { operation: { action: "placeBlock", id: "b0" } }],
+				["d4", { operation: { action: AUTHOR_GAP_ACTION, from: 2, to: 4, version: 1 } }],
+				["d5", { operation: { action: "placeBlock", id: "b5" } }],
+			]);
+			expect(
+				deriveCreatorAuthorSettlementFrontier({
+					author,
+					issuanceAuthor: other,
+					admissionEpoch: 0,
+					boundary: null,
+					slots: slotsUnexplained,
+					duplicate: false,
+					vertices: verticesUnexplained,
+				})
+			).toEqual([author, 0, 0]);
+		});
 
-	it("deriveCreatorIssuanceRetirementBoundary accepts gap-covered ranges + adopted row + open tail, fails closed on unexplained hole, and skips inspectSequenceBlockState when OFF", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "sb8-retire-boundary-"));
-		directories.add(dir);
-		const dbFile = join(dir, "issuance.sqlite");
-		const seed = new Uint8Array(32).fill(0x41);
-		const pub = ed25519.getPublicKey(seed);
-		const author = hex(pub);
-		const objectId = "creator:" + "cc".repeat(16);
-		const anchor = "11".repeat(32);
-		const scope: DurableIssueScope = Object.freeze({ author, objectId });
+		it("deriveCreatorIssuanceRetirementBoundary accepts gap-covered ranges + adopted row + open tail, fails closed on unexplained hole, and skips inspectSequenceBlockState when OFF", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "sb8-retire-boundary-"));
+			directories.add(dir);
+			const dbFile = join(dir, "issuance.sqlite");
+			const seed = new Uint8Array(32).fill(0x41);
+			const pub = ed25519.getPublicKey(seed);
+			const author = hex(pub);
+			const objectId = "creator:" + "cc".repeat(16);
+			const anchor = "11".repeat(32);
+			const scope: DurableIssueScope = Object.freeze({ author, objectId });
 
-		const makeCommit = (authorSequence: number, operation: Record<string, unknown>): DurableIssueCommit => {
-			const canonicalPreimageBytes = encodeCanonical({
-				anchor,
-				author,
-				authorSequence,
-				dependencies: [anchor],
-				epoch: 0,
-				kind: "drp-vertex",
-				logicalTime: authorSequence + 1,
-				objectId,
-				operation,
-				protocolMajor: 3,
-			});
-			const digest = hashDomain("ts-drp/vertex/v3", canonicalPreimageBytes);
-			const signature = ed25519.sign(digest, seed);
-			const envelope = Object.freeze({ canonicalPreimageBytes, digest, signature });
-			return Object.freeze({
-				authorSequence,
-				envelope,
-				issuedRecord: Object.freeze({ authorSequence, envelope, scope }),
-				outboxEntry: Object.freeze({ authorSequence, envelope, scope }),
-			});
-		};
+			const makeCommit = (authorSequence: number, operation: Record<string, unknown>): DurableIssueCommit => {
+				const canonicalPreimageBytes = encodeCanonical({
+					anchor,
+					author,
+					authorSequence,
+					dependencies: [anchor],
+					epoch: 0,
+					kind: "drp-vertex",
+					logicalTime: authorSequence + 1,
+					objectId,
+					operation,
+					protocolMajor: 3,
+				});
+				const digest = hashDomain("ts-drp/vertex/v3", canonicalPreimageBytes);
+				const signature = ed25519.sign(digest, seed);
+				const envelope = Object.freeze({ canonicalPreimageBytes, digest, signature });
+				return Object.freeze({
+					authorSequence,
+					envelope,
+					issuedRecord: Object.freeze({ authorSequence, envelope, scope }),
+					outboxEntry: Object.freeze({ authorSequence, envelope, scope }),
+				});
+			};
 
-		const store = await createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "create" });
-		try {
-			const sb = required(durableIssuanceSequenceBlocksForStore(store));
-			// Reserve [0, 6), sign seq 0 + flush seq 0, sign seq 1 in memory (not flushed!), then reopen (simulating crash).
-			await sb.reserveBlock({ blockSize: 6, maxRowBytes: 4_096, scope });
-			const c0 = await sb.signFromBlock({ scope, buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b0" }) });
-			await sb.flushIssued({ commits: [c0], publishState: "published", scope });
-			const c1Lost = await sb.signFromBlock({ scope, buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b1" }) });
-			await store.close();
-
-			// Reopen: owedRange = [1, 6). Issue gap at seq 6 + reserve open tail [7, 13), then adopt c1Lost inside [1, 6)!
-			const reopened = await createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "reopen" });
+			const store = createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "create" });
 			try {
-				const sb2 = required(durableIssuanceSequenceBlocksForStore(reopened));
-				const gapRes = await sb2.issueGapAndReserve({
-					nextBlockSize: 6,
-					maxRowBytes: 4_096,
+				const sb = required(durableIssuanceSequenceBlocksForStore(store));
+				// Reserve [0, 6), sign seq 0 + flush seq 0, sign seq 1 in memory (not flushed!), then reopen (simulating crash).
+				await sb.reserveBlock({ blockSize: 6, maxRowBytes: 4_096, scope });
+				const c0 = await sb.signFromBlock({
 					scope,
-					buildAndSignGap: ({ authorSequence, from, to }) =>
-						makeCommit(authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
+					buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b0" }),
 				});
-				await sb2.adoptIssued({
-					authorPublicKey: pub,
-					authorSequence: 1,
-					envelope: c1Lost.envelope,
-					expectedAnchor: anchor,
+				await sb.flushIssued({ commits: [c0], publishState: "published", scope });
+				const c1Lost = await sb.signFromBlock({
 					scope,
+					buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b1" }),
 				});
-				const c7 = await sb2.signFromBlock({ scope, buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b7" }) });
-				await sb2.flushIssued({ commits: [c7], publishState: "published", scope });
+				await store.close();
 
-				const digests = new Set<string>([
-					hex(c0.envelope.digest),
-					hex(c1Lost.envelope.digest),
-					hex(gapRes.gapCommit.envelope.digest),
-					hex(c7.envelope.digest),
-				]);
-
-				// Boundary walks: 0 (row) -> 1 (adopted row) -> [2..5] (gap jump!) -> 6 (gap row) -> 7 (row), open tail [8..13)!
-				const boundary = await deriveCreatorIssuanceRetirementBoundary({
-					authorSequenceBlocks: true,
-					currentAnchorDigest: anchor,
-					currentEpoch: 0,
-					graphVertexDigests: digests,
-					issuanceScope: scope,
-					issuanceStore: reopened,
-					maxEpochVertices: 100,
-					priorAdmittedAuthorSequence: null,
-				});
-				expect(boundary.admittedAuthorSequence).toBe(7);
-				expect(boundary.observedLineage.next).toBe(13);
-
-				// Track 0g hygiene: when authorSequenceBlocks: false, inspectSequenceBlockState is NOT called
-				// (0 SQLite queries touch sequence_block_state / sequence_block_gaps, and it fails closed!).
-				let sbQueries = 0;
-				const origPrepare = DatabaseSync.prototype.prepare;
-				DatabaseSync.prototype.prepare = function (sql: string) {
-					if (/sequence_block_/iu.test(sql)) sbQueries += 1;
-					return origPrepare.call(this, sql);
-				};
+				// Reopen: owedRange = [1, 6). Issue gap at seq 6 + reserve open tail [7, 13), then adopt c1Lost inside [1, 6)!
+				const reopened = createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "reopen" });
 				try {
-					await expect(
-						deriveCreatorIssuanceRetirementBoundary({
-							authorSequenceBlocks: false,
-							currentAnchorDigest: anchor,
-							currentEpoch: 0,
-							graphVertexDigests: digests,
-							issuanceScope: scope,
-							issuanceStore: reopened,
-							maxEpochVertices: 100,
-							priorAdmittedAuthorSequence: null,
-						})
-					).rejects.toThrow();
-				} finally {
-					DatabaseSync.prototype.prepare = origPrepare;
-				}
-				expect(sbQueries).toBe(0);
-			} finally {
-				await reopened.close();
-			}
-		} finally {
-			await store.close().catch(() => undefined);
-		}
-	});
-});
+					const sb2 = required(durableIssuanceSequenceBlocksForStore(reopened));
+					const gapRes = await sb2.issueGapAndReserve({
+						nextBlockSize: 6,
+						maxRowBytes: 4_096,
+						scope,
+						buildAndSignGap: ({ authorSequence, from, to }) =>
+							makeCommit(authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
+					});
+					await sb2.adoptIssued({
+						authorPublicKey: pub,
+						authorSequence: 1,
+						envelope: c1Lost.envelope,
+						expectedAnchor: anchor,
+						scope,
+					});
+					const c7 = await sb2.signFromBlock({
+						scope,
+						buildAndSign: (s) => makeCommit(s, { action: "placeBlock", id: "b7" }),
+					});
+					await sb2.flushIssued({ commits: [c7], publishState: "published", scope });
 
-describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, exact-byte R1 adoption, and multi-epoch convergence", () => {
-	it(
-		"SIGKILL mid-burst on Creator: reopen emits $drp.author-gap.v1, re-adopts peer-held pre-crash move byte-for-byte via R1 (never re-signing/superseding), refuses outside-abandoned equivocation, and seals/rolls cleanly through Epoch 2",
-		async () => {
+					const digests = new Set<string>([
+						hex(c0.envelope.digest),
+						hex(c1Lost.envelope.digest),
+						hex(gapRes.gapCommit.envelope.digest),
+						hex(c7.envelope.digest),
+					]);
+
+					// Boundary walks: 0 (row) -> 1 (adopted row) -> [2..5] (gap jump!) -> 6 (gap row) -> 7 (row), open tail [8..13)!
+					const boundary = await deriveCreatorIssuanceRetirementBoundary({
+						authorSequenceBlocks: true,
+						currentAnchorDigest: anchor,
+						currentEpoch: 0,
+						graphVertexDigests: digests,
+						issuanceScope: scope,
+						issuanceStore: reopened,
+						maxEpochVertices: 100,
+						priorAdmittedAuthorSequence: null,
+					});
+					expect(boundary.admittedAuthorSequence).toBe(7);
+					expect(boundary.observedLineage.next).toBe(13);
+
+					// Track 0g hygiene: when authorSequenceBlocks: false, inspectSequenceBlockState is NOT called
+					// (0 SQLite queries touch sequence_block_state / sequence_block_gaps, and it fails closed!).
+					let sbQueries = 0;
+					const origPrepare = DatabaseSync.prototype.prepare;
+					DatabaseSync.prototype.prepare = function (sql: string) {
+						if (/sequence_block_/iu.test(sql)) sbQueries += 1;
+						return origPrepare.call(this, sql);
+					};
+					try {
+						await expect(
+							deriveCreatorIssuanceRetirementBoundary({
+								authorSequenceBlocks: false,
+								currentAnchorDigest: anchor,
+								currentEpoch: 0,
+								graphVertexDigests: digests,
+								issuanceScope: scope,
+								issuanceStore: reopened,
+								maxEpochVertices: 100,
+								priorAdmittedAuthorSequence: null,
+							})
+						).rejects.toThrow();
+					} finally {
+						DatabaseSync.prototype.prepare = origPrepare;
+					}
+					expect(sbQueries).toBe(0);
+				} finally {
+					await reopened.close();
+				}
+			} finally {
+				await store.close().catch(() => undefined);
+			}
+		});
+	}
+);
+
+describe.skipIf(INNER)(
+	"SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, exact-byte R1 adoption, and multi-epoch convergence",
+	() => {
+		it("SIGKILL mid-burst on Creator: reopen emits $drp.author-gap.v1, re-adopts peer-held pre-crash move byte-for-byte via R1 (never re-signing/superseding), refuses outside-abandoned equivocation, and seals/rolls cleanly through Epoch 2", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "sb10-sigkill-creator-"));
 			directories.add(dir);
 
@@ -474,10 +495,9 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 
 			// Verify exact bytes in Creator's durable issuance store match pre-crash move byte-for-byte!
 			const creatorDurableRows = await fixture.publishedAfter(0, null);
-			const adoptedRow = creatorDurableRows.find((r) => r.commit.authorSequence === baseSeq);
-			expect(adoptedRow).toBeDefined();
-			expect(hex(adoptedRow!.commit.envelope.digest)).toBe(seq1Digest);
-			expect(Buffer.from(adoptedRow!.commit.envelope.signature).toString("hex")).toBe(preCrashSeq1.signatureHex);
+			const adoptedRow = required(creatorDurableRows.find((r) => r.commit.authorSequence === baseSeq));
+			expect(hex(adoptedRow.commit.envelope.digest)).toBe(seq1Digest);
+			expect(Buffer.from(adoptedRow.commit.envelope.signature).toString("hex")).toBe(preCrashSeq1.signatureHex);
 			// Moves baseSeq+1 and baseSeq+2 (never reached any peer) are ABSENT — covered by gap at baseSeq+64!
 			expect(creatorDurableRows.some((r) => r.commit.authorSequence === baseSeq + 1)).toBe(false);
 			expect(creatorDurableRows.some((r) => r.commit.authorSequence === baseSeq + 2)).toBe(false);
@@ -505,8 +525,16 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 				offer: offer1,
 				peers: [required(fixture.roster[0]).peerId],
 			});
-			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-				creator.room.projection().blocks.map((b) => b.id).sort()
+			expect(
+				writer2.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
+			).toEqual(
+				creator.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
 			);
 
 			// 8. Steady-state burst of 12 normal write-behind moves in Epoch 1: 0 pre-send SQLite commits + low p50!
@@ -537,7 +565,7 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			}
 			expect(commitCounts.slice(1)).toEqual(Array(11).fill(0));
 			const sorted = [...latenciesMs].sort((a, b) => a - b);
-			const p50 = sorted[Math.floor(sorted.length / 2)]!;
+			const p50 = required(sorted[Math.floor(sorted.length / 2)]);
 			expect(p50).toBeLessThan(25);
 
 			// Seal Epoch 1 -> Adopt Epoch 2 -> Install on Writer -> full convergence + clean retirement!
@@ -546,8 +574,16 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			await creator.room.adoptCreatorSuccessor();
 			const offer2 = await creator.room.exportCreatorSuccessor();
 			await writer2.room.installCreatorSuccessor({ offer: offer2, peers: [required(fixture.roster[0]).peerId] });
-			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-				creator.room.projection().blocks.map((b) => b.id).sort()
+			expect(
+				writer2.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
+			).toEqual(
+				creator.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
 			);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("epoch1-steady-blk-11");
 
@@ -576,13 +612,9 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			await expect(creator.room.issue(placeBlock("blocked-after-supersession", 0))).rejects.toThrow(
 				/creator-superseded/iu
 			);
-		},
-		120_000
-	);
+		}, 120_000);
 
-	it(
-		"SIGKILL mid-burst on Writer: move reaching Creator survives & is re-adopted byte-for-byte by restarted Writer, lost move is covered by $drp.author-gap.v1, and Creator frontier crosses the gap cleanly",
-		async () => {
+		it("SIGKILL mid-burst on Writer: move reaching Creator survives & is re-adopted byte-for-byte by restarted Writer, lost move is covered by $drp.author-gap.v1, and Creator frontier crosses the gap cleanly", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "sb10-sigkill-writer-"));
 			directories.add(dir);
 
@@ -608,7 +640,9 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			const creator = await fixture.open(0);
 			// Deliver Writer's durable startup rows (< baseSeq) to Creator first so move0's causal dependencies are installed!
 			// Note: startup rows end with `$drp.author-fence.v1` (control op), which does not trigger `onAcceptedVertex`, so inject + settle!
-			const writerStartupRows = (await fixture.publishedAfter(1, null)).filter((r) => r.commit.authorSequence < baseSeq);
+			const writerStartupRows = (await fixture.publishedAfter(1, null)).filter(
+				(r) => r.commit.authorSequence < baseSeq
+			);
 			if (writerStartupRows.length > 0) {
 				creator.inject(writerStartupRows, 1);
 				await new Promise((r) => setTimeout(r, 150));
@@ -669,10 +703,9 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			await fixture.stop(writer);
 
 			const writerDurable = await fixture.publishedAfter(1, null);
-			const adopted = writerDurable.find((r) => r.commit.authorSequence === baseSeq);
-			expect(adopted).toBeDefined();
-			expect(hex(adopted!.commit.envelope.digest)).toBe(move0Digest);
-			expect(Buffer.from(adopted!.commit.envelope.signature).toString("hex")).toBe(preCrashMove0.signatureHex);
+			const adopted = required(writerDurable.find((r) => r.commit.authorSequence === baseSeq));
+			expect(hex(adopted.commit.envelope.digest)).toBe(move0Digest);
+			expect(Buffer.from(adopted.commit.envelope.signature).toString("hex")).toBe(preCrashMove0.signatureHex);
 			// Moves baseSeq+1 and baseSeq+2 (lost, never reached anyone) are absent & covered by gap at baseSeq+64!
 			expect(writerDurable.some((r) => r.commit.authorSequence === baseSeq + 1)).toBe(false);
 			expect(writerDurable.some((r) => r.commit.authorSequence === baseSeq + 2)).toBe(false);
@@ -695,126 +728,129 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 				offer: offer1,
 				peers: [required(fixture.roster[0]).peerId],
 			});
-			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-				creator.room.projection().blocks.map((b) => b.id).sort()
+			expect(
+				writer2.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
+			).toEqual(
+				creator.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
 			);
-		},
-		120_000
-	);
-});
+		}, 120_000);
+	}
+);
 
 describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version negotiation", () => {
-	it(
-		"existing room stays save-then-send when an old member has not advertised support, activates authorSequenceBlocks: 1 at epoch boundary once all current members advertise support, and old readers fail closed on activated cut",
-		async () => {
-			// 1. Existing room created WITHOUT `authorSequenceBlocks` in genesis parameters!
-			const advertised = new Set<string>();
-			const fixture = await readinessHoldRoom({
-				writers: 1,
-				parameters: {},
-				wrapApplication: (zone) =>
-					Object.freeze({
-						...zone,
-						writeBehindOperationActions: Object.freeze(["placeBlock"]),
-					}) as typeof zone,
+	it("existing room stays save-then-send when an old member has not advertised support, activates authorSequenceBlocks: 1 at epoch boundary once all current members advertise support, and old readers fail closed on activated cut", async () => {
+		// 1. Existing room created WITHOUT `authorSequenceBlocks` in genesis parameters!
+		const advertised = new Set<string>();
+		const fixture = await readinessHoldRoom({
+			writers: 1,
+			parameters: {},
+			wrapApplication: (zone) =>
+				Object.freeze({
+					...zone,
+					writeBehindOperationActions: Object.freeze(["placeBlock"]),
+				}) as typeof zone,
+		});
+
+		let activeCommits = 0;
+		let tracking = false;
+		const origExec = DatabaseSync.prototype.exec;
+		DatabaseSync.prototype.exec = function (sql: string): void {
+			if (tracking && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
+			return origExec.call(this, sql);
+		};
+
+		try {
+			const creator = await fixture.open(0, {
+				authorSequenceBlocksRollout: true,
+				memberSequenceBlocksSupport: () => advertised,
 			});
+			const writer = await fixture.open(1);
+			linkSuccessorProtocol(creator, writer);
+			const creatorPeerId = required(fixture.roster[0]).peerId;
 
-			let activeCommits = 0;
-			let tracking = false;
-			const origExec = DatabaseSync.prototype.exec;
-			DatabaseSync.prototype.exec = function (sql: string): void {
-				if (tracking && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
-				return origExec.call(this, sql);
-			};
+			// Epoch 0: rule is OFF -> normal move commits BEFORE sending (save-then-send!).
+			activeCommits = 0;
+			tracking = true;
+			await creator.room.issue(placeBlock("ep0", 0));
+			tracking = false;
+			expect(activeCommits).toBeGreaterThanOrEqual(3);
 
-			try {
-				const creator = await fixture.open(0, {
-					authorSequenceBlocksRollout: true,
-					memberSequenceBlocksSupport: () => advertised,
-				});
-				const writer = await fixture.open(1);
-				linkSuccessorProtocol(creator, writer);
-				const creatorPeerId = required(fixture.roster[0]).peerId;
+			// Case A: Writer has NOT advertised support (simulating an old build!).
+			// Seal Epoch 0 -> cut MUST NOT activate authorSequenceBlocks!
+			const seal0 = await creator.room.sealEpoch();
+			expect((seal0 as { ok?: boolean }).ok, JSON.stringify(seal0)).toBe(true);
+			await creator.room.adoptCreatorSuccessor();
+			const offer1 = await creator.room.exportCreatorSuccessor();
+			const cut0 = decodeCanonical(offer1.exactCanonicalCutValueBytes) as Record<string, unknown>;
+			expect(Object.hasOwn(cut0, "authorSequenceBlocks")).toBe(false);
+			await writer.room.installCreatorSuccessor({ offer: offer1, peers: [creatorPeerId] });
 
-				// Epoch 0: rule is OFF -> normal move commits BEFORE sending (save-then-send!).
+			// Epoch 1 still stays save-then-send because old member was present at boundary!
+			activeCommits = 0;
+			tracking = true;
+			await creator.room.issue(placeBlock("ep1-old-member", 0));
+			tracking = false;
+			expect(activeCommits).toBeGreaterThanOrEqual(3);
+
+			// Case B: Now ALL current members advertise authorSequenceBlocks support!
+			advertised.add(required(fixture.identities[1]).author);
+			// Mid-epoch 1 STILL stays save-then-send (never switches before an epoch boundary!).
+			activeCommits = 0;
+			tracking = true;
+			await creator.room.issue(placeBlock("ep1-still-before-boundary", 1));
+			tracking = false;
+			expect(activeCommits).toBeGreaterThanOrEqual(3);
+
+			// Seal Epoch 1 -> Epoch 2 boundary: cut activates `authorSequenceBlocks: 1`!
+			const seal1 = await creator.room.sealEpoch();
+			expect((seal1 as { ok?: boolean }).ok, JSON.stringify(seal1)).toBe(true);
+			await creator.room.adoptCreatorSuccessor();
+			const offer2 = await creator.room.exportCreatorSuccessor();
+			const cut1 = decodeCanonical(offer2.exactCanonicalCutValueBytes) as Record<string, unknown>;
+			expect(cut1.authorSequenceBlocks).toBe(1);
+
+			// Case C: Old reader (accepting ONLY registry-v1.json cutValue keys) fails closed on cut1!
+			const registeredCutFields = new Set(
+				(registryJson.kinds.cutValue.fields as ReadonlyArray<{ name: string }>).map((f) => f.name)
+			);
+			const oldReaderAcceptsCut = (cutRecord: Record<string, unknown>): boolean =>
+				Reflect.ownKeys(cutRecord).every((key) => typeof key === "string" && registeredCutFields.has(key));
+			expect(oldReaderAcceptsCut(cut0)).toBe(true);
+			expect(oldReaderAcceptsCut(cut1)).toBe(false);
+
+			// New Writer installs Epoch 2 successor cleanly -> activates write-behind on Epoch 2!
+			await writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] });
+			// Let writer's post-install background fence/checkpoint settle before hooking global SQLite commits.
+			await new Promise((r) => setTimeout(r, 100));
+
+			// Issue 6 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..5 make ZERO pre-send commits!
+			const ep2Commits: number[] = [];
+			for (let i = 0; i < 6; i += 1) {
 				activeCommits = 0;
 				tracking = true;
-				await creator.room.issue(placeBlock("ep0", 0));
+				await creator.room.issue(placeBlock("ep2-active", i));
 				tracking = false;
-				expect(activeCommits).toBeGreaterThanOrEqual(3);
-
-				// Case A: Writer has NOT advertised support (simulating an old build!).
-				// Seal Epoch 0 -> cut MUST NOT activate authorSequenceBlocks!
-				const seal0 = await creator.room.sealEpoch();
-				expect((seal0 as { ok?: boolean }).ok, JSON.stringify(seal0)).toBe(true);
-				await creator.room.adoptCreatorSuccessor();
-				const offer1 = await creator.room.exportCreatorSuccessor();
-				const cut0 = decodeCanonical(offer1.exactCanonicalCutValueBytes) as Record<string, unknown>;
-				expect(Object.hasOwn(cut0, "authorSequenceBlocks")).toBe(false);
-				await writer.room.installCreatorSuccessor({ offer: offer1, peers: [creatorPeerId] });
-
-				// Epoch 1 still stays save-then-send because old member was present at boundary!
-				activeCommits = 0;
-				tracking = true;
-				await creator.room.issue(placeBlock("ep1-old-member", 0));
-				tracking = false;
-				expect(activeCommits).toBeGreaterThanOrEqual(3);
-
-				// Case B: Now ALL current members advertise authorSequenceBlocks support!
-				advertised.add(required(fixture.identities[1]).author);
-				// Mid-epoch 1 STILL stays save-then-send (never switches before an epoch boundary!).
-				activeCommits = 0;
-				tracking = true;
-				await creator.room.issue(placeBlock("ep1-still-before-boundary", 1));
-				tracking = false;
-				expect(activeCommits).toBeGreaterThanOrEqual(3);
-
-				// Seal Epoch 1 -> Epoch 2 boundary: cut activates `authorSequenceBlocks: 1`!
-				const seal1 = await creator.room.sealEpoch();
-				expect((seal1 as { ok?: boolean }).ok, JSON.stringify(seal1)).toBe(true);
-				await creator.room.adoptCreatorSuccessor();
-				const offer2 = await creator.room.exportCreatorSuccessor();
-				const cut1 = decodeCanonical(offer2.exactCanonicalCutValueBytes) as Record<string, unknown>;
-				expect(cut1.authorSequenceBlocks).toBe(1);
-
-				// Case C: Old reader (accepting ONLY registry-v1.json cutValue keys) fails closed on cut1!
-				const registeredCutFields = new Set(
-					(registryJson.kinds.cutValue.fields as ReadonlyArray<{ name: string }>).map((f) => f.name)
-				);
-				const oldReaderAcceptsCut = (cutRecord: Record<string, unknown>): boolean =>
-					Reflect.ownKeys(cutRecord).every((key) => typeof key === "string" && registeredCutFields.has(key));
-				expect(oldReaderAcceptsCut(cut0)).toBe(true);
-				expect(oldReaderAcceptsCut(cut1)).toBe(false);
-
-				// New Writer installs Epoch 2 successor cleanly -> activates write-behind on Epoch 2!
-				await writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] });
-				// Let writer's post-install background fence/checkpoint settle before hooking global SQLite commits.
-				await new Promise((r) => setTimeout(r, 100));
-
-				// Issue 6 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..5 make ZERO pre-send commits!
-				const ep2Commits: number[] = [];
-				for (let i = 0; i < 6; i += 1) {
-					activeCommits = 0;
-					tracking = true;
-					await creator.room.issue(placeBlock("ep2-active", i));
-					tracking = false;
-					ep2Commits.push(activeCommits);
-				}
-				expect(ep2Commits.slice(1)).toEqual([0, 0, 0, 0, 0]);
-
-				// Monotonicity check: Epoch 2 -> Epoch 3 cut keeps `authorSequenceBlocks: 1` even if advertisement map clears!
-				advertised.clear();
-				const seal2 = await creator.room.sealEpoch();
-				expect((seal2 as { ok?: boolean }).ok, JSON.stringify(seal2)).toBe(true);
-				await creator.room.adoptCreatorSuccessor();
-				const offer3 = await creator.room.exportCreatorSuccessor();
-				const cut2 = decodeCanonical(offer3.exactCanonicalCutValueBytes) as Record<string, unknown>;
-				expect(cut2.authorSequenceBlocks).toBe(1);
-			} finally {
-				tracking = false;
-				DatabaseSync.prototype.exec = origExec;
+				ep2Commits.push(activeCommits);
 			}
-		},
-		120_000
-	);
+			expect(ep2Commits.slice(1)).toEqual([0, 0, 0, 0, 0]);
+
+			// Monotonicity check: Epoch 2 -> Epoch 3 cut keeps `authorSequenceBlocks: 1` even if advertisement map clears!
+			advertised.clear();
+			const seal2 = await creator.room.sealEpoch();
+			expect((seal2 as { ok?: boolean }).ok, JSON.stringify(seal2)).toBe(true);
+			await creator.room.adoptCreatorSuccessor();
+			const offer3 = await creator.room.exportCreatorSuccessor();
+			const cut2 = decodeCanonical(offer3.exactCanonicalCutValueBytes) as Record<string, unknown>;
+			expect(cut2.authorSequenceBlocks).toBe(1);
+		} finally {
+			tracking = false;
+			DatabaseSync.prototype.exec = origExec;
+		}
+	}, 120_000);
 });

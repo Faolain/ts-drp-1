@@ -483,7 +483,9 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 
 	it("SB7 browser contract: adoptIssued accepts genuine own row in open post-crash owedRange [issuedThrough, next) before gap commit and preserves exact bytes across issueGapAndReserve", async () => {
 		const { primaryDatabaseName, store } = await openDedicatedStore();
-		const blocks = durableIssuanceSequenceBlocksForStore(store)!;
+		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		expect(blocks).toBeDefined();
+		if (blocks === undefined) throw new TypeError("missing sequence blocks");
 		await blocks.reserveBlock({ blockSize: 6, maxRowBytes: 4_096, scope: SCOPE });
 		await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
@@ -497,7 +499,9 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		await store.close();
 
 		const reopened = await openDedicatedStore(primaryDatabaseName);
-		const blocks2 = durableIssuanceSequenceBlocksForStore(reopened.store)!;
+		const blocks2 = durableIssuanceSequenceBlocksForStore(reopened.store);
+		expect(blocks2).toBeDefined();
+		if (blocks2 === undefined) throw new TypeError("missing sequence blocks on reopen");
 		// Pre-gap open owed range [1, 6): peer returns unsavedMove1 BEFORE gap commit!
 		const preGapAdopted = await blocks2.adoptIssued({
 			authorPublicKey: PUBLIC_KEY,

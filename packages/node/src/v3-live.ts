@@ -18974,11 +18974,13 @@ async function ensureActiveSequenceBlockCapacity(
 			registration.writeBehindBlockEnd = existingState.activeReservation.to;
 		} else {
 			let reserved: Awaited<ReturnType<typeof sequenceBlocks.reserveBlock>> | undefined;
-			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4];
+			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4] as const;
 			for (let index = 0; index < sizes.length; index += 1) {
+				const candidateSize = sizes[index];
+				if (candidateSize === undefined) continue;
 				try {
 					reserved = await sequenceBlocks.reserveBlock({
-						blockSize: sizes[index]!,
+						blockSize: candidateSize,
 						maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
 						scope,
 					});
@@ -18987,8 +18989,11 @@ async function ensureActiveSequenceBlockCapacity(
 					if (!isIssuanceResourceExhausted(error) || index === sizes.length - 1) throw error;
 				}
 			}
-			registration.writeBehindBlockCursor = reserved!.from;
-			registration.writeBehindBlockEnd = reserved!.to;
+			if (reserved === undefined) {
+				throw new TypeError("v3 sequence block reservation did not return a block");
+			}
+			registration.writeBehindBlockCursor = reserved.from;
+			registration.writeBehindBlockEnd = reserved.to;
 		}
 	}
 }
@@ -19000,6 +19005,10 @@ async function ensureActiveSequenceBlockCapacity(
  * via `issueGapAndReserve`, appends it to the live journal, admits it into the live graph,
  * and broadcasts it to peers before any new move can be signed.
  * Fast-paths in O(1) with 0 storage reads when an active block reservation is already live.
+ * @param registration - Active live plane registration.
+ * @param signRegisteredVertexDigest - Digest signer for this author's key.
+ * @param logicalTimeHint - Minimum logical time for the gap vertex.
+ * @returns Gap issuance outcome with sequence, digest, and covered range when issued.
  */
 async function issueAuthorGapIfOwed(
 	registration: V3PlaneRegistration,
@@ -19095,12 +19104,14 @@ async function issueAuthorGapIfOwed(
 		});
 	};
 	let gapResult: Awaited<ReturnType<typeof sequenceBlocks.issueGapAndReserve>> | undefined;
-	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0];
+	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0] as const;
 	for (let index = 0; index < nextBlockSizes.length; index += 1) {
+		const candidateNextSize = nextBlockSizes[index];
+		if (candidateNextSize === undefined) continue;
 		try {
 			gapResult = await sequenceBlocks.issueGapAndReserve({
 				maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
-				nextBlockSize: nextBlockSizes[index]!,
+				nextBlockSize: candidateNextSize,
 				scope,
 				buildAndSignGap,
 			});
@@ -19109,7 +19120,10 @@ async function issueAuthorGapIfOwed(
 			if (!isIssuanceResourceExhausted(error) || index === nextBlockSizes.length - 1) throw error;
 		}
 	}
-	const committedGapResult = gapResult!;
+	if (gapResult === undefined) {
+		throw new TypeError("v3 sequence-block gap issuance did not return a commit");
+	}
+	const committedGapResult = gapResult;
 	if (committedGapResult.reservedBlock !== null) {
 		registration.writeBehindBlockCursor = committedGapResult.reservedBlock.from;
 		registration.writeBehindBlockEnd = committedGapResult.reservedBlock.to;
@@ -19291,6 +19305,7 @@ export async function flushV3PlaneWriteBehind(handle: V3PlaneHandle): Promise<vo
  * Returns true when `handle` has reserved author-sequence blocks enabled (either via genesis room
  * parameters or via authenticated epoch-boundary cut activation in SB9).
  * @param handle - Exact live plane handle.
+ * @returns Whether reserved sequence blocks are enabled on the live plane.
  */
 export function v3PlaneAuthorSequenceBlocksEnabled(handle: V3PlaneHandle): boolean {
 	const registration = v3HandleRegistrations.get(handle);

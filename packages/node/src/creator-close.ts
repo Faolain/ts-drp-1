@@ -178,7 +178,6 @@ import {
 	resolveCreatorForwardPromotionSource,
 } from "./internal/creator-closed-rollback-data.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
-import { v3RoomParametersAuthorSequenceBlocks } from "./internal/v3-room-parameters.js";
 import {
 	type CreatorCloseAuthenticationReplay,
 	createCreatorAdoptionFenceAuthenticationReplay,
@@ -223,6 +222,7 @@ import {
 	type CreatorRecoveryPoolResult,
 } from "./internal/creator-recovery-pool.js";
 import { encodeCreatorCloseMembership, recordClosedMembershipAtCurrentImage } from "./internal/creator-close-membership.js";
+import { v3RoomParametersAuthorSequenceBlocks } from "./internal/v3-room-parameters.js";
 
 const PROFILE: SnapshotTransferProfile = Object.freeze({
 	maxManifestBytes: 212_387,
@@ -314,7 +314,7 @@ export interface BindCreatorLiveCloseInput {
 	/** Optional host-local finishing window, not shared operation validity. */
 	readonly ordinaryFinishingWindow?: CreatorOrdinaryFinishingWindowLimits;
 	/** Optional SB9 epoch-boundary rollout predicate: returns true only when all current members advertise sequence-block support. */
-	readonly shouldActivateAuthorSequenceBlocks?: (members: readonly string[]) => boolean;
+	shouldActivateAuthorSequenceBlocks?(members: readonly string[]): boolean;
 	readonly promotionContext?: Pick<
 		CreatorClosedRollbackDataInput,
 		"catalog" | "roomHeadAuthority" | "pinnedGenesisAnchorDigest" | "exactCanonicalPinnedGenesisTrustStateRecordBytes" | "signal"

@@ -9,12 +9,12 @@ import {
 	resolveCreatorAnchorTrustMaterial,
 } from "./internal/seal-authority-custody.js";
 import { registerSealAuthorityIdentity } from "./internal/seal-authority-identity.js";
+import { mintSealSigningRequest, type SealSigningRequest } from "./internal/seal-signing-request.js";
 import {
 	isRegisteredRoomParameterExtension,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
 } from "./room-parameters.js";
-import { mintSealSigningRequest, type SealSigningRequest } from "./internal/seal-signing-request.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 
 type SealPhase = "commit" | "prepare";
