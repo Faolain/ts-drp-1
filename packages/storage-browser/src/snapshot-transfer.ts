@@ -2000,9 +2000,17 @@ function createSnapshotStoreOver(
 				throwIfAborted(signal);
 				const now = Date.now();
 				const reusedIncarnation = await transact(database, "readonly", async (transaction) => {
+					// Check expiration BEFORE validating declaration conflicts so an expired temporary
+					// scope falls back cleanly to the readwrite sweep-and-open path instead of failing
+					// on a manifest mismatch against a stale expired row.
+					const rawExisting = await requestResult(
+						transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).get(selectorRange(declaration.scope))
+					);
+					if (rawExisting === undefined) return undefined;
+					const existingRow = fromScopeRow(rawExisting);
+					if (existingRow.retention === "temporary" && existingRow.expiresAt <= now) return undefined;
 					const existing = await recorded(transaction, declaration);
 					if (existing === undefined) return undefined;
-					if (existing.retention === "temporary" && existing.expiresAt <= now) return undefined;
 					await guardScope(transaction, declaration.scope, existing.incarnation);
 					const hasExpiredTemporary = await new Promise<boolean>((resolve, reject) => {
 						const cursorRequest = transaction
@@ -2094,7 +2102,7 @@ function createSnapshotStoreOver(
 					transaction: IDBTransaction,
 					row: ScopeRow,
 					entries: readonly Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>[]
-				): Promise<boolean> => {
+				): Promise<Readonly<{ conflict: boolean; expiresAt: number }>> => {
 					const chunks = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks")),
 						scopes = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"));
 					let wroteAny = false;
@@ -2109,7 +2117,7 @@ function createSnapshotStoreOver(
 								!sameBytes(existing.exactBytes, bytes)
 							) {
 								scopes.put({ ...row, state: "poisoned" } satisfies ScopeRow);
-								return true;
+								return { conflict: true, expiresAt: row.expiresAt };
 							}
 							continue;
 						}
@@ -2122,13 +2130,15 @@ function createSnapshotStoreOver(
 						} satisfies ChunkRow);
 						wroteAny = true;
 					}
+					let nextExpiresAt = row.expiresAt;
 					if (wroteAny) {
+						nextExpiresAt = Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS;
 						scopes.put({
 							...row,
-							expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+							expiresAt: nextExpiresAt,
 						} satisfies ScopeRow);
 					}
-					return false;
+					return { conflict: false, expiresAt: nextExpiresAt };
 				};
 				const ensureSession = (): void => {
 					if (released || terminated) throw failure("closed", "snapshot quarantine scope is closed");
@@ -2442,9 +2452,12 @@ function createSnapshotStoreOver(
 										throw failure("poisoned", "snapshot quarantine is poisoned");
 									if (row.state !== "open" && row.state !== "verified")
 										throw failure("poisoned", "snapshot quarantine state is invalid");
+									let effectiveExpiresAt = row.expiresAt;
 									if (pendingEntries.length > 0) {
 										if (row.state === "verified") throw failure("closed", "verified snapshot quarantine is immutable");
-										stagedConflict = await writeStagedChunksInTx(transaction, row, pendingEntries);
+										const stagedOutcome = await writeStagedChunksInTx(transaction, row, pendingEntries);
+										stagedConflict = stagedOutcome.conflict;
+										effectiveExpiresAt = stagedOutcome.expiresAt;
 										if (stagedConflict) return undefined;
 									}
 									const status = await statusOf(transaction, declaration, row);
@@ -2474,7 +2487,7 @@ function createSnapshotStoreOver(
 									if (row.state === "open")
 										transaction
 											.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
-											.put({ ...row, state: "verified" } satisfies ScopeRow);
+											.put({ ...row, expiresAt: effectiveExpiresAt, state: "verified" } satisfies ScopeRow);
 									return Object.freeze({
 										chunkCount: declaration.chunks.length,
 										exactByteLength: declaration.totalBytes,
@@ -3288,7 +3301,13 @@ function createSnapshotStoreOver(
 				}
 				return reference;
 			}).then(async (reference) => {
-				const scope = await openScope(input, options);
+				const scope = await openScope(
+					{
+						exactCanonicalManifestBytes: new Uint8Array(declaration.exactCanonicalManifestBytes),
+						scope: { ...declaration.scope },
+					},
+					options
+				);
 				return Object.freeze({ scope, reference });
 			});
 		});

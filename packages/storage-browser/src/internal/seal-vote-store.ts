@@ -1316,6 +1316,37 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			await settleAbort(transaction);
 			return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
 		}
+		const existingFinal =
+			plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
+				? existingState.finalizedCommitQC
+				: null;
+		if (existingFinal !== null) {
+			abort(transaction);
+			await settleAbort(transaction);
+			return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
+		}
+		const existingHighestPrepare =
+			plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
+				? existingState.highestPrepareQC
+				: null;
+		if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
+			if (existingHighestPrepare.round > raw.round) {
+				abort(transaction);
+				await settleAbort(transaction);
+				return Object.freeze({ ok: false as const, reason: "QC_ROLLBACK", writes: 0 });
+			}
+			if (
+				existingHighestPrepare.round === raw.round &&
+				(existingHighestPrepare.valueDigest !== raw.valueDigest ||
+					(existingHighestPrepare.digest === raw.prepareQcDigest &&
+						compareBytes(exactBytes(existingHighestPrepare.exactCanonicalQcBytes), exactPrepareQcBytes) !== 0) ||
+					typeof existingHighestPrepare.digest !== "string")
+			) {
+				abort(transaction);
+				await settleAbort(transaction);
+				return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT", writes: 0 });
+			}
+		}
 		if (prepareSlotResult.value !== undefined || commitSlotResult.value !== undefined) {
 			abort(transaction);
 			await settleAbort(transaction);

@@ -240,10 +240,13 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			expect(headRead).toEqual({ ok: true, value: { kind: "none", objectId } });
 			expect(counter.readonly).toBe(readonlyAfterAcquire);
 
-			// Releasing one namespace handle immediately revokes that handle while remaining handles stay active.
+			// Releasing one namespace handle immediately revokes that handle (including in-flight checks)
+			// while remaining handles stay active.
 			const aheHandle = shared.handle("ahe");
 			const journalHandle = shared.handle("journal");
+			const inflightAheCheck = aheHandle.check();
 			await aheHandle.release();
+			await expect(inflightAheCheck).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
 			await expect(aheHandle.check()).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
 			await expect(journalHandle.check()).resolves.toBeUndefined();
 
@@ -278,7 +281,15 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			Readonly<{ scope: SnapshotQuarantineScope<SnapshotVerificationReceipt>; reference: VerifiedSnapshotQuarantineReference }>
 		>;
 		expect(typeof openAtomic).toBe("function");
-		const committed = await openAtomic(fixture.declaration, fixture.chunks);
+		// Mutating caller-owned input after invoking openAndCommitSmallSnapshot cannot affect reopen.
+		const mutableDecl = {
+			exactCanonicalManifestBytes: new Uint8Array(fixture.declaration.exactCanonicalManifestBytes),
+			scope: { ...fixture.declaration.scope },
+		};
+		const commitPromise = openAtomic(mutableDecl, fixture.chunks);
+		mutableDecl.exactCanonicalManifestBytes.fill(0);
+		mutableDecl.scope.manifestDigest = "00".repeat(32);
+		const committed = await commitPromise;
 		expect(committed.reference.chunkCount).toBe(3);
 		expect(counter.readwriteStrict).toBe(1);
 		expect(counter.readwriteRelaxed).toBe(0);
@@ -429,6 +440,72 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		const allEvidence = await evidenceStore.readAll();
 		expect(allEvidence).toHaveLength(1);
 		expect(allEvidence[0]?.phase).toBe("commit-qc-committed");
+
+		// Attempting another solo batch on an already-finalized epoch fails closed with FINALIZED_VALUE_CONFLICT.
+		const prepPreimageR1 = encodeCanonical({
+			kind: "drp-seal-vote",
+			objectId,
+			epoch: 0,
+			phase: "prepare",
+			round: 1,
+			anchor,
+			valueDigest,
+			proposalHash,
+			signerId,
+		});
+		const commitPreimageR1 = encodeCanonical({
+			kind: "drp-seal-vote",
+			objectId,
+			epoch: 0,
+			phase: "commit",
+			round: 1,
+			anchor,
+			valueDigest,
+			proposalHash,
+			signerId,
+		});
+		const finalizedConflict = await voteStore.commitSoloSealBatch!({
+			anchor,
+			epoch: 0,
+			expectedIncarnation: backend.incarnation,
+			expectedRevision: 4,
+			objectId,
+			proposalHash,
+			quorum: 1,
+			round: 1,
+			signerId,
+			signers: [signerId],
+			valueDigest,
+			prepareVoteCarrier: { exactCanonicalPreimageBytes: prepPreimageR1, signature: sig },
+			prepareQcDigest: "11".repeat(32),
+			prepareQcBytes: encodeCanonical({
+				kind: "drp-seal-qc",
+				objectId,
+				epoch: 0,
+				phase: "prepare",
+				round: 1,
+				anchor,
+				valueDigest,
+				proposalHash,
+				votes: [{ signerId, signature: sig }],
+			}),
+			commitVoteCarrier: { exactCanonicalPreimageBytes: commitPreimageR1, signature: sig },
+			commitQcDigest: "22".repeat(32),
+			commitQcBytes: encodeCanonical({
+				kind: "drp-seal-qc",
+				objectId,
+				epoch: 0,
+				phase: "commit",
+				round: 1,
+				anchor,
+				valueDigest,
+				proposalHash,
+				votes: [{ signerId, signature: sig }],
+			}),
+			evidenceRecord,
+			expectedEvidencePhase: "commit-qc-committed",
+		});
+		expect(finalizedConflict).toEqual({ ok: false, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
 
 		// Multi-signer requests are rejected fail-closed with zero writes.
 		counter.reset();

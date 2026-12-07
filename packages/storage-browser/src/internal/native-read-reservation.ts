@@ -528,11 +528,14 @@ export async function acquireSharedRoomReadReservation(
 		handles.set(
 			namespace,
 			Object.freeze({
-				check: (): Promise<void> => {
+				check: async (): Promise<void> => {
 					if (handleReleased || !activeNamespaces.has(namespace)) {
-						return Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED"));
+						throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 					}
-					return activeView.check();
+					await activeView.check();
+					if (handleReleased || !activeNamespaces.has(namespace)) {
+						throw new Error("NATIVE_READ_RESERVATION_RELEASED");
+					}
 				},
 				release: (): Promise<void> => {
 					if (handleReleaseTask !== undefined) return handleReleaseTask;
@@ -547,9 +550,10 @@ export async function acquireSharedRoomReadReservation(
 	}
 	return Object.freeze({
 		namespaces,
-		check: (): Promise<void> => {
-			if (activeNamespaces.size === 0) return Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED"));
-			return activeView.check();
+		check: async (): Promise<void> => {
+			if (activeNamespaces.size === 0) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
+			await activeView.check();
+			if (activeNamespaces.size === 0) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 		},
 		release: (): Promise<void> => releaseView(false),
 		handle: (namespace: RoomNamespace): NativeReadReservation => {
