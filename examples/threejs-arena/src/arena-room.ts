@@ -286,21 +286,25 @@ export function createArenaRoom(
 		acceptedOperationDigest = digest("ts-drp/threejs-arena-accepted/v1", encodeCanonical(value.acceptedDigests));
 	};
 
-	const recordEpochTransition = (nextEpoch: number): void => {
-		if (!Number.isSafeInteger(nextEpoch) || nextEpoch <= currentEpoch) return;
+	const applyEpochAdvance = (nextEpoch: number): boolean => {
+		if (!Number.isSafeInteger(nextEpoch) || nextEpoch <= currentEpoch) return false;
 		currentEpoch = nextEpoch;
 		rollovers += 1;
 		rolloverRebinds += 1;
 		if (!ephemeralManager.closed()) {
 			ephemeralManager.onRollover(nextEpoch);
 		}
-		emit();
+		return true;
+	};
+
+	const recordEpochTransition = (nextEpoch: number): void => {
+		if (applyEpochAdvance(nextEpoch)) emit();
 	};
 
 	const snapshot = (): ArenaSnapshot => {
 		const liveEpoch = room?.authority()?.epoch ?? currentEpoch;
 		if (liveEpoch > currentEpoch) {
-			currentEpoch = liveEpoch;
+			applyEpochAdvance(liveEpoch);
 		}
 		const rawSnap = arenaId.length === 0 ? undefined : node.ephemeralUnreliableWebRtcSnapshot(arenaId);
 		return Object.freeze({
