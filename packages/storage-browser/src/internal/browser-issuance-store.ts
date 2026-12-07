@@ -140,6 +140,7 @@ import {
 } from "@ts-drp/storage/room-head";
 
 import {
+	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
@@ -1132,6 +1133,31 @@ class BrowserIssuanceImplementation {
 			try { await held.release(); }
 			finally { if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined; }
 		})()});
+	}
+
+	validateSharedReadReservation(objectId: string): void {
+		this.#assertAvailable();
+		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
+	}
+
+	wrapSharedReadReservation(handle: import("@ts-drp/storage").NativeReadReservation): import("@ts-drp/storage").NativeReadReservation {
+		const transaction = this.#readReservations.view();
+		let releaseTask: Promise<void> | undefined;
+		return Object.freeze({
+			check: async () => {
+				this.#assertAvailable();
+				await handle.check();
+				this.#assertAvailable();
+			},
+			release: () =>
+				(releaseTask ??= (async () => {
+					try {
+						await handle.release();
+					} finally {
+						if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined;
+					}
+				})()),
+		});
 	}
 
 	readBoundedRecoveryCensus(input: unknown): Promise<DurableIssuanceRecoveryCensus> {
@@ -4627,9 +4653,10 @@ async function createIssuanceStoreOver(
 	database.onversionchange = (): void => implementation.versionchange();
 	try {
 		await admit(database);
-		const store = Object.freeze(Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
-			acquireNativeReadReservation: (input: { readonly objectId: string }) =>
-				implementation.acquireNativeReadReservation(input),
+		const acquireNativeReadReservation = (input: { readonly objectId: string }) =>
+			implementation.acquireNativeReadReservation(input);
+		const rawStore = Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
+			acquireNativeReadReservation,
 			close: (): Promise<void> => implementation.close(),
 			compareAndMarkOutboxPublished: (input: DurableOutboxPublicationTransitionInput) =>
 				implementation.compareAndMarkOutboxPublished(input),
@@ -4643,7 +4670,13 @@ async function createIssuanceStoreOver(
 			transactIssueBatch: (input: DurableIssueBatchInput, buildAndSign: DurableBuildAndSignBatch) =>
 				implementation.transactIssueBatch(input, buildAndSign),
 			transactWriteSettlementPlan: (input: unknown) => implementation.transactWriteSettlementPlan(input),
-		}));
+		});
+		attachSharedRoomReadParticipant(rawStore, database, "issuance", {
+			originalAcquire: acquireNativeReadReservation,
+			validateAndPrepare: (objectId: string) => implementation.validateSharedReadReservation(objectId),
+			wrapHandle: (handle) => implementation.wrapSharedReadReservation(handle),
+		});
+		const store = Object.freeze(rawStore);
 		implementationByStore.set(store, implementation);
 		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = input => implementation.readBoundedRecoveryCensus(input);
 		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {value: function (this: DurableIssuanceRecoveryCensusReader,

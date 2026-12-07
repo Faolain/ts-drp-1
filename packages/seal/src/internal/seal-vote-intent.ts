@@ -5,6 +5,11 @@ import {
 	type SigningNativeAdmissionFactory,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 
+import {
+	copyCreatorCloseEvidenceRecord,
+	type CreatorCloseEvidencePhase,
+	type CreatorCloseEvidenceRecord,
+} from "./creator-close-intent.js";
 import type { ExactSealCarrier } from "../index.js";
 
 export interface SealVoteIntentData {
@@ -66,6 +71,52 @@ export interface SealVoterEnrollment {
 	readonly [sealVoterEnrollmentBrand]: true;
 }
 
+export interface SealSoloBatchIntentData {
+	readonly anchor: string;
+	readonly epoch: number;
+	readonly expectedIncarnation: string;
+	readonly expectedRevision: number;
+	readonly objectId: string;
+	readonly proposalHash: string;
+	readonly quorum: 1;
+	readonly round: number;
+	readonly signerId: string;
+	readonly signers: readonly [string];
+	readonly valueDigest: string;
+	readonly prepareVoteCarrier: ExactSealCarrier;
+	readonly prepareQcDigest: string;
+	readonly prepareQcBytes: Uint8Array;
+	readonly commitVoteCarrier: ExactSealCarrier;
+	readonly commitQcDigest: string;
+	readonly commitQcBytes: Uint8Array;
+	readonly evidenceRecord: CreatorCloseEvidenceRecord;
+	readonly expectedEvidencePhase: CreatorCloseEvidencePhase | null;
+}
+
+export interface VoterSoloSealBatchRequest {
+	readonly buildQcBytes: (carrier: ExactSealCarrier) => Uint8Array;
+	readonly evidenceStore: unknown;
+	readonly exactCanonicalCutValueBytes: Uint8Array;
+	readonly finalizeSuccessor: (
+		input: Readonly<{ commitQcBytes: Uint8Array; prepareQcBytes: Uint8Array }>
+	) => Promise<Readonly<{ ok: true; trustBytes: Uint8Array } | { ok: false; reason: string }>>;
+	readonly isStopped: () => boolean;
+	readonly signerPublicKey: Uint8Array;
+	readonly valueDigest: string;
+}
+
+export type VoterSoloSealBatchResult = Readonly<
+	| { ok: false; reason: string }
+	| {
+			readonly commitQcBytes: Uint8Array;
+			readonly evidenceRecord: CreatorCloseEvidenceRecord;
+			readonly ok: true;
+			readonly prepareQcBytes: Uint8Array;
+			readonly revision: number;
+			readonly trustBytes: Uint8Array;
+	  }
+>;
+
 export interface SealStoreAdapter {
 	acquireSigningDependencyObservation?(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation>;
 	acquireSigningAdmission?(enrollment: SealVoterEnrollment): Promise<SigningNativeRead>;
@@ -73,17 +124,27 @@ export interface SealStoreAdapter {
 	acquireRecoveryRetirementObservation?(input: Readonly<{ objectId: string }>): Promise<SigningRetirementObservation>;
 	commitQc?(enrollment: SealVoterEnrollment, input: unknown): Promise<unknown>;
 	commitRoundChange?(intent: object): Promise<unknown>;
+	commitSoloSealBatch?(intent: object): Promise<unknown>;
 	commitVote(intent: object): Promise<unknown>;
+	isPairedEvidenceStore?(evidenceStore: unknown): boolean;
 	retireDetails?(intent: object): Promise<SealDetailRetirementResult>;
 	openSnapshot(enrollment: SealVoterEnrollment): Promise<unknown>;
 }
 
 const intentData = new WeakMap<object, SealVoteIntentData>();
+const soloBatchIntentData = new WeakMap<object, SealSoloBatchIntentData>();
 const roundChangeIntentData = new WeakMap<object, SealRoundChangeIntentData>();
 const detailRetirementIntentData = new WeakMap<object, SealDetailRetirementIntentData>();
 const enrollmentData = new WeakMap<SealVoterEnrollment, SealVoterEnrollmentData>();
 const storeAdapters = new WeakMap<SealStorePort, SealStoreAdapter>();
 const voterPorts = new WeakSet<object>();
+const voterSoloRunners = new WeakMap<
+	object,
+	Readonly<{
+		canRun(evidenceStore: unknown): boolean;
+		run(request: VoterSoloSealBatchRequest): Promise<VoterSoloSealBatchResult>;
+	}>
+>();
 
 function copiedCarrier(carrier: ExactSealCarrier): ExactSealCarrier {
 	return Object.freeze({
@@ -161,6 +222,42 @@ export function consumeSealVoteIntent(value: unknown): SealVoteIntentData | unde
 		carrier: copiedCarrier(captured.carrier),
 		prepareQC: copiedPrepareQC(captured.prepareQC),
 	});
+}
+
+function copiedSoloBatch(data: SealSoloBatchIntentData): SealSoloBatchIntentData {
+	return Object.freeze({
+		...data,
+		signers: Object.freeze([data.signers[0]] as const),
+		prepareVoteCarrier: copiedCarrier(data.prepareVoteCarrier),
+		prepareQcBytes: Uint8Array.from(data.prepareQcBytes),
+		commitVoteCarrier: copiedCarrier(data.commitVoteCarrier),
+		commitQcBytes: Uint8Array.from(data.commitQcBytes),
+		evidenceRecord: copyCreatorCloseEvidenceRecord(data.evidenceRecord),
+	});
+}
+
+/**
+ * Mints one fieldless, destructive-use 1-of-1 solo seal batch intent.
+ * @param data - Fully verified solo-signer prepare+commit+QC+finalized evidence bundle.
+ * @returns One-use opaque intent.
+ */
+export function mintSealSoloBatchIntent(data: SealSoloBatchIntentData): object {
+	const intent = Object.freeze({});
+	soloBatchIntentData.set(intent, copiedSoloBatch(data));
+	return intent;
+}
+
+/**
+ * Destructively resolves one genuine 1-of-1 solo seal batch intent.
+ * @param value - Candidate opaque intent.
+ * @returns Detached batch input, or undefined for foreign/consumed input.
+ */
+export function consumeSealSoloBatchIntent(value: unknown): SealSoloBatchIntentData | undefined {
+	if (value === null || typeof value !== "object") return undefined;
+	const captured = soloBatchIntentData.get(value);
+	if (captured === undefined) return undefined;
+	soloBatchIntentData.delete(value);
+	return copiedSoloBatch(captured);
 }
 
 /**
@@ -245,7 +342,13 @@ export function mintSealStorePort(adapter: SealStoreAdapter): SealStorePort {
 			...(adapter.commitRoundChange === undefined
 				? {}
 				: { commitRoundChange: adapter.commitRoundChange.bind(adapter) }),
+			...(adapter.commitSoloSealBatch === undefined
+				? {}
+				: { commitSoloSealBatch: adapter.commitSoloSealBatch.bind(adapter) }),
 			commitVote: adapter.commitVote.bind(adapter),
+			...(adapter.isPairedEvidenceStore === undefined
+				? {}
+				: { isPairedEvidenceStore: adapter.isPairedEvidenceStore.bind(adapter) }),
 			...(adapter.retireDetails === undefined ? {} : { retireDetails: adapter.retireDetails.bind(adapter) }),
 			openSnapshot: adapter.openSnapshot.bind(adapter),
 		})
@@ -879,4 +982,44 @@ export function mintSealVoterPort<T extends object>(handle: T): T {
  */
 export function isSealVoterPort(value: unknown): value is object {
 	return value !== null && typeof value === "object" && voterPorts.has(value);
+}
+
+/**
+ * Registers the internal 1-of-1 solo seal batch runner for a genuine voter handle.
+ * @param handle - Genuine voter handle.
+ * @param runner - Capability check and single-tx solo seal runner.
+ */
+export function registerVoterSoloSealRunner(
+	handle: object,
+	runner: Readonly<{
+		canRun(evidenceStore: unknown): boolean;
+		run(request: VoterSoloSealBatchRequest): Promise<VoterSoloSealBatchResult>;
+	}>
+): void {
+	voterSoloRunners.set(handle, Object.freeze({ canRun: runner.canRun, run: runner.run }));
+}
+
+/**
+ * Checks whether a genuine voter handle supports atomic 1-of-1 solo seal batching with `evidenceStore`.
+ * @param handle - Genuine voter handle.
+ * @param evidenceStore - Paired evidence store facet.
+ * @returns True only when the voter's store supports paired solo seal batching.
+ */
+export function canRunVoterSoloSealBatch(handle: object, evidenceStore: unknown): boolean {
+	return voterSoloRunners.get(handle)?.canRun(evidenceStore) === true;
+}
+
+/**
+ * Executes the atomic 1-of-1 solo seal batch through a genuine voter handle.
+ * @param handle - Genuine voter handle.
+ * @param request - Solo seal batch request.
+ * @returns Verified batch result or typed failure.
+ */
+export function runVoterSoloSealBatch(
+	handle: object,
+	request: VoterSoloSealBatchRequest
+): Promise<VoterSoloSealBatchResult> {
+	const runner = voterSoloRunners.get(handle);
+	if (runner === undefined) return Promise.resolve(Object.freeze({ ok: false as const, reason: "UNSUPPORTED" }));
+	return runner.run(request);
 }

@@ -80,6 +80,7 @@ export interface BrowserDurableLiveJournalStoreOptions {
 }
 
 import {
+	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
@@ -2892,27 +2893,28 @@ function createJournalStoreOver(
 		return closePromise;
 	};
 
-	const facade = Object.freeze({
+	const acquireNativeReadReservation = async (input: { readonly objectId: string }) => {
+		const blocked = unavailable();
+		if (blocked !== undefined) return Promise.reject(new Error(blocked.kind));
+		const objectId = captureNativeReadReservationInput(input);
+		if (objectId.length > 1024) return Promise.reject(new TypeError("malformed-input"));
+		const held = await readReservations.acquire({ objectId });
+		heldRetirementImage = undefined;
+		verifiedReplay = new WeakMap();
+		const transaction = nativeReadReservationTransaction(database);
+		return Object.freeze({check: () => held.check(), release: () => {
+			// Revoke reuse synchronously, before the native owner joins work.
+			if (heldRetirementImage?.transaction === transaction) heldRetirementImage = undefined;
+			if (transaction !== undefined) verifiedReplay.delete(transaction);
+			return held.release();
+		}});
+	};
+	const rawFacade = {
 		readClosedMembership,
 		recordClosedMembership,
 		readRetirementImage,
 		acquireRetirementControl,
-		acquireNativeReadReservation: async (input: { readonly objectId: string }) => {
-			const blocked = unavailable();
-			if (blocked !== undefined) return Promise.reject(new Error(blocked.kind));
-			const objectId = captureNativeReadReservationInput(input);
-			if (objectId.length > 1024) return Promise.reject(new TypeError("malformed-input"));
-			const held = await readReservations.acquire({ objectId });
-			heldRetirementImage = undefined;
-			verifiedReplay = new WeakMap();
-			const transaction = nativeReadReservationTransaction(database);
-			return Object.freeze({check: () => held.check(), release: () => {
-				// Revoke reuse synchronously, before the native owner joins work.
-				if (heldRetirementImage?.transaction === transaction) heldRetirementImage = undefined;
-				if (transaction !== undefined) verifiedReplay.delete(transaction);
-				return held.release();
-			}});
-		},
+		acquireNativeReadReservation,
 		appendAccepted,
 		appendAcceptedLocalBatch,
 		close,
@@ -2923,7 +2925,37 @@ function createJournalStoreOver(
 		readSignedAnchorEnvelope,
 		readiness,
 		readPage,
-	});
+	};
+	if (roomDatabaseName !== undefined) {
+		attachSharedRoomReadParticipant(rawFacade, database, "journal", {
+			originalAcquire: acquireNativeReadReservation,
+			validateAndPrepare: (objectId: string): void => {
+				const blocked = unavailable();
+				if (blocked !== undefined) throw new Error(blocked.kind);
+				if (objectId.length > 1024) throw new TypeError("malformed-input");
+			},
+			wrapHandle: (handle) => {
+				heldRetirementImage = undefined;
+				verifiedReplay = new WeakMap();
+				const transaction = nativeReadReservationTransaction(database);
+				return Object.freeze({
+					check: async () => {
+						const blocked = unavailable();
+						if (blocked !== undefined) throw new Error(blocked.kind);
+						await handle.check();
+						const after = unavailable();
+						if (after !== undefined) throw new Error(after.kind);
+					},
+					release: () => {
+						if (heldRetirementImage?.transaction === transaction) heldRetirementImage = undefined;
+						if (transaction !== undefined) verifiedReplay.delete(transaction);
+						return handle.release();
+					},
+				});
+			},
+		});
+	}
+	const facade = Object.freeze(rawFacade);
 	if (roomDatabaseName !== undefined)
 		roomJournalRetirement.set(facade, { databaseName: roomDatabaseName, acquire: acquireRetirementControlInSession });
 	return facade;

@@ -1,5 +1,5 @@
 import {
- consumeSealDetailRetirementIntent, consumeSealRoundChangeIntent, consumeSealVoteIntent,
+ consumeSealDetailRetirementIntent, consumeSealRoundChangeIntent, consumeSealSoloBatchIntent, consumeSealVoteIntent,
  mintSealStorePort, resolveSealVoterEnrollment, type SealStorePort,
 } from "@ts-drp/seal/internal/storage-port";
 import {type CreatorCloseEvidenceStore, mintCreatorCloseEvidenceStore} from "@ts-drp/seal/internal/creator-close-intent";
@@ -39,8 +39,20 @@ export async function openBrowserSealVoteStore(input: Readonly<{ databaseName: s
 	return buildBrowserSealVoteStore(await openInternalSealVoteStore({databaseName: input.databaseName}));
 }
 
-async function buildBrowserSealVoteStore(internal: InternalSealVoteStore) {
+async function buildBrowserSealVoteStore(internal: InternalSealVoteStore, pairedEvidenceStore?: unknown) {
 	const pending = await internal.readPending();
+	const soloBatchMethod =
+		pairedEvidenceStore !== undefined && internal.commitSoloSealBatch !== undefined
+			? {
+					commitSoloSealBatch: (batch: unknown) => {
+						const intent = consumeSealSoloBatchIntent(batch);
+						return intent === undefined
+							? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_SOLO_BATCH_INTENT", writes: 0 }))
+							: internal.commitSoloSealBatch!(intent);
+					},
+					isPairedEvidenceStore: (candidate: unknown) => candidate === pairedEvidenceStore,
+				}
+			: {};
 	const store = mintSealStorePort({
 		acquireSigningDependencyObservation: (input) => internal.acquireSigningDependencyObservation(input),
 		acquireSigningAdmission: async (enrollment) => {
@@ -63,6 +75,7 @@ async function buildBrowserSealVoteStore(internal: InternalSealVoteStore) {
 				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_ROUND_CHANGE_INTENT" }))
 				: internal.commitRoundChange(intent);
 		},
+		...soloBatchMethod,
 		commitVote: (vote: unknown) => {
 			const intent = consumeSealVoteIntent(vote);
 			return intent === undefined
@@ -199,8 +212,8 @@ export async function openBrowserSealSigningStore(input: Readonly<{databaseName:
 async function openSigningFacets(backend: Awaited<ReturnType<typeof openSigningBackend>>,
  input: Readonly<{databaseName: string}>) {
  try {
-  const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true));
   const evidence = await buildBrowserSealEvidenceStore(createInternalSealEvidenceStore(backend, true));
+  const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true), evidence.store);
   const {close: _voteClose, ...voteFacet} = vote, {close: _evidenceClose, ...evidenceFacet} = evidence;
   return Object.freeze({vote: Object.freeze(voteFacet), evidence: Object.freeze(evidenceFacet), close: () => backend.participant.close()});
  } catch (primary) {

@@ -40,9 +40,11 @@ import {
 	resolveCreatorCloseEvidenceStore,
 } from "./internal/creator-close-intent.js";
 import {
+	canRunVoterSoloSealBatch,
 	mintSealVoterEnrollment,
 	nativeSigningAdmissionFactory,
 	resolveSealStorePort,
+	runVoterSoloSealBatch,
 	type SigningDependencyObservation,
 	type SigningRetirementObservation,
 } from "./internal/seal-vote-intent.js";
@@ -1199,6 +1201,97 @@ async function runClose(
 		if (authority === null || voter === null) return failure("UNTRUSTED_CREATOR_ACTOR");
 
 		let record = state.evidenceRecord;
+		if (record === null && !state.stopRequested) {
+			const initialVoterStatus = voter.status();
+			const trustMaterial = resolveSealRecoveryTrust(state.currentTrust as CurrentAnchorTrust);
+			let isSoloOneOfOne = false;
+			if (trustMaterial !== undefined && trustMaterial.quorum === 1) {
+				try {
+					const members = decodeCanonical(trustMaterial.exactCanonicalSignerSetBytes);
+					isSoloOneOfOne =
+						Array.isArray(members) &&
+						members.length === 1 &&
+						plainRecord(members[0]) &&
+						members[0].signerId === signer.signerId;
+				} catch {
+					isSoloOneOfOne = false;
+				}
+			}
+			if (
+				isSoloOneOfOne &&
+				initialVoterStatus.revision === 0 &&
+				initialVoterStatus.enteredRound === 0 &&
+				canRunVoterSoloSealBatch(voter, state.evidenceStore)
+			) {
+				const batched = await runVoterSoloSealBatch(voter, {
+					buildQcBytes: q1QcBytes,
+					evidenceStore: state.evidenceStore,
+					exactCanonicalCutValueBytes: preparedClose.exactCanonicalCutValueBytes,
+					finalizeSuccessor: async ({ commitQcBytes: batchCommitQcBytes }) => {
+						const successor =
+							"promotion" in preparedClose
+								? prepareCreatorForwardPromotionSuccessor({
+										authority,
+										promotion: preparedClose.promotion,
+										exactCanonicalCommitQcBytes: batchCommitQcBytes,
+									})
+								: prepareCreatorSuccessor({
+										authority,
+										close: preparedClose.close,
+										exactCanonicalCommitQcBytes: batchCommitQcBytes,
+									});
+						if (!successor.ok) return failure(successor.reason);
+						const signingIdentity = resolveSealAuthorityIdentity(authority);
+						if (signingIdentity === undefined) return failure("UNTRUSTED_CREATOR_ACTOR");
+						bindCreatorAnchorSigningRequest(
+							successor.signingRequest,
+							nativeSigningAdmissionFactory(
+								state.voteStore,
+								mintSealVoterEnrollment({ ...signingIdentity, expectedIncarnation: state.storageIncarnation })
+							)
+						);
+						const signature = await signCreatorAnchorRequest({ request: successor.signingRequest, signer: state.signer! });
+						const completed = (promotion ? completeCreatorForwardPromotionSuccessor : completeCreatorSuccessor)({
+							detachedSignature: signature,
+							preparation: successor.preparation,
+						});
+						if (!completed.ok) return failure(completed.reason);
+						const verified = (promotion ? openCreatorForwardPromotionSuccessorTrust : openCreatorSuccessorTrust)({
+							currentTrust: state.currentTrust,
+							exactCanonicalCommitQcBytes: batchCommitQcBytes,
+							exactCanonicalCutValueBytes: preparedClose.exactCanonicalCutValueBytes,
+							exactCanonicalTrustStateRecordBytes: completed.exactCanonicalTrustStateRecordBytes,
+						});
+						if (!verified.ok) return failure(verified.reason);
+						return Object.freeze({ ok: true as const, trustBytes: completed.exactCanonicalTrustStateRecordBytes });
+					},
+					isStopped: () => state.stopRequested,
+					signerPublicKey: signer.publicKey,
+					valueDigest: preparedClose.valueDigest,
+				});
+				if (!batched.ok) {
+					if (batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" || batched.reason === "STORAGE_LOSS") {
+						state.terminalReason = batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason;
+					}
+					return failure(batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason);
+				}
+				state.evidenceRecord = copyCreatorCloseEvidenceRecord(batched.evidenceRecord);
+				state.phase = "finalized";
+				emit(state, "close_evidence_committed");
+				emit(state, "prepare_vote_committed");
+				emit(state, "prepare_qc_committed");
+				emit(state, "commit_vote_committed");
+				emit(state, "commit_qc_committed");
+				emit(state, "successor_completed");
+				return Object.freeze({
+					exactCanonicalCommitQcBytes: Uint8Array.from(batched.commitQcBytes),
+					exactCanonicalPrepareQcBytes: Uint8Array.from(batched.prepareQcBytes),
+					exactCanonicalTrustStateRecordBytes: Uint8Array.from(batched.trustBytes),
+					ok: true as const,
+					valueDigest: preparedClose.valueDigest,
+				});
+			}
+		}
 		if (record === null) {
 			record = Object.freeze({
 				anchor: identity.anchor,

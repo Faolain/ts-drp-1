@@ -321,7 +321,142 @@ class HeldReadView {
 	}
 }
 
+export const SHARED_ROOM_READ_RESERVATION_SYMBOL = Symbol.for(
+	"ts-drp.storage-browser.sharedRoomReadReservation"
+);
+
+export interface SharedRoomReadParticipant {
+	readonly databaseName: string;
+	readonly namespace: RoomNamespace;
+	readonly originalAcquire: unknown;
+	readonly acquireShared: typeof acquireSharedRoomReadReservation;
+	validateAndPrepare(objectId: string): void;
+	wrapHandle(handle: NativeReadReservation): NativeReadReservation;
+}
+
+/**
+ * Attaches non-enumerable room-DB shared-read metadata to a genuine room-mode browser facade.
+ * @param facade - Room-mode store facade object.
+ * @param database - Underlying room-mode IDBDatabase connection.
+ * @param namespace - Expected room namespace for this store.
+ * @param hooks - Owner-specific input validation, cache clearing, and handle wrapping.
+ */
+export function attachSharedRoomReadParticipant(
+	facade: object,
+	database: IDBDatabase,
+	namespace: RoomNamespace,
+	hooks: Readonly<{
+		originalAcquire: unknown;
+		validateAndPrepare(objectId: string): void;
+		wrapHandle(handle: NativeReadReservation): NativeReadReservation;
+	}>
+): void {
+	const databaseName = roomConnectionDatabaseName(database);
+	if (databaseName === undefined || roomConnectionNamespace(database) !== namespace) return;
+	const participant: SharedRoomReadParticipant = Object.freeze({
+		databaseName,
+		namespace,
+		originalAcquire: hooks.originalAcquire,
+		acquireShared: acquireSharedRoomReadReservation,
+		validateAndPrepare: hooks.validateAndPrepare,
+		wrapHandle: hooks.wrapHandle,
+	});
+	Object.defineProperty(facade, SHARED_ROOM_READ_RESERVATION_SYMBOL, {
+		configurable: false,
+		enumerable: false,
+		value: participant,
+		writable: false,
+	});
+}
+
 const roomOwnersByDatabase = new Map<string, Map<RoomNamespace, Set<NativeReadReservationOwner>>>();
+
+interface SharedRoomConnectionEntry {
+	database?: IDBDatabase;
+	opening?: Promise<IDBDatabase>;
+	readonly activeViews: Set<HeldReadView>;
+	closed: boolean;
+	closeWhenIdle: boolean;
+}
+
+const sharedRoomConnections = new Map<string, SharedRoomConnectionEntry>();
+
+function closeSharedConnectionEntry(databaseName: string, entry: SharedRoomConnectionEntry): void {
+	if (sharedRoomConnections.get(databaseName) === entry) sharedRoomConnections.delete(databaseName);
+	entry.closeWhenIdle = true;
+	if (!entry.closed && entry.database !== undefined && entry.activeViews.size === 0) {
+		entry.closed = true;
+		closeBrowserRoomConnection(entry.database);
+	}
+}
+
+async function acquireSharedRoomConnection(
+	databaseName: string
+): Promise<Readonly<{ database: IDBDatabase; entry: SharedRoomConnectionEntry }>> {
+	if (!roomOwnersByDatabase.has(databaseName)) {
+		const entry: SharedRoomConnectionEntry = {
+			activeViews: new Set(),
+			closed: false,
+			closeWhenIdle: true,
+		};
+		const database = await openBrowserRoomOwnerConnection(databaseName, "all", () => {
+			entry.closed = true;
+			for (const view of entry.activeViews) void view.release(true).catch(() => undefined);
+			if (entry.database !== undefined) closeBrowserRoomConnection(entry.database);
+		});
+		entry.database = database;
+		if (entry.closed) {
+			closeBrowserRoomConnection(database);
+			throw new Error("STORE_CLOSED");
+		}
+		return { database, entry };
+	}
+	for (;;) {
+		const existing = sharedRoomConnections.get(databaseName);
+		if (existing !== undefined && !existing.closed && !existing.closeWhenIdle) {
+			if (existing.database !== undefined) return { database: existing.database, entry: existing };
+			if (existing.opening !== undefined) {
+				const database = await existing.opening;
+				if (!existing.closed && !existing.closeWhenIdle && sharedRoomConnections.get(databaseName) === existing) {
+					return { database, entry: existing };
+				}
+				continue;
+			}
+		}
+		const entry: SharedRoomConnectionEntry = {
+			activeViews: new Set(),
+			closed: false,
+			closeWhenIdle: false,
+		};
+		sharedRoomConnections.set(databaseName, entry);
+		const opening = openBrowserRoomOwnerConnection(databaseName, "all", () => {
+			entry.closed = true;
+			if (sharedRoomConnections.get(databaseName) === entry) sharedRoomConnections.delete(databaseName);
+			for (const view of entry.activeViews) void view.release(true).catch(() => undefined);
+			if (entry.database !== undefined) closeBrowserRoomConnection(entry.database);
+		});
+		entry.opening = opening;
+		try {
+			const database = await opening;
+			entry.opening = undefined;
+			if (entry.closed) {
+				closeBrowserRoomConnection(database);
+				throw new Error("STORE_CLOSED");
+			}
+			entry.database = database;
+			if (entry.closeWhenIdle || !roomOwnersByDatabase.has(databaseName)) {
+				entry.closeWhenIdle = true;
+				if (sharedRoomConnections.get(databaseName) === entry) sharedRoomConnections.delete(databaseName);
+				return { database, entry };
+			}
+			return { database, entry };
+		} catch (error) {
+			entry.opening = undefined;
+			if (sharedRoomConnections.get(databaseName) === entry) sharedRoomConnections.delete(databaseName);
+			throw error;
+		}
+	}
+}
 
 function registerRoomOwner(database: IDBDatabase, owner: NativeReadReservationOwner): Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined {
 	const databaseName = roomConnectionDatabaseName(database);
@@ -351,7 +486,11 @@ function unregisterRoomOwner(
 	if (set === undefined) return;
 	set.delete(owner);
 	if (set.size === 0) byNamespace?.delete(registration.namespace);
-	if (byNamespace?.size === 0) roomOwnersByDatabase.delete(registration.databaseName);
+	if (byNamespace?.size === 0) {
+		roomOwnersByDatabase.delete(registration.databaseName);
+		const cached = sharedRoomConnections.get(registration.databaseName);
+		if (cached !== undefined) closeSharedConnectionEntry(registration.databaseName, cached);
+	}
 }
 
 export class NativeReadReservationOwner {
@@ -359,6 +498,7 @@ export class NativeReadReservationOwner {
 	readonly #roomRegistration: Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined;
 	#held?: HeldReadView;
 	#sharedView?: HeldReadView;
+	#sharedOnClose?: () => Promise<void>;
 	#reservingShared = false;
 	#closed = false;
 
@@ -384,16 +524,20 @@ export class NativeReadReservationOwner {
 	}
 
 	/** @internal Attaches a shared room-DB HeldReadView covering this owner's namespace. */
-	attachSharedView(view: HeldReadView): void {
+	attachSharedView(view: HeldReadView, onClose?: () => Promise<void>): void {
 		if (this.#closed) throw new Error("STORE_CLOSED");
 		if (this.#held !== undefined || this.#sharedView !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
 		this.#sharedView = view;
+		this.#sharedOnClose = onClose;
 		this.#reservingShared = false;
 	}
 
 	/** @internal Detaches a previously attached shared room-DB HeldReadView. */
 	detachSharedView(view: HeldReadView): void {
-		if (this.#sharedView === view) this.#sharedView = undefined;
+		if (this.#sharedView === view) {
+			this.#sharedView = undefined;
+			this.#sharedOnClose = undefined;
+		}
 	}
 
 	async acquire(input: unknown): Promise<NativeReadReservation> {
@@ -453,9 +597,18 @@ export class NativeReadReservationOwner {
 
 	close(): Promise<void> {
 		this.#closed = true;
+		const onSharedClose = this.#sharedOnClose;
 		this.#sharedView = undefined;
+		this.#sharedOnClose = undefined;
+		this.#reservingShared = false;
 		unregisterRoomOwner(this.#roomRegistration, this);
-		return this.#held === undefined ? Promise.resolve() : this.#release(this.#held, true);
+		const heldRelease = this.#held === undefined ? Promise.resolve() : this.#release(this.#held, true);
+		return onSharedClose === undefined
+			? heldRelease
+			: Promise.allSettled([heldRelease, onSharedClose()]).then((outcomes) => {
+					const rejected = outcomes.find((item): item is PromiseRejectedResult => item.status === "rejected");
+					if (rejected !== undefined) throw rejected.reason;
+				});
 	}
 }
 
@@ -503,19 +656,33 @@ export async function acquireSharedRoomReadReservation(
 		releaseReservedSlots();
 		throw error;
 	}
-	let closedByVersionChange = false;
 	let held: HeldReadView | undefined;
 	let database: IDBDatabase;
+	let connectionEntry: SharedRoomConnectionEntry | undefined;
 	try {
-		database = await openBrowserRoomOwnerConnection(input.databaseName, "all", () => {
-			closedByVersionChange = true;
-			void held?.release(true).catch(() => undefined);
-			closeBrowserRoomConnection(database);
-		});
+		const acquired = await acquireSharedRoomConnection(input.databaseName);
+		database = acquired.database;
+		connectionEntry = acquired.entry;
 	} catch (error) {
 		releaseReservedSlots();
 		throw error;
 	}
+	const releaseConnection = (): void => {
+		if (held !== undefined && connectionEntry !== undefined) {
+			connectionEntry.activeViews.delete(held);
+		}
+		if (connectionEntry === undefined) {
+			closeBrowserRoomConnection(database);
+			return;
+		}
+		if (
+			(connectionEntry.closeWhenIdle || !roomOwnersByDatabase.has(input.databaseName)) &&
+			connectionEntry.activeViews.size === 0 &&
+			!connectionEntry.closed
+		) {
+			closeSharedConnectionEntry(input.databaseName, connectionEntry);
+		}
+	};
 	const attachedByNamespace = new Map<RoomNamespace, NativeReadReservationOwner[]>();
 	const detachNamespace = (namespace: RoomNamespace): void => {
 		const list = attachedByNamespace.get(namespace);
@@ -527,43 +694,54 @@ export async function acquireSharedRoomReadReservation(
 		releaseReservedSlots();
 		for (const namespace of [...attachedByNamespace.keys()]) detachNamespace(namespace);
 	};
+	const activeNamespaces = new Set<RoomNamespace>(namespaces);
+	let viewReleaseTask: Promise<void> | undefined;
+	const releaseView = (abort = false): Promise<void> => {
+		detachAll();
+		activeNamespaces.clear();
+		const target = held;
+		if (target === undefined) {
+			releaseConnection();
+			return Promise.resolve();
+		}
+		return (viewReleaseTask ??= target.release(abort).finally(() => {
+			releaseConnection();
+		}));
+	};
 	try {
 		held = new HeldReadView(database, stores);
+		connectionEntry?.activeViews.add(held);
 		const byNamespace = roomOwnersByDatabase.get(input.databaseName);
 		for (const namespace of namespaces) {
 			const ownersForNamespace = byNamespace?.get(namespace);
 			if (ownersForNamespace === undefined) continue;
 			const attached: NativeReadReservationOwner[] = [];
 			attachedByNamespace.set(namespace, attached);
+			const onOwnerClose = (): Promise<void> => {
+				detachNamespace(namespace);
+				activeNamespaces.delete(namespace);
+				return activeNamespaces.size === 0 ? releaseView(true) : Promise.resolve();
+			};
 			for (const owner of ownersForNamespace) {
-				owner.attachSharedView(held);
+				owner.attachSharedView(held, onOwnerClose);
 				attached.push(owner);
 			}
 		}
 		await held.ready;
 		held.assertOpen();
-		if (closedByVersionChange) throw new Error("STORE_CLOSED");
+		if (connectionEntry?.closed === true) throw new Error("STORE_CLOSED");
 	} catch (primary) {
 		detachAll();
 		try {
 			await held?.release(true);
 		} catch (cleanup) {
-			closeBrowserRoomConnection(database);
+			releaseConnection();
 			throw new AggregateError([primary, cleanup], "shared room read reservation acquisition failed", { cause: primary });
 		}
-		closeBrowserRoomConnection(database);
+		releaseConnection();
 		throw primary;
 	}
 	const activeView = held;
-	const activeNamespaces = new Set<RoomNamespace>(namespaces);
-	let viewReleaseTask: Promise<void> | undefined;
-	const releaseView = (abort = false): Promise<void> => {
-		detachAll();
-		activeNamespaces.clear();
-		return (viewReleaseTask ??= activeView.release(abort).finally(() => {
-			closeBrowserRoomConnection(database);
-		}));
-	};
 	const handles = new Map<RoomNamespace, NativeReadReservation>();
 	for (const namespace of namespaces) {
 		let handleReleased = false;

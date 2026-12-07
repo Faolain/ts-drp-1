@@ -1273,8 +1273,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 					!safeNonnegative(existingState.enteredRound) ||
 					raw.round < existingState.enteredRound))
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
 		}
 		const existingCommittedValue =
@@ -1298,8 +1297,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				? existingState.finalizedCommitQC
 				: null;
 		if (existingFinal !== null) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
 		}
 		const existingHighestPrepare =
@@ -1308,8 +1306,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				: null;
 		if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
 			if (existingHighestPrepare.round > raw.round) {
-				abort(transaction);
-				await settleAbort(transaction);
+				await settleAborted(transaction, completion);
 				return Object.freeze({ ok: false as const, reason: "QC_ROLLBACK", writes: 0 });
 			}
 			if (
@@ -1319,14 +1316,12 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 						compareBytes(exactBytes(existingHighestPrepare.exactCanonicalQcBytes), exactPrepareQcBytes) !== 0) ||
 					typeof existingHighestPrepare.digest !== "string")
 			) {
-				abort(transaction);
-				await settleAbort(transaction);
+				await settleAborted(transaction, completion);
 				return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT", writes: 0 });
 			}
 		}
 		if (prepareSlotResult.value !== undefined || commitSlotResult.value !== undefined) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT", writes: 0 });
 		}
 		const existingEvidence = copiedEvidenceRecord(evidenceResult.value);
@@ -1343,8 +1338,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 						existingEvidence.valueDigest !== evidence.valueDigest ||
 						compareBytes(existingEvidence.exactCanonicalCutValueBytes, evidence.exactCanonicalCutValueBytes) !== 0)))
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT", writes: 0 });
 		}
 		const prepareOutboxRow: PendingVoteRow = {

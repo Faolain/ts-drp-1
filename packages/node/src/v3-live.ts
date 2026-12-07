@@ -219,6 +219,10 @@ import type {
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 
 import {
+	acquireCoalescedNativeReadReservations,
+	attachIssuanceSharedRoomHook,
+} from "./internal/shared-room-read-reservation.js";
+import {
 	bindCreatorLiveClose,
 	deriveCreatorAuthorSettlementFrontier,
 	releaseCreatorCloseHeaderCustody,
@@ -4358,7 +4362,37 @@ function resolveRecoveryCloseHold(
 		);
 		return task;
 	};
-	const lifetime: CreatorSnapshotRecoveryCloseLifetime = ObjectFreeze({
+	const enrollIssuanceReservation = async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
+		if (!available()) {
+			await reservation.release();
+			throw new TypeError("creator recovery close hold is unavailable");
+		}
+		let owned: NativeReadReservation;
+		try { owned = facts.ownIssuanceReservation?.(reservation) ?? reservation; }
+		catch (primary) {
+			try { await reservation.release(); }
+			catch (cleanup) { throw new AggregateError([primary, cleanup], "creator issuance custody acquisition cleanup failed", {cause: primary}); }
+			throw primary;
+		}
+		if (owned === reservation) return owned;
+		let releaseTask: Promise<void> | undefined;
+		const tracked: NativeReadReservation = ObjectFreeze({
+			check: function (this: NativeReadReservation): Promise<void> {
+				return this === tracked
+					? owned.check()
+					: Promise.reject(new TypeError("creator issuance custody is foreign"));
+			},
+			release: function (this: NativeReadReservation): Promise<void> {
+				if (this !== tracked) return Promise.reject(new TypeError("creator issuance custody is foreign"));
+				if (releaseTask !== undefined) return releaseTask;
+				releaseTask = owned.release().finally(() => issuanceChildren.delete(tracked));
+				return releaseTask;
+			},
+		});
+		issuanceChildren.add(tracked);
+		return tracked;
+	};
+	const lifetimeRaw: CreatorSnapshotRecoveryCloseLifetime = {
 		...(facts.replacementCustody === undefined && facts.releaseSourceDependencies === undefined
 			? {canDetachNativePreparation: true as const} : {}),
 		enrollCurrentJournalObservation: function (this: CreatorSnapshotRecoveryCloseLifetime,
@@ -4641,34 +4675,7 @@ function resolveRecoveryCloseHold(
 				const reservation = (await Reflect.apply(acquire, owner, [
 					{ objectId: facts.context.payload.trust.trust.objectId },
 				])) as NativeReadReservation;
-				if (!available()) {
-					await reservation.release();
-					throw new TypeError("creator recovery close hold is unavailable");
-				}
-				let owned: NativeReadReservation;
-				try { owned = facts.ownIssuanceReservation?.(reservation) ?? reservation; }
-				catch (primary) {
-					try { await reservation.release(); }
-					catch (cleanup) { throw new AggregateError([primary, cleanup], "creator issuance custody acquisition cleanup failed", {cause: primary}); }
-					throw primary;
-				}
-				if (owned === reservation) return owned;
-				let releaseTask: Promise<void> | undefined;
-				const tracked: NativeReadReservation = ObjectFreeze({
-					check: function (this: NativeReadReservation): Promise<void> {
-						return this === tracked
-							? owned.check()
-							: Promise.reject(new TypeError("creator issuance custody is foreign"));
-					},
-					release: function (this: NativeReadReservation): Promise<void> {
-						if (this !== tracked) return Promise.reject(new TypeError("creator issuance custody is foreign"));
-						if (releaseTask !== undefined) return releaseTask;
-						releaseTask = owned.release().finally(() => issuanceChildren.delete(tracked));
-						return releaseTask;
-					},
-				});
-				issuanceChildren.add(tracked);
-				return tracked;
+				return enrollIssuanceReservation(reservation);
 			});
 		},
 		completeRetirement: function (this: CreatorSnapshotRecoveryCloseLifetime, observation: object): Promise<void> {
@@ -4699,7 +4706,21 @@ function resolveRecoveryCloseHold(
 			});
 			return facts.releaseTask;
 		},
+	};
+	attachIssuanceSharedRoomHook(lifetimeRaw, {
+		issuanceStore: facts.context.issuanceStore,
+		objectId: facts.context.payload.trust.trust.objectId,
+		canEnroll: () => available(),
+		enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
+			if (!available()) {
+				try { await reservation.release(); }
+				catch (cleanup) { throw new AggregateError([new TypeError("creator recovery close hold is unavailable"), cleanup], "creator issuance custody acquisition cleanup failed"); }
+				throw new TypeError("creator recovery close hold is unavailable");
+			}
+			return admit(() => enrollIssuanceReservation(reservation));
+		},
 	});
+	const lifetime: CreatorSnapshotRecoveryCloseLifetime = ObjectFreeze(lifetimeRaw);
 	facts.lifetime = lifetime;
 	return lifetime;
 }
@@ -4981,7 +5002,7 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 		return dimensions;
 		
 	};
-	const lifetime: CreatorOrdinaryIssuanceRuntimeLifetime = ObjectFreeze({
+	const ordinaryLifetimeRaw: CreatorOrdinaryIssuanceRuntimeLifetime = {
 		captureReadinessPreparation: function (this: CreatorOrdinaryIssuanceRuntimeLifetime,
 			accounting: CreatorClosedRollbackProofAccounting) {
 			if (this !== lifetime) return Promise.reject(new TypeError("creator ordinary runtime lifetime is foreign"));
@@ -5574,7 +5595,41 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 			});
 			return facts.releaseTask;
 		},
+	};
+	attachIssuanceSharedRoomHook(ordinaryLifetimeRaw, {
+		issuanceStore: registration.issuanceStore,
+		objectId: trust.objectId,
+		canEnroll: () => !issuanceBorrowAdmitted && !facts.releasing && !facts.readPhaseEnded,
+		enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
+			const releaseOnReject = async (primary: unknown): Promise<never> => {
+				try { await reservation.release(); }
+				catch (cleanup) { throw new AggregateError([primary, cleanup], "creator ordinary issuer enrollment cleanup failed", { cause: primary }); }
+				throw primary;
+			};
+			if (issuanceBorrowAdmitted) {
+				return releaseOnReject(new TypeError("creator ordinary issuer read was already enrolled"));
+			}
+			try { facts.check(); } catch (primary) { return releaseOnReject(primary); }
+			issuanceBorrowAdmitted = true;
+			let enrolled = false;
+			try {
+				return await admit(async () => {
+					issuanceChild = ownNative(reservation, () => {
+						issuanceBorrowAvailable = false;
+						nativeIssuanceCurrent = undefined;
+						sourceLinkedApplicationCapture = undefined;
+					});
+					enrolled = true;
+					issuanceBorrowAvailable = true;
+					return issuanceChild;
+				});
+			} catch (primary) {
+				if (!enrolled) return releaseOnReject(primary);
+				throw primary;
+			}
+		},
 	});
+	const lifetime: CreatorOrdinaryIssuanceRuntimeLifetime = ObjectFreeze(ordinaryLifetimeRaw);
 	facts.lifetime = lifetime;
 	return lifetime;
 }
@@ -13178,16 +13233,29 @@ async function acquireCreatorDisplacedSourceDependencies(
 		}));
 	};
 	try {
-		for (const owner of [source.prepared.input.store, liveJournalStore, issuanceStore]) {
-			// The original target lifetime owns the same-object native issuance
-			// reservation and complete image once. Never reserve the same native
-			// owner twice or pretend its changing postimage is a foreign source.
-			if (owner === sharedIssuanceStore) continue;
+		const sourceOwners = [source.prepared.input.store, liveJournalStore, issuanceStore].filter(
+			(owner) => owner !== sharedIssuanceStore
+		);
+		const borrowedByIndex = new Map<number, NativeReadReservation>();
+		const unborrowedEntries: Array<{ key: string; owner: object; index: number }> = [];
+		for (const [index, owner] of sourceOwners.entries()) {
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("migration source exclusion is unsupported");
+			const borrowed = await ownedIssueCustody?.borrow(owner);
+			if (borrowed !== undefined) borrowedByIndex.set(index, borrowed);
+			else unborrowedEntries.push({ key: String(index), owner, index });
+		}
+		const coalescedSource = await acquireCoalescedNativeReadReservations(unborrowedEntries, objectId);
+		for (const [index, owner] of sourceOwners.entries()) {
+			const borrowed = borrowedByIndex.get(index);
 			const held =
-				(await ownedIssueCustody?.borrow(owner)) ??
-				((await ReflectApply(acquire, owner, [{ objectId }])) as NativeReadReservation);
+				borrowed ??
+				coalescedSource?.get(String(index)) ??
+				((await ReflectApply(
+					Reflect.get(owner, "acquireNativeReadReservation") as (input: { objectId: string }) => Promise<NativeReadReservation>,
+					owner,
+					[{ objectId }]
+				)) as NativeReadReservation);
 			reservations.push(held);
 			byOwner.set(owner, held);
 		}
@@ -18380,19 +18448,30 @@ async function acquireLocalReplacementCustody(
 	try {
 		if (externalSource !== undefined) {
 			const sourceObjectId = externalSource.prepared.provenance.objectId;
-			for (const owner of [
+			const extOwners = [
 				externalSource.prepared.input.store,
 				externalSource.liveJournalStore,
 				externalSource.issuanceStore,
-			]) {
+			];
+			for (const owner of extOwners) {
 				if (owner === undefined) throw new TypeError("replacement external native owner is unavailable");
 				const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 				if (typeof acquire !== "function") throw new TypeError("replacement external native custody is unsupported");
-				const reservation = (await ReflectApply(acquire, owner, [
-					{ objectId: sourceObjectId },
-				])) as NativeReadReservation;
+			}
+			const coalescedExt = await acquireCoalescedNativeReadReservations(
+				extOwners.map((owner, index) => ({ key: String(index), owner: owner! })),
+				sourceObjectId
+			);
+			for (const [index, owner] of extOwners.entries()) {
+				const reservation =
+					coalescedExt?.get(String(index)) ??
+					((await ReflectApply(
+						Reflect.get(owner!, "acquireNativeReadReservation") as (input: { objectId: string }) => Promise<NativeReadReservation>,
+						owner!,
+						[{ objectId: sourceObjectId }]
+					)) as NativeReadReservation);
 				reservations.push(reservation);
-				byOwner.set(owner, reservation);
+				byOwner.set(owner!, reservation);
 			}
 			const sourceFloor = externalSource.prepared.input.settlementFloor;
 			if (sourceFloor === undefined) throw new TypeError("replacement external floor is unavailable");
@@ -31027,19 +31106,37 @@ async function withCurrentRetainedRead<T>(
 	const reservations: NativeReadReservation[] = [];
 	let outcome: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>;
 	try {
-		for (const owner of [registration.payload.input.store, registration.liveJournalStore, registration.issuanceStore]) {
-			if (publicationAck && owner === registration.issuanceStore) continue;
+		const queryOwners = [
+			registration.payload.input.store,
+			registration.liveJournalStore,
+			registration.issuanceStore,
+		].filter((owner) => !(publicationAck && owner === registration.issuanceStore));
+		const queryBorrowed = new Map<number, NativeReadReservation>();
+		const queryUnborrowed: Array<{ key: string; owner: object }> = [];
+		for (const [index, owner] of queryOwners.entries()) {
 			if (!currentRegistration(registration)) throw new TypeError("v3 retained query owner is stale");
 			if (owner === registration.liveJournalStore && sealed !== undefined) {
 				const borrowed = await sealed.borrowJournalHeaderCustody();
 				if (borrowed !== undefined) {
-					reservations.push(borrowed);
+					queryBorrowed.set(index, borrowed);
 					continue;
 				}
 			}
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("v3 retained query native custody is unsupported");
-			reservations.push((await ReflectApply(acquire, owner, [{ objectId: scope.objectId }])) as NativeReadReservation);
+			queryUnborrowed.push({ key: String(index), owner });
+		}
+		const coalescedQuery = await acquireCoalescedNativeReadReservations(queryUnborrowed, scope.objectId);
+		for (const [index, owner] of queryOwners.entries()) {
+			const held =
+				queryBorrowed.get(index) ??
+				coalescedQuery?.get(String(index)) ??
+				((await ReflectApply(
+					Reflect.get(owner, "acquireNativeReadReservation") as (input: { objectId: string }) => Promise<NativeReadReservation>,
+					owner,
+					[{ objectId: scope.objectId }]
+				)) as NativeReadReservation);
+			reservations.push(held);
 		}
 		reservations.push(await floor.acquireNativeReadReservation({ scope: floorScope }));
 		let expectedHead = registration.payload.trust.head;

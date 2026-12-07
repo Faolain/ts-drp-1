@@ -59,6 +59,7 @@ import {
 
 import { applyBrowserBoundedAheReclamation, registerBrowserAheReclamationMaintenance } from "./ahe-reclamation.js";
 import {
+	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
@@ -227,6 +228,11 @@ class IdbAdapterLifecycle {
 		return this.readReservations.acquire(input);
 	}
 
+	public assertAvailableForSharedRead(): void {
+		if (this.connection === undefined || this.readReservations === undefined) throw new Error("STORE_CLOSED");
+		if (this.poisoned) throw new Error("STORE_POISONED");
+	}
+
 	public startOperation(): IDBDatabase | undefined {
 		const database = this.connection;
 		if (database === undefined) return undefined;
@@ -372,6 +378,31 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			this.#heldBoundedReadFacts = undefined;
 			return original.release();
 		}});
+	}
+
+	public attachRoomSharedReadParticipant(database: IDBDatabase): void {
+		attachSharedRoomReadParticipant(this, database, "ahe", {
+			originalAcquire: this.acquireNativeReadReservation,
+			validateAndPrepare: (objectId: string): void => {
+				if (!parseStorageObjectId(objectId).ok) throw new TypeError("INVALID_ARGUMENT");
+				this.lifecycle.assertAvailableForSharedRead();
+				this.#heldRetirementImage = undefined;
+				this.#heldBoundedReadFacts = undefined;
+			},
+			wrapHandle: (handle) =>
+				Object.freeze({
+					check: async () => {
+						this.lifecycle.assertAvailableForSharedRead();
+						await handle.check();
+						this.lifecycle.assertAvailableForSharedRead();
+					},
+					release: () => {
+						this.#heldRetirementImage = undefined;
+						this.#heldBoundedReadFacts = undefined;
+						return handle.release();
+					},
+				}),
+		});
 	}
 
 	private detachedHeldRetirementImage(image: HeldAheRetirementAdmissionImage): StoreResult<AheRetirementAdmissionImage> {
@@ -2125,6 +2156,7 @@ export async function createBrowserRoomAheDurableStore(
 	});
 	lifecycle.attach(database);
 	const store = new IdbAheDurableStore(lifecycle);
+	store.attachRoomSharedReadParticipant(database);
 	// The dispatch identity of the dedicated `${N}--ahe` database is kept for the room namespace.
 	registerBrowserAheReclamationMaintenance(store, lifecycle, `${databaseName}--ahe`);
 	roomAheStores.set(store, databaseName);
