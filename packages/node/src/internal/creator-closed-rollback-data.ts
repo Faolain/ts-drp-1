@@ -2,7 +2,22 @@ import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE, creatorSourceCustodyGeometry
 import type { CreatorAcquisitionAuthentication, CreatorCloseAuthenticationReplay } from "./creator-close-authentication-replay.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, scanCanonicalFieldSlices } from "@ts-drp/canonical/exact";
+
+const SNAPSHOT_PAYLOAD_BASE_META_KEYS = Object.freeze(["kind", "blueprintDigest"] as const);
+const SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS = Object.freeze(["application"] as const);
+const PREIMAGE_CAPACITY_META_KEYS = Object.freeze([
+	"kind",
+	"protocolMajor",
+	"objectId",
+	"epoch",
+	"anchor",
+	"author",
+	"authorSequence",
+	"logicalTime",
+	"dependencies",
+] as const);
+const PREIMAGE_CAPACITY_OP_SLICE_KEYS = Object.freeze(["operation"] as const);
 import { canonicalRecordResourceForSizing,
 	canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing, canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing, canonicalCarrierResourceForSizing, canonicalValueResourceForSizing,
@@ -1921,6 +1936,7 @@ function resolveOwnedRecoveryRoles(transfer: VerifiedCreatorSnapshotRecoveryRole
 interface SnapshotRetirementInventoryState {
 	readonly retired: ReadonlySet<string>;
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly factBytes?: Uint8Array;
 	readonly factCarriers: readonly Uint8Array[];
 }
@@ -4616,6 +4632,7 @@ interface CreatorOrdinaryIssuanceSourceFacts {
 	readonly ahe: CreatorIssuanceMaintenanceProof["ahe"];
 	readonly snapshot: CreatorIssuanceMaintenanceProof["snapshot"];
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly snapshotScopes: readonly SnapshotQuarantineScopeKey[];
 	readonly headerScopes: readonly LiveJournalScope[];
 	readonly anchorPreimages: readonly Readonly<{scope: LiveJournalScope; bytes: Uint8Array}>[];
@@ -5407,6 +5424,31 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(input: Readonly<{
 		const applicationSources = creatorOrdinaryIssuanceApplicationSources(sourceFacts);
 		if (applicationSources === undefined) return undefined;
 		for (const source of applicationSources) {
+			const scanned =
+				typeof scanCanonicalFieldSlices === "function" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_META_KEYS !== "undefined" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS !== "undefined"
+					? scanCanonicalFieldSlices(
+							source.exactCanonicalPayloadBytes,
+							SNAPSHOT_PAYLOAD_BASE_META_KEYS,
+							SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS
+						)
+					: undefined;
+			const appSlice = scanned?.slices.application;
+			if (
+				scanned !== undefined &&
+				scanned.exact &&
+				scanned.fields.kind === "drp-snapshot-payload" &&
+				scanned.fields.blueprintDigest === expected.blueprintDigest &&
+				appSlice !== undefined &&
+				appSlice.exact &&
+				appSlice.bytes.byteLength <= current.blueprint.maxApplicationStateBytes &&
+				appSlice.maxDepth <= current.blueprint.maxDepth &&
+				appSlice.items <= current.blueprint.maxItems
+			) {
+				exactCanonicalBaseStateBytes.push(appSlice.bytes);
+				continue;
+			}
 			const payload = record(source.exactCanonicalPayloadBytes);
 			if (payload.kind !== "drp-snapshot-payload" || payload.blueprintDigest !== expected.blueprintDigest ||
 				!Object.hasOwn(payload, "application")) return undefined;
@@ -6295,6 +6337,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 		head: detach(forward.reader.head), floor: detach(forward.wholeFloor!), floorImage: detach(capture.floorImage),
 		ahe: detach(capture.ahe), snapshot: detach(capture.snapshot),
 		inventoryBytes: closedRetirementBytes({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
+		inventoryValue: detach({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
 		snapshotScopes: Object.freeze(custody.snapshotInventory.scopes.map(row => Object.freeze({...row.scope}))),
 		headerScopes: Object.freeze(capture.protectedJournalHeaderScopes.map(scope => Object.freeze({...scope}))),
 		anchorPreimages: Object.freeze(anchorPreimages), snapshotMaterials, retiredClassifiedSnapshotScopes, material, maintenanceResourceFacts,
@@ -7143,18 +7186,37 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			if (candidate.head.kind !== "present" || !closedRetirementEqual(candidate.head, seed.head) ||
 				!closedRetirementEqual(candidate.generations, seed.generations) || candidate.blobs.length !== seed.blobs.length) return false;
 			// The original predicate (every blob equals SOME prior in canonical ref
-			// AND exact bytes), encoding each ref once rather than both refs per pair.
+			// AND exact bytes): index by ref digest when present and confirm with closedRetirementEqual
+			// (zero per-move ref encodes), falling back to encoded ref keys otherwise.
 			const priors = new Map<string, number[]>();
+			const useDigestKey = seed.blobs.every(
+				(prior) => typeof prior.ref.digest === "string" && typeof prior.ref.byteLength === "number"
+			) && candidate.blobs.every(
+				(blob) => typeof blob.ref.digest === "string" && typeof blob.ref.byteLength === "number"
+			);
 			for (const [index, prior] of seed.blobs.entries()) {
-				const key = String.fromCharCode(...closedRetirementBytes(prior.ref)), same = priors.get(key);
+				const key = useDigestKey
+					? `${prior.ref.digest}:${prior.ref.byteLength}`
+					: String.fromCharCode(...closedRetirementBytes(prior.ref));
+				const same = priors.get(key);
 				if (same === undefined) priors.set(key, [index]); else same.push(index);
 			}
 			// Each reader blob's exactly equal source blob, for the carried known-material charge (delta Q3).
 			const matched: number[] = [];
 			const blobs = candidate.blobs;
 			const proven = blobs.every(blob => {
-				const index = priors.get(String.fromCharCode(...closedRetirementBytes(blob.ref)))
-					?.find(prior => { const other = seed.blobs[prior]; return other !== undefined && compareBytes(blob.bytes, other.bytes) === 0; });
+				const key = useDigestKey
+					? `${blob.ref.digest}:${blob.ref.byteLength}`
+					: String.fromCharCode(...closedRetirementBytes(blob.ref));
+				const index = priors.get(key)
+					?.find(prior => {
+						const other = seed.blobs[prior];
+						return (
+							other !== undefined &&
+							compareBytes(blob.bytes, other.bytes) === 0 &&
+							(!useDigestKey || closedRetirementEqual(blob.ref, other.ref))
+						);
+					});
 				if (index !== undefined) matched.push(index);
 				return index !== undefined;
 			});
@@ -7218,7 +7280,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const inventory = await inventorySource;
 		if (!closedRetirementEqual(snapshot, seed.snapshot) || !closedRetirementEqual(ahe.value, seed.ahe) ||
 			!closedRetirementEqual(floorImage, seed.floorImage) ||
-			compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0) throw unavailable;
+			(seed.inventoryValue !== undefined
+				? !closedRetirementEqual({scopes: inventory.scopes, owner: inventory.owner}, seed.inventoryValue)
+				: compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0)) throw unavailable;
 		const nativeIssuance = await nativeIssuanceSource;
 		issuanceProbe = runtime.captureNativeIssuanceCurrentProbe?.(nativeIssuance);
 		const sameOrdinaryControl = (present: Readonly<{revision: number}> | null | undefined,
@@ -7582,7 +7646,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 					async () => {
 						const freshInventory = await snapshotCall(() => bindMethod<NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>>(
 							input.snapshotStore, "captureRecoveryRoleInventory")({objectId: input.objectId}, {signal: input.signal}));
-						requireLaw(compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0, "snapshot-not-ready");
+						requireLaw(
+							seed.inventoryValue !== undefined
+								? closedRetirementEqual({scopes: freshInventory.scopes, owner: freshInventory.owner}, seed.inventoryValue)
+								: compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0,
+							"snapshot-not-ready"
+						);
 					},
 				]);
 			}, signing!);
@@ -7844,7 +7913,7 @@ function closedJournalNativeControlCarriers(
 ): readonly Uint8Array[] {
 	if (value.control === null) {
 		requireLaw(value.exactCanonicalControlCarriers.length === 0, "chain-invalid");
-		return [closedRetirementBytes(null)];
+		return [Uint8Array.of(0)];
 	}
 	requireLaw(value.exactCanonicalControlCarriers.length >= 1 &&
 		value.exactCanonicalControlCarriers.length <= 2, "chain-invalid");
@@ -17094,6 +17163,54 @@ export function readCreatorOrdinaryPreimageCapacityForSizing(
 ): Readonly<{ canonicalPreimageByteLength: number; canonicalEpochVertexByteLength: number;
 	canonicalAuthorByteLength: number }> | undefined {
 	try {
+		const scanned =
+			typeof scanCanonicalFieldSlices === "function" &&
+			typeof PREIMAGE_CAPACITY_META_KEYS !== "undefined" &&
+			typeof PREIMAGE_CAPACITY_OP_SLICE_KEYS !== "undefined"
+				? scanCanonicalFieldSlices(
+						exactCanonicalUnsignedVertexBytes,
+						PREIMAGE_CAPACITY_META_KEYS,
+						PREIMAGE_CAPACITY_OP_SLICE_KEYS
+					)
+				: undefined;
+		const opSlice = scanned?.slices.operation;
+		if (
+			scanned !== undefined &&
+			scanned.exact &&
+			opSlice !== undefined &&
+			opSlice.exact &&
+			opSlice.bytes.byteLength >= 2 &&
+			opSlice.bytes[0] === 0x08 && // TAG.OBJECT (non-array plain object)
+			opSlice.bytes.byteLength <= 65_536 &&
+			opSlice.maxDepth <= 8 &&
+			opSlice.items <= 1_024 &&
+			Object.keys(scanned.fields).length === PREIMAGE_CAPACITY_META_KEYS.length &&
+			scanned.fields.kind === "drp-vertex" &&
+			scanned.fields.protocolMajor === 3 &&
+			typeof scanned.fields.objectId === "string" &&
+			/^[A-Za-z0-9._:-]{1,256}$/u.test(scanned.fields.objectId) &&
+			typeof scanned.fields.author === "string" &&
+			/^[0-9a-f]{64}$/u.test(scanned.fields.author) &&
+			typeof scanned.fields.anchor === "string" &&
+			/^[0-9a-f]{64}$/u.test(scanned.fields.anchor) &&
+			[scanned.fields.epoch, scanned.fields.authorSequence, scanned.fields.logicalTime].every(
+				(value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+			) &&
+			(scanned.fields.logicalTime as number) >= 1 &&
+			Array.isArray(scanned.fields.dependencies) &&
+			scanned.fields.dependencies.length <= 16 &&
+			scanned.fields.dependencies.every((value) => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value))
+		) {
+			// Ensure no unexpected top-level keys beyond the exact 10 schema fields (9 meta + operation).
+			if (exactCanonicalUnsignedVertexBytes[0] === 0x08 && exactCanonicalUnsignedVertexBytes[1] === 10) {
+				return creatorOrdinaryPreimageResourceGeometryForSizing({
+					objectId: scanned.fields.objectId,
+					author: scanned.fields.author,
+					anchor: scanned.fields.anchor,
+					canonicalOperationByteLength: opSlice.bytes.byteLength,
+				});
+			}
+		}
 		const vertex = canonicalCreatorDataRecord(exactCanonicalUnsignedVertexBytes);
 		const keys = ["kind", "protocolMajor", "objectId", "epoch", "anchor", "author",
 			"authorSequence", "logicalTime", "dependencies", "operation"];

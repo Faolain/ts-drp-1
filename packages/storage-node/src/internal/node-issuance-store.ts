@@ -4198,7 +4198,7 @@ class NodeIssuanceImplementation {
 					);
 					enterDmlChanges += bumpRetirement(database, detached.objectId);
 				} else {
-					enteredPendingBytes = encodeCanonical(ownedPending).byteLength;
+					enteredPendingBytes = canonicalWidth(ownedPending);
 				}
 				const enteredLineage: NativeLineage = { ...prior, pendingUnsigned: ownedPending };
 				if (provedRows !== undefined)

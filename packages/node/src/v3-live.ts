@@ -1,7 +1,15 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import {
+	canonicalValuesEqual,
+	canonicalWidth,
+	decodeCanonicalExactness,
+	encodeCanonicalFragment,
+	getCanonicalEncodedFragmentBytes,
+	scanCanonicalFields,
+} from "@ts-drp/canonical/exact";
+import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
@@ -1539,8 +1547,10 @@ function exactCanonicalBootstrapOperationBytes(value: unknown): Uint8Array | und
 	try {
 		const bytes = copyDetachedBytes(value);
 		if (bytes === undefined || bytes.byteLength === 0) return undefined;
-		const operation = decodeCanonical(bytes, APPLICATION_BATCH_LIMITS);
+		const decoded = decodeCanonicalExactness(bytes, APPLICATION_BATCH_LIMITS);
+		const operation = decoded.value;
 		if (!isObject(operation) || ArrayIsArray(operation)) return undefined;
+		if (decoded.exact) return bytes;
 		return sameBytes(encodeCanonical(operation, APPLICATION_BATCH_LIMITS), bytes) ? bytes : undefined;
 	} catch {
 		return undefined;
@@ -2177,13 +2187,25 @@ function retainedCloseSignedCurrentAdmission(authenticated: AuthenticatedRecover
 		signingKey = fact.key, format = fact.format, domain = fact.domain, suite = fact.suite;
 	const owned = authenticatedRecoveryVertex(fact.admitted, fact.preimage.byteLength);
 	if (owned === undefined) return undefined;
-	const originalVertexBytes = encodeCanonical(owned.vertex);
-	if (!sameBytes(originalVertexBytes, encodeCanonical(authenticated.vertex))) return undefined;
+	if (!canonicalValuesEqual(owned.vertex, authenticated.vertex)) return undefined;
 	// Bind the SAME accepted owner's existing private byte buffer, not a later
 	// equal-looking effect/graph. Every outward delivery of these bytes copies.
 	const applicationEffect = identity?.applicationEffect;
-	const derivativeEffect = applicationEffect?.vertex === authenticated.vertex &&
-		sameBytes(applicationEffect.exactCanonicalEpochVertexBytes, originalVertexBytes) ? applicationEffect : undefined;
+	let derivativeEffect: CloseVertexIdentity["applicationEffect"];
+	if (applicationEffect?.vertex === authenticated.vertex) {
+		if (typeof decodeCanonicalExactness === "function") {
+			const decoded = decodeCanonicalExactness(applicationEffect.exactCanonicalEpochVertexBytes);
+			if (
+				decoded.exact
+					? canonicalValuesEqual(decoded.value, owned.vertex)
+					: sameBytes(applicationEffect.exactCanonicalEpochVertexBytes, encodeCanonical(owned.vertex))
+			) {
+				derivativeEffect = applicationEffect;
+			}
+		} else if (sameBytes(applicationEffect.exactCanonicalEpochVertexBytes, encodeCanonical(owned.vertex))) {
+			derivativeEffect = applicationEffect;
+		}
+	}
 	// The fact owns detached verifier inputs, not a proof/book/native child. Its
 	// retention is bounded by the existing epoch bytes/vertices and closeAuthors
 	// lifecycle. Snapshot/reclamation copies deliberately omit this matcher.
@@ -2682,8 +2704,12 @@ async function prepareExistingCreatorGeneration(
 			preparedBlueprintAdmission: admission,
 		});
 		if (!runtimeMatches(runtime, catalog)) return undefined;
-		const projection = decodeCanonical(generation.exactCanonicalProjectionBytes);
-		if (!isObject(projection) || !sameBytes(encodeCanonical(projection), generation.exactCanonicalProjectionBytes)) {
+		const decodedProjection = decodeCanonicalExactness(generation.exactCanonicalProjectionBytes);
+		const projection = decodedProjection.value;
+		if (
+			!isObject(projection) ||
+			(!decodedProjection.exact && !sameBytes(encodeCanonical(projection), generation.exactCanonicalProjectionBytes))
+		) {
 			return undefined;
 		}
 		const byteCharge = typedArrayByteLength(generation.exactCanonicalAnchorPreimageBytes);
@@ -3856,7 +3882,16 @@ function advanceCreatorOrdinaryPreparedAdmission(registration: V3PlaneRegistrati
 	if (!creatorOrdinaryPreparedVerticesCurrent(registration, previous.vertices))
 		throw new TypeError("ordinary accepted prefix was changed");
 	const vertex = captureCreatorOrdinaryPreparedVertex(registration, row.digest);
-	if (vertex.identity === undefined || vertex.identity.sourceAuthorized || !sameBytes(encodeCanonical(vertex.vertex), row.exactCanonicalVertexBytes))
+	let matchesVertex: boolean;
+	if (typeof decodeCanonicalExactness === "function" && typeof canonicalValuesEqual === "function") {
+		const decoded = decodeCanonicalExactness(row.exactCanonicalVertexBytes);
+		matchesVertex = decoded.exact
+			? canonicalValuesEqual(vertex.vertex, decoded.value)
+			: sameBytes(encodeCanonical(vertex.vertex), row.exactCanonicalVertexBytes);
+	} else {
+		matchesVertex = sameBytes(encodeCanonical(vertex.vertex), row.exactCanonicalVertexBytes);
+	}
+	if (vertex.identity === undefined || vertex.identity.sourceAuthorized || !matchesVertex)
 		throw new TypeError("ordinary accepted derivative differs");
 	const captured = ObjectFreeze({...row, exactCanonicalPreimageBytes: new Uint8ArrayConstructor(row.exactCanonicalPreimageBytes),
 		detachedSignature: new Uint8ArrayConstructor(row.detachedSignature),
@@ -4909,7 +4944,10 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 			candidate: ObjectFreeze({exactCanonicalUnsignedVertexBytes: new Uint8ArrayConstructor(candidate.bytes),
 				exactCanonicalEpochVertexBytes: encodeCanonical({anchor: unsigned.anchor, dependencies: unsigned.dependencies,
 					epoch: unsigned.epoch, hash: digest, kind: "drp-vertex", objectId: unsigned.objectId, operation}),
-				exactCanonicalOperationBytes: encodeCanonical(operation, APPLICATION_BATCH_LIMITS), digest,
+				exactCanonicalOperationBytes:
+					(typeof getCanonicalEncodedFragmentBytes === "function"
+						? getCanonicalEncodedFragmentBytes(operation, APPLICATION_BATCH_LIMITS)
+						: undefined) ?? encodeCanonical(operation, APPLICATION_BATCH_LIMITS), digest,
 				author: candidate.scope.author, authorSequence: candidate.sequence, logicalTime: unsigned.logicalTime,
 				dependencies: ObjectFreeze([...unsigned.dependencies] as string[]), operationCount: batch?.length ?? 1,
 				...(typeof action === "string" ? {action} : {}), control}),
@@ -5948,8 +5986,12 @@ function d109dReceiptSnapshot(
 
 function d109dProjectionManifestDigest(registration: V3PlaneRegistration): string | undefined {
 	try {
-		const projection = decodeCanonical(registration.payload.exactProjectionBytes);
-		if (!isObject(projection) || !sameBytes(encodeCanonical(projection), registration.payload.exactProjectionBytes)) {
+		const decoded = decodeCanonicalExactness(registration.payload.exactProjectionBytes);
+		const projection = decoded.value;
+		if (
+			!isObject(projection) ||
+			(!decoded.exact && !sameBytes(encodeCanonical(projection), registration.payload.exactProjectionBytes))
+		) {
 			return undefined;
 		}
 		const digest = Reflect.get(projection, "snapshotManifestDigest");
@@ -7678,7 +7720,7 @@ function authorizeCreatorSettlementSelection(
 						!sameCreatorRoomHead(image.state.stable, registration.payload.trust.trust)
 					)
 						throw new TypeError("creator selection whole-floor is stale");
-					custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
+					custody = await acquireLocalReplacementCustody(registration, { image });
 					let signature: Uint8Array | undefined;
 					await withActiveRebaseDependencies(
 						registration,
@@ -8900,6 +8942,19 @@ async function handleV3Ingress(
 	evidence: VerifiedV3IngressEvidence,
 	signedAdmission?: RetainedCloseSignedAdmission
 ): Promise<boolean> {
+	const closeDecodeScope = openCanonicalDecodeScope();
+	try {
+		return await handleV3IngressScoped(registration, evidence, signedAdmission);
+	} finally {
+		closeDecodeScope();
+	}
+}
+
+async function handleV3IngressScoped(
+	registration: V3PlaneRegistration,
+	evidence: VerifiedV3IngressEvidence,
+	signedAdmission?: RetainedCloseSignedAdmission
+): Promise<boolean> {
 	// SB7: in a sequence-block room, a verified own-authored row already durably adopted in the
 	// issuance store is admitted into the live journal as `local-issued` (exact bytes, never re-signed).
 	if (
@@ -8949,7 +9004,7 @@ async function handleV3Ingress(
 			if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, registration.payload.trust.trust))
 				throw new TypeError("received append whole-floor is stale");
 			custody = await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.custody", "wait", "replacement-custody", () =>
-				acquireLocalReplacementCustody(registration, encodeCanonical(image)));
+				acquireLocalReplacementCustody(registration, { image }));
 			const heldCustody = custody;
 			return await moveTraced(traceLocalPeer(registration), () => [evidence.authenticated.digest], "live.ingress.with-source", "cpu", undefined, () =>
 				handleV3IngressWithSource(registration, evidence, false, heldCustody, signedAdmission));
@@ -8981,7 +9036,7 @@ async function handleV3Ingress(
 		});
 		if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, registration.payload.trust.trust))
 			throw new TypeError("remote replacement whole-floor is stale");
-		custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
+		custody = await acquireLocalReplacementCustody(registration, { image });
 		await withActiveRebaseDependencies(
 			registration,
 			undefined,
@@ -9403,11 +9458,13 @@ async function authenticateV3Ingress(
 		preimage?: Uint8Array;
 		outcome?: string;
 	};
+	let closeIngressDecodeScope: (() => void) | undefined;
 	try {
 		// The existing FIFO owns only captured input here. Start the native and
 		// admission work in a foreground host turn (never inheriting an ambient
 		// background lane), then recheck the original live owner.
 		await yieldToHost("foreground");
+		closeIngressDecodeScope = typeof openCanonicalDecodeScope === "function" ? openCanonicalDecodeScope() : undefined;
 		if (traced !== undefined) {
 			traced.yielded = moveTraceOpen();
 			tracedIngressRefusal = undefined;
@@ -9464,8 +9521,11 @@ async function authenticateV3Ingress(
 		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm() && signature.byteLength === 64) {
 			try {
-				const decoded = decodeCanonical(receivedCanonicalPreimageBytes);
-				const author = isObject(decoded) ? Reflect.get(decoded, "author") : undefined;
+				const scanned =
+					typeof scanCanonicalFields === "function"
+						? scanCanonicalFields(receivedCanonicalPreimageBytes, ["author"], { earlyExit: true })
+						: decodeCanonical(receivedCanonicalPreimageBytes);
+				const author = isObject(scanned) ? Reflect.get(scanned, "author") : undefined;
 				const resolved = typeof author === "string" ? resolveV3AuthorizedAuthor(registration.authorization, author) : undefined;
 				if (resolved !== undefined) {
 					await prewarmEd25519Verify(signature, preimageDigestBytes, resolved.bytes);
@@ -9560,6 +9620,7 @@ async function authenticateV3Ingress(
 	} catch {
 		ingressFailureLog("envelope-rejected");
 	} finally {
+		closeIngressDecodeScope?.();
 		// A refused row has no authenticated digest: hash its preimage (one extra hash, tracing only).
 		if (traced !== undefined && traced.digest === undefined && traced.preimage !== undefined)
 			traced.digest = lowerHexDigest(hashDomain(V3_VERTEX_DOMAIN, traced.preimage));
@@ -16250,10 +16311,10 @@ function previewCreatorOrdinarySuccessorSettlement(input: Readonly<{
 			observer({kind: "successor-settlement-preview", author: scope.author, successorEpoch: epoch + 1,
 				fenceLogicalTime: readout.fenceLogicalTime});
 	} catch { /* Observation cannot alter the preview. */ }
-	const planBytes = encodeCanonical(readout.plan);
+	const expectedPlan = canonicalValuesEqual(readout.plan, plan) ? plan : readout.plan;
 	return ObjectFreeze({plan, checkPreview: () => {
 		const current = preview(previewInput);
-		return sameBytes(encodeCanonical(current.plan), planBytes) &&
+		return canonicalValuesEqual(current.plan, expectedPlan) &&
 			NumberIsSafeInteger(current.fenceLogicalTime) && current.fenceLogicalTime >= lastTime + 2;
 	}});
 }
@@ -16611,7 +16672,7 @@ function authenticatedRecoveryVertex(
 ): AuthenticatedRecoveryVertex | undefined {
 	const digest = lowerHexDigest(admitted.digest);
 	if (digest === undefined) return undefined;
-	const vertex: EpochVertex = ObjectFreeze(creatorAuthenticatedEpochVertexFields({
+	const fields = creatorAuthenticatedEpochVertexFields({
 		anchor: admitted.anchor,
 		dependencies: admitted.dependencies,
 		epoch: admitted.epoch,
@@ -16619,7 +16680,9 @@ function authenticatedRecoveryVertex(
 		kind: admitted.kind,
 		objectId: admitted.objectId,
 		operation: admitted.operation as NonNullable<EpochVertex["operation"]>,
-	}));
+	});
+	ObjectFreeze(fields.dependencies);
+	const vertex: EpochVertex = ObjectFreeze(fields);
 	if (admitted.settlementSource !== undefined) settlementSourceByVertex.set(vertex, admitted.settlementSource);
 	return ObjectFreeze({
 		admitted,
@@ -18260,8 +18323,31 @@ interface LocalReplacementCustody {
 
 async function acquireLocalReplacementCustody(
 	registration: V3PlaneRegistration,
-	expectedFloorBytes: Uint8Array
+	expectedFloor: Uint8Array | Readonly<{ image: unknown }>
 ): Promise<LocalReplacementCustody> {
+	let expectedFloorBytes: Uint8Array | undefined;
+	let expectedFloorImage: unknown;
+	let hasExpectedFloorImage = false;
+	if (expectedFloor instanceof Uint8ArrayConstructor) {
+		expectedFloorBytes = expectedFloor;
+		try {
+			const decoded = decodeCanonicalExactness(expectedFloor);
+			if (decoded.exact) {
+				expectedFloorImage = decoded.value;
+				hasExpectedFloorImage = true;
+			}
+		} catch {
+			// Fall back to exact byte comparison below.
+		}
+	} else {
+		canonicalWidth(expectedFloor.image);
+		try {
+			expectedFloorImage = copyCanonicalForAdmittedView(expectedFloor.image, true);
+			hasExpectedFloorImage = true;
+		} catch {
+			expectedFloorBytes = encodeCanonical(expectedFloor.image);
+		}
+	}
 	const floor = registration.payload.input.settlementFloor;
 	if (floor === undefined) throw new TypeError("replacement whole-floor owner is unavailable");
 	const objectId = registration.payload.provenance.objectId;
@@ -18277,6 +18363,8 @@ async function acquireLocalReplacementCustody(
 	const externalSource =
 		registration.displacedSource?.prepared.provenance.objectId !== objectId ? registration.displacedSource : undefined;
 	let externalFloorBytes: Uint8Array | undefined;
+	let externalFloorImage: unknown;
+	let hasExternalFloorImage = false;
 	const release = async (): Promise<void> => {
 		if (released) return;
 		released = true;
@@ -18312,7 +18400,14 @@ async function acquireLocalReplacementCustody(
 			const reservation = await sourceFloor.acquireNativeReadReservation({ scope });
 			reservations.push(reservation);
 			byOwner.set(sourceFloor, reservation);
-			externalFloorBytes = encodeCanonical(await sourceFloor.readRetirementImage({ scope }));
+			const initialExternalFloor = await sourceFloor.readRetirementImage({ scope });
+			canonicalWidth(initialExternalFloor);
+			try {
+				externalFloorImage = copyCanonicalForAdmittedView(initialExternalFloor, true);
+				hasExternalFloorImage = true;
+			} catch {
+				externalFloorBytes = encodeCanonical(initialExternalFloor);
+			}
 		}
 		for (const owner of [registration.payload.input.store, registration.liveJournalStore]) {
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
@@ -18343,8 +18438,7 @@ async function acquireLocalReplacementCustody(
 			await journalReservation?.check();
 			if (externalSource !== undefined) {
 				const sourceFloorOwner = externalSource.prepared.input.settlementFloor;
-				const expectedExternalFloorBytes = externalFloorBytes;
-				if (sourceFloorOwner === undefined || expectedExternalFloorBytes === undefined)
+				if (sourceFloorOwner === undefined || (!hasExternalFloorImage && externalFloorBytes === undefined))
 					throw new TypeError("replacement external floor is unavailable");
 				const sourceObjectId = parseStorageObjectId(externalSource.prepared.provenance.objectId);
 				if (!sourceObjectId.ok) throw new TypeError("replacement external source is invalid");
@@ -18359,12 +18453,18 @@ async function acquireLocalReplacementCustody(
 					!head.ok ||
 					head.value.kind !== "present" ||
 					!sameHead(head.value, externalSource.prepared.trust.head) ||
-					!sameBytes(encodeCanonical(sourceFloor), expectedExternalFloorBytes)
+					(hasExternalFloorImage
+						? !canonicalValuesEqual(sourceFloor, externalFloorImage)
+						: !sameBytes(encodeCanonical(sourceFloor), externalFloorBytes!))
 				)
 					throw new TypeError("replacement external source currency changed");
 			}
 			const image = await floor.readRetirementImage({ scope: floorScope });
-			if (!sameBytes(encodeCanonical(image), expectedFloorBytes))
+			if (
+				hasExpectedFloorImage
+					? !canonicalValuesEqual(image, expectedFloorImage)
+					: !sameBytes(encodeCanonical(image), expectedFloorBytes!)
+			)
 				throw new TypeError("replacement whole-floor image is stale");
 		};
 		await check();
@@ -18519,10 +18619,30 @@ function detachedCanonicalOperation(
 	custody?: InputCaptureCustody
 ): Readonly<Record<string, unknown>> | undefined {
 	try {
-		const bytes = encodeCanonical(value, custody === undefined ? {} : { maxBytes: custody.remainingBytes() });
-		const cloned = decodeCanonical(bytes);
+		const limits = custody === undefined ? undefined : { maxBytes: custody.remainingBytes() };
+		const existingBytes = getCanonicalEncodedFragmentBytes(value, limits);
+		if (
+			existingBytes !== undefined &&
+			isObject(value) &&
+			!ArrayIsArray(value) &&
+			ObjectGetPrototypeOf(value) === ObjectPrototype
+		) {
+			custody?.chargeBytes(existingBytes.byteLength);
+			return value as Readonly<Record<string, unknown>>;
+		}
+		const fragment = encodeCanonicalFragment(value, limits, { plainPrototype: true });
+		if (
+			getCanonicalEncodedFragmentBytes(fragment.value, limits) !== undefined &&
+			isObject(fragment.value) &&
+			!ArrayIsArray(fragment.value) &&
+			ObjectGetPrototypeOf(fragment.value) === ObjectPrototype
+		) {
+			custody?.chargeBytes(fragment.bytes.byteLength);
+			return fragment.value as Readonly<Record<string, unknown>>;
+		}
+		const cloned = decodeCanonical(fragment.bytes);
 		if (!isObject(cloned) || ArrayIsArray(cloned) || ObjectGetPrototypeOf(cloned) !== null) return undefined;
-		custody?.chargeBytes(bytes.byteLength);
+		custody?.chargeBytes(fragment.bytes.byteLength);
 		return ObjectFreeze({ ...(cloned as Record<string, unknown>) });
 	} catch (error) {
 		if (error instanceof InputCaptureCapacityError) throw error;
@@ -19378,6 +19498,33 @@ async function issueOneVertex(
 	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>,
 	finishingSuffix?: CreatorOrdinaryIssuanceSuffixForSizing
 ): Promise<InternalLocalIssueResult> {
+	const closeDecodeScope = openCanonicalDecodeScope();
+	try {
+		return await issueOneVertexScoped(
+			registration,
+			input,
+			dependencies,
+			logicalTime,
+			operation,
+			requireTerminalAuthorization,
+			planEffect,
+			finishingSuffix
+		);
+	} finally {
+		closeDecodeScope();
+	}
+}
+
+async function issueOneVertexScoped(
+	registration: V3PlaneRegistration,
+	input: CapturedLocalIssueInput,
+	dependencies: readonly string[],
+	logicalTime: number,
+	operation: Readonly<Record<string, unknown>>,
+	requireTerminalAuthorization = false,
+	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>,
+	finishingSuffix?: CreatorOrdinaryIssuanceSuffixForSizing
+): Promise<InternalLocalIssueResult> {
 	if (registration.receiveOnly) return localIssueFailure("authorization-rejected", "v3 plane is receive-only");
 	if (!currentRegistration(registration)) return localIssueFailure("not-active", "v3 plane is not active");
 	if (registration.operationAdmissionHalted) {
@@ -19443,8 +19590,8 @@ async function issueOneVertex(
 	const stateBoundAdmits = (bytes: Uint8Array, author: string): boolean => {
 		// The pre-signing check already judged these exact bytes; judge each candidate once.
 		if (controlOperation || (stateBoundAdmitted !== undefined && sameBytes(stateBoundAdmitted, bytes))) return true;
-		const unsigned = decodeCanonical(bytes);
-		const unsignedDependencies = ownDataValue(unsigned, "dependencies");
+		const scanned = scanCanonicalFields(bytes, ["dependencies"], { earlyExit: true });
+		const unsignedDependencies = scanned === undefined ? undefined : ownDataValue(scanned, "dependencies");
 		const admitted = applicationStateAdmits(registration, {
 			digest: bytesToLowerHex(hashDomain("ts-drp/vertex/v3", bytes)),
 			author,
@@ -31769,7 +31916,7 @@ async function abandonCreatorUnresolvedSource(registration: V3PlaneRegistration,
 		pinnedGenesisAnchorDigest: payload.input.pinnedGenesisAnchorDigest}});
 	if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, payload.trust.trust) || !isDigestHex(image.imageDigest))
 		throw new TypeError("creator source abandonment whole-floor is stale");
-	const custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
+	const custody = await acquireLocalReplacementCustody(registration, { image });
 	own(custody);
 	await custody.check();
 	const bytes = encodeCanonical(creatorSourceExpiryFields({objectId: scope.objectId,
@@ -32037,7 +32184,7 @@ async function resolveCreatorRetainedSourcesFromFrontier(registration: V3PlaneRe
 		pinnedGenesisAnchorDigest: payload.input.pinnedGenesisAnchorDigest}});
 	if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, payload.trust.trust) || !isDigestHex(image.imageDigest))
 		throw new TypeError("creator source frontier resolution whole-floor is stale");
-	const custody = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
+	const custody = await acquireLocalReplacementCustody(registration, { image });
 	own(custody);
 	await custody.check();
 	const receipts = pending.map(row => {
@@ -32374,7 +32521,7 @@ async function resolveCreatorReplacedSources(registration: V3PlaneRegistration, 
 			pinnedGenesisAnchorDigest: payload.input.pinnedGenesisAnchorDigest}});
 		if (image.state.pending !== null || !sameCreatorRoomHead(image.state.stable, payload.trust.trust) || !isDigestHex(image.imageDigest))
 			throw new TypeError("creator replaced source resolution whole-floor is stale");
-		const owned = await acquireLocalReplacementCustody(registration, encodeCanonical(image));
+		const owned = await acquireLocalReplacementCustody(registration, { image });
 		custody = owned;
 		own(owned);
 		await owned.check();

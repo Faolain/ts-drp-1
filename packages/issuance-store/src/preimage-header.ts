@@ -1,6 +1,15 @@
-import { decodeCanonical } from "@ts-drp/canonical";
+import { scanCanonicalFields } from "@ts-drp/canonical/exact";
 
 import { IssuanceVerifiedOnceBytes } from "./verified-once.js";
+
+const PREIMAGE_HEADER_KEYS = Object.freeze([
+	"kind",
+	"protocolMajor",
+	"epoch",
+	"authorSequence",
+	"author",
+	"objectId",
+] as const);
 
 /** The scalar fields that durable issuance reads from a decoded preimage record. */
 export interface DurablePreimageHeader {
@@ -20,17 +29,16 @@ const OPAQUE_PREIMAGE_FIELD: unknown = Object.freeze({});
 const preimageHeaders = new IssuanceVerifiedOnceBytes<DurablePreimageHeader>({ maxEntries: 1024, maxBytes: 4 * 1024 * 1024 });
 
 /**
- * Decodes a canonical preimage once per exact bytes and projects its scalar header.
+ * Scans a canonical preimage once per exact bytes and projects its scalar header without
+ * allocating non-header fields (e.g. operation, dependencies, settlementSource).
  * A non-record or undecodable preimage throws on every read and is never memoized.
  * @param canonicalPreimageBytes - Candidate canonical preimage bytes.
  * @returns The frozen header shared by every byte-identical preimage.
  */
 export function durablePreimageHeader(canonicalPreimageBytes: Uint8Array): DurablePreimageHeader {
 	return preimageHeaders.verify(canonicalPreimageBytes, () => {
-		const decoded: unknown = decodeCanonical(canonicalPreimageBytes);
-		if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded))
-			throw new TypeError("durable preimage is not a record");
-		const record = decoded as Record<string, unknown>;
+		const record = scanCanonicalFields(canonicalPreimageBytes, PREIMAGE_HEADER_KEYS);
+		if (record === undefined) throw new TypeError("durable preimage is not a record");
 		const scalar = (value: unknown): unknown => (value !== null && typeof value === "object" ? OPAQUE_PREIMAGE_FIELD : value);
 		return Object.freeze({
 			kind: scalar(record.kind),
