@@ -1,9 +1,9 @@
 import "fake-indexeddb/auto";
 
+import { Keychain } from "@ts-drp/keychain";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Keychain } from "@ts-drp/keychain";
 import {
 	createV3RoomHostMigrationController,
 	type HostMigrationState,
@@ -140,7 +140,9 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			readonly peerId: string;
 			readonly seed: string;
 		}>
-	): Promise<Readonly<{ readonly controller: V3RoomHostMigrationController; readonly identity: V3RoomHostMigrationIdentity }>> {
+	): Promise<
+		Readonly<{ readonly controller: V3RoomHostMigrationController; readonly identity: V3RoomHostMigrationIdentity }>
+	> {
 		const keychain = new Keychain({ private_key_seed: options.seed });
 		await keychain.start();
 		keychains.push(keychain);
@@ -165,314 +167,303 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 		return Object.freeze({ controller, identity });
 	}
 
-	it(
-		"Mode 1: Add Backup Co-Host (1-of-2, delegated-trusted-v1) -> Creator drops abruptly -> automatic pacemaker failover -> Backup promotes to leader and seals Epoch 1->2 & 2->3",
-		async () => {
-			const mesh = createTestMesh();
-			const objectId = `hm-unit-backup-${Date.now()}`;
-			const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m1", seed: "m1-creator" });
-			const backup = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-backup-m1", seed: "m1-backup" });
+	it("Mode 1: Add Backup Co-Host (1-of-2, delegated-trusted-v1) -> Creator drops abruptly -> automatic pacemaker failover -> Backup promotes to leader and seals Epoch 1->2 & 2->3", async () => {
+		const mesh = createTestMesh();
+		const objectId = `hm-unit-backup-${Date.now()}`;
+		const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m1", seed: "m1-creator" });
+		const backup = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-backup-m1", seed: "m1-backup" });
 
-			await waitFor(
-				() => creator.controller.state().availablePeers.some((p) => p.peerId === "peer-backup-m1" && p.connected),
-				5_000,
-				"creator sees backup peer"
-			);
-			await waitFor(() => backup.controller.state().ready, 5_000, "backup installs genesis");
+		await waitFor(
+			() => creator.controller.state().availablePeers.some((p) => p.peerId === "peer-backup-m1" && p.connected),
+			5_000,
+			"creator sees backup peer"
+		);
+		await waitFor(() => backup.controller.state().ready, 5_000, "backup installs genesis");
 
-			const trustBefore = creator.controller.currentTrust();
-			if (trustBefore === null) throw new Error("expected initial trust root");
-			expect(creator.controller.state().topologyLabel).toBe("1-of-1 Solo");
-			expect(creator.controller.state().localRole).toBe("leader");
-			expect(backup.controller.state().localRole).toBe("member");
+		const trustBefore = creator.controller.currentTrust();
+		if (trustBefore === null) throw new Error("expected initial trust root");
+		expect(creator.controller.state().topologyLabel).toBe("1-of-1 Solo");
+		expect(creator.controller.state().localRole).toBe("leader");
+		expect(backup.controller.state().localRole).toBe("member");
 
-			// 1. Creator promotes Backup to 1-of-2 Backup Co-Host
-			const afterPromote = await creator.controller.addBackupHost("peer-backup-m1");
-			expect(afterPromote.profileId).toBe("delegated-trusted-v1");
-			expect(afterPromote.epoch).toBe(1);
-			expect(afterPromote.quorum).toBe(1);
-			expect(afterPromote.signerIds.length).toBe(2);
-			expect(afterPromote.topologyLabel).toBe("1-of-2 Backup");
-			expect(afterPromote.localRole).toBe("leader");
+		// 1. Creator promotes Backup to 1-of-2 Backup Co-Host
+		const afterPromote = await creator.controller.addBackupHost("peer-backup-m1");
+		expect(afterPromote.profileId).toBe("delegated-trusted-v1");
+		expect(afterPromote.epoch).toBe(1);
+		expect(afterPromote.quorum).toBe(1);
+		expect(afterPromote.signerIds.length).toBe(2);
+		expect(afterPromote.topologyLabel).toBe("1-of-2 Backup");
+		expect(afterPromote.localRole).toBe("leader");
 
-			// Verify real Ed25519 CommitQC on Epoch 0->1 independently
-			const t0 = creator.controller.transitions()[0];
-			expect(t0).toBeDefined();
-			const epoch0Auth = openSealAuthority({
-				signerPublicKey: hexBytes(creator.identity.localAuthorId),
-				trust: trustBefore,
+		// Verify real Ed25519 CommitQC on Epoch 0->1 independently
+		const t0 = creator.controller.transitions()[0];
+		expect(t0).toBeDefined();
+		const epoch0Auth = openSealAuthority({
+			signerPublicKey: hexBytes(creator.identity.localAuthorId),
+			trust: trustBefore,
+		});
+		expect(epoch0Auth.ok).toBe(true);
+		if (epoch0Auth.ok && t0 !== undefined) {
+			const verifiedQc0 = verifySealQC({
+				authority: epoch0Auth.authority,
+				exactCanonicalQcBytes: t0.exactCanonicalCommitQcBytes,
 			});
-			expect(epoch0Auth.ok).toBe(true);
-			if (epoch0Auth.ok && t0 !== undefined) {
-				const verifiedQc0 = verifySealQC({
-					authority: epoch0Auth.authority,
-					exactCanonicalQcBytes: t0.exactCanonicalCommitQcBytes,
-				});
-				expect(verifiedQc0.ok).toBe(true);
-				if (verifiedQc0.ok) {
-					expect(verifiedQc0.phase).toBe("commit");
-					expect(verifiedQc0.round).toBe(0);
-				}
+			expect(verifiedQc0.ok).toBe(true);
+			if (verifiedQc0.ok) {
+				expect(verifiedQc0.phase).toBe("commit");
+				expect(verifiedQc0.round).toBe(0);
 			}
+		}
 
-			await waitFor(
-				() => backup.controller.state().epoch === 1 && backup.controller.state().localRole === "backup",
-				5_000,
-				"backup adopts 1-of-2 Epoch 1"
-			);
-			expect(backup.controller.state().topologyLabel).toBe("1-of-2 Backup");
+		await waitFor(
+			() => backup.controller.state().epoch === 1 && backup.controller.state().localRole === "backup",
+			5_000,
+			"backup adopts 1-of-2 Epoch 1"
+		);
+		expect(backup.controller.state().topologyLabel).toBe("1-of-2 Backup");
 
-			// Capture Epoch 1 trust on Backup before Creator crashes so we can verify failover CommitQC independently
-			const epoch1Trust = backup.controller.currentTrust();
-			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on backup");
+		// Capture Epoch 1 trust on Backup before Creator crashes so we can verify failover CommitQC independently
+		const epoch1Trust = backup.controller.currentTrust();
+		if (epoch1Trust === null) throw new Error("expected epoch 1 trust on backup");
 
-			// 2. Abruptly disconnect & close Creator -> Backup automatically runs pacemaker failover!
-			mesh.disconnect("peer-creator-m1");
-			await creator.controller.close();
+		// 2. Abruptly disconnect & close Creator -> Backup automatically runs pacemaker failover!
+		mesh.disconnect("peer-creator-m1");
+		await creator.controller.close();
 
-			await waitFor(
-				() => backup.controller.state().epoch >= 2 && backup.controller.state().failoverActive,
-				12_000,
-				"backup completes automatic pacemaker failover"
-			);
+		await waitFor(
+			() => backup.controller.state().epoch >= 2 && backup.controller.state().failoverActive,
+			12_000,
+			"backup completes automatic pacemaker failover"
+		);
 
-			const afterFailover: HostMigrationState = backup.controller.state();
-			expect(afterFailover.epoch).toBe(2);
-			expect(afterFailover.failoverCount).toBe(1);
-			expect(afterFailover.failoverActive).toBe(true);
-			expect(afterFailover.localRole).toBe("leader");
-			expect(afterFailover.lastTransition?.failoverOccurred).toBe(true);
-			expect(afterFailover.lastTransition?.round).toBe(1);
-			expect(backup.controller.isLocalHostAuthority()).toBe(true);
+		const afterFailover: HostMigrationState = backup.controller.state();
+		expect(afterFailover.epoch).toBe(2);
+		expect(afterFailover.failoverCount).toBe(1);
+		expect(afterFailover.failoverActive).toBe(true);
+		expect(afterFailover.localRole).toBe("leader");
+		expect(afterFailover.lastTransition?.failoverOccurred).toBe(true);
+		expect(afterFailover.lastTransition?.round).toBe(1);
+		expect(backup.controller.isLocalHostAuthority()).toBe(true);
 
-			// Independently verify the real Ed25519 CommitQC produced at failover round=1!
-			const tFailover = backup.controller.transitions()[1];
-			expect(tFailover).toBeDefined();
-			const epoch1Auth = openSealAuthority({
-				signerPublicKey: hexBytes(backup.identity.localAuthorId),
-				trust: epoch1Trust,
+		// Independently verify the real Ed25519 CommitQC produced at failover round=1!
+		const tFailover = backup.controller.transitions()[1];
+		expect(tFailover).toBeDefined();
+		const epoch1Auth = openSealAuthority({
+			signerPublicKey: hexBytes(backup.identity.localAuthorId),
+			trust: epoch1Trust,
+		});
+		expect(epoch1Auth.ok).toBe(true);
+		if (epoch1Auth.ok && tFailover !== undefined) {
+			const verifiedFailoverQc = verifySealQC({
+				authority: epoch1Auth.authority,
+				exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
 			});
-			expect(epoch1Auth.ok).toBe(true);
-			if (epoch1Auth.ok && tFailover !== undefined) {
-				const verifiedFailoverQc = verifySealQC({
-					authority: epoch1Auth.authority,
-					exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
-				});
-				expect(verifiedFailoverQc.ok).toBe(true);
-				if (verifiedFailoverQc.ok) {
-					expect(verifiedFailoverQc.phase).toBe("commit");
-					expect(verifiedFailoverQc.round).toBe(1);
-				}
+			expect(verifiedFailoverQc.ok).toBe(true);
+			if (verifiedFailoverQc.ok) {
+				expect(verifiedFailoverQc.phase).toBe("commit");
+				expect(verifiedFailoverQc.round).toBe(1);
 			}
+		}
 
-			// 3. Backup continues operating and seals Epoch 2->3 cleanly!
-			await backup.controller.recordOperation({ key: "block:11:11", type: "set", value: "beacon" });
-			const epoch3State = await backup.controller.sealEpoch("post-failover-seal");
-			expect(epoch3State.epoch).toBe(3);
-			expect(epoch3State.localRole).toBe("leader");
-		},
-		25_000
-	);
+		// 3. Backup continues operating and seals Epoch 2->3 cleanly!
+		await backup.controller.recordOperation({ key: "block:11:11", type: "set", value: "beacon" });
+		const epoch3State = await backup.controller.sealEpoch("post-failover-seal");
+		expect(epoch3State.epoch).toBe(3);
+		expect(epoch3State.localRole).toBe("leader");
+	}, 25_000);
 
-	it(
-		"Mode 2: Upgrade to 2-of-3 Lobby Quorum (delegated-trusted-v1) -> Creator drops -> surviving [P1, P2] run pacemaker failover (q=2, round=1) and seal Epoch 1->2",
-		async () => {
-			const mesh = createTestMesh();
-			const objectId = `hm-unit-quorum23-${Date.now()}`;
-			const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m2", seed: "m2-creator" });
-			const p1 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-a-m2", seed: "m2-p1" });
-			const p2 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-b-m2", seed: "m2-p2" });
+	it("Mode 2: Upgrade to 2-of-3 Lobby Quorum (delegated-trusted-v1) -> Creator drops -> surviving [P1, P2] run pacemaker failover (q=2, round=1) and seal Epoch 1->2", async () => {
+		const mesh = createTestMesh();
+		const objectId = `hm-unit-quorum23-${Date.now()}`;
+		const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m2", seed: "m2-creator" });
+		const p1 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-a-m2", seed: "m2-p1" });
+		const p2 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-b-m2", seed: "m2-p2" });
 
-			await waitFor(
-				() =>
-					creator.controller.state().availablePeers.filter((p) => p.connected).length === 2 &&
-					p1.controller.state().ready &&
-					p2.controller.state().ready,
-				5_000,
-				"all 3 peers ready"
-			);
+		await waitFor(
+			() =>
+				creator.controller.state().availablePeers.filter((p) => p.connected).length === 2 &&
+				p1.controller.state().ready &&
+				p2.controller.state().ready,
+			5_000,
+			"all 3 peers ready"
+		);
 
-			const promoted = await creator.controller.upgradeToLobbyQuorum(["peer-a-m2", "peer-b-m2"]);
-			expect(promoted.profileId).toBe("delegated-trusted-v1");
-			expect(promoted.epoch).toBe(1);
-			expect(promoted.quorum).toBe(2);
-			expect(promoted.signerIds.length).toBe(3);
-			expect(promoted.topologyLabel).toBe("2-of-3 Quorum");
+		const promoted = await creator.controller.upgradeToLobbyQuorum(["peer-a-m2", "peer-b-m2"]);
+		expect(promoted.profileId).toBe("delegated-trusted-v1");
+		expect(promoted.epoch).toBe(1);
+		expect(promoted.quorum).toBe(2);
+		expect(promoted.signerIds.length).toBe(3);
+		expect(promoted.topologyLabel).toBe("2-of-3 Quorum");
 
-			await waitFor(
-				() => p1.controller.state().epoch === 1 && p2.controller.state().epoch === 1,
-				5_000,
-				"p1 and p2 adopt 2-of-3 Epoch 1"
-			);
-			expect(p1.controller.state().localRole).toBe("signer");
-			expect(p2.controller.state().localRole).toBe("signer");
+		await waitFor(
+			() => p1.controller.state().epoch === 1 && p2.controller.state().epoch === 1,
+			5_000,
+			"p1 and p2 adopt 2-of-3 Epoch 1"
+		);
+		expect(p1.controller.state().localRole).toBe("signer");
+		expect(p2.controller.state().localRole).toBe("signer");
 
-			const epoch1Trust = p1.controller.currentTrust();
-			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
+		const epoch1Trust = p1.controller.currentTrust();
+		if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
 
-			// Creator crashes abruptly -> surviving [P1, P2] run real 2-of-3 pacemaker failover!
-			mesh.disconnect("peer-creator-m2");
-			await creator.controller.close();
+		// Creator crashes abruptly -> surviving [P1, P2] run real 2-of-3 pacemaker failover!
+		mesh.disconnect("peer-creator-m2");
+		await creator.controller.close();
 
-			await waitFor(
-				() => p1.controller.state().epoch === 2 && p2.controller.state().epoch === 2,
-				15_000,
-				"surviving 2-of-3 peers fail over to Epoch 2"
-			);
+		await waitFor(
+			() => p1.controller.state().epoch === 2 && p2.controller.state().epoch === 2,
+			15_000,
+			"surviving 2-of-3 peers fail over to Epoch 2"
+		);
 
-			expect(p1.controller.state().failoverActive).toBe(true);
-			expect(p1.controller.state().failoverCount).toBe(1);
-			expect(p1.controller.state().localRole).toBe("leader");
-			expect(p2.controller.state().failoverActive).toBe(true);
-			expect(p2.controller.state().failoverCount).toBe(1);
+		expect(p1.controller.state().failoverActive).toBe(true);
+		expect(p1.controller.state().failoverCount).toBe(1);
+		expect(p1.controller.state().localRole).toBe("leader");
+		expect(p2.controller.state().failoverActive).toBe(true);
+		expect(p2.controller.state().failoverCount).toBe(1);
 
-			// Verify real 2-signature CommitQC independently
-			const tFailover = p1.controller.transitions()[1];
-			const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
-			expect(auth1.ok).toBe(true);
-			if (auth1.ok && tFailover !== undefined) {
-				const verified = verifySealQC({
-					authority: auth1.authority,
-					exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
-				});
-				expect(verified.ok).toBe(true);
-				if (verified.ok) {
-					expect(verified.round).toBe(1);
-					expect(verified.phase).toBe("commit");
-				}
-			}
-		},
-		25_000
-	);
-
-	it(
-		"Mode 3: Upgrade to 3-of-4 BFT (attested-bft-v1, strict floor(2N/3)+1) -> Creator drops -> surviving [P1, P2, P3] run BFT pacemaker failover (q=3, round=1) and seal Epoch 1->2",
-		async () => {
-			const mesh = createTestMesh();
-			const objectId = `hm-unit-bft34-${Date.now()}`;
-			// Starts on default delegated-trusted-v1 (just like the live browser UI!) and upgrades cleanly to attested-bft-v1!
-			const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m3", seed: "m3-creator" });
-			const p1 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-a-m3", seed: "m3-p1" });
-			const p2 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-b-m3", seed: "m3-p2" });
-			const p3 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-c-m3", seed: "m3-p3" });
-
-			await waitFor(
-				() =>
-					creator.controller.state().availablePeers.filter((p) => p.connected).length === 3 &&
-					p1.controller.state().ready &&
-					p2.controller.state().ready &&
-					p3.controller.state().ready,
-				5_000,
-				"all 4 peers ready"
-			);
-
-			const bftState = await creator.controller.upgradeToBft(["peer-a-m3", "peer-b-m3", "peer-c-m3"]);
-			expect(bftState.profileId).toBe("attested-bft-v1");
-			expect(bftState.epoch).toBe(1);
-			expect(bftState.quorum).toBe(3);
-			expect(bftState.signerIds.length).toBe(4);
-			expect(bftState.topologyLabel).toBe("3-of-4 BFT");
-
-			await waitFor(
-				() =>
-					p1.controller.state().profileId === "attested-bft-v1" &&
-					p1.controller.state().epoch === 1 &&
-					p2.controller.state().epoch === 1 &&
-					p3.controller.state().epoch === 1,
-				8_000,
-				"all 3 peers adopt 3-of-4 BFT Epoch 1"
-			);
-
-			const epoch1Trust = p1.controller.currentTrust();
-			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
-
-			// Creator drops -> surviving 3 signers [P1, P2, P3] run strict BFT q=3 failover!
-			mesh.disconnect("peer-creator-m3");
-			await creator.controller.close();
-
-			await waitFor(
-				() => p1.controller.state().epoch === 2 && p2.controller.state().epoch === 2 && p3.controller.state().epoch === 2,
-				15_000,
-				"3-of-4 BFT survivors fail over to Epoch 2"
-			);
-
-			expect(p1.controller.state().profileId).toBe("attested-bft-v1");
-			expect(p1.controller.state().failoverActive).toBe(true);
-			expect(p1.controller.state().failoverCount).toBe(1);
-			expect(p1.controller.state().localRole).toBe("leader");
-
-			// Independently verify real 3-signature BFT CommitQC!
-			const tFailover = p1.controller.transitions()[1];
-			const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
-			expect(auth1.ok).toBe(true);
-			if (auth1.ok && tFailover !== undefined) {
-				const verified = verifySealQC({
-					authority: auth1.authority,
-					exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
-				});
-				expect(verified.ok).toBe(true);
-				if (verified.ok) {
-					expect(verified.round).toBe(1);
-					expect(verified.phase).toBe("commit");
-				}
-			}
-		},
-		30_000
-	);
-
-	it(
-		"Mode 4: Direct Host Handoff (1-of-1) -> sole authority transfers to NewHost -> old Creator rejected fail-closed -> NewHost seals Epoch 1->2",
-		async () => {
-			const mesh = createTestMesh();
-			const objectId = `hm-unit-handoff-${Date.now()}`;
-			const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m4", seed: "m4-creator" });
-			const newHost = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-newhost-m4", seed: "m4-newhost" });
-
-			await waitFor(
-				() =>
-					creator.controller.state().availablePeers.some((p) => p.peerId === "peer-newhost-m4" && p.connected) &&
-					newHost.controller.state().ready,
-				5_000,
-				"creator and newHost connected"
-			);
-
-			const afterHandoff = await creator.controller.handoffHost("peer-newhost-m4");
-			expect(afterHandoff.epoch).toBe(1);
-			expect(afterHandoff.quorum).toBe(1);
-			expect(afterHandoff.signerIds.length).toBe(1);
-			expect(afterHandoff.localRole).toBe("member");
-			expect(afterHandoff.topologyLabel).toBe("1-of-1 Solo");
-			expect(creator.controller.isLocalHostAuthority()).toBe(false);
-
-			// Old Creator is strictly rejected fail-closed at BOTH protocol authority and controller level!
-			const creatorEpoch1Trust = creator.controller.currentTrust();
-			if (creatorEpoch1Trust === null) throw new Error("expected epoch 1 trust on old creator");
-			const oldCreatorEpoch1Auth = openSealAuthority({
-				signerPublicKey: hexBytes(creator.identity.localAuthorId),
-				trust: creatorEpoch1Trust,
+		// Verify real 2-signature CommitQC independently
+		const tFailover = p1.controller.transitions()[1];
+		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		expect(auth1.ok).toBe(true);
+		if (auth1.ok && tFailover !== undefined) {
+			const verified = verifySealQC({
+				authority: auth1.authority,
+				exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
 			});
-			expect(oldCreatorEpoch1Auth.ok).toBe(false);
-			if (!oldCreatorEpoch1Auth.ok) {
-				expect(oldCreatorEpoch1Auth.reason).toBe("signer-not-authorized");
+			expect(verified.ok).toBe(true);
+			if (verified.ok) {
+				expect(verified.round).toBe(1);
+				expect(verified.phase).toBe("commit");
 			}
-			await expect(creator.controller.sealEpoch("old-creator-forbidden")).rejects.toThrow("NOT_AUTHORIZED_SIGNER");
+		}
+	}, 25_000);
 
-			// NewHost becomes sole leader and seals Epoch 1->2 cleanly even after old Creator disconnects!
-			await waitFor(
-				() => newHost.controller.state().epoch === 1 && newHost.controller.state().localRole === "leader",
-				5_000,
-				"newHost promotes to sole leader"
-			);
-			expect(newHost.controller.isLocalHostAuthority()).toBe(true);
+	it("Mode 3: Upgrade to 3-of-4 BFT (attested-bft-v1, strict floor(2N/3)+1) -> Creator drops -> surviving [P1, P2, P3] run BFT pacemaker failover (q=3, round=1) and seal Epoch 1->2", async () => {
+		const mesh = createTestMesh();
+		const objectId = `hm-unit-bft34-${Date.now()}`;
+		// Starts on default delegated-trusted-v1 (just like the live browser UI!) and upgrades cleanly to attested-bft-v1!
+		const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m3", seed: "m3-creator" });
+		const p1 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-a-m3", seed: "m3-p1" });
+		const p2 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-b-m3", seed: "m3-p2" });
+		const p3 = await spawnPeer(mesh, { isCreator: false, objectId, peerId: "peer-c-m3", seed: "m3-p3" });
 
-			mesh.disconnect("peer-creator-m4");
-			await creator.controller.close();
+		await waitFor(
+			() =>
+				creator.controller.state().availablePeers.filter((p) => p.connected).length === 3 &&
+				p1.controller.state().ready &&
+				p2.controller.state().ready &&
+				p3.controller.state().ready,
+			5_000,
+			"all 4 peers ready"
+		);
 
-			const sealedByNewHost = await newHost.controller.sealEpoch("new-host-sole-seal");
-			expect(sealedByNewHost.epoch).toBe(2);
-			expect(sealedByNewHost.localRole).toBe("leader");
-			expect(sealedByNewHost.lastTransition?.failoverOccurred).toBe(false);
-		},
-		20_000
-	);
+		const bftState = await creator.controller.upgradeToBft(["peer-a-m3", "peer-b-m3", "peer-c-m3"]);
+		expect(bftState.profileId).toBe("attested-bft-v1");
+		expect(bftState.epoch).toBe(1);
+		expect(bftState.quorum).toBe(3);
+		expect(bftState.signerIds.length).toBe(4);
+		expect(bftState.topologyLabel).toBe("3-of-4 BFT");
+
+		await waitFor(
+			() =>
+				p1.controller.state().profileId === "attested-bft-v1" &&
+				p1.controller.state().epoch === 1 &&
+				p2.controller.state().epoch === 1 &&
+				p3.controller.state().epoch === 1,
+			8_000,
+			"all 3 peers adopt 3-of-4 BFT Epoch 1"
+		);
+
+		const epoch1Trust = p1.controller.currentTrust();
+		if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
+
+		// Creator drops -> surviving 3 signers [P1, P2, P3] run strict BFT q=3 failover!
+		mesh.disconnect("peer-creator-m3");
+		await creator.controller.close();
+
+		await waitFor(
+			() => p1.controller.state().epoch === 2 && p2.controller.state().epoch === 2 && p3.controller.state().epoch === 2,
+			15_000,
+			"3-of-4 BFT survivors fail over to Epoch 2"
+		);
+
+		expect(p1.controller.state().profileId).toBe("attested-bft-v1");
+		expect(p1.controller.state().failoverActive).toBe(true);
+		expect(p1.controller.state().failoverCount).toBe(1);
+		expect(p1.controller.state().localRole).toBe("leader");
+
+		// Independently verify real 3-signature BFT CommitQC!
+		const tFailover = p1.controller.transitions()[1];
+		const auth1 = openSealAuthority({ signerPublicKey: hexBytes(p1.identity.localAuthorId), trust: epoch1Trust });
+		expect(auth1.ok).toBe(true);
+		if (auth1.ok && tFailover !== undefined) {
+			const verified = verifySealQC({
+				authority: auth1.authority,
+				exactCanonicalQcBytes: tFailover.exactCanonicalCommitQcBytes,
+			});
+			expect(verified.ok).toBe(true);
+			if (verified.ok) {
+				expect(verified.round).toBe(1);
+				expect(verified.phase).toBe("commit");
+			}
+		}
+	}, 30_000);
+
+	it("Mode 4: Direct Host Handoff (1-of-1) -> sole authority transfers to NewHost -> old Creator rejected fail-closed -> NewHost seals Epoch 1->2", async () => {
+		const mesh = createTestMesh();
+		const objectId = `hm-unit-handoff-${Date.now()}`;
+		const creator = await spawnPeer(mesh, { isCreator: true, objectId, peerId: "peer-creator-m4", seed: "m4-creator" });
+		const newHost = await spawnPeer(mesh, {
+			isCreator: false,
+			objectId,
+			peerId: "peer-newhost-m4",
+			seed: "m4-newhost",
+		});
+
+		await waitFor(
+			() =>
+				creator.controller.state().availablePeers.some((p) => p.peerId === "peer-newhost-m4" && p.connected) &&
+				newHost.controller.state().ready,
+			5_000,
+			"creator and newHost connected"
+		);
+
+		const afterHandoff = await creator.controller.handoffHost("peer-newhost-m4");
+		expect(afterHandoff.epoch).toBe(1);
+		expect(afterHandoff.quorum).toBe(1);
+		expect(afterHandoff.signerIds.length).toBe(1);
+		expect(afterHandoff.localRole).toBe("member");
+		expect(afterHandoff.topologyLabel).toBe("1-of-1 Solo");
+		expect(creator.controller.isLocalHostAuthority()).toBe(false);
+
+		// Old Creator is strictly rejected fail-closed at BOTH protocol authority and controller level!
+		const creatorEpoch1Trust = creator.controller.currentTrust();
+		if (creatorEpoch1Trust === null) throw new Error("expected epoch 1 trust on old creator");
+		const oldCreatorEpoch1Auth = openSealAuthority({
+			signerPublicKey: hexBytes(creator.identity.localAuthorId),
+			trust: creatorEpoch1Trust,
+		});
+		expect(oldCreatorEpoch1Auth.ok).toBe(false);
+		if (!oldCreatorEpoch1Auth.ok) {
+			expect(oldCreatorEpoch1Auth.reason).toBe("signer-not-authorized");
+		}
+		await expect(creator.controller.sealEpoch("old-creator-forbidden")).rejects.toThrow("NOT_AUTHORIZED_SIGNER");
+
+		// NewHost becomes sole leader and seals Epoch 1->2 cleanly even after old Creator disconnects!
+		await waitFor(
+			() => newHost.controller.state().epoch === 1 && newHost.controller.state().localRole === "leader",
+			5_000,
+			"newHost promotes to sole leader"
+		);
+		expect(newHost.controller.isLocalHostAuthority()).toBe(true);
+
+		mesh.disconnect("peer-creator-m4");
+		await creator.controller.close();
+
+		const sealedByNewHost = await newHost.controller.sealEpoch("new-host-sole-seal");
+		expect(sealedByNewHost.epoch).toBe(2);
+		expect(sealedByNewHost.localRole).toBe("leader");
+		expect(sealedByNewHost.lastTransition?.failoverOccurred).toBe(false);
+	}, 20_000);
 });

@@ -256,7 +256,8 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			roleBadge.textContent = hm.localRole === "member" ? "Creator (Demoted)" : "Creator";
 			roleBadge.className = hm.localRole === "member" ? "badge badge-idle" : "badge badge-creator";
 		} else if (currentSnap.role === "member") {
-			roleBadge.textContent = hm.localRole === "backup" ? "Backup Host" : hm.localRole === "signer" ? "Co-Signer" : "Member";
+			roleBadge.textContent =
+				hm.localRole === "backup" ? "Backup Host" : hm.localRole === "signer" ? "Co-Signer" : "Member";
 			roleBadge.className = "badge badge-member";
 		} else {
 			roleBadge.textContent = "Lobby";

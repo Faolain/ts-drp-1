@@ -45,7 +45,9 @@ async function connectCreatorAndMember(
 ): Promise<Readonly<{ readonly creatorPeerId: string; readonly memberPeerId: string }>> {
 	await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
 	await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
-	await expect.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(3);
+	await expect
+		.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 })
+		.toBeGreaterThan(3);
 	await expect.poll(async () => (await readTelemetry(memberPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(3);
 
 	const [creatorInit, memberInit] = await Promise.all([readSnapshot(creatorPage), readSnapshot(memberPage)]);
@@ -132,9 +134,7 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 		]) {
 			await creatorPage.evaluate((c) => window.__TS_DRP_ARENA__?.placeCell(c), cell);
 		}
-		await memberPage.evaluate(() =>
-			window.__TS_DRP_ARENA__?.placeCell({ x: 13, z: 12, style: "magenta", height: 3 })
-		);
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.placeCell({ x: 13, z: 12, style: "magenta", height: 3 }));
 
 		await expect
 			.poll(async () => (await readSnapshot(memberPage, true)).blocks.length, { timeout: 20_000 })
@@ -274,9 +274,7 @@ test("3D Arena Live Host Migration: click Handoff (1/1) -> clean sole host trans
 		await creatorContext.close();
 		creatorClosed = true;
 
-		await memberPage.evaluate(() =>
-			window.__TS_DRP_ARENA__?.placeCell({ x: 11, z: 12, style: "amber", height: 3 })
-		);
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.placeCell({ x: 11, z: 12, style: "amber", height: 3 }));
 		const sealed = await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.triggerRollover());
 		expect(sealed?.epoch).toBeGreaterThanOrEqual(2);
 		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 2", { timeout: 15_000 });

@@ -387,7 +387,8 @@ function renderHostMigration(snapshot: ZoneSnapshot): void {
 				for (const peer of connectedPeers) {
 					const opt = document.createElement("option");
 					opt.value = peer.peerId;
-					opt.textContent = peer.peerId.length <= 14 ? peer.peerId : `${peer.peerId.slice(0, 6)}…${peer.peerId.slice(-4)}`;
+					opt.textContent =
+						peer.peerId.length <= 14 ? peer.peerId : `${peer.peerId.slice(0, 6)}…${peer.peerId.slice(-4)}`;
 					peerSelect.appendChild(opt);
 				}
 				peerSelect.value = connectedPeers.some((peer) => peer.peerId === prev)

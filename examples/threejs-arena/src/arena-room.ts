@@ -407,7 +407,8 @@ export function createArenaRoom(
 			const rolloverHooks = ephemeralManager.wrapRolloverHooks({
 				publishSuccessor: (offer, epoch) => delivery?.publish(offer, epoch) ?? Promise.resolve(),
 				requestSuccessor: () => delivery?.request(),
-				creatorReachable: () => (hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
+				creatorReachable: () =>
+					(hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
 				onRollover: (event) => {
 					recordEpochTransition(event.successorEpoch);
 				},

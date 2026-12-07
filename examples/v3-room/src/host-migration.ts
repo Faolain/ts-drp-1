@@ -358,7 +358,11 @@ export function emptyHostMigrationState(localPeerId = ""): HostMigrationState {
 	});
 }
 
-function classifyActionFromReason(closeReason: string, nextQuorum: number, nextSignerCount: number): HostMigrationActionKind {
+function classifyActionFromReason(
+	closeReason: string,
+	nextQuorum: number,
+	nextSignerCount: number
+): HostMigrationActionKind {
 	if (closeReason.includes("backup-1of2")) return "backup-1of2";
 	if (closeReason.includes("quorum-2of3")) return "quorum-2of3";
 	if (closeReason.includes("bft-3of4")) return "bft-3of4";
@@ -378,15 +382,17 @@ function sortedCanonicalSignerSet(entries: readonly CertifiedNextSignerEntry[]):
 	);
 }
 
-async function buildSignedSoloGenesis(input: Readonly<{
-	readonly certifiedObjectId: string;
-	readonly creatorPeerId: string;
-	readonly creatorPublicKeyHex: string;
-	readonly creatorSignerId: string;
-	readonly generation: number;
-	readonly profileId: MultiSignerProfileId;
-	signDigest(digest: Uint8Array): Promise<Uint8Array>;
-}>): Promise<Readonly<{ readonly bundle: GenesisBundle; readonly trust: CertifiedAnchorTrust }>> {
+async function buildSignedSoloGenesis(
+	input: Readonly<{
+		readonly certifiedObjectId: string;
+		readonly creatorPeerId: string;
+		readonly creatorPublicKeyHex: string;
+		readonly creatorSignerId: string;
+		readonly generation: number;
+		readonly profileId: MultiSignerProfileId;
+		signDigest(digest: Uint8Array): Promise<Uint8Array>;
+	}>
+): Promise<Readonly<{ readonly bundle: GenesisBundle; readonly trust: CertifiedAnchorTrust }>> {
 	const signerSet = sortedCanonicalSignerSet([
 		{ publicKey: input.creatorPublicKeyHex, signerId: input.creatorSignerId },
 	]);
@@ -474,7 +480,10 @@ function defaultBrowserSealStoreFactory(): HostMigrationSealStoreFactory {
 
 function certifiedObjectIdFor(objectId: string, profileId: MultiSignerProfileId, generation: number): string {
 	const suffix = hex(
-		hashDomain("ts-drp/host-migration-object-id/v1", textEncoder.encode(`${objectId}\u0000${profileId}\u0000${generation}`))
+		hashDomain(
+			"ts-drp/host-migration-object-id/v1",
+			textEncoder.encode(`${objectId}\u0000${profileId}\u0000${generation}`)
+		)
 	).slice(0, 32);
 	const prefix = profileId === "attested-bft-v1" ? "hm-bft" : "hm-del";
 	return `${prefix}:${suffix}`;
@@ -482,7 +491,10 @@ function certifiedObjectIdFor(objectId: string, profileId: MultiSignerProfileId,
 
 function sealStoreDatabaseName(objectId: string, authorHex: string, generation: number): string {
 	const suffix = hex(
-		hashDomain("ts-drp/host-migration-seal-store/v1", textEncoder.encode(`${objectId}\u0000${authorHex}\u0000${generation}`))
+		hashDomain(
+			"ts-drp/host-migration-seal-store/v1",
+			textEncoder.encode(`${objectId}\u0000${authorHex}\u0000${generation}`)
+		)
 	).slice(0, 32);
 	return `ts-drp-v3-hm-seal--${suffix}`;
 }
@@ -492,6 +504,7 @@ function sealStoreDatabaseName(objectId: string, authorHex: string, generation: 
  * streams (identical transport path to `createV3RoomSuccessorChannel`, zero new transport).
  * @param node - Started DRPNode (or minimal test stub, which gets an inert channel).
  * @param objectId - Live room object ID.
+ * @param roomPeers - Optional live room peer filter to avoid messaging infrastructure relays.
  * @returns Channel handle to close when the room closes.
  */
 export function createV3RoomHostMigrationChannel(
@@ -1118,7 +1131,9 @@ export function createV3RoomHostMigrationController(
 	): Promise<void> => {
 		if (coordinator !== null && coordinator.status().profileId === targetProfileId) return;
 		if (!allowProfileSwitch) {
-			throw new Error(`PROFILE_MISMATCH(active=${coordinator?.status().profileId ?? initialProfileId},target=${targetProfileId})`);
+			throw new Error(
+				`PROFILE_MISMATCH(active=${coordinator?.status().profileId ?? initialProfileId},target=${targetProfileId})`
+			);
 		}
 		if (!input.isCreator) {
 			throw new Error("ONLY_CREATOR_CAN_SWITCH_PROFILE");
@@ -1719,9 +1734,7 @@ export function createV3RoomHostMigrationController(
 		async handoffHost(targetPeerId?: string): Promise<HostMigrationState> {
 			const [newHost] = pickTargetPeers(1, targetPeerId === undefined ? undefined : [targetPeerId]);
 			if (newHost === undefined) throw new Error("NEED_1_CONNECTED_PEER");
-			const nextSignerSet = sortedCanonicalSignerSet([
-				{ publicKey: newHost.publicKeyHex, signerId: newHost.signerId },
-			]);
+			const nextSignerSet = sortedCanonicalSignerSet([{ publicKey: newHost.publicKeyHex, signerId: newHost.signerId }]);
 			return executeSealAction("handoff-1of1", "host-migration:handoff-1of1", {
 				nextQuorum: 1,
 				nextSignerSet,
