@@ -33,6 +33,23 @@ const VERTEX_REQUIRED_KEYS = [
 	"operation",
 ] as const;
 
+const SharedArrayBufferCtor = typeof SharedArrayBuffer === "function" ? SharedArrayBuffer : undefined;
+const BufferCtor = typeof Buffer === "function" ? Buffer : undefined;
+const VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"] as const;
+const SINGLE_PART_SCRATCH_MAX = 4224;
+const SINGLE_PART_SCRATCH = new Uint8Array(SINGLE_PART_SCRATCH_MAX);
+
+function isPlainUnsharedUint8Array(value: unknown): value is Uint8Array {
+	if (!(value instanceof Uint8Array)) return false;
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Uint8Array.prototype && (BufferCtor === undefined || proto !== BufferCtor.prototype)) return false;
+	if (SharedArrayBufferCtor !== undefined && value.buffer instanceof SharedArrayBufferCtor) return false;
+	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+	}
+	return true;
+}
+
 interface NativeSha256Hash {
 	update(data: Uint8Array): NativeSha256Hash;
 	digest(encoding: "hex"): string;
@@ -40,13 +57,19 @@ interface NativeSha256Hash {
 
 interface NativeCryptoModule {
 	createHash(algorithm: "sha256"): NativeSha256Hash;
+	hash?: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "hex") => string) | undefined;
 }
 
 type HostProcess = {
 	getBuiltinModule?(id: string): unknown;
 };
 
-let resolvedNativeCreateHash: ((algorithm: "sha256") => NativeSha256Hash) | null | undefined;
+interface ResolvedNativeSha256 {
+	readonly createHash: ((algorithm: "sha256") => NativeSha256Hash) | null;
+	readonly oneshotHex: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "hex") => string) | null;
+}
+
+let resolvedNativeSha256: ResolvedNativeSha256 | undefined;
 
 function getDomainPrefix(domain: string): Uint8Array {
 	let prefix = DOMAIN_PREFIX_CACHE.get(domain);
@@ -67,42 +90,67 @@ function u64beScratch(value: number): Uint8Array {
 	return U64_SCRATCH;
 }
 
-function resolveNativeCreateHash(): ((algorithm: "sha256") => NativeSha256Hash) | null {
-	if (resolvedNativeCreateHash !== undefined) return resolvedNativeCreateHash;
-	resolvedNativeCreateHash = null;
+function resolveNativeSha256(): ResolvedNativeSha256 {
+	if (resolvedNativeSha256 !== undefined) return resolvedNativeSha256;
+	let createHashFn: ResolvedNativeSha256["createHash"] = null;
+	let oneshotHexFn: ResolvedNativeSha256["oneshotHex"] = null;
 	try {
 		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
 		if (typeof host?.getBuiltinModule === "function") {
 			const mod = host.getBuiltinModule("node:crypto") as NativeCryptoModule | undefined;
+			const probeDomain = "ts-drp/archive-segment/v3";
+			const probeInput = Uint8Array.of(1, 2, 3);
+			const expected = hex(hashDomain(probeDomain, probeInput));
+			const vExpected = hex(digestReceivedVertexPreimage(probeInput));
 			if (mod !== undefined && typeof mod.createHash === "function") {
 				const fn = mod.createHash.bind(mod);
-				const probeDomain = "ts-drp/archive-segment/v3";
-				const probeInput = Uint8Array.of(1, 2, 3);
 				const h = fn("sha256");
 				h.update(getDomainPrefix(probeDomain));
 				h.update(u64beScratch(probeInput.byteLength));
 				h.update(probeInput);
 				const got = h.digest("hex");
-				const expected = hex(hashDomain(probeDomain, probeInput));
 				const vh = fn("sha256");
 				vh.update(getDomainPrefix("ts-drp/vertex/v3"));
 				vh.update(u64beScratch(probeInput.byteLength));
 				vh.update(probeInput);
 				const vGot = vh.digest("hex");
-				const vExpected = hex(digestReceivedVertexPreimage(probeInput));
 				if (got === expected && vGot === vExpected) {
-					resolvedNativeCreateHash = fn;
+					createHashFn = fn;
+				}
+			}
+			if (mod !== undefined && typeof mod.hash === "function") {
+				const fn = mod.hash.bind(mod);
+				const prefix = getDomainPrefix("ts-drp/vertex/v3");
+				const len = prefix.byteLength + 8 + probeInput.byteLength;
+				SINGLE_PART_SCRATCH.set(prefix, 0);
+				SINGLE_PART_SCRATCH.set(u64beScratch(probeInput.byteLength), prefix.byteLength);
+				SINGLE_PART_SCRATCH.set(probeInput, prefix.byteLength + 8);
+				if (fn("sha256", SINGLE_PART_SCRATCH.subarray(0, len), "hex") === vExpected) {
+					oneshotHexFn = fn;
 				}
 			}
 		}
 	} catch {
-		resolvedNativeCreateHash = null;
+		createHashFn = null;
+		oneshotHexFn = null;
 	}
-	return resolvedNativeCreateHash;
+	resolvedNativeSha256 = { createHash: createHashFn, oneshotHex: oneshotHexFn };
+	return resolvedNativeSha256;
 }
 
 function hashDomainHex(domain: string, ...parts: readonly Uint8Array[]): string {
-	const createHashFn = resolveNativeCreateHash();
+	const { oneshotHex, createHash: createHashFn } = resolveNativeSha256();
+	if (parts.length === 1 && oneshotHex !== null) {
+		const part = parts[0]!;
+		const prefix = getDomainPrefix(domain);
+		const totalLen = prefix.byteLength + 8 + part.byteLength;
+		if (totalLen <= SINGLE_PART_SCRATCH_MAX) {
+			SINGLE_PART_SCRATCH.set(prefix, 0);
+			SINGLE_PART_SCRATCH.set(u64beScratch(part.byteLength), prefix.byteLength);
+			SINGLE_PART_SCRATCH.set(part, prefix.byteLength + 8);
+			return oneshotHex("sha256", SINGLE_PART_SCRATCH.subarray(0, totalLen), "hex");
+		}
+	}
 	if (createHashFn !== null) {
 		const h = createHashFn("sha256");
 		h.update(getDomainPrefix(domain));
@@ -125,7 +173,7 @@ function createSinglePartDomainStreamHex(
 	const view = new DataView(lengthBytes.buffer);
 	view.setUint32(0, Math.floor(totalPartByteLength / 0x1_0000_0000), false);
 	view.setUint32(4, totalPartByteLength >>> 0, false);
-	const createHashFn = resolveNativeCreateHash();
+	const createHashFn = resolveNativeSha256().createHash;
 	if (createHashFn !== null) {
 		const h = createHashFn("sha256");
 		h.update(prefix);
@@ -1075,7 +1123,10 @@ export function verifyArchiveSegmentDigestIntegrity(
 		const carrier = input.chunks.get(chunkId);
 		if (chunk.index !== index || length > limits.chunkBytes || length > parsed.total - offset || carrier === undefined)
 			throw new TypeError("archive chunk missing or out of bounds");
-		const chunkBytes = copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
+		const chunkBytes =
+			isPlainUnsharedUint8Array(carrier) && carrier.byteLength <= limits.chunkBytes
+				? carrier
+				: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
 		if (
 			chunkBytes.byteLength !== length ||
 			chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, index, chunkBytes) !== chunkId
@@ -1117,13 +1168,15 @@ export function readArchiveSegmentWithDescriptor(
 		const carrier = input.chunks.get(chunkId);
 		if (chunk.index !== index || length > limits.chunkBytes || length > total - offset || carrier === undefined)
 			throw new TypeError("archive chunk missing or out of bounds");
-		const chunkBytes = copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
-		if (
-			chunkBytes.byteLength !== length ||
-			chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, index, chunkBytes) !== chunkId
-		)
-			throw new TypeError("archive chunk digest/length mismatch");
+		const chunkBytes =
+			isPlainUnsharedUint8Array(carrier) && carrier.byteLength <= limits.chunkBytes
+				? carrier
+				: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
+		if (chunkBytes.byteLength !== length) throw new TypeError("archive chunk digest/length mismatch");
 		payload.set(chunkBytes, offset);
+		const copiedSlice = payload.subarray(offset, offset + length);
+		if (chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, index, copiedSlice) !== chunkId)
+			throw new TypeError("archive chunk digest/length mismatch");
 		offset += length;
 	}
 	if (offset !== total || hashDomainHex("ts-drp/archive-payload/v3", payload) !== payloadDigest)
@@ -1146,44 +1199,65 @@ export function readArchiveSegmentWithDescriptor(
 		throw new TypeError("archive payload metadata mismatch");
 	const expectedAnchor = options?.expectedAnchor;
 	let allAnchorsMatch = true;
-	const records = Object.freeze(
-		decoded.records.map((value, index) => {
-			const entry = record(
-				value,
-				["ordinal", "vertexDigest", "exactCanonicalPreimageBytes", "detachedSignature"],
-				"archive record"
-			);
-			const original = copyExactByteCarrier(entry.exactCanonicalPreimageBytes as Uint8Array, "archived preimage", {
-				maxBytes: limits.maxSegmentBytes,
-			});
-			const signature = copyExactByteCarrier(entry.detachedSignature as Uint8Array, "archived signature", {
-				maxBytes: 64,
-			});
-			const vertexDigest = digest(entry.vertexDigest, "archived vertex digest");
-			const { value: vertex, exact: vertexExact } = canonicalRecordWithExactness(original, limits.maxSegmentBytes);
-			if (
-				entry.ordinal !== add(start, index) ||
-				signature.byteLength !== 64 ||
-				hashDomainHex("ts-drp/vertex/v3", original) !== vertexDigest ||
-				(!(vertexExact && isExactRegisteredVertexPreimageFast(vertex)) &&
-					compareBytes(vertexCanonicalBytes(vertex), original) !== 0) ||
-				vertex.kind !== "drp-vertex" ||
-				vertex.objectId !== objectId ||
-				vertex.epoch !== epoch
-			)
-				throw new TypeError("archived original source identity mismatch");
-			if (expectedAnchor !== undefined && vertex.anchor !== expectedAnchor) {
-				allAnchorsMatch = false;
-			}
-			return Object.freeze({
-				ordinal: add(start, index),
-				vertexDigest,
-				exactCanonicalPreimageBytes: original,
-				detachedSignature: signature,
-			});
-		})
-	);
-	return { descriptor, records, allAnchorsMatch };
+	const records: ArchiveRecord[] = new Array<ArchiveRecord>(decoded.records.length);
+	for (let index = 0; index < decoded.records.length; index++) {
+		const value = decoded.records[index];
+		const entry =
+			isPlainObject(value) &&
+			Reflect.ownKeys(value).length === 4 &&
+			Object.hasOwn(value, "ordinal") &&
+			Object.hasOwn(value, "vertexDigest") &&
+			Object.hasOwn(value, "exactCanonicalPreimageBytes") &&
+			Object.hasOwn(value, "detachedSignature")
+				? value
+				: record(
+						value,
+						["ordinal", "vertexDigest", "exactCanonicalPreimageBytes", "detachedSignature"],
+						"archive record"
+					);
+		const rawPreimage = entry.exactCanonicalPreimageBytes;
+		const original =
+			isPlainUnsharedUint8Array(rawPreimage) &&
+			Object.getPrototypeOf(rawPreimage) === Uint8Array.prototype &&
+			rawPreimage.byteLength <= limits.maxSegmentBytes
+				? rawPreimage
+				: copyExactByteCarrier(rawPreimage as Uint8Array, "archived preimage", {
+						maxBytes: limits.maxSegmentBytes,
+					});
+		const rawSignature = entry.detachedSignature;
+		const signature =
+			isPlainUnsharedUint8Array(rawSignature) &&
+			Object.getPrototypeOf(rawSignature) === Uint8Array.prototype &&
+			rawSignature.byteLength <= 64
+				? rawSignature
+				: copyExactByteCarrier(rawSignature as Uint8Array, "archived signature", {
+						maxBytes: 64,
+					});
+		const vertexDigest = digest(entry.vertexDigest, "archived vertex digest");
+		const { value: vertex, exact: vertexExact } = canonicalRecordWithExactness(original, limits.maxSegmentBytes);
+		const expectedOrdinal = add(start, index);
+		if (
+			entry.ordinal !== expectedOrdinal ||
+			signature.byteLength !== 64 ||
+			hashDomainHex("ts-drp/vertex/v3", original) !== vertexDigest ||
+			(!(vertexExact && isExactRegisteredVertexPreimageFast(vertex)) &&
+				compareBytes(vertexCanonicalBytes(vertex), original) !== 0) ||
+			vertex.kind !== "drp-vertex" ||
+			vertex.objectId !== objectId ||
+			vertex.epoch !== epoch
+		)
+			throw new TypeError("archived original source identity mismatch");
+		if (expectedAnchor !== undefined && vertex.anchor !== expectedAnchor) {
+			allAnchorsMatch = false;
+		}
+		records[index] = Object.freeze({
+			ordinal: expectedOrdinal,
+			vertexDigest,
+			exactCanonicalPreimageBytes: original,
+			detachedSignature: signature,
+		});
+	}
+	return { descriptor, records: Object.freeze(records), allAnchorsMatch };
 }
 
 /** Content integrity only. Source signature/ACL/certified-root authentication is still required independently. */
