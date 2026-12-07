@@ -302,11 +302,68 @@ module browserAtomicStagingBatch {
     }
   }
 
+  // Room-level shared acquisition (`acquireSharedRoomReadReservation`): opens ONE shared
+  // HeldReadView across all 5 room-DB namespaces atomically when no write tx is active.
+  action acquireSharedRoomView: bool = all {
+    not(viewActive),
+    not(txActive),
+    all {
+      committedGen' = committedGen,
+      genState' = genState,
+      genBlobs' = genBlobs,
+      genRefs' = genRefs,
+      controlRev' = controlRev,
+      txActive' = txActive,
+      txGen' = txGen,
+      txStep' = txStep,
+      txStrict' = txStrict,
+      viewActive' = true,
+      viewSnap' = committedGen,
+      viewHolders' = OWNERS,
+      ownerObservedSnap' = OWNERS.mapBy(_ => committedGen),
+      everRelaxedCommit' = everRelaxedCommit,
+      everTornRead' = everTornRead,
+      everAtomicCommit' = everAtomicCommit,
+      everMidTxCrashRollback' = everMidTxCrashRollback,
+      everSharedViewAllFive' = true,
+      everPostReleaseCommit' = everPostReleaseCommit,
+    }
+  }
+
+  // Room-level shared release (`SharedRoomReadReservation.release()`): releases the single
+  // shared room-DB HeldReadView across all active holders so subsequent write txns proceed.
+  action releaseSharedRoomView: bool = all {
+    viewActive,
+    all {
+      committedGen' = committedGen,
+      genState' = genState,
+      genBlobs' = genBlobs,
+      genRefs' = genRefs,
+      controlRev' = controlRev,
+      txActive' = txActive,
+      txGen' = txGen,
+      txStep' = txStep,
+      txStrict' = txStrict,
+      viewActive' = false,
+      viewSnap' = 0,
+      viewHolders' = Set(),
+      ownerObservedSnap' = OWNERS.mapBy(_ => -1),
+      everRelaxedCommit' = everRelaxedCommit,
+      everTornRead' = everTornRead,
+      everAtomicCommit' = everAtomicCommit,
+      everMidTxCrashRollback' = everMidTxCrashRollback,
+      everSharedViewAllFive' = everSharedViewAllFive,
+      everPostReleaseCommit' = everPostReleaseCommit,
+    }
+  }
+
   action stepWith(mode: str): bool = any {
     beginBatchTx(mode),
     advanceBatchStep(mode),
     crashMidTx,
     commitBatchTx(mode),
+    acquireSharedRoomView,
+    releaseSharedRoomView,
     nondet o = oneOf(OWNERS) any {
       acquireSharedView(o),
       readUnderSharedView(o),
