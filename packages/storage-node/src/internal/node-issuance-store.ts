@@ -5918,7 +5918,10 @@ class NodeIssuanceImplementation {
 		let began = false;
 		let releaseGapLock: (() => void) | undefined;
 		try {
-			if (this.#roomMode) releaseGapLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+			if (this.#roomMode) {
+				releaseGapLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
+				this.#assertAvailable();
+			}
 			beginWriteTransaction(this.#database);
 			began = true;
 			verifyAuthority(this.#database);
