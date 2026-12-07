@@ -2068,8 +2068,9 @@ const intrinsicUint8Array = Uint8Array;
 const intrinsicUint8ArraySlice = Uint8Array.prototype.slice;
 const intrinsicUint8ArraySubarray = Uint8Array.prototype.subarray;
 
-function intrinsicDecoderBytes(input: Uint8Array): Uint8Array {
+function intrinsicDecoderBytes(input: Uint8Array, detach = false): Uint8Array {
 	if (
+		!detach &&
 		plainMemoView(input) &&
 		Object.getOwnPropertyDescriptor(input, "slice") === undefined &&
 		Object.getOwnPropertyDescriptor(input, "subarray") === undefined &&
@@ -2095,7 +2096,7 @@ export function decodeCanonical(input: Uint8Array, limits?: Partial<CanonicalLim
 		if (parsed !== undefined) return parsed.value;
 	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
-	const bytes = intrinsicDecoderBytes(input);
+	const bytes = intrinsicDecoderBytes(input, limits !== undefined);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
@@ -2464,7 +2465,7 @@ export function decodeCanonicalExactness(
 		if (parsed !== undefined) return parsed;
 	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
-	const bytes = intrinsicDecoderBytes(input);
+	const bytes = intrinsicDecoderBytes(input, limits !== undefined);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
@@ -2687,7 +2688,7 @@ export function scanCanonicalFields(
 	wantedKeys: readonly string[],
 	options?: CanonicalFieldScanOptions
 ): Record<string, unknown> | undefined {
-	const bytes = intrinsicDecoderBytes(input);
+	const bytes = intrinsicDecoderBytes(input, options !== undefined);
 	const configured = resolveLimits(options?.limits);
 	const earlyExit = options?.earlyExit === true;
 	if (bytes.byteLength > configured.maxBytes) {
@@ -2812,7 +2813,7 @@ export function scanCanonicalFieldSlices(
 	slices: Record<string, Readonly<{ bytes: Uint8Array; items: number; maxDepth: number; exact: boolean }>>;
 	exact: boolean;
 }> | undefined {
-	const bytes = intrinsicDecoderBytes(input);
+	const bytes = intrinsicDecoderBytes(input, limits !== undefined);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");

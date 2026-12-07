@@ -599,10 +599,14 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 			const copy = new Array<unknown>(length);
 			const childDepth = depth + 1;
 			for (let index = 0; index < length; index += 1) {
-				if (!Object.hasOwn(value, index)) {
+				const descriptor = Reflect.getOwnPropertyDescriptor(value, index);
+				if (descriptor === undefined) {
 					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
 				}
-				copy[index] = clonePlainCanonicalValue(value[index], childDepth, state);
+				if (!Object.hasOwn(descriptor, "value")) {
+					throw new SharedStateRefusal(`accessor array element ${index} is outside the canonical domain`);
+				}
+				copy[index] = clonePlainCanonicalValue(descriptor.value as unknown, childDepth, state);
 			}
 			return copy;
 		}

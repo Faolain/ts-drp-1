@@ -2000,6 +2000,7 @@ function createSnapshotStoreOver(
 				throwIfAborted(signal);
 				const now = Date.now();
 				const reusedIncarnation = await transact(database, "readonly", async (transaction) => {
+					await ownerStatus(transaction);
 					// Check expiration BEFORE validating declaration conflicts so an expired temporary
 					// scope falls back cleanly to the readwrite sweep-and-open path instead of failing
 					// on a manifest mismatch against a stale expired row.
@@ -2459,11 +2460,27 @@ function createSnapshotStoreOver(
 											throw failure("poisoned", "snapshot quarantine state is invalid");
 										let effectiveExpiresAt = row.expiresAt;
 										if (pendingEntries.length > 0) {
-											if (row.state === "verified") throw failure("closed", "verified snapshot quarantine is immutable");
-											const stagedOutcome = await writeStagedChunksInTx(transaction, row, pendingEntries);
-											stagedConflict = stagedOutcome.conflict;
-											effectiveExpiresAt = stagedOutcome.expiresAt;
-											if (stagedConflict) return undefined;
+											if (row.state === "verified") {
+												const chunks = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks"));
+												for (const { descriptor, bytes } of pendingEntries) {
+													const existing = (await requestResult(
+														chunks.get(chunkKey(declaration.scope, descriptor.index))
+													)) as ChunkRow | undefined;
+													if (
+														existing === undefined ||
+														existing.digest !== descriptor.digest ||
+														existing.byteLength !== descriptor.byteLength ||
+														!sameBytes(existing.exactBytes, bytes)
+													) {
+														throw failure("closed", "verified snapshot quarantine is immutable");
+													}
+												}
+											} else {
+												const stagedOutcome = await writeStagedChunksInTx(transaction, row, pendingEntries);
+												stagedConflict = stagedOutcome.conflict;
+												effectiveExpiresAt = stagedOutcome.expiresAt;
+												if (stagedConflict) return undefined;
+											}
 										}
 										const status = await statusOf(transaction, declaration, row);
 										const count = await requestResult(
