@@ -8,6 +8,7 @@ import type {
 import { Message, MessageType } from "@ts-drp/types";
 
 import type { V3RoomSuccessorOffer } from "./rollover.js";
+import { observeV3DeliveryBind, observeV3RolloverStage } from "./worker-observation.js";
 
 /**
  * Successor-offer delivery over the page's existing network node (no new transport): direct
@@ -591,35 +592,37 @@ export function createV3RoomSuccessorDelivery(
 					aheadStatement?.epoch === successorEpoch ? aheadStatement : undefined;
 				const currency = currencyFor(selected.successorEpoch);
 				try {
-					await selectedRoom.installCreatorSuccessor({
-						offer: selected.offer,
-						peers,
-						...(currency === undefined ? {} : { currency }),
-						// The creator serves only its latest successor: the room asks, right before it fetches
-						// the material, for an offer that arrived while the install waited, and installs that.
-						// A room that is not yet current installs a later epoch only with the creator's
-						// statement for it (live install rule), so without one it keeps the checked offer.
-						newest: () => {
-							const later = candidate;
-							if (later === undefined || later.successorEpoch <= selected.successorEpoch || inBackoff(later))
-								return undefined;
-							const laterCurrency = currencyFor(later.successorEpoch);
-							if (laterCurrency === undefined && selectedRoom.localIssueCurrency?.() === "not-yet-current")
-								return undefined;
-							candidate = undefined;
-							stats.ignored++;
-							selected = later;
-							return { offer: later.offer, peers, ...(laterCurrency === undefined ? {} : { currency: laterCurrency }) };
-						},
-						// Asked without consuming the offer: this loop installs a newer offer next, so the creator has sealed
-						// the epoch being installed. The install's settlement drain then defers its replacements to that next
-						// install (rule R), and once the install has succeeded its held moves wait for it (once) instead of being
-						// displaced (carry).
-						queued: () => {
-							const later = candidate;
-							return later !== undefined && later.successorEpoch > epoch() && !inBackoff(later);
-						},
-					});
+					await observeV3RolloverStage("member-install", () =>
+						selectedRoom.installCreatorSuccessor({
+							offer: selected.offer,
+							peers,
+							...(currency === undefined ? {} : { currency }),
+							// The creator serves only its latest successor: the room asks, right before it fetches
+							// the material, for an offer that arrived while the install waited, and installs that.
+							// A room that is not yet current installs a later epoch only with the creator's
+							// statement for it (live install rule), so without one it keeps the checked offer.
+							newest: () => {
+								const later = candidate;
+								if (later === undefined || later.successorEpoch <= selected.successorEpoch || inBackoff(later))
+									return undefined;
+								const laterCurrency = currencyFor(later.successorEpoch);
+								if (laterCurrency === undefined && selectedRoom.localIssueCurrency?.() === "not-yet-current")
+									return undefined;
+								candidate = undefined;
+								stats.ignored++;
+								selected = later;
+								return { offer: later.offer, peers, ...(laterCurrency === undefined ? {} : { currency: laterCurrency }) };
+							},
+							// Asked without consuming the offer: this loop installs a newer offer next, so the creator has sealed
+							// the epoch being installed. The install's settlement drain then defers its replacements to that next
+							// install (rule R), and once the install has succeeded its held moves wait for it (once) instead of being
+							// displaced (carry).
+							queued: () => {
+								const later = candidate;
+								return later !== undefined && later.successorEpoch > epoch() && !inBackoff(later);
+							},
+						})
+					);
 					stats.installed++;
 					const previous = backoffOf(selected.bytes);
 					if (previous !== undefined) failed.splice(failed.indexOf(previous), 1);
@@ -867,6 +870,7 @@ export function createV3RoomSuccessorDelivery(
 			if (room !== undefined) throw new TypeError("v3 room successor delivery is already bound");
 			if (closed) return;
 			room = selected;
+			observeV3DeliveryBind(role, selected, () => ({ ...stats }));
 			unsubscribe.push(channel.listen(receive));
 			if (role === "member") {
 				unsubscribe.push(
