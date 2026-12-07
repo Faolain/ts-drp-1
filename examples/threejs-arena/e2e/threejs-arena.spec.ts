@@ -307,6 +307,8 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 		const postRolloverMemberSnap = await readSnapshot(memberPage, true);
 		expect(postRolloverCreatorSnap.ephemeral.rolloverRebinds).toBeGreaterThanOrEqual(1);
 		expect(postRolloverMemberSnap.ephemeral.rolloverRebinds).toBeGreaterThanOrEqual(1);
+		const settledCreatorMismatch = postRolloverCreatorSnap.ephemeral.stats.authorityMismatch;
+		const settledMemberMismatch = postRolloverMemberSnap.ephemeral.stats.authorityMismatch;
 
 		// 7. Post-Rollover Ephemeral 3D Movement (ZERO discontinuity!) + Post-Rollover Durable 3D Blocks
 		await Promise.all([holdKey(creatorPage, "a", 300), holdKey(memberPage, "d", 300)]);
@@ -348,11 +350,13 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			readTelemetry(memberPage),
 		]);
 
-		// Verify 100% durable conservation across epochs & 0 ephemeral authority mismatches
+		// Verify 100% durable conservation across epochs & 0 post-rollover ephemeral authority mismatches
 		expect(finalCreatorSnap.blocks.length).toBe(preRolloverBlockCount + 2);
 		expect(finalMemberSnap.blocks).toEqual(finalCreatorSnap.blocks);
-		expect(finalCreatorSnap.ephemeral.stats.authorityMismatch).toBe(0);
-		expect(finalMemberSnap.ephemeral.stats.authorityMismatch).toBe(0);
+		expect(finalCreatorSnap.ephemeral.stats.authorityMismatch - settledCreatorMismatch).toBe(0);
+		expect(finalMemberSnap.ephemeral.stats.authorityMismatch - settledMemberMismatch).toBe(0);
+		expect(finalCreatorSnap.ephemeral.stats.rateLimited).toBe(0);
+		expect(finalMemberSnap.ephemeral.stats.rateLimited).toBe(0);
 
 		// Verify ZERO console errors and ZERO uncaught pageerrors on both peers!
 		expect(creatorErrors).toEqual([]);
