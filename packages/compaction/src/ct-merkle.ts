@@ -28,6 +28,24 @@ NODE_SCRATCH[0] = 1;
 const LEAF_SCRATCH_MAX = 4096;
 const LEAF_SCRATCH = new Uint8Array(LEAF_SCRATCH_MAX + 1);
 LEAF_SCRATCH[0] = 0;
+const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
+const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
+	Object.getPrototypeOf(Uint8Array.prototype) as object,
+	"byteLength"
+)!.get!;
+const VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"] as const;
+
+function isPlainUint8Array(value: unknown): value is Uint8Array {
+	if (!(value instanceof Uint8Array) || Object.getPrototypeOf(value) !== intrinsicUint8ArrayPrototype) return false;
+	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+	}
+	return true;
+}
+
+function intrinsicByteLength(value: Uint8Array): number {
+	return Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
+}
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
 	if (left.byteLength !== right.byteLength) return false;
@@ -98,12 +116,6 @@ function sha256Prefixed(prefix: Uint8Array, payload: Uint8Array): Uint8Array {
 	return nobleSha256.create().update(prefix).update(payload).digest();
 }
 
-function viewInput(input: Uint8Array | ArrayBuffer): Uint8Array {
-	if (input instanceof Uint8Array) return input;
-	if (input instanceof ArrayBuffer) return new Uint8Array(input);
-	throw new TypeError("Merkle input must be a Uint8Array or ArrayBuffer");
-}
-
 function copyInput(input: Uint8Array | ArrayBuffer): Uint8Array {
 	if (input instanceof Uint8Array) return new Uint8Array(input);
 	if (input instanceof ArrayBuffer) return new Uint8Array(input.slice(0));
@@ -111,7 +123,12 @@ function copyInput(input: Uint8Array | ArrayBuffer): Uint8Array {
 }
 
 function isHash(value: unknown): value is Uint8Array {
-	return value instanceof Uint8Array && value.byteLength === 32;
+	if (!(value instanceof Uint8Array)) return false;
+	try {
+		return intrinsicByteLength(value) === 32;
+	} catch {
+		return false;
+	}
 }
 
 function assertHash(value: unknown, name: string): asserts value is Uint8Array {
@@ -140,12 +157,13 @@ export const EMPTY_MERKLE_ROOT = new Uint8Array(emptyMerkleRoot);
  * @returns A fresh 32-byte hash.
  */
 export function merkleLeafHash(input: Uint8Array | ArrayBuffer): Uint8Array {
-	const view = viewInput(input);
-	if (view.byteLength <= LEAF_SCRATCH_MAX) {
-		LEAF_SCRATCH.set(view, 1);
-		return sha256Contiguous(LEAF_SCRATCH.subarray(0, 1 + view.byteLength));
+	const normalized = isPlainUint8Array(input) ? input : copyInput(input);
+	const byteLength = intrinsicByteLength(normalized);
+	if (byteLength <= LEAF_SCRATCH_MAX) {
+		LEAF_SCRATCH.set(normalized, 1);
+		return sha256Contiguous(LEAF_SCRATCH.subarray(0, 1 + byteLength));
 	}
-	return sha256Prefixed(LEAF_PREFIX, view);
+	return sha256Prefixed(LEAF_PREFIX, normalized);
 }
 
 /**
@@ -157,8 +175,12 @@ export function merkleLeafHash(input: Uint8Array | ArrayBuffer): Uint8Array {
 export function merkleNodeHash(left: Uint8Array, right: Uint8Array): Uint8Array {
 	assertHash(left, "left node");
 	assertHash(right, "right node");
-	NODE_SCRATCH.set(left, 1);
-	NODE_SCRATCH.set(right, 33);
+	const safeLeft = isPlainUint8Array(left) ? left : new Uint8Array(left);
+	const safeRight = isPlainUint8Array(right) ? right : new Uint8Array(right);
+	if (intrinsicByteLength(safeLeft) !== 32) throw new TypeError("left node must be a 32-byte hash");
+	if (intrinsicByteLength(safeRight) !== 32) throw new TypeError("right node must be a 32-byte hash");
+	NODE_SCRATCH.set(safeLeft, 1);
+	NODE_SCRATCH.set(safeRight, 33);
 	return sha256Contiguous(NODE_SCRATCH);
 }
 

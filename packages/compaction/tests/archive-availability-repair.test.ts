@@ -836,6 +836,30 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 			})
 		).toBe(false);
 
+		// 7b. Exact byte-carrier contract: partial-buffer view or resizable ArrayBuffer chunk must be rejected!
+		const partialBacking = new Uint8Array(origFirst.byteLength + 8);
+		partialBacking.set(origFirst, 4);
+		const partialViewChunks = new Map(validBlob.chunks);
+		partialViewChunks.set(chunkKeys[0]!, partialBacking.subarray(4, 4 + origFirst.byteLength));
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: partialViewChunks },
+			})
+		).toBe(false);
+
+		const resizableBuffer = new ArrayBuffer(origFirst.byteLength, { maxByteLength: origFirst.byteLength + 64 });
+		const resizableView = new Uint8Array(resizableBuffer);
+		resizableView.set(origFirst);
+		const resizableChunks = new Map(validBlob.chunks);
+		resizableChunks.set(chunkKeys[0]!, resizableView);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: resizableChunks },
+			})
+		).toBe(false);
+
 		// 8. Tampered payloadDigest (chunks match chunkDigests & descriptor matches Merkle leaf, ONLY payloadDigest is wrong!)
 		const rawChunk = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
 		const fakeChunkDigest = hex(

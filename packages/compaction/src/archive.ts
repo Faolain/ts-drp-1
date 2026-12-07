@@ -33,21 +33,58 @@ const VERTEX_REQUIRED_KEYS = [
 	"operation",
 ] as const;
 
-const SharedArrayBufferCtor = typeof SharedArrayBuffer === "function" ? SharedArrayBuffer : undefined;
-const BufferCtor = typeof Buffer === "function" ? Buffer : undefined;
+const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
+const intrinsicArrayBufferPrototype = ArrayBuffer.prototype;
+const intrinsicTypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
+	intrinsicTypedArrayPrototype,
+	"byteLength"
+)!.get!;
+const intrinsicTypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(
+	intrinsicTypedArrayPrototype,
+	"byteOffset"
+)!.get!;
+const intrinsicTypedArrayBufferGetter = Object.getOwnPropertyDescriptor(intrinsicTypedArrayPrototype, "buffer")!.get!;
+const intrinsicArrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
+	intrinsicArrayBufferPrototype,
+	"byteLength"
+)!.get!;
+const intrinsicArrayBufferResizableGetter = Object.getOwnPropertyDescriptor(
+	intrinsicArrayBufferPrototype,
+	"resizable"
+)?.get;
 const VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"] as const;
 const SINGLE_PART_SCRATCH_MAX = 4224;
 const SINGLE_PART_SCRATCH = new Uint8Array(SINGLE_PART_SCRATCH_MAX);
 
-function isPlainUnsharedUint8Array(value: unknown): value is Uint8Array {
-	if (!(value instanceof Uint8Array)) return false;
-	const proto = Object.getPrototypeOf(value);
-	if (proto !== Uint8Array.prototype && (BufferCtor === undefined || proto !== BufferCtor.prototype)) return false;
-	if (SharedArrayBufferCtor !== undefined && value.buffer instanceof SharedArrayBufferCtor) return false;
+/**
+ * Verifies the exact same unshared, attached, full-buffer, non-resizable Uint8Array contract as
+ * `copyExactByteCarrier` so callers can avoid redundant copies on valid carriers while keeping
+ * identical fail-closed rejection on partial views, resizable buffers, or subclasses.
+ */
+function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint8Array {
+	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== intrinsicUint8ArrayPrototype) {
+		return false;
+	}
 	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
 		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
 	}
-	return true;
+	try {
+		const byteLength = Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
+		const byteOffset = Reflect.apply(intrinsicTypedArrayByteOffsetGetter, value, []) as number;
+		const buffer = Reflect.apply(intrinsicTypedArrayBufferGetter, value, []) as unknown;
+		if (buffer === null || typeof buffer !== "object" || Object.getPrototypeOf(buffer) !== intrinsicArrayBufferPrototype) {
+			return false;
+		}
+		const bufferByteLength = Reflect.apply(intrinsicArrayBufferByteLengthGetter, buffer, []) as number;
+		const resizable =
+			intrinsicArrayBufferResizableGetter === undefined
+				? false
+				: (Reflect.apply(intrinsicArrayBufferResizableGetter, buffer, []) as boolean);
+		return byteLength > 0 && byteLength <= maxBytes && byteOffset === 0 && byteLength === bufferByteLength && !resizable;
+	} catch {
+		return false;
+	}
 }
 
 interface NativeSha256Hash {
@@ -1123,10 +1160,9 @@ export function verifyArchiveSegmentDigestIntegrity(
 		const carrier = input.chunks.get(chunkId);
 		if (chunk.index !== index || length > limits.chunkBytes || length > parsed.total - offset || carrier === undefined)
 			throw new TypeError("archive chunk missing or out of bounds");
-		const chunkBytes =
-			isPlainUnsharedUint8Array(carrier) && carrier.byteLength <= limits.chunkBytes
-				? carrier
-				: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
+		const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
+			? carrier
+			: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
 		if (
 			chunkBytes.byteLength !== length ||
 			chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, index, chunkBytes) !== chunkId
@@ -1168,10 +1204,9 @@ export function readArchiveSegmentWithDescriptor(
 		const carrier = input.chunks.get(chunkId);
 		if (chunk.index !== index || length > limits.chunkBytes || length > total - offset || carrier === undefined)
 			throw new TypeError("archive chunk missing or out of bounds");
-		const chunkBytes =
-			isPlainUnsharedUint8Array(carrier) && carrier.byteLength <= limits.chunkBytes
-				? carrier
-				: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
+		const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
+			? carrier
+			: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
 		if (chunkBytes.byteLength !== length) throw new TypeError("archive chunk digest/length mismatch");
 		payload.set(chunkBytes, offset);
 		const copiedSlice = payload.subarray(offset, offset + length);
@@ -1216,23 +1251,17 @@ export function readArchiveSegmentWithDescriptor(
 						"archive record"
 					);
 		const rawPreimage = entry.exactCanonicalPreimageBytes;
-		const original =
-			isPlainUnsharedUint8Array(rawPreimage) &&
-			Object.getPrototypeOf(rawPreimage) === Uint8Array.prototype &&
-			rawPreimage.byteLength <= limits.maxSegmentBytes
-				? rawPreimage
-				: copyExactByteCarrier(rawPreimage as Uint8Array, "archived preimage", {
-						maxBytes: limits.maxSegmentBytes,
-					});
+		const original = isExactByteCarrierFast(rawPreimage, limits.maxSegmentBytes)
+			? rawPreimage
+			: copyExactByteCarrier(rawPreimage as Uint8Array, "archived preimage", {
+					maxBytes: limits.maxSegmentBytes,
+				});
 		const rawSignature = entry.detachedSignature;
-		const signature =
-			isPlainUnsharedUint8Array(rawSignature) &&
-			Object.getPrototypeOf(rawSignature) === Uint8Array.prototype &&
-			rawSignature.byteLength <= 64
-				? rawSignature
-				: copyExactByteCarrier(rawSignature as Uint8Array, "archived signature", {
-						maxBytes: 64,
-					});
+		const signature = isExactByteCarrierFast(rawSignature, 64)
+			? rawSignature
+			: copyExactByteCarrier(rawSignature as Uint8Array, "archived signature", {
+					maxBytes: 64,
+				});
 		const vertexDigest = digest(entry.vertexDigest, "archived vertex digest");
 		const { value: vertex, exact: vertexExact } = canonicalRecordWithExactness(original, limits.maxSegmentBytes);
 		const expectedOrdinal = add(start, index);

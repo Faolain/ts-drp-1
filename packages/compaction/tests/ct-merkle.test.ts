@@ -363,5 +363,16 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 			const proof = await module.consistencyProof(tree1000, prefixSize);
 			expect(await module.verifyConsistency(prefixSize, 1000, prefixRoot, tree1000.root, proof.path)).toBe(true);
 		}
+
+		// Nonstandard Uint8Array with spoofed byteLength property must hash exact intrinsic bytes without scratch leakage.
+		await module.merkleLeafHash(new Uint8Array(64).fill(0xee));
+		const spoofedLeaf = Uint8Array.from([1, 2, 3, 4]);
+		Object.defineProperty(spoofedLeaf, "byteLength", { value: 16 });
+		expect(await module.merkleLeafHash(spoofedLeaf)).toEqual(nobleLeaf(Uint8Array.from([1, 2, 3, 4])));
+		const spoofedShortNode = new Uint8Array(16).fill(0x11);
+		Object.defineProperty(spoofedShortNode, "byteLength", { value: 32 });
+		expect(await asyncError(() => module.merkleNodeHash(spoofedShortNode, new Uint8Array(32)))).toBeInstanceOf(
+			TypeError
+		);
 	});
 });
