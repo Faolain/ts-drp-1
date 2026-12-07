@@ -5,6 +5,11 @@ import { generateKeyPair, generateKeyPairFromSeed, privateKeyFromRaw } from "@li
 import type { Ed25519PrivateKey, Secp256k1PrivateKey } from "@libp2p/interface";
 import { sha256, sha512 } from "@noble/hashes/sha2";
 import { etc, signAsync } from "@noble/secp256k1";
+import {
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	importWebCryptoEd25519PrivateKey,
+	signWithWebCryptoEd25519Key,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import { toString as uint8ArrayToString } from "uint8arrays/to-string";
 
@@ -159,6 +164,7 @@ export class Keychain {
 	private _secp256k1PrivateKey?: Secp256k1PrivateKey;
 	private _blsPrivateKey?: BlsSecretKey;
 	private _localAuthorPrivateKey?: Ed25519PrivateKey;
+	private _localAuthorWebCryptoKey?: CryptoKey;
 	private _localAuthorId?: string;
 	private _localAuthorFinalitySigner?: Promise<FinalitySigner>;
 	private _localAuthorFinalitySignerResolved?: FinalitySigner;
@@ -194,6 +200,9 @@ export class Keychain {
 			const localAuthorSeed = sha256(localAuthorPreimage);
 			const localAuthorKey = await generateKeyPairFromSeed("Ed25519", localAuthorSeed);
 			if (localAuthorKey.type !== "Ed25519") throw new Error("Expected Ed25519 key");
+			const localAuthorWebCryptoKey = ed25519NeedsAsyncWebCryptoPrewarm()
+				? ((await importWebCryptoEd25519PrivateKey(localAuthorSeed)) ?? undefined)
+				: undefined;
 			const localAuthorPublicKey = copyExactOrdinaryBytes(
 				localAuthorKey.publicKey.raw,
 				32,
@@ -206,6 +215,7 @@ export class Keychain {
 			this._secp256k1PrivateKey = key;
 			this._blsPrivateKey = blsKey;
 			this._localAuthorPrivateKey = localAuthorKey;
+			this._localAuthorWebCryptoKey = localAuthorWebCryptoKey;
 			this._localAuthorId = bytesToLowerHex(localAuthorPublicKey);
 			await Promise.all([retired, Promise.allSettled(previousWork)]);
 		} else {
@@ -218,6 +228,7 @@ export class Keychain {
 			this._secp256k1PrivateKey = key;
 			this._blsPrivateKey = blsKey;
 			this._localAuthorPrivateKey = undefined;
+			this._localAuthorWebCryptoKey = undefined;
 			this._localAuthorId = undefined;
 			await Promise.all([retired, Promise.allSettled(previousWork)]);
 		}
@@ -278,6 +289,7 @@ export class Keychain {
 		const retired = this.#retireLocalAuthorSigner();
 		const previousWork = [...this._localAuthorPending];
 		this._localAuthorPrivateKey = undefined;
+		this._localAuthorWebCryptoKey = undefined;
 		this._localAuthorId = undefined;
 		this._secp256k1PrivateKey = undefined;
 		this._blsPrivateKey = undefined;
@@ -301,8 +313,13 @@ export class Keychain {
 	async signWithLocalAuthor(registeredDigest: Uint8Array): Promise<Uint8Array> {
 		const localAuthorKey = this._localAuthorPrivateKey;
 		if (localAuthorKey === undefined) throw new Error(LOCAL_AUTHOR_UNAVAILABLE);
+		const localAuthorWebCryptoKey = this._localAuthorWebCryptoKey;
 		const digest = copyExactOrdinaryBytes(registeredDigest, 32, LOCAL_AUTHOR_DIGEST_ERROR);
-		const signature = localAuthorKey.sign(digest) as unknown;
+		const signature = (
+			localAuthorWebCryptoKey !== undefined
+				? signWithWebCryptoEd25519Key(localAuthorWebCryptoKey, digest)
+				: localAuthorKey.sign(digest)
+		) as unknown;
 		const task = Promise.resolve(capturePrivateSignerResult(signature));
 		this._localAuthorPending.add(task);
 		void task.then(

@@ -14,7 +14,14 @@ import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust, type SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
 import type { OwnedIdentityChallengeAdmission, OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { openCreatorSettlementSourceTrust, readCreatorSettlementSourceAnchor } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	type Ed25519PrewarmTuple,
+	openCreatorSettlementSourceTrust,
+	prewarmEd25519VerifyBatch,
+	readCreatorSettlementSourceAnchor,
+	resolveCreatorSettlementAuthor,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import { CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
@@ -2217,6 +2224,7 @@ export async function receiveCreatorSuccessorAdoption(
 			},
 		});
 		// All signed/snapshot/catalog/projection checks are pure or native read-only at this point.
+		if (ed25519NeedsAsyncWebCryptoPrewarm()) await prewarmCreatorChainEd25519(facts, { proposedCandidates });
 		let chain = verifyChain(
 			{ ...facts, proposedReferences: proposed.closure },
 			{ currentCandidates: current.candidates, proposedCandidates },
@@ -2884,6 +2892,68 @@ function bytesForRef(candidates: RecoveredClosure["proposedCandidates"], ref: Ge
 	return candidates.find((candidate) => sameRef(candidate.ref, ref))?.bytes;
 }
 
+function hexToBytes32(hex: string): Uint8Array | undefined {
+	if (!/^[0-9a-f]{64}$/u.test(hex)) return undefined;
+	const out = new Uint8Array(32);
+	for (let i = 0; i < 32; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	return out;
+}
+
+function hexToBytes64(hex: string): Uint8Array | undefined {
+	if (!/^[0-9a-f]{128}$/u.test(hex)) return undefined;
+	const out = new Uint8Array(64);
+	for (let i = 0; i < 64; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	return out;
+}
+
+/**
+ * Browser-only exact-byte Ed25519 prewarm for successor chain records (anchor + commit QC votes).
+ * Zero-overhead no-op on Node/OpenSSL; never grants authority or skips verifyChain checks.
+ */
+async function prewarmCreatorChainEd25519(
+	facts: Pick<SealedAdoptionFacts, "transition" | "currentTrust">,
+	closure: Pick<RecoveredClosure, "proposedCandidates">
+): Promise<void> {
+	if (!ed25519NeedsAsyncWebCryptoPrewarm()) return;
+	const tuples: Ed25519PrewarmTuple[] = [];
+	try {
+		const authorHex = resolveCreatorSettlementAuthor(facts.currentTrust);
+		const creatorKey = authorHex === undefined ? undefined : hexToBytes32(authorHex);
+		const successorTrustBytes = bytesForRef(closure.proposedCandidates, facts.transition.successorTrustRef);
+		if (creatorKey !== undefined && successorTrustBytes !== undefined) {
+			const trustRecord = canonicalRecord(successorTrustBytes);
+			const anchorBytes = trustRecord?.exactCanonicalCurrentAnchorPreimageBytes;
+			const anchorSig = trustRecord?.detachedCurrentAnchorSignature;
+			if (anchorBytes instanceof Uint8Array && anchorSig instanceof Uint8Array && anchorSig.byteLength === 64) {
+				tuples.push({
+					signature: anchorSig,
+					message: hashDomain("ts-drp/epoch-anchor/v3", anchorBytes),
+					publicKey: creatorKey,
+				});
+			}
+		}
+		const commitBytes = bytesForRef(closure.proposedCandidates, facts.transition.commitQcRef);
+		if (creatorKey !== undefined && commitBytes !== undefined) {
+			const qc = canonicalRecord(commitBytes);
+			const votes = Array.isArray(qc?.votes) ? qc.votes : [];
+			for (const vote of votes) {
+				if (vote === null || typeof vote !== "object") continue;
+				const voteDigestHex = (vote as Record<string, unknown>).voteDigest;
+				const sigHex = (vote as Record<string, unknown>).signature;
+				if (typeof voteDigestHex !== "string" || typeof sigHex !== "string") continue;
+				const voteDigest = hexToBytes32(voteDigestHex);
+				const sig = hexToBytes64(sigHex);
+				if (voteDigest !== undefined && sig !== undefined) {
+					tuples.push({ signature: sig, message: voteDigest, publicKey: creatorKey });
+				}
+			}
+		}
+		if (tuples.length > 0) await prewarmEd25519VerifyBatch(tuples);
+	} catch {
+		// Exact-byte prewarm only; verifyChain owns all validation.
+	}
+}
+
 function verifyChain(
 	facts: Pick<
 		SealedAdoptionFacts,
@@ -3356,6 +3426,7 @@ export async function verifyCreatorSuccessorAdoption(input: unknown): Promise<Ad
 	try {
 		const closure = await recoverClosure(facts);
 		if (closure === undefined) return failure("recovery-failed", "creator close generation recovery failed");
+		if (ed25519NeedsAsyncWebCryptoPrewarm()) await prewarmCreatorChainEd25519(facts, closure);
 		const chain = verifyChain(facts, closure);
 		if (chain === undefined) return failure("chain-invalid", "creator successor trust chain is invalid");
 		if (!(await facts.durableReplay.verify())) {

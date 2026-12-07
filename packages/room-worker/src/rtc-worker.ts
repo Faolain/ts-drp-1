@@ -8,7 +8,7 @@
  * installWorkerRtc must run before any network module is evaluated: @libp2p/webrtc captures the
  * RTCPeerConnection global at module evaluation (serveRoomWorker loads the app after it).
  */
-import type { PageToWorkerRtc, PeerConnectionState } from "./rtc-page.js";
+import type { BridgedChannelMeta, PageToWorkerRtc, PeerConnectionState } from "./rtc-page.js";
 
 type Post = (message: unknown, transfer?: Transferable[]) => void;
 
@@ -30,6 +30,8 @@ export interface RoomWorkerRtcStats {
 	readonly signallingCalls: number;
 	/** Synthetic open events dispatched for channels that arrived already open. */
 	readonly syntheticOpens: number;
+	/** Data channels bridged over a MessagePort fallback when RTCDataChannel transfer was rejected. */
+	readonly channelsBridged: number;
 }
 
 const stats = {
@@ -40,6 +42,7 @@ const stats = {
 	attachMs: [] as number[],
 	signallingCalls: 0,
 	syntheticOpens: 0,
+	channelsBridged: 0,
 };
 
 /** @returns A copy of this worker's RTC split counters. */
@@ -115,6 +118,144 @@ function defineHandlers(target: EventTarget, events: readonly string[]): void {
 	}
 }
 
+type BridgePageToWorker =
+	| Readonly<{
+			t: "event";
+			type: (typeof CHANNEL_EVENTS)[number];
+			readyState: RTCDataChannelState;
+			id: number | null;
+			bufferedAmount: number;
+			data?: unknown;
+			error?: string;
+	  }>
+	| Readonly<{ t: "sync"; readyState: RTCDataChannelState; id: number | null; bufferedAmount: number }>;
+
+/**
+ * Worker-side RTCDataChannel backed by a dedicated MessagePort when native RTCDataChannel transfer
+ * is unavailable or rejected by the browser engine. Binary payloads transfer their ArrayBuffer.
+ */
+class BridgedDataChannel extends EventTarget {
+	readonly label: string;
+	readonly ordered: boolean;
+	readonly maxRetransmits: number | null;
+	readonly maxPacketLifeTime: number | null;
+	readonly negotiated: boolean;
+	readonly protocol: string;
+	readonly #port: MessagePort;
+	#id: number | null;
+	#readyState: RTCDataChannelState;
+	#binaryType: BinaryType;
+	#bufferedAmount: number;
+	#threshold: number;
+	constructor(port: MessagePort, meta: BridgedChannelMeta) {
+		super();
+		this.#port = port;
+		this.label = meta.label;
+		this.ordered = meta.ordered;
+		this.maxRetransmits = meta.maxRetransmits;
+		this.maxPacketLifeTime = meta.maxPacketLifeTime;
+		this.negotiated = meta.negotiated;
+		this.protocol = meta.protocol;
+		this.#id = meta.id;
+		this.#readyState = meta.readyState;
+		this.#binaryType = meta.binaryType;
+		this.#bufferedAmount = meta.bufferedAmount;
+		this.#threshold = meta.bufferedAmountLowThreshold;
+		defineHandlers(this, CHANNEL_EVENTS);
+		let opened = false;
+		let closed = false;
+		port.onmessage = (event: MessageEvent): void => {
+			const message = event.data as BridgePageToWorker | null;
+			if (message === null || typeof message !== "object") return;
+			this.#readyState = message.readyState;
+			this.#id = message.id;
+			this.#bufferedAmount = message.bufferedAmount;
+			if (message.t === "sync") return;
+			if (message.type === "open") {
+				if (opened) return;
+				opened = true;
+			}
+			if (message.type === "close") {
+				if (closed) return;
+				closed = true;
+				port.onmessage = null;
+				port.close();
+			}
+			let copy: Event;
+			if (message.type === "message") copy = new MessageEvent("message", { data: message.data });
+			else {
+				copy = new Event(message.type);
+				if (message.type === "error")
+					Object.defineProperty(copy, "error", { value: new DOMException(message.error ?? "RTCDataChannel error") });
+			}
+			this.dispatchEvent(copy);
+		};
+		if (meta.readyState === "open") {
+			setTimeout(() => {
+				if (opened || this.#readyState !== "open") return;
+				opened = true;
+				stats.syntheticOpens++;
+				this.dispatchEvent(new Event("open"));
+			}, 0);
+		} else if (meta.readyState === "closed") {
+			setTimeout(() => {
+				if (closed) return;
+				closed = true;
+				port.onmessage = null;
+				port.close();
+				this.dispatchEvent(new Event("close"));
+			}, 0);
+		}
+	}
+	get id(): number | null {
+		return this.#id;
+	}
+	get readyState(): RTCDataChannelState {
+		return this.#readyState;
+	}
+	get bufferedAmount(): number {
+		return this.#bufferedAmount;
+	}
+	get bufferedAmountLowThreshold(): number {
+		return this.#threshold;
+	}
+	set bufferedAmountLowThreshold(value: number) {
+		this.#threshold = value;
+		if (this.#readyState !== "closed") this.#port.postMessage({ t: "threshold", value });
+	}
+	get binaryType(): BinaryType {
+		return this.#binaryType;
+	}
+	set binaryType(value: BinaryType) {
+		this.#binaryType = value;
+		if (this.#readyState !== "closed") this.#port.postMessage({ t: "binaryType", value });
+	}
+	send(data: string | Blob | ArrayBuffer | ArrayBufferView): void {
+		if (this.#readyState !== "open") throw new DOMException("RTCDataChannel is not open", "InvalidStateError");
+		if (data instanceof ArrayBuffer) {
+			const copy = data.slice(0);
+			this.#bufferedAmount += copy.byteLength;
+			this.#port.postMessage({ t: "send", data: copy }, [copy]);
+		} else if (ArrayBuffer.isView(data)) {
+			const copy = new Uint8Array(data.byteLength);
+			copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+			this.#bufferedAmount += copy.byteLength;
+			this.#port.postMessage({ t: "send", data: copy.buffer }, [copy.buffer]);
+		} else {
+			this.#port.postMessage({ t: "send", data });
+		}
+	}
+	close(): void {
+		if (this.#readyState === "closed") return;
+		this.#readyState = "closing";
+		try {
+			this.#port.postMessage({ t: "close" });
+		} catch {
+			// Port already closed.
+		}
+	}
+}
+
 /**
  * A data channel created in this worker. Until the real channel arrives it is "connecting" and
  * refuses sends; afterwards it forwards everything to the real channel and re-dispatches its events.
@@ -124,10 +265,11 @@ class PendingDataChannel extends EventTarget {
 	readonly #init: RTCDataChannelInit;
 	readonly #syntheticId: number;
 	readonly #requestedAt = performance.now();
-	#real: RTCDataChannel | undefined;
+	#real: RTCDataChannel | BridgedDataChannel | undefined;
 	#binaryType: BinaryType = "arraybuffer";
 	#threshold = 0;
 	#closeRequested = false;
+	#failedClosed = false;
 	constructor(label: string, init: RTCDataChannelInit, syntheticId: number) {
 		super();
 		this.label = label;
@@ -135,7 +277,12 @@ class PendingDataChannel extends EventTarget {
 		this.#syntheticId = syntheticId;
 		defineHandlers(this, CHANNEL_EVENTS);
 	}
-	attach(real: RTCDataChannel): void {
+	failClosed(): void {
+		if (this.#real !== undefined || this.#failedClosed) return;
+		this.#failedClosed = true;
+		setTimeout(() => this.dispatchEvent(new Event("close")), 0);
+	}
+	attach(real: RTCDataChannel | BridgedDataChannel): void {
 		this.#real = real;
 		stats.channelsAttached++;
 		stats.attachMs.push(performance.now() - this.#requestedAt);
@@ -143,11 +290,16 @@ class PendingDataChannel extends EventTarget {
 		real.binaryType = this.#binaryType;
 		real.bufferedAmountLowThreshold = this.#threshold;
 		let opened = false;
+		let closed = false;
 		for (const type of CHANNEL_EVENTS) {
 			real.addEventListener(type, (event) => {
 				if (type === "open") {
 					if (opened) return;
 					opened = true;
+				}
+				if (type === "close") {
+					if (closed) return;
+					closed = true;
 				}
 				let copy: Event;
 				if (type === "message") copy = new MessageEvent("message", { data: (event as MessageEvent).data });
@@ -160,6 +312,10 @@ class PendingDataChannel extends EventTarget {
 		}
 		if (this.#closeRequested) {
 			real.close();
+			if (real.readyState === "closed" && !closed) {
+				closed = true;
+				setTimeout(() => this.dispatchEvent(new Event("close")), 0);
+			}
 			return;
 		}
 		// A channel can arrive already open (some engines open it before the transfer lands); its
@@ -171,12 +327,19 @@ class PendingDataChannel extends EventTarget {
 				stats.syntheticOpens++;
 				this.dispatchEvent(new Event("open"));
 			}, 0);
+		else if (real.readyState === "closed")
+			setTimeout(() => {
+				if (closed) return;
+				closed = true;
+				this.dispatchEvent(new Event("close"));
+			}, 0);
 	}
 	get id(): number | null {
 		return this.#real?.id ?? this.#syntheticId;
 	}
 	get readyState(): RTCDataChannelState {
 		if (this.#real !== undefined) return this.#real.readyState;
+		if (this.#failedClosed) return "closed";
 		return this.#closeRequested ? "closing" : "connecting";
 	}
 	get bufferedAmount(): number {
@@ -398,11 +561,40 @@ export function installWorkerRtc(post: Post): WorkerRtc {
 					pc.dispatchEvent(event);
 					return;
 				}
+				case "datachannel-bridge": {
+					stats.channelsReceived++;
+					stats.channelsBridged++;
+					const channel = new BridgedDataChannel(message.port, message.meta);
+					const pc = connections.get(message.id);
+					if (pc === undefined) {
+						channel.close();
+						return;
+					}
+					const event = new Event("datachannel");
+					Object.defineProperty(event, "channel", { value: channel });
+					pc.dispatchEvent(event);
+					return;
+				}
 				case "channel": {
 					const pending = pendingChannels.get(message.wid);
 					pendingChannels.delete(message.wid);
 					if (pending === undefined) message.channel.close();
 					else pending.attach(message.channel);
+					return;
+				}
+				case "channel-bridge": {
+					stats.channelsBridged++;
+					const channel = new BridgedDataChannel(message.port, message.meta);
+					const pending = pendingChannels.get(message.wid);
+					pendingChannels.delete(message.wid);
+					if (pending === undefined) channel.close();
+					else pending.attach(channel);
+					return;
+				}
+				case "channel-closed": {
+					const pending = pendingChannels.get(message.wid);
+					pendingChannels.delete(message.wid);
+					pending?.failClosed();
 					return;
 				}
 			}

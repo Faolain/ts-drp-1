@@ -17,6 +17,32 @@ interface Observation {
 type Diagnostic = (name: string, value: unknown) => void;
 
 /**
+ * Passive stage observation hook: zero-overhead no-op in production when no harness observation
+ * global is installed; brackets the stage when running under the realtime FPS harness on either
+ * main thread or dedicated worker (including Firefox workers, where Playwright `context.route`
+ * does not intercept worker ES module imports).
+ * @param name - Stage label.
+ * @param run - The room operation to execute.
+ * @returns The operation's own promise result.
+ */
+export function observeV3RolloverStage<Value>(name: string, run: () => Promise<Value>): Promise<Value> {
+	const observation = Reflect.get(globalThis, OBSERVATION) as Observation | undefined;
+	return observation === undefined ? run() : observation.stage(name, run);
+}
+
+/**
+ * Passive delivery-binding observation hook: zero-overhead no-op in production when no harness
+ * observation global is installed.
+ * @param role - "creator" or "member".
+ * @param room - The bound room instance (read-only epoch access).
+ * @param stats - Delivery counter reader.
+ */
+export function observeV3DeliveryBind(role: string, room: unknown, stats: () => Record<string, unknown>): void {
+	const observation = Reflect.get(globalThis, OBSERVATION) as Observation | undefined;
+	observation?.bindDelivery(role, room, stats);
+}
+
+/**
  * Worker side: installs the rollover observation global (before the room's modules load: they
  * capture it when evaluated), forwarding stage brackets and delivery stats to the page.
  * @param diagnostic - The room worker context's diagnostic sink.

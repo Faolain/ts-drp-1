@@ -13,6 +13,7 @@ import type {
 	V3RoomSuccessorAuthority,
 } from "@ts-drp/node/v3-room";
 
+import { observeV3RolloverStage } from "./worker-observation.js";
 import { createV3RoomWriterCapacity, type V3RoomWriterCapacity, type V3RoomWriterCapacityReading } from "./writer-capacity.js";
 
 /** The adopted successor's offer (the four exact canonical byte strings a member installs). */
@@ -733,9 +734,9 @@ export function createV3RoomRolloverPolicy(
 		});
 		let sealedCut: Awaited<ReturnType<RolloverRoom["sealEpoch"]>> | undefined;
 		const cut = (async () => {
-			const sealed = await selected.sealEpoch();
+			const sealed = await observeV3RolloverStage("creator-seal", () => selected.sealEpoch());
 			sealedCut = sealed;
-			await selected.adoptCreatorSuccessor({ onServing: served });
+			await observeV3RolloverStage("creator-adopt", () => selected.adoptCreatorSuccessor({ onServing: served }));
 			return sealed;
 		})();
 		const cutDone = cut.then(
@@ -751,13 +752,13 @@ export function createV3RoomRolloverPolicy(
 			sealed: Awaited<ReturnType<RolloverRoom["sealEpoch"]>>
 		): Promise<void> => {
 			try {
-				await hooks.publishSuccessor?.(offer, sealed.successorEpoch);
+				await observeV3RolloverStage("creator-publish", async () => hooks.publishSuccessor?.(offer, sealed.successorEpoch));
 			} catch (error) {
 				hooks.onError?.(error);
 			}
 		};
 		const exportAdopted = async (): Promise<V3RoomSuccessorOffer> => {
-			const offer = await selected.exportCreatorSuccessor();
+			const offer = await observeV3RolloverStage("creator-export", () => selected.exportCreatorSuccessor());
 			return offer;
 		};
 		const task = (async (): Promise<void> => {

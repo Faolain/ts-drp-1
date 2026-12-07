@@ -23,6 +23,17 @@ export type { Ed25519VerifyPath };
 let verifyObserver: Ed25519VerifyObserver | undefined;
 
 /**
+ * Optional browser async pre-warmer registered by `./ed25519-webcrypto.ts` when loaded outside the
+ * zero-effects core graph. Purely populates the exact-byte memo with identical strict verdicts.
+ */
+export type Ed25519AsyncPrewarmHook = (
+	signature: Uint8Array,
+	message: Uint8Array,
+	publicKey: Uint8Array
+) => Promise<void>;
+let asyncPrewarmHook: Ed25519AsyncPrewarmHook | undefined;
+
+/**
  * Installs (or, with undefined, removes) the verification observer.
  * @param observer - Called once per verifyEd25519 call; never alters a result.
  */
@@ -30,11 +41,86 @@ export function observeEd25519Verifications(observer: Ed25519VerifyObserver | un
 	verifyObserver = observer;
 }
 
-function bytesKey(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): string {
+/**
+ * Registers (or clears) the optional browser async memo pre-warmer.
+ * @param hook - Async pre-warmer populating the exact-byte memo.
+ */
+export function registerEd25519AsyncPrewarmHook(hook: Ed25519AsyncPrewarmHook | undefined): void {
+	asyncPrewarmHook = hook;
+}
+
+/**
+ * Reports whether an async memo pre-warmer has been registered on this host.
+ * @returns True when a browser async pre-warmer is active.
+ */
+export function hasEd25519AsyncPrewarmHook(): boolean {
+	return asyncPrewarmHook !== undefined;
+}
+
+/**
+ * Runs the registered async memo pre-warmer if present; no-op otherwise.
+ * @param signature - Exact 64-byte signature.
+ * @param message - Exact signed message bytes.
+ * @param publicKey - Exact 32-byte public key.
+ */
+export async function prewarmEd25519VerifyViaHook(
+	signature: Uint8Array,
+	message: Uint8Array,
+	publicKey: Uint8Array
+): Promise<void> {
+	if (asyncPrewarmHook !== undefined) await asyncPrewarmHook(signature, message, publicKey);
+}
+
+/**
+ * Computes the exact-byte memo key when inputs qualify for memoization.
+ * @param signature - Exact signature bytes.
+ * @param message - Exact signed message bytes.
+ * @param publicKey - Exact public key bytes.
+ * @returns Memo key, or undefined if inputs are not memoizable.
+ */
+export function ed25519VerifyMemoKey(
+	signature: Uint8Array,
+	message: Uint8Array,
+	publicKey: Uint8Array
+): string | undefined {
+	if (
+		!(signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array) ||
+		message.byteLength > MEMO_MAX_MESSAGE_BYTES
+	) {
+		return undefined;
+	}
 	let key = `${signature.byteLength}.${message.byteLength}.${publicKey.byteLength}:`;
 	for (const part of [signature, message, publicKey])
 		for (let index = 0; index < part.byteLength; index++) key += String.fromCharCode(part[index]!);
 	return key;
+}
+
+/**
+ * Reads a cached verdict from the exact-byte memo.
+ * @param key - Key produced by `ed25519VerifyMemoKey`.
+ * @returns Cached boolean or undefined.
+ */
+export function ed25519VerifyMemoLookup(key: string): boolean | undefined {
+	return memo.get(key);
+}
+
+/**
+ * Stores a verified exact-byte verdict in the bounded memo.
+ * @param key - Key produced by `ed25519VerifyMemoKey`.
+ * @param verified - Exact noble-equivalent verdict.
+ */
+export function ed25519VerifyMemoStore(key: string, verified: boolean): void {
+	if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value!);
+	memo.set(key, verified);
+}
+
+/**
+ * Reports an external strict verification event to the installed measurement observer.
+ * @param outcome - Whether the verdict came from computation or the exact-byte memo.
+ * @param path - Verification branch when computed.
+ */
+export function ed25519VerifyReportObserver(outcome: "computed" | "memo", path?: Ed25519VerifyPath): void {
+	if (verifyObserver !== undefined) verifyObserver(outcome, path);
 }
 
 /**
@@ -63,18 +149,16 @@ function computed(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Ar
  * @returns Whether the signature verifies.
  */
 export function verifyEd25519(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
-	if (!(signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array) ||
-		message.byteLength > MEMO_MAX_MESSAGE_BYTES) {
+	const key = ed25519VerifyMemoKey(signature, message, publicKey);
+	if (key === undefined) {
 		return computed(signature, message, publicKey);
 	}
-	const key = bytesKey(signature, message, publicKey);
 	const known = memo.get(key);
 	if (known !== undefined) {
 		if (verifyObserver !== undefined) verifyObserver("memo");
 		return known;
 	}
 	const verified = computed(signature, message, publicKey);
-	if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value!);
-	memo.set(key, verified);
+	ed25519VerifyMemoStore(key, verified);
 	return verified;
 }
