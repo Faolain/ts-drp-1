@@ -27023,6 +27023,13 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 		);
 		const control0 = await readAheControl(nativeObject.value);
 		if (!control0.ok || control0.value === null) return undefined;
+		try {
+			const observer = Reflect.get(globalThis, "__warmProofEvent");
+			if (typeof observer === "function")
+				observer({ kind: "closed-native-preparation-detached", phase: "reconcile", epoch: currentTrust.currentEpoch });
+		} catch {
+			/* Observation cannot grant custody. */
+		}
 		const readJournal = bindMethod<NonNullable<DurableLiveJournalStore["readRetirementImage"]>>(
 			input.liveJournalStore,
 			"readRetirementImage"
@@ -28246,6 +28253,60 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 		if (!(error instanceof ClosedJournalReconstructionDeclined)) throw error;
 		declinedClosedJournalReconstructions.set(input.liveJournalStore, error.identity);
 		return Object.freeze({ kind: "committed", freshSummaryRequired: true });
+	}
+}
+
+export async function prepareCreatorReceivedSpeculativeRecoveryPass(
+	value: CreatorClosedRollbackDataInput,
+	speculativeHold: CreatorSnapshotRecoveryCloseHold,
+	currentTrust: CurrentAnchorTrust
+): Promise<CreatorSpeculativeRecoveryPass | undefined> {
+	const input = capture(value);
+	if (input === undefined || resolveSealRecoveryTrust(currentTrust) === undefined) return undefined;
+	const fixedValue: CreatorClosedRollbackDataInput = Object.freeze({
+		objectId: input.objectId,
+		pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+		roomHeadAuthority: input.roomHeadAuthority,
+		catalog: input.catalog,
+		store: input.store,
+		snapshotStore: input.snapshotStore,
+		liveJournalStore: input.liveJournalStore,
+		...(input.signal === undefined ? {} : { signal: input.signal }),
+	});
+	const ownedMaintenance = Object.freeze({ input, parsing: createCreatorClosedAcquisitionSyntax() });
+	try {
+		return await prepareSpeculativeSnapshotRecoveryRoles(fixedValue, speculativeHold, currentTrust, ownedMaintenance);
+	} finally {
+		ownedMaintenance.parsing.release();
+	}
+}
+
+export async function commitCreatorReceivedSpeculativeRecoveryPass(
+	prepared: CreatorSpeculativeRecoveryPass,
+	closeHold: CreatorSnapshotRecoveryCloseHold,
+	acknowledgeCompletedJournalDrain = true
+): Promise<
+	| Readonly<{ kind: "committed"; outcome: "complete" | "fresh-summary-required" }>
+	| Readonly<{ kind: "aborted"; reason: string }>
+> {
+	try {
+		const result = await commitSpeculativeSnapshotRecoveryRoles(
+			prepared,
+			closeHold,
+			acknowledgeCompletedJournalDrain,
+			true
+		);
+		return result.kind === "aborted"
+			? result
+			: Object.freeze({
+					kind: "committed" as const,
+					outcome: (result.freshSummaryRequired ? "fresh-summary-required" : "complete") as
+						| "complete"
+						| "fresh-summary-required",
+				});
+	} catch (error) {
+		throwCreatorSnapshotRecoveryFailure(error);
 	}
 }
 

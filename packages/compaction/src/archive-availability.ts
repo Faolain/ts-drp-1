@@ -1,0 +1,1076 @@
+import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
+import { type ArchiveLimits, readArchiveSegment, verifyArchiveIndexEntry } from "./archive.js";
+import { copyExactByteCarrier } from "./exact-byte-carrier.js";
+import type { InclusionProof } from "./types.js";
+
+const DIGEST_RE = /^[0-9a-f]{64}$/u;
+const INDEX_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
+const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
+
+/** Domain separation tag for Phase 7b-r Ed25519-signed availability receipts. */
+export const ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN = "ts-drp/archive-availability-receipt/v1" as const;
+
+/** Profile-agnostic receipt format identifier (works identically across all settlement profiles). */
+export const ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID = "archive-availability-receipt-v1" as const;
+
+/** Settlement profiles supported uniformly by 7b-r availability receipts. */
+export type ArchiveSettlementProfile =
+	| "creator-trusted-settlement-v1"
+	| "delegated-trusted-v1"
+	| "attested-bft-v1";
+
+/** RFC 8410 PKCS#8 DER prefix wrapping a raw 32-byte Ed25519 private key seed. */
+const ED25519_PKCS8_PREFIX = Uint8Array.of(
+	0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+);
+
+/** p = 2^255 - 19, little-endian (strict non-malleable Ed25519 check). */
+const P_LE: readonly number[] = [0xed, ...new Array<number>(30).fill(0xff), 0x7f];
+
+/** L = 2^252 + 27742317777372353535851937790883648493, little-endian. */
+const L_LE: readonly number[] = [
+	0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+];
+
+/** The 8 small-order Ed25519 points by strict canonical encoding (hex). */
+const SMALL_ORDER_HEX: readonly string[] = [
+	"0100000000000000000000000000000000000000000000000000000000000000",
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	"0000000000000000000000000000000000000000000000000000000000000000",
+	"0000000000000000000000000000000000000000000000000000000000000080",
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+];
+
+const SMALL_ORDER = new Set(SMALL_ORDER_HEX);
+
+function getSubtleCrypto(): SubtleCrypto {
+	const subtle = globalThis.crypto?.subtle;
+	if (subtle === undefined) {
+		throw new Error("WebCrypto SubtleCrypto is unavailable in this runtime");
+	}
+	return subtle;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	return copy.buffer;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return (
+		value !== null &&
+		typeof value === "object" &&
+		!Array.isArray(value) &&
+		[Object.prototype, null].includes(Object.getPrototypeOf(value))
+	);
+}
+
+function isSafeInt(value: unknown, min = 0): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+}
+
+function isDigest(value: unknown): value is string {
+	return typeof value === "string" && DIGEST_RE.test(value);
+}
+
+function isNonEmptyId(value: unknown, maxLen = 1024): value is string {
+	return typeof value === "string" && value.length >= 1 && value.length <= maxLen;
+}
+
+function compareLe(bytes: Uint8Array, start: number, limit: readonly number[], topMask: number): number {
+	for (let index = 31; index >= 0; index--) {
+		const value = index === 31 ? (bytes[start + 31] ?? 0) & topMask : (bytes[start + index] ?? 0);
+		const bound = limit[index] ?? 0;
+		if (value !== bound) return value < bound ? -1 : 1;
+	}
+	return 0;
+}
+
+function pointEncodingRefused(bytes: Uint8Array, start: number): boolean {
+	if (compareLe(bytes, start, P_LE, 0x7f) >= 0) return true;
+	if (((bytes[start + 31] ?? 0) & 0x80) === 0) return false;
+	let yIsOne = bytes[start] === 1;
+	let yIsPMinusOne = bytes[start] === 0xec;
+	for (let index = 1; index < 31 && (yIsOne || yIsPMinusOne); index++) {
+		yIsOne &&= bytes[start + index] === 0;
+		yIsPMinusOne &&= bytes[start + index] === 0xff;
+	}
+	if (yIsOne) return ((bytes[start + 31] ?? 0) & 0x7f) === 0;
+	if (yIsPMinusOne) return ((bytes[start + 31] ?? 0) & 0x7f) === 0x7f;
+	return false;
+}
+
+/** Strict Ed25519 byte pre-check matching `ts-drp-ed25519-acceptance-v2` (non-malleable, no small-order A). */
+function ed25519StrictPreRefused(signature: Uint8Array, publicKey: Uint8Array): boolean {
+	if (signature.byteLength !== 64 || publicKey.byteLength !== 32) return true;
+	if (pointEncodingRefused(publicKey, 0) || pointEncodingRefused(signature, 0)) return true;
+	if (compareLe(signature, 32, L_LE, 0xff) >= 0) return true;
+	return SMALL_ORDER.has(bytesToHex(publicKey));
+}
+
+function wrapEd25519SeedPkcs8(seed: Uint8Array): ArrayBuffer {
+	if (seed.byteLength !== 32) {
+		throw new TypeError("Ed25519 private key seed must be exactly 32 bytes");
+	}
+	const pkcs8 = new Uint8Array(ED25519_PKCS8_PREFIX.byteLength + 32);
+	pkcs8.set(ED25519_PKCS8_PREFIX, 0);
+	pkcs8.set(seed, ED25519_PKCS8_PREFIX.byteLength);
+	return pkcs8.buffer;
+}
+
+/**
+ * Generates an isomorphic Ed25519 key pair (raw 32-byte public key and 32-byte seed) for archive mirrors.
+ * @returns Raw 32-byte public key and 32-byte private key seed.
+ */
+export async function generateArchiveMirrorKeyPair(): Promise<
+	Readonly<{ publicKey: Uint8Array; privateKeySeed: Uint8Array }>
+> {
+	const subtle = getSubtleCrypto();
+	const generated = (await subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+	const publicKey = new Uint8Array(await subtle.exportKey("raw", generated.publicKey));
+	const pkcs8 = new Uint8Array(await subtle.exportKey("pkcs8", generated.privateKey));
+	if (publicKey.byteLength !== 32 || pkcs8.byteLength < 32) {
+		throw new Error("unexpected Ed25519 key export length");
+	}
+	const privateKeySeed = pkcs8.slice(pkcs8.byteLength - 32);
+	return Object.freeze({ publicKey, privateKeySeed });
+}
+
+/**
+ * Configurable Phase 7b availability and mirror-repair policy (k-of-n replicas, TTL, concurrency, byte & pin budgets).
+ */
+export interface ArchiveAvailabilityPolicy {
+	/** Minimum verified mirror receipts (`k`) required for availability quorum. */
+	readonly minReplicas: number;
+	/** Target replica count (`n >= k`) sought by audit and repair. */
+	readonly targetReplicas: number;
+	/** Maximum validity window (ms) accepted for signed availability receipts. */
+	readonly receiptTtlMs: number;
+	/** Maximum concurrent repair fetches executed in one repair pass. */
+	readonly maxRepairConcurrency: number;
+	/** Maximum total segment bytes repaired in a single repair pass. */
+	readonly maxRepairBytesPerPass: number;
+	/** Maximum total local pinned archive bytes permitted under pin budget enforcement. */
+	readonly maxPinBudgetBytes: number;
+}
+
+/**
+ * Validates and freezes an `ArchiveAvailabilityPolicy`.
+ * @param policy - Policy fields to validate.
+ * @returns Frozen validated availability policy.
+ */
+export function validateArchiveAvailabilityPolicy(policy: ArchiveAvailabilityPolicy): ArchiveAvailabilityPolicy {
+	if (!isPlainRecord(policy)) throw new TypeError("availability policy must be a plain record");
+	if (!isSafeInt(policy.minReplicas, 0)) throw new RangeError("minReplicas must be a non-negative safe integer");
+	if (!isSafeInt(policy.targetReplicas, policy.minReplicas)) {
+		throw new RangeError("targetReplicas must be a safe integer >= minReplicas");
+	}
+	if (!isSafeInt(policy.receiptTtlMs, 1)) throw new RangeError("receiptTtlMs must be a positive safe integer");
+	if (!isSafeInt(policy.maxRepairConcurrency, 1)) {
+		throw new RangeError("maxRepairConcurrency must be a positive safe integer");
+	}
+	if (!isSafeInt(policy.maxRepairBytesPerPass, 1)) {
+		throw new RangeError("maxRepairBytesPerPass must be a positive safe integer");
+	}
+	if (!isSafeInt(policy.maxPinBudgetBytes, 1)) {
+		throw new RangeError("maxPinBudgetBytes must be a positive safe integer");
+	}
+	return Object.freeze({
+		minReplicas: policy.minReplicas,
+		targetReplicas: policy.targetReplicas,
+		receiptTtlMs: policy.receiptTtlMs,
+		maxRepairConcurrency: policy.maxRepairConcurrency,
+		maxRepairBytesPerPass: policy.maxRepairBytesPerPass,
+		maxPinBudgetBytes: policy.maxPinBudgetBytes,
+	});
+}
+
+/**
+ * Canonical Phase 7b-r signed availability receipt payload (`archive-availability-receipt-v1`).
+ */
+export interface ArchiveAvailabilityReceiptPayload {
+	readonly version: 1;
+	readonly kind: "drp-archive-availability-receipt";
+	readonly roomId: string;
+	readonly archiveRootDigest: string;
+	readonly fromEpoch: number;
+	readonly toEpoch: number;
+	readonly segmentCount: number;
+	readonly totalBytes: number;
+	readonly mirrorPeerId: string;
+	readonly issuedAtMs: number;
+	readonly expiresAtMs: number;
+}
+
+/**
+ * Profile-agnostic Ed25519-signed availability receipt (`7b-r`, `archive-availability-receipt-v1`).
+ */
+export interface SignedArchiveAvailabilityReceipt {
+	readonly profileId: typeof ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID;
+	readonly payload: ArchiveAvailabilityReceiptPayload;
+	readonly exactCanonicalPayloadBytes: Uint8Array;
+	readonly signature: Uint8Array;
+	readonly mirrorPublicKey: Uint8Array;
+}
+
+export type ArchiveAvailabilityReceiptErrorCode =
+	| "RECEIPT_MALFORMED"
+	| "RECEIPT_NON_CANONICAL"
+	| "RECEIPT_WRONG_ROOM"
+	| "RECEIPT_WRONG_ROOT"
+	| "RECEIPT_WRONG_RANGE"
+	| "RECEIPT_UNAUTHORIZED_MIRROR"
+	| "RECEIPT_EXPIRED"
+	| "RECEIPT_NOT_YET_VALID"
+	| "RECEIPT_TTL_EXCEEDED"
+	| "RECEIPT_INVALID_SIGNATURE";
+
+export type ArchiveAvailabilityReceiptVerificationResult =
+	| Readonly<{
+			ok: true;
+			receipt: SignedArchiveAvailabilityReceipt;
+			settlementProfile: ArchiveSettlementProfile | "profile-agnostic";
+	  }>
+	| Readonly<{
+			ok: false;
+			code: ArchiveAvailabilityReceiptErrorCode;
+			detail: string;
+	  }>;
+
+function captureReceiptPayload(value: unknown): ArchiveAvailabilityReceiptPayload | null {
+	if (!isPlainRecord(value)) return null;
+	const expectedKeys = [
+		"version",
+		"kind",
+		"roomId",
+		"archiveRootDigest",
+		"fromEpoch",
+		"toEpoch",
+		"segmentCount",
+		"totalBytes",
+		"mirrorPeerId",
+		"issuedAtMs",
+		"expiresAtMs",
+	];
+	const ownKeys = Reflect.ownKeys(value);
+	if (ownKeys.length !== expectedKeys.length || ownKeys.some((k) => typeof k !== "string" || !expectedKeys.includes(k))) {
+		return null;
+	}
+	if (
+		value.version !== 1 ||
+		value.kind !== "drp-archive-availability-receipt" ||
+		!isNonEmptyId(value.roomId) ||
+		!isDigest(value.archiveRootDigest) ||
+		!isSafeInt(value.fromEpoch, 0) ||
+		!isSafeInt(value.toEpoch, 0) ||
+		value.fromEpoch > value.toEpoch ||
+		!isSafeInt(value.segmentCount, 1) ||
+		!isSafeInt(value.totalBytes, 1) ||
+		!isNonEmptyId(value.mirrorPeerId) ||
+		!isSafeInt(value.issuedAtMs, 0) ||
+		!isSafeInt(value.expiresAtMs, 1) ||
+		value.expiresAtMs <= value.issuedAtMs
+	) {
+		return null;
+	}
+	return Object.freeze({
+		version: 1,
+		kind: "drp-archive-availability-receipt",
+		roomId: value.roomId,
+		archiveRootDigest: value.archiveRootDigest,
+		fromEpoch: value.fromEpoch,
+		toEpoch: value.toEpoch,
+		segmentCount: value.segmentCount,
+		totalBytes: value.totalBytes,
+		mirrorPeerId: value.mirrorPeerId,
+		issuedAtMs: value.issuedAtMs,
+		expiresAtMs: value.expiresAtMs,
+	});
+}
+
+function sameReceiptPayload(left: ArchiveAvailabilityReceiptPayload, right: ArchiveAvailabilityReceiptPayload): boolean {
+	return (
+		left.version === right.version &&
+		left.kind === right.kind &&
+		left.roomId === right.roomId &&
+		left.archiveRootDigest === right.archiveRootDigest &&
+		left.fromEpoch === right.fromEpoch &&
+		left.toEpoch === right.toEpoch &&
+		left.segmentCount === right.segmentCount &&
+		left.totalBytes === right.totalBytes &&
+		left.mirrorPeerId === right.mirrorPeerId &&
+		left.issuedAtMs === right.issuedAtMs &&
+		left.expiresAtMs === right.expiresAtMs
+	);
+}
+
+/**
+ * Encodes an availability receipt payload with `@ts-drp/canonical`.
+ * @param payload - Receipt payload fields to encode.
+ * @returns Exact canonical byte encoding.
+ */
+export function encodeArchiveAvailabilityReceiptPayload(payload: ArchiveAvailabilityReceiptPayload): Uint8Array {
+	const validated = captureReceiptPayload(payload);
+	if (validated === null) {
+		throw new TypeError("archive availability receipt payload is invalid");
+	}
+	return encodeCanonical(validated, RECEIPT_LIMITS);
+}
+
+/**
+ * Computes the domain-separated digest signed by Ed25519 for a 7b-r availability receipt.
+ * @param exactCanonicalPayloadBytes - Canonical payload bytes.
+ * @returns 32-byte SHA-256 domain digest.
+ */
+export function digestArchiveAvailabilityReceipt(exactCanonicalPayloadBytes: Uint8Array): Uint8Array {
+	const copied = copyExactByteCarrier(exactCanonicalPayloadBytes, "availability receipt payload", {
+		maxBytes: RECEIPT_LIMITS.maxBytes,
+	});
+	return hashDomain(ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN, copied);
+}
+
+/**
+ * Signs a canonical Phase 7b-r availability receipt using Ed25519 with domain separation
+ * `"ts-drp/archive-availability-receipt/v1"`.
+ * @param input - Receipt payload, mirror private key (32-byte seed or WebCrypto CryptoKey), and 32-byte public key.
+ * @returns Signed availability receipt.
+ */
+export async function signArchiveAvailabilityReceipt(
+	input: Readonly<{
+		payload: ArchiveAvailabilityReceiptPayload;
+		privateKey: Uint8Array | CryptoKey;
+		publicKey: Uint8Array;
+	}>
+): Promise<SignedArchiveAvailabilityReceipt> {
+	const payload = captureReceiptPayload(input.payload);
+	if (payload === null) {
+		throw new TypeError("archive availability receipt payload is invalid");
+	}
+	const publicKey = copyExactByteCarrier(input.publicKey, "mirror public key", { maxBytes: 32 });
+	if (publicKey.byteLength !== 32) {
+		throw new TypeError("mirror public key must be exactly 32 bytes");
+	}
+	const exactCanonicalPayloadBytes = encodeCanonical(payload, RECEIPT_LIMITS);
+	const digest = hashDomain(ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN, exactCanonicalPayloadBytes);
+	const subtle = getSubtleCrypto();
+	const cryptoPrivateKey =
+		input.privateKey instanceof Uint8Array
+			? await subtle.importKey("pkcs8", wrapEd25519SeedPkcs8(input.privateKey), { name: "Ed25519" }, false, ["sign"])
+			: input.privateKey;
+	const signature = new Uint8Array(await subtle.sign("Ed25519", cryptoPrivateKey, toArrayBuffer(digest)));
+	if (signature.byteLength !== 64) {
+		throw new Error("Ed25519 signature must be 64 bytes");
+	}
+	return Object.freeze({
+		profileId: ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID,
+		payload,
+		exactCanonicalPayloadBytes,
+		signature,
+		mirrorPublicKey: publicKey,
+	});
+}
+
+export interface VerifyArchiveAvailabilityReceiptInput {
+	readonly receipt: SignedArchiveAvailabilityReceipt;
+	readonly expectedRoomId: string;
+	readonly expectedArchiveRootDigest: string;
+	readonly expectedFromEpoch?: number | undefined;
+	readonly expectedToEpoch?: number | undefined;
+	readonly expectedSegmentCount?: number | undefined;
+	readonly authorizedMirrors: ReadonlyMap<string, Uint8Array>;
+	readonly nowMs: number;
+	readonly maxReceiptTtlMs?: number | undefined;
+	readonly settlementProfile?: ArchiveSettlementProfile | undefined;
+}
+
+/**
+ * Verifies a Phase 7b-r signed availability receipt fail-closed across all settlement profiles
+ * (`creator-trusted-settlement-v1`, `delegated-trusted-v1`, `attested-bft-v1`).
+ * @param input - Candidate receipt, pinned room/root/range expectations, authorized mirror key map, and current time.
+ * @returns Verified receipt or typed fail-closed rejection code.
+ */
+export async function verifyArchiveAvailabilityReceipt(
+	input: VerifyArchiveAvailabilityReceiptInput
+): Promise<ArchiveAvailabilityReceiptVerificationResult> {
+	if (
+		!isPlainRecord(input) ||
+		!isNonEmptyId(input.expectedRoomId) ||
+		!isDigest(input.expectedArchiveRootDigest) ||
+		!isSafeInt(input.nowMs, 0) ||
+		!(input.authorizedMirrors instanceof Map)
+	) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_MALFORMED",
+			detail: "invalid verification input parameters",
+		});
+	}
+	const raw = input.receipt;
+	if (!isPlainRecord(raw) || raw.profileId !== ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_MALFORMED",
+			detail: "receipt envelope or profileId is invalid",
+		});
+	}
+
+	let exactCanonicalPayloadBytes: Uint8Array;
+	let signature: Uint8Array;
+	let mirrorPublicKey: Uint8Array;
+	try {
+		exactCanonicalPayloadBytes = copyExactByteCarrier(raw.exactCanonicalPayloadBytes, "receipt payload bytes", {
+			maxBytes: RECEIPT_LIMITS.maxBytes,
+		});
+		signature = copyExactByteCarrier(raw.signature, "receipt signature", { maxBytes: 64 });
+		mirrorPublicKey = copyExactByteCarrier(raw.mirrorPublicKey, "receipt public key", { maxBytes: 32 });
+	} catch {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_MALFORMED",
+			detail: "receipt byte carriers are malformed",
+		});
+	}
+	if (signature.byteLength !== 64 || mirrorPublicKey.byteLength !== 32) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_MALFORMED",
+			detail: "receipt signature or public key has invalid byte length",
+		});
+	}
+
+	const declaredPayload = captureReceiptPayload(raw.payload);
+	if (declaredPayload === null) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_MALFORMED",
+			detail: "receipt payload fields are invalid",
+		});
+	}
+
+	let decodedPayload: ArchiveAvailabilityReceiptPayload | null;
+	try {
+		const decoded = decodeCanonical(exactCanonicalPayloadBytes, RECEIPT_LIMITS);
+		if (compareBytes(encodeCanonical(decoded, RECEIPT_LIMITS), exactCanonicalPayloadBytes) !== 0) {
+			return Object.freeze({
+				ok: false,
+				code: "RECEIPT_NON_CANONICAL",
+				detail: "receipt payload bytes are not canonical",
+			});
+		}
+		decodedPayload = captureReceiptPayload(decoded);
+	} catch {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_NON_CANONICAL",
+			detail: "receipt payload failed canonical decoding",
+		});
+	}
+	if (decodedPayload === null || !sameReceiptPayload(decodedPayload, declaredPayload)) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_NON_CANONICAL",
+			detail: "receipt payload object disagrees with exactCanonicalPayloadBytes",
+		});
+	}
+
+	if (decodedPayload.roomId !== input.expectedRoomId) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_WRONG_ROOM",
+			detail: `receipt roomId ${decodedPayload.roomId} does not match expected ${input.expectedRoomId}`,
+		});
+	}
+	if (decodedPayload.archiveRootDigest !== input.expectedArchiveRootDigest) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_WRONG_ROOT",
+			detail: "receipt archiveRootDigest does not match pinned archive root",
+		});
+	}
+	if (
+		(input.expectedFromEpoch !== undefined && decodedPayload.fromEpoch !== input.expectedFromEpoch) ||
+		(input.expectedToEpoch !== undefined && decodedPayload.toEpoch !== input.expectedToEpoch) ||
+		(input.expectedSegmentCount !== undefined && decodedPayload.segmentCount !== input.expectedSegmentCount)
+	) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_WRONG_RANGE",
+			detail: "receipt epoch range or segmentCount does not match pinned archive range",
+		});
+	}
+
+	const authorizedKey = input.authorizedMirrors.get(decodedPayload.mirrorPeerId);
+	if (
+		authorizedKey === undefined ||
+		!(authorizedKey instanceof Uint8Array) ||
+		authorizedKey.byteLength !== 32 ||
+		compareBytes(authorizedKey, mirrorPublicKey) !== 0
+	) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_UNAUTHORIZED_MIRROR",
+			detail: `mirror ${decodedPayload.mirrorPeerId} is not authorized or public key mismatches`,
+		});
+	}
+
+	if (decodedPayload.expiresAtMs <= input.nowMs) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_EXPIRED",
+			detail: `receipt expired at ${decodedPayload.expiresAtMs} <= now ${input.nowMs}`,
+		});
+	}
+	if (decodedPayload.issuedAtMs > input.nowMs) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_NOT_YET_VALID",
+			detail: `receipt issuedAtMs ${decodedPayload.issuedAtMs} is in the future relative to ${input.nowMs}`,
+		});
+	}
+	if (
+		input.maxReceiptTtlMs !== undefined &&
+		isSafeInt(input.maxReceiptTtlMs, 1) &&
+		decodedPayload.expiresAtMs - decodedPayload.issuedAtMs > input.maxReceiptTtlMs
+	) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_TTL_EXCEEDED",
+			detail: "receipt TTL exceeds policy maxReceiptTtlMs",
+		});
+	}
+
+	if (ed25519StrictPreRefused(signature, mirrorPublicKey)) {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_INVALID_SIGNATURE",
+			detail: "Ed25519 signature or public key failed strict byte validation",
+		});
+	}
+
+	try {
+		const digest = hashDomain(ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN, exactCanonicalPayloadBytes);
+		const subtle = getSubtleCrypto();
+		const cryptoPub = await subtle.importKey("raw", toArrayBuffer(mirrorPublicKey), { name: "Ed25519" }, false, [
+			"verify",
+		]);
+		const verified = await subtle.verify("Ed25519", cryptoPub, toArrayBuffer(signature), toArrayBuffer(digest));
+		if (!verified) {
+			return Object.freeze({
+				ok: false,
+				code: "RECEIPT_INVALID_SIGNATURE",
+				detail: "Ed25519 signature verification failed",
+			});
+		}
+	} catch {
+		return Object.freeze({
+			ok: false,
+			code: "RECEIPT_INVALID_SIGNATURE",
+			detail: "Ed25519 signature verification threw",
+		});
+	}
+
+	return Object.freeze({
+		ok: true,
+		receipt: Object.freeze({
+			profileId: ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID,
+			payload: decodedPayload,
+			exactCanonicalPayloadBytes,
+			signature,
+			mirrorPublicKey,
+		}),
+		settlementProfile: input.settlementProfile ?? "profile-agnostic",
+	});
+}
+
+/**
+ * Self-contained segment bundle exchanged between local archive stores and mirrors during audit/repair.
+ */
+export interface ArchiveSegmentBlob {
+	readonly leafIndex: number;
+	readonly segmentDigest: string;
+	readonly exactCanonicalEntryBytes: Uint8Array;
+	readonly proof: InclusionProof;
+	readonly exactCanonicalDescriptorBytes: Uint8Array;
+	readonly chunks: ReadonlyMap<string, Uint8Array>;
+	readonly byteLength: number;
+}
+
+export interface ArchiveMirrorLocalStore {
+	getSegment(leafIndex: number): Promise<ArchiveSegmentBlob | undefined>;
+	putSegmentAtomic(segment: ArchiveSegmentBlob): Promise<void>;
+	totalPinnedBytes(): Promise<number>;
+}
+
+export interface ArchiveMirrorProbeResponse {
+	readonly availableLeafIndices: readonly number[];
+	readonly receipt?: SignedArchiveAvailabilityReceipt | undefined;
+}
+
+export interface ArchiveMirrorRemotePeer {
+	readonly mirrorPeerId: string;
+	readonly publicKey: Uint8Array;
+	probeManifest(input: Readonly<{ roomId: string; archiveRootDigest: string }>): Promise<ArchiveMirrorProbeResponse>;
+	fetchSegment(
+		input: Readonly<{ roomId: string; archiveRootDigest: string; leafIndex: number }>
+	): Promise<ArchiveSegmentBlob | undefined>;
+	issueReceipt?(
+		input: Readonly<{
+			roomId: string;
+			archiveRootDigest: string;
+			fromEpoch: number;
+			toEpoch: number;
+			segmentCount: number;
+			totalBytes: number;
+			nowMs: number;
+			ttlMs: number;
+		}>
+	): Promise<SignedArchiveAvailabilityReceipt | undefined>;
+}
+
+export interface ArchiveAvailabilityAuditResult {
+	readonly roomId: string;
+	readonly archiveRootDigest: string;
+	readonly archiveIndexSize: number;
+	readonly verifiedReceipts: readonly SignedArchiveAvailabilityReceipt[];
+	readonly rejectedReceipts: readonly Readonly<{
+		mirrorPeerId: string;
+		code: ArchiveAvailabilityReceiptErrorCode;
+		detail: string;
+	}>[];
+	readonly healthyMirrorIds: readonly string[];
+	readonly localMissingLeaves: readonly number[];
+	readonly localCorruptLeaves: readonly number[];
+	readonly underReplicatedLeaves: readonly Readonly<{ leafIndex: number; replicaCount: number; deficit: number }>[];
+	readonly quorumSatisfied: boolean;
+	readonly targetSatisfied: boolean;
+	readonly pinBudgetUsedBytes: number;
+	readonly pinBudgetExceeded: boolean;
+}
+
+export interface ArchiveRepairPassResult {
+	readonly audit: ArchiveAvailabilityAuditResult;
+	readonly repairedLeaves: readonly number[];
+	readonly skippedBudgetLeaves: readonly number[];
+	readonly failedLeaves: readonly Readonly<{ leafIndex: number; reason: string }>[];
+	readonly rejectedCorruptPayloads: readonly Readonly<{ leafIndex: number; mirrorPeerId: string; reason: string }>[];
+	readonly bytesRepaired: number;
+	readonly maxObservedConcurrency: number;
+	readonly refreshedReceipts: readonly SignedArchiveAvailabilityReceipt[];
+	readonly rejectedRefreshedReceipts: readonly Readonly<{
+		mirrorPeerId: string;
+		code: ArchiveAvailabilityReceiptErrorCode;
+		detail: string;
+	}>[];
+}
+
+export interface ArchiveMirrorRepairInput {
+	readonly roomId: string;
+	readonly archiveRootDigest: string;
+	readonly archiveIndexSize: number;
+	readonly fromEpoch: number;
+	readonly toEpoch: number;
+	readonly limits: ArchiveLimits;
+	readonly localStore: ArchiveMirrorLocalStore;
+	readonly mirrors: readonly ArchiveMirrorRemotePeer[];
+	readonly nowMs: number;
+	readonly settlementProfile?: ArchiveSettlementProfile | undefined;
+	/**
+	 * Optional custom payload verifier (for example blind encrypted-segment verification).
+	 * Defaults to full RFC 9162 Merkle inclusion + `readArchiveSegment` verification.
+	 */
+	readonly verifySegmentBlob?: ((input: Readonly<{
+		roomId: string;
+		archiveRootDigest: string;
+		archiveIndexSize: number;
+		leafIndex: number;
+		blob: ArchiveSegmentBlob;
+		limits: ArchiveLimits;
+	}>) => boolean) | undefined;
+}
+
+/**
+ * Verifies a candidate `ArchiveSegmentBlob` against the pinned `archiveRootDigest` (Merkle inclusion + full segment integrity).
+ * @param input - Room identity, pinned archive root, leaf index, candidate blob, and archive limits.
+ * @returns True if and only if Merkle inclusion and descriptor/chunk/payload digests all match.
+ */
+export function verifyArchiveSegmentBlobAgainstRoot(
+	input: Readonly<{
+		roomId: string;
+		archiveRootDigest: string;
+		archiveIndexSize: number;
+		leafIndex: number;
+		blob: ArchiveSegmentBlob;
+		limits: ArchiveLimits;
+	}>
+): boolean {
+	try {
+		const { blob } = input;
+		if (
+			blob.leafIndex !== input.leafIndex ||
+			blob.proof.leafIndex !== input.leafIndex ||
+			blob.proof.treeSize !== input.archiveIndexSize ||
+			!isSafeInt(blob.byteLength, 1) ||
+			!isDigest(blob.segmentDigest)
+		) {
+			return false;
+		}
+		if (!verifyArchiveIndexEntry(blob.exactCanonicalEntryBytes, blob.proof, input.archiveRootDigest)) {
+			return false;
+		}
+		const decodedEntry = decodeCanonical(blob.exactCanonicalEntryBytes, INDEX_LIMITS);
+		if (
+			!isPlainRecord(decodedEntry) ||
+			compareBytes(encodeCanonical(decodedEntry, INDEX_LIMITS), blob.exactCanonicalEntryBytes) !== 0 ||
+			decodedEntry.objectId !== input.roomId ||
+			decodedEntry.segmentDigest !== blob.segmentDigest
+		) {
+			return false;
+		}
+		const records = readArchiveSegment({
+			exactCanonicalDescriptorBytes: blob.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: blob.segmentDigest,
+			chunks: blob.chunks,
+			limits: input.limits,
+		});
+		if (records.length !== decodedEntry.recordCount) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Deterministic Phase 7b availability auditor and bounded Merkle-verified mirror repair loop.
+ */
+export class ArchiveMirrorRepairController {
+	readonly #policy: ArchiveAvailabilityPolicy;
+
+	constructor(policy: ArchiveAvailabilityPolicy) {
+		this.#policy = validateArchiveAvailabilityPolicy(policy);
+	}
+
+	get policy(): ArchiveAvailabilityPolicy {
+		return this.#policy;
+	}
+
+	/**
+	 * Audits local segment health and remote mirror availability receipts against policy.
+	 * @param input - Room context, pinned root, local store, mirrors, and current clock.
+	 * @returns Structured availability audit report.
+	 */
+	async auditAvailability(input: ArchiveMirrorRepairInput): Promise<ArchiveAvailabilityAuditResult> {
+		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentBlobAgainstRoot;
+		const authorizedMirrors = new Map<string, Uint8Array>();
+		for (const mirror of input.mirrors) {
+			authorizedMirrors.set(mirror.mirrorPeerId, new Uint8Array(mirror.publicKey));
+		}
+
+		const localMissingLeaves: number[] = [];
+		const localCorruptLeaves: number[] = [];
+		const localHealthyLeaves = new Set<number>();
+
+		for (let leafIndex = 0; leafIndex < input.archiveIndexSize; leafIndex++) {
+			const blob = await input.localStore.getSegment(leafIndex);
+			if (blob === undefined) {
+				localMissingLeaves.push(leafIndex);
+				continue;
+			}
+			const valid = verifier({
+				roomId: input.roomId,
+				archiveRootDigest: input.archiveRootDigest,
+				archiveIndexSize: input.archiveIndexSize,
+				leafIndex,
+				blob,
+				limits: input.limits,
+			});
+			if (valid) {
+				localHealthyLeaves.add(leafIndex);
+			} else {
+				localCorruptLeaves.push(leafIndex);
+			}
+		}
+
+		const verifiedReceipts: SignedArchiveAvailabilityReceipt[] = [];
+		const rejectedReceipts: Array<{
+			mirrorPeerId: string;
+			code: ArchiveAvailabilityReceiptErrorCode;
+			detail: string;
+		}> = [];
+		const healthyMirrorIds: string[] = [];
+		const leafMirrorCoverage = new Map<number, Set<string>>();
+
+		for (const mirror of input.mirrors) {
+			let probe: ArchiveMirrorProbeResponse;
+			try {
+				probe = await mirror.probeManifest({
+					roomId: input.roomId,
+					archiveRootDigest: input.archiveRootDigest,
+				});
+			} catch {
+				continue;
+			}
+			if (probe.receipt !== undefined) {
+				const check = await verifyArchiveAvailabilityReceipt({
+					receipt: probe.receipt,
+					expectedRoomId: input.roomId,
+					expectedArchiveRootDigest: input.archiveRootDigest,
+					expectedFromEpoch: input.fromEpoch,
+					expectedToEpoch: input.toEpoch,
+					expectedSegmentCount: input.archiveIndexSize,
+					authorizedMirrors,
+					nowMs: input.nowMs,
+					maxReceiptTtlMs: this.#policy.receiptTtlMs,
+					settlementProfile: input.settlementProfile,
+				});
+				if (check.ok) {
+					if (check.receipt.payload.mirrorPeerId === mirror.mirrorPeerId) {
+						verifiedReceipts.push(check.receipt);
+						healthyMirrorIds.push(mirror.mirrorPeerId);
+						for (const leaf of probe.availableLeafIndices) {
+							if (isSafeInt(leaf, 0) && leaf < input.archiveIndexSize) {
+								let set = leafMirrorCoverage.get(leaf);
+								if (set === undefined) {
+									set = new Set<string>();
+									leafMirrorCoverage.set(leaf, set);
+								}
+								set.add(mirror.mirrorPeerId);
+							}
+						}
+					} else {
+						rejectedReceipts.push(
+							Object.freeze({
+								mirrorPeerId: mirror.mirrorPeerId,
+								code: "RECEIPT_UNAUTHORIZED_MIRROR",
+								detail: "mirror returned a receipt signed for a different mirrorPeerId",
+							})
+						);
+					}
+				} else {
+					rejectedReceipts.push(
+						Object.freeze({
+							mirrorPeerId: mirror.mirrorPeerId,
+							code: check.code,
+							detail: check.detail,
+						})
+					);
+				}
+			}
+		}
+
+		const underReplicatedLeaves: Array<{ leafIndex: number; replicaCount: number; deficit: number }> = [];
+		for (let leafIndex = 0; leafIndex < input.archiveIndexSize; leafIndex++) {
+			const localCount = localHealthyLeaves.has(leafIndex) ? 1 : 0;
+			const remoteCount = leafMirrorCoverage.get(leafIndex)?.size ?? 0;
+			const replicaCount = localCount + remoteCount;
+			if (replicaCount < this.#policy.targetReplicas) {
+				underReplicatedLeaves.push(
+					Object.freeze({
+						leafIndex,
+						replicaCount,
+						deficit: this.#policy.targetReplicas - replicaCount,
+					})
+				);
+			}
+		}
+
+		const pinBudgetUsedBytes = await input.localStore.totalPinnedBytes();
+		return Object.freeze({
+			roomId: input.roomId,
+			archiveRootDigest: input.archiveRootDigest,
+			archiveIndexSize: input.archiveIndexSize,
+			verifiedReceipts: Object.freeze(verifiedReceipts),
+			rejectedReceipts: Object.freeze(rejectedReceipts),
+			healthyMirrorIds: Object.freeze(healthyMirrorIds),
+			localMissingLeaves: Object.freeze(localMissingLeaves),
+			localCorruptLeaves: Object.freeze(localCorruptLeaves),
+			underReplicatedLeaves: Object.freeze(underReplicatedLeaves),
+			quorumSatisfied: verifiedReceipts.length >= this.#policy.minReplicas,
+			targetSatisfied: verifiedReceipts.length >= this.#policy.targetReplicas,
+			pinBudgetUsedBytes,
+			pinBudgetExceeded: pinBudgetUsedBytes > this.#policy.maxPinBudgetBytes,
+		});
+	}
+
+	/**
+	 * Runs one bounded repair pass: detects missing/corrupt local segments, fetches replacements from mirrors
+	 * within concurrency & byte budgets, verifies exact Merkle inclusion proofs before atomic local writes,
+	 * and verifies refreshed 7b-r receipts.
+	 * @param input - Room context, pinned root, local store, mirrors, and current clock.
+	 * @returns Detailed repair pass summary.
+	 */
+	async runRepairPass(input: ArchiveMirrorRepairInput): Promise<ArchiveRepairPassResult> {
+		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentBlobAgainstRoot;
+		const audit = await this.auditAvailability(input);
+		const authorizedMirrors = new Map<string, Uint8Array>();
+		for (const mirror of input.mirrors) {
+			authorizedMirrors.set(mirror.mirrorPeerId, new Uint8Array(mirror.publicKey));
+		}
+
+		const leavesToRepair = [...audit.localMissingLeaves, ...audit.localCorruptLeaves].sort((a, b) => a - b);
+		const repairedLeaves: number[] = [];
+		const skippedBudgetLeaves: number[] = [];
+		const failedLeaves: Array<{ leafIndex: number; reason: string }> = [];
+		const rejectedCorruptPayloads: Array<{ leafIndex: number; mirrorPeerId: string; reason: string }> = [];
+
+		let bytesRepaired = 0;
+		let pinnedBytes = audit.pinBudgetUsedBytes;
+		let activeWorkers = 0;
+		let maxObservedConcurrency = 0;
+		let cursor = 0;
+
+		const repairOneLeaf = async (leafIndex: number): Promise<void> => {
+			if (bytesRepaired >= this.#policy.maxRepairBytesPerPass) {
+				skippedBudgetLeaves.push(leafIndex);
+				return;
+			}
+			for (const mirror of input.mirrors) {
+				let candidate: ArchiveSegmentBlob | undefined;
+				try {
+					candidate = await mirror.fetchSegment({
+						roomId: input.roomId,
+						archiveRootDigest: input.archiveRootDigest,
+						leafIndex,
+					});
+				} catch {
+					continue;
+				}
+				if (candidate === undefined) continue;
+
+				const valid = verifier({
+					roomId: input.roomId,
+					archiveRootDigest: input.archiveRootDigest,
+					archiveIndexSize: input.archiveIndexSize,
+					leafIndex,
+					blob: candidate,
+					limits: input.limits,
+				});
+				if (!valid) {
+					rejectedCorruptPayloads.push(
+						Object.freeze({
+							leafIndex,
+							mirrorPeerId: mirror.mirrorPeerId,
+							reason: "Merkle inclusion or segment integrity verification failed",
+						})
+					);
+					continue;
+				}
+
+				if (bytesRepaired + candidate.byteLength > this.#policy.maxRepairBytesPerPass) {
+					skippedBudgetLeaves.push(leafIndex);
+					return;
+				}
+				if (pinnedBytes + candidate.byteLength > this.#policy.maxPinBudgetBytes) {
+					skippedBudgetLeaves.push(leafIndex);
+					return;
+				}
+
+				await input.localStore.putSegmentAtomic(candidate);
+				bytesRepaired += candidate.byteLength;
+				pinnedBytes += candidate.byteLength;
+				repairedLeaves.push(leafIndex);
+				return;
+			}
+			failedLeaves.push(
+				Object.freeze({
+					leafIndex,
+					reason: "no mirror provided a Merkle-verified replacement segment",
+				})
+			);
+		};
+
+		const workerCount = Math.min(this.#policy.maxRepairConcurrency, leavesToRepair.length);
+		const workers: Promise<void>[] = [];
+		for (let w = 0; w < workerCount; w++) {
+			workers.push(
+				(async () => {
+					while (cursor < leavesToRepair.length) {
+						const nextLeaf = leavesToRepair[cursor++]!;
+						activeWorkers++;
+						if (activeWorkers > maxObservedConcurrency) maxObservedConcurrency = activeWorkers;
+						try {
+							await repairOneLeaf(nextLeaf);
+						} finally {
+							activeWorkers--;
+						}
+					}
+				})()
+			);
+		}
+		await Promise.all(workers);
+
+		const refreshedReceipts: SignedArchiveAvailabilityReceipt[] = [];
+		const rejectedRefreshedReceipts: Array<{
+			mirrorPeerId: string;
+			code: ArchiveAvailabilityReceiptErrorCode;
+			detail: string;
+		}> = [];
+		const refreshedTotalBytes = Math.max(1, await input.localStore.totalPinnedBytes());
+
+		for (const mirror of input.mirrors) {
+			if (mirror.issueReceipt === undefined) continue;
+			let candidate: SignedArchiveAvailabilityReceipt | undefined;
+			try {
+				candidate = await mirror.issueReceipt({
+					roomId: input.roomId,
+					archiveRootDigest: input.archiveRootDigest,
+					fromEpoch: input.fromEpoch,
+					toEpoch: input.toEpoch,
+					segmentCount: input.archiveIndexSize,
+					totalBytes: refreshedTotalBytes,
+					nowMs: input.nowMs,
+					ttlMs: this.#policy.receiptTtlMs,
+				});
+			} catch {
+				continue;
+			}
+			if (candidate === undefined) continue;
+			const check = await verifyArchiveAvailabilityReceipt({
+				receipt: candidate,
+				expectedRoomId: input.roomId,
+				expectedArchiveRootDigest: input.archiveRootDigest,
+				expectedFromEpoch: input.fromEpoch,
+				expectedToEpoch: input.toEpoch,
+				expectedSegmentCount: input.archiveIndexSize,
+				authorizedMirrors,
+				nowMs: input.nowMs,
+				maxReceiptTtlMs: this.#policy.receiptTtlMs,
+				settlementProfile: input.settlementProfile,
+			});
+			if (check.ok && check.receipt.payload.mirrorPeerId === mirror.mirrorPeerId) {
+				refreshedReceipts.push(check.receipt);
+			} else {
+				rejectedRefreshedReceipts.push(
+					Object.freeze({
+						mirrorPeerId: mirror.mirrorPeerId,
+						code: check.ok ? "RECEIPT_UNAUTHORIZED_MIRROR" : check.code,
+						detail: check.ok
+							? "mirror issued refreshed receipt for different mirrorPeerId"
+							: check.detail,
+					})
+				);
+			}
+		}
+
+		return Object.freeze({
+			audit,
+			repairedLeaves: Object.freeze(repairedLeaves.sort((a, b) => a - b)),
+			skippedBudgetLeaves: Object.freeze(skippedBudgetLeaves.sort((a, b) => a - b)),
+			failedLeaves: Object.freeze(failedLeaves),
+			rejectedCorruptPayloads: Object.freeze(rejectedCorruptPayloads),
+			bytesRepaired,
+			maxObservedConcurrency,
+			refreshedReceipts: Object.freeze(refreshedReceipts),
+			rejectedRefreshedReceipts: Object.freeze(rejectedRefreshedReceipts),
+		});
+	}
+}

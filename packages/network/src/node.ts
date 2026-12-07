@@ -1231,6 +1231,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				if (this._webRtcConfiguration !== configuration) throw new Error("WebRTC ICE configuration is unavailable");
 				return new RTCPeerConnection(configuration.forRawConnection());
 			},
+			maxLinks: configuration.maxLinks(),
 			signaling,
 		});
 	}

@@ -1,11 +1,14 @@
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
 
+import { DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS, resolveUnreliableWebRtcMaxLinks } from "./unreliable-webrtc.js";
+
 type WebRtcConfig = DRPNetworkNodeConfig["webrtc"];
 
 /** One local ICE policy owner, returning fresh native dictionaries for each consumer. */
 export interface WebRtcConfigurationOwner {
 	forRawConnection(): RTCConfiguration;
 	forLibp2pTransport(): RTCConfiguration | undefined;
+	maxLinks(): number;
 }
 
 function invalid(): never {
@@ -60,9 +63,13 @@ function credential(value: unknown): string | undefined {
 }
 
 function createConfigurationOwner(config: WebRtcConfig): WebRtcConfigurationOwner {
-	const supplied = config === undefined ? undefined : record(config, ["ice_servers", "ice_transport_policy"]);
+	const supplied = config === undefined ? undefined : record(config, ["ice_servers", "ice_transport_policy", "max_links"]);
 	const policy = supplied?.ice_transport_policy === undefined ? "all" : supplied.ice_transport_policy;
 	if (policy !== "all" && policy !== "relay") return invalid();
+	const maxLinks =
+		supplied?.max_links === undefined
+			? DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS
+			: resolveUnreliableWebRtcMaxLinks(supplied.max_links as number);
 	const servers = supplied?.ice_servers === undefined ? undefined : list(supplied.ice_servers, 8);
 	const selected: RTCIceServer[] | undefined = servers?.map((entry: unknown) => {
 		const server = record(entry, ["urls", "username", "credential"]);
@@ -89,10 +96,16 @@ function createConfigurationOwner(config: WebRtcConfig): WebRtcConfigurationOwne
 			? {}
 			: { iceServers: iceServers.map((server) => ({ ...server, urls: [...(server.urls as string[])] })) }),
 	});
+	const hasIceOverride =
+		supplied !== undefined &&
+		(supplied.ice_servers !== undefined ||
+			supplied.ice_transport_policy !== undefined ||
+			supplied.max_links === undefined);
 	return Object.freeze({
 		forRawConnection: (): RTCConfiguration => copy(selected ?? [{ urls: ["stun:stun.l.google.com:19302"] }]),
 		// Undefined keeps libp2p's current multi-provider defaults; do not copy their private constants.
-		forLibp2pTransport: (): RTCConfiguration | undefined => supplied === undefined ? undefined : copy(selected),
+		forLibp2pTransport: (): RTCConfiguration | undefined => (!hasIceOverride ? undefined : copy(selected)),
+		maxLinks: (): number => maxLinks,
 	});
 }
 

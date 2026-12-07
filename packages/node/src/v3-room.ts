@@ -2,7 +2,34 @@ import { publicKeyFromRaw } from "@libp2p/crypto/keys";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { withAuthoredGenesisSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { CompactMerkleAccumulator } from "@ts-drp/compaction";
+import {
+	applyArchiveOverlayMutation,
+	type ArchiveLimits,
+	type ArchiveOverlayEntry,
+	type ArchiveOverlayMutation,
+	type ArchiveRecord,
+	type ColdJoinArchivePin,
+	type ColdJoinPinErrorCode,
+	type ColdJoinPinFloor,
+	type ColdJoinPinResult,
+	CompactMerkleAccumulator,
+	createVerifiedArchivePager,
+	EMPTY_MERKLE_ROOT,
+	fetchVerifiedArchivePage,
+	type ResolvedArchivedItem,
+	resolveArchivedPageWithOverlay,
+	type UntrustedArchivePageFetchResult,
+	type UntrustedArchivePageResponse,
+	type UntrustedArchivePageSource,
+	type VerifiedArchivePage,
+	type VerifiedArchivePageErrorCode,
+	type VerifiedArchivePageResult,
+	type VerifiedArchivePager,
+	type VerifiedArchivePagerOptions,
+	type VerifiedArchivePagerStats,
+	type VerifiedArchivePageViewResult,
+	verifyColdJoinPin,
+} from "@ts-drp/compaction";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import {
@@ -42,6 +69,7 @@ import {
 	type CreatorRecipientRecoveryContext,
 	type CreatorSuccessorOffer,
 	maintainCreatorRecipientRecoveryPool,
+	prepareCreatorRecipientRecoveryPoolStep,
 	stepCreatorRecipientRecoveryPool,
 	readCreatorSuccessorExport,
 	receiveCreatorSuccessorAdoption,
@@ -68,6 +96,20 @@ import {
 	type CreatorLiveCloseStatus,
 } from "@ts-drp/node/creator-close";
 import { consumeCreatorAdoptionPendingRecovery } from "@ts-drp/node/internal/creator-adoption-recover";
+import {
+	type ArchiveManifest,
+	archiveManifestToColdJoinPin,
+	type ArchiveSegmentFetchRequest,
+	type ArchiveSegmentFetchResult,
+	type ArchiveSegmentTransport,
+	type ArchiveSegmentWireHandler,
+	type CompositeArchiveSegmentTransport,
+	type CompositeArchiveTransportTelemetry,
+	createArchiveStorageSegmentProvider,
+	createCompositeArchiveSegmentTransport,
+	createHttpArchiveMirrorTransport,
+	createVerifiedArchivePageSource,
+} from "./internal/archive-live-bridge.js";
 import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
 import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
 import { createV3SnapshotTransferOwner } from "@ts-drp/node/snapshot-transfer";
@@ -109,6 +151,7 @@ import {
 	type V3ApplicationProjectionOrderCursor,
 	recoverV3LiveReplica,
 	recoverV3PlaneSequenceBlockGap,
+	readV3PlaneArchiveIndexRoot,
 	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
@@ -700,6 +743,21 @@ export interface V3RoomTransport {
 	advertiseAuthorSequenceBlocks?(author: string): void;
 	/** Optional (SB9): authors that have advertised authorSequenceBlocks: 1 support on live room connections. */
 	peerSequenceBlocksSupport?(): ReadonlySet<string>;
+	/** Optional (Phase 7a): register local handler serving bounded archive manifest and segment fetches to peers. */
+	setArchiveSegmentHandler?(handler: ArchiveSegmentWireHandler | undefined): void;
+	/** Optional (Phase 7a): request a bounded archive manifest from a connected peer (0 segment bytes). */
+	requestArchiveManifest?(peerId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<ArchiveManifest | null>;
+	/** Optional (Phase 7a): request one root-pinned archive segment leaf and Merkle inclusion proof from a peer. */
+	requestArchiveSegment?(
+		peerId: string,
+		request: Readonly<{
+			archiveRootDigest: string;
+			archiveIndexSize: number;
+			leafIndex: number;
+			expectedSegmentDigest?: string;
+		}>,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<ArchiveSegmentFetchResult>;
 	close(): void | Promise<void>;
 	openEphemeral(provider: V3RoomEphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel;
 	requestRetainedHistory(): void;
@@ -1032,6 +1090,30 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 	close(): Promise<void>;
 	/** Physical peers on this live room topic; routing presence is not protocol authority. */
 	connectedPeers(): readonly string[];
+	/**
+	 * Phase 7a: returns the certified `archiveIndexRoot` digest pinned in this session's active
+	 * epoch anchor (empty Merkle root at epoch 0; advances monotonically on archived epoch closes).
+	 */
+	archiveRootDigest?(): string;
+	/**
+	 * Phase 7a: reads the bounded archive manifest (0 segment bytes) from local archive custody
+	 * or connected peers/mirror, verifying that its root matches `archiveRootDigest()`.
+	 */
+	readArchiveManifest?(
+		options?: Readonly<{ peerIds?: readonly string[]; mirror?: ArchiveSegmentTransport; signal?: AbortSignal }>
+	): Promise<ArchiveManifest | null>;
+	/**
+	 * Phase 7a: creates an on-demand, root-pinned `ArchiveSegmentTransport` over live peers
+	 * (`room-network`) and/or a pluggable mirror, starting with 0 bootstrap archive bytes.
+	 */
+	createArchiveSegmentTransport?(
+		options?: Readonly<{
+			peerIds?: readonly string[];
+			mirror?: ArchiveSegmentTransport;
+			limits?: ArchiveLimits;
+			verifySegmentsBeforeAccept?: boolean;
+		}>
+	): ArchiveSegmentTransport;
 	/** Explicit retained-window coverage; continuation metadata grants no authority. */
 	queryRetainedHashes(input: V3RetainedHashQuery): Promise<V3RetainedHashPage>;
 	/** Scheduling acknowledgement, not a claim that peers have converged. */
@@ -4549,6 +4631,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const creatorCloseStoreClosers: Array<() => Promise<void>> = [];
 	if (releaseOwnedRoomHeadAuthority !== undefined) creatorCloseStoreClosers.push(releaseOwnedRoomHeadAuthority);
 	let creatorArchiveTask: Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>> | undefined;
+	let localArchiveProvider: ArchiveSegmentTransport | undefined;
+	const genesisArchiveRootDigest = ((): string => {
+		try {
+			const anchor = decodeCanonical(material.exactCanonicalGenesisAnchorPreimageBytes) as Record<string, unknown>;
+			if (typeof anchor.archiveIndexRoot === "string" && /^[0-9a-f]{64}$/u.test(anchor.archiveIndexRoot)) {
+				return anchor.archiveIndexRoot;
+			}
+		} catch {
+			// Fall back to empty Merkle root.
+		}
+		return hex(EMPTY_MERKLE_ROOT);
+	})();
 	// Existing room lifetime owns the entire admitted archive recovery workflow,
 	// including startup export. Public exports are already dispatched by its FIFO.
 	const creatorArchiveRecoveryTasks = new Set<Promise<unknown>>();
@@ -6193,6 +6287,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		unbindIngressPresentation = undefined;
 		unbindCreatorSupersession?.();
 		unbindCreatorSupersession = undefined;
+		try {
+			transport?.setArchiveSegmentHandler?.(undefined);
+		} catch {
+			// Closing transport revokes archive handlers anyway.
+		}
 		if (transportCloseTask !== undefined) return;
 		try {
 			// close revokes/cancels synchronously; its promise joins admitted work.
@@ -6906,6 +7005,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// capability against the same physical database.
 			const snapshotStore = await ownRecipientSnapshots();
 			const archive = await ownCreatorArchive();
+			if (archive !== undefined) {
+				localArchiveProvider = createArchiveStorageSegmentProvider({
+					store: archive.store,
+					objectId: input.objectId,
+					readEpoch: () => currentEpoch(),
+				});
+				openedTransport.setArchiveSegmentHandler?.(localArchiveProvider);
+			}
 			if (voteStore.observation.incarnation !== evidenceStore.observation.incarnation) {
 				throw new TypeError("v3 room creator-close storage incarnation differs");
 			}
@@ -11593,6 +11700,28 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const plane = activeHandle;
 			return plane === undefined || v3PlaneIngressSettled(plane);
 		},
+		localIdle: () => pendingIssues.length === 0 && !draining,
+		beforeAdmit: async (reason: string): Promise<void> => {
+			if (
+				reason !== "recipient-turnover" ||
+				closed ||
+				terminalFailure !== undefined ||
+				creatorRecipientRecoveryRequired ||
+				creatorSuccessorAdoptionTask !== undefined
+			)
+				return;
+			const plane = activeHandle,
+				roomHead = openedRoomHeadState?.stable;
+			if (plane === undefined || roomHead === undefined || openedRoomHeadState?.pending !== null || roomHead.epoch < 2)
+				return;
+			await prepareCreatorRecipientRecoveryPoolStep({
+				plane,
+				catalog: input.application.catalog,
+				expectedRoomHead: roomHead,
+				snapshotStore: await ownRecipientSnapshots(),
+				recoveryContext: await recipientRecoveryContext(),
+			});
+		},
 		admit: (step) =>
 			enqueueLifetimeTransition(async () => {
 				// A close that began while this step was queued: the step does not run.
@@ -12409,6 +12538,156 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					? []
 					: [...transport.networkNode.getGroupPeers(activeHandle.topic)]
 			);
+		},
+		archiveRootDigest(): string {
+			if (redirectedSession?.archiveRootDigest !== undefined) return redirectedSession.archiveRootDigest();
+			if (activeHandle !== undefined) {
+				const root = readV3PlaneArchiveIndexRoot(activeHandle);
+				if (root !== undefined) return root;
+			}
+			return genesisArchiveRootDigest;
+		},
+		createArchiveSegmentTransport(
+			options: Readonly<{
+				peerIds?: readonly string[];
+				mirror?: ArchiveSegmentTransport;
+				limits?: ArchiveLimits;
+				verifySegmentsBeforeAccept?: boolean;
+			}> = {}
+		): ArchiveSegmentTransport {
+			if (redirectedSession?.createArchiveSegmentTransport !== undefined) {
+				return redirectedSession.createArchiveSegmentTransport(options);
+			}
+			const resolveCandidatePeers = (): readonly string[] => {
+				if (options.peerIds !== undefined) return options.peerIds;
+				const peers: string[] = [];
+				const seen = new Set<string>();
+				const add = (peerId: string | undefined): void => {
+					if (peerId === undefined || peerId.length === 0 || seen.has(peerId)) return;
+					if (transport !== undefined && peerId === transport.networkNode.peerId) return;
+					seen.add(peerId);
+					peers.push(peerId);
+				};
+				const sep = input.objectId.lastIndexOf(":");
+				if (sep > 0) add(input.objectId.slice(0, sep));
+				for (const peer of session.connectedPeers()) add(peer);
+				if (transport !== undefined) {
+					for (const peer of transport.networkNode.getAllPeers()) add(peer);
+				}
+				return peers;
+			};
+			const peerSource: ArchiveSegmentTransport | undefined =
+				transport?.requestArchiveManifest !== undefined && transport.requestArchiveSegment !== undefined
+					? Object.freeze<ArchiveSegmentTransport>({
+							async getManifest(
+								req: Readonly<{ objectId: string; signal?: AbortSignal | undefined }>
+							): Promise<ArchiveManifest | null> {
+								if (closed || req.objectId !== input.objectId || transport?.requestArchiveManifest === undefined) {
+									return null;
+								}
+								for (const peerId of resolveCandidatePeers()) {
+									const manifest = await transport.requestArchiveManifest(
+										peerId,
+										req.signal === undefined ? {} : { signal: req.signal }
+									);
+									if (manifest !== null && manifest.objectId === input.objectId) return manifest;
+								}
+								return null;
+							},
+							async getSegment(req: ArchiveSegmentFetchRequest): Promise<ArchiveSegmentFetchResult> {
+								if (closed || req.objectId !== input.objectId || transport?.requestArchiveSegment === undefined) {
+									return Object.freeze({ status: "unavailable" as const, reason: "room archive transport closed" });
+								}
+								if (req.leafIndex >= req.archiveIndexSize) {
+									return Object.freeze({
+										status: "uncommitted" as const,
+										reason: "leaf beyond certified archiveIndexSize",
+									});
+								}
+								let lastReason = "no connected peer served the requested archive segment";
+								for (const peerId of resolveCandidatePeers()) {
+									const result = await transport.requestArchiveSegment(
+										peerId,
+										{
+											archiveRootDigest: req.archiveRootDigest,
+											archiveIndexSize: req.archiveIndexSize,
+											leafIndex: req.leafIndex,
+											...(req.expectedSegmentDigest === undefined
+												? {}
+												: { expectedSegmentDigest: req.expectedSegmentDigest }),
+										},
+										req.signal === undefined ? {} : { signal: req.signal }
+									);
+									if (result.status === "ok") return result;
+									if (result.reason !== undefined) lastReason = result.reason;
+								}
+								return Object.freeze({ status: "unavailable" as const, reason: lastReason });
+							},
+						})
+					: undefined;
+			const sources: ArchiveSegmentTransport[] = [];
+			if (localArchiveProvider !== undefined) sources.push(localArchiveProvider);
+			if (peerSource !== undefined) sources.push(peerSource);
+			if (options.mirror !== undefined) sources.push(options.mirror);
+			if (sources.length === 1 && options.limits === undefined) {
+				return sources[0] as ArchiveSegmentTransport;
+			}
+			if (options.limits !== undefined) {
+				return createCompositeArchiveSegmentTransport({
+					sources,
+					limits: options.limits,
+					verifySegmentsBeforeAccept: options.verifySegmentsBeforeAccept,
+				});
+			}
+			return Object.freeze<ArchiveSegmentTransport>({
+				async getManifest(
+					req: Readonly<{ objectId: string; signal?: AbortSignal | undefined }>
+				): Promise<ArchiveManifest | null> {
+					for (const source of sources) {
+						const manifest = await source.getManifest(req);
+						if (manifest !== null && manifest.objectId === req.objectId) return manifest;
+					}
+					return null;
+				},
+				async getSegment(req: ArchiveSegmentFetchRequest): Promise<ArchiveSegmentFetchResult> {
+					if (req.leafIndex >= req.archiveIndexSize) {
+						return Object.freeze({
+							status: "uncommitted" as const,
+							reason: "leaf beyond certified archiveIndexSize",
+						});
+					}
+					let lastReason = "no archive source configured";
+					for (const source of sources) {
+						const result = await source.getSegment(req);
+						if (result.status === "ok") return result;
+						if (result.reason !== undefined) lastReason = result.reason;
+					}
+					return Object.freeze({ status: "unavailable" as const, reason: lastReason });
+				},
+			});
+		},
+		async readArchiveManifest(
+			options: Readonly<{ peerIds?: readonly string[]; mirror?: ArchiveSegmentTransport; signal?: AbortSignal }> = {}
+		): Promise<ArchiveManifest | null> {
+			if (redirectedSession?.readArchiveManifest !== undefined) {
+				return redirectedSession.readArchiveManifest(options);
+			}
+			if (closed) return null;
+			const expectedRoot = session.archiveRootDigest?.();
+			const archiveTransport = session.createArchiveSegmentTransport?.({
+				...(options.peerIds === undefined ? {} : { peerIds: options.peerIds }),
+				...(options.mirror === undefined ? {} : { mirror: options.mirror }),
+			});
+			if (archiveTransport === undefined) return null;
+			const manifest = await archiveTransport.getManifest({
+				objectId: input.objectId,
+				...(options.signal === undefined ? {} : { signal: options.signal }),
+			});
+			if (manifest === null) return null;
+			if (expectedRoot !== undefined && manifest.archiveRootDigest !== expectedRoot) {
+				return null;
+			}
+			return manifest;
 		},
 		queryRetainedHashes(query: V3RetainedHashQuery): Promise<V3RetainedHashPage> {
 			assertSessionOpen();
@@ -13470,3 +13749,61 @@ function compareAcceptedVertices(left: V3RoomAcceptedVertex, right: V3RoomAccept
 function compareText(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
 }
+
+export {
+	applyArchiveOverlayMutation,
+	archiveManifestToColdJoinPin,
+	createArchiveStorageSegmentProvider,
+	createCompositeArchiveSegmentTransport,
+	createHttpArchiveMirrorTransport,
+	createVerifiedArchivePager,
+	createVerifiedArchivePageSource,
+	fetchVerifiedArchivePage,
+	resolveArchivedPageWithOverlay,
+	verifyColdJoinPin,
+};
+export type {
+	ArchiveLimits,
+	ArchiveManifest,
+	ArchiveOverlayEntry,
+	ArchiveOverlayMutation,
+	ArchiveRecord,
+	ArchiveSegmentFetchRequest,
+	ArchiveSegmentFetchResult,
+	ArchiveSegmentTransport,
+	ArchiveSegmentWireHandler,
+	ColdJoinArchivePin,
+	ColdJoinPinErrorCode,
+	ColdJoinPinFloor,
+	ColdJoinPinResult,
+	CompositeArchiveSegmentTransport,
+	CompositeArchiveTransportTelemetry,
+	ResolvedArchivedItem,
+	UntrustedArchivePageFetchResult,
+	UntrustedArchivePageResponse,
+	UntrustedArchivePageSource,
+	VerifiedArchivePage,
+	VerifiedArchivePageErrorCode,
+	VerifiedArchivePageResult,
+	VerifiedArchivePager,
+	VerifiedArchivePagerOptions,
+	VerifiedArchivePagerStats,
+	VerifiedArchivePageViewResult,
+};
+export {
+	createMultiSignerCloseCoordinator,
+	createTopicMultiSignerTransportBridge,
+	isMultiSignerProfile,
+	type CertifiedEpochTransition,
+	type CreateMultiSignerCloseCoordinatorInput,
+	type MultiSignerByteTopicPort,
+	type MultiSignerCloseCoordinatorHandle,
+	type MultiSignerCloseCoordinatorStatus,
+	type MultiSignerEquivocationEvidence,
+	type MultiSignerProfileId,
+	type MultiSignerRejectionRecord,
+	type MultiSignerRoomTransport,
+	type MultiSignerSealResult,
+	type MultiSignerVertexEnvelope,
+	type MultiSignerWireMessage,
+} from "./internal/multisigner-room-close.js";

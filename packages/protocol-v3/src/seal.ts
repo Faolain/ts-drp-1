@@ -283,6 +283,11 @@ function validateRegisteredRecord(kindName: string, value: unknown): value is Re
 						kindName === "cutValue" &&
 						key === ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER &&
 						value[key] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+					) &&
+					!(
+						kindName === "cutValue" &&
+						key === "nextQuorum" &&
+						safeInteger(value[key], 1, 8)
 					))
 		) ||
 		kind.fields.some(({ name, required }) => required && !Object.hasOwn(value, name))
@@ -379,11 +384,7 @@ export function openSealAuthority(
 		const creator =
 			certified === undefined ? resolveCreatorAnchorTrustMaterial(input.trust as CurrentAnchorTrust) : undefined;
 		const material = certified ?? creator;
-		if (
-			material === undefined ||
-			!safeInteger(material.currentEpoch, 0) ||
-			(certified !== undefined && material.currentEpoch !== 0)
-		) {
+		if (material === undefined || !safeInteger(material.currentEpoch, 0)) {
 			return failure("untrusted-context");
 		}
 		const signerPublicKey = copyExactBytes(input.signerPublicKey, 32, 32);

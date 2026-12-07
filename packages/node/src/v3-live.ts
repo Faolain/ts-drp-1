@@ -15567,7 +15567,7 @@ async function sealCreatorRecoveryDependencies(
 			sourceTrust: runtime.checkpointSourceBound ? undefined : sourceTrust,
 			exactCanonicalCensusBytes: sealed,
 			pending: new Set(),
-			retirementAllowed: received !== undefined || !activeObservation,
+			retirementAllowed: !speculativePrepare && (received !== undefined || !activeObservation),
 			...((ownedIssueCustody ?? registration.currentReplacementCustody) === undefined
 				? {}
 				: { replacementCustody: ownedIssueCustody ?? registration.currentReplacementCustody }),
@@ -28393,6 +28393,19 @@ function prepareCreatorClosedArchive(
 	return task;
 }
 
+async function sealCreatorSpeculativeReceivedRecoveryDependencies(
+	registration: V3PlaneRegistration,
+	closePlane: V3PlaneHandle,
+	signing: CreatorSigningRecoveryOwner
+): Promise<CreatorSnapshotRecoveryCloseHold | undefined> {
+	const original = resolveCreatorSigningRecoveryOwner(signing, registration.payload.trust.trust);
+	if (original === undefined) return undefined;
+	return sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare", {
+		signing: original,
+		completeRetirement: () => Promise.reject(new TypeError("speculative received recovery prepare cannot retire")),
+	});
+}
+
 async function sealCreatorReceivedRecoveryDependencies(
 	registration: V3PlaneRegistration,
 	closePlane: V3PlaneHandle,
@@ -28861,6 +28874,10 @@ function creatorCloseRegistration(
 			runCreatorOrdinaryReadinessMaintenance(registration, closePlane, snapshots, consume, options),
 		sealSpeculativeRecoveryDependencies: (): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
 			sealCreatorRecoveryDependencies(registration, false, undefined, closePlane, "speculative-prepare"),
+		sealSpeculativeReceivedRecoveryDependencies: (
+			signing: CreatorSigningRecoveryOwner
+		): Promise<CreatorSnapshotRecoveryCloseHold | undefined> =>
+			sealCreatorSpeculativeReceivedRecoveryDependencies(registration, closePlane, signing),
 		sealOrdinaryIssuanceMaintenanceRuntime: (receipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined> =>
 			Promise.resolve(sealCreatorOrdinaryIssuanceRuntime(registration, closePlane, receipt)),
 		readOrdinaryRuntimeCapacityWidths: (input: CreatorOrdinaryRuntimeCapacityWidthInput) =>
@@ -30555,6 +30572,18 @@ export function readV3RetainedSummary(handle: V3PlaneHandle): V3RetainedSummary 
 	const heads = retainedSummaryHeads(registration);
 	if (heads === undefined) return undefined;
 	return copiedRetainedSummary({ anchor: registration.payload.provenance.anchorDigest, heads });
+}
+
+/**
+ * Reads the certified `archiveIndexRoot` digest bound into this live plane's authenticated epoch anchor.
+ * Observation only; grants no authority and performs zero storage I/O.
+ * @param handle - The active plane.
+ * @returns The 64-hex SHA-256 `archiveIndexRoot` digest, or undefined when the plane is inactive.
+ */
+export function readV3PlaneArchiveIndexRoot(handle: V3PlaneHandle): string | undefined {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !currentRegistration(registration)) return undefined;
+	return liveSnapshotMetadata(registration.payload)?.archiveIndexRoot;
 }
 
 /**

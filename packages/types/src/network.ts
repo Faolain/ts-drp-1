@@ -449,6 +449,8 @@ export interface DRPNetworkNodeConfig {
 		}>;
 		/** Defaults to all; relay requires an explicitly configured TURN server. */
 		ice_transport_policy?: "all" | "relay";
+		/** Maximum simultaneous unreliable WebRTC peer links (default 8, integer bounded 1..64). */
+		max_links?: number;
 	};
 }
 

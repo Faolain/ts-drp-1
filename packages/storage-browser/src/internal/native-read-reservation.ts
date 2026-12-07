@@ -59,6 +59,29 @@ function countedRangeRequest<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 /**
+ * Reads up to `limit` rows and primary keys from an object store in primary-key
+ * order as one bounded page (at most `COUNTED_RANGE_PAGE` rows).
+ * @param store - Object store to read.
+ * @param range - Exact key range.
+ * @param limit - Maximum rows to read (clamped to `COUNTED_RANGE_PAGE`).
+ * @returns The paired values and primary keys for that bounded page.
+ */
+export async function readCountedRangePage(
+	store: IDBObjectStore,
+	range: IDBKeyRange,
+	limit: number
+): Promise<Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>> {
+	const want = Math.min(COUNTED_RANGE_PAGE, limit);
+	if (want <= 0) return { values: [], keys: [] };
+	const [values, keys] = await Promise.all([
+		countedRangeRequest(store.getAll(range, want)),
+		countedRangeRequest(store.getAllKeys(range, want)),
+	]);
+	if (values.length !== keys.length) throw new Error("IndexedDB counted range read disagrees");
+	return { values, keys };
+}
+
+/**
  * Visits an object-store key range in the caller's transaction in primary-key
  * (cursor) order, in pages: `visit` charges and checks each row of one page
  * before the next page is requested, so at most one page of uncharged rows is

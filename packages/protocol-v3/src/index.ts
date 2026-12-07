@@ -21,8 +21,10 @@ import {
 } from "./internal/shared-state.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 import {
+	certifiedAnchorTrustSuccessorMinter,
 	type CertifiedSealAuthorityMaterial,
 	certifiedSealAuthorityResolver,
+	type CertifiedSignerRotationMaterial,
 	creatorAnchorTrustCheckpointPredecessorMinter,
 	type CreatorAnchorTrustMaterial,
 	creatorAnchorTrustResolver,
@@ -154,7 +156,7 @@ export interface CurrentAnchorTrust {
 
 export interface CertifiedAnchorTrust {
 	readonly currentAnchorDigest: string;
-	readonly currentEpoch: 0;
+	readonly currentEpoch: number;
 	readonly genesisAnchorDigest: string;
 	readonly objectId: string;
 	readonly profileId: "attested-bft-v1" | "delegated-trusted-v1";
@@ -378,6 +380,8 @@ interface CertifiedAnchorTrustPrivateState {
 	readonly exactCanonicalCurrentAnchorPreimageBytes: Uint8Array;
 	readonly exactCanonicalProfileBytes: Uint8Array;
 	readonly exactCanonicalSignerSetBytes: Uint8Array;
+	readonly profileDigest: string;
+	readonly signerSetDigest: string;
 }
 
 interface CurrentEpochAuthorAuthorizationPrivateState {
@@ -398,6 +402,11 @@ interface AnchorTrustApi {
 		input: ResolveCurrentEpochAuthorizedAuthorInput
 	): ResolveCurrentEpochAuthorizedAuthorResult;
 	[certifiedSealAuthorityResolver](trust: CertifiedAnchorTrust): CertifiedSealAuthorityMaterial | undefined;
+	[certifiedAnchorTrustSuccessorMinter](
+		currentTrust: CertifiedAnchorTrust,
+		exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array,
+		rotation?: CertifiedSignerRotationMaterial
+	): CertifiedAnchorTrust | undefined;
 	[creatorAnchorTrustCheckpointPredecessorMinter](
 		genesisTrust: CurrentAnchorTrust,
 		exactCanonicalPredecessorAnchorPreimageBytes: Uint8Array,
@@ -1045,10 +1054,17 @@ function validateCertifiedMaterial(values: Readonly<Record<string, unknown>>): C
 	if (signerCount > MAXIMUM_CERTIFIED_SIGNERS) return anchorTrustFailure("too-many-signers");
 	const profileId = profileDecoded.value.profileId;
 	const quorum = profileDecoded.value.quorum;
+	const isSoloGenesis = signerCount === 1 && quorum === 1;
+	const validDelegatedGenesis = isSoloGenesis || (signerCount >= 2 && quorum >= 2 && quorum <= signerCount);
+	const validAttestedGenesis =
+		isSoloGenesis ||
+		(signerCount >= 4 &&
+			signerCount <= 8 &&
+			quorum >= Math.floor((2 * signerCount) / 3) + 1 &&
+			quorum <= signerCount);
 	if (
-		(profileId === "delegated-trusted-v1" && (signerCount < 2 || quorum < 2 || quorum > signerCount)) ||
-		(profileId === "attested-bft-v1" &&
-			(signerCount < 4 || signerCount > 8 || quorum !== Math.ceil((2 * signerCount) / 3)))
+		(profileId === "delegated-trusted-v1" && !validDelegatedGenesis) ||
+		(profileId === "attested-bft-v1" && !validAttestedGenesis)
 	) {
 		return anchorTrustFailure("invalid-quorum");
 	}
@@ -1152,7 +1168,7 @@ function mintCertifiedAnchorTrust(
 ): CertifiedAnchorTrust {
 	const trust = Object.freeze({
 		currentAnchorDigest: material.anchorDigest,
-		currentEpoch: 0 as const,
+		currentEpoch: 0,
 		genesisAnchorDigest: material.anchorDigest,
 		objectId: material.objectId,
 		profileId: material.profileId,
@@ -1166,6 +1182,8 @@ function mintCertifiedAnchorTrust(
 			exactCanonicalCurrentAnchorPreimageBytes: new Uint8Array(material.anchorBytes),
 			exactCanonicalProfileBytes: new Uint8Array(material.profileBytes),
 			exactCanonicalSignerSetBytes: new Uint8Array(material.signerSetBytes),
+			profileDigest: bytesToHex(hashDomain(PROFILE_DIGEST_DOMAIN, material.profileBytes)),
+			signerSetDigest: bytesToHex(hashDomain(SIGNER_SET_DIGEST_DOMAIN, material.signerSetBytes)),
 		})
 	);
 	return trust;
@@ -1729,11 +1747,146 @@ export function createAnchorTrustApi(): AnchorTrustApi {
 		if (state === undefined) return undefined;
 		return Object.freeze({
 			currentAnchorDigest: trust.currentAnchorDigest,
-			currentEpoch: 0 as const,
+			currentEpoch: trust.currentEpoch,
+			exactCanonicalCurrentAnchorPreimageBytes: new intrinsicUint8Array(state.exactCanonicalCurrentAnchorPreimageBytes),
+			exactCanonicalProfileBytes: new intrinsicUint8Array(state.exactCanonicalProfileBytes),
 			exactCanonicalSignerSetBytes: new intrinsicUint8Array(state.exactCanonicalSignerSetBytes),
+			genesisAnchorDigest: trust.genesisAnchorDigest,
 			objectId: trust.objectId,
+			profileId: trust.profileId,
 			quorum: trust.quorum,
+			signerCount: trust.signerCount,
 		});
+	};
+
+	const mintCertifiedSuccessor = (
+		currentTrust: CertifiedAnchorTrust,
+		exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array,
+		rotation?: CertifiedSignerRotationMaterial
+	): CertifiedAnchorTrust | undefined => {
+		try {
+			const currentState = certifiedRegistry.get(currentTrust);
+			if (currentState === undefined) return undefined;
+			const anchorBytes = new intrinsicUint8Array(exactCanonicalSuccessorAnchorPreimageBytes);
+			const decoded = decodeExact(anchorBytes);
+			if (!decoded.ok || !isAnchorRecord(decoded.value)) return undefined;
+			const anchor = decoded.value;
+			const anchorDigestBytes = hashDomain(ANCHOR_DIGEST_DOMAIN, anchorBytes);
+			const anchorDigest = bytesToHex(anchorDigestBytes);
+			if (
+				anchor.cryptoSuiteId !== ACTIVE_ANCHOR_SUITE ||
+				anchor.objectId !== currentTrust.objectId ||
+				anchor.epoch !== currentTrust.currentEpoch + 1 ||
+				anchor.previousAnchor !== currentTrust.currentAnchorDigest
+			) {
+				return undefined;
+			}
+			let nextProfileBytes: Uint8Array;
+			let nextSignerSetBytes: Uint8Array;
+			let nextProfileDigest: string;
+			let nextSignerSetDigest: string;
+			let nextQuorum: number;
+			let nextSignerCount: number;
+			if (rotation === undefined) {
+				if (
+					anchor.profileDigest !== currentState.profileDigest ||
+					anchor.signerSetDigest !== currentState.signerSetDigest
+				) {
+					return undefined;
+				}
+				nextProfileBytes = new intrinsicUint8Array(currentState.exactCanonicalProfileBytes);
+				nextSignerSetBytes = new intrinsicUint8Array(currentState.exactCanonicalSignerSetBytes);
+				nextProfileDigest = currentState.profileDigest;
+				nextSignerSetDigest = currentState.signerSetDigest;
+				nextQuorum = currentTrust.quorum;
+				nextSignerCount = currentTrust.signerCount;
+			} else {
+				nextProfileBytes = new intrinsicUint8Array(rotation.exactCanonicalNextProfileBytes);
+				nextSignerSetBytes = new intrinsicUint8Array(rotation.exactCanonicalNextSignerSetBytes);
+				nextProfileDigest = bytesToHex(hashDomain(PROFILE_DIGEST_DOMAIN, nextProfileBytes));
+				nextSignerSetDigest = bytesToHex(hashDomain(SIGNER_SET_DIGEST_DOMAIN, nextSignerSetBytes));
+				if (anchor.profileDigest !== nextProfileDigest || anchor.signerSetDigest !== nextSignerSetDigest) {
+					return undefined;
+				}
+				const profileDecoded = decodeExact(nextProfileBytes);
+				const signerSetDecoded = decodeExact(nextSignerSetBytes);
+				if (
+					!profileDecoded.ok ||
+					!signerSetDecoded.ok ||
+					!isClosedDataRecord(profileDecoded.value, CERTIFIED_PROFILE_KEYS) ||
+					profileDecoded.value.cryptoSuiteId !== ACTIVE_CERTIFIED_PROFILE_SUITE ||
+					profileDecoded.value.profileId !== currentTrust.profileId ||
+					!isSafeNonnegative(profileDecoded.value.quorum) ||
+					profileDecoded.value.quorum !== rotation.nextQuorum ||
+					!Array.isArray(profileDecoded.value.signers) ||
+					!Array.isArray(signerSetDecoded.value)
+				) {
+					return undefined;
+				}
+				if (!equalBytes(encodeCanonical(profileDecoded.value.signers), nextSignerSetBytes)) {
+					return undefined;
+				}
+				nextSignerCount = signerSetDecoded.value.length;
+				nextQuorum = rotation.nextQuorum;
+				if (
+					nextSignerCount !== rotation.nextSignerCount ||
+					nextSignerCount < 1 ||
+					nextSignerCount > MAXIMUM_CERTIFIED_SIGNERS
+				) {
+					return undefined;
+				}
+				const validRotatedQuorum =
+					currentTrust.profileId === "delegated-trusted-v1"
+						? nextQuorum >= 1 && nextQuorum <= nextSignerCount
+						: nextQuorum >= Math.floor((2 * nextSignerCount) / 3) + 1 && nextQuorum <= nextSignerCount;
+				if (!validRotatedQuorum) return undefined;
+				const seenIds = new Set<string>();
+				const seenKeys = new Set<string>();
+				let prevId: string | undefined;
+				for (const entry of signerSetDecoded.value) {
+					if (!isClosedDataRecord(entry, CERTIFIED_SIGNER_KEYS)) return undefined;
+					if (
+						!isSignerId(entry.signerId) ||
+						utf8ByteLength(entry.signerId) > MAXIMUM_CERTIFIED_SIGNER_ID_BYTES ||
+						typeof entry.publicKey !== "string" ||
+						!PUBLIC_KEY_HEX.test(entry.publicKey) ||
+						seenIds.has(entry.signerId) ||
+						seenKeys.has(entry.publicKey)
+					) {
+						return undefined;
+					}
+					if (prevId !== undefined && compareSignerIds(prevId, entry.signerId) >= 0) return undefined;
+					seenIds.add(entry.signerId);
+					seenKeys.add(entry.publicKey);
+					prevId = entry.signerId;
+				}
+			}
+			const nextTrust: CertifiedAnchorTrust = Object.freeze({
+				currentAnchorDigest: anchorDigest,
+				currentEpoch: anchor.epoch,
+				genesisAnchorDigest: currentTrust.genesisAnchorDigest,
+				objectId: currentTrust.objectId,
+				profileId: currentTrust.profileId,
+				quorum: nextQuorum,
+				signerCount: nextSignerCount,
+			});
+			certifiedRegistry.set(
+				nextTrust,
+				Object.freeze({
+					exactCanonicalCertifiedGenesisCertificateBytes: new intrinsicUint8Array(
+						currentState.exactCanonicalCertifiedGenesisCertificateBytes
+					),
+					exactCanonicalCurrentAnchorPreimageBytes: anchorBytes,
+					exactCanonicalProfileBytes: nextProfileBytes,
+					exactCanonicalSignerSetBytes: nextSignerSetBytes,
+					profileDigest: nextProfileDigest,
+					signerSetDigest: nextSignerSetDigest,
+				})
+			);
+			return nextTrust;
+		} catch {
+			return undefined;
+		}
 	};
 
 	const resolveCreatorAnchorTrustMaterial = (trust: CurrentAnchorTrust): CreatorAnchorTrustMaterial | undefined => {
@@ -1886,6 +2039,7 @@ export function createAnchorTrustApi(): AnchorTrustApi {
 		openCurrentAnchorTrust,
 		resolveCurrentEpochAuthorizedAuthor,
 		[certifiedSealAuthorityResolver]: resolveCertifiedSealMaterial,
+		[certifiedAnchorTrustSuccessorMinter]: mintCertifiedSuccessor,
 		[creatorAnchorTrustCheckpointPredecessorMinter]: mintCreatorAnchorTrustCheckpointPredecessor,
 		[creatorAnchorTrustResolver]: resolveCreatorAnchorTrustMaterial,
 		[creatorAnchorTrustSourceContextMinter]: mintCreatorSourceContext,
