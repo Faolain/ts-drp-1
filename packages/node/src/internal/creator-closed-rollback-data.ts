@@ -7107,17 +7107,40 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			input.capturedCatalog.catalogDigest !== seed.catalogDigest ||
 			![input.store, input.snapshotStore, input.liveJournalStore, input.roomHeadAuthority, input.catalog]
 				.every((owner, index) => owner === seed.owners[index])) throw unavailable;
-		for (const [role, owner] of [["ahe", input.store], ["journal", input.liveJournalStore]] as const) {
-			const original = await runtime.borrowCurrentNativeReservation?.(role) ??
-				await bindMethod<(arg: {objectId: string}) => Promise<NativeReadReservation>>(owner, "acquireNativeReadReservation")({objectId: input.objectId});
-			const held = role === "journal" ? ownJournalHeaderHold(input.liveJournalStore, original) : original;
-			owned.push(held); if (role === "journal") journalHold = held;
+		// Acquire the four disjoint owner native read reservations concurrently, register
+		// every acquired hold for joined cleanup, then judge failures in the original order.
+		const acquireOwnerHold = (role: "ahe" | "journal", owner: object): Promise<NativeReadReservation> =>
+			Promise.resolve().then(async () => {
+				const borrowed = await runtime.borrowCurrentNativeReservation?.(role);
+				return borrowed ?? await bindMethod<(arg: {objectId: string}) => Promise<NativeReadReservation>>(
+					owner, "acquireNativeReadReservation")({objectId: input.objectId});
+			});
+		const [aheHoldOutcome, journalHoldOutcome, issuanceHoldOutcome, floorHoldOutcome] = await Promise.allSettled([
+			acquireOwnerHold("ahe", input.store),
+			acquireOwnerHold("journal", input.liveJournalStore),
+			Promise.resolve().then(() => runtime.acquireNativeIssuanceReservation()),
+			Promise.resolve().then(async () => {
+				const borrowed = await runtime.borrowCurrentNativeReservation?.("floor");
+				return borrowed ?? await bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(
+					input.roomHeadAuthority, "acquireNativeReadReservation")({
+					scope: {objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest},
+				});
+			}),
+		]);
+		if (aheHoldOutcome.status === "fulfilled") owned.push(aheHoldOutcome.value);
+		if (journalHoldOutcome.status === "fulfilled") {
+			journalHold = ownJournalHeaderHold(input.liveJournalStore, journalHoldOutcome.value);
+			owned.push(journalHold);
 		}
-		issuer = await runtime.acquireNativeIssuanceReservation(); owned.push(issuer);
-		const floorHold = await runtime.borrowCurrentNativeReservation?.("floor") ??
-			await bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(input.roomHeadAuthority,
-				"acquireNativeReadReservation")({scope: {objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest}});
-		owned.push(floorHold);
+		if (issuanceHoldOutcome.status === "fulfilled") {
+			issuer = issuanceHoldOutcome.value;
+			owned.push(issuer);
+		}
+		if (floorHoldOutcome.status === "fulfilled") owned.push(floorHoldOutcome.value);
+		if (aheHoldOutcome.status === "rejected") throw aheHoldOutcome.reason;
+		if (journalHoldOutcome.status === "rejected") throw journalHoldOutcome.reason;
+		if (issuanceHoldOutcome.status === "rejected") throw issuanceHoldOutcome.reason;
+		if (floorHoldOutcome.status === "rejected") throw floorHoldOutcome.reason;
 		for (const scope of seed.snapshotScopes) {
 			if (input.snapshotProtection === undefined) throw unavailable;
 			const acquired = await snapshotCall(() => input.snapshotProtection!(scope));

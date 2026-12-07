@@ -861,9 +861,15 @@ async function browserRetirementRows(
 	// The counts bound every range. Visit each counted range in bounded pages in
 	// this SAME transaction; rows are classified and charged in the original
 	// store and key order before the next page is read.
-	const collect = async <T>(name: (typeof names)[number], parse: (raw: unknown) => T | undefined): Promise<T[]> => {
+	const collect = async <T>(
+		name: (typeof names)[number],
+		parse: (raw: unknown) => T | undefined,
+		prefetched?: Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>
+	): Promise<T[]> => {
+		const storeCount = counts[names.indexOf(name)]!;
+		if (storeCount === 0) return [];
 		const output: T[] = [];
-		await visitCountedRange(transaction.objectStore(roomStoreName(transaction.db, "issuance", name)), range, counts[names.indexOf(name)]! + 1, (value, key) => {
+		const visit = (value: unknown, key: IDBValidKey): void => {
 			const row = parse(value);
 			if (!row) throw issuanceRetirementRefusal("issuance retirement native row unclassified");
 			if (seed !== undefined) {
@@ -883,52 +889,94 @@ async function browserRetirementRows(
 				throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
 			if (seed !== undefined) seed.encodedRowBytes = bytes;
 			output.push(row);
-		});
+		};
+		if (prefetched !== undefined) {
+			if (prefetched.values.length !== prefetched.keys.length)
+				throw new Error("IndexedDB counted range read disagrees");
+			for (let index = 0; index < prefetched.values.length; index++)
+				visit(prefetched.values[index], prefetched.keys[index]!);
+			return output;
+		}
+		await visitCountedRange(
+			transaction.objectStore(roomStoreName(transaction.db, "issuance", name)),
+			range,
+			storeCount + 1,
+			visit
+		);
 		return output;
 	};
-	const issued = await collect("issuedRecords", copyNativeIssued);
-	const outbox = await collect("issuanceOutbox", copyNativeOutbox);
-	const plans = await collect("settlementPlans", (raw) => {
-		if (typeof raw !== "object" || raw === null) return undefined;
-		return copyNativeSettlementPlan(raw, { objectId, author: Reflect.get(raw, "author") as string });
-	});
-	const lineages = await collect("lineages", (raw) => {
-		if (typeof raw !== "object" || raw === null) return undefined;
-		const scope = { objectId, author: Reflect.get(raw, "author") as string };
-		if (!isValidDurableScopeField(scope.author)) return undefined;
-		const l = copyNativeLineage(raw, scope);
-		if (!l) return undefined;
-		if (l.sequenceBlock === undefined) {
+	// When total rows across all stores fit inside one bounded page (<= 32), fetch all
+	// non-empty stores in one parallel IDB batch, then validate and charge in the exact
+	// original store and key order so uncharged materialization stays <= 32 rows.
+	let prefetchedByStore: Map<(typeof names)[number], Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>> | undefined;
+	if (count > 0 && count <= 32) {
+		const active = names.filter((name) => counts[names.indexOf(name)]! > 0);
+		if (active.length > 1) {
+			const pages = await Promise.all(
+				active.map(async (name) => {
+					const store = transaction.objectStore(roomStoreName(transaction.db, "issuance", name));
+					const want = counts[names.indexOf(name)]! + 1;
+					const [values, keys] = await Promise.all([
+						requestResult(store.getAll(range, want)),
+						requestResult(store.getAllKeys(range, want)),
+					]);
+					return [name, { values, keys }] as const;
+				})
+			);
+			prefetchedByStore = new Map(pages);
+		}
+	}
+	const issued = await collect("issuedRecords", copyNativeIssued, prefetchedByStore?.get("issuedRecords"));
+	const outbox = await collect("issuanceOutbox", copyNativeOutbox, prefetchedByStore?.get("issuanceOutbox"));
+	const plans = await collect(
+		"settlementPlans",
+		(raw) => {
+			if (typeof raw !== "object" || raw === null) return undefined;
+			return copyNativeSettlementPlan(raw, { objectId, author: Reflect.get(raw, "author") as string });
+		},
+		prefetchedByStore?.get("settlementPlans")
+	);
+	const lineages = await collect(
+		"lineages",
+		(raw) => {
+			if (typeof raw !== "object" || raw === null) return undefined;
+			const scope = { objectId, author: Reflect.get(raw, "author") as string };
+			if (!isValidDurableScopeField(scope.author)) return undefined;
+			const l = copyNativeLineage(raw, scope);
+			if (!l) return undefined;
+			if (l.sequenceBlock === undefined) {
+				return {
+					...scope,
+					exhausted: l.exhausted,
+					next: l.next,
+					prunedThroughAuthorSequence: l.prunedThroughAuthorSequence,
+					...(l.pendingUnsigned === undefined ? {} : { pendingUnsigned: l.pendingUnsigned }),
+				};
+			}
+			const minSeq = l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1;
+			let gapCount = 0;
+			for (const g of l.sequenceBlock.gaps) {
+				const lo = Math.max(g.from, minSeq);
+				const hi = Math.min(g.to, l.sequenceBlock.issuedThrough);
+				if (lo < hi) {
+					const present = issued.filter(
+						(row) => row.author === scope.author && row.authorSequence >= lo && row.authorSequence < hi
+					).length;
+					gapCount += hi - lo - present;
+				}
+			}
 			return {
 				...scope,
 				exhausted: l.exhausted,
 				next: l.next,
 				prunedThroughAuthorSequence: l.prunedThroughAuthorSequence,
 				...(l.pendingUnsigned === undefined ? {} : { pendingUnsigned: l.pendingUnsigned }),
+				sequenceBlockIssuedThrough: l.sequenceBlock.issuedThrough,
+				...(gapCount === 0 ? {} : { sequenceBlockGapCount: gapCount }),
 			};
-		}
-		const minSeq = l.prunedThroughAuthorSequence === null ? 0 : l.prunedThroughAuthorSequence + 1;
-		let gapCount = 0;
-		for (const g of l.sequenceBlock.gaps) {
-			const lo = Math.max(g.from, minSeq);
-			const hi = Math.min(g.to, l.sequenceBlock.issuedThrough);
-			if (lo < hi) {
-				const present = issued.filter(
-					(row) => row.author === scope.author && row.authorSequence >= lo && row.authorSequence < hi
-				).length;
-				gapCount += hi - lo - present;
-			}
-		}
-		return {
-			...scope,
-			exhausted: l.exhausted,
-			next: l.next,
-			prunedThroughAuthorSequence: l.prunedThroughAuthorSequence,
-			...(l.pendingUnsigned === undefined ? {} : { pendingUnsigned: l.pendingUnsigned }),
-			sequenceBlockIssuedThrough: l.sequenceBlock.issuedThrough,
-			...(gapCount === 0 ? {} : { sequenceBlockGapCount: gapCount }),
-		};
-	});
+		},
+		prefetchedByStore?.get("lineages")
+	);
 	return { lineages, issued, outbox, plans };
 }
 
@@ -1098,9 +1146,11 @@ class BrowserIssuanceImplementation {
 						if (existing.encodedRowBytes > captured.limits.maxBytes)
 							throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
 					}
+					const controlPending = browserRetirementControl(transaction, captured.objectId);
+					void controlPending.catch(() => undefined);
 					const rows = existing?.rows ?? await browserRetirementRows(transaction, captured.objectId, captured.limits, seed);
 					const image = existing?.image ?? issuanceRetirementImage(rows, captured.objectId);
-					const control = await browserRetirementControl(transaction, captured.objectId);
+					const control = await controlPending;
 					if (image.logicalBytes > captured.limits.maxBytes)
 						throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
 					await terminal;

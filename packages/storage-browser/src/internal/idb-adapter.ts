@@ -487,6 +487,49 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		try {
 			if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 			if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+			if (compare === undefined) {
+				// Pure observation of an already-born control writes nothing; avoid taking a
+				// strict readwrite transaction/lock unless pristine control birth is required.
+				transaction = database.transaction(browserAheControlStores(database), "readonly");
+				completion = transactionOutcome(transaction);
+				const current = await readBrowserRetirementControl(transaction, objectId);
+				if (current !== null) {
+					const observed = await this.requiredHeadObservation(transaction, objectId);
+					const bytes = encodeAheRetirementControl(current);
+					const admitted = await admitBrowserRetirementControl(transaction, objectId, bytes);
+					if (!admitted.ok) {
+						abortIfActive(transaction);
+						await joinTransactionOutcome(transaction, completion);
+						this.latchControlFailure(admitted);
+						return admitted;
+					}
+					const outcome = await joinTransactionOutcome(transaction, completion);
+					if (!outcome.ok) return substrateFailure(outcome.cause);
+					return {
+						ok: true,
+						value: createAheRetirementControlRead(
+							current,
+							observed.head,
+							admitted.value.imageDigest,
+							(next, mutation) =>
+								this.runControl(objectId, {
+									bytes,
+									head: headFingerprint(observed.head),
+									imageDigest: admitted.value.imageDigest,
+									next,
+									...(mutation ? { mutation } : {}),
+								}),
+							this
+						),
+					};
+				}
+				const readOutcome = await joinTransactionOutcome(transaction, completion);
+				transaction = undefined;
+				completion = undefined;
+				if (!readOutcome.ok) return substrateFailure(readOutcome.cause);
+				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+			}
 			transaction = database.transaction(browserAheControlStores(database), "readwrite", { durability: "strict" });
 			completion = transactionOutcome(transaction);
 			if (transaction.durability !== "strict") throw new StrictDurabilityCapabilityError();
