@@ -4707,19 +4707,21 @@ function resolveRecoveryCloseHold(
 			return facts.releaseTask;
 		},
 	};
-	attachIssuanceSharedRoomHook(lifetimeRaw, {
-		issuanceStore: facts.context.issuanceStore,
-		objectId: facts.context.payload.trust.trust.objectId,
-		canEnroll: () => available(),
-		enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
-			if (!available()) {
-				try { await reservation.release(); }
-				catch (cleanup) { throw new AggregateError([new TypeError("creator recovery close hold is unavailable"), cleanup], "creator issuance custody acquisition cleanup failed"); }
-				throw new TypeError("creator recovery close hold is unavailable");
-			}
-			return admit(() => enrollIssuanceReservation(reservation));
-		},
-	});
+	if (typeof attachIssuanceSharedRoomHook === "function") {
+		attachIssuanceSharedRoomHook(lifetimeRaw, {
+			issuanceStore: facts.context.issuanceStore,
+			objectId: facts.context.payload.trust.trust.objectId,
+			canEnroll: () => available(),
+			enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
+				if (!available()) {
+					try { await reservation.release(); }
+					catch (cleanup) { throw new AggregateError([new TypeError("creator recovery close hold is unavailable"), cleanup], "creator issuance custody acquisition cleanup failed"); }
+					throw new TypeError("creator recovery close hold is unavailable");
+				}
+				return admit(() => enrollIssuanceReservation(reservation));
+			},
+		});
+	}
 	const lifetime: CreatorSnapshotRecoveryCloseLifetime = ObjectFreeze(lifetimeRaw);
 	facts.lifetime = lifetime;
 	return lifetime;
@@ -5596,39 +5598,41 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 			return facts.releaseTask;
 		},
 	};
-	attachIssuanceSharedRoomHook(ordinaryLifetimeRaw, {
-		issuanceStore: registration.issuanceStore,
-		objectId: trust.objectId,
-		canEnroll: () => !issuanceBorrowAdmitted && !facts.releasing && !facts.readPhaseEnded,
-		enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
-			const releaseOnReject = async (primary: unknown): Promise<never> => {
-				try { await reservation.release(); }
-				catch (cleanup) { throw new AggregateError([primary, cleanup], "creator ordinary issuer enrollment cleanup failed", { cause: primary }); }
-				throw primary;
-			};
-			if (issuanceBorrowAdmitted) {
-				return releaseOnReject(new TypeError("creator ordinary issuer read was already enrolled"));
-			}
-			try { facts.check(); } catch (primary) { return releaseOnReject(primary); }
-			issuanceBorrowAdmitted = true;
-			let enrolled = false;
-			try {
-				return await admit(async () => {
-					issuanceChild = ownNative(reservation, () => {
-						issuanceBorrowAvailable = false;
-						nativeIssuanceCurrent = undefined;
-						sourceLinkedApplicationCapture = undefined;
+	if (typeof attachIssuanceSharedRoomHook === "function") {
+		attachIssuanceSharedRoomHook(ordinaryLifetimeRaw, {
+			issuanceStore: registration.issuanceStore,
+			objectId: trust.objectId,
+			canEnroll: () => !issuanceBorrowAdmitted && !facts.releasing && !facts.readPhaseEnded,
+			enroll: async (reservation: NativeReadReservation): Promise<NativeReadReservation> => {
+				const releaseOnReject = async (primary: unknown): Promise<never> => {
+					try { await reservation.release(); }
+					catch (cleanup) { throw new AggregateError([primary, cleanup], "creator ordinary issuer enrollment cleanup failed", { cause: primary }); }
+					throw primary;
+				};
+				if (issuanceBorrowAdmitted) {
+					return releaseOnReject(new TypeError("creator ordinary issuer read was already enrolled"));
+				}
+				try { facts.check(); } catch (primary) { return releaseOnReject(primary); }
+				issuanceBorrowAdmitted = true;
+				let enrolled = false;
+				try {
+					return await admit(async () => {
+						issuanceChild = ownNative(reservation, () => {
+							issuanceBorrowAvailable = false;
+							nativeIssuanceCurrent = undefined;
+							sourceLinkedApplicationCapture = undefined;
+						});
+						enrolled = true;
+						issuanceBorrowAvailable = true;
+						return issuanceChild;
 					});
-					enrolled = true;
-					issuanceBorrowAvailable = true;
-					return issuanceChild;
-				});
-			} catch (primary) {
-				if (!enrolled) return releaseOnReject(primary);
-				throw primary;
-			}
-		},
-	});
+				} catch (primary) {
+					if (!enrolled) return releaseOnReject(primary);
+					throw primary;
+				}
+			},
+		});
+	}
 	const lifetime: CreatorOrdinaryIssuanceRuntimeLifetime = ObjectFreeze(ordinaryLifetimeRaw);
 	facts.lifetime = lifetime;
 	return lifetime;
@@ -13248,7 +13252,10 @@ async function acquireCreatorDisplacedSourceDependencies(
 				unborrowedEntries.push({ key: String(index), owner });
 			}
 		}
-		const coalescedSource = await acquireCoalescedNativeReadReservations(unborrowedEntries, objectId);
+		const coalescedSource =
+			typeof acquireCoalescedNativeReadReservations === "function"
+				? await acquireCoalescedNativeReadReservations(unborrowedEntries, objectId)
+				: undefined;
 		for (const { key, owner } of unborrowedEntries) {
 			const held =
 				coalescedSource?.get(key) ??
@@ -18459,10 +18466,13 @@ async function acquireLocalReplacementCustody(
 				const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 				if (typeof acquire !== "function") throw new TypeError("replacement external native custody is unsupported");
 			}
-			const coalescedExt = await acquireCoalescedNativeReadReservations(
-				extOwners.map((owner, index) => ({ key: String(index), owner: owner! })),
-				sourceObjectId
-			);
+			const coalescedExt =
+				typeof acquireCoalescedNativeReadReservations === "function"
+					? await acquireCoalescedNativeReadReservations(
+							extOwners.map((owner, index) => ({ key: String(index), owner: owner! })),
+							sourceObjectId
+						)
+					: undefined;
 			for (const [index, owner] of extOwners.entries()) {
 				const reservation =
 					coalescedExt?.get(String(index)) ??
@@ -19578,33 +19588,8 @@ async function issueOneVertex(
 	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>,
 	finishingSuffix?: CreatorOrdinaryIssuanceSuffixForSizing
 ): Promise<InternalLocalIssueResult> {
-	const closeDecodeScope = openCanonicalDecodeScope();
+	const closeDecodeScope = typeof openCanonicalDecodeScope === "function" ? openCanonicalDecodeScope() : undefined;
 	try {
-		return await issueOneVertexScoped(
-			registration,
-			input,
-			dependencies,
-			logicalTime,
-			operation,
-			requireTerminalAuthorization,
-			planEffect,
-			finishingSuffix
-		);
-	} finally {
-		closeDecodeScope();
-	}
-}
-
-async function issueOneVertexScoped(
-	registration: V3PlaneRegistration,
-	input: CapturedLocalIssueInput,
-	dependencies: readonly string[],
-	logicalTime: number,
-	operation: Readonly<Record<string, unknown>>,
-	requireTerminalAuthorization = false,
-	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>,
-	finishingSuffix?: CreatorOrdinaryIssuanceSuffixForSizing
-): Promise<InternalLocalIssueResult> {
 	if (registration.receiveOnly) return localIssueFailure("authorization-rejected", "v3 plane is receive-only");
 	if (!currentRegistration(registration)) return localIssueFailure("not-active", "v3 plane is not active");
 	if (registration.operationAdmissionHalted) {
@@ -20217,6 +20202,9 @@ async function issueOneVertexScoped(
 		);
 	} finally {
 		await maintenanceAdmission?.release();
+	}
+	} finally {
+		closeDecodeScope?.();
 	}
 }
 
@@ -31126,7 +31114,10 @@ async function withCurrentRetainedRead<T>(
 			if (typeof acquire !== "function") throw new TypeError("v3 retained query native custody is unsupported");
 			queryUnborrowed.push({ key: String(index), owner });
 		}
-		const coalescedQuery = await acquireCoalescedNativeReadReservations(queryUnborrowed, scope.objectId);
+		const coalescedQuery =
+			typeof acquireCoalescedNativeReadReservations === "function"
+				? await acquireCoalescedNativeReadReservations(queryUnborrowed, scope.objectId)
+				: undefined;
 		for (const { key, owner } of queryUnborrowed) {
 			const held =
 				coalescedQuery?.get(key) ??

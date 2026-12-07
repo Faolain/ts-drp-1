@@ -497,4 +497,16 @@ describe("native node:crypto SHA-256 parity vs @noble/hashes/sha2", () => {
 		expect(customSliceCalls).toBe(0);
 		expect(customSubarrayCalls).toBe(0);
 	});
+
+	it("does not partially freeze nested containers when decodeCanonicalExactness({ freeze: true }) rejects an ineligible sibling", () => {
+		// Plain nested container `a` precedes ineligible typed-array field `b`.
+		const bytes = encodeCanonical({ a: { nested: [1, 2, 3] }, b: Uint8Array.of(9, 8, 7) });
+		const decoded = decodeCanonicalExactness(bytes, undefined, { freeze: true });
+		expect(decoded.exact).toBe(true);
+		const obj = decoded.value as { a: { nested: number[] }; b: Uint8Array };
+		expect(Object.isFrozen(obj)).toBe(false);
+		expect(Object.isFrozen(obj.a)).toBe(false);
+		expect(Object.isFrozen(obj.a.nested)).toBe(false);
+		expect(getCanonicalEncodedFragmentBytes(obj)).toBeUndefined();
+	});
 });

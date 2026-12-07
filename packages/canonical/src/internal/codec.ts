@@ -2283,6 +2283,7 @@ function measureImmutableFragment(
 		}
 		return bytes;
 	};
+	const toFreeze: object[] | undefined = freeze ? [] : undefined;
 	const visit = (value: unknown, depth: number): boolean => {
 		if (depth > maxDepth) maxDepth = depth;
 		if (value === null || typeof value === "boolean" || typeof value === "number") return true;
@@ -2309,7 +2310,7 @@ function measureImmutableFragment(
 				}
 			}
 			seen.delete(value);
-			if (freeze) Object.freeze(value);
+			toFreeze?.push(value);
 			return true;
 		}
 		if (proto !== Object.prototype && proto !== null) return false;
@@ -2328,10 +2329,13 @@ function measureImmutableFragment(
 			if (!visit(desc.value, depth + 1)) { seen.delete(value); return false; }
 		}
 		seen.delete(value);
-		if (freeze) Object.freeze(value);
+		toFreeze?.push(value);
 		return true;
 	};
 	if (!visit(root, 0)) return undefined;
+	if (toFreeze !== undefined) {
+		for (let i = 0; i < toFreeze.length; i++) Object.freeze(toFreeze[i]);
+	}
 	return { maxDepth, maxCollectionItems, maxStringBytes };
 }
 

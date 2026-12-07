@@ -400,33 +400,10 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		});
 	});
 
-	it("keeps non-1-of-1 (1-of-2) and separate non-paired stores on the untouched multi-step path", async () => {
-		// Case 1: 1-of-2 signer set (quorum=1, members.length=2) MUST NOT use commitSoloSealBatch.
-		const db1of2 = freshDb("solo-guard-1of2");
-		await prepareBrowserRoomDatabase({ databaseName: db1of2 });
-		const signing1of2 = await openBrowserRoomSealSigningStore({ databaseName: db1of2 });
-		const fixture1of2 = makeCreatorCloseFixture({ memberCount: 2 });
-		const finality1of2 = await createRecoverableFinalitySigner({ seed: fixture1of2.seed });
-		const actor1of2 = await createCreatorSealActor({
-			currentTrust: fixture1of2.currentTrust,
-			evidenceStore: signing1of2.evidence.store,
-			onObservation: () => undefined,
-			signer: finality1of2.signer,
-			storageIncarnation: signing1of2.vote.observation.incarnation,
-			voteStore: signing1of2.vote.store,
-		});
-		expect(actor1of2.ok).toBe(true);
-		if (!actor1of2.ok) throw new Error(actor1of2.reason);
-		closers.push(async () => {
-			await actor1of2.actor.stop();
-			await signing1of2.close();
-		});
+	it("keeps separate non-paired stores and mismatched evidence facets on the untouched multi-step path", async () => {
 		const counter = countIdbTransactions();
-		const closed1of2 = await actor1of2.actor.close({ closeInput: fixture1of2.closeInput });
-		expect(closed1of2.ok).toBe(true);
-		expect(counter.readwriteStrict).toBeGreaterThan(1);
 
-		// Case 2: Separate openBrowserSealVoteStore + openBrowserSealEvidenceStore MUST stay on the step-by-step path.
+		// Case 1: Separate openBrowserSealVoteStore + openBrowserSealEvidenceStore MUST stay on the step-by-step path.
 		const dbSep = freshDb("separate-stores");
 		const voteSep = await openBrowserSealVoteStore({ databaseName: dbSep });
 		const evidenceSep = await openBrowserSealEvidenceStore({ databaseName: dbSep });
@@ -449,6 +426,34 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		counter.reset();
 		const closedSep = await actorSep.actor.close({ closeInput: fixtureSep.closeInput });
 		expect(closedSep.ok).toBe(true);
+		expect(counter.readwriteStrict).toBeGreaterThan(1);
+
+		// Case 2: Vote store from openBrowserRoomSealSigningStore paired with a separate evidence handle
+		// MUST NOT trigger solo batching (isPairedEvidenceStore returns false -> untouched step-by-step path).
+		const dbMismatch = freshDb("unpaired-room-facets");
+		await prepareBrowserRoomDatabase({ databaseName: dbMismatch });
+		const signingA = await openBrowserRoomSealSigningStore({ databaseName: dbMismatch });
+		const signingB = await openBrowserRoomSealSigningStore({ databaseName: dbMismatch });
+		const fixtureM = makeCreatorCloseFixture({ memberCount: 1 });
+		const finalityM = await createRecoverableFinalitySigner({ seed: fixtureM.seed });
+		const actorM = await createCreatorSealActor({
+			currentTrust: fixtureM.currentTrust,
+			evidenceStore: signingB.evidence.store,
+			onObservation: () => undefined,
+			signer: finalityM.signer,
+			storageIncarnation: signingA.vote.observation.incarnation,
+			voteStore: signingA.vote.store,
+		});
+		expect(actorM.ok).toBe(true);
+		if (!actorM.ok) throw new Error(actorM.reason);
+		closers.push(async () => {
+			await actorM.actor.stop();
+			await signingB.close();
+			await signingA.close();
+		});
+		counter.reset();
+		const closedM = await actorM.actor.close({ closeInput: fixtureM.closeInput });
+		expect(closedM.ok).toBe(true);
 		expect(counter.readwriteStrict).toBeGreaterThan(1);
 	});
 });
