@@ -36,16 +36,6 @@ function installProofObserver(handler: (event: Readonly<Record<string, unknown>>
 
 it("moves Writer post-retirement turnover preparation off the first-move critical path with zero regressions", async () => {
 	const events: Readonly<Record<string, unknown>>[] = [];
-	const restoreObserver = installProofObserver((event) => {
-		if (
-			event.kind === "recovery-pool-lull-speculative-commit" ||
-			event.kind === "recovery-pool-lull-speculative-abort" ||
-			event.kind === "recipient-lull-step" ||
-			event.kind === "recipient-lull-turnover-settle"
-		) {
-			events.push({ ...event, at: performance.now() });
-		}
-	});
 	const roles = await openLongRoom({
 		app: "grid",
 		host: "node",
@@ -53,6 +43,18 @@ it("moves Writer post-retirement turnover preparation off the first-move critica
 		creatorLull: true,
 		epochs: 1,
 		moves: 1,
+	});
+	// Install AFTER openLongRoom so we wrap its internal __warmProofEvent sink.
+	const restoreObserver = installProofObserver((event) => {
+		if (
+			event.kind === "recovery-pool-lull-speculative-commit" ||
+			event.kind === "recovery-pool-lull-speculative-abort" ||
+			event.kind === "recovery-pool-lull-speculative-prepare-declined" ||
+			event.kind === "recipient-lull-step" ||
+			event.kind === "recipient-lull-turnover-settle"
+		) {
+			events.push({ ...event, at: performance.now() });
+		}
 	});
 	const { creator, recipient } = roles;
 	type Role = "creator" | "writer";
@@ -155,6 +157,9 @@ it("moves Writer post-retirement turnover preparation off the first-move critica
 
 	const speculativeCommits = events.filter((event) => event.kind === "recovery-pool-lull-speculative-commit");
 	const speculativeAborts = events.filter((event) => event.kind === "recovery-pool-lull-speculative-abort");
+	const speculativeDeclines = events.filter(
+		(event) => event.kind === "recovery-pool-lull-speculative-prepare-declined"
+	);
 	const settles = events.filter((event) => event.kind === "recipient-lull-turnover-settle");
 	const summary = {
 		firstPostRetirementMoveMs,
@@ -162,6 +167,7 @@ it("moves Writer post-retirement turnover preparation off the first-move critica
 		recipientLullSettles,
 		speculativeCommits: speculativeCommits.length,
 		speculativeAborts: speculativeAborts.length,
+		speculativeDeclines: speculativeDeclines.map((e) => ({ epoch: e.epoch, reason: e.reason })),
 		recipientSettles: settles.length,
 	};
 	console.info(`WRITER_OFFPATH_TURNOVER ${JSON.stringify(summary)}`);
