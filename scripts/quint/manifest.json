@@ -15677,6 +15677,263 @@
 			]
 		},
 		{
+			"file": "packages/compaction/formal/archive-availability-repair.qnt",
+			"modules": [
+				{
+					"main": "archiveAvailabilityRepair",
+					"step": "step",
+					"tests": [
+						"soundQuorumAndMerkleRepairTest",
+						"soundRejectsForgedAndExpiredReceiptsTest",
+						"forgedReceiptMutantTest",
+						"wrongRootOrExpiredMutantTest",
+						"skipMerkleVerifyOnRepairMutantTest",
+						"unboundedRepairMutantTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedQuorumAvailability",
+								"reachedCompletedRepair",
+								"reachedRejectedCorruptRepair",
+								"reachedRejectedInvalidReceipt"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 396: Phase 7b/7b-r availability policy, signed availability receipts, and bounded Merkle-verified mirror repair loop reject forged/stale/wrong-root receipts and corrupt repair payloads"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepForgedReceipt",
+							"invariants": [
+								"onlyValidReceiptsAccepted"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepWrongRootOrExpiredReceipt",
+							"invariants": [
+								"onlyValidReceiptsAccepted"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipMerkleVerifyOnRepair",
+							"invariants": [
+								"repairOnlyMerkleVerified"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundedRepair",
+							"invariants": [
+								"repairPassBounded"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepForgedReceipt",
+							"invariants": [
+								"onlyValidReceiptsAccepted"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepWrongRootOrExpiredReceipt",
+							"invariants": [
+								"onlyValidReceiptsAccepted"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipMerkleVerifyOnRepair",
+							"invariants": [
+								"repairOnlyMerkleVerified"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundedRepair",
+							"invariants": [
+								"repairPassBounded"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/compaction/formal/archive-segment-erasure.qnt",
+			"modules": [
+				{
+					"main": "archiveSegmentErasure",
+					"step": "step",
+					"tests": [
+						"soundSingleAndRangeErasureTest",
+						"zeroizeBreaksMerkleMutantTest",
+						"retainKeyAfterErasureMutantTest",
+						"allowKeyResurrectionMutantTest",
+						"eraseCorruptsSiblingMutantTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedMixedErasedAndReadable",
+								"reachedRangeErasure"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 397: Phase 7c per-segment AEAD encryption and monotonic cryptographic key-erasure preserve Merkle archiveRoot integrity, prevent key resurrection, and keep non-erased segments readable"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepZeroizeBreaksMerkle",
+							"invariants": [
+								"merkleRootPreservedAfterErasure"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRetainKeyAfterErasure",
+							"invariants": [
+								"zeroKeyResurrection"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAllowKeyResurrection",
+							"invariants": [
+								"zeroKeyResurrection"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepEraseCorruptsSibling",
+							"invariants": [
+								"nonErasedSegmentsReadable"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepZeroizeBreaksMerkle",
+							"invariants": [
+								"merkleRootPreservedAfterErasure"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRetainKeyAfterErasure",
+							"invariants": [
+								"zeroKeyResurrection"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepAllowKeyResurrection",
+							"invariants": [
+								"zeroKeyResurrection"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepEraseCorruptsSibling",
+							"invariants": [
+								"nonErasedSegmentsReadable"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
 			"file": "packages/node/formal/archive-cold-join-pin.qnt",
 			"modules": [
 				{
