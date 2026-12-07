@@ -2407,7 +2407,7 @@ class BrowserIssuanceImplementation {
 			let updatedPlan: SettlementPlan | undefined;
 			if (candidate.planEffect !== undefined) {
 				const rawPlan = await requestResult(plans.get([detached.objectId, detached.author]));
-				const existingPlan = rawPlan === undefined ? null : copySettlementPlan(rawPlan, detached);
+				const existingPlan = rawPlan === undefined ? null : copyNativeSettlementPlan(rawPlan, detached);
 				if (existingPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
 				if (existingPlan === null)
 					throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
