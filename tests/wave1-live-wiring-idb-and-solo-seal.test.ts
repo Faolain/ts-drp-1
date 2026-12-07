@@ -273,6 +273,30 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 			objectId
 		);
 		expect(fallback).toBeUndefined();
+
+		// Regression (Codex Pass 1 P1): if one owner is already busy, coalesced acquisition fails fast
+		// with NATIVE_READ_RESERVATION_BUSY and leaves zero dangling reservations on the other owners.
+		const busyIssuance = await issuance.acquireNativeReadReservation({ objectId });
+		await expect(
+			acquireCoalescedNativeReadReservations(
+				[
+					{ key: "journal", owner: journal },
+					{ key: "issuance", owner: issuance },
+				],
+				objectId
+			)
+		).rejects.toThrow("NATIVE_READ_RESERVATION_BUSY");
+		await busyIssuance.release();
+		// After releasing the busy owner, both independent and coalesced acquisitions succeed cleanly.
+		const recovered = await acquireCoalescedNativeReadReservations(
+			[
+				{ key: "journal", owner: journal },
+				{ key: "issuance", owner: issuance },
+			],
+			objectId
+		);
+		expect(recovered).toBeDefined();
+		await Promise.all([recovered!.get("journal")!.release(), recovered!.get("issuance")!.release()]);
 	});
 
 	it("commits live 1-of-1 creator seal in 1 strict IDB tx via paired signing store while preserving conflict & reopen invariants", async () => {

@@ -13236,21 +13236,22 @@ async function acquireCreatorDisplacedSourceDependencies(
 		const sourceOwners = [source.prepared.input.store, liveJournalStore, issuanceStore].filter(
 			(owner) => owner !== sharedIssuanceStore
 		);
-		const borrowedByIndex = new Map<number, NativeReadReservation>();
-		const unborrowedEntries: Array<{ key: string; owner: object; index: number }> = [];
+		const unborrowedEntries: Array<{ key: string; owner: object }> = [];
 		for (const [index, owner] of sourceOwners.entries()) {
 			const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 			if (typeof acquire !== "function") throw new TypeError("migration source exclusion is unsupported");
 			const borrowed = await ownedIssueCustody?.borrow(owner);
-			if (borrowed !== undefined) borrowedByIndex.set(index, borrowed);
-			else unborrowedEntries.push({ key: String(index), owner, index });
+			if (borrowed !== undefined) {
+				reservations.push(borrowed);
+				byOwner.set(owner, borrowed);
+			} else {
+				unborrowedEntries.push({ key: String(index), owner });
+			}
 		}
 		const coalescedSource = await acquireCoalescedNativeReadReservations(unborrowedEntries, objectId);
-		for (const [index, owner] of sourceOwners.entries()) {
-			const borrowed = borrowedByIndex.get(index);
+		for (const { key, owner } of unborrowedEntries) {
 			const held =
-				borrowed ??
-				coalescedSource?.get(String(index)) ??
+				coalescedSource?.get(key) ??
 				((await ReflectApply(
 					Reflect.get(owner, "acquireNativeReadReservation") as (input: { objectId: string }) => Promise<NativeReadReservation>,
 					owner,
@@ -31111,14 +31112,13 @@ async function withCurrentRetainedRead<T>(
 			registration.liveJournalStore,
 			registration.issuanceStore,
 		].filter((owner) => !(publicationAck && owner === registration.issuanceStore));
-		const queryBorrowed = new Map<number, NativeReadReservation>();
 		const queryUnborrowed: Array<{ key: string; owner: object }> = [];
 		for (const [index, owner] of queryOwners.entries()) {
 			if (!currentRegistration(registration)) throw new TypeError("v3 retained query owner is stale");
 			if (owner === registration.liveJournalStore && sealed !== undefined) {
 				const borrowed = await sealed.borrowJournalHeaderCustody();
 				if (borrowed !== undefined) {
-					queryBorrowed.set(index, borrowed);
+					reservations.push(borrowed);
 					continue;
 				}
 			}
@@ -31127,10 +31127,9 @@ async function withCurrentRetainedRead<T>(
 			queryUnborrowed.push({ key: String(index), owner });
 		}
 		const coalescedQuery = await acquireCoalescedNativeReadReservations(queryUnborrowed, scope.objectId);
-		for (const [index, owner] of queryOwners.entries()) {
+		for (const { key, owner } of queryUnborrowed) {
 			const held =
-				queryBorrowed.get(index) ??
-				coalescedQuery?.get(String(index)) ??
+				coalescedQuery?.get(key) ??
 				((await ReflectApply(
 					Reflect.get(owner, "acquireNativeReadReservation") as (input: { objectId: string }) => Promise<NativeReadReservation>,
 					owner,

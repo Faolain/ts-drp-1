@@ -7202,26 +7202,13 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			input.capturedCatalog.catalogDigest !== seed.catalogDigest ||
 			![input.store, input.snapshotStore, input.liveJournalStore, input.roomHeadAuthority, input.catalog]
 				.every((owner, index) => owner === seed.owners[index])) throw unavailable;
-		const borrowedAhe = await runtime.borrowCurrentNativeReservation?.("ahe");
-		const borrowedJournal = await runtime.borrowCurrentNativeReservation?.("journal");
-		const coalesced = await acquireSharedAheJournalIssuance({
-			objectId: input.objectId,
-			aheOwner: borrowedAhe === undefined ? input.store : undefined,
-			journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
-			issuanceLifetime: runtime,
-		});
-		const aheHold =
-			borrowedAhe ??
-			coalesced?.ahe ??
-			(await bindMethod<(arg: {objectId: string}) => Promise<NativeReadReservation>>(input.store, "acquireNativeReadReservation")({objectId: input.objectId}));
-		owned.push(aheHold);
-		const rawJournalHold =
-			borrowedJournal ??
-			coalesced?.journal ??
-			(await bindMethod<(arg: {objectId: string}) => Promise<NativeReadReservation>>(input.liveJournalStore, "acquireNativeReadReservation")({objectId: input.objectId}));
-		journalHold = ownJournalHeaderHold(input.liveJournalStore, rawJournalHold);
-		owned.push(journalHold);
-		issuer = coalesced?.issuance ?? (await runtime.acquireNativeIssuanceReservation()); owned.push(issuer);
+		for (const [role, owner] of [["ahe", input.store], ["journal", input.liveJournalStore]] as const) {
+			const original = await runtime.borrowCurrentNativeReservation?.(role) ??
+				await bindMethod<(arg: {objectId: string}) => Promise<NativeReadReservation>>(owner, "acquireNativeReadReservation")({objectId: input.objectId});
+			const held = role === "journal" ? ownJournalHeaderHold(input.liveJournalStore, original) : original;
+			owned.push(held); if (role === "journal") journalHold = held;
+		}
+		issuer = await runtime.acquireNativeIssuanceReservation(); owned.push(issuer);
 		const floorHold = await runtime.borrowCurrentNativeReservation?.("floor") ??
 			await bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(input.roomHeadAuthority,
 				"acquireNativeReadReservation")({scope: {objectId: input.objectId, pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest}});
@@ -8074,28 +8061,44 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 		});
 		return releaseTask;
 	};
+	// Only coalesce room-DB reservations when ahe/journal/issuance are guaranteed to be
+	// released together (adoption fence, terminal withdrawal, or archive-close). Ordinary
+	// issuance/received-append proofs release ONLY `issuer` in `beginWrite` or ONLY
+	// `journalHeaderHold` in `beginReceivedAppend` before writing that namespace, so
+	// sharing one readonly IDB transaction across those namespaces would deadlock.
+	const coalesceMaintenanceOwners =
+		mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close";
 	const acquireReservations = async (): Promise<void> => {
 		const borrowedAhe = await lifetime.borrowCurrentNativeReservation?.("ahe");
+		if (borrowedAhe !== undefined) reservations.push(borrowedAhe);
 		const borrowedJournal = await lifetime.borrowCurrentNativeReservation?.("journal");
-		const coalesced = await acquireSharedAheJournalIssuance({
-			objectId: input.objectId,
-			aheOwner: borrowedAhe === undefined ? input.store : undefined,
-			journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
-			issuanceLifetime: lifetime,
-		});
-		const aheReservation =
-			borrowedAhe ??
-			coalesced?.ahe ??
-			(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
-				input.store, "acquireNativeReadReservation")({ objectId: input.objectId }));
-		reservations.push(aheReservation);
-		const rawJournalReservation =
-			borrowedJournal ??
-			coalesced?.journal ??
-			(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
-				input.liveJournalStore, "acquireNativeReadReservation")({ objectId: input.objectId }));
-		journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, rawJournalReservation);
-		reservations.push(journalHeaderHold);
+		if (borrowedJournal !== undefined) {
+			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, borrowedJournal);
+			reservations.push(journalHeaderHold);
+		}
+		const coalesced = coalesceMaintenanceOwners
+			? await acquireSharedAheJournalIssuance({
+					objectId: input.objectId,
+					aheOwner: borrowedAhe === undefined ? input.store : undefined,
+					journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
+					issuanceLifetime: lifetime,
+				})
+			: undefined;
+		if (borrowedAhe === undefined) {
+			const aheReservation =
+				coalesced?.ahe ??
+				(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
+					input.store, "acquireNativeReadReservation")({ objectId: input.objectId }));
+			reservations.push(aheReservation);
+		}
+		if (borrowedJournal === undefined) {
+			const rawJournalReservation =
+				coalesced?.journal ??
+				(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
+					input.liveJournalStore, "acquireNativeReadReservation")({ objectId: input.objectId }));
+			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, rawJournalReservation);
+			reservations.push(journalHeaderHold);
+		}
 		issuer = coalesced?.issuance ?? (await lifetime.acquireNativeIssuanceReservation());
 		reservations.push(issuer);
 		terminalFloor =
