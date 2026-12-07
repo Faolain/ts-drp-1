@@ -35,7 +35,8 @@ const REPLACEMENT_COMMIT = Uint8Array.of(
 const MAX_ROUTED_ENVELOPE_BYTES = 1_200;
 const MAX_PAYLOAD_BYTES = MAX_ROUTED_ENVELOPE_BYTES - ROUTE_HEADER_BYTES;
 export const DRP_UNRELIABLE_WEBRTC_MAX_PAYLOAD_BYTES = MAX_PAYLOAD_BYTES;
-const MAX_LINKS = 8;
+export const DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS = 8;
+export const DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING = 64;
 const MAX_CANDIDATES = 32;
 const MAX_SDP_BYTES = 16_384;
 const MAX_SIGNALING_FRAME_BYTES = 65_536;
@@ -616,9 +617,31 @@ function replacementControl(bytes: Uint8Array): 1 | 2 | 3 | undefined {
 	return kind === 1 || kind === 2 || kind === 3 ? kind : undefined;
 }
 
+/**
+ * Validate and resolve the bounded simultaneous link limit for unreliable WebRTC.
+ * @param maxLinks Optional requested link cap (defaults to 8; bounded to integer 1..64).
+ * @returns Validated simultaneous link cap.
+ */
+export function resolveUnreliableWebRtcMaxLinks(
+	maxLinks: number | undefined = DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS
+): number {
+	if (
+		typeof maxLinks !== "number" ||
+		!Number.isSafeInteger(maxLinks) ||
+		maxLinks < 1 ||
+		maxLinks > DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING
+	) {
+		throw new RangeError(
+			`unreliable WebRTC maxLinks must be an integer between 1 and ${String(DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING)}`
+		);
+	}
+	return maxLinks;
+}
+
 class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	readonly #activatedPeers = new Set<string>();
 	readonly #createPeerConnection: () => RTCPeerConnection;
+	readonly #maxLinks: number;
 	readonly #links = new Map<string, ActiveLink>();
 	readonly #pendingReplacementLinks = new Map<string, ActiveLink>();
 	readonly #pendingLinkAborts = new Map<string, AbortController>();
@@ -649,8 +672,13 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	#unknownRouteDrops = 0;
 
 	constructor(
-		input: Readonly<{ createPeerConnection(): RTCPeerConnection; signaling: AuthenticatedWebRtcSignalingPort }>
+		input: Readonly<{
+			createPeerConnection(): RTCPeerConnection;
+			maxLinks?: number;
+			signaling: AuthenticatedWebRtcSignalingPort;
+		}>
 	) {
+		this.#maxLinks = resolveUnreliableWebRtcMaxLinks(input.maxLinks);
 		this.#createPeerConnection = input.createPeerConnection;
 		this.#signaling = input.signaling;
 		this.#unsubscribeRequest = this.#signaling.onRequest((connection, request) =>
@@ -738,7 +766,7 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 	async #reconcile(registration: RouteRegistration, peers: readonly string[]): Promise<void> {
 		if (this.#closed || registration.closed || new Set(peers).size !== peers.length) return;
 		registration.membershipReconciled = true;
-		registration.peers = Object.freeze(peers.slice(0, MAX_LINKS));
+		registration.peers = Object.freeze(peers.slice(0, this.#maxLinks));
 		this.#pruneReplacementAdmissions();
 		await Promise.all(
 			registration.peers.map(async (peerId) => {
@@ -768,13 +796,13 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 			registration.closed ||
 			bytes.byteLength > MAX_PAYLOAD_BYTES ||
 			peers.length === 0 ||
-			peers.length > MAX_LINKS ||
+			peers.length > this.#maxLinks ||
 			new Set(peers).size !== peers.length
 		) {
 			return false;
 		}
 		if (!registration.membershipReconciled) {
-			const desiredPeers = [...new Set([...registration.peers, ...peers])].slice(0, MAX_LINKS);
+			const desiredPeers = [...new Set([...registration.peers, ...peers])].slice(0, this.#maxLinks);
 			registration.peers = Object.freeze(desiredPeers);
 			this.#pruneReplacementAdmissions();
 			await Promise.all(
@@ -864,8 +892,8 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#pruneReplacementAdmissions();
 		if (
 			this.#signaling.localPeerId >= peerId ||
-			this.#physicalPeerConnectionCount() >= MAX_LINKS ||
-			(!this.#hasAdmission(peerId) && this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= MAX_LINKS)
+			this.#physicalPeerConnectionCount() >= this.#maxLinks ||
+			(!this.#hasAdmission(peerId) && this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
 		) {
 			return staleOpen ? existing : undefined;
 		}
@@ -999,9 +1027,9 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		this.#pruneReplacementAdmissions();
 		if (
 			this.#hasPendingPeerConnection(connection.remotePeerId) ||
-			this.#physicalPeerConnectionCount() >= MAX_LINKS ||
+			this.#physicalPeerConnectionCount() >= this.#maxLinks ||
 			(!this.#hasAdmission(connection.remotePeerId) &&
-				this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= MAX_LINKS)
+				this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
 		) {
 			throw new Error("unreliable WebRTC signaling request rejected");
 		}
@@ -1863,7 +1891,11 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
  * @returns One route-multiplexing owner.
  */
 export function createDRPUnreliableWebRtcOwner(
-	input: Readonly<{ createPeerConnection(): RTCPeerConnection; signaling: AuthenticatedWebRtcSignalingPort }>
+	input: Readonly<{
+		createPeerConnection(): RTCPeerConnection;
+		maxLinks?: number;
+		signaling: AuthenticatedWebRtcSignalingPort;
+	}>
 ): DRPUnreliableWebRtcOwner {
 	return new UnreliableWebRtcOwner(input);
 }

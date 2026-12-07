@@ -74,10 +74,14 @@ function observeLullStep(reason: string, answer: "admit" | "done" | "more" | "de
 export function createLullPassScheduler(
 	input: Readonly<{
 		admit(step: LullStep): Promise<"done" | "more" | "deferred">;
+		/** Optional unheld preparation run before admitting a step (never holds the issue barrier). */
+		beforeAdmit?(reason: string): Promise<void>;
 		/** True once the session is closing: no further step is admitted. */
 		stopped?(): boolean;
 		/** True when no received move is queued or running on the session's plane (decision row 198). */
 		ingressSettled?(): boolean;
+		/** True when no local move is queued or draining (lets in-flight local moves precede a held commit). */
+		localIdle?(): boolean;
 	}>
 ): LullPassScheduler {
 	const passes = new Map<string, LullStep>();
@@ -98,12 +102,39 @@ export function createLullPassScheduler(
 						deferred = true;
 						break;
 					}
-					// Decision row 198: the moves received during the previous step are admitted first.
-					if (ran && input.ingressSettled !== undefined) {
-						await awaitIngressSettled(input.ingressSettled, input.stopped);
+					// Decision row 198: wait for queued ingress (and before unheld speculative preparation,
+					// any initial post-install ingress/local burst) so speculative prepare sees settled state.
+					if ((ran || input.beforeAdmit !== undefined) && input.ingressSettled !== undefined) {
+						await awaitIngressSettled(
+							input.beforeAdmit !== undefined && input.localIdle !== undefined
+								? () => input.localIdle!() && input.ingressSettled!()
+								: input.ingressSettled,
+							input.stopped
+						);
 						if (input.stopped?.() === true) {
 							deferred = true;
 							break;
+						}
+					}
+					if (input.beforeAdmit !== undefined) {
+						await input.beforeAdmit(reason);
+						if (input.stopped?.() === true) {
+							deferred = true;
+							break;
+						}
+						// Yield one host turn and let any local move triggered during unheld preparation
+						// complete before entering the short held commit barrier.
+						if (input.localIdle !== undefined) {
+							await awaitIngressSettled(
+								() => input.localIdle!() && (input.ingressSettled?.() ?? true),
+								input.stopped
+							);
+							if (input.stopped?.() === true) {
+								deferred = true;
+								break;
+							}
+						} else {
+							await yieldToHost();
 						}
 					}
 					let answer: "done" | "more" | "deferred";

@@ -65,6 +65,7 @@ export class BrowserBoundedReadPrefetch {
 	readonly #transaction: IDBTransaction;
 	readonly #generations = new Map<string, Promise<unknown>>();
 	readonly #blobs = new Map<string, Promise<unknown>>();
+	readonly #retainedBlobs = new Map<string, Promise<unknown>>();
 	readonly #promotions = new Map<string, Promise<ReadonlySet<string> | undefined>>();
 	#queued: string[] = [];
 	constructor(transaction: IDBTransaction) {
@@ -125,7 +126,10 @@ export class BrowserBoundedReadPrefetch {
 	}
 	blobs(transaction: IDBTransaction, digests: readonly string[]): void {
 		if (transaction !== this.#transaction) return;
-		this.#queued = digests.filter((digest, index) => digests.indexOf(digest) === index && !this.#blobs.has(digest));
+		this.#queued = digests.filter(
+			(digest, index) =>
+				digests.indexOf(digest) === index && !this.#blobs.has(digest) && !this.#retainedBlobs.has(digest)
+		);
 		this.#fill();
 	}
 	#fill(): void {
@@ -139,8 +143,14 @@ export class BrowserBoundedReadPrefetch {
 			this.#blobs.set(digest, pending);
 		}
 	}
+	retainBlob(transaction: IDBTransaction, digest: string, pending: Promise<unknown>): void {
+		if (transaction !== this.#transaction) return;
+		this.#retainedBlobs.set(digest, pending);
+	}
 	takeBlob(transaction: IDBTransaction, digest: string): Promise<unknown> | undefined {
 		if (transaction !== this.#transaction) return undefined;
+		const retained = this.#retainedBlobs.get(digest);
+		if (retained !== undefined) return retained;
 		const pending = this.#blobs.get(digest);
 		if (pending === undefined) return undefined;
 		this.#blobs.delete(digest);
@@ -174,6 +184,14 @@ export async function loadBrowserBoundedReadRequest(
 		return true;
 	}
 	if (request.kind === "blob-census-preflight") {
+		if (prefetch !== undefined) {
+			const uncertified: string[] = [];
+			for (const reference of request.references) {
+				if (facts?.within(transaction) && facts.verifiedBlobLength(reference) !== undefined) continue;
+				uncertified.push(reference.digest);
+			}
+			if (uncertified.length > 0) prefetch.blobs(transaction, uncertified);
+		}
 		let total = 0;
 		for (const reference of request.references) {
 			const certified = facts?.within(transaction) ? facts.verifiedBlobLength(reference) : undefined;
@@ -182,7 +200,11 @@ export async function loadBrowserBoundedReadRequest(
 				if (total > LIMITS.maxUnionBytes) return false;
 				continue;
 			}
-			const row = await requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(reference.digest));
+			const pending =
+				prefetch?.takeBlob(transaction, reference.digest) ??
+				requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(reference.digest));
+			prefetch?.retainBlob(transaction, reference.digest, pending);
+			const row = await pending;
 			if (row === undefined) continue;
 			if (!exactRow(row, ["digest", "bytes"]) || property(row, "digest") !== reference.digest)
 				throw new PersistedStorageError("NON_CANONICAL_RECORD");

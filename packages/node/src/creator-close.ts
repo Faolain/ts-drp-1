@@ -500,6 +500,10 @@ export interface V3CreatorCloseRegistration {
 		options?: Readonly<{deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void>}>): Promise<"ran" | "deferred" | "continued">;
 	/** Observational unheld dependency capture for speculative lull preparation (never retirement authority). */
 	sealSpeculativeRecoveryDependencies?(): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
+	/** Observational unheld recipient dependency capture for speculative lull preparation (never retirement authority). */
+	sealSpeculativeReceivedRecoveryDependencies?(
+		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner
+	): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(receivedReceipt?: object): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */

@@ -151,7 +151,14 @@ import {
 } from "./internal/creator-transition-advance.js";
 import { createV3SnapshotTransferOwner } from "./snapshot-transfer.js";
 import { CreatorRecoveryHoldUnavailable, sealCreatorReceivedRecoveryReplay, type V3PlaneHandle, V3LocalLineageBehindFrontier } from "./v3-live.js";
-import { reconcileCreatorReceivedSnapshotRecoveryRoles, reconcileCreatorSnapshotRecoveryRoles } from "./internal/creator-closed-rollback-data.js";
+import {
+	commitCreatorReceivedSpeculativeRecoveryPass,
+	type CreatorSpeculativeRecoveryPass,
+	prepareCreatorReceivedSpeculativeRecoveryPass,
+	reconcileCreatorReceivedSnapshotRecoveryRoles,
+	reconcileCreatorSnapshotRecoveryRoles,
+} from "./internal/creator-closed-rollback-data.js";
+import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
 import { acquireCreatorPendingClassificationCustody, resolveCreatorSnapshotRecoveryCloseHold } from "./internal/runtime-reclamation.js";
 import type { CreatorRecoveryPoolResult } from "./internal/creator-recovery-pool.js";
 
@@ -1286,6 +1293,7 @@ async function settlementSourceHeldIn(source: CreatorRecipientSource, removed: R
  * (the edge ones observed as `recipient-lull-edge-unsettled`), so the caller records no
  * boundary and the install turns over as before. */
 type ReceivedTurnoverPassInput = Readonly<{
+	plane?: V3PlaneHandle;
 	source: CreatorRecipientSource;
 	snapshotStore: SnapshotRecoveryStore<SnapshotVerificationReceipt>;
 	catalog: TrustedBlueprintCatalog;
@@ -1356,28 +1364,71 @@ async function runReceivedRecoveryTurnoverPassScoped(
 	const { source, context } = input;
 	const pass = state.pass;
 	state.pass = pass + 1;
-	const sealed = await seal();
-	if (sealed === undefined) throw new CreatorRecoveryHoldUnavailable("creator recipient recovery dependencies unavailable");
-	const lifetime = resolveCreatorSnapshotRecoveryCloseHold(sealed.hold,
-		{store: source.store, liveJournalStore: source.liveJournalStore, currentTrust: source.currentTrust});
-	if (lifetime === undefined) throw new TypeError("creator recipient recovery dependency custody differs");
-	let checkpoint: "complete" | "fresh-summary-required";
-	let retirementFailed = false, retirementPrimary: unknown;
-	try {
-		// A recipient runs no other maintenance inside the journal membership
-		// window, so a generation drain that suppressed this pass's collectible
-		// journal prefixes requests one more fresh pass (still bounded below).
-		checkpoint = await reconcileCreatorReceivedSnapshotRecoveryRoles({
-			...(context.signal === undefined ? {} : {signal: context.signal}),
-			roomHeadAuthority: context.roomHeadAuthority, pinnedGenesisAnchorDigest: context.pinnedGenesisAnchorDigest,
-			exactCanonicalPinnedGenesisTrustStateRecordBytes: context.exactCanonicalPinnedGenesisTrustStateRecordBytes,
-			catalog: input.catalog,
-			objectId: source.objectId, store: source.store, snapshotStore: input.snapshotStore,
-			liveJournalStore: source.liveJournalStore}, sealed.hold, input.requireClosedWorkflowCompletion === true,
-			input.settle === true, source.currentTrust);
-		state.retired.push(...sealed.readRetiredGenerations());
-	} catch (error) {retirementFailed = true; retirementPrimary = error; throw error;}
-	finally {await releaseCreatorRecoveryReader(lifetime, retirementFailed, retirementPrimary, "creator recipient retirement dependencies cleanup failed");}
+	const preparedEntry =
+		input.settle === true && input.requireClosedWorkflowCompletion !== true && input.plane !== undefined
+			? recipientSpeculativePrepared.get(input.plane)
+			: undefined;
+	if (input.plane !== undefined) recipientSpeculativePrepared.delete(input.plane);
+	let checkpoint: "complete" | "fresh-summary-required" | undefined;
+	if (preparedEntry !== undefined && preparedEntry.epoch === source.currentTrust.currentEpoch) {
+		const speculativeSeal = await seal();
+		if (speculativeSeal === undefined)
+			throw new CreatorRecoveryHoldUnavailable("creator recipient recovery dependencies unavailable");
+		const speculativeLifetime = resolveCreatorSnapshotRecoveryCloseHold(speculativeSeal.hold, {
+			store: source.store,
+			liveJournalStore: source.liveJournalStore,
+			currentTrust: source.currentTrust,
+		});
+		if (speculativeLifetime === undefined)
+			throw new TypeError("creator recipient recovery dependency custody differs");
+		let speculativeFailed = false,
+			speculativePrimary: unknown;
+		try {
+			const committed = await commitCreatorReceivedSpeculativeRecoveryPass(
+				preparedEntry.pass,
+				speculativeSeal.hold,
+				true
+			);
+			if (committed.kind === "committed") {
+				checkpoint = committed.outcome;
+				state.retired.push(...speculativeSeal.readRetiredGenerations());
+			}
+		} catch (error) {
+			speculativeFailed = true;
+			speculativePrimary = error;
+			throw error;
+		} finally {
+			await releaseCreatorRecoveryReader(
+				speculativeLifetime,
+				speculativeFailed,
+				speculativePrimary,
+				"creator recipient speculative retirement dependencies cleanup failed"
+			);
+		}
+	}
+	if (checkpoint === undefined) {
+		const sealed = await seal();
+		if (sealed === undefined) throw new CreatorRecoveryHoldUnavailable("creator recipient recovery dependencies unavailable");
+		const lifetime = resolveCreatorSnapshotRecoveryCloseHold(sealed.hold,
+			{store: source.store, liveJournalStore: source.liveJournalStore, currentTrust: source.currentTrust});
+		if (lifetime === undefined) throw new TypeError("creator recipient recovery dependency custody differs");
+		let retirementFailed = false, retirementPrimary: unknown;
+		try {
+			// A recipient runs no other maintenance inside the journal membership
+			// window, so a generation drain that suppressed this pass's collectible
+			// journal prefixes requests one more fresh pass (still bounded below).
+			checkpoint = await reconcileCreatorReceivedSnapshotRecoveryRoles({
+				...(context.signal === undefined ? {} : {signal: context.signal}),
+				roomHeadAuthority: context.roomHeadAuthority, pinnedGenesisAnchorDigest: context.pinnedGenesisAnchorDigest,
+				exactCanonicalPinnedGenesisTrustStateRecordBytes: context.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+				catalog: input.catalog,
+				objectId: source.objectId, store: source.store, snapshotStore: input.snapshotStore,
+				liveJournalStore: source.liveJournalStore}, sealed.hold, input.requireClosedWorkflowCompletion === true,
+				input.settle === true, source.currentTrust);
+			state.retired.push(...sealed.readRetiredGenerations());
+		} catch (error) {retirementFailed = true; retirementPrimary = error; throw error;}
+		finally {await releaseCreatorRecoveryReader(lifetime, retirementFailed, retirementPrimary, "creator recipient retirement dependencies cleanup failed");}
+	}
 	if (checkpoint === "complete") {
 		if (input.settle !== true) { state.done = true; return; }
 		const after = await journalDetailScopes(source);
@@ -1535,6 +1586,79 @@ export async function maintainCreatorRecipientRecoveryPool(input: Readonly<{
 
 /** One recipient lull's turnover progress, resumed by the next step while the epoch is unchanged. */
 const recipientLullProgress = new WeakMap<object, Readonly<{epoch: number; state: ReceivedTurnoverPassState}>>();
+/** One-shot unheld speculative pass prepared outside `poolMaintenanceBarrier` for the next recipient lull step. */
+const recipientSpeculativePrepared = new WeakMap<
+	object,
+	Readonly<{ epoch: number; pass: CreatorSpeculativeRecoveryPass }>
+>();
+
+/**
+ * Speculatively prepares one recipient turnover pass completely outside the local-issue hold and
+ * received maintenance boundary (zero writes, zero native read reservations). Any concurrent move
+ * or ingress proceeds unblocked; if any watched owner changes before the short held commit, the
+ * commit aborts with zero stale writes and falls back cleanly to the full held reconciliation.
+ * @param input - The recipient's genuine live plane, catalog, current room head and native ports.
+ */
+export async function prepareCreatorRecipientRecoveryPoolStep(input: Readonly<{
+	plane: V3PlaneHandle;
+	catalog: TrustedBlueprintCatalog;
+	expectedRoomHead: Readonly<{ objectId: string; epoch: number; currentAnchorDigest: string }>;
+	snapshotStore: SnapshotRecoveryStore<SnapshotVerificationReceipt>;
+	recoveryContext: CreatorRecipientRecoveryContext;
+}>): Promise<void> {
+	recipientSpeculativePrepared.delete(input.plane);
+	const source = resolveCreatorRecipientRegistration(input.plane, false);
+	if (
+		source === undefined ||
+		source.receiveOnly === true ||
+		source.sealSpeculativeReceivedRecoveryDependencies === undefined ||
+		input.snapshotStore.captureRecoveryRoleInventory === undefined ||
+		v3RoomRetentionOpener(source.store) !== undefined
+	)
+		return;
+	if (!sameCreatorRoomHead(input.expectedRoomHead, source.currentTrust)) return;
+	const epoch = source.currentTrust.currentEpoch;
+	if (epoch < 2) return;
+	const recorded = reconciledReceivedTurnovers.get(input.plane);
+	if (recorded !== undefined && !recipientLullProgress.has(input.plane)) return;
+	const context = input.recoveryContext;
+	let opened: Awaited<ReturnType<typeof createCreatorSigningRecoveryOwner>> | undefined;
+	try {
+		opened = await createCreatorSigningRecoveryOwner({
+			currentTrust: source.currentTrust,
+			voteStore: context.voteStore,
+			evidenceStore: context.evidenceStore,
+			storageIncarnation: context.storageIncarnation,
+		});
+		if (!opened.ok) return;
+		const signingOwner = opened.owner;
+		const pass = await runInBackgroundLane(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
+			const speculativeHold = await source.sealSpeculativeReceivedRecoveryDependencies?.(signingOwner);
+			if (speculativeHold === undefined) return undefined;
+			return prepareCreatorReceivedSpeculativeRecoveryPass(
+				{
+					...(context.signal === undefined ? {} : { signal: context.signal }),
+					roomHeadAuthority: context.roomHeadAuthority,
+					pinnedGenesisAnchorDigest: context.pinnedGenesisAnchorDigest,
+					exactCanonicalPinnedGenesisTrustStateRecordBytes: context.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+					catalog: input.catalog,
+					objectId: source.objectId,
+					store: source.store,
+					snapshotStore: input.snapshotStore,
+					liveJournalStore: source.liveJournalStore,
+				},
+				speculativeHold,
+				source.currentTrust
+			);
+		});
+		if (pass !== undefined) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));
+	} catch {
+		// Unheld speculative preparation never fails a lull or writes anything; the held step falls back cleanly.
+		recipientSpeculativePrepared.delete(input.plane);
+	} finally {
+		if (opened?.ok) await opened.owner.stop().catch(() => undefined);
+	}
+}
 
 /**
  * One bounded step of the recipient lull (lull "A"): the SAME original turnover passes as
@@ -1596,7 +1720,7 @@ export async function stepCreatorRecipientRecoveryPool(input: Readonly<{
 	try {
 		outcome = await source.runReceivedRecoveryMaintenance(opened.owner, input.snapshotStore, (seal, requireClosedWorkflowCompletion) =>
 			runInBackgroundLane(async (): Promise<"complete"> => {
-				const passInput: ReceivedTurnoverPassInput = {source, snapshotStore: input.snapshotStore, catalog: input.catalog,
+				const passInput: ReceivedTurnoverPassInput = {plane: input.plane, source, snapshotStore: input.snapshotStore, catalog: input.catalog,
 					context, signing: opened.owner, requireClosedWorkflowCompletion, settle: true};
 				run.input = passInput;
 				const progress = run.progress ?? Object.freeze({epoch, state: await beginReceivedRecoveryTurnoverPasses(passInput)});
@@ -1606,6 +1730,7 @@ export async function stepCreatorRecipientRecoveryPool(input: Readonly<{
 			}), {deferrable: true});
 	} catch (error) {
 		recipientLullProgress.delete(input.plane);
+		recipientSpeculativePrepared.delete(input.plane);
 		throw error;
 	} finally {
 		await opened.owner.stop();
