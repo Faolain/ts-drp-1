@@ -2440,60 +2440,65 @@ function createSnapshotStoreOver(
 							throwIfAborted(signal);
 							return schedule(async () => {
 								const pendingEntries = batchActive ? [...stagedChunks.values()] : [];
+								let stagedConflict = false;
+								const verifiedReference = await transact(
+									database,
+									"readwrite",
+									async (transaction) => {
+										ensureSession();
+										throwIfAborted(signal);
+										const row = await liveRow(transaction);
+										await mutable(transaction);
+										if (row.state === "poisoned" || (row.retention === "recovery" && row.state !== "verified"))
+											throw failure("poisoned", "snapshot quarantine is poisoned");
+										if (row.state !== "open" && row.state !== "verified")
+											throw failure("poisoned", "snapshot quarantine state is invalid");
+										let effectiveExpiresAt = row.expiresAt;
+										if (pendingEntries.length > 0) {
+											if (row.state === "verified") throw failure("closed", "verified snapshot quarantine is immutable");
+											const stagedOutcome = await writeStagedChunksInTx(transaction, row, pendingEntries);
+											stagedConflict = stagedOutcome.conflict;
+											effectiveExpiresAt = stagedOutcome.expiresAt;
+											if (stagedConflict) return undefined;
+										}
+										const status = await statusOf(transaction, declaration, row);
+										const count = await requestResult(
+											transaction
+												.objectStore(roomStoreName(transaction.db, "snapshot", "chunks"))
+												.count(chunkRange(declaration.scope))
+										);
+										if (status.missingIndices.length !== 0 || count !== declaration.chunks.length)
+											throw failure("incomplete", "snapshot quarantine is incomplete");
+										let completion;
+										try {
+											completion = consumeSnapshotVerificationReceipt({
+												expectedScope: declaration.scope,
+												quarantine: verificationQuarantine,
+												receipt,
+											});
+										} catch (error) {
+											throw failure("receipt-invalid", "snapshot verification receipt is invalid", error);
+										}
+										if (
+											completion.chunkCount !== declaration.chunks.length ||
+											completion.exactByteLength !== declaration.totalBytes ||
+											completion.manifestDigest !== declaration.scope.manifestDigest
+										)
+											throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
+										if (row.state === "open")
+											transaction
+												.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
+												.put({ ...row, expiresAt: effectiveExpiresAt, state: "verified" } satisfies ScopeRow);
+										return Object.freeze({
+											chunkCount: declaration.chunks.length,
+											exactByteLength: declaration.totalBytes,
+											scope: declaration.scope,
+										}) satisfies VerifiedSnapshotQuarantineReference;
+									},
+									{ ...(signal === undefined ? {} : { signal }), requireStrictDurability: true }
+								);
 								batchActive = false;
 								stagedChunks.clear();
-								let stagedConflict = false;
-								const verifiedReference = await transact(database, "readwrite", async (transaction) => {
-									ensureSession();
-									throwIfAborted(signal);
-									const row = await liveRow(transaction);
-									await mutable(transaction);
-									if (row.state === "poisoned" || (row.retention === "recovery" && row.state !== "verified"))
-										throw failure("poisoned", "snapshot quarantine is poisoned");
-									if (row.state !== "open" && row.state !== "verified")
-										throw failure("poisoned", "snapshot quarantine state is invalid");
-									let effectiveExpiresAt = row.expiresAt;
-									if (pendingEntries.length > 0) {
-										if (row.state === "verified") throw failure("closed", "verified snapshot quarantine is immutable");
-										const stagedOutcome = await writeStagedChunksInTx(transaction, row, pendingEntries);
-										stagedConflict = stagedOutcome.conflict;
-										effectiveExpiresAt = stagedOutcome.expiresAt;
-										if (stagedConflict) return undefined;
-									}
-									const status = await statusOf(transaction, declaration, row);
-									const count = await requestResult(
-										transaction
-											.objectStore(roomStoreName(transaction.db, "snapshot", "chunks"))
-											.count(chunkRange(declaration.scope))
-									);
-									if (status.missingIndices.length !== 0 || count !== declaration.chunks.length)
-										throw failure("incomplete", "snapshot quarantine is incomplete");
-									let completion;
-									try {
-										completion = consumeSnapshotVerificationReceipt({
-											expectedScope: declaration.scope,
-											quarantine: verificationQuarantine,
-											receipt,
-										});
-									} catch (error) {
-										throw failure("receipt-invalid", "snapshot verification receipt is invalid", error);
-									}
-									if (
-										completion.chunkCount !== declaration.chunks.length ||
-										completion.exactByteLength !== declaration.totalBytes ||
-										completion.manifestDigest !== declaration.scope.manifestDigest
-									)
-										throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
-									if (row.state === "open")
-										transaction
-											.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
-											.put({ ...row, expiresAt: effectiveExpiresAt, state: "verified" } satisfies ScopeRow);
-									return Object.freeze({
-										chunkCount: declaration.chunks.length,
-										exactByteLength: declaration.totalBytes,
-										scope: declaration.scope,
-									}) satisfies VerifiedSnapshotQuarantineReference;
-								});
 								if (stagedConflict || verifiedReference === undefined) {
 									throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
 								}
@@ -2505,10 +2510,12 @@ function createSnapshotStoreOver(
 					Object.defineProperty(scope, SMALL_SNAPSHOT_BATCH_SYMBOL, {
 						enumerable: false,
 						value: Object.freeze({
-							begin: (): void => {
+							begin: (): boolean => {
 								ensureSession();
+								if (batchActive) return false;
 								stagedChunks.clear();
 								batchActive = true;
+								return true;
 							},
 							abort: async (): Promise<void> => {
 								batchActive = false;
@@ -2517,13 +2524,18 @@ function createSnapshotStoreOver(
 								if (entries.length === 0 || released || terminated || closed) return;
 								try {
 									await schedule(() =>
-										transact(database, "readwrite", async (transaction) => {
-											if (released || terminated || closed) return;
-											const row = await recorded(transaction, declaration, incarnation);
-											if (row === undefined || row.state !== "open") return;
-											await mutable(transaction);
-											await writeStagedChunksInTx(transaction, row, entries);
-										})
+										transact(
+											database,
+											"readwrite",
+											async (transaction) => {
+												if (released || terminated || closed) return;
+												const row = await recorded(transaction, declaration, incarnation);
+												if (row === undefined || row.state !== "open") return;
+												await mutable(transaction);
+												await writeStagedChunksInTx(transaction, row, entries);
+											},
+											{ requireStrictDurability: true }
+										)
 									);
 								} catch {
 									// Preserve the primary abort or transfer failure.
@@ -3180,7 +3192,10 @@ function createSnapshotStoreOver(
 				});
 				const receipt = await verifiedStream.receipt;
 				let conflict = false;
-				const reference = await transact(database, "readwrite", async (transaction) => {
+				const reference = await transact(
+					database,
+					"readwrite",
+					async (transaction) => {
 					await sweep(transaction, Date.now());
 					let row = await recorded(transaction, declaration);
 					if (row === undefined) {
@@ -3320,7 +3335,9 @@ function createSnapshotStoreOver(
 						exactByteLength: declaration.totalBytes,
 						scope: declaration.scope,
 					}) satisfies VerifiedSnapshotQuarantineReference;
-				});
+				},
+				{ ...(signal === undefined ? {} : { signal }), requireStrictDurability: true }
+				);
 				if (conflict || reference === undefined) {
 					throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
 				}

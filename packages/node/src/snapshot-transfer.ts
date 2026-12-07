@@ -651,24 +651,30 @@ export function createV3SnapshotTransferOwner(
 			const smallBatchControl =
 				totalSnapshotBytes <= 1_048_576 && missingBefore.length > 0
 					? (Reflect.get(quarantine as object, Symbol.for("ts-drp.storage-browser.smallSnapshotBatch")) as
-							| Readonly<{ begin(): void; abort(): Promise<void> }>
+							| Readonly<{ begin(): boolean; abort(): Promise<void> }>
 							| undefined)
 					: undefined;
-			smallBatchControl?.begin();
-			const verified = verifySnapshotStreamWithReceipt({
-				exactCanonicalManifestBytes: manifestCarrier,
-				expectedManifestDigest,
-				expectedScope: quarantine.scope,
-				profile: PROFILE,
-				quarantine: quarantine.verificationQuarantine,
-				signal: total.controller.signal,
-				source: Object.freeze({ read: (descriptor: SnapshotChunkDescriptor) => readChunk(descriptor) }),
-			});
+			const batchOwned = smallBatchControl?.begin() === true;
+			let verified: ReturnType<typeof verifySnapshotStreamWithReceipt>;
+			try {
+				verified = verifySnapshotStreamWithReceipt({
+					exactCanonicalManifestBytes: manifestCarrier,
+					expectedManifestDigest,
+					expectedScope: quarantine.scope,
+					profile: PROFILE,
+					quarantine: quarantine.verificationQuarantine,
+					signal: total.controller.signal,
+					source: Object.freeze({ read: (descriptor: SnapshotChunkDescriptor) => readChunk(descriptor) }),
+				});
+			} catch (error) {
+				if (batchOwned) await smallBatchControl?.abort();
+				throw error;
+			}
 			let reference: VerifiedSnapshotQuarantineReference;
 			try {
 				reference = await quarantine.complete(await verified.receipt, { signal: total.controller.signal });
 			} catch (error) {
-				await smallBatchControl?.abort();
+				if (batchOwned) await smallBatchControl?.abort();
 				const code = nestedFailureCode(error);
 				if (code !== undefined) throw failure(code, "snapshot verification failed", error);
 				throw failure("quarantine-failed", "snapshot quarantine completion failed", error);

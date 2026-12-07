@@ -214,11 +214,25 @@ function hasExactSchema(
 export function assertCurrentBrowserSchema(transaction: IDBTransaction): void {
 	const room = roomConnections.get(transaction.db);
 	if (room !== undefined) {
-		const exact =
-			transaction.db.version === ROOM_DATABASE_VERSION &&
-			(room === "all"
-				? exactRoomCatalog(transaction.db, transaction)
-				: exactRoomStores(transaction.db, ROOM_NAMESPACE_STORES[room], transaction));
+		let exact = false;
+		if (transaction.db.version === ROOM_DATABASE_VERSION) {
+			if (room === "all") {
+				if (transaction.objectStoreNames.length === ROOM_CATALOG.length) {
+					exact = exactRoomCatalog(transaction.db, transaction);
+				} else if (
+					transaction.db.objectStoreNames.length === ROOM_CATALOG.length &&
+					transaction.objectStoreNames.length > 0 &&
+					ROOM_CATALOG.every((expected) => transaction.db.objectStoreNames.contains(expected.name))
+				) {
+					const scopedStores = ROOM_CATALOG.filter((expected) => transaction.objectStoreNames.contains(expected.name));
+					exact =
+						scopedStores.length === transaction.objectStoreNames.length &&
+						exactRoomStores(transaction.db, scopedStores, transaction);
+				}
+			} else {
+				exact = exactRoomStores(transaction.db, ROOM_NAMESPACE_STORES[room], transaction);
+			}
+		}
 		if (!exact) throw new BrowserStorageSchemaError();
 		return;
 	}

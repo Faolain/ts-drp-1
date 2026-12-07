@@ -1404,6 +1404,21 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			raw.round
 		);
 		const finalRevision = currentRevision + (prepareAdvances ? 4 : 3);
+		const selectedPrepareQcBytes =
+			plainRecord(selectedPrepareQc) && selectedPrepareQc.exactCanonicalQcBytes instanceof Uint8Array
+				? selectedPrepareQc.exactCanonicalQcBytes
+				: exactPrepareQcBytes;
+		if (
+			(evidence.phase !== "commit-qc-committed" && evidence.phase !== "finalized") ||
+			evidence.revision !== finalRevision ||
+			evidence.exactCanonicalPrepareQcBytes === null ||
+			compareBytes(evidence.exactCanonicalPrepareQcBytes, selectedPrepareQcBytes) !== 0 ||
+			evidence.exactCanonicalCommitQcBytes === null ||
+			compareBytes(evidence.exactCanonicalCommitQcBytes, exactCommitQcBytes) !== 0
+		) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
 		const finalStateRow = {
 			retiredBeforeRound,
 			anchor: raw.anchor,
