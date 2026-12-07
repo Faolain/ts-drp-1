@@ -19,12 +19,12 @@ import {
 	scopeCreatorAnchorSigningRequest,
 } from "./internal/seal-authority-custody.js";
 import { resolveSealAuthorityIdentity } from "./internal/seal-authority-identity.js";
-import { openSealAuthority, SEAL_CANONICAL_RECORD_MAX_BYTES, verifySealQC } from "./seal.js";
 import {
 	isRegisteredRoomParameterExtension,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
 } from "./room-parameters.js";
+import { openSealAuthority, SEAL_CANONICAL_RECORD_MAX_BYTES, verifySealQC } from "./seal.js";
 import { settlementProfileFor } from "./settlement-profile.js";
 import { decodeSnapshotManifest } from "./snapshot-transfer.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };

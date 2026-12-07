@@ -7,10 +7,7 @@ import {
 	type DurableLineage,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
 } from "@ts-drp/issuance-store";
-import {
-	durableIssuanceSequenceBlocksForStore,
-	findCoveringGapRange,
-} from "@ts-drp/issuance-store/maintenance";
+import { durableIssuanceSequenceBlocksForStore, findCoveringGapRange } from "@ts-drp/issuance-store/maintenance";
 import { CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 
 export interface CreatorIssuanceRetirementBoundaryInput {
