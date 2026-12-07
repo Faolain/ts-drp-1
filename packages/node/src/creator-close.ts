@@ -178,6 +178,7 @@ import {
 	resolveCreatorForwardPromotionSource,
 } from "./internal/creator-closed-rollback-data.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
+import { v3RoomParametersAuthorSequenceBlocks } from "./internal/v3-room-parameters.js";
 import {
 	type CreatorCloseAuthenticationReplay,
 	createCreatorAdoptionFenceAuthenticationReplay,
@@ -312,6 +313,8 @@ export interface BindCreatorLiveCloseInput {
 	readonly readOrdinaryApplicationResourceBound?: CreatorOrdinaryApplicationResourceBoundReader;
 	/** Optional host-local finishing window, not shared operation validity. */
 	readonly ordinaryFinishingWindow?: CreatorOrdinaryFinishingWindowLimits;
+	/** Optional SB9 epoch-boundary rollout predicate: returns true only when all current members advertise sequence-block support. */
+	readonly shouldActivateAuthorSequenceBlocks?: (members: readonly string[]) => boolean;
 	readonly promotionContext?: Pick<
 		CreatorClosedRollbackDataInput,
 		"catalog" | "roomHeadAuthority" | "pinnedGenesisAnchorDigest" | "exactCanonicalPinnedGenesisTrustStateRecordBytes" | "signal"
@@ -1027,6 +1030,7 @@ type RetirementInput = Readonly<{
 	durableReplay: Readonly<{ verify(): Promise<boolean> }>;
 	graph: Exclude<ReturnType<V3CreatorCloseRegistration["captureCloseGraph"]>, undefined>;
 	issuanceScope: DurableIssueScope;
+	readonly authorSequenceBlocks?: boolean;
 	issuanceStore: DurableIssuanceStore;
 	maxEpochVertices: number;
 	qcRef: GenerationRef;
@@ -1103,6 +1107,7 @@ async function deriveIssuanceRetirement(
 	const { priorAdmittedAuthorSequence, priorRetirementCandidateDigest, priorRef } =
 		authenticatedPriorIssuanceRetirement(input);
 	const boundary = await deriveCreatorIssuanceRetirementBoundary({
+		authorSequenceBlocks: input.authorSequenceBlocks,
 		currentAnchorDigest: input.currentTrust.currentAnchorDigest,
 		currentEpoch: input.currentTrust.currentEpoch,
 		graphVertexDigests: input.graph.vertices,
@@ -1209,6 +1214,7 @@ function candidateAclDigest(candidate: Readonly<{ readonly bytes: Uint8Array }>)
 }
 
 type AuthorFrontierInput = Readonly<{
+	authorSequenceBlocks?: boolean;
 	current: InspectedHead;
 	currentAclDigest: string;
 	currentExactAclBytes: Uint8Array;
@@ -1300,8 +1306,9 @@ async function deriveAuthorIssuanceFrontiers(
 	}
 
 	const byAuthor = new Map<string, number[]>();
+	const gapRangesByAuthor = new Map<string, Array<Readonly<{ from: number; to: number }>>>();
 	const duplicateAuthors = new Set<string>();
-	for (const identity of input.graph.authors.values()) {
+	for (const [digest, identity] of input.graph.authors) {
 		const sequences = byAuthor.get(identity.author) ?? [];
 		if (sequences.includes(identity.authorSequence)) {
 			if (identity.author === input.issuanceScope.author) {
@@ -1312,6 +1319,24 @@ async function deriveAuthorIssuanceFrontiers(
 		}
 		sequences.push(identity.authorSequence);
 		byAuthor.set(identity.author, sequences);
+		const operation = input.graph.vertices.get(digest)?.operation;
+		const gapFrom = operation?.from;
+		const gapTo = operation?.to;
+		if (
+			operation?.action === "$drp.author-gap.v1" &&
+			operation.version === 1 &&
+			typeof gapFrom === "number" &&
+			Number.isSafeInteger(gapFrom) &&
+			typeof gapTo === "number" &&
+			Number.isSafeInteger(gapTo) &&
+			gapFrom >= 0 &&
+			gapFrom <= gapTo &&
+			gapTo <= identity.authorSequence
+		) {
+			const gaps = gapRangesByAuthor.get(identity.author) ?? [];
+			gaps.push(Object.freeze({ from: gapFrom, to: gapTo }));
+			gapRangesByAuthor.set(identity.author, gaps);
+		}
 	}
 	for (const sequences of byAuthor.values()) sequences.sort((left, right) => left - right);
 
@@ -1319,7 +1344,7 @@ async function deriveAuthorIssuanceFrontiers(
 	let localNext: number | undefined;
 	if (successorAuthors.includes(input.issuanceScope.author)) {
 		const lineage = await input.issuanceStore.readLineage(input.issuanceScope);
-		const sb = durableIssuanceSequenceBlocksForStore(input.issuanceStore);
+		const sb = input.authorSequenceBlocks === false ? undefined : durableIssuanceSequenceBlocksForStore(input.issuanceStore);
 		const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(input.issuanceScope);
 		const effectiveNext =
 			sbState?.activeReservation !== null &&
@@ -1374,11 +1399,25 @@ async function deriveAuthorIssuanceFrontiers(
 			frontiers.push(Object.freeze([author, boundary] as const));
 			continue;
 		}
+		const slotSet = new Set(sequences);
+		const gapRanges = gapRangesByAuthor.get(author) ?? [];
 		let expected = minimum;
-		for (const sequence of sequences) {
-			if (sequence !== expected) break;
-			boundary = sequence;
-			expected += 1;
+		for (;;) {
+			if (slotSet.has(expected)) {
+				boundary = expected;
+				expected += 1;
+				continue;
+			}
+			let jumped = false;
+			for (const gap of gapRanges) {
+				if (expected >= gap.from && expected < gap.to) {
+					boundary = gap.to - 1;
+					expected = gap.to;
+					jumped = true;
+					break;
+				}
+			}
+			if (!jumped) break;
 		}
 		frontiers.push(Object.freeze([author, boundary] as const));
 	}
@@ -1502,14 +1541,38 @@ export function deriveCreatorAuthorSettlementFrontier(input: Readonly<{
 		if (author === issuanceAuthor) throw new TypeError(duplicate
 			? "creator issuance-frontier author slot is ambiguous" : "creator issuance-frontier boundary regressed");
 	} else {
+		const gapRanges: Array<Readonly<{ from: number; to: number }>> = [];
 		for (const [sequence, digest] of slots) {
 			const operation = vertices.get(digest)?.operation, fence = operation?.fenceSequence;
 			if (operation?.action === "$drp.author-fence.v1" && operation.version === 1 &&
 				typeof fence === "number" && Number.isSafeInteger(fence) && fence >= 0 && fence <= sequence &&
 				(boundary === null || fence > boundary)) boundary = fence === 0 ? null : fence - 1;
+			const gapFrom = operation?.from, gapTo = operation?.to;
+			if (operation?.action === "$drp.author-gap.v1" && operation.version === 1 &&
+				typeof gapFrom === "number" && Number.isSafeInteger(gapFrom) &&
+				typeof gapTo === "number" && Number.isSafeInteger(gapTo) &&
+				gapFrom >= 0 && gapFrom <= gapTo && gapTo <= sequence) {
+				gapRanges.push(Object.freeze({ from: gapFrom, to: gapTo }));
+			}
 		}
 		let next = boundary === null ? 0 : boundary + 1;
-		while (slots.has(next)) { boundary = next; next += 1; }
+		for (;;) {
+			if (slots.has(next)) {
+				boundary = next;
+				next += 1;
+				continue;
+			}
+			let jumped = false;
+			for (const gap of gapRanges) {
+				if (next >= gap.from && next < gap.to) {
+					boundary = gap.to - 1;
+					next = gap.to;
+					jumped = true;
+					break;
+				}
+			}
+			if (!jumped) break;
+		}
 	}
 	return Object.freeze([author, admissionEpoch, boundary] as const);
 }
@@ -1956,6 +2019,16 @@ async function prospectiveCreatorMetadataWidths(
 	const successorAclBytes = material.preview.exactCanonicalSuccessorAclBytes;
 	const successorAclDigest = hex(hashDomain("ts-drp/latched-acl/v3", successorAclBytes));
 	const common = {
+		authorSequenceBlocks:
+			v3RoomParametersAuthorSequenceBlocks(registration.exactCanonicalParametersBytes) === true ||
+			current.candidates.some((candidate) => {
+				try {
+					const decoded = decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>;
+					return decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
+				} catch {
+					return false;
+				}
+			}),
 		current: current,
 		currentTrust: registration.currentTrust,
 		currentAclDigest: aclDigest,
@@ -4438,9 +4511,31 @@ export async function bindCreatorLiveClose(
 					throw new TypeError("creator signer set is unavailable");
 				}
 				const settlement = settlementProfileFor(registration.currentTrust.profileId) === "v1";
+				const paramsSequenceBlocks =
+					v3RoomParametersAuthorSequenceBlocks(registration.exactCanonicalParametersBytes) === true;
+				const cutSequenceBlocks = current.candidates.some((candidate) => {
+					try {
+						const decoded = decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>;
+						return decoded.kind === "drp-hard-epoch-cut" && decoded.authorSequenceBlocks === 1;
+					} catch {
+						return false;
+					}
+				});
+				const authorSequenceBlocks = paramsSequenceBlocks || cutSequenceBlocks;
+				const currentAclForRollout =
+					!paramsSequenceBlocks && !cutSequenceBlocks && input.shouldActivateAuthorSequenceBlocks !== undefined
+						? openedLatchedAcl(registration.exactCanonicalLatchedAclBytes, registration.currentTrust, anchor.aclDigest)
+						: undefined;
+				const activateSequenceBlocksOnCut =
+					cutSequenceBlocks ||
+					(currentAclForRollout !== undefined &&
+						input.shouldActivateAuthorSequenceBlocks?.(
+							currentAclForRollout.members.map(({ author }) => author)
+						) === true);
 				const retirementDerivation = settlement
 					? undefined
 					: await deriveIssuanceRetirement({
+							authorSequenceBlocks,
 							current,
 							currentTrust: registration.currentTrust,
 							durableReplay,
@@ -4450,6 +4545,7 @@ export async function bindCreatorLiveClose(
 							maxEpochVertices: registration.maxEpochVertices,
 						});
 				const frontierDerivationInput = {
+					authorSequenceBlocks,
 					current,
 					currentAclDigest: anchor.aclDigest,
 					currentExactAclBytes: registration.exactCanonicalLatchedAclBytes,
@@ -4510,6 +4606,7 @@ export async function bindCreatorLiveClose(
 					aclDigest,
 					archiveIndexRoot,
 					...(archivePreparation === undefined ? {} : { archiveAppend: archivePreparation.binding }),
+					...(activateSequenceBlocksOnCut ? { authorSequenceBlocks: 1 as const } : {}),
 					blueprintDigest: anchor.blueprintDigest,
 					closeReason: "creator-requested",
 					closeSetCount: commitment.closeSetCount,

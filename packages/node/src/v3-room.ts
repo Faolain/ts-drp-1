@@ -108,6 +108,7 @@ import {
 	readV3ApplicationProjectionOrderTail,
 	type V3ApplicationProjectionOrderCursor,
 	recoverV3LiveReplica,
+	recoverV3PlaneSequenceBlockGap,
 	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
@@ -115,6 +116,7 @@ import {
 	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
+	v3PlaneAuthorSequenceBlocksEnabled,
 	v3PlaneIngressSettled,
 	speculateV3IngressVertex,
 	speculateV3SealedIngressVertex,
@@ -694,6 +696,10 @@ export interface V3RoomEphemeralAuthorizationProvider {
 
 export interface V3RoomTransport {
 	readonly networkNode: DRPNetworkNode;
+	/** Optional (SB9): advertise authorSequenceBlocks: 1 support for `author` on live room connections. */
+	advertiseAuthorSequenceBlocks?(author: string): void;
+	/** Optional (SB9): authors that have advertised authorSequenceBlocks: 1 support on live room connections. */
+	peerSequenceBlocksSupport?(): ReadonlySet<string>;
 	close(): void | Promise<void>;
 	openEphemeral(provider: V3RoomEphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel;
 	requestRetainedHistory(): void;
@@ -857,6 +863,14 @@ export interface CreateV3RoomSessionInput<Projection extends V3RoomProjectionAut
 	openCreatorArchive?(
 		scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>
 	): Promise<NonNullable<BindCreatorLiveCloseInput["archive"]>>;
+	/**
+	 * Optional (SB9, Owner #35): enables epoch-boundary rollout of `authorSequenceBlocks: 1` for
+	 * existing rooms created without it in genesis parameters. Activates ONLY at an epoch boundary
+	 * when every current ACL member advertises support.
+	 */
+	readonly authorSequenceBlocksRollout?: boolean;
+	/** Optional (SB9): additional callback reporting authors that advertised sequence-block support. */
+	memberSequenceBlocksSupport?(): ReadonlySet<string>;
 	readonly creatorInvite: string | V3RoomCreatorInviteMaterial;
 	/** Explicit fixed-creator signature over the exact source/target request; independently verified by the source owner. */
 	authorizeSettlementSource?(
@@ -3560,7 +3574,11 @@ function createRoomOperationAdmissionPolicy(
 						const localRecipientBootstrap =
 							input.author !== authority.creatorAuthor &&
 							authenticated?.author === input.author &&
-							prefix.every((entry) => entry.operation.action === "$drp.author-fence.v1") &&
+							prefix.every(
+								(entry) =>
+									entry.operation.action === "$drp.author-fence.v1" ||
+									entry.operation.action === "$drp.author-gap.v1"
+							) &&
 							canonicalValuesEqual(operation, input.application.bootstrapOperation);
 						const creatorBootstrap =
 							authenticated?.author === authority.creatorAuthor &&
@@ -3569,6 +3587,7 @@ function createRoomOperationAdmissionPolicy(
 							prefix.every(
 								(entry) =>
 									entry.operation.action === "$drp.author-fence.v1" ||
+									entry.operation.action === "$drp.author-gap.v1" ||
 									(entry.author === input.author &&
 										input.author !== authority.creatorAuthor &&
 										canonicalValuesEqual(entry.operation, input.application.bootstrapOperation))
@@ -3593,6 +3612,7 @@ function createRoomOperationAdmissionPolicy(
 								(op) =>
 									!input.application.batchableOperationActions.includes(op.action as string) &&
 									op.action !== "$drp.author-fence.v1" &&
+									op.action !== "$drp.author-gap.v1" &&
 									!creatorBootstrap &&
 									!localRecipientBootstrap
 							)
@@ -6899,6 +6919,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 				return bindCreatorLiveClose({
 					...(archive === undefined ? {} : { archive }),
+					...(input.authorSequenceBlocksRollout === true
+						? {
+								shouldActivateAuthorSequenceBlocks: (members: readonly string[]): boolean => {
+									const supported = new Set<string>();
+									for (const a of openedTransport.peerSequenceBlocksSupport?.() ?? []) supported.add(a);
+									for (const a of input.memberSequenceBlocksSupport?.() ?? []) supported.add(a);
+									supported.add(input.author);
+									return members.every((member) => supported.has(member));
+								},
+							}
+						: {}),
 					...(input.application.readOrdinaryApplicationResourceBound === undefined ? {} :
 						{readOrdinaryApplicationResourceBound: input.application.readOrdinaryApplicationResourceBound}),
 					...(ordinaryFinishingWindow === undefined ? {} : {ordinaryFinishingWindow}),
@@ -6960,6 +6991,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					: "continuous";
 			}
 		}
+		openedTransport.advertiseAuthorSequenceBlocks?.(input.author);
 		openedTransport.requestRetainedHistory();
 	} catch (error) {
 		await shutdown().catch(() => undefined);
@@ -7014,6 +7046,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		input.receiveOnly === true ||
 		freshLocalLineage ||
 		(skipRoomHeadAuthority && input.author === roomCreatorAuthor);
+	if (!input.receiveOnly && localIssueCurrent && activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)) {
+		const gapLogicalTime = logicalTime;
+		logicalTime += 1;
+		await recoverV3PlaneSequenceBlockGap(activeHandle, {
+			logicalTime: gapLogicalTime,
+			signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+		});
+	}
 	let localIssueRefusal: V3RoomNotYetCurrent | undefined = creatorRestoreGate?.refusal();
 	// A pending unsigned intent the settlement drain left for currency (C03 layer 2), and the drain
 	// that resumes it once the session is current, before any held move is released.
@@ -7141,6 +7181,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return;
 		}
 		localIssueCurrent = true;
+		if (!input.receiveOnly && activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)) {
+			const gapLogicalTime = logicalTime;
+			logicalTime += 1;
+			void recoverV3PlaneSequenceBlockGap(activeHandle, {
+				logicalTime: gapLogicalTime,
+				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+			}).catch(() => undefined);
+		}
 		const released = [...heldUntilCurrent.keys()].sort((left, right) => left.logicalTime - right.logicalTime);
 		for (const request of released) {
 			clearTimeout(heldUntilCurrent.get(request));
@@ -9736,7 +9784,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		plan = await timedStage("drain.declineSuperseded", () => declineSupersededSources(plan, eligible, sourceByKey));
 		if (plan.fenceSequence === null) {
 			const lineage = await issuanceStore.readLineage(settlementScope);
-			const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+			const sb =
+				activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)
+					? durableIssuanceSequenceBlocksForStore(issuanceStore)
+					: undefined;
 			const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(settlementScope);
 			const fenceNext =
 				sbState?.activeReservation !== null &&

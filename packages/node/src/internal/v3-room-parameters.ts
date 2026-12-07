@@ -305,3 +305,19 @@ export function v3RoomParametersApplicationStateLimit(bytes: Uint8Array): number
 		return undefined;
 	}
 }
+
+/**
+ * Whether a room's exact parameters carrier enables reserved author-sequence blocks.
+ * @param bytes - The exact parameters carrier.
+ * @returns `true` when `authorSequenceBlocks === 1`, `false` when absent, or `undefined` when invalid.
+ */
+export function v3RoomParametersAuthorSequenceBlocks(bytes: Uint8Array): boolean | undefined {
+	try {
+		if (V3_ROOM_PARAMETER_SCHEMA === undefined) return undefined;
+		const snapshot = snapshotParameterRecord(decodeCanonical(bytes), V3_ROOM_PARAMETER_SCHEMA);
+		if (snapshot === undefined || compareBytes(encodeCanonical(snapshot), bytes) !== 0) return undefined;
+		return roomAuthorSequenceBlocksEnabled(snapshot);
+	} catch {
+		return undefined;
+	}
+}

@@ -11,6 +11,11 @@ import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "./eph
 
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
+// SB9 (Owner #35, row 144): advisory room-level capability advertisement on controlId.
+// Ignored by older transports; only enables epoch-boundary sequence-block rollout when ALL current members advertise it.
+const CAPABILITY_ADVERT_PREFIX = new TextEncoder().encode("ts-drp-room-capabilities-v1\u0000");
+const CAPABILITY_ADVERT_LIMITS = Object.freeze({ maxBytes: 256, maxDepth: 2 });
+const MAX_ADVERTISED_CAPABILITY_AUTHORS = 256;
 // Track 51 (f): a summarized request is HISTORY_REQUEST, one NUL byte, then the canonical body
 // { anchor, heads, kind } of the requester's live plane (anchor digest and frontier, v3-live
 // `V3RetainedSummary`). The answer re-offers only rows the requester can still admit. kind "ask" also
@@ -289,12 +294,19 @@ interface RoomRegistration {
 	readonly selectionJobs: Set<Promise<void>>;
 	selectionReceiveTail: Promise<void>;
 	selectionSendTail: Promise<void>;
+	/** SB9: local author identity advertised for authorSequenceBlocks support, and peer-advertised authors. */
+	advertisedAuthor: string | undefined;
+	readonly sequenceBlocksSupportedAuthors: Set<string>;
 	unsubscribePeerConnections(): void;
 }
 
 /** Protocol-neutral network port used by one durable room composition. */
 export interface NodeRoomNetworkPort {
 	readonly networkNode: DRPNetworkNode;
+	/** SB9: advertise authorSequenceBlocks: 1 support for `author` to connected peers on this room. */
+	advertiseAuthorSequenceBlocks?(author: string): void;
+	/** SB9: authors that have advertised authorSequenceBlocks: 1 support on this room's live connections. */
+	peerSequenceBlocksSupport?(): ReadonlySet<string>;
 	close(): Promise<void>;
 	openEphemeral(provider: EphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel;
 	requestRetainedHistory(): void;
@@ -611,6 +623,8 @@ export class NodeRoomNetworkAdapter {
 			selectionJobs: new Set(),
 			selectionReceiveTail: Promise.resolve(),
 			selectionSendTail: Promise.resolve(),
+			advertisedAuthor: undefined,
+			sequenceBlocksSupportedAuthors: new Set(),
 			unsubscribePeerConnections: () => undefined,
 		};
 		this.#byObjectId.set(objectId, registration);
@@ -621,6 +635,7 @@ export class NodeRoomNetworkAdapter {
 			if (typeof subscribePeerConnections === "function") {
 				registration.unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, () => {
 					void this.#request(registration);
+					this.#sendCapabilityAdvertisement(registration);
 				});
 			}
 		} catch (error) {
@@ -631,6 +646,13 @@ export class NodeRoomNetworkAdapter {
 		}
 		return Object.freeze({
 			networkNode: this.#networkNode,
+			advertiseAuthorSequenceBlocks: (author: string): void => {
+				if (registration.closed || !HISTORY_SUMMARY_DIGEST.test(author)) return;
+				registration.advertisedAuthor = author;
+				registration.sequenceBlocksSupportedAuthors.add(author);
+				this.#sendCapabilityAdvertisement(registration);
+			},
+			peerSequenceBlocksSupport: (): ReadonlySet<string> => new Set(registration.sequenceBlocksSupportedAuthors),
 			close: (): Promise<void> => registration.closePromise ?? this.close(objectId),
 			openEphemeral: (provider: EphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel => {
 				if (registration.closed) throw new Error("room network is closed");
@@ -720,6 +742,10 @@ export class NodeRoomNetworkAdapter {
 		if (message.type !== MessageType.MESSAGE_TYPE_CUSTOM) return false;
 		const registration = this.#byControlId.get(message.objectId);
 		if (registration === undefined || registration.closed) return false;
+		if (startsWithBytes(message.data, CAPABILITY_ADVERT_PREFIX)) {
+			this.#handleCapabilityAdvertisement(registration, message);
+			return true;
+		}
 		const request = historyRequestOf(message.data);
 		if (request === undefined) return this.#routeSelection(registration, message);
 		const gossipTopic = this.#networkNode.gossipTopicFor(message);
@@ -743,6 +769,64 @@ export class NodeRoomNetworkAdapter {
 				if (!registration.closed) answer();
 			});
 		return true;
+	}
+
+	#sendCapabilityAdvertisement(registration: RoomRegistration): void {
+		if (registration.closed || registration.advertisedAuthor === undefined) return;
+		const payload = concatBytes(
+			CAPABILITY_ADVERT_PREFIX,
+			encodeCanonical(
+				{ author: registration.advertisedAuthor, authorSequenceBlocks: 1 },
+				CAPABILITY_ADVERT_LIMITS
+			)
+		);
+		const message = Message.create({
+			data: payload,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		const peers = this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
+		for (const peer of peers) {
+			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+		}
+	}
+
+	#handleCapabilityAdvertisement(registration: RoomRegistration, message: Message): void {
+		if (registration.closed) return;
+		const body = message.data.subarray(CAPABILITY_ADVERT_PREFIX.byteLength);
+		if (body.byteLength === 0 || body.byteLength > CAPABILITY_ADVERT_LIMITS.maxBytes) return;
+		try {
+			const decoded = decodeCanonical(body, CAPABILITY_ADVERT_LIMITS);
+			if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return;
+			const author = Reflect.get(decoded, "author");
+			const version = Reflect.get(decoded, "authorSequenceBlocks");
+			if (typeof author !== "string" || !HISTORY_SUMMARY_DIGEST.test(author) || version !== 1) return;
+			if (
+				!registration.sequenceBlocksSupportedAuthors.has(author) &&
+				registration.sequenceBlocksSupportedAuthors.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+			) {
+				registration.sequenceBlocksSupportedAuthors.add(author);
+				// Reply with our own capability advertisement if we haven't already exchanged with this peer.
+				if (registration.advertisedAuthor !== undefined && message.sender !== this.#networkNode.peerId) {
+					const reply = Message.create({
+						data: concatBytes(
+							CAPABILITY_ADVERT_PREFIX,
+							encodeCanonical(
+								{ author: registration.advertisedAuthor, authorSequenceBlocks: 1 },
+								CAPABILITY_ADVERT_LIMITS
+							)
+						),
+						objectId: registration.controlId,
+						sender: this.#networkNode.peerId,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					});
+					void this.#networkNode.sendMessage(message.sender, reply).catch(() => undefined);
+				}
+			}
+		} catch {
+			// Ignore malformed advisory capability frames.
+		}
 	}
 
 	#reserveSelection(registration: RoomRegistration, dataBytes: number, peerId: string): () => void {

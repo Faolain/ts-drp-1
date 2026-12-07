@@ -9,7 +9,11 @@ import {
 	resolveCreatorAnchorTrustMaterial,
 } from "./internal/seal-authority-custody.js";
 import { registerSealAuthorityIdentity } from "./internal/seal-authority-identity.js";
-import { isRegisteredRoomParameterExtension } from "./room-parameters.js";
+import {
+	isRegisteredRoomParameterExtension,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
+} from "./room-parameters.js";
 import { mintSealSigningRequest, type SealSigningRequest } from "./internal/seal-signing-request.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
 
@@ -273,8 +277,13 @@ function validateRegisteredRecord(kindName: string, value: unknown): value is Re
 			(key) =>
 				typeof key !== "string" ||
 				(!allowedKeys.includes(key) &&
-					// The parameters record's one registered extension (room-parameters.ts), with a valid value.
-					!(kindName === "parameters" && isRegisteredRoomParameterExtension(key, value[key])))
+					// The parameters record's registered extensions (room-parameters.ts), and cutValue epoch-boundary activation (SB9).
+					!(kindName === "parameters" && isRegisteredRoomParameterExtension(key, value[key])) &&
+					!(
+						kindName === "cutValue" &&
+						key === ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER &&
+						value[key] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+					))
 		) ||
 		kind.fields.some(({ name, required }) => required && !Object.hasOwn(value, name))
 	) {

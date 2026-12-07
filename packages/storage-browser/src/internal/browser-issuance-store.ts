@@ -3607,6 +3607,8 @@ class BrowserIssuanceImplementation {
 		this.#assertAvailable();
 		assertDurableIssueScope(scope);
 		const detached = copyDurableIssueScope(scope);
+		if (needsNativeReadReservationTurn(this.#database))
+			return this.#runReservedRead(() => this.inspectSequenceBlockState(detached));
 		const transaction = this.#startTransaction("readonly");
 		try {
 			const raw = await requestResult(
@@ -4122,10 +4124,19 @@ class BrowserIssuanceImplementation {
 			}
 			const sb = current.sequenceBlock;
 			const covering = sb === undefined ? undefined : (findCoveringGapRange(sb.gaps, input.authorSequence) as StoredBrowserSequenceBlockGap | undefined);
-			if (covering === undefined) {
+			const active = this.#activeBlocks.get(sequenceBlockScopeKey(detached));
+			const inOwedRange =
+				active === undefined &&
+				sb !== undefined &&
+				sb.issuedThrough < current.next &&
+				input.authorSequence >= sb.issuedThrough &&
+				input.authorSequence < current.next;
+			const allowedMaxRowBytes =
+				covering !== undefined ? covering.maxRowBytes : inOwedRange ? sb.reservedMaxRowBytes : undefined;
+			if (allowedMaxRowBytes === undefined) {
 				throw invalid("adoptIssued sequence is outside any durable abandoned range");
 			}
-			if (candidate.envelope.canonicalPreimageBytes.byteLength > covering.maxRowBytes) {
+			if (candidate.envelope.canonicalPreimageBytes.byteLength > allowedMaxRowBytes) {
 				throw invalid("adoptIssued row exceeds abandoned block maxRowBytes");
 			}
 			const recordKey = [detached.objectId, detached.author, input.authorSequence];

@@ -31,7 +31,7 @@ export function creatorApplicationControlOperationForSizing(value: unknown, prof
 	if (settlementProfileFor(profileId) !== "v1") return false;
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
 	const action = Reflect.get(value, "action");
-	return action === "$drp.author-fence.v1" || action === "causalJoin" || action === "join";
+	return action === "$drp.author-fence.v1" || action === "$drp.author-gap.v1" || action === "causalJoin" || action === "join";
 }
 
 /** SAME seven-field derivative constructor used after original authentication.
