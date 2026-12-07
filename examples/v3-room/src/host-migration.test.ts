@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Keychain } from "../../../packages/keychain/dist/src/index.js";
+import { Keychain } from "@ts-drp/keychain";
 import {
 	createV3RoomHostMigrationController,
 	type HostMigrationState,
