@@ -21,6 +21,8 @@ const PRELUDE =
 
 interface Anchor {
 	readonly name: string;
+	/** Matches when the module already invokes the passive observation hook natively. */
+	readonly nativePattern: RegExp;
 	readonly pattern: RegExp;
 	replace(...groups: string[]): string;
 }
@@ -28,11 +30,13 @@ interface Anchor {
 const ROLLOVER_ANCHORS: readonly Anchor[] = [
 	{
 		name: "creator-seal",
+		nativePattern: /observeV3RolloverStage\(\s*"creator-seal"\s*,/gu,
 		pattern: /const sealed = await selected\.sealEpoch\(\);/gu,
 		replace: () => 'const sealed = await __tsDrpObservation.stage("creator-seal", () => selected.sealEpoch());',
 	},
 	{
 		name: "creator-adopt",
+		nativePattern: /observeV3RolloverStage\(\s*"creator-adopt"\s*,/gu,
 		// The adoption carries its options (row 117's onServing); only its callee is rewritten, so the
 		// original argument text and closing parenthesis are kept exactly.
 		pattern: /await selected\.adoptCreatorSuccessor\(/gu,
@@ -40,12 +44,14 @@ const ROLLOVER_ANCHORS: readonly Anchor[] = [
 	},
 	{
 		name: "creator-export",
+		nativePattern: /observeV3RolloverStage\(\s*"creator-export"\s*,/gu,
 		pattern: /const offer = await selected\.exportCreatorSuccessor\(\);/gu,
 		replace: () =>
 			'const offer = await __tsDrpObservation.stage("creator-export", () => selected.exportCreatorSuccessor());',
 	},
 	{
 		name: "creator-publish",
+		nativePattern: /observeV3RolloverStage\(\s*"creator-publish"\s*,/gu,
 		pattern: /await hooks\.publishSuccessor\?\.\(offer, sealed\.successorEpoch\);/gu,
 		replace: () =>
 			'await __tsDrpObservation.stage("creator-publish", async () => hooks.publishSuccessor?.(offer, sealed.successorEpoch));',
@@ -55,6 +61,7 @@ const ROLLOVER_ANCHORS: readonly Anchor[] = [
 const DELIVERY_ANCHORS: readonly Anchor[] = [
 	{
 		name: "member-install",
+		nativePattern: /observeV3RolloverStage\(\s*"member-install"\s*,/gu,
 		// The install call carries a multi-line options object (currency, newest); only its callee is
 		// rewritten, so the original argument text and closing parenthesis are kept exactly.
 		pattern: /await selectedRoom\.installCreatorSuccessor\(/gu,
@@ -62,6 +69,7 @@ const DELIVERY_ANCHORS: readonly Anchor[] = [
 	},
 	{
 		name: "delivery-bind",
+		nativePattern: /observeV3DeliveryBind\(\s*role\s*,\s*selected\s*,/gu,
 		pattern: /room = selected;(\s+)unsubscribe\.push\(channel\.listen\(receive\)\);/gu,
 		replace: (_match, space) =>
 			`room = selected; __tsDrpObservation.bindDelivery(role, selected, () => ({ ...stats }));${space}unsubscribe.push(channel.listen(receive));`,
@@ -70,14 +78,19 @@ const DELIVERY_ANCHORS: readonly Anchor[] = [
 
 function rewrite(body: string, anchors: readonly Anchor[], file: string): string {
 	let result = body;
+	let needsPrelude = false;
 	for (const anchor of anchors) {
+		const nativeFound = [...result.matchAll(anchor.nativePattern)].length;
+		if (nativeFound === 1) continue;
+		if (nativeFound > 1) throw new Error(`REALTIME_OBSERVATION_ANCHOR_AMBIGUOUS ${file} ${anchor.name}`);
 		const found = [...result.matchAll(anchor.pattern)].length;
 		if (found !== 1)
 			throw new Error(`REALTIME_OBSERVATION_ANCHOR_${found === 0 ? "ABSENT" : "AMBIGUOUS"} ${file} ${anchor.name}`);
 		result = result.replace(anchor.pattern, (...args: unknown[]) => anchor.replace(...(args as string[])));
+		needsPrelude = true;
 	}
 	// After the module's imports (ES imports are hoisted, so the prelude may follow them anywhere).
-	return PRELUDE + result;
+	return needsPrelude ? PRELUDE + result : result;
 }
 
 /**

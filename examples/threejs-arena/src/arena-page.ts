@@ -3,6 +3,7 @@
  * keyboard/mouse controls, translucent HUD telemetry, and live `@ts-drp/ephemeral` pose/pulse
  * streaming over either the dedicated room worker (default) or main-thread fallback.
  */
+import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
 import * as THREE from "three";
 
@@ -30,6 +31,11 @@ export interface ArenaTransportBridge {
 	join(invite: string): Promise<ArenaSnapshot>;
 	placeCell(input: ArenaCellInput): Promise<Readonly<{ readonly issueMs: number }>>;
 	triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>>;
+	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationSeal(): Promise<HostMigrationState>;
 	snapshot(): ArenaSnapshot;
 	refresh(): Promise<ArenaSnapshot>;
 	session(): Promise<ArenaWorkerSessionSnapshot>;
@@ -84,6 +90,11 @@ export interface ArenaDebugApi {
 	join(invite: string): Promise<ArenaSnapshot>;
 	placeCell(input: ArenaCellInput): Promise<Readonly<{ readonly issueMs: number }>>;
 	triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>>;
+	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationSeal(): Promise<HostMigrationState>;
 	firePulse(): void;
 	setCameraMode(mode: CameraMode): void;
 	telemetry(): ArenaPageTelemetry;
@@ -134,6 +145,15 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	const ephAgeValue = requiredEl<HTMLSpanElement>("ephAgeValue");
 	const blocksCountValue = requiredEl<HTMLSpanElement>("blocksCountValue");
 	const lastIssueMsValue = requiredEl<HTMLSpanElement>("lastIssueMsValue");
+	const hmTopologyPill = requiredEl<HTMLSpanElement>("hmTopologyPill");
+	const hmEpochValue = requiredEl<HTMLSpanElement>("hmEpochValue");
+	const hmRolePill = requiredEl<HTMLSpanElement>("hmRolePill");
+	const hmFailoverBadge = requiredEl<HTMLSpanElement>("hmFailoverBadge");
+	const hmPeerSelect = requiredEl<HTMLSelectElement>("hmPeerSelect");
+	const hmBackupBtn = requiredEl<HTMLButtonElement>("hmBackupBtn");
+	const hmQuorum23Btn = requiredEl<HTMLButtonElement>("hmQuorum23Btn");
+	const hmBft34Btn = requiredEl<HTMLButtonElement>("hmBft34Btn");
+	const hmHandoffBtn = requiredEl<HTMLButtonElement>("hmHandoffBtn");
 	const rolloverBtn = requiredEl<HTMLButtonElement>("rolloverBtn");
 	const toggleCameraBtn = requiredEl<HTMLButtonElement>("toggleCameraBtn");
 	const toggleLobbyBtn = requiredEl<HTMLButtonElement>("toggleLobbyBtn");
@@ -218,6 +238,7 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 	};
 
 	const updateHud = (nowMs: number): void => {
+		const hm = currentSnap.hostMigration;
 		peerIdValue.textContent = shortId(currentSnap.localPeerId);
 		peersCountValue.textContent = `${networkPeers.length} (${currentSnap.connectedRoomPeers.length} room)`;
 		epochValue.textContent = `Ep ${currentSnap.epoch} · ${currentSnap.rollovers} roll`;
@@ -225,18 +246,94 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		lastIssueMsValue.textContent =
 			currentSnap.lastIssueMs === null ? "—" : `${currentSnap.lastIssueMs.toFixed(2)} ms (#${currentSnap.issueCount})`;
 
-		if (currentSnap.role === "creator") {
-			roleBadge.textContent = "Creator";
+		if (hm.failoverActive && hm.localRole === "leader") {
+			roleBadge.textContent = "Host (Failover)";
 			roleBadge.className = "badge badge-creator";
+		} else if (currentSnap.role === "member" && hm.localRole === "leader") {
+			roleBadge.textContent = "Host (Handoff)";
+			roleBadge.className = "badge badge-creator";
+		} else if (currentSnap.role === "creator") {
+			roleBadge.textContent = hm.localRole === "member" ? "Creator (Demoted)" : "Creator";
+			roleBadge.className = hm.localRole === "member" ? "badge badge-idle" : "badge badge-creator";
 		} else if (currentSnap.role === "member") {
-			roleBadge.textContent = "Member";
+			roleBadge.textContent =
+				hm.localRole === "backup" ? "Backup Host" : hm.localRole === "signer" ? "Co-Signer" : "Member";
 			roleBadge.className = "badge badge-member";
 		} else {
 			roleBadge.textContent = "Lobby";
 			roleBadge.className = "badge badge-idle";
 		}
 
-		rolloverBtn.disabled = !(currentSnap.ready && currentSnap.role === "creator");
+		// Update Host Migration / Quorum HUD
+		hmTopologyPill.textContent = hm.topologyLabel;
+		hmEpochValue.textContent = `Ep ${hm.epoch} · ${hm.signerIds.length} signer${hm.signerIds.length === 1 ? "" : "s"} · q=${hm.quorum}`;
+		const roleLabels: Record<HostMigrationState["localRole"], string> = {
+			leader: "Leader",
+			backup: "Backup",
+			signer: "Signer",
+			member: "Member",
+		};
+		hmRolePill.textContent = roleLabels[hm.localRole];
+		hmFailoverBadge.hidden = !hm.failoverActive;
+		if (hm.failoverActive) {
+			hmFailoverBadge.textContent = hm.failoverCount > 1 ? `FAILOVER ACTIVE (×${hm.failoverCount})` : "FAILOVER ACTIVE";
+		}
+
+		const connectedPeers = hm.availablePeers.filter((peer) => peer.connected);
+		const prevSelected = hmPeerSelect.value;
+		const peerSignature = connectedPeers.map((peer) => peer.peerId).join(",");
+		if (hmPeerSelect.dataset.peerSig !== peerSignature) {
+			hmPeerSelect.dataset.peerSig = peerSignature;
+			hmPeerSelect.replaceChildren();
+			if (connectedPeers.length === 0) {
+				const opt = document.createElement("option");
+				opt.value = "";
+				opt.textContent = "Waiting for peers…";
+				hmPeerSelect.appendChild(opt);
+			} else {
+				for (const peer of connectedPeers) {
+					const opt = document.createElement("option");
+					opt.value = peer.peerId;
+					opt.textContent = shortId(peer.peerId);
+					hmPeerSelect.appendChild(opt);
+				}
+				if (connectedPeers.some((peer) => peer.peerId === prevSelected)) {
+					hmPeerSelect.value = prevSelected;
+				} else {
+					hmPeerSelect.value = connectedPeers[0]?.peerId ?? "";
+				}
+			}
+		}
+		hmPeerSelect.disabled = connectedPeers.length === 0;
+
+		const canManageHost = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
+		hmBackupBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
+		hmQuorum23Btn.disabled = !(canManageHost && connectedPeers.length >= 2);
+		hmBft34Btn.disabled = !(canManageHost && connectedPeers.length >= 3);
+		hmHandoffBtn.disabled = !(canManageHost && connectedPeers.length >= 1);
+
+		hmBackupBtn.title = hmBackupBtn.disabled
+			? canManageHost
+				? "Waiting for at least 1 connected peer"
+				: "Active host/leader only"
+			: "Promote target peer to 1-of-2 Backup Co-Host (auto-failover if Creator drops)";
+		hmQuorum23Btn.title = hmQuorum23Btn.disabled
+			? canManageHost
+				? `Requires 2 connected peers (have ${connectedPeers.length})`
+				: "Active host/leader only"
+			: "Upgrade room to 2-of-3 delegated Lobby Quorum";
+		hmBft34Btn.title = hmBft34Btn.disabled
+			? canManageHost
+				? `Requires 3 connected peers (have ${connectedPeers.length})`
+				: "Active host/leader only"
+			: "Upgrade room to 3-of-4 attested-bft-v1 BFT Quorum";
+		hmHandoffBtn.title = hmHandoffBtn.disabled
+			? canManageHost
+				? "Waiting for at least 1 connected peer"
+				: "Active host/leader only"
+			: "Transfer sole 1-of-1 host authority cleanly to target peer";
+
+		rolloverBtn.disabled = !(currentSnap.ready && (currentSnap.role === "creator" || hm.localRole === "leader"));
 		myEnrollmentOutput.value = currentSnap.enrollment;
 		copyEnrollmentBtn.disabled = currentSnap.enrollment.length === 0;
 		createArenaBtn.disabled = !dialable || currentSnap.ready;
@@ -461,6 +558,37 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			});
 	});
 
+	const runHostMigrationAction = (label: string, task: () => Promise<HostMigrationState>): void => {
+		setStatus(`${label}…`);
+		void task()
+			.then((hm) => {
+				setStatus(`${label} complete → ${hm.topologyLabel} (Ep ${hm.epoch}, q=${hm.quorum}/${hm.signerIds.length})`);
+				return bridge.refresh().then(applySnapshot);
+			})
+			.catch((error: unknown) => {
+				setStatus(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+				updateHud(performance.now());
+			});
+	};
+
+	hmBackupBtn.addEventListener("click", () => {
+		const target = hmPeerSelect.value || undefined;
+		runHostMigrationAction("Promoting 1-of-2 Backup Co-Host", () => bridge.hostMigrationBackup(target));
+	});
+
+	hmQuorum23Btn.addEventListener("click", () => {
+		runHostMigrationAction("Upgrading to 2-of-3 Quorum", () => bridge.hostMigrationQuorum2of3());
+	});
+
+	hmBft34Btn.addEventListener("click", () => {
+		runHostMigrationAction("Upgrading to 3-of-4 BFT", () => bridge.hostMigrationBft3of4());
+	});
+
+	hmHandoffBtn.addEventListener("click", () => {
+		const target = hmPeerSelect.value || undefined;
+		runHostMigrationAction("Handing off 1-of-1 Host Authority", () => bridge.hostMigrationHandoff(target));
+	});
+
 	rolloverBtn.addEventListener("click", () => {
 		rolloverBtn.disabled = true;
 		setStatus("Sealing & rolling over epoch…");
@@ -640,8 +768,17 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		publishPoseIfReady(nowMs);
 
 		// Update local & remote 3D avatars
+		const localHm = currentSnap.hostMigration;
 		const localLabel =
-			currentSnap.role === "creator" ? "YOU (Creator)" : currentSnap.role === "member" ? "YOU (Member)" : "YOU";
+			localHm.failoverActive && localHm.localRole === "leader"
+				? "YOU (Host · Failover)"
+				: currentSnap.role === "member" && localHm.localRole === "leader"
+					? "YOU (Host)"
+					: currentSnap.role === "creator"
+						? "YOU (Creator)"
+						: currentSnap.role === "member"
+							? "YOU (Member)"
+							: "YOU";
 		scene.updateLocalAvatar({
 			x: local.x,
 			y: local.y,
@@ -717,6 +854,31 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 			const fresh = await bridge.refresh();
 			applySnapshot(fresh);
 			return result;
+		},
+		hostMigrationBackup: async (targetPeerId?: string) => {
+			const hm = await bridge.hostMigrationBackup(targetPeerId);
+			await bridge.refresh().then(applySnapshot);
+			return hm;
+		},
+		hostMigrationQuorum2of3: async (targetPeerIds?: readonly string[]) => {
+			const hm = await bridge.hostMigrationQuorum2of3(targetPeerIds);
+			await bridge.refresh().then(applySnapshot);
+			return hm;
+		},
+		hostMigrationBft3of4: async (targetPeerIds?: readonly string[]) => {
+			const hm = await bridge.hostMigrationBft3of4(targetPeerIds);
+			await bridge.refresh().then(applySnapshot);
+			return hm;
+		},
+		hostMigrationHandoff: async (targetPeerId?: string) => {
+			const hm = await bridge.hostMigrationHandoff(targetPeerId);
+			await bridge.refresh().then(applySnapshot);
+			return hm;
+		},
+		hostMigrationSeal: async () => {
+			const hm = await bridge.hostMigrationSeal();
+			await bridge.refresh().then(applySnapshot);
+			return hm;
 		},
 		firePulse,
 		setCameraMode: (mode: CameraMode) => {

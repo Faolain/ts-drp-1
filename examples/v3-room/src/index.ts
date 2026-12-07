@@ -137,6 +137,28 @@ export {
 	type V3RoomEphemeralRoom,
 } from "./ephemeral.js";
 export { forwardV3RoomWorkerObservation } from "./worker-observation.js";
+export {
+	createV3RoomHostMigrationChannel,
+	createV3RoomHostMigrationController,
+	createV3RoomHostMigrationIdentity,
+	describeHostMigrationTopology,
+	emptyHostMigrationState,
+	hostMigrationSignerId,
+	openV3RoomHostMigration,
+	type CreateV3RoomHostMigrationControllerInput,
+	type HostMigrationActionKind,
+	type HostMigrationLocalRole,
+	type HostMigrationPeerInfo,
+	type HostMigrationSealStoreFactory,
+	type HostMigrationSealStoreHandle,
+	type HostMigrationState,
+	type HostMigrationTopologyKind,
+	type HostMigrationTransitionRecord,
+	type V3RoomHostMigrationChannel,
+	type V3RoomHostMigrationController,
+	type V3RoomHostMigrationIdentity,
+	type V3RoomHostMigrationNode,
+} from "./host-migration.js";
 
 const browserStorageHost: V3RoomStorageHost = Object.freeze({
 	openAhe: (databaseName: string) => createBrowserAheDurableStore({ databaseName }),

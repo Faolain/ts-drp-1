@@ -55,9 +55,11 @@ body,
 #hudTopLeft {
 	top: 14px;
 	left: 14px;
-	width: 318px;
+	width: 344px;
 	padding: 12px 14px;
 	z-index: 20;
+	max-height: calc(100vh - 96px);
+	overflow-y: auto;
 }
 
 #lobbyPanel {
@@ -138,6 +140,82 @@ body,
 .badge-ok {
 	background: rgba(0, 230, 118, 0.2);
 	color: #7dffc0;
+}
+
+.badge-failover {
+	background: linear-gradient(135deg, rgba(0, 230, 118, 0.3), rgba(255, 171, 0, 0.34));
+	color: #fff3b0;
+	border: 1px solid rgba(0, 230, 118, 0.72);
+	box-shadow: 0 0 12px rgba(0, 230, 118, 0.28);
+	font-size: 10px;
+	padding: 2px 7px;
+}
+
+.pill-quorum {
+	background: rgba(0, 230, 118, 0.16);
+	color: #8affc8;
+	border: 1px solid rgba(0, 230, 118, 0.35);
+}
+
+.pill-role {
+	background: rgba(142, 169, 201, 0.16);
+	color: #d6e7fa;
+}
+
+.hm-status-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+}
+
+.hm-meta {
+	font-size: 11px;
+	color: var(--text-primary);
+}
+
+.hm-peer-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-bottom: 6px;
+}
+
+.hm-peer-label {
+	font-size: 10px;
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.hm-select {
+	flex: 1;
+	min-width: 0;
+	background: rgba(7, 13, 28, 0.86);
+	border: 1px solid rgba(142, 169, 201, 0.28);
+	border-radius: 6px;
+	padding: 4px 6px;
+	color: var(--text-primary);
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 10px;
+	outline: none;
+}
+
+.hm-select:focus {
+	border-color: var(--cyan);
+}
+
+.hm-btn-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 5px;
+}
+
+.btn-compact {
+	padding: 5px 7px;
+	font-size: 10.5px;
+	text-align: center;
 }
 
 .section-title {

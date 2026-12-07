@@ -86,6 +86,11 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 		},
 		placeCell: (input) => handle.call("placeCell", input),
 		triggerRollover: () => handle.call("triggerRollover"),
+		hostMigrationBackup: (targetPeerId) => handle.call("hostMigrationBackup", targetPeerId),
+		hostMigrationQuorum2of3: (targetPeerIds) => handle.call("hostMigrationQuorum2of3", targetPeerIds),
+		hostMigrationBft3of4: (targetPeerIds) => handle.call("hostMigrationBft3of4", targetPeerIds),
+		hostMigrationHandoff: (targetPeerId) => handle.call("hostMigrationHandoff", targetPeerId),
+		hostMigrationSeal: () => handle.call("hostMigrationSeal"),
 		snapshot: () => latestSnap,
 		refresh: async () => {
 			latestSnap = await handle.call("snapshot");

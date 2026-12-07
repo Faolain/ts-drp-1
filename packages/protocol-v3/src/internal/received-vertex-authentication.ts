@@ -1,4 +1,19 @@
 import { verifyEd25519 } from "./ed25519-verify.js";
+export {
+	type Ed25519AsyncVerifyPath,
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	type Ed25519PrewarmTuple,
+	ed25519SeedToPkcs8,
+	importWebCryptoEd25519PrivateKey,
+	prewarmEd25519Verify,
+	prewarmEd25519VerifyBatch,
+	signWithWebCryptoEd25519Key,
+	type VerifyEd25519StrictAsyncOptions,
+	verifyEd25519Async,
+	verifyEd25519StrictAsyncTraced,
+	webCryptoEd25519SignSupported,
+	webCryptoEd25519VerifySupported,
+} from "./ed25519-webcrypto.js";
 import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { CurrentAnchorTrust } from "../index.js";
 import { mintCreatorAnchorTrustSourceContext, resolveCreatorAnchorTrustMaterial } from "./seal-authority-custody.js";

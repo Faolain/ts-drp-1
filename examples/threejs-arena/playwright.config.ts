@@ -19,7 +19,7 @@ export default defineConfig({
 	reporter: "line",
 	retries: 0,
 	testDir: "./e2e",
-	testMatch: /threejs-arena\.spec\.ts/u,
+	testMatch: /\.spec\.ts$/u,
 	timeout: 180_000,
 	use: {
 		baseURL: "http://127.0.0.1:4182",
