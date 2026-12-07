@@ -60,6 +60,10 @@ async function connectCreatorAndMember(
 	expect(created.ready).toBe(true);
 	expect(created.role).toBe("creator");
 
+	// Let Creator finish publishing its room rendezvous advertisement before Member joins so Member's first
+	// targeted creator rendezvous lookup succeeds cleanly on attempt 1 with zero console errors.
+	await creatorPage.waitForTimeout(500);
+
 	const joined = await memberPage.evaluate((inv) => {
 		const api = window.__TS_DRP_ARENA__;
 		if (api === undefined) throw new Error("member arena API missing");
