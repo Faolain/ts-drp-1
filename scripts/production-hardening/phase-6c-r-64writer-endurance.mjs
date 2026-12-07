@@ -35,7 +35,7 @@ export { partitionWriterIndices };
 export const R10_WRITERS = 64;
 export const R10_OFFLINE_COHORT_SIZE = 8;
 export const R10_DISPLACED_PER_EPOCH = 2;
-export const R10_DEFAULT_CI_EPOCHS = 6;
+export const R10_DEFAULT_CI_EPOCHS = 8;
 export const R10_ACCEPTANCE_EPOCHS = 100;
 export const R10_ABSOLUTE_HEAP_LIMIT_BYTES = D110A_ABSOLUTE_LIMIT_BYTES; // 512,000,000 bytes
 export const R10_MAINTENANCE_PROOF_LIMIT_BYTES = 4_194_304; // 4 MiB
