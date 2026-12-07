@@ -46,9 +46,15 @@ async function connectCreatorAndMember(
 	await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
 	await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
 	await expect
+		.poll(async () => (await readTelemetry(creatorPage)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+	await expect
+		.poll(async () => (await readTelemetry(memberPage)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+	await expect
 		.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 })
-		.toBeGreaterThan(3);
-	await expect.poll(async () => (await readTelemetry(memberPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(3);
+		.toBeGreaterThan(5);
+	await expect.poll(async () => (await readTelemetry(memberPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(5);
 
 	const [creatorInit, memberInit] = await Promise.all([readSnapshot(creatorPage), readSnapshot(memberPage)]);
 
@@ -59,10 +65,6 @@ async function connectCreatorAndMember(
 	}, memberInit.enrollment);
 	expect(created.ready).toBe(true);
 	expect(created.role).toBe("creator");
-
-	// Let Creator finish publishing its room rendezvous advertisement before Member joins so Member's first
-	// targeted creator rendezvous lookup succeeds cleanly on attempt 1 with zero console errors.
-	await creatorPage.waitForTimeout(500);
 
 	const joined = await memberPage.evaluate((inv) => {
 		const api = window.__TS_DRP_ARENA__;
