@@ -11057,7 +11057,13 @@ async function prepareClosedJournalMembershipPrefix(
 			if (outside === undefined) return undefined;
 		} else outside = new Map();
 	}
-	if (ed25519NeedsAsyncWebCryptoPrewarm() && frames.length > 0) {
+	if (
+		typeof ed25519NeedsAsyncWebCryptoPrewarm === "function" &&
+		typeof prewarmEd25519VerifyBatch === "function" &&
+		typeof digestReceivedVertexPreimage === "function" &&
+		ed25519NeedsAsyncWebCryptoPrewarm() &&
+		frames.length > 0
+	) {
 		const tuples: Ed25519PrewarmTuple[] = [];
 		for (const capturedRow of frames) {
 			try {

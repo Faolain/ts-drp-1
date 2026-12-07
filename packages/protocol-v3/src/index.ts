@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { ed25519NeedsAsyncWebCryptoPrewarm, prewarmEd25519Verify, verifyEd25519 } from "./internal/ed25519-verify.js";
+import { hasEd25519AsyncPrewarmHook, prewarmEd25519VerifyViaHook, verifyEd25519 } from "./internal/ed25519-verify.js";
 import {
 	CanonicalDecodingError,
 	compareBytes,
@@ -3851,7 +3851,7 @@ function createTransactionalVertexIssuerCore(
 		const callbackResult = await withAuthoredOperationSigningRequest(canonicalPreimageBytes, request =>
 			intrinsicReflectApply(signingState.signRegisteredVertexDigest, undefined, [callbackDigest, request]) as Promise<Uint8Array>);
 		const signature = copyExactRegisteredDigestSignature(callbackResult);
-		if (ed25519NeedsAsyncWebCryptoPrewarm()) await prewarmEd25519Verify(signature, retainedDigest, publicKeyBytes);
+		if (hasEd25519AsyncPrewarmHook()) await prewarmEd25519VerifyViaHook(signature, retainedDigest, publicKeyBytes);
 		if (!verifyEd25519RegisteredDigest(signature, retainedDigest, publicKeyBytes)) {
 			throw new VertexValidationError("signRegisteredVertexDigest returned an invalid signature");
 		}

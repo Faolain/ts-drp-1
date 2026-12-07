@@ -16,6 +16,7 @@ import {
 	type SigningNativeAdmission,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import {
+	ed25519NeedsAsyncWebCryptoPrewarm,
 	importWebCryptoEd25519PrivateKey,
 	signWithWebCryptoEd25519Key,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
@@ -273,7 +274,9 @@ export async function createRecoverableFinalitySigner(input: Readonly<{ seed: Ui
 	let webCryptoKey: CryptoKey | undefined;
 	try {
 		privateKey = await generateKeyPairFromSeed("Ed25519", seed);
-		webCryptoKey = (await importWebCryptoEd25519PrivateKey(seed)) ?? undefined;
+		if (ed25519NeedsAsyncWebCryptoPrewarm()) {
+			webCryptoKey = (await importWebCryptoEd25519PrivateKey(seed)) ?? undefined;
+		}
 		localCustody?.assertCurrent();
 	}
 	finally { seed.fill(0); }

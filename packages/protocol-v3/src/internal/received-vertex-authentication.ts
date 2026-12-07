@@ -1,17 +1,15 @@
 import { verifyEd25519 } from "./ed25519-verify.js";
 export {
+	type Ed25519AsyncVerifyPath,
 	ed25519NeedsAsyncWebCryptoPrewarm,
 	type Ed25519PrewarmTuple,
-	prewarmEd25519Verify,
-	prewarmEd25519VerifyBatch,
-	verifyEd25519Async,
-} from "./ed25519-verify.js";
-export {
-	type Ed25519AsyncVerifyPath,
 	ed25519SeedToPkcs8,
 	importWebCryptoEd25519PrivateKey,
+	prewarmEd25519Verify,
+	prewarmEd25519VerifyBatch,
 	signWithWebCryptoEd25519Key,
 	type VerifyEd25519StrictAsyncOptions,
+	verifyEd25519Async,
 	verifyEd25519StrictAsyncTraced,
 	webCryptoEd25519SignSupported,
 	webCryptoEd25519VerifySupported,

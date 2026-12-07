@@ -6,6 +6,7 @@ import type { Ed25519PrivateKey, Secp256k1PrivateKey } from "@libp2p/interface";
 import { sha256, sha512 } from "@noble/hashes/sha2";
 import { etc, signAsync } from "@noble/secp256k1";
 import {
+	ed25519NeedsAsyncWebCryptoPrewarm,
 	importWebCryptoEd25519PrivateKey,
 	signWithWebCryptoEd25519Key,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
@@ -199,7 +200,9 @@ export class Keychain {
 			const localAuthorSeed = sha256(localAuthorPreimage);
 			const localAuthorKey = await generateKeyPairFromSeed("Ed25519", localAuthorSeed);
 			if (localAuthorKey.type !== "Ed25519") throw new Error("Expected Ed25519 key");
-			const localAuthorWebCryptoKey = (await importWebCryptoEd25519PrivateKey(localAuthorSeed)) ?? undefined;
+			const localAuthorWebCryptoKey = ed25519NeedsAsyncWebCryptoPrewarm()
+				? ((await importWebCryptoEd25519PrivateKey(localAuthorSeed)) ?? undefined)
+				: undefined;
 			const localAuthorPublicKey = copyExactOrdinaryBytes(
 				localAuthorKey.publicKey.raw,
 				32,

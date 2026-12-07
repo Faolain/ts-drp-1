@@ -4,6 +4,14 @@ import {
 	type Ed25519VerifyPath,
 	verifyEd25519StrictTraced,
 } from "./ed25519-strict-native.js";
+import {
+	ed25519VerifyMemoKey,
+	ed25519VerifyMemoLookup,
+	ed25519VerifyMemoStore,
+	ed25519VerifyReportObserver,
+	registerEd25519AsyncPrewarmHook,
+	verifyEd25519,
+} from "./ed25519-verify.js";
 
 /**
  * Browser-safe native WebCrypto Ed25519 accelerator with strict non-malleable parity against
@@ -277,4 +285,125 @@ export async function verifyEd25519StrictAsyncTraced(
 		}
 	}
 	return verifyEd25519StrictTraced(signature, message, publicKey);
+}
+
+export interface Ed25519PrewarmTuple {
+	readonly signature: Uint8Array;
+	readonly message: Uint8Array;
+	readonly publicKey: Uint8Array;
+}
+
+/**
+ * Whether async WebCrypto prewarming is beneficial on this host (browsers without sync Node/OpenSSL).
+ * Returns false on Node/OpenSSL so Node async call sites incur zero extra microtasks.
+ * @returns True only when sync native verify is absent and SubtleCrypto is present.
+ */
+export function ed25519NeedsAsyncWebCryptoPrewarm(): boolean {
+	if (ed25519NativeFastPathAvailable()) return false;
+	return defaultSubtle() !== null;
+}
+
+/**
+ * Async strict Ed25519 verification with identical accept/reject/throw semantics to `verifyEd25519`,
+ * accelerating browser callers via self-tested native WebCrypto Ed25519 after the strict byte pre-check
+ * and populating the shared exact-byte memo.
+ * @param signature - Exact signature bytes.
+ * @param message - Exact signed message bytes.
+ * @param publicKey - Exact public key bytes.
+ * @returns Whether the signature verifies.
+ */
+export async function verifyEd25519Async(
+	signature: Uint8Array,
+	message: Uint8Array,
+	publicKey: Uint8Array
+): Promise<boolean> {
+	if (ed25519NativeFastPathAvailable()) {
+		return verifyEd25519(signature, message, publicKey);
+	}
+	const key = ed25519VerifyMemoKey(signature, message, publicKey);
+	if (key === undefined) {
+		let path: Ed25519VerifyPath = "noble";
+		try {
+			const traced = await verifyEd25519StrictAsyncTraced(signature, message, publicKey);
+			path = traced.path === "webcrypto" ? "native" : traced.path;
+			return traced.answer;
+		} finally {
+			ed25519VerifyReportObserver("computed", path);
+		}
+	}
+	const known = ed25519VerifyMemoLookup(key);
+	if (known !== undefined) {
+		ed25519VerifyReportObserver("memo");
+		return known;
+	}
+	let path: Ed25519VerifyPath = "noble";
+	try {
+		const traced = await verifyEd25519StrictAsyncTraced(signature, message, publicKey);
+		path = traced.path === "webcrypto" ? "native" : traced.path;
+		ed25519VerifyMemoStore(key, traced.answer);
+		return traced.answer;
+	} finally {
+		ed25519VerifyReportObserver("computed", path);
+	}
+}
+
+/**
+ * Pre-warms the shared exact-byte Ed25519 memo via native WebCrypto on browsers so subsequent
+ * synchronous protocol-v3 verifications of the same exact bytes resolve in O(1) without SpiderMonkey
+ * pure-JS curve math. Zero-overhead no-op on Node/OpenSSL (where sync native verify is already active).
+ * @param signature - Exact 64-byte signature.
+ * @param message - Exact signed message bytes (up to MEMO_MAX_MESSAGE_BYTES).
+ * @param publicKey - Exact 32-byte public key.
+ */
+export async function prewarmEd25519Verify(
+	signature: Uint8Array,
+	message: Uint8Array,
+	publicKey: Uint8Array
+): Promise<void> {
+	if (ed25519NativeFastPathAvailable()) return;
+	if (
+		!(signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array) ||
+		signature.byteLength !== 64 ||
+		publicKey.byteLength !== 32
+	) {
+		return;
+	}
+	const key = ed25519VerifyMemoKey(signature, message, publicKey);
+	if (key === undefined || ed25519VerifyMemoLookup(key) !== undefined) return;
+	const traced = await verifyEd25519StrictAsyncTraced(signature, message, publicKey);
+	ed25519VerifyMemoStore(key, traced.answer);
+}
+
+/**
+ * Pre-warms a batch of exact-byte Ed25519 verification tuples concurrently via native WebCrypto on browsers.
+ * Zero-overhead no-op on Node/OpenSSL.
+ * @param items - Verification tuples to pre-warm into the exact-byte memo.
+ */
+export async function prewarmEd25519VerifyBatch(items: readonly Ed25519PrewarmTuple[]): Promise<void> {
+	if (items.length === 0 || ed25519NativeFastPathAvailable()) return;
+	const tasks: Promise<void>[] = [];
+	const seen = new Set<string>();
+	for (const item of items) {
+		const { signature, message, publicKey } = item;
+		if (
+			!(signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array) ||
+			signature.byteLength !== 64 ||
+			publicKey.byteLength !== 32
+		) {
+			continue;
+		}
+		const key = ed25519VerifyMemoKey(signature, message, publicKey);
+		if (key === undefined || ed25519VerifyMemoLookup(key) !== undefined || seen.has(key)) continue;
+		seen.add(key);
+		tasks.push(
+			verifyEd25519StrictAsyncTraced(signature, message, publicKey).then((traced) => {
+				ed25519VerifyMemoStore(key, traced.answer);
+			})
+		);
+	}
+	if (tasks.length > 0) await Promise.all(tasks);
+}
+
+if (ed25519NeedsAsyncWebCryptoPrewarm()) {
+	registerEd25519AsyncPrewarmHook(prewarmEd25519Verify);
 }
