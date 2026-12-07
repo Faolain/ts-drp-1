@@ -15684,11 +15684,13 @@
 					"step": "step",
 					"tests": [
 						"soundQuorumAndMerkleRepairTest",
+						"soundDigestOnlyAuditDetectsAllTamperVectorsTest",
 						"soundRejectsForgedAndExpiredReceiptsTest",
 						"forgedReceiptMutantTest",
 						"wrongRootOrExpiredMutantTest",
 						"skipMerkleVerifyOnRepairMutantTest",
-						"unboundedRepairMutantTest"
+						"unboundedRepairMutantTest",
+						"skipChunkOrPayloadDigestOnAuditMutantTest"
 					],
 					"checks": [
 						{
@@ -15701,11 +15703,12 @@
 								"reachedQuorumAvailability",
 								"reachedCompletedRepair",
 								"reachedRejectedCorruptRepair",
-								"reachedRejectedInvalidReceipt"
+								"reachedRejectedInvalidReceipt",
+								"reachedDigestAuditTamperDetection"
 							],
 							"samples": 1000,
 							"maxSteps": 24,
-							"claim": "row 396: Phase 7b/7b-r availability policy, signed availability receipts, and bounded Merkle-verified mirror repair loop reject forged/stale/wrong-root receipts and corrupt repair payloads"
+							"claim": "row 396 & row 467: Phase 7b/7b-r availability policy, signed availability receipts, digest-only local mirror integrity audit, and bounded Merkle-verified mirror repair loop reject forged/stale/wrong-root receipts and any tampered proof/descriptor/chunk/payload"
 						},
 						{
 							"kind": "violate",
@@ -15743,6 +15746,16 @@
 							"step": "stepUnboundedRepair",
 							"invariants": [
 								"repairPassBounded"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipChunkOrPayloadDigestOnAudit",
+							"invariants": [
+								"digestAuditDetectsAllTamper"
 							],
 							"samples": 500,
 							"maxSteps": 20
@@ -15799,6 +15812,17 @@
 								"repairPassBounded"
 							],
 							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipChunkOrPayloadDigestOnAudit",
+							"invariants": [
+								"digestAuditDetectsAllTamper"
+							],
+							"maxSteps": 4,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						}
