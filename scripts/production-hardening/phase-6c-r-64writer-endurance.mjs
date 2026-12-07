@@ -334,6 +334,14 @@ function sqliteStoreFile(directory, family, name) {
 	return join(directory, `${digest}.sqlite${SQLITE_FAMILY_SUFFIX[family] ?? ""}`);
 }
 
+function sqliteRoomDatabaseFile(directory, name) {
+	const room = name.endsWith("--ahe") && name.length > 5 ? name.slice(0, -5) : name;
+	const digest = createHash("sha256")
+		.update(JSON.stringify(["room-database", room]))
+		.digest("hex");
+	return join(directory, `${digest}.sqlite`);
+}
+
 function directoryByteTotal(directory) {
 	let files = 0;
 	let bytes = 0;
@@ -764,21 +772,21 @@ async function runWorker() {
 	const openPeer = async (identity, reopen) => {
 		const directory = peerDir(identity.index);
 		mkdirSync(directory, { recursive: true });
-		const initialization = ({ family, name }) =>
-			reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create";
 		let storageHost;
 		if (config.storageLayout === "legacy") {
+			const initialization = ({ family, name }) =>
+				reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create";
 			storageHost = storageNodeHostModule.createNodeV3RoomStorageHost({ directory, initialization });
-		} else if (typeof storageNodeHostModule.createNodeRoomDatabaseStorageHost === "function") {
-			storageHost = storageNodeHostModule.createNodeRoomDatabaseStorageHost({ directory, initialization });
-		} else if (storageNodeHostModule.NODE_V3_ROOM_DATABASE_STORAGE_LAYOUT === true) {
+		} else if (config.storageLayout === "room-database") {
+			const initialization = ({ name }) =>
+				reopen && existsSync(sqliteRoomDatabaseFile(directory, name)) ? "reopen" : "create";
 			storageHost = storageNodeHostModule.createNodeV3RoomStorageHost({
 				directory,
 				initialization,
 				storageLayout: "room-database",
 			});
 		} else {
-			throw new TypeError(`R10_STORAGE_LAYOUT_UNAVAILABLE:${config.storageLayout}`);
+			throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(config.storageLayout)}`);
 		}
 		const floor = createNodeRoomHeadAuthority({
 			filename: join(directory, "room-head.sqlite"),
@@ -1410,7 +1418,7 @@ async function runParent() {
 				`cpuCores=${summary.sharded.cpu.effectiveCoresUtilized.toFixed(2)}, ` +
 				`orphans=${summary.sharded.childProcessSummary.orphanCount}, `;
 	process.stderr.write(
-		`phase-6c-r-64writer-endurance[${summary.mode ?? "single"}] PASS: transitions=${summary.completedTransitions}/${summary.targetEpochs}, ` +
+		`phase-6c-r-64writer-endurance[${summary.mode ?? "single"}:${summary.storageLayout ?? "legacy"}] PASS: transitions=${summary.completedTransitions}/${summary.targetEpochs}, ` +
 			`writers=${summary.writers}, moves=${summary.totalMovesAdmitted}, ` +
 			`offlineReturns=${summary.totalOfflineCohortReturns}, displacedRebased=${summary.totalDisplacedRecovered}, ` +
 			`restarts=${summary.creatorRestarts}, lullsMaintained=${summary.creatorLullsMaintained}, digestMismatches=${summary.digestMismatches}, ` +
@@ -1431,7 +1439,7 @@ async function runParent() {
 			`elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s (${(summary.elapsedMs / 1000 / summary.targetEpochs).toFixed(2)}s/epoch)\n`
 	);
 	process.stdout.write(
-		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, semanticDigest: summary.semanticDigest, sharded: summary.sharded })}\n`
+		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, semanticDigest: summary.semanticDigest, sharded: summary.sharded, storageLayout: summary.storageLayout })}\n`
 	);
 }
 

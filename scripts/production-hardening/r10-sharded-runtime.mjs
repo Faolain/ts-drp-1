@@ -54,6 +54,14 @@ function sqliteStoreFile(directory, family, name) {
 	return join(directory, `${digest}.sqlite${SQLITE_FAMILY_SUFFIX[family] ?? ""}`);
 }
 
+function sqliteRoomDatabaseFile(directory, name) {
+	const room = name.endsWith("--ahe") && name.length > 5 ? name.slice(0, -5) : name;
+	const digest = createHash("sha256")
+		.update(JSON.stringify(["room-database", room]))
+		.digest("hex");
+	return join(directory, `${digest}.sqlite`);
+}
+
 function directoryByteTotal(directory) {
 	let files = 0;
 	let bytes = 0;
@@ -252,23 +260,19 @@ export function partitionWriterIndices(totalWriters, writerShards) {
 }
 
 function createR10StorageHost(storageNodeModule, directory, reopen, storageLayout) {
-	const initialization = ({ family, name }) =>
-		reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create";
 	if (storageLayout === "legacy") {
+		const initialization = ({ family, name }) =>
+			reopen && existsSync(sqliteStoreFile(directory, family, name)) ? "reopen" : "create";
 		return storageNodeModule.createNodeV3RoomStorageHost({ directory, initialization });
 	}
 	if (storageLayout === "room-database") {
-		if (typeof storageNodeModule.createNodeRoomDatabaseStorageHost === "function") {
-			return storageNodeModule.createNodeRoomDatabaseStorageHost({ directory, initialization });
-		}
-		if (storageNodeModule.NODE_V3_ROOM_DATABASE_STORAGE_LAYOUT === true) {
-			return storageNodeModule.createNodeV3RoomStorageHost({
-				directory,
-				initialization,
-				storageLayout: "room-database",
-			});
-		}
-		throw new TypeError("R10_STORAGE_LAYOUT_UNAVAILABLE:room-database");
+		const initialization = ({ name }) =>
+			reopen && existsSync(sqliteRoomDatabaseFile(directory, name)) ? "reopen" : "create";
+		return storageNodeModule.createNodeV3RoomStorageHost({
+			directory,
+			initialization,
+			storageLayout: "room-database",
+		});
 	}
 	throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
 }
