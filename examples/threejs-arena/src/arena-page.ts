@@ -767,8 +767,17 @@ export function mountArenaPage(bridge: ArenaTransportBridge): () => void {
 		publishPoseIfReady(nowMs);
 
 		// Update local & remote 3D avatars
+		const localHm = currentSnap.hostMigration;
 		const localLabel =
-			currentSnap.role === "creator" ? "YOU (Creator)" : currentSnap.role === "member" ? "YOU (Member)" : "YOU";
+			localHm.failoverActive && localHm.localRole === "leader"
+				? "YOU (Host · Failover)"
+				: currentSnap.role === "member" && localHm.localRole === "leader"
+					? "YOU (Host)"
+					: currentSnap.role === "creator"
+						? "YOU (Creator)"
+						: currentSnap.role === "member"
+							? "YOU (Member)"
+							: "YOU";
 		scene.updateLocalAvatar({
 			x: local.x,
 			y: local.y,

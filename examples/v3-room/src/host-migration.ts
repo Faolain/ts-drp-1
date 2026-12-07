@@ -167,7 +167,7 @@ export interface CreateV3RoomHostMigrationControllerInput {
 	readonly isCreator: boolean;
 	readonly leaderTimeoutMs?: number;
 	readonly objectId: string;
-	readonly onStateChange?: (state: HostMigrationState) => void;
+	onStateChange?(state: HostMigrationState): void;
 	readonly openSealStore?: HostMigrationSealStoreFactory;
 }
 
@@ -291,7 +291,11 @@ function plainRecord(value: unknown): value is Readonly<Record<string, unknown>>
  */
 export function hostMigrationSignerId(peerId: string, isCreator: boolean): string {
 	const prefix = isCreator ? "0-" : "1-";
-	const sanitized = peerId.replace(/[\u0000-\u001f\u007f-\u009f]/gu, "");
+	let sanitized = "";
+	for (let i = 0; i < peerId.length; i += 1) {
+		const code = peerId.charCodeAt(i);
+		if (code > 0x1f && (code < 0x7f || code > 0x9f)) sanitized += peerId[i] ?? "";
+	}
 	if (sanitized.length > 0 && textEncoder.encode(prefix + sanitized).byteLength <= 64) {
 		return prefix + sanitized;
 	}
@@ -603,9 +607,9 @@ export function openV3RoomHostMigration(
 		readonly leaderTimeoutMs?: number;
 		readonly node: V3RoomHostMigrationNode;
 		readonly objectId: string;
-		readonly onStateChange?: (state: HostMigrationState) => void;
+		onStateChange?(state: HostMigrationState): void;
 		readonly openSealStore?: HostMigrationSealStoreFactory;
-		readonly roomPeers?: () => readonly string[];
+		roomPeers?(): readonly string[];
 	}>
 ): V3RoomHostMigrationController {
 	const channel = createV3RoomHostMigrationChannel(input.node, input.objectId, input.roomPeers);

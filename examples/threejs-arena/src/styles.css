@@ -55,7 +55,7 @@ body,
 #hudTopLeft {
 	top: 14px;
 	left: 14px;
-	width: 326px;
+	width: 344px;
 	padding: 12px 14px;
 	z-index: 20;
 	max-height: calc(100vh - 96px);

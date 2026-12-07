@@ -181,7 +181,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			await waitFor(() => backup.controller.state().ready, 5_000, "backup installs genesis");
 
 			const trustBefore = creator.controller.currentTrust();
-			expect(trustBefore).not.toBeNull();
+			if (trustBefore === null) throw new Error("expected initial trust root");
 			expect(creator.controller.state().topologyLabel).toBe("1-of-1 Solo");
 			expect(creator.controller.state().localRole).toBe("leader");
 			expect(backup.controller.state().localRole).toBe("member");
@@ -200,7 +200,7 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			expect(t0).toBeDefined();
 			const epoch0Auth = openSealAuthority({
 				signerPublicKey: hexBytes(creator.identity.localAuthorId),
-				trust: trustBefore!,
+				trust: trustBefore,
 			});
 			expect(epoch0Auth.ok).toBe(true);
 			if (epoch0Auth.ok && t0 !== undefined) {
@@ -223,7 +223,8 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			expect(backup.controller.state().topologyLabel).toBe("1-of-2 Backup");
 
 			// Capture Epoch 1 trust on Backup before Creator crashes so we can verify failover CommitQC independently
-			const epoch1Trust = backup.controller.currentTrust()!;
+			const epoch1Trust = backup.controller.currentTrust();
+			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on backup");
 
 			// 2. Abruptly disconnect & close Creator -> Backup automatically runs pacemaker failover!
 			mesh.disconnect("peer-creator-m1");
@@ -306,7 +307,8 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			expect(p1.controller.state().localRole).toBe("signer");
 			expect(p2.controller.state().localRole).toBe("signer");
 
-			const epoch1Trust = p1.controller.currentTrust()!;
+			const epoch1Trust = p1.controller.currentTrust();
+			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
 
 			// Creator crashes abruptly -> surviving [P1, P2] run real 2-of-3 pacemaker failover!
 			mesh.disconnect("peer-creator-m2");
@@ -381,7 +383,8 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 				"all 3 peers adopt 3-of-4 BFT Epoch 1"
 			);
 
-			const epoch1Trust = p1.controller.currentTrust()!;
+			const epoch1Trust = p1.controller.currentTrust();
+			if (epoch1Trust === null) throw new Error("expected epoch 1 trust on p1");
 
 			// Creator drops -> surviving 3 signers [P1, P2, P3] run strict BFT q=3 failover!
 			mesh.disconnect("peer-creator-m3");
@@ -442,9 +445,11 @@ describe("V3RoomHostMigrationController: real Ed25519 CommitQC signer rotation &
 			expect(creator.controller.isLocalHostAuthority()).toBe(false);
 
 			// Old Creator is strictly rejected fail-closed at BOTH protocol authority and controller level!
+			const creatorEpoch1Trust = creator.controller.currentTrust();
+			if (creatorEpoch1Trust === null) throw new Error("expected epoch 1 trust on old creator");
 			const oldCreatorEpoch1Auth = openSealAuthority({
 				signerPublicKey: hexBytes(creator.identity.localAuthorId),
-				trust: creator.controller.currentTrust()!,
+				trust: creatorEpoch1Trust,
 			});
 			expect(oldCreatorEpoch1Auth.ok).toBe(false);
 			if (!oldCreatorEpoch1Auth.ok) {
