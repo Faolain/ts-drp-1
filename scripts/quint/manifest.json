@@ -17495,8 +17495,8 @@
 							"invariants": [
 								"invSharedHeldReadViewIsolation"
 							],
-							"samples": 500,
-							"maxSteps": 20
+							"samples": 2000,
+							"maxSteps": 28
 						},
 						{
 							"kind": "verify",
