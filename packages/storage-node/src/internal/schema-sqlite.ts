@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { nativeLocalSessionSchemaRows, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
+import { isNodeRoomConnection, verifyNodeRoomDatabaseCatalog } from "./room-database.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
 export const SCHEMA = `
@@ -77,6 +78,7 @@ const EXPECTED_FOREIGN_KEY_COLUMNS = Object.freeze({
  * @returns Whether schema objects, constraints, keys and physical form are supported.
  */
 export function hasExpectedPhysicalSchema(connection: DatabaseSync, version: 0 | 1 | 2 = 2): boolean {
+	if (isNodeRoomConnection(connection)) return verifyNodeRoomDatabaseCatalog(connection);
 	if (cachedStatement(connection, "PRAGMA user_version").get()?.user_version !== version) return false;
 	const legacy = version === 0;
 	const expectedNames = Object.keys(EXPECTED_COLUMNS)

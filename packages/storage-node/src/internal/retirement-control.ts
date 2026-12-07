@@ -15,6 +15,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 
 import { loadNodeBoundedReadRequest } from "./bounded-read.js";
+import { aheTablesFor } from "./room-database.js";
 import { hasExpectedPhysicalSchema } from "./schema-sqlite.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 
@@ -48,9 +49,10 @@ export function readNodeRetirementControlRecord(
 	objectId: StorageObjectId
 ): NodeRetirementControlRecord | null {
 	if (!hasExpectedPhysicalSchema(connection)) throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
+	const t = aheTablesFor(connection);
 	const row = cachedStatement(
 		connection,
-		"SELECT CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM retirement_controls WHERE object_id = ?"
+		`SELECT CASE WHEN typeof(record)='blob' AND length(record)<=? THEN record ELSE NULL END AS record FROM ${t.retirementControls} WHERE object_id = ?`
 	).get(AHE_RETIREMENT_CONTROL_LIMITS.maxBytes, objectId);
 	if (row === undefined) return null;
 	if (!(row.record instanceof Uint8Array)) throw new PersistedStorageError("NON_CANONICAL_RECORD");
@@ -74,7 +76,8 @@ export function advanceNodeRetirementControl(
 	const bytes = encodeAheRetirementControl({ ...control, revision: control.revision + 1 });
 	const admitted = admitNodeRetirementControl(connection, control.objectId, bytes);
 	if (!admitted.ok) return admitted;
-	const result = cachedStatement(connection, "UPDATE retirement_controls SET record = ? WHERE object_id = ?").run(
+	const t = aheTablesFor(connection);
+	const result = cachedStatement(connection, `UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`).run(
 		bytes,
 		control.objectId
 	);

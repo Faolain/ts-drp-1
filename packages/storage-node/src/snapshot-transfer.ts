@@ -2,6 +2,12 @@
 
 import { consumeSnapshotVerificationReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import {
+	roomRetentionControlDigest,
+	type RoomRetentionLabels,
+	type RoomRetentionProofBook,
+	RoomRetentionRefusal,
+} from "@ts-drp/storage/room-head";
+import {
 	SNAPSHOT_QUARANTINE_RETENTION_MS,
 	type SnapshotChunkDescriptor,
 	snapshotQuarantineContract,
@@ -21,6 +27,7 @@ import {
 	type SnapshotRecoveryStore,
 	snapshotRetirementContract,
 	type SnapshotRetirementControl,
+	type SnapshotRetirementControlRead,
 	type SnapshotRetirementImage,
 	type SnapshotVerificationQuarantine,
 	type SnapshotVerificationReceipt,
@@ -28,11 +35,27 @@ import {
 } from "@ts-drp/storage/snapshot-transfer";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { afterBackgroundSlice } from "./internal/host-slice.js";
 import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
+import {
+	type NodeRoomRetirementSession,
+	openNodeRoomOwnerDatabase,
+} from "./internal/room-database.js";
+import {
+	chargeRetentionRow,
+	type NodeRoomRetentionDraftDelete,
+	type NodeRoomRetentionDraftRewrite,
+	type NodeRoomRetentionSection,
+	type NodeRoomRetentionSectionDraft,
+	type NodeRoomRetentionTarget,
+	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
+} from "./internal/room-retention.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import { RevisionReadMemo } from "./internal/sqlite-revision.js";
@@ -552,37 +575,44 @@ function admitSchema(
  */
 export function createNodeSnapshotQuarantineStore(
 	options: NodeSnapshotQuarantineStoreOptions,
-	session?: LocalSessionLifetime
+	session?: LocalSessionLifetime,
+	roomMode = false
 ): SnapshotRecoveryStore<SnapshotVerificationReceipt> {
 	const { primaryFilename, recoveryLimits, initialization } = captureOptions(options);
 	session?.assertCurrent();
 	let acquired: DatabaseSync | undefined;
 	let canonicalFilename: string;
 	try {
-		const database = new DatabaseSync(
-			sqliteFilename(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, initialization)
-		);
-		acquired = database;
-		enforceNativeLocalSessionFile(database, `${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, session, initialization !== "reopen");
-		canonicalFilename = realpathSync(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`);
-		if (
-			initialization === "reopen" &&
-			String(cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode).toLowerCase() !== "wal"
-		)
-			throw failure("unsupported-schema", "snapshot reopen requires durable WAL storage");
-		database.exec(
-			"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;"
-		);
-		admitSchema(database, recoveryLimits, initialization);
+		if (roomMode) {
+			const database = openNodeRoomOwnerDatabase(primaryFilename, "snapshot");
+			acquired = database;
+			canonicalFilename = realpathSync(resolve(primaryFilename));
+		} else {
+			const database = new DatabaseSync(
+				sqliteFilename(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, initialization)
+			);
+			acquired = database;
+			enforceNativeLocalSessionFile(database, `${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, session, initialization !== "reopen");
+			canonicalFilename = realpathSync(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`);
+			if (
+				initialization === "reopen" &&
+				String(cachedStatement(database, "PRAGMA journal_mode").get()?.journal_mode).toLowerCase() !== "wal"
+			)
+				throw failure("unsupported-schema", "snapshot reopen requires durable WAL storage");
+			database.exec(
+				"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;"
+			);
+			admitSchema(database, recoveryLimits, initialization);
+		}
 	} catch (error) {
 		acquired?.close();
 		if (isError(error)) throw error;
 		throw failure("storage-failed", "Node snapshot quarantine admission failed", error);
 	}
 	const database = acquired;
-	const readControl = (objectId: string): SnapshotRetirementControl | null => {
+	const readControl = (objectId: string, db: DatabaseSync = database): SnapshotRetirementControl | null => {
 		const row = cachedStatement(
-			database,
+			db,
 			`SELECT length(record) AS size,CASE WHEN typeof(record)='blob' AND length(record) BETWEEN 1 AND ${snapshotRetirementContract.maxImageBytes} THEN record ELSE NULL END AS record FROM snapshot_retirement_controls WHERE object_id=?`
 		).get(objectId);
 		if (row === undefined) return null;
@@ -632,8 +662,12 @@ export function createNodeSnapshotQuarantineStore(
 			? 1
 			: 0;
 	});
-	const nativeImage = (objectId: string, classificationSource = false): SnapshotRetirementImage => {
-		const owner = ownerStatus(database);
+	const nativeImage = (
+		objectId: string,
+		classificationSource = false,
+		db: DatabaseSync = database
+	): SnapshotRetirementImage => {
+		const owner = ownerStatus(db);
 		const restoredOwner = classificationSource ? snapshotQuarantineContract.classificationSourceOwner(owner) : owner;
 		const remaining = new Set(
 			classificationSource
@@ -643,16 +677,16 @@ export function createNodeSnapshotQuarantineStore(
 		// Native image observation includes held inherited debt without granting
 		// a role. The original public mutation barrier remains unchanged.
 		const count = Number(
-			cachedStatement(database, "SELECT count(*) AS n FROM snapshot_scopes_v2 WHERE object_id=?").get(objectId)?.n
+			cachedStatement(db, "SELECT count(*) AS n FROM snapshot_scopes_v2 WHERE object_id=?").get(objectId)?.n
 		);
 		let metadataBytes = Number(
 			cachedStatement(
-				database,
+				db,
 				"SELECT coalesce(sum(length(exact_manifest_bytes)+coalesce(length(CAST(descriptors AS BLOB)),0)+coalesce(length(received_certificate_bytes),0)+length(CAST(object_id AS BLOB))+length(CAST(anchor AS BLOB))+length(CAST(manifest_digest AS BLOB))+length(CAST(incarnation AS BLOB))+length(CAST(state AS BLOB))+length(CAST(retention AS BLOB))+512),0) AS n FROM snapshot_scopes_v2 WHERE object_id=?"
 			).get(objectId)?.n
 		);
 		const chunks = cachedStatement(
-			database,
+			db,
 			"SELECT count(*) AS n,coalesce(sum(length(exact_bytes)),0) AS bytes,max(length(exact_bytes)) AS largest FROM snapshot_chunks_v2 WHERE object_id=?"
 		).get(objectId);
 		const chunkCount = Number(chunks?.n);
@@ -670,7 +704,7 @@ export function createNodeSnapshotQuarantineStore(
 		let imageDigest = snapshotRetirementContract.imageDigest({ objectId, owner: restoredOwner });
 		const scopes: SnapshotRetirementImage["scopes"][number][] = [];
 		const rows = cachedStatement(
-			database,
+			db,
 			"SELECT * FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch,anchor,manifest_digest"
 		).all(objectId);
 		for (const row of rows) {
@@ -680,7 +714,7 @@ export function createNodeSnapshotQuarantineStore(
 				anchor: row.anchor,
 				manifestDigest: row.manifest_digest,
 			});
-			const metadata = readRecoveryMetadata(scope);
+			const metadata = readRecoveryMetadata(scope, undefined, db);
 			if (metadata === undefined) throw failure("poisoned", "snapshot retirement metadata is absent");
 			const prior = classificationSource
 				? owner.classificationIntent!.promoted.find(
@@ -711,7 +745,7 @@ export function createNodeSnapshotQuarantineStore(
 		}
 		if (remaining.size !== 0) throw failure("incomplete", "snapshot inherited source subset is missing");
 		const query = iterationStatement(
-			database,
+			db,
 			"SELECT * FROM snapshot_chunks_v2 WHERE object_id=? ORDER BY epoch,anchor,manifest_digest,chunk_index"
 		);
 		for (const row of iterateSqliteRows(query, objectId)) {
@@ -721,7 +755,7 @@ export function createNodeSnapshotQuarantineStore(
 				anchor: row.anchor,
 				manifestDigest: row.manifest_digest,
 			});
-			const metadata = readRecoveryMetadata(scope);
+			const metadata = readRecoveryMetadata(scope, undefined, db);
 			if (metadata === undefined || !(row.exact_bytes instanceof Uint8Array))
 				throw failure("poisoned", "snapshot retirement chunk is orphaned");
 			const descriptor = {
@@ -802,7 +836,8 @@ export function createNodeSnapshotQuarantineStore(
 		protection: SnapshotRecoveryProtection;
 	}>();
 	const dependencyKey = (scope: SnapshotQuarantineScopeKey): string => JSON.stringify(keyParameters(scope));
-	const lockFilename = (slot: number): string => `${canonicalFilename}.dependency-${slot}.sqlite`;
+	const lockFilename = (slot: number): string =>
+		`${canonicalFilename}.dependency-${slot}.${roomMode ? "lock" : "sqlite"}`;
 	const allocateDependencySlot = (
 		scope: SnapshotQuarantineScopeKey
 	): Readonly<{ slot: number; incarnation: string }> => {
@@ -1175,7 +1210,8 @@ export function createNodeSnapshotQuarantineStore(
 		});
 	const readRecoveryMetadata = (
 		scope: SnapshotQuarantineScopeKey,
-		read?: Readonly<{ declaration: SnapshotQuarantineDeclaration; incarnation?: string }>
+		read?: Readonly<{ declaration: SnapshotQuarantineDeclaration; incarnation?: string }>,
+		db: DatabaseSync = database
 	):
 		| {
 				observation: Extract<SnapshotRecoveryDeclarationLookup, { kind: "present" }>;
@@ -1201,7 +1237,7 @@ export function createNodeSnapshotQuarantineStore(
 		// Scalar predicates prevent native-to-JS copies of corrupt TEXT/BLOB values,
 		// including TEXT whose character length stops at an embedded NUL.
 		const preflight = cachedStatement(
-			database,
+			db,
 			`SELECT (
 		typeof(exact_manifest_bytes)='blob' AND length(exact_manifest_bytes) BETWEEN 1 AND ${limits.maxManifestBytes}
 		AND typeof(state)='text' AND length(CAST(state AS BLOB)) BETWEEN 1 AND 8 AND instr(state,char(0))=0
@@ -1220,7 +1256,7 @@ export function createNodeSnapshotQuarantineStore(
 		// The exact primary key already binds identity. Reuse the captured key;
 		// never materialize another unbounded copy of the persisted objectId.
 		const row = cachedStatement(
-			database,
+			db,
 			`SELECT exact_manifest_bytes,total_bytes,chunk_count,expires_at,state,retention,incarnation,descriptors,received_certificate_bytes ${exact}`
 		).get(...keyParameters(scope));
 		if (row === undefined) throw failure("storage-failed", "snapshot exact row vanished within its transaction");
@@ -2556,5 +2592,581 @@ export function createNodeSnapshotQuarantineStore(
 		openScope,
 		sweepExpired,
 	});
+	if (roomMode) {
+		const roleInventoryOn = (db: DatabaseSync, objectId: string) => {
+			const owner = ownerStatus(db);
+			if (owner.migration !== "ready")
+				throw new RoomRetentionRefusal("RETENTION_STALE", "snapshot:migration");
+			const count = Number(
+				cachedStatement(db, "SELECT count(*) AS count FROM snapshot_scopes_v2 WHERE object_id=? AND retention='recovery'").get(
+					objectId
+				)?.count
+			);
+			if (
+				!Number.isSafeInteger(count) ||
+				count < 0 ||
+				count > snapshotQuarantineContract.defaultRecoveryLimits.maxRecoveryScopes
+			)
+				throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:roles");
+			const rows = cachedStatement(
+				db,
+				`SELECT epoch,anchor,manifest_digest FROM snapshot_scopes_v2 WHERE object_id=? AND retention='recovery' ORDER BY epoch,anchor,manifest_digest LIMIT 5`
+			).all(objectId);
+			if (rows.length !== count) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "snapshot:roles");
+			const scopes = rows.map((row) => {
+				const scope = snapshotQuarantineContract.captureScope({
+					objectId,
+					epoch: Number(row.epoch),
+					anchor: row.anchor,
+					manifestDigest: row.manifest_digest,
+				});
+				const metadata = readRecoveryMetadata(scope, undefined, db);
+				if (
+					metadata === undefined ||
+					metadata.observation.state !== "verified" ||
+					metadata.observation.retention !== "recovery"
+				)
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "snapshot:role-meta");
+				const declaration = metadata.observation.declaration;
+				const chunkCount = Number(
+					cachedStatement(
+						db,
+						"SELECT count(*) AS count FROM snapshot_chunks_v2 WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?"
+					).get(...keyParameters(scope))?.count
+				);
+				if (chunkCount !== declaration.chunks.length)
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "snapshot:chunks");
+				for (const descriptor of declaration.chunks) {
+					const chunk = cachedStatement(
+						db,
+						"SELECT byte_length,chunk_digest,exact_bytes FROM snapshot_chunks_v2 WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?"
+					).get(...keyParameters(scope), descriptor.index);
+					if (
+						chunk === undefined ||
+						chunk.byte_length !== descriptor.byteLength ||
+						chunk.chunk_digest !== descriptor.digest ||
+						!(chunk.exact_bytes instanceof Uint8Array)
+					)
+						throw new RoomRetentionRefusal("RETENTION_CORRUPT", "snapshot:chunk");
+					snapshotQuarantineContract.validateRecoveryChunk(declaration, descriptor, chunk.exact_bytes);
+				}
+				const carrier = snapshotQuarantineContract.captureRecoveryDescriptorCarrier(
+					metadata.carrier,
+					scope,
+					metadata.incarnation
+				);
+				return Object.freeze({
+					scope,
+					incarnation: metadata.incarnation,
+					contentBytes: snapshotQuarantineContract.addRecoveryContentBytes(
+						snapshotQuarantineContract.recoveryContentBytes(
+							declaration.totalBytes,
+							declaration.exactCanonicalManifestBytes.byteLength,
+							metadata.certificateContentBytes
+						),
+						carrier.extraContentBytes
+					),
+					...(carrier.retirement === undefined ? {} : { retirement: carrier.retirement }),
+				});
+			});
+			return Object.freeze({ scopes: Object.freeze(scopes), owner });
+		};
+
+		const acquireInSession = async (
+			roomSession: NodeRoomRetirementSession,
+			input: unknown
+		): Promise<SnapshotRetirementControlRead> => {
+			const objectId = snapshotRetirementContract.captureObject(input);
+			return roomSession.runWrite(async (db) => {
+				const captured = { control: readControl(objectId, db), image: nativeImage(objectId, false, db) };
+				if (captured.image.scopeCount === 0 && captured.control === null)
+					throw failure("incomplete", "snapshot retirement object is not installed");
+				let control = captured.control;
+				if (control === null) {
+					control = {
+						kind: "snapshot-retirement-control-1",
+						objectId,
+						incarnation: randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
+						revision: 0,
+						sequence: 0,
+						active: null,
+						completed: null,
+					};
+					cachedStatement(db, "INSERT INTO snapshot_retirement_controls(object_id,record) VALUES(?,?)").run(
+						objectId,
+						snapshotRetirementContract.encodeControl(control)
+					);
+				}
+				const expected = snapshotRetirementContract.encodeControl(control);
+				return snapshotRetirementContract.createRead(
+					control,
+					captured.image,
+					(next) =>
+						roomSession.runWrite(async (writer) => {
+							const actual = readControl(objectId, writer);
+							if (
+								actual === null ||
+								!sameBytes(snapshotRetirementContract.encodeControl(actual), expected) ||
+								nativeImage(objectId, false, writer).imageDigest !== captured.image.imageDigest
+							)
+								throw failure("stale-scope", "snapshot retirement native image changed");
+							cachedStatement(writer, "UPDATE snapshot_retirement_controls SET record=? WHERE object_id=?").run(
+								snapshotRetirementContract.encodeControl(next),
+								objectId
+							);
+							return next;
+						}),
+					() => Promise.resolve()
+				);
+			});
+		};
+
+		const retentionSection = (
+			authority?: Readonly<{ capability: object; custody: object }>
+		): NodeRoomRetentionSection =>
+			Object.freeze<NodeRoomRetentionSection>({
+				owner: "snapshot" as const,
+				prepare: async ({ session: roomSession, selection, book, context }) => {
+					await Promise.resolve();
+					const db = roomSession.database;
+					const objectId = selection.objectId;
+					const through = selection.throughEpoch;
+					const chosen = selection.snapshot;
+
+					const rawControlRow = cachedStatement(
+						db,
+						"SELECT record FROM snapshot_retirement_controls WHERE object_id=?"
+					).get(objectId) as Record<string, unknown> | undefined;
+					const birth = rawControlRow === undefined;
+					const rawControlBytes =
+						rawControlRow?.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : undefined;
+					const base = birth
+						? RETENTION_ABSENT_BASE
+						: chargeRetentionRow(book, "snapshot", "retirementControls", objectId, rawControlBytes);
+
+					let control: SnapshotRetirementControl;
+					if (birth) {
+						control = {
+							kind: "snapshot-retirement-control-1",
+							objectId,
+							incarnation: randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
+							revision: 0,
+							sequence: 0,
+							active: null,
+							completed: null,
+						};
+					} else {
+						const decoded = readControl(objectId, db);
+						if (decoded === null) return retentionStale("snapshot:control-absent");
+						control = decoded;
+					}
+					if (control.active !== null) retentionStale("snapshot:active");
+
+					const owner = ownerStatus(db);
+					if (owner.migration !== "ready") retentionStale("snapshot:migration");
+					const rawOwnerRow = cachedStatement(db, "SELECT * FROM snapshot_owner_v2 WHERE id=1").get() as Record<
+						string,
+						unknown
+					>;
+					const ownerBefore = chargeRetentionRow(book, "snapshot", "owner", "owner", { ...rawOwnerRow });
+
+					const survivorImage = selection.survivors.snapshotImage;
+					if (chosen.retire.length !== 0 && survivorImage === null) retentionStale("snapshot:survivors-unnamed");
+					if (survivorImage !== null) {
+						let current: string;
+						try {
+							current = nativeImage(objectId, false, db).imageDigest;
+						} catch (error) {
+							if (error instanceof Error && Reflect.get(error, "code") === "poisoned")
+								return retentionStale("snapshot:survivors");
+							throw error;
+						}
+						if (current !== survivorImage) retentionStale("snapshot:survivors");
+					}
+
+					const rawScopeRows = cachedStatement(
+						db,
+						"SELECT * FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch,anchor,manifest_digest LIMIT ?"
+					).all(objectId, snapshotRetirementContract.maxScopes + 1) as Array<Record<string, unknown>>;
+					if (rawScopeRows.length > snapshotRetirementContract.maxScopes)
+						throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:scopes");
+					if (birth && rawScopeRows.length === 0) retentionStale("snapshot:not-installed");
+
+					const rows = rawScopeRows.map((raw) => {
+						const scope = snapshotQuarantineContract.captureScope({
+							objectId: raw.object_id,
+							epoch: Number(raw.epoch),
+							anchor: raw.anchor,
+							manifestDigest: raw.manifest_digest,
+						});
+						const key = [scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest];
+						const plainRaw = {
+							...raw,
+							exact_manifest_bytes:
+								raw.exact_manifest_bytes instanceof Uint8Array
+									? new Uint8Array(raw.exact_manifest_bytes)
+									: raw.exact_manifest_bytes,
+							received_certificate_bytes:
+								raw.received_certificate_bytes instanceof Uint8Array
+									? new Uint8Array(raw.received_certificate_bytes)
+									: raw.received_certificate_bytes,
+						};
+						return {
+							raw: plainRaw,
+							scope,
+							incarnation: String(raw.incarnation),
+							descriptors: raw.descriptors === null ? null : String(raw.descriptors),
+							key,
+							id: JSON.stringify(key),
+							digest: chargeRetentionRow(book, "snapshot", "scopes", key, plainRaw),
+						};
+					});
+
+					const inventory = roleInventoryOn(db, objectId);
+					const named = new Map<string, string>();
+					for (const pair of chosen.retire) {
+						const id = JSON.stringify([pair.scope.objectId, pair.scope.epoch, pair.scope.anchor, pair.scope.manifestDigest]);
+						if (named.has(id) || pair.scope.objectId !== objectId) retentionStale("snapshot:retire-scope");
+						named.set(id, pair.incarnation);
+					}
+					const retired = inventory.scopes.filter((row) =>
+						named.has(JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest]))
+					);
+					if (
+						retired.length !== named.size ||
+						retired.some(
+							(row) =>
+								named.get(JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])) !==
+								row.incarnation
+						)
+					)
+						retentionStale("snapshot:retire-census");
+					const kept = inventory.scopes.filter(
+						(row) => !named.has(JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest]))
+					);
+
+					if (
+						authority !== undefined &&
+						retired.length !== 0 &&
+						![...dependencyGuards].some((guard) =>
+							guard.owns(
+								snapshotQuarantineContract.captureRecoveryRetirementScopes({ scopes: retired.map((row) => row.scope) })
+							)
+						)
+					)
+						retentionStale("snapshot:exclusion");
+
+					const deletes: NodeRoomRetentionDraftDelete[] = [];
+					const rewrites: NodeRoomRetentionDraftRewrite[] = [];
+					let frontier: SnapshotRetirementControl = control;
+					let survivorUpdate: Readonly<{ scope: SnapshotQuarantineScopeKey; descriptorsJson: string }> | undefined;
+					let ownerUpdate: Readonly<{ recoveryScopes: number; recoveryContentBytes: number }> | undefined;
+
+					if (retired.length !== 0) {
+						const turnover = chosen.turnover;
+						if (turnover === null) return retentionStale("snapshot:turnover");
+						const survivorScope = snapshotQuarantineContract.captureScope(turnover.survivorScope);
+						let decision: Parameters<typeof snapshotRetirementContract.turnoverFrontier>[1];
+						if (authority === undefined) {
+							decision = Object.freeze({
+								certificateDigest: turnover.certificateDigest,
+								currentHead: Object.freeze({ ...turnover.currentHead }),
+								survivorScope,
+								...(birth ? {} : { priorRetirementControl: control }),
+							});
+						} else {
+							let consumed: ReturnType<typeof snapshotQuarantineContract.consumeRecoveryRoleRetirementDecision>;
+							try {
+								consumed = snapshotQuarantineContract.consumeRecoveryRoleRetirementDecision(
+									authority.capability,
+									store,
+									authority.custody,
+									kept.map((row) => row.scope)
+								);
+							} catch {
+								return retentionStale("snapshot:authority");
+							}
+							if (
+								consumed.classification !== undefined ||
+								(consumed.priorRetirementControl === undefined) !== birth ||
+								consumed.certificateDigest !== turnover.certificateDigest ||
+								JSON.stringify(consumed.currentHead) !== JSON.stringify(turnover.currentHead) ||
+								JSON.stringify(keyParameters(consumed.survivorScope)) !== JSON.stringify(keyParameters(survivorScope))
+							)
+								return retentionStale("snapshot:authority");
+							decision = consumed;
+						}
+						if (
+							decision === undefined ||
+							decision.currentHead.objectId !== objectId ||
+							decision.currentHead.epoch !== survivorScope.epoch + 1
+						)
+							return retentionStale("snapshot:head");
+						const pairs = retired.map((row) => ({ scope: row.scope, incarnation: row.incarnation }));
+						const next = snapshotRetirementContract.turnoverFrontier(control, decision, pairs);
+						if (next === null) return retentionStale("snapshot:frontier");
+						frontier = next;
+						if (
+							kept.some((row) => !snapshotRetirementContract.allows(frontier, row.scope, row.incarnation)) ||
+							retired.some((row) => snapshotRetirementContract.protected(frontier, row.scope, row.incarnation))
+						)
+							retentionStale("snapshot:frontier-roles");
+
+						const survivor = kept.find(
+							(row) => JSON.stringify(keyParameters(row.scope)) === JSON.stringify(keyParameters(survivorScope))
+						);
+						const survivorRow = rows.find((row) => row.id === JSON.stringify(keyParameters(survivorScope)));
+						if (survivor === undefined || survivorRow === undefined) return retentionStale("snapshot:survivor");
+
+						const parsedDescriptors = survivorRow.descriptors === null ? null : intrinsicJSONParse(survivorRow.descriptors);
+						const update = snapshotQuarantineContract.recoveryRetirementCarrier(
+							decision,
+							{ scope: survivor.scope, incarnation: survivor.incarnation },
+							pairs,
+							parsedDescriptors
+						);
+						const recoveryScopes = owner.recoveryScopes - retired.length;
+						const recoveryContentBytes =
+							owner.recoveryContentBytes -
+							retired.reduce((sum, row) => sum + row.contentBytes, 0) +
+							update.contentByteDelta;
+						if (
+							recoveryScopes < 0 ||
+							!Number.isSafeInteger(recoveryContentBytes) ||
+							recoveryContentBytes < 0 ||
+							recoveryContentBytes > owner.limits.maxRecoveryContentBytes
+						)
+							throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:accounting");
+
+						const nextDescriptorsJson = JSON.stringify(update.carrier);
+						const nextSurvivorRaw = { ...survivorRow.raw, descriptors: nextDescriptorsJson };
+						survivorUpdate = Object.freeze({ scope: survivor.scope, descriptorsJson: nextDescriptorsJson });
+						rewrites.push(
+							Object.freeze({
+								store: "scopes",
+								key: survivorRow.key,
+								before: survivorRow.digest,
+								after: retentionValueDigest("scopes", survivorRow.key, nextSurvivorRaw),
+								value: nextSurvivorRaw,
+							})
+						);
+						const nextOwnerRaw = {
+							...rawOwnerRow,
+							recovery_scopes: recoveryScopes,
+							recovery_content_bytes: recoveryContentBytes,
+						};
+						ownerUpdate = Object.freeze({ recoveryScopes, recoveryContentBytes });
+						rewrites.push(
+							Object.freeze({
+								store: "owner",
+								key: "owner",
+								before: ownerBefore,
+								after: retentionValueDigest("owner", "owner", nextOwnerRaw),
+								value: nextOwnerRaw,
+							})
+						);
+
+						const chunkBound = snapshotQuarantineContract.limits.maxChunks;
+						for (const row of retired) {
+							const scopeRow = rows.find((candidate) => candidate.id === JSON.stringify(keyParameters(row.scope)));
+							if (scopeRow === undefined) return retentionStale("snapshot:retired-row");
+							const chunks = cachedStatement(
+								db,
+								"SELECT * FROM snapshot_chunks_v2 WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? ORDER BY chunk_index LIMIT ?"
+							).all(...keyParameters(row.scope), chunkBound + 1) as Array<Record<string, unknown>>;
+							if (chunks.length > chunkBound) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:chunks");
+							for (const chunk of chunks) {
+								const index = Number(chunk.chunk_index);
+								const key = [...keyParameters(row.scope), index];
+								const plainChunk = {
+									...chunk,
+									exact_bytes: chunk.exact_bytes instanceof Uint8Array ? new Uint8Array(chunk.exact_bytes) : chunk.exact_bytes,
+								};
+								deletes.push(
+									Object.freeze({
+										store: "chunks",
+										key,
+										digest: chargeRetentionRow(book, "snapshot", "chunks", key, plainChunk, false),
+									})
+								);
+							}
+							deletes.push(Object.freeze({ store: "scopes", key: scopeRow.key, digest: scopeRow.digest }));
+						}
+					} else if (chosen.turnover !== null) retentionStale("snapshot:turnover");
+
+					const retiredIds = new Set(retired.map((row) => JSON.stringify(keyParameters(row.scope))));
+					const survivors = rows
+						.filter((row) => !retiredIds.has(row.id))
+						.map((row) => Object.freeze({ scope: row.scope, incarnation: row.incarnation }));
+					context.snapshotSurvivors = Object.freeze(survivors);
+
+					const holes = survivors.filter((row) => row.scope.epoch <= through);
+					if (holes.length > snapshotQuarantineContract.defaultRecoveryLimits.maxRecoveryScopes)
+						throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:holes");
+					const prior = frontier.completed;
+					const holeKey = (pair: Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string }>): string =>
+						JSON.stringify([pair.scope.epoch, pair.scope.anchor, pair.scope.manifestDigest, pair.incarnation]);
+					if (
+						prior !== null &&
+						(through < prior.throughEpoch ||
+							holes.some(
+								(hole) =>
+									hole.scope.epoch <= prior.throughEpoch && !prior.protectedScopes.some((p) => holeKey(p) === holeKey(hole))
+							))
+					)
+						retentionStale("snapshot:advance");
+					if (frontier.revision >= Number.MAX_SAFE_INTEGER - 1 || frontier.sequence === Number.MAX_SAFE_INTEGER)
+						retentionStale("snapshot:revision");
+
+					const turned = frontier;
+					return Object.freeze<NodeRoomRetentionSectionDraft>({
+						owner: "snapshot" as const,
+						base,
+						control: roomRetentionControlDigest(birth ? null : snapshotRetirementContract.encodeControl(control)),
+						through,
+						deletes: Object.freeze(deletes),
+						rewrites: Object.freeze(rewrites),
+						compose: async (labels: RoomRetentionLabels) => {
+							await Promise.resolve();
+							let bytes: Uint8Array;
+							try {
+								const preparation = snapshotRetirementContract.capturePreparation(
+									{
+										decisionDigest: labels.decisionDigest,
+										sourceProofDigest: labels.sourceProofDigest,
+										throughEpoch: through,
+										protectedScopes: holes,
+									},
+									objectId
+								);
+								const prepared: SnapshotRetirementControl = {
+									...turned,
+									revision: turned.revision + 1,
+									sequence: turned.sequence + 1,
+									active: { sequence: turned.sequence + 1, preparation },
+								};
+								bytes = snapshotRetirementContract.encodeControl({
+									...prepared,
+									revision: prepared.revision + 1,
+									active: null,
+									completed: preparation,
+								});
+							} catch {
+								return retentionStale("snapshot:transition");
+							}
+							return Object.freeze({
+								value: bytes,
+								digest: retentionValueDigest("retirementControls", objectId, bytes),
+								control: roomRetentionControlDigest(bytes),
+							});
+						},
+						write: async (target: NodeRoomRetentionTarget, writeBook: RoomRetentionProofBook) => {
+							let borrowed: BorrowedExclusion | undefined;
+							if (retired.length !== 0) {
+								const scopes = snapshotQuarantineContract.captureRecoveryRetirementScopes({
+									scopes: retired.map((row) => row.scope),
+								});
+								const guard = [...dependencyGuards].find((candidate) => candidate.owns(scopes));
+								if (guard === undefined) return retentionStale("snapshot:exclusion");
+								borrowed = guard.borrow();
+							}
+							try {
+								await borrowed?.check();
+								roomSession.authorizer.allowSnapshot = true;
+								try {
+									if (survivorUpdate !== undefined) {
+										writeBook.write({ kind: "rewrite", owner: "snapshot", store: "scopes" });
+										cachedStatement(
+											db,
+											"UPDATE snapshot_scopes_v2 SET descriptors=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?"
+										).run(survivorUpdate.descriptorsJson, ...keyParameters(survivorUpdate.scope));
+									}
+									const delChunk = cachedStatement(
+										db,
+										"DELETE FROM snapshot_chunks_v2 WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?"
+									);
+									const delScope = cachedStatement(
+										db,
+										"DELETE FROM snapshot_scopes_v2 WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?"
+									);
+									for (const row of deletes) {
+										writeBook.write({ kind: "delete", owner: "snapshot", store: row.store });
+										const k = row.key as readonly (string | number)[];
+										if (row.store === "chunks") delChunk.run(k[0]!, k[1]!, k[2]!, k[3]!, k[4]!);
+										else if (row.store === "scopes") delScope.run(k[0]!, k[1]!, k[2]!, k[3]!);
+									}
+									if (ownerUpdate !== undefined) {
+										writeBook.write({ kind: "rewrite", owner: "snapshot", store: "owner" });
+										cachedStatement(
+											db,
+											"UPDATE snapshot_owner_v2 SET recovery_scopes=?,recovery_content_bytes=? WHERE id=1"
+										).run(ownerUpdate.recoveryScopes, ownerUpdate.recoveryContentBytes);
+									}
+									writeBook.write({ kind: "control", owner: "snapshot" });
+									const controlBytes = target.value as Uint8Array;
+									if (birth)
+										cachedStatement(db, "INSERT INTO snapshot_retirement_controls(object_id,record) VALUES(?,?)").run(
+											objectId,
+											controlBytes
+										);
+									else
+										cachedStatement(db, "UPDATE snapshot_retirement_controls SET record=? WHERE object_id=?").run(
+											controlBytes,
+											objectId
+										);
+								} finally {
+									roomSession.authorizer.allowSnapshot = false;
+								}
+								await borrowed?.check();
+							} finally {
+								await borrowed?.release();
+							}
+						},
+					});
+				},
+			});
+
+		roomSnapshotRetirement.set(store, {
+			roomFilename: resolve(primaryFilename),
+			acquire: acquireInSession,
+			section: retentionSection,
+		});
+	}
 	return store;
+}
+
+const roomSnapshotRetirement = new WeakMap<
+	object,
+	Readonly<{
+		roomFilename: string;
+		acquire(session: NodeRoomRetirementSession, input: unknown): Promise<SnapshotRetirementControlRead>;
+		section(authority?: Readonly<{ capability: object; custody: object }>): NodeRoomRetentionSection;
+	}>
+>();
+
+export function createNodeRoomSnapshotQuarantineStore(
+	options: Readonly<{ filename: string }>
+): SnapshotRecoveryStore<SnapshotVerificationReceipt> {
+	return createNodeSnapshotQuarantineStore({ primaryFilename: options.filename, initialization: "reopen" }, undefined, true);
+}
+
+export function acquireNodeRoomSnapshotRetirement(
+	store: unknown,
+	roomFilename: string,
+	session: NodeRoomRetirementSession,
+	input: unknown
+): Promise<SnapshotRetirementControlRead> {
+	const entry = typeof store === "object" && store !== null ? roomSnapshotRetirement.get(store) : undefined;
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	return entry.acquire(session, input);
+}
+
+export function nodeRoomSnapshotRetentionSection(
+	store: unknown,
+	roomFilename: string,
+	authority?: Readonly<{ capability: object; custody: object }>
+): NodeRoomRetentionSection {
+	const entry = typeof store === "object" && store !== null ? roomSnapshotRetirement.get(store) : undefined;
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	return entry.section(authority);
 }

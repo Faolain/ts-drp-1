@@ -17,6 +17,14 @@ import { createSqliteAheDurableStore } from "./index.js";
 import { createNodeDurableIssuanceStore } from "./issuance.js";
 import { openDurableJournalStore } from "./internal/durable-host/host.js";
 import { createNodeDurableLiveJournalStore } from "./live-journal.js";
+import {
+	createNodeRoomAheDurableStore,
+	createNodeRoomDurableIssuanceStore,
+	createNodeRoomLiveJournalStore,
+	createNodeRoomSnapshotQuarantineStore,
+	openNodeRoomRetirement,
+	prepareNodeRoomDatabase,
+} from "./maintenance.js";
 import { acquireNodeDisposableSessionAccount, acquireNodeDisposableSessionSigning, createNodeRoomHeadAuthority, openNodeDisposableSessionRoomHead, resolveNodeDisposableSessionAccount, withNodeRoomGenesisCreation,
 	type NodeDisposableSessionAccountLease, type NodeRoomHeadAuthority } from "./room-head.js";
 import { openNodeSealEvidenceStore } from "./seal-evidence.js";
@@ -24,10 +32,23 @@ import { openNodeSealVoteStore } from "./seal-vote.js";
 import { createNodeSnapshotQuarantineStore } from "./snapshot-transfer.js";
 
 export type NodeV3RoomStoreFamily = "ahe" | "issuance" | "journal" | "snapshots" | "signing";
+export type NodeV3RoomStorageLayout = "legacy-six-store" | "room-database";
 export interface NodeV3RoomStorageHostOptions {
 	readonly directory: string;
 	/** Host acquisition policy, not wire authority or an independent freshness oracle. */
 	initialization(input: Readonly<{ name: string; family: NodeV3RoomStoreFamily }>): "create" | "reopen";
+	/**
+	 * Mechanical storage layout selection. `"legacy-six-store"` (default) preserves the
+	 * 6-file per-owner SQLite layout. `"room-database"` (Slice 14b) co-locates the 5
+	 * room owners in one WAL `synchronous=FULL` SQLite database and exposes
+	 * `openRoomRetirement` + `roomRetention: true`. Refuses fail-closed if legacy files exist.
+	 */
+	readonly storageLayout?: NodeV3RoomStorageLayout;
+	/**
+	 * In `"room-database"` mode, controls whether Slice 14b single-transaction verified-fact
+	 * retention (`roomRetention: true`) is selected (default `true`). Grants no authority.
+	 */
+	readonly roomRetention?: boolean;
 	/** Explicit finite local custody profile. No shipped default or wire authority. */
 	readonly localSessionSlots?: number;
 	readonly localSessionStoreScopes?: number;
@@ -57,6 +78,11 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 	)
 		throw new TypeError("invalid native room host");
 	const root = resolve(directory);
+	const storageLayout: NodeV3RoomStorageLayout = options.storageLayout ?? "legacy-six-store";
+	if (storageLayout !== "legacy-six-store" && storageLayout !== "room-database")
+		throw new TypeError("invalid native storage layout");
+	if (options.roomRetention !== undefined && typeof options.roomRetention !== "boolean")
+		throw new TypeError("invalid native room retention option");
 	const configured = [options.localSessionSlots, options.localSessionStoreScopes, options.localSessionHandles].filter((value) => value !== undefined).length;
 	if (configured !== 0 && configured !== 3)
 		throw new TypeError("LOCAL_SESSION_CAPACITY_PROFILE_REQUIRED");
@@ -67,7 +93,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			throw new Error("LOCAL_SESSIONS_NOT_CONFIGURED");
 		return catalog ??= new LocalSessionCatalog(root, options.localSessionSlots, options.localSessionStoreScopes, options.localSessionHandles, options.localSessionAccount);
 	};
-	const filename = (name: string, family: NodeV3RoomStoreFamily | "room-head"): string => {
+	const filename = (name: string, family: NodeV3RoomStoreFamily | "room-head" | "room-database"): string => {
 		if (typeof name !== "string" || !name || name.includes("\0") || Buffer.byteLength(name) > ROOM_HEAD_IMAGE_LIMITS.maxBytes) throw new TypeError("invalid local storage identity");
 		// A filesystem address only: this digest authenticates neither a room nor a peer.
 		const key = createHash("sha256")
@@ -82,27 +108,77 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			throw new TypeError("invalid native acquisition policy");
 		return { filename: selectedFilename, initialization };
 	};
-	const ordinaryHost = Object.freeze({
-		openAhe: async (name: string) => createSqliteAheDurableStore(storeOptions(name, "ahe")),
-		openIssuance: async (name: string) => {
-			const { filename: primaryFilename, initialization } = storeOptions(name, "issuance");
-			return createNodeDurableIssuanceStore({ primaryFilename, initialization });
-		},
-		// Durability E (row 200): the journal lives in the durable worker, so its FULL commits (and
-		// their fsyncs) never block this thread; an append still resolves only once durable.
-		openJournal: async (name: string) => {
-			const { filename: primaryFilename, initialization } = storeOptions(name, "journal");
-			return openDurableJournalStore<ReturnType<typeof createNodeDurableLiveJournalStore>>({ primaryFilename, initialization });
-		},
-		openSnapshots: async (name: string) => {
-			const { filename: primaryFilename, initialization } = storeOptions(name, "snapshots");
-			return createNodeSnapshotQuarantineStore({ primaryFilename, initialization });
-		},
-		openSealVote: async (name: string) => openNodeSealVoteStore(storeOptions(name, "signing")),
-		openSealEvidence: async (name: string) => openNodeSealEvidenceStore(storeOptions(name, "signing")),
-		openRoomHead: async (name: string, initialization: RoomHeadInitialization) =>
-			createNodeRoomHeadAuthority({ filename: filename(name, "room-head"), initialization }),
-	});
+	const aheRoomName = (name: string): string => {
+		if (typeof name !== "string" || !name || name.includes("\0") || Buffer.byteLength(name) > ROOM_HEAD_IMAGE_LIMITS.maxBytes)
+			throw new TypeError("invalid local storage identity");
+		return name.endsWith("--ahe") && name.length > 5 ? name.slice(0, -5) : name;
+	};
+	const roomFilename = (room: string): string => filename(room, "room-database");
+	const legacyFilesForRoom = (room: string): readonly string[] => [
+		filename(`${room}--ahe`, "ahe"),
+		filename(room, "ahe"),
+		`${filename(room, "issuance")}.drp-issuance-v1.sqlite`,
+		`${filename(room, "journal")}.drp-live-journal-v1.sqlite`,
+		`${filename(room, "snapshots")}.drp-snapshot-quarantine-v1.sqlite`,
+		filename(room, "signing"),
+	];
+	const prepareRoom = (room: string, name: string, family: NodeV3RoomStoreFamily): string => {
+		const initialization = selectInitialization(Object.freeze({ name, family }));
+		if (initialization !== "create" && initialization !== "reopen")
+			throw new TypeError("invalid native acquisition policy");
+		const selectedFilename = roomFilename(room);
+		prepareNodeRoomDatabase({
+			filename: selectedFilename,
+			initialization,
+			legacyFiles: legacyFilesForRoom(room),
+		});
+		return selectedFilename;
+	};
+	const ordinaryHost =
+		storageLayout === "room-database"
+			? Object.freeze({
+					openAhe: async (name: string) =>
+						createNodeRoomAheDurableStore({ filename: prepareRoom(aheRoomName(name), name, "ahe") }),
+					openIssuance: async (name: string) =>
+						createNodeRoomDurableIssuanceStore({ filename: prepareRoom(name, name, "issuance") }),
+					openJournal: async (name: string) =>
+						createNodeRoomLiveJournalStore({ filename: prepareRoom(name, name, "journal") }),
+					openSnapshots: async (name: string) =>
+						createNodeRoomSnapshotQuarantineStore({ filename: prepareRoom(name, name, "snapshots") }),
+					openSealVote: async (name: string) =>
+						openNodeSealVoteStore({ filename: prepareRoom(name, name, "signing"), initialization: "reopen" }, undefined, true),
+					openSealEvidence: async (name: string) =>
+						openNodeSealEvidenceStore(
+							{ filename: prepareRoom(name, name, "signing"), initialization: "reopen" },
+							undefined,
+							true
+						),
+					openRoomRetirement: async (name: string) => openNodeRoomRetirement({ filename: roomFilename(name) }),
+					...(options.roomRetention !== false ? { roomRetention: true as const } : {}),
+					openRoomHead: async (name: string, initialization: RoomHeadInitialization) =>
+						createNodeRoomHeadAuthority({ filename: filename(name, "room-head"), initialization }),
+				})
+			: Object.freeze({
+					openAhe: async (name: string) => createSqliteAheDurableStore(storeOptions(name, "ahe")),
+					openIssuance: async (name: string) => {
+						const { filename: primaryFilename, initialization } = storeOptions(name, "issuance");
+						return createNodeDurableIssuanceStore({ primaryFilename, initialization });
+					},
+					// Durability E (row 200): the journal lives in the durable worker, so its FULL commits (and
+					// their fsyncs) never block this thread; an append still resolves only once durable.
+					openJournal: async (name: string) => {
+						const { filename: primaryFilename, initialization } = storeOptions(name, "journal");
+						return openDurableJournalStore<ReturnType<typeof createNodeDurableLiveJournalStore>>({ primaryFilename, initialization });
+					},
+					openSnapshots: async (name: string) => {
+						const { filename: primaryFilename, initialization } = storeOptions(name, "snapshots");
+						return createNodeSnapshotQuarantineStore({ primaryFilename, initialization });
+					},
+					openSealVote: async (name: string) => openNodeSealVoteStore(storeOptions(name, "signing")),
+					openSealEvidence: async (name: string) => openNodeSealEvidenceStore(storeOptions(name, "signing")),
+					openRoomHead: async (name: string, initialization: RoomHeadInitialization) =>
+						createNodeRoomHeadAuthority({ filename: filename(name, "room-head"), initialization }),
+				});
 	const resumeTerminalCleanup = async (selector: LocalSessionSelector): Promise<void> => {
 		const selected = localCatalog(), captured = selected.capture(selector);
 		if (options.localSessionAccount === undefined) { selected.cleanup(captured); return; }
