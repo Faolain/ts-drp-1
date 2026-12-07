@@ -16885,6 +16885,137 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/multisigner-live-failover.qnt",
+			"modules": [
+				{
+					"main": "multisignerLiveFailover",
+					"step": "step",
+					"tests": [
+						"soundNormalMultiEpochTest",
+						"soundLeaderCrashFailoverAndCatchupTest",
+						"soundByzantineEquivocationContainedTest",
+						"subQuorumQcViolatesTest",
+						"skipLockOnViewChangeViolatesTest",
+						"allowEquivocatingVoteViolatesTest",
+						"installWithoutCommitQcViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedNormalMultiEpochSeal",
+								"reachedLeaderCrashFailover",
+								"reachedCrashedLeaderCatchup",
+								"reachedByzantineEquivocationContained"
+							],
+							"samples": 1000,
+							"maxSteps": 32,
+							"claim": "row 402: Phase 5 live multi-signer BFT sealing (N=4, q=3, f=1), leader crash failover with view-change pacemaker, QC uniqueness, and crashed-leader catch-up"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSubQuorumQc",
+							"invariants": [
+								"lockRespectsCommitQc"
+							],
+							"samples": 1000,
+							"maxSteps": 28
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipLockOnViewChange",
+							"invariants": [
+								"lockRespectsCommitQc"
+							],
+							"samples": 1000,
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAllowEquivocatingVote",
+							"invariants": [
+								"noConflictingPrepareQc"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepInstallWithoutCommitQc",
+							"invariants": [
+								"epochChainVerifiedAndConvergent"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSubQuorumQc",
+							"invariants": [
+								"lockRespectsCommitQc"
+							],
+							"maxSteps": 14,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipLockOnViewChange",
+							"invariants": [
+								"lockRespectsCommitQc"
+							],
+							"maxSteps": 10,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepAllowEquivocatingVote",
+							"invariants": [
+								"noConflictingPrepareQc"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepInstallWithoutCommitQc",
+							"invariants": [
+								"epochChainVerifiedAndConvergent"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
