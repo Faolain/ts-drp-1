@@ -369,6 +369,14 @@ const config = tsLintConfig(
 		rules: {
 			"jsdoc/check-tag-names": "off",
 		},
+	},
+	{
+		files: ["examples/threejs-arena/**/*.{ts,tsx,mts,js,mjs}"],
+		languageOptions: {
+			parserOptions: {
+				project: "./examples/threejs-arena/tsconfig.json",
+			},
+		},
 	}
 );
 

@@ -8,6 +8,7 @@
 		"**/doc",
 		"**/bundle",
 		"**/coverage",
+		"examples/threejs-arena",
 		"packages/protocol-v2/conformance/ahe-reference"
 	]
 }
