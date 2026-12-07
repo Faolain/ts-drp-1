@@ -3242,6 +3242,9 @@ function createSnapshotStoreOver(
 					}
 					const chunkStore = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks"));
 					const scopeStore = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"));
+					if (row.state !== "open" && row.state !== "verified") {
+						throw failure("poisoned", "snapshot quarantine state is invalid");
+					}
 					if (row.state === "open") {
 						for (const { descriptor, bytes } of exactChunks) {
 							const existing = (await requestResult(
@@ -3267,23 +3270,45 @@ function createSnapshotStoreOver(
 								index: descriptor.index,
 							} satisfies ChunkRow);
 						}
-						let completion;
-						try {
-							completion = consumeSnapshotVerificationReceipt({
-								expectedScope: declaration.scope,
-								quarantine: memoryQuarantine,
-								receipt,
-							});
-						} catch (error) {
-							throw failure("receipt-invalid", "snapshot verification receipt is invalid", error);
+					}
+					const status = await statusOf(transaction, declaration, row);
+					const count = await requestResult(chunkStore.count(chunkRange(declaration.scope)));
+					if (status.missingIndices.length !== 0 || count !== declaration.chunks.length) {
+						throw failure("incomplete", "snapshot quarantine is incomplete");
+					}
+					if (row.state === "verified") {
+						for (const { descriptor, bytes } of exactChunks) {
+							const existing = (await requestResult(
+								chunkStore.get(chunkKey(declaration.scope, descriptor.index))
+							)) as ChunkRow | undefined;
+							if (
+								existing === undefined ||
+								existing.digest !== descriptor.digest ||
+								existing.byteLength !== descriptor.byteLength ||
+								!sameBytes(existing.exactBytes, bytes)
+							) {
+								throw failure("poisoned", "verified snapshot quarantine chunk is missing or corrupted");
+							}
 						}
-						if (
-							completion.chunkCount !== declaration.chunks.length ||
-							completion.exactByteLength !== declaration.totalBytes ||
-							completion.manifestDigest !== declaration.scope.manifestDigest
-						) {
-							throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
-						}
+					}
+					let completion;
+					try {
+						completion = consumeSnapshotVerificationReceipt({
+							expectedScope: declaration.scope,
+							quarantine: memoryQuarantine,
+							receipt,
+						});
+					} catch (error) {
+						throw failure("receipt-invalid", "snapshot verification receipt is invalid", error);
+					}
+					if (
+						completion.chunkCount !== declaration.chunks.length ||
+						completion.exactByteLength !== declaration.totalBytes ||
+						completion.manifestDigest !== declaration.scope.manifestDigest
+					) {
+						throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
+					}
+					if (row.state === "open") {
 						scopeStore.put({
 							...row,
 							state: "verified",

@@ -182,6 +182,13 @@ export async function openInternalSealVoteStore(input: OpenInternalSealVoteStore
 /** Builds only mechanical storage methods over the original private backend. */
 export function createInternalSealVoteStore(backend: SigningBackend, input: OpenInternalSealVoteStoreInput, sharedDependencies = false): InternalSealVoteStore {
 	const {database: opened, incarnation, participant} = backend;
+	const settleAborted = async (transaction: IDBTransaction, completion: Promise<void>): Promise<void> => {
+		abort(transaction);
+		await completion.then(
+			() => undefined,
+			() => undefined
+		);
+	};
 
 	const advanceRetirementFloor = async (value: AdvanceSigningFrontierInput): Promise<AdvanceSigningFrontierResult> => {
 		if (!plainRecord(value)) return Object.freeze({ ok: false, reason: "MALFORMED_INPUT" });
@@ -408,36 +415,30 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			requestResult(transaction.objectStore(PHASE_5C_VOTE_SLOTS_STORE).get(key)),
 		]);
 		if (metaResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw metaResult.reason;
 		}
 		const metaRow = metaResult.value;
 		if (!plainRecord(metaRow) || metaRow.value !== raw.expectedIncarnation) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
 		}
 		if (floorResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw floorResult.reason;
 		}
 		if (refusalResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw refusalResult.reason;
 		}
 		const retiredBeforeRound = floorResult.value;
 		const refusal = refusalResult.value;
 		if (refusal !== undefined || raw.round < retiredBeforeRound) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED", writes: 0 });
 		}
 		if (stateResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw stateResult.reason;
 		}
 		const existingState = stateResult.value;
@@ -448,8 +449,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			currentRevision === Number.MAX_SAFE_INTEGER ||
 			currentRevision !== raw.expectedRevision
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
 		}
 		if (
@@ -460,8 +460,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				!safeNonnegative(existingState.enteredRound) ||
 				raw.round < existingState.enteredRound)
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
 		}
 		const existingLockedValue =
@@ -504,8 +503,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
 		}
 		if (occupiedResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw occupiedResult.reason;
 		}
 		const occupied = occupiedResult.value;
@@ -648,36 +646,30 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			requestResult(outboxStore.get(outboxKey)),
 		]);
 		if (metaResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw metaResult.reason;
 		}
 		const metaRow = metaResult.value;
 		if (!plainRecord(metaRow) || metaRow.value !== raw.expectedIncarnation) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
 		}
 		if (floorResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw floorResult.reason;
 		}
 		if (refusalResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw refusalResult.reason;
 		}
 		const floor = floorResult.value;
 		const refusal = refusalResult.value;
 		if (refusal !== undefined || (raw.round as number) < floor) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
 		}
 		if (stateResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw stateResult.reason;
 		}
 		const storedState = stateResult.value;
@@ -727,8 +719,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			// An absent/unmatched carrier remains pending; duplicate QC retries may
 			// complete this exact receipt without changing the signer revision.
 			if (pendingResult.status === "rejected") {
-				abort(transaction);
-				await settleAbort(transaction);
+				await settleAborted(transaction, completion);
 				throw pendingResult.reason;
 			}
 			const pending = pendingResult.value;
@@ -1221,23 +1212,19 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				requestResult(evidenceStore.get(stateKey)),
 			]);
 		if (metaResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw metaResult.reason;
 		}
 		if (!plainRecord(metaResult.value) || metaResult.value.value !== raw.expectedIncarnation) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
 		}
 		if (floorResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw floorResult.reason;
 		}
 		if (refusalResult.status === "rejected") {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			throw refusalResult.reason;
 		}
 		const retiredBeforeRound = floorResult.value;
@@ -1248,8 +1235,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			raw.round < retiredBeforeRound ||
 			(retiredBeforeRound > 0 && (evRound === undefined || evRound < retiredBeforeRound))
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({
 				ok: false as const,
 				reason: refusal ?? (evRound === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
@@ -1262,8 +1248,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			commitSlotResult.status === "rejected" ||
 			evidenceResult.status === "rejected"
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			const cause =
 				stateResult.status === "rejected"
 					? stateResult.reason
@@ -1406,11 +1391,19 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			round: raw.round,
 			valueDigest: raw.valueDigest,
 		});
+		const prepareAdvances =
+			existingHighestPrepare === null ||
+			!safeNonnegative(existingHighestPrepare.round) ||
+			existingHighestPrepare.round < raw.round ||
+			(existingHighestPrepare.round === raw.round &&
+				typeof existingHighestPrepare.digest === "string" &&
+				raw.prepareQcDigest < existingHighestPrepare.digest);
+		const selectedPrepareQc = prepareAdvances ? prepareExactQc : existingHighestPrepare;
 		const enteredRound = Math.max(
 			plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
 			raw.round
 		);
-		const finalRevision = currentRevision + 4;
+		const finalRevision = currentRevision + (prepareAdvances ? 4 : 3);
 		const finalStateRow = {
 			retiredBeforeRound,
 			anchor: raw.anchor,
@@ -1422,12 +1415,12 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			durablePrepareQcCount:
 				(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
 					? existingState.durablePrepareQcCount
-					: 0) + 1,
+					: 0) + (prepareAdvances ? 1 : 0),
 			enteredRound,
 			epoch: raw.epoch,
 			finalizedCommitQC: commitExactQc,
 			finalizedValueDigest: raw.valueDigest,
-			highestPrepareQC: prepareExactQc,
+			highestPrepareQC: selectedPrepareQc,
 			lockRound: raw.round,
 			lockedValueDigest: raw.valueDigest,
 			objectId: raw.objectId,

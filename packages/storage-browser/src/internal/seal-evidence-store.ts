@@ -101,6 +101,18 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 			throw new Error("strict IndexedDB durability is unavailable");
 		}
 		const completion = transactionComplete(transaction);
+		const abortAndSettle = async (): Promise<void> => {
+			try {
+				transaction.abort();
+			} catch {
+				/* Transaction may already have been aborted by readSigningFrontier. */
+			}
+			try {
+				await completion;
+			} catch {
+				/* Preserve the primary failure or typed refusal after native abort. */
+			}
+		};
 		const store = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
 		const key: [string, number, string] = [identity.objectId, identity.epoch, identity.signerId];
 		const [floorResult, refusalResult, rawResult] = await Promise.allSettled([
@@ -109,41 +121,21 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 			requestResult(store.get(key)),
 		]);
 		if (floorResult.status === "rejected") {
-			transaction.abort();
-			try {
-				await completion;
-			} catch {
-				/* Preserve the primary frontier failure after native abort. */
-			}
+			await abortAndSettle();
 			throw floorResult.reason;
 		}
 		if (refusalResult.status === "rejected") {
-			transaction.abort();
-			try {
-				await completion;
-			} catch {
-				/* Preserve the primary retirement failure after native abort. */
-			}
+			await abortAndSettle();
 			throw refusalResult.reason;
 		}
 		const floor = floorResult.value;
 		const refusal = refusalResult.value;
 		if (refusal !== undefined || identity.round < floor) {
-			transaction.abort();
-			try {
-				await completion;
-			} catch {
-				/* Typed refusal only after native abort. */
-			}
+			await abortAndSettle();
 			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
 		}
 		if (rawResult.status === "rejected") {
-			transaction.abort();
-			try {
-				await completion;
-			} catch {
-				/* Preserve the primary read failure after native abort. */
-			}
+			await abortAndSettle();
 			throw rawResult.reason;
 		}
 		const raw = rawResult.value;
@@ -209,6 +201,18 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 				throw new Error("strict IndexedDB durability is unavailable");
 			}
 			const completion = transactionComplete(transaction);
+			const abortAndSettle = async (): Promise<void> => {
+				try {
+					transaction.abort();
+				} catch {
+					/* Transaction may already have been aborted by readSigningFrontier. */
+				}
+				try {
+					await completion;
+				} catch {
+					/* Preserve the primary failure or typed refusal after native abort. */
+				}
+			};
 			const round = recordQcRound(copied);
 			const store = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
 			const key: [string, number, string] = [copied.objectId, copied.epoch, copied.signerId];
@@ -218,44 +222,24 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 				requestResult(store.get(key)),
 			]);
 			if (floorResult.status === "rejected") {
-				transaction.abort();
-				try {
-					await completion;
-				} catch {
-					/* Preserve the primary frontier failure after native abort. */
-				}
+				await abortAndSettle();
 				throw floorResult.reason;
 			}
 			if (refusalResult.status === "rejected") {
-				transaction.abort();
-				try {
-					await completion;
-				} catch {
-					/* Preserve the primary retirement failure after native abort. */
-				}
+				await abortAndSettle();
 				throw refusalResult.reason;
 			}
 			const floor = floorResult.value;
 			const refusal = refusalResult.value;
 			if (refusal !== undefined || (floor > 0 && (round === undefined || round < floor))) {
-				transaction.abort();
-				try {
-					await completion;
-				} catch {
-					/* Typed refusal only after native abort. */
-				}
+				await abortAndSettle();
 				return Object.freeze({
 					ok: false as const,
 					reason: refusal ?? (round === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
 				});
 			}
 			if (rawResult.status === "rejected") {
-				transaction.abort();
-				try {
-					await completion;
-				} catch {
-					/* Preserve the primary read failure after native abort. */
-				}
+				await abortAndSettle();
 				throw rawResult.reason;
 			}
 			const existing = copiedRecord(rawResult.value);

@@ -509,6 +509,30 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		});
 		expect(finalizedConflict).toEqual({ ok: false, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
 
+		// Stale incarnation returns STORAGE_LOSS promptly without hanging on aborted frontier checks.
+		const staleIncarnation = await voteStore.commitSoloSealBatch!({
+			anchor,
+			epoch: 2,
+			expectedIncarnation: "stale-incarnation-value",
+			expectedRevision: 0,
+			objectId,
+			proposalHash,
+			quorum: 1,
+			round: 0,
+			signerId,
+			signers: [signerId],
+			valueDigest,
+			prepareVoteCarrier: { exactCanonicalPreimageBytes: prepPreimage, signature: sig },
+			prepareQcDigest,
+			prepareQcBytes,
+			commitVoteCarrier: { exactCanonicalPreimageBytes: commitPreimage, signature: sig },
+			commitQcDigest,
+			commitQcBytes,
+			evidenceRecord: { ...evidenceRecord, epoch: 2 },
+			expectedEvidencePhase: null,
+		});
+		expect(staleIncarnation).toEqual({ ok: false, reason: "STORAGE_LOSS", writes: 0 });
+
 		// Multi-signer requests are rejected fail-closed with zero writes.
 		counter.reset();
 		const bad = await voteStore.commitSoloSealBatch!({
