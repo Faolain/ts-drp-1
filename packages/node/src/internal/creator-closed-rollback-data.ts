@@ -4589,6 +4589,9 @@ interface CreatorOrdinaryIssuanceSourceFacts {
 	/** Only the cold owner's complete journal OBS encoding, after all annotation
 	 * promotions. Never an old proof allowance or permission to omit raw leaves. */
 	readonly replaceableJournalObservation?: Readonly<{identity: object; scope: LiveJournalScope; bytes: Uint8Array}>;
+	/** Only the cold owner's complete nativeIssuance OBS encoding, after all annotation
+	 * promotions; every new read lifetime unconditionally charges fresh nativeIssuance. */
+	readonly replaceableIssuanceObservation?: Readonly<{identity: object; scope: LiveJournalScope; bytes: Uint8Array}>;
 	/** Original cold runtime observation only. Its classifiers were consumed by
 	 * this nominal source; a later ordinary proof must independently establish
 	 * every current runtime/native field before omitting this old encoding. */
@@ -4740,9 +4743,10 @@ function creatorOrdinaryPreparedJournalCurrent(seed: CreatorOrdinaryPreparedJour
 interface CreatorOrdinaryFinishingMaterialIndex {
 	project(retiredSnapshotScopes?: readonly SnapshotQuarantineScopeKey[], freshNativeRefs?: readonly GenerationRef[]):
 		Readonly<{whole: number; protected: number}>;
-	projectAdmission(obsoleteJournalObservation?: Uint8Array, replacedRuntimeCensusObservation?: Uint8Array): Readonly<{whole: number; protected: number}>;
+	projectAdmission(obsoleteJournalObservation?: Uint8Array, replacedRuntimeCensusObservation?: Uint8Array,
+		obsoleteIssuanceObservation?: Uint8Array): Readonly<{whole: number; protected: number}>;
 	projectCurrentProtected(accounting: CreatorClosedRollbackProofAccounting, obsoleteJournalObservation?: Uint8Array,
-		replacedRuntimeCensusObservation?: Uint8Array): Readonly<{whole: number; protected: number}>;
+		replacedRuntimeCensusObservation?: Uint8Array, obsoleteIssuanceObservation?: Uint8Array): Readonly<{whole: number; protected: number}>;
 	appendAccepted(exactRaw: readonly Uint8Array[]): CreatorOrdinaryFinishingMaterialIndex;
 }
 function createCreatorOrdinaryFinishingMaterialIndex(material: readonly Uint8Array[], uses: readonly CreatorProofMaterialUse[]):
@@ -4752,21 +4756,23 @@ function createCreatorOrdinaryFinishingMaterialIndex(material: readonly Uint8Arr
 	const create = (rows: readonly (CreatorProofMaterialUse & Readonly<{bytes: Uint8Array}>)[]): CreatorOrdinaryFinishingMaterialIndex => Object.freeze({
 		project: (retired: readonly SnapshotQuarantineScopeKey[] = [], refs?: readonly GenerationRef[]) =>
 			projectCreatorProofMaterialByteLengths(rows, 0, [], retired, refs),
-		projectAdmission: (obsolete?: Uint8Array, census?: Uint8Array) => projectCreatorProofMaterialByteLengths(rows.filter(row =>
+		projectAdmission: (obsolete?: Uint8Array, census?: Uint8Array, issuance?: Uint8Array) => projectCreatorProofMaterialByteLengths(rows.filter(row =>
 			row.protected || row.nativeReaderRefs.length !== 0 || row.snapshotScopes.length !== 0 ||
 			(obsolete === undefined || compareBytes(row.bytes, obsolete) !== 0) &&
-			(census === undefined || compareBytes(row.bytes, census) !== 0)), 0, []),
-		projectCurrentProtected: (accounting: CreatorClosedRollbackProofAccounting, obsolete?: Uint8Array, census?: Uint8Array) => {
+			(census === undefined || compareBytes(row.bytes, census) !== 0) &&
+			(issuance === undefined || compareBytes(row.bytes, issuance) !== 0)), 0, []),
+		projectCurrentProtected: (accounting: CreatorClosedRollbackProofAccounting, obsolete?: Uint8Array, census?: Uint8Array, issuance?: Uint8Array) => {
 			const owner = proofMaterialOwners.get(accounting);
 			if (owner === undefined) throw new TypeError("ordinary finishing material owner unavailable");
 			// This provisional union is not an accepted-effect update. Borrow only
 			// THIS book's protected bytes synchronously and return numeric totals.
 			// A current raw alias re-adds/promotes even an excluded source OBS;
 			// every original native/snapshot use prevents exclusion independently.
-			return owner.projectProtectedUnion(obsolete === undefined && census === undefined ? rows : rows.filter(row =>
+			return owner.projectProtectedUnion(obsolete === undefined && census === undefined && issuance === undefined ? rows : rows.filter(row =>
 				row.protected || row.nativeReaderRefs.length !== 0 || row.snapshotScopes.length !== 0 ||
 				(obsolete === undefined || compareBytes(row.bytes, obsolete) !== 0) &&
-				(census === undefined || compareBytes(row.bytes, census) !== 0)));
+				(census === undefined || compareBytes(row.bytes, census) !== 0) &&
+				(issuance === undefined || compareBytes(row.bytes, issuance) !== 0)));
 		},
 		appendAccepted: (raw: readonly Uint8Array[]) => {
 			// Only the SAME accepted-effect owner calls this, with actual raw
@@ -6083,6 +6089,11 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 	const replaceableJournalObservation = replaceableJournalBytes === undefined ? undefined : Object.freeze({identity,
 		scope: Object.freeze({objectId: forward.currentTrust.objectId, epoch: forward.currentTrust.currentEpoch,
 			anchorDigest: forward.currentTrust.currentAnchorDigest}), bytes: replaceableJournalBytes});
+	const replaceableIssuanceBytes = proofMaterialOwners.get(frame.accounting)?.captureObservationOnlyMaterial(
+		closedWarmSourceBytes(native));
+	const replaceableIssuanceObservation = replaceableIssuanceBytes === undefined ? undefined : Object.freeze({identity,
+		scope: Object.freeze({objectId: forward.currentTrust.objectId, epoch: forward.currentTrust.currentEpoch,
+			anchorDigest: forward.currentTrust.currentAnchorDigest}), bytes: replaceableIssuanceBytes});
 	const anchorPreimages: {scope: LiveJournalScope; bytes: Uint8Array}[] = [];
 	for (const dependency of observation!.dependencies) {
 		const original = dependencies.get(dependency);
@@ -6262,6 +6273,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 		pinnedGenesisBytes: frame.input.exactCanonicalPinnedGenesisTrustStateRecordBytes.slice(),
 		catalogDigest: frame.input.capturedCatalog.catalogDigest, knownMaterial, knownProtectedMaterial, knownMaterialUses,
 		...(replaceableJournalObservation === undefined ? {} : {replaceableJournalObservation}),
+		...(replaceableIssuanceObservation === undefined ? {} : {replaceableIssuanceObservation}),
 		...(runtimeCensusObservation === undefined ? {} : {runtimeCensusObservation}),
 		applicationJournalRows,
 		sourceLinkedApplicationEffects,
@@ -6367,7 +6379,9 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			// enrollment. Decode only its private DATA; it is not native custody.
 			snapshotInventory: decodeCanonical(seed.inventoryBytes)})[0]);
 		const replaceableJournalBytes = owner.captureObservationOnlyMaterial(journalObservation);
-		const {capacity: _oldCapacity, replaceableJournalObservation: _oldJournalObservation, adoptionFencePostimage: _joinedFencePostimage,
+		const replaceableIssuanceBytes = owner.captureObservationOnlyMaterial(closedWarmSourceBytes(capture.nativeIssuance));
+		const {capacity: _oldCapacity, replaceableJournalObservation: _oldJournalObservation,
+			replaceableIssuanceObservation: _oldIssuanceObservation, adoptionFencePostimage: _joinedFencePostimage,
 			runtimeCensusObservation: oldRuntimeObservation, ...unchanged} = seed;
 		const detach = <T>(value: T): T => decodeCanonical(closedWarmSourceBytes(value)) as T;
 		const sourceFacts: CreatorOrdinaryIssuanceSourceFacts = Object.freeze({...unchanged,
@@ -6377,6 +6391,9 @@ export async function prepareCreatorOrdinaryIssuanceProofSourceReadiness(
 			...(replaceableJournalBytes === undefined ? {} : {replaceableJournalObservation: Object.freeze({identity: seed.identity,
 				scope: Object.freeze({objectId: currentTrust.objectId, epoch: currentTrust.currentEpoch,
 					anchorDigest: currentTrust.currentAnchorDigest}), bytes: replaceableJournalBytes})}),
+			...(replaceableIssuanceBytes === undefined ? {} : {replaceableIssuanceObservation: Object.freeze({identity: seed.identity,
+				scope: Object.freeze({objectId: currentTrust.objectId, epoch: currentTrust.currentEpoch,
+					anchorDigest: currentTrust.currentAnchorDigest}), bytes: replaceableIssuanceBytes})}),
 			// Do not retain a replacement annotation for an OBS encoding that this
 			// NEW book lawfully replaced. Every actually retained alias keeps its
 			// original metadata and COMPLETE use vector above.
@@ -6949,6 +6966,7 @@ interface CreatorKnownMaterialPlan {
 	readonly byLength: ReadonlyMap<number, readonly number[]>;
 	readonly census: readonly boolean[];
 	readonly replaceable: readonly boolean[];
+	readonly replaceableIssuance: readonly boolean[];
 }
 const knownMaterialPlans = new WeakMap<CreatorOrdinaryIssuanceSourceFacts, CreatorKnownMaterialPlan>();
 /**
@@ -6994,7 +7012,8 @@ function creatorKnownMaterialPlan(seed: CreatorOrdinaryIssuanceSourceFacts): Cre
 		same(bytes, observation) && observationOnly(index) && !seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0));
 	const plan = Object.freeze({carriers, firstEqual: Object.freeze(firstEqual), blobEqual: Object.freeze(blobEqual),
 		blobClass: Object.freeze(blobClass), byLength, census: Object.freeze(replacedBy(seed.runtimeCensusObservation?.bytes)),
-		replaceable: Object.freeze(replacedBy(seed.replaceableJournalObservation?.bytes))});
+		replaceable: Object.freeze(replacedBy(seed.replaceableJournalObservation?.bytes)),
+		replaceableIssuance: Object.freeze(replacedBy(seed.replaceableIssuanceObservation?.bytes))});
 	knownMaterialPlans.set(seed, plan);
 	knownMaterialWork.plans++;
 	return plan;
@@ -7016,7 +7035,7 @@ function creatorKnownMaterialPlan(seed: CreatorOrdinaryIssuanceSourceFacts): Cre
  * @returns The steps and the deferred census encoding, or undefined when the plan and uses are not parallel.
  */
 function creatorKnownMaterialSteps(plan: CreatorKnownMaterialPlan, uses: readonly CreatorProofMaterialUse[], matched: readonly number[],
-	control: Uint8Array | null, controlEntry: number, censusLive: boolean, replaceableLive: boolean
+	control: Uint8Array | null, controlEntry: number, censusLive: boolean, replaceableLive: boolean, replaceableIssuanceLive = false
 ): Readonly<{steps: readonly CreatorCarriedChargeStep[]; deferred?: Uint8Array}> | undefined {
 	if (uses.length !== plan.carriers.length) return undefined;
 	const readerOfClass = new Map<number, number>();
@@ -7032,6 +7051,7 @@ function creatorKnownMaterialSteps(plan: CreatorKnownMaterialPlan, uses: readonl
 	for (const [index, bytes] of plan.carriers.entries()) {
 		if (censusLive && plan.census[index]) { deferred = bytes; continue; }
 		if (replaceableLive && plan.replaceable[index]) continue;
+		if (replaceableIssuanceLive && plan.replaceableIssuance[index]) continue;
 		const first = plan.firstEqual[index] ?? -1, blobIndex = plan.blobEqual[index] ?? -1, use = uses[index];
 		if (use === undefined) return undefined;
 		const group = first === -1 ? index : first;
@@ -7299,7 +7319,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			let deferredRuntimeCensusObservation: Uint8Array | undefined;
 			for (const [index, bytes] of seed.knownMaterial.entries()) {
 				const use = seed.knownMaterialUses[index]!;
-				const census = seed.runtimeCensusObservation;
+				const census = seed.runtimeCensusObservation, replaceableIssuance = seed.replaceableIssuanceObservation;
 				// Do not pay then refund an old lifetime's encoding. Defer ONLY its
 				// original OBS-only carrier until the fresh replacement is complete;
 				// an unsupported replacement below pays the original charge instead.
@@ -7319,6 +7339,10 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 				// This is neither a refund nor filtering generic observational bytes.
 				if (replaceable !== undefined && replaceable.identity === seed.identity &&
 					compareBytes(bytes, replaceable.bytes) === 0 && closedRetirementEqual(replaceable.scope, currentScope) &&
+					!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
+					!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) continue;
+				if (replaceableIssuance !== undefined && replaceableIssuance.identity === seed.identity &&
+					compareBytes(bytes, replaceableIssuance.bytes) === 0 && closedRetirementEqual(replaceableIssuance.scope, currentScope) &&
 					!use.protected && use.nativeReaderRefs.length === 0 && use.snapshotScopes.length === 0 &&
 					!seed.knownProtectedMaterial.some(raw => compareBytes(raw, bytes) === 0)) continue;
 				// Complete source/ref/scope/native correspondence above re-enrolls the
@@ -7344,11 +7368,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			const matched = readerSourceBlobs?.blobs === initialBlobs ? readerSourceBlobs.matched : undefined;
 			if (matched === undefined || matched.length !== initialBlobs.length) deferredRuntimeCensusObservation = chargeKnownMaterialFully(accounting, materialOwner);
 			else {
-				const census = seed.runtimeCensusObservation;
+				const census = seed.runtimeCensusObservation, replaceableIssuance = seed.replaceableIssuanceObservation;
 				const carried = creatorKnownMaterialSteps(creatorKnownMaterialPlan(seed), seed.knownMaterialUses, matched,
 					journalContextControlBytes, journalContextControlBytes === null ? -1 : materialOwner.entryIndex(journalContextControlBytes),
 					census !== undefined && census.identity === seed.identity && closedRetirementEqual(census.scope, currentScope),
-					replaceable !== undefined && replaceable.identity === seed.identity && closedRetirementEqual(replaceable.scope, currentScope));
+					replaceable !== undefined && replaceable.identity === seed.identity && closedRetirementEqual(replaceable.scope, currentScope),
+					replaceableIssuance !== undefined && replaceableIssuance.identity === seed.identity && closedRetirementEqual(replaceableIssuance.scope, currentScope));
 				if (carried === undefined) throw unavailable;
 				const enrolled = materialOwner.enrolCarried(carried.steps);
 				if (enrolled === "inconsistent") throw unavailable;
@@ -15019,7 +15044,7 @@ function prepareCreatorOrdinaryFinishingWindowForSizing(input: Readonly<{
 		// these qualified OBS-only encodings. The annotation owner independently
 		// retains every protected, native-reader and snapshot-target alias.
 		const admission = source.capacity.material.projectAdmission(source.replaceableJournalObservation?.bytes,
-			source.runtimeCensusObservation?.bytes);
+			source.runtimeCensusObservation?.bytes, source.replaceableIssuanceObservation?.bytes);
 		const lifetime = creatorOrdinaryFinishingLifetimeMaterialForSizing(source,
 			{whole: admission.whole, protected: retained.protected});
 		const currentKey = JSON.stringify([runtime.objectId, runtime.epoch, runtime.anchorDigest]);
@@ -15366,16 +15391,24 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 		// Original journal append mutation is exactly +1 per NEW row. Null
 		// control stays null; no idempotent retry spends an ordinal or revision.
 		creatorOrdinaryAssertCounterHorizon(capture.journal.control, count, 0);
+		// The serialized issueLocal producer owns this entire suffix: every future
+		// row is local-issued, so size the suffix journal with localCount = count,
+		// and size ordinary I with quoteCurrent (matching window sizing) while
+		// keeping the full post-close journal quote for M envelopes and close cap.
+		const suffixFutureRows = Object.freeze({localCount: count, receivedCount: 0, receivedPreimageBytes: 0});
 		const journalInput = {
 			maxAdditionalCurrentRows: count, canonicalPreimageByteLength: preimage,
 			canonicalAuthorByteLength: canonicalPrimitiveResourceForSizing(current.runtime.issuanceScope.author).byteLength,
 			successorAnchorByteLength: output(first, "artifacts.anchor.bytes"), parametersByteLength: parameterBytes.byteLength,
 			closedMembershipByteLength: output(first, "membership.bytes"), successorFenceCount: fence,
-			successorFencePreimageByteLength: fencePreimage};
+			successorFencePreimageByteLength: fencePreimage, futureRows: suffixFutureRows};
 		const journal = preparedJournal === undefined ? journalOrdinarySchemaFinishingCapacityWidths({...journalInput,
 			actualCanonicalRows: capture.journal.canonicalRows,
 			currentScope: {objectId: current.runtime.objectId, epoch: current.runtime.epoch, anchorDigest: current.runtime.anchorDigest}})
 			: preparedJournal.projection.quote(journalInput);
+		const currentJournal = preparedJournal === undefined ? journal : preparedJournal.projection.quoteCurrent({
+			maxAdditionalCurrentRows: count, canonicalPreimageByteLength: preimage,
+			canonicalAuthorByteLength: journalInput.canonicalAuthorByteLength, futureRows: suffixFutureRows});
 		const futureNative = creatorOrdinaryFutureNativeResourceForSizing(facts,
 			nativeCapacity, journal.successorFenceFrameByteLength);
 		parameters.set("issued.count", native.rows.issued.length + count + fence + settlementAdoptionReserveProtections(fence, count !== 0));
@@ -15432,14 +15465,17 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 		const values = evaluateCreatorNoneResourceProgramForSizing(profile.program, parameters);
 		if (values === undefined) return undefined;
 		const freshJournalObservation = canonicalRecordResourceForSizing({...state.journalObservationFields,
-			canonicalRows: journal.canonicalRows}, limits);
+			canonicalRows: currentJournal.canonicalRows}, limits);
+		const finishingJournalObservation = currentJournal === journal ? freshJournalObservation :
+			canonicalRecordResourceForSizing({...state.journalObservationFields, canonicalRows: journal.canonicalRows}, limits);
+		const observedNativeCensusBytes = issuance.observedNativeCensusBytes ?? nativeUnknown;
 		const projectedI = sum(source.capacity.material.projectCurrentProtected(proof.accounting, source.replaceableJournalObservation?.bytes,
-			facts.proofFacts.capture.replacedRuntimeCensusObservation).whole,
+			facts.proofFacts.capture.replacedRuntimeCensusObservation, source.replaceableIssuanceObservation?.bytes).whole,
 			facts.knownResourceTotals.unknownEncodedBytes, newRaw, freshJournalObservation.byteLength,
 			capture.journal.control === null ? 0 : state.journalContextControlWidth,
-			2 * nativeUnknown, runtimeWidths.currentClose);
+			observedNativeCensusBytes, nativeUnknown, runtimeWidths.currentClose);
 		if (projectedI > CREATOR_ORDINARY_PROOF_MAX_BYTES) return undefined;
-		if (freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
+		if (freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes || finishingJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
 		const envelopes = Object.freeze([0, 1, 2, 3].map(index => Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index]!, output(values, `envelope.${index}`))));
 		if (envelopes.some(value => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
 		const knownCarriers = Object.freeze([...actual.capacity.knownCarriers, encodedOperation.slice()]);
@@ -26588,6 +26624,8 @@ async function reconcileSnapshotRecoveryRoles(
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
 			if (typeof observer === "function") observer({kind: "closed-retirement-selection", epoch: roles.floor.stable.epoch,
+				proofChargedBytes: classificationAccounting.chargedBytes,
+				proofMaxBytes: classificationAccounting.maxBytes,
 				unclassifiedSigning, unclassifiedGenerationReplay,
 				trustEpochs: [...sourceFrame.recoveryTrusts].map(trust => trust.currentEpoch),
 				pendingVoteEpochs: signingRows.flatMap(bytes => {const row = decodeCanonical(bytes) as unknown[];
@@ -27552,6 +27590,8 @@ async function prepareSpeculativeSnapshotRecoveryRoles(
 					kind: "closed-retirement-selection",
 					epoch: roles.floor.stable.epoch,
 					speculative: true,
+					proofChargedBytes: classificationAccounting.chargedBytes,
+					proofMaxBytes: classificationAccounting.maxBytes,
 					unclassifiedSigning,
 					unclassifiedGenerationReplay,
 					trustEpochs: [...classificationTrusts].map((trust) => trust.currentEpoch),

@@ -267,8 +267,10 @@ describe("same-owner original runtime census observation replacement", () => {
 		expect(fresh.owner.captureKnownResourceTotals().unknownEncodedBytes).toBe(256);
 		const index = materialIndex(f.captured.knownMaterial, f.captured.knownMaterialUses);
 		expect(index.projectAdmission(undefined, replacement)).toEqual({whole: f.raw.byteLength, protected: f.raw.byteLength});
+		expect(index.projectAdmission(undefined, undefined, replacement)).toEqual({whole: f.raw.byteLength, protected: f.raw.byteLength});
 		expect(index.projectAdmission()).toEqual({whole: oldPaid, protected: f.raw.byteLength});
 		expect(index.appendAccepted([f.exact]).projectAdmission(undefined, replacement)).toEqual({whole: oldPaid, protected: oldPaid});
+		expect(index.appendAccepted([f.exact]).projectAdmission(undefined, undefined, replacement)).toEqual({whole: oldPaid, protected: oldPaid});
 		expect(f.book.accounting.chargedBytes).toBe(oldPaid);
 	});
 	it("unsupported or stale replacement pays the old observation and final currency failure publishes no completed fact", async () => {
