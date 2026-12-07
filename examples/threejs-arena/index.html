@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>ts-drp v3 — Three.js 3D Multiplayer P2P Arena</title>
+	</head>
+	<body>
+		<div id="app">
+			<canvas id="arenaCanvas" tabindex="0"></canvas>
+
+			<!-- Top-left: Identity, Room Status & Durable World Telemetry -->
+			<aside id="hudTopLeft" class="hud-panel">
+				<div class="hud-header">
+					<span class="brand">ts-drp v3 <span class="accent">3D Arena</span></span>
+					<span id="roleBadge" class="badge badge-idle">Connecting…</span>
+				</div>
+				<div class="telemetry-grid">
+					<div class="metric">
+						<span class="label">Peer ID</span>
+						<span id="peerIdValue" class="value mono">…</span>
+					</div>
+					<div class="metric">
+						<span class="label">Network Peers</span>
+						<span id="peersCountValue" class="value mono">0</span>
+					</div>
+					<div class="metric">
+						<span class="label">Epoch / Rollovers</span>
+						<span id="epochValue" class="value mono">0 / 0</span>
+					</div>
+					<div class="metric">
+						<span class="label">Mode</span>
+						<span id="modeValue" class="value mono">worker · SB v1</span>
+					</div>
+				</div>
+
+				<div class="divider"></div>
+				<div class="section-title">Ephemeral 3D Stream <span class="pill">@ts-drp/ephemeral</span></div>
+				<div class="telemetry-grid">
+					<div class="metric">
+						<span class="label">Send / Recv Hz</span>
+						<span id="ephHzValue" class="value mono">0 / 0 Hz</span>
+					</div>
+					<div class="metric">
+						<span class="label">Delivered / Raw Links</span>
+						<span id="ephDeliveredValue" class="value mono">0 / 0</span>
+					</div>
+					<div class="metric">
+						<span class="label">Rollover Rebinds</span>
+						<span id="ephRebindsValue" class="value mono">0</span>
+					</div>
+					<div class="metric">
+						<span class="label">Remote Age</span>
+						<span id="ephAgeValue" class="value mono">—</span>
+					</div>
+				</div>
+
+				<div class="divider"></div>
+				<div class="section-title">Durable 3D World <span class="pill">authorSequenceBlocks: 1</span></div>
+				<div class="telemetry-grid">
+					<div class="metric">
+						<span class="label">Durable 3D Blocks</span>
+						<span id="blocksCountValue" class="value mono">0</span>
+					</div>
+					<div class="metric">
+						<span class="label">Last Issue (Write-Behind)</span>
+						<span id="lastIssueMsValue" class="value mono">—</span>
+					</div>
+				</div>
+
+				<div class="action-row">
+					<button id="rolloverBtn" class="btn btn-amber" disabled title="Seal & advance arena epoch (Creator only)">
+						Rollover Epoch
+					</button>
+					<button id="toggleCameraBtn" class="btn btn-ghost" title="Toggle 3rd-person / Overview camera (V)">
+						Camera: Chase
+					</button>
+					<button id="toggleLobbyBtn" class="btn btn-ghost" title="Show/hide Room Setup panel">
+						Room Setup
+					</button>
+				</div>
+			</aside>
+
+			<!-- Top-right: Collapsible Room Lobby (Create / Join / Copy Enrollment / Copy Invite) -->
+			<aside id="lobbyPanel" class="hud-panel">
+				<div class="hud-header">
+					<span class="section-title" style="margin: 0">P2P Room Setup</span>
+					<span id="dialableBadge" class="badge badge-warn">Bootstrapping</span>
+				</div>
+				<div class="lobby-section">
+					<label class="field-label" for="myEnrollmentOutput">1. Your Enrollment (give to Creator)</label>
+					<div class="input-row">
+						<input id="myEnrollmentOutput" type="text" readonly placeholder="Initializing identity…" />
+						<button id="copyEnrollmentBtn" class="btn btn-cyan" disabled>Copy</button>
+					</div>
+				</div>
+				<div class="lobby-section">
+					<label class="field-label" for="memberEnrollmentInput">2a. Create Arena (paste Member Enrollment, or leave blank for solo)</label>
+					<div class="input-row">
+						<input
+							id="memberEnrollmentInput"
+							type="text"
+							placeholder="Paste member enrollment hex…"
+							autocomplete="off"
+						/>
+						<button id="createArenaBtn" class="btn btn-primary" disabled>Create</button>
+					</div>
+				</div>
+				<div class="lobby-section">
+					<label class="field-label" for="inviteInput">2b. Join Arena (paste Creator Invite)</label>
+					<div class="input-row">
+						<input id="inviteInput" type="text" placeholder="Paste arena invite hex…" autocomplete="off" />
+						<button id="joinArenaBtn" class="btn btn-emerald" disabled>Join</button>
+					</div>
+				</div>
+				<div class="lobby-section" id="inviteShareRow" hidden>
+					<label class="field-label" for="activeInviteOutput">Active Room Invite (share with Member)</label>
+					<div class="input-row">
+						<input id="activeInviteOutput" type="text" readonly />
+						<button id="copyInviteBtn" class="btn btn-cyan">Copy Invite</button>
+					</div>
+				</div>
+				<div id="statusToast" class="status-line">Waiting for modular P2P network…</div>
+			</aside>
+
+			<!-- Bottom-center: Block Palette & Controls Hint -->
+			<footer id="hudBottom" class="hud-panel hud-bar">
+				<div class="palette" id="blockPalette">
+					<button class="swatch active" data-style="cyan" title="1: Cyan Crystal">
+						<span class="dot" style="background: #00d9ff"></span>1 Cyan
+					</button>
+					<button class="swatch" data-style="amber" title="2: Solar Amber">
+						<span class="dot" style="background: #ffab00"></span>2 Amber
+					</button>
+					<button class="swatch" data-style="magenta" title="3: Neon Prism">
+						<span class="dot" style="background: #ff2e88"></span>3 Prism
+					</button>
+					<button class="swatch" data-style="emerald" title="4: Emerald Pillar">
+						<span class="dot" style="background: #00e676"></span>4 Emerald
+					</button>
+					<button class="swatch" data-style="beacon" title="5: Beacon Spire">
+						<span class="dot" style="background: #ffe047"></span>5 Beacon
+					</button>
+				</div>
+				<div class="controls-hint">
+					<span><kbd>WASD</kbd> Move</span>
+					<span><kbd>Space</kbd> Jump</span>
+					<span><kbd>Drag</kbd>/<kbd>Q E</kbd> Look</span>
+					<span><kbd>Click</kbd>/<kbd>B</kbd> Build</span>
+					<span><kbd>Shift+Click</kbd>/<kbd>X</kbd> Clear</span>
+					<span><kbd>R-Click</kbd>/<kbd>F</kbd> Pulse</span>
+					<span><kbd>V</kbd> Cam</span>
+				</div>
+			</footer>
+		</div>
+		<script type="module" src="/src/index.ts"></script>
+	</body>
+</html>
