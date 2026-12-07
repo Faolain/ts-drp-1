@@ -1865,36 +1865,74 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		generation: GenerationRecord,
 		mode: "adopted" | "candidate"
 	): Promise<StoreResult<unknown>> {
+		const VERIFY_CLOSURE_PREFETCH_MAX_ITEMS = 8;
+		const VERIFY_CLOSURE_PREFETCH_MAX_BYTES = 1024 * 1024;
 		const session = storageAdapterClosureVerifier.start(generation, mode);
 		const promotionsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE));
 		const blobsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE));
-		const prefetchedPromotions = new Map<string, Promise<unknown>>();
-		const prefetchedBlobs = new Map<string, Promise<unknown>>();
-		for (const ref of generation.closure) {
-			if (!prefetchedPromotions.has(ref.digest)) {
-				const pending = requestValue(promotionsStore.getKey([objectId, generation.generationId, ref.digest]));
-				silenceUnhandledRejection(pending);
-				prefetchedPromotions.set(ref.digest, pending);
+		const closure = generation.closure;
+		const prefetched = new Map<
+			number,
+			{
+				digest: string;
+				byteLength: number;
+				promotion: Promise<unknown> | undefined;
+				blob: Promise<unknown> | undefined;
 			}
-			if (!prefetchedBlobs.has(ref.digest)) {
-				const pending = requestValue(blobsStore.get(ref.digest));
-				silenceUnhandledRejection(pending);
-				prefetchedBlobs.set(ref.digest, pending);
+		>();
+		let currentIndex = 0;
+		let nextPrefetchIndex = 0;
+		let prefetchedBytes = 0;
+		const enqueueWindow = (): void => {
+			while (nextPrefetchIndex < closure.length && prefetched.size < VERIFY_CLOSURE_PREFETCH_MAX_ITEMS) {
+				const ref = closure[nextPrefetchIndex];
+				if (ref === undefined) break;
+				const refBytes = Math.max(0, ref.byteLength);
+				if (prefetched.size > 0 && prefetchedBytes + refBytes > VERIFY_CLOSURE_PREFETCH_MAX_BYTES) break;
+				const promotion = requestValue(promotionsStore.getKey([objectId, generation.generationId, ref.digest]));
+				silenceUnhandledRejection(promotion);
+				const blob = requestValue(blobsStore.get(ref.digest));
+				silenceUnhandledRejection(blob);
+				prefetched.set(nextPrefetchIndex, {
+					digest: ref.digest,
+					byteLength: refBytes,
+					promotion,
+					blob,
+				});
+				prefetchedBytes += refBytes;
+				nextPrefetchIndex += 1;
 			}
-		}
-		for (;;) {
-			if (this.lifecycle.isPoisoned()) throw new PoisonedOperationError();
-			const verificationRequest = storageAdapterClosureVerifier.next(session);
-			if (verificationRequest === null) return storageAdapterClosureVerifier.finish(session);
-			if (verificationRequest.kind === "promotion") {
-				const result = await (prefetchedPromotions.get(verificationRequest.reference.digest) ??
-					requestValue(promotionsStore.getKey([objectId, generation.generationId, verificationRequest.reference.digest])));
-				storageAdapterClosureVerifier.acceptPromotion(session, result !== undefined);
-			} else {
-				const result = await (prefetchedBlobs.get(verificationRequest.reference.digest) ??
-					requestValue(blobsStore.get(verificationRequest.reference.digest)));
-				storageAdapterClosureVerifier.acceptBlob(session, result === undefined ? null : rowProperty(result, "bytes"));
+		};
+		try {
+			for (;;) {
+				if (this.lifecycle.isPoisoned()) throw new PoisonedOperationError();
+				const verificationRequest = storageAdapterClosureVerifier.next(session);
+				if (verificationRequest === null) return storageAdapterClosureVerifier.finish(session);
+				enqueueWindow();
+				const entry = prefetched.get(currentIndex);
+				if (verificationRequest.kind === "promotion") {
+					const pending =
+						entry !== undefined && entry.digest === verificationRequest.reference.digest ? entry.promotion : undefined;
+					if (entry !== undefined) entry.promotion = undefined;
+					const result = await (pending ??
+						requestValue(
+							promotionsStore.getKey([objectId, generation.generationId, verificationRequest.reference.digest])
+						));
+					storageAdapterClosureVerifier.acceptPromotion(session, result !== undefined);
+				} else {
+					const pending =
+						entry !== undefined && entry.digest === verificationRequest.reference.digest ? entry.blob : undefined;
+					if (entry !== undefined) {
+						prefetched.delete(currentIndex);
+						prefetchedBytes -= entry.byteLength;
+					}
+					currentIndex += 1;
+					const result = await (pending ?? requestValue(blobsStore.get(verificationRequest.reference.digest)));
+					storageAdapterClosureVerifier.acceptBlob(session, result === undefined ? null : rowProperty(result, "bytes"));
+				}
 			}
+		} finally {
+			prefetched.clear();
 		}
 	}
 

@@ -8061,11 +8061,11 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 		});
 		return releaseTask;
 	};
-	// Only coalesce room-DB reservations when ahe/journal/issuance are guaranteed to be
-	// released together (adoption fence, terminal withdrawal, or archive-close). Ordinary
-	// issuance/received-append proofs release ONLY `issuer` in `beginWrite` or ONLY
-	// `journalHeaderHold` in `beginReceivedAppend` before writing that namespace, so
-	// sharing one readonly IDB transaction across those namespaces would deadlock.
+	// Coalesce ONLY `ahe + journal` on adoption-fence / terminal-withdrawal / archive-close
+	// maintenance proofs (which never call `beginReceivedAppend`). `issuance` MUST remain
+	// independent because `beginWrite()` releases ONLY `issuer` and then writes `issuance:*`
+	// while `ahe` and `journal` stay held; ordinary/received-append proofs also keep
+	// `ahe` and `journal` separate because `beginReceivedAppend()` releases ONLY `journal`.
 	const coalesceMaintenanceOwners =
 		mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close";
 	const acquireReservations = async (): Promise<void> => {
@@ -8076,14 +8076,14 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, borrowedJournal);
 			reservations.push(journalHeaderHold);
 		}
-		const coalesced = coalesceMaintenanceOwners
-			? await acquireSharedAheJournalIssuance({
-					objectId: input.objectId,
-					aheOwner: borrowedAhe === undefined ? input.store : undefined,
-					journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
-					issuanceLifetime: lifetime,
-				})
-			: undefined;
+		const coalesced =
+			coalesceMaintenanceOwners && typeof acquireSharedAheJournalIssuance === "function"
+				? await acquireSharedAheJournalIssuance({
+						objectId: input.objectId,
+						aheOwner: borrowedAhe === undefined ? input.store : undefined,
+						journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
+					})
+				: undefined;
 		if (borrowedAhe === undefined) {
 			const aheReservation =
 				coalesced?.ahe ??
@@ -8099,7 +8099,7 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, rawJournalReservation);
 			reservations.push(journalHeaderHold);
 		}
-		issuer = coalesced?.issuance ?? (await lifetime.acquireNativeIssuanceReservation());
+		issuer = await lifetime.acquireNativeIssuanceReservation();
 		reservations.push(issuer);
 		terminalFloor =
 			(await lifetime.borrowCurrentNativeReservation?.("floor")) ??
@@ -23547,11 +23547,14 @@ async function reconcileInheritedSnapshotRecoveryRoles(value: CreatorClosedRollb
 		let source: ClosedRetirementSource | undefined, primary: unknown;
 		let journalHeaderHold: NativeReadReservation | undefined;
 		try {
-			const coalescedReconcile = await acquireSharedAheJournalIssuance({
-				objectId: input.objectId,
-				aheOwner: input.store,
-				journalOwner: input.liveJournalStore,
-			});
+			const coalescedReconcile =
+				typeof acquireSharedAheJournalIssuance === "function"
+					? await acquireSharedAheJournalIssuance({
+							objectId: input.objectId,
+							aheOwner: input.store,
+							journalOwner: input.liveJournalStore,
+						})
+					: undefined;
 			reservations.push(
 				coalescedReconcile?.ahe ??
 					(await bindMethod<(input: Readonly<{objectId: string}>) => Promise<NativeReadReservation>>(input.store,
@@ -25777,12 +25780,15 @@ async function reconcileSnapshotRecoveryRoles(
 		): ((input: Readonly<{ objectId: string }>) => Promise<NativeReadReservation>) =>
 			bindMethod(owner, "acquireNativeReadReservation");
 		const acquireReservations = async (): Promise<void> => { try {
-			const coalesced = await acquireSharedAheJournalIssuance({
-				objectId: input.objectId,
-				aheOwner: input.store,
-				journalOwner: originalHeaderHold === undefined ? input.liveJournalStore : undefined,
-				issuanceLifetime: lifetime,
-			});
+			const coalesced =
+				typeof acquireSharedAheJournalIssuance === "function"
+					? await acquireSharedAheJournalIssuance({
+							objectId: input.objectId,
+							aheOwner: input.store,
+							journalOwner: originalHeaderHold === undefined ? input.liveJournalStore : undefined,
+							issuanceLifetime: lifetime,
+						})
+					: undefined;
 			if (originalHeaderHold === undefined) {
 				originalHeaderHold = ownedHeaderHold =
 					coalesced?.journal !== undefined
@@ -28117,12 +28123,15 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 			objectId: input.objectId,
 			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 		});
-		const coalescedLull = await acquireSharedAheJournalIssuance({
-			objectId: input.objectId,
-			aheOwner: input.store,
-			journalOwner: input.liveJournalStore,
-			issuanceLifetime: lifetime,
-		});
+		const coalescedLull =
+			typeof acquireSharedAheJournalIssuance === "function"
+				? await acquireSharedAheJournalIssuance({
+						objectId: input.objectId,
+						aheOwner: input.store,
+						journalOwner: input.liveJournalStore,
+						issuanceLifetime: lifetime,
+					})
+				: undefined;
 		ownedHeaderHold =
 			coalescedLull?.journal !== undefined
 				? ownJournalHeaderHold(input.liveJournalStore, coalescedLull.journal)
