@@ -6,7 +6,6 @@ const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
 const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
 const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
 const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
-const PRIOR_CUT_PROMOTION_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion"] as const);
 const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
 import { type AccumulatorSnapshot, type ArchiveLimits, type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend, deriveCloseSetHistoryCommitment, measureArchiveAppendCapacityForSizing, type EpochVertex } from "@ts-drp/compaction";
@@ -4305,7 +4304,7 @@ export async function bindCreatorLiveClose(
 				await promotionSource?.checkCurrent();
 				let priorCutRecord: Record<string, unknown> | undefined;
 				for (const { bytes } of boundHead.candidates) {
-					const value = scanCanonicalFields(bytes, PRIOR_CUT_PROMOTION_KEYS, { earlyExit: true });
+					const value = scanCanonicalFields(bytes, PRIOR_CUT_ROLE_KEYS, { earlyExit: true });
 					if (value !== undefined && value.kind === "drp-hard-epoch-cut" && value.epoch === epoch - 1) {
 						priorCutRecord = value;
 						break;
