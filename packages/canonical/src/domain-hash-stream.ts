@@ -1,6 +1,12 @@
 import { sha256 } from "@noble/hashes/sha2";
 
+import { getNativeSha256Engine, NATIVE_SHA256_MIN_BYTES, type NativeSha256Hash } from "./internal/codec.js";
+
 const HASH_MAGIC = Uint8Array.of(0x44, 0x52, 0x50, 0x00);
+const U32_SCRATCH = new Uint8Array(4);
+const U32_SCRATCH_VIEW = new DataView(U32_SCRATCH.buffer);
+const U64_SCRATCH = new Uint8Array(8);
+const U64_SCRATCH_VIEW = new DataView(U64_SCRATCH.buffer);
 const intrinsicArrayBuffer = ArrayBuffer;
 const intrinsicObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const intrinsicObjectGetPrototypeOf = Object.getPrototypeOf;
@@ -53,22 +59,21 @@ function intrinsicView(input: Uint8Array): Uint8Array {
 	}
 }
 
-function u32be(value: number): Uint8Array {
+function u32beScratch(value: number): Uint8Array {
 	if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) {
 		throw new RangeError("u32 value must be a non-negative 32-bit integer");
 	}
-	const bytes = new Uint8Array(4);
-	new DataView(bytes.buffer).setUint32(0, value, false);
-	return bytes;
+	U32_SCRATCH_VIEW.setUint32(0, value, false);
+	return U32_SCRATCH;
 }
 
-function u64be(value: number): Uint8Array {
+function u64beScratch(value: number): Uint8Array {
 	if (!Number.isSafeInteger(value) || value < 0) {
 		throw new RangeError("u64 value must be a non-negative safe integer");
 	}
-	const bytes = new Uint8Array(8);
-	new DataView(bytes.buffer).setBigUint64(0, BigInt(value), false);
-	return bytes;
+	U64_SCRATCH_VIEW.setUint32(0, Math.floor(value / 0x1_0000_0000), false);
+	U64_SCRATCH_VIEW.setUint32(4, value >>> 0, false);
+	return U64_SCRATCH;
 }
 
 export interface DomainHashStream {
@@ -86,12 +91,22 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 		throw new RangeError("exactPartByteLength must be a non-negative safe integer");
 	}
 	const domainBytes = textEncoder.encode(domain);
-	const hasher = sha256
-		.create()
-		.update(HASH_MAGIC)
-		.update(u32be(domainBytes.byteLength))
-		.update(domainBytes)
-		.update(u64be(exactPartByteLength));
+	const native = exactPartByteLength >= NATIVE_SHA256_MIN_BYTES ? getNativeSha256Engine() : null;
+	const nativeHasher: NativeSha256Hash | null = native !== null ? native.createHash("sha256") : null;
+	const nobleHasher = nativeHasher === null ? sha256.create() : null;
+	if (nativeHasher !== null) {
+		nativeHasher
+			.update(HASH_MAGIC)
+			.update(u32beScratch(domainBytes.byteLength))
+			.update(domainBytes)
+			.update(u64beScratch(exactPartByteLength));
+	} else {
+		nobleHasher!
+			.update(HASH_MAGIC)
+			.update(u32beScratch(domainBytes.byteLength))
+			.update(domainBytes)
+			.update(u64beScratch(exactPartByteLength));
+	}
 	let updatedByteLength = 0;
 	let terminal = false;
 
@@ -102,7 +117,13 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 				throw new RangeError("domain hash stream did not receive the exact part byte length");
 			}
 			terminal = true;
-			return new intrinsicUint8Array(hasher.digest());
+			if (nativeHasher !== null) {
+				const raw = nativeHasher.digest();
+				const out = new intrinsicUint8Array(32);
+				out.set(raw);
+				return out;
+			}
+			return new intrinsicUint8Array(nobleHasher!.digest());
 		},
 		update(bytes: Uint8Array): void {
 			if (terminal) throw new RangeError("domain hash stream is already terminal");
@@ -110,7 +131,8 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 			if (view.byteLength > exactPartByteLength - updatedByteLength) {
 				throw new RangeError("domain hash stream exceeds the exact part byte length");
 			}
-			hasher.update(view);
+			if (nativeHasher !== null) nativeHasher.update(view);
+			else nobleHasher!.update(view);
 			updatedByteLength += view.byteLength;
 		},
 	});

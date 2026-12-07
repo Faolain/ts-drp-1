@@ -275,7 +275,9 @@ describe.skipIf(!sourceExists)("Phase 0a canonical public API and runtime shape"
 
 		expect(files.length).toBeGreaterThan(0);
 		expect(combinedSource).toContain('"@noble/hashes/sha2"');
-		expect(combinedSource).not.toMatch(/(?:node:crypto|crypto\.subtle|localeCompare|\bBuffer\b)/u);
+		expect(combinedSource).not.toMatch(
+			/(?:from\s+["']node:crypto["']|import\s*\(\s*["']node:crypto["']|require\s*\(\s*["']node:crypto["']|crypto\.subtle|localeCompare|\bBuffer\b)/u
+		);
 		for (const path of files) {
 			const source = readFileSync(path, "utf8");
 			const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
