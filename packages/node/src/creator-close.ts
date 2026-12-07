@@ -5498,7 +5498,7 @@ export async function bindCreatorLiveClose(
 							input.readOrdinaryApplicationResourceBound === undefined || registration.currentTrust.currentEpoch < 3)
 							return Object.freeze({kind: "deferred", reason: "unsupported"});
 						const resourceBound = input.readOrdinaryApplicationResourceBound;
-						if (!available() || maintenanceJobs.size !== 0 || promotionSource !== undefined || recoverySource !== undefined)
+						if (!available() || promotionSource !== undefined || recoverySource !== undefined)
 							return busy;
 						// Observational point reads before any admission: "not-needed" leaves
 						// ordinary issuance, its retained source hint and native state untouched.
@@ -5590,7 +5590,7 @@ export async function bindCreatorLiveClose(
 							if (step !== "capture") worked = true;
 							return false;
 						};
-						if (!available() || maintenanceJobs.size !== 0 || promotionSource !== undefined || recoverySource !== undefined)
+						if (!available() || promotionSource !== undefined || recoverySource !== undefined)
 							return busy;
 						// Same admitted-job join as readiness: stop waits for it, and the
 						// original consumer refuses concurrent ordinary quotes meanwhile. Each
@@ -5817,6 +5817,10 @@ export async function bindCreatorLiveClose(
 							let anyStepEntered = false;
 							if (!splitSteps || ledgerPending) {
 								await options?.holdLocalIssues?.();
+								if (!available() || maintenanceJobs.size !== 0) {
+									options?.admitLocalIssues?.();
+									return busy;
+								}
 								holdJob();
 								outcome = await registration.runOrdinaryReadinessMaintenance(snapshots, step, {deferrable: true, after, afterStep});
 								if (outcome === "deferred") {
@@ -5922,7 +5926,7 @@ export async function bindCreatorLiveClose(
 									preparedPass = undefined;
 									if (armed) armStepCapture();
 									options?.admitLocalIssues?.();
-									if (!anyStepEntered && !worked) {
+									if (!anyStepEntered) {
 										ordinaryProofSource = priorOrdinarySource; detached = false;
 										ordinaryTemplateReady = priorOrdinarySource !== undefined &&
 											creatorOrdinaryIssuanceSourceReadinessPrepared(priorOrdinarySource, input.readOrdinaryApplicationResourceBound);
@@ -5955,6 +5959,18 @@ export async function bindCreatorLiveClose(
 							}
 							// A lull that stopped between steps still joins its passes.
 							await releasePasses();
+							// A split lull preempted outside runOrdinaryReadinessMaintenance skips after();
+							// capture the early-turnover token from the completed control so the waiting
+							// close receives the exact token closeClean() already verified.
+							if (preempted && worked && earlyTurnover === undefined && available()) {
+								const control = await native.readRetirementControl?.(registration.objectId);
+								if (control !== undefined && control.ok) {
+									earlyTurnover = captureCreatorEarlyTurnoverToken(
+										registration.currentTrust.currentEpoch,
+										control.value
+									);
+								}
+							}
 							if (worked && !preempted) ordinaryProofPressureBySnapshotStore.delete(input.snapshotStore);
 							return Object.freeze(preempted ? {kind: "maintained" as const, preempted: true as const} : {kind: "maintained" as const});
 						} catch (primary) {
