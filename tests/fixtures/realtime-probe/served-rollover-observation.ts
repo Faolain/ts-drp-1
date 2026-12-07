@@ -30,13 +30,13 @@ interface Anchor {
 const ROLLOVER_ANCHORS: readonly Anchor[] = [
 	{
 		name: "creator-seal",
-		nativePattern: /observeV3RolloverStage\("creator-seal",\s*\(\)\s*=>\s*selected\.sealEpoch\(\)\)/gu,
+		nativePattern: /observeV3RolloverStage\(\s*"creator-seal"\s*,/gu,
 		pattern: /const sealed = await selected\.sealEpoch\(\);/gu,
 		replace: () => 'const sealed = await __tsDrpObservation.stage("creator-seal", () => selected.sealEpoch());',
 	},
 	{
 		name: "creator-adopt",
-		nativePattern: /observeV3RolloverStage\("creator-adopt",\s*\(\)\s*=>\s*selected\.adoptCreatorSuccessor\(/gu,
+		nativePattern: /observeV3RolloverStage\(\s*"creator-adopt"\s*,/gu,
 		// The adoption carries its options (row 117's onServing); only its callee is rewritten, so the
 		// original argument text and closing parenthesis are kept exactly.
 		pattern: /await selected\.adoptCreatorSuccessor\(/gu,
@@ -44,14 +44,14 @@ const ROLLOVER_ANCHORS: readonly Anchor[] = [
 	},
 	{
 		name: "creator-export",
-		nativePattern: /observeV3RolloverStage\("creator-export",\s*\(\)\s*=>\s*selected\.exportCreatorSuccessor\(\)\)/gu,
+		nativePattern: /observeV3RolloverStage\(\s*"creator-export"\s*,/gu,
 		pattern: /const offer = await selected\.exportCreatorSuccessor\(\);/gu,
 		replace: () =>
 			'const offer = await __tsDrpObservation.stage("creator-export", () => selected.exportCreatorSuccessor());',
 	},
 	{
 		name: "creator-publish",
-		nativePattern: /observeV3RolloverStage\("creator-publish",\s*async\s*\(\)\s*=>\s*hooks\.publishSuccessor\?\.\(offer,\s*sealed\.successorEpoch\)\)/gu,
+		nativePattern: /observeV3RolloverStage\(\s*"creator-publish"\s*,/gu,
 		pattern: /await hooks\.publishSuccessor\?\.\(offer, sealed\.successorEpoch\);/gu,
 		replace: () =>
 			'await __tsDrpObservation.stage("creator-publish", async () => hooks.publishSuccessor?.(offer, sealed.successorEpoch));',
@@ -61,7 +61,7 @@ const ROLLOVER_ANCHORS: readonly Anchor[] = [
 const DELIVERY_ANCHORS: readonly Anchor[] = [
 	{
 		name: "member-install",
-		nativePattern: /observeV3RolloverStage\("member-install",\s*\(\)\s*=>\s*selectedRoom\.installCreatorSuccessor\(/gu,
+		nativePattern: /observeV3RolloverStage\(\s*"member-install"\s*,/gu,
 		// The install call carries a multi-line options object (currency, newest); only its callee is
 		// rewritten, so the original argument text and closing parenthesis are kept exactly.
 		pattern: /await selectedRoom\.installCreatorSuccessor\(/gu,
@@ -69,7 +69,7 @@ const DELIVERY_ANCHORS: readonly Anchor[] = [
 	},
 	{
 		name: "delivery-bind",
-		nativePattern: /observeV3DeliveryBind\(role,\s*selected,\s*\(\)\s*=>\s*\(\{\s*\.\.\.stats\s*\}\)\)/gu,
+		nativePattern: /observeV3DeliveryBind\(\s*role\s*,\s*selected\s*,/gu,
 		pattern: /room = selected;(\s+)unsubscribe\.push\(channel\.listen\(receive\)\);/gu,
 		replace: (_match, space) =>
 			`room = selected; __tsDrpObservation.bindDelivery(role, selected, () => ({ ...stats }));${space}unsubscribe.push(channel.listen(receive));`,
