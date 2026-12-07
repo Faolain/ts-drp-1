@@ -349,6 +349,8 @@ module archiveAvailabilityRepair {
       nondet st = SEG_STATES.oneOf()
       churnMirrorSegment(m, s, st) },
     { nondet m = MIRRORS.oneOf()
+      submitReceipt(mode, m, PINNED_ROOM, ROOT_PINNED, true, true, true, now + RECEIPT_TTL) },
+    { nondet m = MIRRORS.oneOf()
       nondet room = ROOMS.oneOf()
       nondet root = ROOTS.oneOf()
       nondet rangeOk = Bool.oneOf()
