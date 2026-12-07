@@ -13767,3 +13767,20 @@ export type {
 	VerifiedArchivePagerStats,
 	VerifiedArchivePageViewResult,
 };
+export {
+	createMultiSignerCloseCoordinator,
+	createTopicMultiSignerTransportBridge,
+	isMultiSignerProfile,
+	type CertifiedEpochTransition,
+	type CreateMultiSignerCloseCoordinatorInput,
+	type MultiSignerByteTopicPort,
+	type MultiSignerCloseCoordinatorHandle,
+	type MultiSignerCloseCoordinatorStatus,
+	type MultiSignerEquivocationEvidence,
+	type MultiSignerProfileId,
+	type MultiSignerRejectionRecord,
+	type MultiSignerRoomTransport,
+	type MultiSignerSealResult,
+	type MultiSignerVertexEnvelope,
+	type MultiSignerWireMessage,
+} from "./internal/multisigner-room-close.js";
