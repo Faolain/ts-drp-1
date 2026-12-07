@@ -3770,8 +3770,7 @@ function applyPreparedBlueprintOperationWith(
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
 		if (stateField === "shared") {
 			const rawOutput: unknown = ownDataProperty(result, "output", "blueprint reducer result");
-			const fastOutput = clonePlainCanonicalOutput(rawOutput);
-			const output = fastOutput !== undefined ? fastOutput.value : deepCloneCanonical(rawOutput);
+			const output = clonePlainCanonicalOutput(rawOutput, deepCloneCanonical);
 			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
 			const adoptedResult = adoptSharedState(returned);
 			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });

@@ -1045,7 +1045,7 @@ function writePlainObject(
 		writePlainObjectEntries(writer, keys, vals, active, depth, limits);
 		return;
 	}
-	writePlainObjectGeneral(writer, value, active, depth, limits);
+	writePlainObjectGeneral(writer, value, ownKeys, active, depth, limits);
 }
 
 function reorderArrayIndexKeys(keysOut: string[], valuesOut: unknown[]): void {
@@ -1211,6 +1211,7 @@ function writePlainObjectEntries(
 function writePlainObjectGeneral(
 	writer: ByteWriter,
 	value: object,
+	ownKeys: (string | symbol)[],
 	active: Set<object>,
 	depth: number,
 	limits: Readonly<CanonicalLimits>
@@ -1218,7 +1219,7 @@ function writePlainObjectGeneral(
 	const keys = OWN_KEYS_POOL.pop() ?? [];
 	const vals = OWN_VALUES_POOL.pop() ?? [];
 	try {
-		readOwnEnumerableProperties(value, keys, vals);
+		readOwnEnumerableProperties(value, ownKeys, keys, vals);
 		writePlainObjectEntries(writer, keys, vals, active, depth, limits);
 	} finally {
 		keys.length = 0;
@@ -1228,8 +1229,12 @@ function writePlainObjectGeneral(
 	}
 }
 
-function readOwnEnumerableProperties(value: object, keysOut: string[], valuesOut: unknown[]): void {
-	const ownKeys = Reflect.ownKeys(value);
+function readOwnEnumerableProperties(
+	value: object,
+	ownKeys: (string | symbol)[],
+	keysOut: string[],
+	valuesOut: unknown[]
+): void {
 	const len = ownKeys.length;
 	if (len === 0) return;
 	let ordered = true;

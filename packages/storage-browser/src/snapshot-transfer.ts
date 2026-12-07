@@ -2000,44 +2000,50 @@ function createSnapshotStoreOver(
 				throwIfAborted(signal);
 				const now = Date.now();
 				const reusedIncarnation = await transact(database, "readonly", async (transaction) => {
-					await ownerStatus(transaction);
-					// Check expiration BEFORE validating declaration conflicts so an expired temporary
-					// scope falls back cleanly to the readwrite sweep-and-open path instead of failing
-					// on a manifest mismatch against a stale expired row.
-					const rawExisting = await requestResult(
-						transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).get(selectorRange(declaration.scope))
-					);
-					if (rawExisting === undefined) return undefined;
-					const existingRow = fromScopeRow(rawExisting);
-					if (existingRow.retention === "temporary" && existingRow.expiresAt <= now) return undefined;
-					const existing = await recorded(transaction, declaration);
-					if (existing === undefined) return undefined;
-					await guardScope(transaction, declaration.scope, existing.incarnation);
-					const hasExpiredTemporary = await new Promise<boolean>((resolve, reject) => {
-						const cursorRequest = transaction
-							.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
-							.index("expiryAsc")
-							.openCursor(IDBKeyRange.upperBound(now));
-						cursorRequest.addEventListener("error", () => reject(cursorRequest.error), { once: true });
-						cursorRequest.addEventListener("success", () => {
-							try {
-								const cursor = cursorRequest.result;
-								if (cursor === null) {
-									resolve(false);
-									return;
+					try {
+						await ownerStatus(transaction);
+						// Check expiration BEFORE validating declaration conflicts so an expired temporary
+						// scope falls back cleanly to the readwrite sweep-and-open path instead of failing
+						// on a manifest mismatch against a stale expired row.
+						const rawExisting = await requestResult(
+							transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).get(selectorRange(declaration.scope))
+						);
+						if (rawExisting === undefined) return undefined;
+						const existingRow = fromScopeRow(rawExisting);
+						if (existingRow.retention === "temporary" && existingRow.expiresAt <= now) return undefined;
+						const existing = await recorded(transaction, declaration);
+						if (existing === undefined) return undefined;
+						await guardScope(transaction, declaration.scope, existing.incarnation);
+						const hasExpiredTemporary = await new Promise<boolean>((resolve, reject) => {
+							const cursorRequest = transaction
+								.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
+								.index("expiryAsc")
+								.openCursor(IDBKeyRange.upperBound(now));
+							cursorRequest.addEventListener("error", () => reject(cursorRequest.error), { once: true });
+							cursorRequest.addEventListener("success", () => {
+								try {
+									const cursor = cursorRequest.result;
+									if (cursor === null) {
+										resolve(false);
+										return;
+									}
+									const candidate = fromScopeRow(cursor.value);
+									if (candidate.retention === "temporary") {
+										resolve(true);
+										return;
+									}
+									cursor.continue();
+								} catch (error) {
+									reject(error);
 								}
-								const candidate = fromScopeRow(cursor.value);
-								if (candidate.retention === "temporary") {
-									resolve(true);
-									return;
-								}
-								cursor.continue();
-							} catch (error) {
-								reject(error);
-							}
+							});
 						});
-					});
-					return hasExpiredTemporary ? undefined : existing.incarnation;
+						return hasExpiredTemporary ? undefined : existing.incarnation;
+					} catch {
+						// Any malformed/corrupt/conflicting row falls back to the authoritative readwrite
+						// sweep-and-open path, preserving exact expiry recovery and error semantics.
+						return undefined;
+					}
 				});
 				let freshlyOpened = false;
 				const incarnation =

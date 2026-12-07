@@ -556,9 +556,15 @@ interface DetachedCloneCounters {
 	readonly active: Set<object>;
 	bytes: number;
 	items: number;
+	usedFallback: boolean;
 }
 
-function clonePlainCanonicalValue(value: unknown, depth: number, state: DetachedCloneCounters): unknown {
+function clonePlainCanonicalValue(
+	value: unknown,
+	depth: number,
+	state: DetachedCloneCounters,
+	fallbackClone: (input: unknown) => unknown
+): unknown {
 	if (depth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
 	if (value === null || value === true || value === false) {
 		state.bytes += 1;
@@ -566,6 +572,11 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 		return value;
 	}
 	if (typeof value === "string") {
+		if (value.charCodeAt(0) === 0xfeff) {
+			utf8Length(value);
+			state.usedFallback = true;
+			return value;
+		}
 		state.bytes += stringBytes(value);
 		state.items += 1;
 		return value;
@@ -588,18 +599,16 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 	}
 	if (typeof value !== "object") throw new SharedStateRefusal(`${typeof value} is outside the canonical domain`);
 	if (state.active.has(value)) throw new SharedStateRefusal("cyclic values are outside the canonical domain");
-	if (!isPlainContainerKind(value)) throw new SharedStateRefusal("non-plain canonical value");
+	if (Array.isArray(value) || !isPlainContainerKind(value)) {
+		state.usedFallback = true;
+		return fallbackClone(value);
+	}
+	const prototype: unknown = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null) {
+		throw new SharedStateRefusal("class instances require an explicit snapshot codec");
+	}
 	state.active.add(value);
 	try {
-		if (Array.isArray(value)) {
-			// Fall back to canonical encode+decode for array-containing reducer outputs so
-			// Proxy/getter element-access semantics stay 100% identical without extra reads.
-			throw new NotStable();
-		}
-		const prototype: unknown = Object.getPrototypeOf(value);
-		if (prototype !== Object.prototype && prototype !== null) {
-			throw new SharedStateRefusal("class instances require an explicit snapshot codec");
-		}
 		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
 		for (const ownKey of Reflect.ownKeys(value)) {
 			if (typeof ownKey !== "string") {
@@ -612,7 +621,7 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 			}
 			let cachedBytes = KEY_BYTES.get(ownKey);
 			if (cachedBytes === undefined) {
-				if (ownKey.charCodeAt(0) === 0xfeff) throw new NotStable();
+				if (ownKey.charCodeAt(0) === 0xfeff) state.usedFallback = true;
 				utf8Length(ownKey);
 				cachedBytes = keyBytes(ownKey);
 			}
@@ -640,7 +649,7 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 		for (const entry of entries) {
 			state.bytes += entry.bytes.byteLength;
 			state.items += 1;
-			copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state);
+			copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state, fallbackClone);
 		}
 		return copy;
 	} finally {
@@ -649,28 +658,31 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 }
 
 /**
- * Produces a fresh, mutable, detached canonical clone of a plain-data value (exact parity with
- * `deepCloneCanonical(value)` without binary encode+decode, never sharing adopted state nodes and never freezing),
- * or returns `undefined` when the value contains a non-plain canonical type (such as `Uint8Array`) or a leading
- * `U+FEFF` string so the caller falls back to `deepCloneCanonical`.
+ * Produces a fresh, mutable, detached canonical clone of a reducer output in a single observable pass
+ * (never traversing caller objects twice). Plain primitive/object outputs avoid binary encode+decode;
+ * any array, non-plain canonical leaf (`Uint8Array`), or leading `U+FEFF` string is cloned once via
+ * `fallbackClone` and validated on the detached copy.
  * @param value - Candidate reducer output.
- * @returns `{ value }` on plain-data fast path, or `undefined` to fall back to `deepCloneCanonical`.
+ * @param fallbackClone - Canonical `deepCloneCanonical` fallback for non-plain/array/BOM leaves or limit validation.
+ * @returns Detached canonical output value.
  */
-export function clonePlainCanonicalOutput(value: unknown): { readonly value: unknown } | undefined {
+export function clonePlainCanonicalOutput(value: unknown, fallbackClone: (input: unknown) => unknown): unknown {
+	if (value !== null && typeof value === "object" && (Array.isArray(value) || !isPlainContainerKind(value))) {
+		return fallbackClone(value);
+	}
 	const borrowed = reusedActiveSet.size === 0;
 	const active = borrowed ? reusedActiveSet : new Set<object>();
-	const state: DetachedCloneCounters = { active, bytes: 0, items: 0 };
+	const state: DetachedCloneCounters = { active, bytes: 0, items: 0, usedFallback: false };
 	let cloned: unknown;
 	try {
-		cloned = clonePlainCanonicalValue(value, 0, state);
-	} catch (error) {
+		cloned = clonePlainCanonicalValue(value, 0, state, fallbackClone);
+	} finally {
 		if (borrowed) active.clear();
-		if (error instanceof NotStable || error instanceof SharedStateRefusal) return undefined;
-		throw error;
 	}
-	if (borrowed) active.clear();
-	if (state.bytes > MAX_BYTES || state.items > MAX_ITEMS) return undefined;
-	return { value: cloned };
+	if (state.usedFallback || state.bytes > MAX_BYTES || state.items > MAX_ITEMS) {
+		return fallbackClone(cloned);
+	}
+	return cloned;
 }
 
 /**
