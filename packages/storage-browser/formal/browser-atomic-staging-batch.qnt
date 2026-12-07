@@ -413,39 +413,35 @@ module browserAtomicStagingBatch {
   // Inductive invariant for unbounded (infinity) Apalache verification:
   //   init => inductiveSafety, inductiveSafety /\ step => inductiveSafety', inductiveSafety => safety.
   val inductiveSafety: bool = all {
-    VERSIONS.contains(committedGen),
-    VERSIONS.contains(controlRev),
-    VERSIONS.contains(viewSnap),
-    genState.keys() == GENS,
-    genBlobs.keys() == GENS,
-    genRefs.keys() == GENS,
-    ownerObservedSnap.keys() == OWNERS,
-    viewHolders.subseteq(OWNERS),
-    // Exact tx state machine domain and mutual exclusion with HeldReadView.
-    if (txActive) all {
-      GENS.contains(txGen),
-      txGen == committedGen + 1,
-      Set(1, 2, 3, 4, 5).contains(txStep),
-      txStrict,
-      not(viewActive),
-    } else all {
-      txGen == 0,
-      txStep == 0,
-      txStrict,
-    },
-    // Exact shared HeldReadView domain and holder/observation consistency.
-    if (viewActive) all {
-      viewHolders != Set(),
-      not(txActive),
-      OWNERS.forall(o =>
-        if (viewHolders.contains(o)) ownerObservedSnap.get(o) == viewSnap
-        else ownerObservedSnap.get(o) == -1
-      ),
-    } else all {
-      viewSnap == 0,
-      viewHolders == Set(),
-      OWNERS.forall(o => ownerObservedSnap.get(o) == -1),
-    },
+    committedGen.in(VERSIONS),
+    controlRev == committedGen,
+    genState == GENS.mapBy(g => if (g <= committedGen) "complete" else "none"),
+    genBlobs == GENS.mapBy(g => if (g <= committedGen) BLOBS else Set()),
+    genRefs == GENS.mapBy(g => if (g <= committedGen) REFS else Set()),
+    txActive.in(Bool),
+    txGen == (if (txActive) committedGen + 1 else 0),
+    txStep.in(0.to(5)),
+    txStrict == true,
+    viewActive.in(Bool),
+    viewSnap == (if (viewActive) committedGen else 0),
+    viewHolders.in(OWNERS.powerset()),
+    ownerObservedSnap == OWNERS.mapBy(o =>
+      if (viewActive and viewHolders.contains(o)) viewSnap else -1
+    ),
+    everRelaxedCommit == false,
+    everTornRead == false,
+    everAtomicCommit.in(Bool),
+    everMidTxCrashRollback.in(Bool),
+    everSharedViewAllFive.in(Bool),
+    everPostReleaseCommit.in(Bool),
+    txActive implies (
+      GENS.contains(txGen) and
+      Set(1, 2, 3, 4, 5).contains(txStep) and
+      not(viewActive)
+    ),
+    not(txActive) implies (txStep == 0),
+    viewActive implies (viewHolders != Set() and not(txActive)),
+    not(viewActive) implies (viewHolders == Set()),
     safety,
   }
 
