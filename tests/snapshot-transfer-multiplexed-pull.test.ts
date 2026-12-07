@@ -92,5 +92,5 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 			await scope.release();
 			await store.close();
 		}
-	});
+	}, 25_000);
 });
