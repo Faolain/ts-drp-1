@@ -3300,6 +3300,8 @@ function createSnapshotStoreOver(
 				if (conflict || reference === undefined) {
 					throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
 				}
+				return reference;
+			}).then(async (reference) => {
 				const scope = await openScope(input, options);
 				return Object.freeze({ scope, reference });
 			});

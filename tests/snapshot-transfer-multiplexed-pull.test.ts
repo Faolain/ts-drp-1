@@ -24,13 +24,13 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 		const fixture = createSnapshotQuarantineFixture({
 			objectId: "snap-mux-room",
 			chunks: [
-				new Uint8Array(1024).fill(0x11),
-				new Uint8Array(1024).fill(0x22),
-				new Uint8Array(1024).fill(0x33),
+				new Uint8Array(131_072).fill(0x11),
+				new Uint8Array(131_072).fill(0x22),
+				new Uint8Array(131_072).fill(0x33),
 				new Uint8Array(1024).fill(0x44),
 			],
 		});
-		const store = await createNodeSnapshotQuarantineStore({ rootDirectory: dir });
+		const store = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
 		const scope = await store.openScope(fixture.declaration);
 		const transport = new ScriptedSnapshotChunkPort(fixture, new Map([["peer:creator", "honest"]]));
 		const owner = createV3SnapshotTransferOwner({ transport });
@@ -60,12 +60,12 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 		const fixture = createSnapshotQuarantineFixture({
 			objectId: "snap-mux-failover-room",
 			chunks: [
-				new Uint8Array(1024).fill(0x55),
-				new Uint8Array(1024).fill(0x66),
+				new Uint8Array(131_072).fill(0x55),
+				new Uint8Array(131_072).fill(0x66),
 				new Uint8Array(1024).fill(0x77),
 			],
 		});
-		const store = await createNodeSnapshotQuarantineStore({ rootDirectory: dir });
+		const store = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
 		const scope = await store.openScope(fixture.declaration);
 		const transport = new ScriptedSnapshotChunkPort(
 			fixture,
