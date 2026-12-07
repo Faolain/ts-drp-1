@@ -121,7 +121,11 @@ import {
 	AUTHOR_GAP_ACTION,
 	copyCanonicalForAdmittedView,
 	digestReceivedVertexPreimage,
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	type Ed25519PrewarmTuple,
 	openCreatorSettlementSourceTrust,
+	prewarmEd25519Verify,
+	prewarmEd25519VerifyBatch,
 	readCreatorSettlementSourceAnchor,
 	resolveCreatorSettlementAuthor,
 	verifyCreatorSettlementSourceSelection,
@@ -9446,7 +9450,8 @@ async function authenticateV3Ingress(
 		// exact preimage digest (which binds the anchor): such a copy can only end as the admitted path ends
 		// it (no state change but releasing a held copy of the row). The memo answers an exact copy whose
 		// authentication this plane refused with the same refusal.
-		const preimageDigest = lowerHexDigest(digestReceivedVertexPreimage(receivedCanonicalPreimageBytes));
+		const preimageDigestBytes = digestReceivedVertexPreimage(receivedCanonicalPreimageBytes);
+		const preimageDigest = lowerHexDigest(preimageDigestBytes);
 		if (preimageDigest !== undefined && registration.index.has(preimageDigest)) {
 			releasePendingIngress(registration, preimageDigest);
 			return;
@@ -9456,6 +9461,23 @@ async function authenticateV3Ingress(
 		if (knownVerdict !== undefined) {
 			ingressFailureLog(knownVerdict);
 			return;
+		}
+		if (ed25519NeedsAsyncWebCryptoPrewarm() && signature.byteLength === 64) {
+			try {
+				const decoded = decodeCanonical(receivedCanonicalPreimageBytes);
+				const author = isObject(decoded) ? Reflect.get(decoded, "author") : undefined;
+				const resolved = typeof author === "string" ? resolveV3AuthorizedAuthor(registration.authorization, author) : undefined;
+				if (resolved !== undefined) {
+					await prewarmEd25519Verify(signature, preimageDigestBytes, resolved.bytes);
+					if (!currentRegistration(registration) || registration.blueprintClosing) {
+						if (!keepSealIngress(registration, captured.exactWireBytes, captured.sender))
+							collectLateIngress(registration, captured.exactWireBytes, captured.sender, captured.transport);
+						return;
+					}
+				}
+			} catch {
+				// Pure exact-byte prewarm only; extraction below owns all validation and refusals.
+			}
 		}
 		let extracted;
 		const retained: RetainedCloseSignedAdmissionCapture = {};
@@ -16438,6 +16460,30 @@ export async function scanOwnFences(store: DurableIssuanceStore, scope: DurableI
 		);
 		if (page === undefined) throw new TypeError("own fence scan page is invalid");
 		if (page.length === 0) return ObjectFreeze({ lowest: fences, highest, highestEpoch });
+		if (ed25519NeedsAsyncWebCryptoPrewarm()) {
+			const authorKey = publicKeyBytes(scope.author);
+			if (authorKey !== undefined) {
+				const tuples: Ed25519PrewarmTuple[] = [];
+				for (let index = 0; index < page.length; index++) {
+					const candidate = outboxRowSnapshot(page.read(index), scope);
+					if (candidate === undefined) continue;
+					try {
+						const decoded = decodeCanonical(candidate.canonicalPreimageBytes) as Record<string, unknown>;
+						const op = decoded.operation;
+						if (isObject(op) && Reflect.get(op, "action") === AUTHOR_FENCE_ACTION) {
+							tuples.push({
+								signature: candidate.signature,
+								message: digestReceivedVertexPreimage(candidate.canonicalPreimageBytes),
+								publicKey: authorKey,
+							});
+						}
+					} catch {
+						// Synchronous validation below owns malformed rows.
+					}
+				}
+				if (tuples.length > 0) await prewarmEd25519VerifyBatch(tuples);
+			}
+		}
 		for (let index = 0; index < page.length; index++) {
 			const row = outboxRowSnapshot(page.read(index), scope);
 			if (row === undefined) throw new TypeError("own fence scan row is invalid");

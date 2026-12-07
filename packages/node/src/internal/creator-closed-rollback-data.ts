@@ -107,8 +107,12 @@ import {
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { authorizeLatchedEnvelopeAuthor, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import {
+	digestReceivedVertexPreimage,
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	type Ed25519PrewarmTuple,
 	readCreatorSettlementSourceAnchor,
 	openCreatorSettlementSourceTrust,
+	prewarmEd25519VerifyBatch,
 	resolveCreatorSettlementAuthor,
 	openAuthorFenceOperation,
 	verifyReceivedVertex,
@@ -11052,6 +11056,40 @@ async function prepareClosedJournalMembershipPrefix(
 				compareBytes(row.bytes, input.image.canonicalRows[index]!) === 0), "chain-invalid");
 			if (outside === undefined) return undefined;
 		} else outside = new Map();
+	}
+	if (ed25519NeedsAsyncWebCryptoPrewarm() && frames.length > 0) {
+		const tuples: Ed25519PrewarmTuple[] = [];
+		for (const capturedRow of frames) {
+			try {
+				const frame = capturedRow.frame as unknown[];
+				const sql = frame[0] === "accepted_entries", row = frame[2] as Record<string, unknown>;
+				const digest = row[sql ? "vertex_digest" : "vertexDigest"];
+				const kind = row[sql ? "source_kind" : "sourceKind"];
+				if (typeof digest !== "string") continue;
+				const replaced = members.has(digest) ? undefined : outside?.get(digest);
+				const original = kind === "local-issued" && replaced === undefined ? localWitnesses.get(digest) : undefined;
+				const preimage = replaced?.exactCanonicalPreimageBytes ?? original?.exactCanonicalPreimageBytes ??
+					row[sql ? "received_preimage" : "exactCanonicalPreimageBytes"];
+				const signature = replaced?.detachedSignature ?? original?.detachedSignature ??
+					row[sql ? "received_signature" : "detachedSignature"];
+				if (!(preimage instanceof Uint8Array) || !(signature instanceof Uint8Array) || signature.byteLength !== 64) continue;
+				const vertex = record(preimage);
+				if (typeof vertex.author !== "string" || !/^[0-9a-f]{64}$/u.test(vertex.author)) continue;
+				tuples.push({
+					signature,
+					message: digestReceivedVertexPreimage(preimage),
+					publicKey: closedRetirementHex(vertex.author),
+				});
+			} catch {
+				// Synchronous validation below owns all schema, ACL, and signature refusals.
+			}
+		}
+		if (tuples.length > 0) {
+			await prewarmEd25519VerifyBatch(tuples);
+			await checkSource?.();
+			requireLaw(input.image.canonicalRows.length === captured.length && captured.every((row, index) =>
+				compareBytes(row.bytes, input.image.canonicalRows[index]!) === 0), "chain-invalid");
+		}
 	}
 	const rows: LiveJournalRetirementLocalPrefix["rows"][number][] = [];
 	const applicationRows: CreatorOrdinaryClosedJournalApplicationRow[] = [];

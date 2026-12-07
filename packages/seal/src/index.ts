@@ -1,6 +1,6 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical } from "@ts-drp/canonical";
 import { type FinalitySigner, signSealRegisteredDigest } from "@ts-drp/keychain/finality";
+import { verifyEd25519Async } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { bindSealSigningRequest, SigningAdmissionRefusal } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import {
@@ -526,7 +526,7 @@ export async function createSealVoter(
 						request: prepared.signingRequest,
 						signer,
 					});
-					if (!ed25519.verify(signature, prepared.registeredDigest, prepared.publicKey, { zip215: false })) {
+					if (!(await verifyEd25519Async(signature, prepared.registeredDigest, prepared.publicKey))) {
 						return failure("invalid-signature");
 					}
 					const committed = await store.commitRoundChange(
@@ -616,7 +616,7 @@ export async function createSealVoter(
 						request: prepared.signingRequest,
 						signer,
 					});
-					if (!ed25519.verify(signature, prepared.registeredDigest, prepared.publicKey, { zip215: false })) {
+					if (!(await verifyEd25519Async(signature, prepared.registeredDigest, prepared.publicKey))) {
 						return failure("invalid-signature");
 					}
 					const carrier = Object.freeze({

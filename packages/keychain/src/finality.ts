@@ -15,6 +15,10 @@ import {
 	type CapturedSigningRequest,
 	type SigningNativeAdmission,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
+import {
+	importWebCryptoEd25519PrivateKey,
+	signWithWebCryptoEd25519Key,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 declare const finalitySignerBrand: unique symbol;
 
@@ -24,6 +28,7 @@ export interface FinalitySigner {
 
 interface FinalitySignerState {
 	privateKey: Ed25519PrivateKey | undefined;
+	webCryptoKey: CryptoKey | undefined;
 	readonly publicKey: Uint8Array;
 	readonly localCustody?: LocalFinalitySigningCustody;
 	readonly execution: {
@@ -83,6 +88,7 @@ function executeSignature(
 ): Promise<Uint8Array> {
 	assertSigningAdmission(state);
 	const privateKey = state.privateKey;
+	const webCryptoKey = state.webCryptoKey;
 	if (privateKey === undefined) throw new TypeError("finality signer is retired");
 	const finish = state.localCustody?.enterOwnedSigning();
 	// Register the entire operation before entering external crypto. Revocation
@@ -102,7 +108,11 @@ function executeSignature(
 				held = await captured.admission(captured.scope);
 				await held.check();
 			}
-			signature = copyLibrarySignature(await privateKey.sign(digest));
+			signature = copyLibrarySignature(
+				webCryptoKey !== undefined
+					? await signWithWebCryptoEd25519Key(webCryptoKey, digest)
+					: await privateKey.sign(digest)
+			);
 			if (held !== undefined) await held.check();
 		} catch (cause) {
 			failed = true;
@@ -183,6 +193,7 @@ export async function retireRecoverableFinalitySigner(input: Readonly<{ signer: 
 	return (state.execution.retirement ??= (async (): Promise<void> => {
 		await Promise.allSettled([...state.execution.pending]);
 		state.privateKey = undefined;
+		state.webCryptoKey = undefined;
 	})());
 }
 const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get as (
@@ -259,13 +270,19 @@ export async function createRecoverableFinalitySigner(input: Readonly<{ seed: Ui
 	}
 	const seed = exactBytes(input.seed, 32, "finality seed must be an exact 32-byte Uint8Array");
 	let privateKey: Ed25519PrivateKey;
-	try { privateKey = await generateKeyPairFromSeed("Ed25519", seed); localCustody?.assertCurrent(); }
+	let webCryptoKey: CryptoKey | undefined;
+	try {
+		privateKey = await generateKeyPairFromSeed("Ed25519", seed);
+		webCryptoKey = (await importWebCryptoEd25519PrivateKey(seed)) ?? undefined;
+		localCustody?.assertCurrent();
+	}
 	finally { seed.fill(0); }
 	if (privateKey.type !== "Ed25519") throw new Error("expected Ed25519 finality key");
 	const publicKey = exactBytes(privateKey.publicKey.raw, 32, "finality public key must be an exact 32-byte Uint8Array");
 	const signer = Object.freeze({}) as unknown as FinalitySigner;
 	signerStates.set(signer, {
 		privateKey,
+		webCryptoKey,
 		publicKey: Uint8Array.from(publicKey),
 		...(localCustody === undefined ? {} : { localCustody }),
 		execution: { pending: new Set(), exclusion: undefined, retired: false, retirement: undefined },
