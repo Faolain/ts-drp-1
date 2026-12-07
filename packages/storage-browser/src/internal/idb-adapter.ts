@@ -77,6 +77,7 @@ import {
 	browserRetirementControlBirth,
 	loadBrowserBoundedReadRequest,
 	readBrowserRetirementControl,
+	type SameTransactionBlobCache,
 	writeBrowserRetirementControl,
 } from "./retirement-control.js";
 import {
@@ -657,7 +658,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		}
 		const control = compare?.next ?? current ?? browserRetirementControlBirth(objectId);
 		const bytes = encodeAheRetirementControl(control);
-		const admitted = await admitBrowserRetirementControl(transaction, objectId, bytes);
+		const sameTxBlobCache: SameTransactionBlobCache = { transaction, blobs: new Map() };
+		const admitted = await admitBrowserRetirementControl(transaction, objectId, bytes, undefined, sameTxBlobCache);
 		if (!admitted.ok) {
 			return { ok: false, refusal: admitted, latch: true };
 		}
@@ -737,7 +739,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					if (!evaluation.result.ok) {
 						return { ok: false, refusal: evaluation.result, latch: false };
 					}
-					await this.applyWrites(transaction, evaluation);
+					await this.applyWrites(transaction, evaluation, sameTxBlobCache);
 				}
 			}
 			// A metadata-only prepare/commit has changed no generation, blob,
@@ -747,7 +749,13 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			// stage/publish/reclaim commands still require their fresh postimage
 			// census; every branch retains independent native readback below.
 			const after = mutation === undefined ? admitted :
-				await admitBrowserRetirementControl(transaction, objectId, bytes);
+				await admitBrowserRetirementControl(
+					transaction,
+					objectId,
+					bytes,
+					undefined,
+					mutation.kind === "reclaim" ? undefined : sameTxBlobCache
+				);
 			if (!after.ok) {
 				return { ok: false, refusal: after, latch: true };
 			}
@@ -1234,11 +1242,14 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				await joinTransactionOutcome(transaction, completion);
 				return { ok: false, reason: "REVISION_EXHAUSTED" };
 			}
+			const sameTxBlobCache: SameTransactionBlobCache = { transaction, blobs: new Map() };
 			if (control !== null) {
 				const admitted = await admitBrowserRetirementControl(
 					transaction,
 					control.objectId,
-					encodeAheRetirementControl(control)
+					encodeAheRetirementControl(control),
+					undefined,
+					sameTxBlobCache
 				);
 				if (!admitted.ok) {
 					abortIfActive(transaction);
@@ -1290,13 +1301,13 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					await joinTransactionOutcome(transaction, completion);
 					return { ...evaluation.result, failedStepKind: step.kind, failedStepIndex: step.stepIndex };
 				}
-				await this.applyWrites(transaction, evaluation);
+				await this.applyWrites(transaction, evaluation, sameTxBlobCache);
 				stepResults.push(evaluation.result);
 				if (step.kind === "completeGeneration") {
 					completedGeneration = evaluation.result.value as GenerationRecord;
 				}
 			}
-			const advanced = await advanceBrowserRetirementControl(transaction, control);
+			const advanced = await advanceBrowserRetirementControl(transaction, control, sameTxBlobCache);
 			if (!advanced.ok) {
 				abortIfActive(transaction);
 				await joinTransactionOutcome(transaction, completion);
@@ -1380,6 +1391,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				: nativeReadonlyTransaction(database, roomStoreNames(database, "ahe", OPERATION_STORES[operation]));
 			completion = transactionOutcome(transaction);
 			if (mutation && transaction.durability !== "strict") throw new StrictDurabilityCapabilityError();
+			const sameTxBlobCache: SameTransactionBlobCache | undefined = mutation
+				? { transaction, blobs: new Map() }
+				: undefined;
 			if (mutation) {
 				if (!("objectId" in prepared.command)) throw new Error("mutation command lacks object scope");
 				control = await readBrowserRetirementControl(transaction, prepared.command.objectId);
@@ -1397,7 +1411,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					const admitted = await admitBrowserRetirementControl(
 						transaction,
 						control.objectId,
-						encodeAheRetirementControl(control)
+						encodeAheRetirementControl(control),
+						undefined,
+						sameTxBlobCache
 					);
 					if (!admitted.ok) {
 						abortIfActive(transaction);
@@ -1452,8 +1468,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				return evaluation.result;
 			}
 			if (mutation) {
-				await this.applyWrites(transaction, evaluation);
-				const advanced = await advanceBrowserRetirementControl(transaction, control);
+				await this.applyWrites(transaction, evaluation, sameTxBlobCache);
+				const advanced = await advanceBrowserRetirementControl(transaction, control, sameTxBlobCache);
 				if (!advanced.ok) {
 					abortIfActive(transaction);
 					await joinTransactionOutcome(transaction, completion);
@@ -1821,54 +1837,62 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		return this.verifyClosure(transaction, objectId, decoded.value, "candidate");
 	}
 
-	private verifyClosure(
+	private async verifyClosure(
 		transaction: IDBTransaction,
 		objectId: StorageObjectId,
 		generation: GenerationRecord,
 		mode: "adopted" | "candidate"
 	): Promise<StoreResult<unknown>> {
 		const session = storageAdapterClosureVerifier.start(generation, mode);
-		return new Promise((resolve, reject) => {
-			const advance = (): void => {
-				if (this.lifecycle.isPoisoned()) {
-					reject(new PoisonedOperationError());
-					return;
-				}
-				const verificationRequest = storageAdapterClosureVerifier.next(session);
-				if (verificationRequest === null) {
-					resolve(storageAdapterClosureVerifier.finish(session));
-					return;
-				}
-				const request =
-					verificationRequest.kind === "promotion"
-						? transaction
-								.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE))
-								.get([objectId, generation.generationId, verificationRequest.reference.digest])
-						: transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(verificationRequest.reference.digest);
-				request.addEventListener(
-					"success",
-					() => {
-						if (verificationRequest.kind === "promotion")
-							storageAdapterClosureVerifier.acceptPromotion(session, request.result !== undefined);
-						else
-							storageAdapterClosureVerifier.acceptBlob(
-								session,
-								request.result === undefined ? null : rowProperty(request.result, "bytes")
-							);
-						advance();
-					},
-					{ once: true }
-				);
-				request.addEventListener("error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
-					once: true,
-				});
-			};
-			advance();
-		});
+		const promotionsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE));
+		const blobsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE));
+		const prefetchedPromotions = new Map<string, Promise<unknown>>();
+		const prefetchedBlobs = new Map<string, Promise<unknown>>();
+		for (const ref of generation.closure) {
+			if (!prefetchedPromotions.has(ref.digest)) {
+				const pending = requestValue(promotionsStore.getKey([objectId, generation.generationId, ref.digest]));
+				void pending.catch(() => undefined);
+				prefetchedPromotions.set(ref.digest, pending);
+			}
+			if (!prefetchedBlobs.has(ref.digest)) {
+				const pending = requestValue(blobsStore.get(ref.digest));
+				void pending.catch(() => undefined);
+				prefetchedBlobs.set(ref.digest, pending);
+			}
+		}
+		for (;;) {
+			if (this.lifecycle.isPoisoned()) throw new PoisonedOperationError();
+			const verificationRequest = storageAdapterClosureVerifier.next(session);
+			if (verificationRequest === null) return storageAdapterClosureVerifier.finish(session);
+			if (verificationRequest.kind === "promotion") {
+				const result = await (prefetchedPromotions.get(verificationRequest.reference.digest) ??
+					requestValue(promotionsStore.getKey([objectId, generation.generationId, verificationRequest.reference.digest])));
+				storageAdapterClosureVerifier.acceptPromotion(session, result !== undefined);
+			} else {
+				const result = await (prefetchedBlobs.get(verificationRequest.reference.digest) ??
+					requestValue(blobsStore.get(verificationRequest.reference.digest)));
+				storageAdapterClosureVerifier.acceptBlob(session, result === undefined ? null : rowProperty(result, "bytes"));
+			}
+		}
 	}
 
-	private async applyWrites(transaction: IDBTransaction, evaluation: StorageAdapterEvaluation): Promise<void> {
-		for (const write of evaluation.writes) await this.applyWrite(transaction, write);
+	private async applyWrites(
+		transaction: IDBTransaction,
+		evaluation: StorageAdapterEvaluation,
+		sameTxBlobCache?: SameTransactionBlobCache
+	): Promise<void> {
+		if (sameTxBlobCache !== undefined && sameTxBlobCache.transaction === transaction) {
+			for (const write of evaluation.writes) {
+				if (write.kind === "insert-blob") {
+					sameTxBlobCache.blobs.set(write.digest, new Uint8Array(write.bytes));
+				}
+			}
+		}
+		if (evaluation.writes.length <= 1) {
+			for (const write of evaluation.writes) await this.applyWrite(transaction, write);
+			return;
+		}
+		await Promise.all(evaluation.writes.map((write) => this.applyWrite(transaction, write)));
 	}
 
 	private async applyWrite(transaction: IDBTransaction, write: StorageAdapterWrite): Promise<void> {

@@ -881,24 +881,6 @@ function createSnapshotStoreOver(
 			presentBytes = 0;
 		const scopes: SnapshotRetirementImage["scopes"][number][] = [];
 		const declarations = new Map<string, SnapshotQuarantineDeclaration>();
-		const cursor = async (store: string, visit: (value: unknown, key: IDBValidKey) => void): Promise<void> =>
-			new Promise((resolve, reject) => {
-				const request = transaction.objectStore(roomStoreName(transaction.db, "snapshot", store)).openCursor(range);
-				request.addEventListener("error", () => reject(request.error));
-				request.addEventListener("success", () => {
-					try {
-						const value = request.result;
-						if (value === null) {
-							resolve();
-							return;
-						}
-						visit(value.value, value.primaryKey);
-						value.continue();
-					} catch (error) {
-						reject(error);
-					}
-				});
-			});
 		// Scope metadata rows are bounded by the count above: visit the counted
 		// range in bounded pages in this SAME transaction, in cursor order.
 		await visitCountedRange(
@@ -941,7 +923,11 @@ function createSnapshotStoreOver(
 			}
 		);
 		if (remaining.size !== 0) throw failure("incomplete", "snapshot inherited source subset is missing");
-		await cursor("chunks", (value, key) => {
+		await visitCountedRange(
+			transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks")),
+			range,
+			chunkCount + 1,
+			(value, key) => {
 			if (
 				!exactRecord(value, [
 					"anchor",
