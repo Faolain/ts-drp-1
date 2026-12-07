@@ -1,5 +1,8 @@
 import { canonicalWidth } from "@ts-drp/canonical/exact";
-import { consumeSnapshotVerificationReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
+import {
+	consumeSnapshotVerificationReceipt,
+	verifySnapshotStreamWithReceipt,
+} from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import {
 	roomRetentionControlDigest,
 	type RoomRetentionLabels,
@@ -2000,6 +2003,8 @@ function createSnapshotStoreOver(
 				})
 			);
 		});
+	const SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES = 1_048_576;
+	const SMALL_SNAPSHOT_BATCH_SYMBOL = Symbol.for("ts-drp.storage-browser.smallSnapshotBatch");
 	const openScope: SnapshotQuarantineStore<SnapshotVerificationReceipt>["openScope"] = (input, options = {}) =>
 		promiseCapture(() => {
 			const declaration = captureDeclaration(input),
@@ -2007,66 +2012,138 @@ function createSnapshotStoreOver(
 			throwIfAborted(signal);
 			return schedule(async () => {
 				throwIfAborted(signal);
-				const incarnation = await transact(database, "readwrite", async (transaction) => {
-					await sweep(transaction, Date.now());
+				const now = Date.now();
+				const reusedIncarnation = await transact(database, "readonly", async (transaction) => {
 					const existing = await recorded(transaction, declaration);
-					if (existing !== undefined) return existing.incarnation;
-					await guardScope(transaction, declaration.scope);
-					await mutable(transaction);
-					// Reserve the complete declaration before scope birth. Remaining
-					// native temporary rows (including protected past-TTL rows) are
-					// the authority; release of a handle does not free durable custody.
-					let scopes = 1,
-						reserved = declaration.totalBytes;
-					snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
-					await new Promise<void>((resolve, reject) => {
-						const scan = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).openCursor();
-						scan.addEventListener("error", () => reject(scan.error));
-						scan.addEventListener("success", () => {
-							const cursor = scan.result;
+					if (existing === undefined) return undefined;
+					if (existing.retention === "temporary" && existing.expiresAt <= now) return undefined;
+					await guardScope(transaction, declaration.scope, existing.incarnation);
+					const hasExpiredTemporary = await new Promise<boolean>((resolve, reject) => {
+						const cursorRequest = transaction
+							.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"))
+							.index("expiryAsc")
+							.openCursor(IDBKeyRange.upperBound(now));
+						cursorRequest.addEventListener("error", () => reject(cursorRequest.error), { once: true });
+						cursorRequest.addEventListener("success", () => {
+							const cursor = cursorRequest.result;
 							if (cursor === null) {
-								resolve();
+								resolve(false);
 								return;
 							}
-							void (async (): Promise<void> => {
-								const row = fromScopeRow(cursor.value);
-								if (row.retention === "temporary") {
-									snapshotQuarantineContract.assertTemporaryAdmission(++scopes, reserved);
-									const selected = snapshotQuarantineContract.captureRecoveryDependencyScope({
-										objectId: row.objectId,
-										epoch: row.epoch,
-										anchor: row.anchor,
-										manifestDigest: row.manifestDigest,
-									});
-									const metadata = await readRecoveryMetadata(transaction, selected);
-									if (metadata === undefined) throw failure("poisoned", "temporary snapshot metadata is absent");
-									reserved = snapshotQuarantineContract.addRecoveryContentBytes(
-										reserved,
-										metadata.observation.declaration.totalBytes
-									);
-									snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
-								}
-								cursor.continue();
-							})().catch(reject);
+							const candidate = fromScopeRow(cursor.value);
+							if (candidate.retention === "temporary") {
+								resolve(true);
+								return;
+							}
+							cursor.continue();
 						});
 					});
-					const incarnation = crypto.randomUUID();
-					transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).add({
-						...declaration.scope,
-						exactReceivedCertificateWrapperBytes: null,
-						chunkCount: declaration.chunks.length,
-						exactCanonicalManifestBytes: declaration.exactCanonicalManifestBytes,
-						expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
-						state: "open",
-						totalBytes: declaration.totalBytes,
-						retention: "temporary",
-						incarnation,
-						descriptors: declaration.chunks,
-					} satisfies ScopeRow);
-					return incarnation;
+					return hasExpiredTemporary ? undefined : existing.incarnation;
 				});
+				const incarnation =
+					reusedIncarnation ??
+					(await transact(database, "readwrite", async (transaction) => {
+						await sweep(transaction, Date.now());
+						const existing = await recorded(transaction, declaration);
+						if (existing !== undefined) return existing.incarnation;
+						await guardScope(transaction, declaration.scope);
+						await mutable(transaction);
+						// Reserve the complete declaration before scope birth. Remaining
+						// native temporary rows (including protected past-TTL rows) are
+						// the authority; release of a handle does not free durable custody.
+						let scopes = 1,
+							reserved = declaration.totalBytes;
+						snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
+						await new Promise<void>((resolve, reject) => {
+							const scan = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).openCursor();
+							scan.addEventListener("error", () => reject(scan.error));
+							scan.addEventListener("success", () => {
+								const cursor = scan.result;
+								if (cursor === null) {
+									resolve();
+									return;
+								}
+								void (async (): Promise<void> => {
+									const row = fromScopeRow(cursor.value);
+									if (row.retention === "temporary") {
+										snapshotQuarantineContract.assertTemporaryAdmission(++scopes, reserved);
+										const selected = snapshotQuarantineContract.captureRecoveryDependencyScope({
+											objectId: row.objectId,
+											epoch: row.epoch,
+											anchor: row.anchor,
+											manifestDigest: row.manifestDigest,
+										});
+										const metadata = await readRecoveryMetadata(transaction, selected);
+										if (metadata === undefined) throw failure("poisoned", "temporary snapshot metadata is absent");
+										reserved = snapshotQuarantineContract.addRecoveryContentBytes(
+											reserved,
+											metadata.observation.declaration.totalBytes
+										);
+										snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
+									}
+									cursor.continue();
+								})().catch(reject);
+							});
+						});
+						const createdIncarnation = crypto.randomUUID();
+						transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).add({
+							...declaration.scope,
+							exactReceivedCertificateWrapperBytes: null,
+							chunkCount: declaration.chunks.length,
+							exactCanonicalManifestBytes: declaration.exactCanonicalManifestBytes,
+							expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+							state: "open",
+							totalBytes: declaration.totalBytes,
+							retention: "temporary",
+							incarnation: createdIncarnation,
+							descriptors: declaration.chunks,
+						} satisfies ScopeRow);
+						return createdIncarnation;
+					}));
 				let released = false,
-					canceled = false;
+					canceled = false,
+					batchActive = false;
+				const stagedChunks = new Map<number, Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>>();
+				const writeStagedChunksInTx = async (
+					transaction: IDBTransaction,
+					row: ScopeRow,
+					entries: readonly Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>[]
+				): Promise<boolean> => {
+					const chunks = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks")),
+						scopes = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"));
+					let wroteAny = false;
+					for (const { descriptor, bytes } of entries) {
+						const existing = (await requestResult(
+							chunks.get(chunkKey(declaration.scope, descriptor.index))
+						)) as ChunkRow | undefined;
+						if (existing !== undefined) {
+							if (
+								existing.digest !== descriptor.digest ||
+								existing.byteLength !== descriptor.byteLength ||
+								!sameBytes(existing.exactBytes, bytes)
+							) {
+								scopes.put({ ...row, state: "poisoned" } satisfies ScopeRow);
+								return true;
+							}
+							continue;
+						}
+						chunks.add({
+							...declaration.scope,
+							byteLength: descriptor.byteLength,
+							digest: descriptor.digest,
+							exactBytes: bytes,
+							index: descriptor.index,
+						} satisfies ChunkRow);
+						wroteAny = true;
+					}
+					if (wroteAny) {
+						scopes.put({
+							...row,
+							expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+						} satisfies ScopeRow);
+					}
+					return false;
+				};
 				const ensureSession = (): void => {
 					if (released || terminated) throw failure("closed", "snapshot quarantine scope is closed");
 				};
@@ -2105,6 +2182,13 @@ function createSnapshotStoreOver(
 								promiseCapture(() => {
 									const descriptor = descriptorAt(input);
 									ensurePort();
+									const staged = stagedChunks.get(descriptor.index);
+									if (staged !== undefined) {
+										if (staged.descriptor.digest !== descriptor.digest || staged.bytes.byteLength !== descriptor.byteLength) {
+											throw failure("poisoned", "snapshot quarantine chunk row is corrupt");
+										}
+										return Promise.resolve(new Uint8Array(staged.bytes));
+									}
 									return schedule(() =>
 										transact(database, "readonly", async (transaction) => {
 											ensurePort();
@@ -2133,6 +2217,21 @@ function createSnapshotStoreOver(
 									if (bytes.byteLength !== descriptor.byteLength)
 										throw failure("malformed-input", "snapshot chunk length is invalid");
 									ensurePort();
+									if (batchActive && declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
+										const existing = stagedChunks.get(descriptor.index);
+										if (existing !== undefined) {
+											if (
+												existing.descriptor.digest !== descriptor.digest ||
+												existing.descriptor.byteLength !== descriptor.byteLength ||
+												!sameBytes(existing.bytes, bytes)
+											) {
+												throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
+											}
+											return Promise.resolve();
+										}
+										stagedChunks.set(descriptor.index, Object.freeze({ descriptor, bytes: new Uint8Array(bytes) }));
+										return Promise.resolve();
+									}
 									return schedule(async () => {
 										const conflict = await transact(database, "readwrite", async (transaction) => {
 											ensurePort();
@@ -2190,7 +2289,7 @@ function createSnapshotStoreOver(
 							})
 						);
 					});
-				const scope: SnapshotQuarantineScope<SnapshotVerificationReceipt> = Object.freeze({
+				const scope: SnapshotQuarantineScope<SnapshotVerificationReceipt> = {
 					scope: declaration.scope,
 					verificationQuarantine,
 					release: () => {
@@ -2343,8 +2442,12 @@ function createSnapshotStoreOver(
 							const signal = options.signal;
 							ensureSession();
 							throwIfAborted(signal);
-							return schedule(() =>
-								transact(database, "readwrite", async (transaction) => {
+							return schedule(async () => {
+								const pendingEntries = batchActive ? [...stagedChunks.values()] : [];
+								batchActive = false;
+								stagedChunks.clear();
+								let stagedConflict = false;
+								const verifiedReference = await transact(database, "readwrite", async (transaction) => {
 									ensureSession();
 									throwIfAborted(signal);
 									const row = await liveRow(transaction);
@@ -2353,6 +2456,11 @@ function createSnapshotStoreOver(
 										throw failure("poisoned", "snapshot quarantine is poisoned");
 									if (row.state !== "open" && row.state !== "verified")
 										throw failure("poisoned", "snapshot quarantine state is invalid");
+									if (pendingEntries.length > 0) {
+										if (row.state === "verified") throw failure("closed", "verified snapshot quarantine is immutable");
+										stagedConflict = await writeStagedChunksInTx(transaction, row, pendingEntries);
+										if (stagedConflict) return undefined;
+									}
 									const status = await statusOf(transaction, declaration, row);
 									const count = await requestResult(
 										transaction
@@ -2386,11 +2494,46 @@ function createSnapshotStoreOver(
 										exactByteLength: declaration.totalBytes,
 										scope: declaration.scope,
 									}) satisfies VerifiedSnapshotQuarantineReference;
-								})
-							);
+								});
+								if (stagedConflict || verifiedReference === undefined) {
+									throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
+								}
+								return verifiedReference;
+							});
 						}),
-				});
-				return scope;
+				};
+				if (declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
+					Object.defineProperty(scope, SMALL_SNAPSHOT_BATCH_SYMBOL, {
+						enumerable: false,
+						value: Object.freeze({
+							begin: (): void => {
+								ensureSession();
+								stagedChunks.clear();
+								batchActive = true;
+							},
+							abort: async (): Promise<void> => {
+								batchActive = false;
+								const entries = [...stagedChunks.values()];
+								stagedChunks.clear();
+								if (entries.length === 0 || released || terminated || closed) return;
+								try {
+									await schedule(() =>
+										transact(database, "readwrite", async (transaction) => {
+											if (released || terminated || closed) return;
+											const row = await recorded(transaction, declaration, incarnation);
+											if (row === undefined || row.state !== "open") return;
+											await mutable(transaction);
+											await writeStagedChunksInTx(transaction, row, entries);
+										})
+									);
+								} catch {
+									// Preserve the primary abort or transfer failure.
+								}
+							},
+						}),
+					});
+				}
+				return Object.freeze(scope);
 			});
 		});
 	const sweepExpired: SnapshotQuarantineStore<SnapshotVerificationReceipt>["sweepExpired"] = (options = {}) =>
@@ -2965,7 +3108,203 @@ function createSnapshotStoreOver(
 		);
 		return closing;
 	};
-	const store = Object.freeze({
+	const SMALL_SNAPSHOT_ATOMIC_OPEN_SYMBOL = Symbol.for("ts-drp.storage-browser.openAndCommitSmallSnapshot");
+	const openAndCommitSmallSnapshot = (
+		input: Parameters<SnapshotQuarantineStore<SnapshotVerificationReceipt>["openScope"]>[0],
+		chunks: readonly Uint8Array[],
+		options: Readonly<{ signal?: AbortSignal }> = {}
+	): Promise<Readonly<{ scope: SnapshotQuarantineScope<SnapshotVerificationReceipt>; reference: VerifiedSnapshotQuarantineReference }>> =>
+		promiseCapture(() => {
+			const declaration = captureDeclaration(input),
+				signal = options.signal;
+			throwIfAborted(signal);
+			if (declaration.totalBytes > SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
+				throw failure("malformed-input", "snapshot exceeds single-transaction small-snapshot limit");
+			}
+			if (chunks.length !== declaration.chunks.length) {
+				throw failure("malformed-input", "snapshot chunk count does not match declaration");
+			}
+			const exactChunks = declaration.chunks.map((descriptor, index) => {
+				const bytes = exactBytes(chunks[index], "snapshot chunk", descriptor.byteLength);
+				if (bytes.byteLength !== descriptor.byteLength) {
+					throw failure("malformed-input", "snapshot chunk length is invalid");
+				}
+				return Object.freeze({ descriptor, bytes: new Uint8Array(bytes) });
+			});
+			// Authenticate every chunk and manifest via the genuine receipt verifier BEFORE
+			// opening the single strict IDB transaction (pure CPU/crypto outside the hold).
+			const verifiedMap = new Map<number, Uint8Array>();
+			const memoryQuarantine: SnapshotVerificationQuarantine = Object.freeze({
+				open(portSignal: AbortSignal): SnapshotQuarantinePort {
+					let portClosed = false;
+					const ensureOpen = (): void => {
+						if (portClosed) throw failure("closed", "snapshot quarantine port is closed");
+						throwIfAborted(portSignal);
+					};
+					return Object.freeze({
+						discard: () => {
+							portClosed = true;
+							return Promise.resolve();
+						},
+						read: (descriptor: SnapshotChunkDescriptor) => {
+							ensureOpen();
+							const found = verifiedMap.get(descriptor.index);
+							return Promise.resolve(found === undefined ? undefined : new Uint8Array(found));
+						},
+						write: (descriptor: SnapshotChunkDescriptor, bytesInput: Uint8Array) => {
+							ensureOpen();
+							verifiedMap.set(descriptor.index, new Uint8Array(bytesInput));
+							return Promise.resolve();
+						},
+					});
+				},
+			});
+			return schedule(async () => {
+				throwIfAborted(signal);
+				const verifiedStream = verifySnapshotStreamWithReceipt({
+					exactCanonicalManifestBytes: declaration.exactCanonicalManifestBytes,
+					expectedManifestDigest: declaration.scope.manifestDigest,
+					expectedScope: declaration.scope,
+					profile: Object.freeze({
+						maxManifestBytes: 212_387 as const,
+						maxSnapshotBytes: 268_435_456 as const,
+						snapshotChunkBytes: 131_072 as const,
+					}),
+					quarantine: memoryQuarantine,
+					...(signal === undefined ? {} : { signal }),
+					source: Object.freeze({
+						read: (descriptor: SnapshotChunkDescriptor) => {
+							const entry = exactChunks[descriptor.index];
+							return Promise.resolve(entry === undefined ? undefined : new Uint8Array(entry.bytes));
+						},
+					}),
+				});
+				const receipt = await verifiedStream.receipt;
+				let conflict = false;
+				const reference = await transact(database, "readwrite", async (transaction) => {
+					await sweep(transaction, Date.now());
+					let row = await recorded(transaction, declaration);
+					if (row === undefined) {
+						await guardScope(transaction, declaration.scope);
+						await mutable(transaction);
+						let scopes = 1,
+							reserved = declaration.totalBytes;
+						snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
+						await new Promise<void>((resolve, reject) => {
+							const scan = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).openCursor();
+							scan.addEventListener("error", () => reject(scan.error));
+							scan.addEventListener("success", () => {
+								const cursor = scan.result;
+								if (cursor === null) {
+									resolve();
+									return;
+								}
+								void (async (): Promise<void> => {
+									const existingRow = fromScopeRow(cursor.value);
+									if (existingRow.retention === "temporary") {
+										snapshotQuarantineContract.assertTemporaryAdmission(++scopes, reserved);
+										const selected = snapshotQuarantineContract.captureRecoveryDependencyScope({
+											objectId: existingRow.objectId,
+											epoch: existingRow.epoch,
+											anchor: existingRow.anchor,
+											manifestDigest: existingRow.manifestDigest,
+										});
+										const metadata = await readRecoveryMetadata(transaction, selected);
+										if (metadata === undefined) throw failure("poisoned", "temporary snapshot metadata is absent");
+										reserved = snapshotQuarantineContract.addRecoveryContentBytes(
+											reserved,
+											metadata.observation.declaration.totalBytes
+										);
+										snapshotQuarantineContract.assertTemporaryAdmission(scopes, reserved);
+									}
+									cursor.continue();
+								})().catch(reject);
+							});
+						});
+						const created: ScopeRow = {
+							...declaration.scope,
+							exactReceivedCertificateWrapperBytes: null,
+							chunkCount: declaration.chunks.length,
+							exactCanonicalManifestBytes: declaration.exactCanonicalManifestBytes,
+							expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+							state: "open",
+							totalBytes: declaration.totalBytes,
+							retention: "temporary",
+							incarnation: crypto.randomUUID(),
+							descriptors: declaration.chunks,
+						};
+						transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes")).add(created);
+						row = created;
+					} else {
+						await mutable(transaction);
+						if (row.state === "poisoned" || (row.retention === "recovery" && row.state !== "verified")) {
+							throw failure("poisoned", "snapshot quarantine is poisoned");
+						}
+					}
+					const chunkStore = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "chunks"));
+					const scopeStore = transaction.objectStore(roomStoreName(transaction.db, "snapshot", "scopes"));
+					if (row.state === "open") {
+						for (const { descriptor, bytes } of exactChunks) {
+							const existing = (await requestResult(
+								chunkStore.get(chunkKey(declaration.scope, descriptor.index))
+							)) as ChunkRow | undefined;
+							if (existing !== undefined) {
+								if (
+									existing.digest !== descriptor.digest ||
+									existing.byteLength !== descriptor.byteLength ||
+									!sameBytes(existing.exactBytes, bytes)
+								) {
+									scopeStore.put({ ...row, state: "poisoned" } satisfies ScopeRow);
+									conflict = true;
+									return undefined;
+								}
+								continue;
+							}
+							chunkStore.add({
+								...declaration.scope,
+								byteLength: descriptor.byteLength,
+								digest: descriptor.digest,
+								exactBytes: bytes,
+								index: descriptor.index,
+							} satisfies ChunkRow);
+						}
+						let completion;
+						try {
+							completion = consumeSnapshotVerificationReceipt({
+								expectedScope: declaration.scope,
+								quarantine: memoryQuarantine,
+								receipt,
+							});
+						} catch (error) {
+							throw failure("receipt-invalid", "snapshot verification receipt is invalid", error);
+						}
+						if (
+							completion.chunkCount !== declaration.chunks.length ||
+							completion.exactByteLength !== declaration.totalBytes ||
+							completion.manifestDigest !== declaration.scope.manifestDigest
+						) {
+							throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
+						}
+						scopeStore.put({
+							...row,
+							state: "verified",
+							expiresAt: Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+						} satisfies ScopeRow);
+					}
+					return Object.freeze({
+						chunkCount: declaration.chunks.length,
+						exactByteLength: declaration.totalBytes,
+						scope: declaration.scope,
+					}) satisfies VerifiedSnapshotQuarantineReference;
+				});
+				if (conflict || reference === undefined) {
+					throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
+				}
+				const scope = await openScope(input, options);
+				return Object.freeze({ scope, reference });
+			});
+		});
+	const storeBase = {
 		close,
 		readRetirementImage,
 		readRetirementAdmissionImage,
@@ -2981,7 +3320,12 @@ function createSnapshotStoreOver(
 		recoveryStatus,
 		openScope,
 		sweepExpired,
+	};
+	Object.defineProperty(storeBase, SMALL_SNAPSHOT_ATOMIC_OPEN_SYMBOL, {
+		enumerable: false,
+		value: openAndCommitSmallSnapshot,
 	});
+	const store = Object.freeze(storeBase);
 	if (room)
 		roomSnapshotRetirement.set(store, {
 			databaseName: primaryDatabaseName,

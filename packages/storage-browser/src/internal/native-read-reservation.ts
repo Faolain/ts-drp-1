@@ -1,6 +1,23 @@
 import type { NativeReadReservation } from "@ts-drp/storage";
 
-import { closeBrowserRoomConnection, openBrowserRoomOwnerConnection, roomOwnerStoreNames } from "./schema-idb.js";
+import {
+	closeBrowserRoomConnection,
+	openBrowserRoomOwnerConnection,
+	roomConnectionDatabaseName,
+	roomConnectionNamespace,
+	roomNamespacesStoreNames,
+	roomOwnerStoreNames,
+	type RoomNamespace,
+} from "./schema-idb.js";
+
+const ONCE = Object.freeze({ once: true });
+const ALL_ROOM_NAMESPACES: readonly RoomNamespace[] = Object.freeze([
+	"ahe",
+	"issuance",
+	"journal",
+	"signing",
+	"snapshot",
+]);
 
 export interface NativeReadReservationPort {
 	acquireNativeReadReservation: (input: { readonly objectId: string }) => Promise<NativeReadReservation>;
@@ -139,12 +156,13 @@ class HeldReadView {
 	readonly #queued: Array<{start: () => void; reject: (cause: unknown) => void; released?: () => void}> = [];
 	readonly #operations = new Set<Promise<unknown>>();
 
-	constructor(database: IDBDatabase) {
+	constructor(database: IDBDatabase, explicitStores?: string[]) {
 		// All of this owner's stores: native foreign READWRITE transactions on them
 		// cannot overlap this view. No schema/control/row is changed, and no
 		// JavaScript lock grants it. On a room connection the owner's stores are
-		// its own namespace only, so the view never blocks another owner (14a).
-		const stores = roomOwnerStoreNames(database);
+		// its own namespace only, so the view never blocks another owner (14a),
+		// unless a shared room-DB HeldReadView explicitly covers multiple namespaces.
+		const stores = explicitStores ?? roomOwnerStoreNames(database);
 		if (stores.length === 0) throw new Error("NATIVE_READ_RESERVATION_EMPTY_SCHEMA");
 		this.transaction = database.transaction(stores, "readonly");
 		this.#store = this.transaction.objectStore(this.transaction.objectStoreNames[0]!);
@@ -154,13 +172,13 @@ class HeldReadView {
 				this.#ended = true;
 				this.#rejectQueued(this.#failed ? this.#failure : new Error("NATIVE_READ_RESERVATION_RELEASED"));
 				if (this.#failed) reject(this.#failure); else resolve();
-			}, { once: true });
+			}, ONCE);
 			this.transaction.addEventListener("abort", () => {
 				this.#ended = true;
 				this.#rejectQueued(this.#failed ? this.#failure : this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"));
 				if (this.#intentionalAbort && !this.#failed) resolve();
 				else reject(this.#failed ? this.#failure : this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"));
-			}, { once: true });
+			}, ONCE);
 			this.transaction.addEventListener("error", (event) => {
 				// Native abort reports AbortError on each pending request. An
 				// intentional owner close owns that cancellation, not a substrate
@@ -190,7 +208,7 @@ class HeldReadView {
 				// active native handler; no timer or Promise stands in for exclusion.
 				if (this.#running) this.#pump();
 				resolve?.();
-			}, { once: true });
+			}, ONCE);
 			request.addEventListener("error", () => {
 				if (this.#intentionalAbort && request.error?.name === "AbortError") {
 					reject?.(new Error("NATIVE_READ_RESERVATION_RELEASED"));
@@ -199,7 +217,7 @@ class HeldReadView {
 				this.#failed = true;
 				this.#failure = request.error ?? new Error("NATIVE_READ_RESERVATION_FAILED");
 				reject?.(this.#failure);
-			}, { once: true });
+			}, ONCE);
 		} catch (cause) {
 			this.#failed = true;
 			this.#failure = cause;
@@ -303,21 +321,69 @@ class HeldReadView {
 	}
 }
 
+const roomOwnersByDatabase = new Map<string, Map<RoomNamespace, Set<NativeReadReservationOwner>>>();
+
+function registerRoomOwner(database: IDBDatabase, owner: NativeReadReservationOwner): Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined {
+	const databaseName = roomConnectionDatabaseName(database);
+	const namespace = roomConnectionNamespace(database);
+	if (databaseName === undefined || namespace === undefined || namespace === "all") return undefined;
+	let byNamespace = roomOwnersByDatabase.get(databaseName);
+	if (byNamespace === undefined) {
+		byNamespace = new Map();
+		roomOwnersByDatabase.set(databaseName, byNamespace);
+	}
+	let set = byNamespace.get(namespace);
+	if (set === undefined) {
+		set = new Set();
+		byNamespace.set(namespace, set);
+	}
+	set.add(owner);
+	return Object.freeze({ databaseName, namespace });
+}
+
+function unregisterRoomOwner(
+	registration: Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined,
+	owner: NativeReadReservationOwner
+): void {
+	if (registration === undefined) return;
+	const byNamespace = roomOwnersByDatabase.get(registration.databaseName);
+	const set = byNamespace?.get(registration.namespace);
+	if (set === undefined) return;
+	set.delete(owner);
+	if (set.size === 0) byNamespace?.delete(registration.namespace);
+	if (byNamespace?.size === 0) roomOwnersByDatabase.delete(registration.databaseName);
+}
+
 export class NativeReadReservationOwner {
 	readonly #database: IDBDatabase;
+	readonly #roomRegistration: Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined;
 	#held?: HeldReadView;
+	#sharedView?: HeldReadView;
 	#closed = false;
 
 	constructor(database: IDBDatabase) {
 		if (owners.has(database)) throw new Error("NATIVE_READ_RESERVATION_OWNER_EXISTS");
 		this.#database = database;
 		owners.set(database, this);
+		this.#roomRegistration = registerRoomOwner(database, this);
+	}
+
+	/** @internal Attaches a shared room-DB HeldReadView covering this owner's namespace. */
+	attachSharedView(view: HeldReadView): void {
+		if (this.#closed) throw new Error("STORE_CLOSED");
+		if (this.#held !== undefined || this.#sharedView !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
+		this.#sharedView = view;
+	}
+
+	/** @internal Detaches a previously attached shared room-DB HeldReadView. */
+	detachSharedView(view: HeldReadView): void {
+		if (this.#sharedView === view) this.#sharedView = undefined;
 	}
 
 	async acquire(input: unknown): Promise<NativeReadReservation> {
 		captureNativeReadReservationInput(input);
 		if (this.#closed) throw new Error("STORE_CLOSED");
-		if (this.#held !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
+		if (this.#held !== undefined || this.#sharedView !== undefined) throw new Error("NATIVE_READ_RESERVATION_BUSY");
 		const held = new HeldReadView(this.#database);
 		this.#held = held;
 		try {
@@ -332,9 +398,13 @@ export class NativeReadReservationOwner {
 		}
 	}
 
+	#activeHeld(): HeldReadView | undefined {
+		return this.#held ?? this.#sharedView;
+	}
+
 	/** The held view a read joins; none once its holder released it, even while it completes. */
 	view(): IDBTransaction | undefined {
-		const held = this.#held;
+		const held = this.#activeHeld();
 		if (held === undefined || held.gone()) return undefined;
 		held.assertOpen();
 		return held.transaction;
@@ -346,13 +416,13 @@ export class NativeReadReservationOwner {
 	}
 
 	needsReadTurn(): boolean {
-		const held = this.#held;
+		const held = this.#activeHeld();
 		return held !== undefined && !held.gone() && held.needsTurn();
 	}
 
 	runRead<T>(operation: () => Promise<T>): Promise<T> {
 		if (this.#closed) return Promise.reject(new Error("STORE_CLOSED"));
-		const held = this.#held;
+		const held = this.#activeHeld();
 		if (held === undefined || held.gone()) return operation();
 		// Re-entered after the release, `operation` finds no view and opens its own transaction.
 		return held.run(operation, operation);
@@ -365,8 +435,129 @@ export class NativeReadReservationOwner {
 
 	close(): Promise<void> {
 		this.#closed = true;
+		this.#sharedView = undefined;
+		unregisterRoomOwner(this.#roomRegistration, this);
 		return this.#held === undefined ? Promise.resolve() : this.#release(this.#held, true);
 	}
+}
+
+export interface SharedRoomReadReservation extends NativeReadReservation {
+	readonly namespaces: readonly RoomNamespace[];
+	/** Returns an isolated per-namespace handle bound to this single shared HeldReadView. */
+	handle(namespace: RoomNamespace): NativeReadReservation;
+}
+
+/**
+ * Acquires ONE shared room-DB `HeldReadView` spanning the requested room namespaces
+ * (defaulting to all 5: `ahe`, `issuance`, `journal`, `signing`, `snapshot`) on a single
+ * room connection. Every registered room owner in those namespaces routes its readonly
+ * transactions onto this single view, cutting concurrent sentinel pumps up to 5x while
+ * guaranteeing zero stale or torn cross-owner snapshots.
+ * @param input - Room database name, objectId, and optional namespace subset.
+ * @returns Shared reservation plus per-namespace handles; releases the underlying view
+ * only once every active handle (or the shared reservation itself) has released.
+ */
+export async function acquireSharedRoomReadReservation(
+	input: Readonly<{ databaseName: string; objectId: string; namespaces?: readonly RoomNamespace[] }>
+): Promise<SharedRoomReadReservation> {
+	captureNativeReadReservationInput({ objectId: input.objectId });
+	const namespaces: readonly RoomNamespace[] =
+		input.namespaces === undefined
+			? ALL_ROOM_NAMESPACES
+			: Object.freeze([...new Set(input.namespaces)]);
+	if (namespaces.length === 0) throw new TypeError("INVALID_ARGUMENT");
+	const stores = roomNamespacesStoreNames(namespaces);
+	let closedByVersionChange = false;
+	let held: HeldReadView | undefined;
+	const database = await openBrowserRoomOwnerConnection(input.databaseName, "all", () => {
+		closedByVersionChange = true;
+		void held?.release(true).catch(() => undefined);
+		closeBrowserRoomConnection(database);
+	});
+	const attachedByNamespace = new Map<RoomNamespace, NativeReadReservationOwner[]>();
+	const detachNamespace = (namespace: RoomNamespace): void => {
+		const list = attachedByNamespace.get(namespace);
+		if (list === undefined || held === undefined) return;
+		for (const owner of list) owner.detachSharedView(held);
+		attachedByNamespace.delete(namespace);
+	};
+	const detachAll = (): void => {
+		for (const namespace of [...attachedByNamespace.keys()]) detachNamespace(namespace);
+	};
+	try {
+		held = new HeldReadView(database, stores);
+		const byNamespace = roomOwnersByDatabase.get(input.databaseName);
+		for (const namespace of namespaces) {
+			const ownersForNamespace = byNamespace?.get(namespace);
+			if (ownersForNamespace === undefined) continue;
+			const attached: NativeReadReservationOwner[] = [];
+			attachedByNamespace.set(namespace, attached);
+			for (const owner of ownersForNamespace) {
+				owner.attachSharedView(held);
+				attached.push(owner);
+			}
+		}
+		await held.ready;
+		held.assertOpen();
+		if (closedByVersionChange) throw new Error("STORE_CLOSED");
+	} catch (primary) {
+		detachAll();
+		try {
+			await held?.release(true);
+		} catch (cleanup) {
+			closeBrowserRoomConnection(database);
+			throw new AggregateError([primary, cleanup], "shared room read reservation acquisition failed", { cause: primary });
+		}
+		closeBrowserRoomConnection(database);
+		throw primary;
+	}
+	const activeView = held;
+	const activeNamespaces = new Set<RoomNamespace>(namespaces);
+	let viewReleaseTask: Promise<void> | undefined;
+	const releaseView = (abort = false): Promise<void> => {
+		detachAll();
+		activeNamespaces.clear();
+		return (viewReleaseTask ??= activeView.release(abort).finally(() => {
+			closeBrowserRoomConnection(database);
+		}));
+	};
+	const handles = new Map<RoomNamespace, NativeReadReservation>();
+	for (const namespace of namespaces) {
+		let handleReleased = false;
+		let handleReleaseTask: Promise<void> | undefined;
+		handles.set(
+			namespace,
+			Object.freeze({
+				check: (): Promise<void> => {
+					if (handleReleased || !activeNamespaces.has(namespace)) {
+						return Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED"));
+					}
+					return activeView.check();
+				},
+				release: (): Promise<void> => {
+					if (handleReleaseTask !== undefined) return handleReleaseTask;
+					handleReleased = true;
+					detachNamespace(namespace);
+					activeNamespaces.delete(namespace);
+					handleReleaseTask = activeNamespaces.size === 0 ? releaseView(false) : Promise.resolve();
+					return handleReleaseTask;
+				},
+			})
+		);
+	}
+	return Object.freeze({
+		namespaces,
+		check: (): Promise<void> => {
+			if (activeNamespaces.size === 0) return Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED"));
+			return activeView.check();
+		},
+		release: (): Promise<void> => releaseView(false),
+		handle: (namespace: RoomNamespace): NativeReadReservation => {
+			const selected = handles.get(namespace);
+			if (selected === undefined) throw new TypeError("INVALID_ARGUMENT");
+			return selected;
+		},
+	});
 }
 
 /**

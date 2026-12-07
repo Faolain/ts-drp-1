@@ -17425,6 +17425,137 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-browser/formal/browser-atomic-staging-batch.qnt",
+			"modules": [
+				{
+					"main": "browserAtomicStagingBatch",
+					"step": "step",
+					"tests": [
+						"atomicBatchCommitTest",
+						"midTxCrashLeavesZeroOrphansTest",
+						"sharedViewAllFiveOwnersIsolatedTest",
+						"splitUnatomicCrashLeavesOrphanTest",
+						"relaxedDurabilityViolatesTest",
+						"skipControlAdvanceViolatesTest",
+						"tornSharedViewViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedAtomicCommit",
+								"reachedMidTxCrashRollback",
+								"reachedSharedViewAllFiveOwners",
+								"reachedPostViewReleaseCommit"
+							],
+							"samples": 2000,
+							"maxSteps": 32,
+							"claim": "rows 449-454: single-transaction AHE commitStagedGenerationBatch preserves zero half-staged orphans, strict durability, and retirement control alignment, and a shared 5-owner room-DB HeldReadView prevents stale/torn cross-owner snapshots"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSplitUnatomic",
+							"invariants": [
+								"invAtomicGenerationStaging"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRelaxedDurability",
+							"invariants": [
+								"invStrictDurabilityPreserved"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipControlAdvance",
+							"invariants": [
+								"invAtomicGenerationStaging"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepTornSharedView",
+							"invariants": [
+								"invSharedHeldReadViewIsolation"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSplitUnatomic",
+							"invariants": [
+								"invAtomicGenerationStaging"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRelaxedDurability",
+							"invariants": [
+								"invStrictDurabilityPreserved"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipControlAdvance",
+							"invariants": [
+								"invAtomicGenerationStaging"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepTornSharedView",
+							"invariants": [
+								"invSharedHeldReadViewIsolation"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

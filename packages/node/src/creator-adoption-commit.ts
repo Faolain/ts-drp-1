@@ -694,6 +694,77 @@ async function stageCandidate(
 			throw new TypeError("creator successor retry custody conflicts");
 		if (existing?.state === "Complete") return material;
 	}
+	const batchCommit = Reflect.get(facts.store as object, "commitStagedGenerationBatch");
+	if (typeof batchCommit === "function") {
+		const projectionDigest = digestBlob(material.exactCanonicalProjectionBytes);
+		if (!projectionDigest.ok) throw new TypeError("creator successor projection cache failed");
+		const blobs: Array<Readonly<{ digest: typeof projectionDigest.value; bytes: Uint8Array }>> = [
+			{ digest: projectionDigest.value, bytes: material.exactCanonicalProjectionBytes },
+		];
+		for (const bytes of [
+			closedAclBytes(material),
+			...(facts.origin === "received" ? material.activation.successor.candidates.map(({ bytes }) => bytes) : []),
+		]) {
+			const digest = digestBlob(bytes);
+			if (!digest.ok) throw new TypeError("creator authenticated ACL cache failed");
+			blobs.push({ digest: digest.value, bytes });
+		}
+		const batchResult: unknown = await Reflect.apply(batchCommit, facts.store, [
+			{
+				...scope,
+				...(existing === undefined
+					? { baseExpectedHead: material.pendingHead, closure: material.candidateReferences }
+					: {}),
+				blobs,
+				promotedDigests: material.candidateReferences.map((ref) => ref.digest),
+			},
+		]);
+		const batchRecord = record(batchResult) ? batchResult : undefined;
+		const batchValue = batchRecord !== undefined && record(batchRecord.value) ? batchRecord.value : undefined;
+		const stepResults = batchValue !== undefined && Array.isArray(batchValue.stepResults) ? batchValue.stepResults : undefined;
+		if (batchRecord === undefined || batchRecord.ok !== true || stepResults === undefined) {
+			const failedKind = batchRecord?.failedStepKind;
+			const failedIndex = batchRecord?.failedStepIndex;
+			if (failedKind === "beginGeneration") throw new TypeError("creator successor begin failed");
+			if (failedKind === "putCachedBlob") {
+				throw new TypeError(
+					failedIndex === 0 ? "creator successor projection cache failed" : "creator authenticated ACL cache failed"
+				);
+			}
+			if (failedKind === "promoteReference") throw new TypeError("creator successor promotion failed");
+			if (failedKind === "completeGeneration") throw new TypeError("creator successor completion failed");
+			throw new TypeError(
+				existing === undefined ? "creator successor begin failed" : "creator successor projection cache failed"
+			);
+		}
+		const expectedSteps = (existing === undefined ? 1 : 0) + blobs.length + material.candidateReferences.length + 1;
+		if (stepResults.length !== expectedSteps) {
+			throw new TypeError("creator successor completion failed");
+		}
+		let cursor = 0;
+		if (existing === undefined) {
+			if (!successfulMutation(stepResults[cursor++], facts.proofAccounting)) {
+				throw new TypeError("creator successor begin failed");
+			}
+		}
+		if (!successfulMutation(stepResults[cursor++], facts.proofAccounting)) {
+			throw new TypeError("creator successor projection cache failed");
+		}
+		for (let index = 1; index < blobs.length; index++) {
+			if (!successfulMutation(stepResults[cursor++], facts.proofAccounting)) {
+				throw new TypeError("creator authenticated ACL cache failed");
+			}
+		}
+		for (let index = 0; index < material.candidateReferences.length; index++) {
+			if (!successfulMutation(stepResults[cursor++], facts.proofAccounting)) {
+				throw new TypeError("creator successor promotion failed");
+			}
+		}
+		if (!successfulMutation(stepResults[cursor++], facts.proofAccounting)) {
+			throw new TypeError("creator successor completion failed");
+		}
+		return material;
+	}
 	if (
 		existing === undefined &&
 		!successfulMutation(

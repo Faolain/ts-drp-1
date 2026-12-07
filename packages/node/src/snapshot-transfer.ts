@@ -489,6 +489,10 @@ export function createV3SnapshotTransferOwner(
 			const failedPeers = new Set<string>();
 			const validatedPeers = new Set<string>();
 			let exactReceivedBytes = 0;
+			const missingBefore = await quarantine.missingIndices({ signal: total.controller.signal });
+			const pendingMissing = new Set<number>(missingBefore);
+			const prefetchedChunks = new Map<number, Uint8Array>();
+			let singleChunkPayload: Uint8Array | undefined;
 			const ensureManifest = async (peerId: string): Promise<void> => {
 				if (validatedPeers.has(peerId)) return;
 				const stream = await open(peerId, { signal: total.controller.signal });
@@ -516,6 +520,25 @@ export function createV3SnapshotTransferOwner(
 				}
 			};
 			const readChunk = async (descriptor: SnapshotChunkDescriptor): Promise<Uint8Array | undefined> => {
+				const prefetched = prefetchedChunks.get(descriptor.index);
+				if (prefetched !== undefined) {
+					prefetchedChunks.delete(descriptor.index);
+					if (decoded.chunks.length === 1 && descriptor.index === 0) {
+						singleChunkPayload = new Uint8Array(prefetched);
+					}
+					return prefetched;
+				}
+				const batch: SnapshotChunkDescriptor[] = [descriptor];
+				for (const candidate of decoded.chunks) {
+					if (batch.length >= SNAPSHOT_PULL_MAX_OUTSTANDING) break;
+					if (
+						candidate.index > descriptor.index &&
+						pendingMissing.has(candidate.index) &&
+						!prefetchedChunks.has(candidate.index)
+					) {
+						batch.push(candidate);
+					}
+				}
 				const attemptErrors: unknown[] = [];
 				for (let attempt = 0; attempt < SNAPSHOT_PULL_MAX_ATTEMPTS; attempt += 1) {
 					throwIfAborted(total.controller.signal);
@@ -524,50 +547,70 @@ export function createV3SnapshotTransferOwner(
 					const peerId = pool[attempt % pool.length] as string;
 					if (!attemptedPeers.includes(peerId)) attemptedPeers.push(peerId);
 					let stream: SnapshotChunkProtocolStream | undefined;
+					let primaryBody: Uint8Array | undefined;
 					try {
 						await ensureManifest(peerId);
 						stream = await open(peerId, { signal: total.controller.signal });
 						observeConnection(stream);
 						await stream.write(
 							encodeCanonical({
-								descriptors: [{ digest: descriptor.digest, index: descriptor.index }],
+								descriptors: batch.map(({ digest, index }) => ({ digest, index })),
 								kind: "snapshot-chunk-request",
 								manifestDigest: expectedManifestDigest,
 								version: 1,
 							}),
 							{ signal: total.controller.signal }
 						);
-						const controlBytes = await readFrame(stream, MAX_MANIFEST_BYTES, total.controller.signal);
-						const control = exactRecord(decodeRecord(controlBytes, MAX_MANIFEST_BYTES), CHUNK_RESPONSE_FIELDS);
-						if (
-							control === undefined ||
-							control.kind !== "snapshot-chunk-response" ||
-							control.version !== 1 ||
-							control.manifestDigest !== expectedManifestDigest ||
-							control.index !== descriptor.index ||
-							control.digest !== descriptor.digest ||
-							control.byteLength !== descriptor.byteLength
-						) {
-							throw failure("protocol-violation", "snapshot chunk control does not match its request");
+						for (const expected of batch) {
+							const controlBytes = await readFrame(stream, MAX_MANIFEST_BYTES, total.controller.signal);
+							const control = exactRecord(decodeRecord(controlBytes, MAX_MANIFEST_BYTES), CHUNK_RESPONSE_FIELDS);
+							if (
+								control === undefined ||
+								control.kind !== "snapshot-chunk-response" ||
+								control.version !== 1 ||
+								control.manifestDigest !== expectedManifestDigest ||
+								control.index !== expected.index ||
+								control.digest !== expected.digest ||
+								control.byteLength !== expected.byteLength
+							) {
+								throw failure("protocol-violation", "snapshot chunk control does not match its request");
+							}
+							const body = await readFrame(stream, MAX_BODY_BYTES, total.controller.signal);
+							exactReceivedBytes += body.byteLength;
+							if (exactReceivedBytes > MAX_SNAPSHOT_BYTES) {
+								throw failure("body-budget-exceeded", "snapshot response body budget is exhausted");
+							}
+							if (
+								body.byteLength !== expected.byteLength ||
+								snapshotChunkDigest(expected.index, body) !== expected.digest
+							) {
+								throw failure("chunk-invalid", "snapshot response body is invalid");
+							}
+							pendingMissing.delete(expected.index);
+							if (expected.index === descriptor.index) {
+								primaryBody = body;
+							} else {
+								prefetchedChunks.set(expected.index, body);
+							}
 						}
-						const body = await readFrame(stream, MAX_BODY_BYTES, total.controller.signal);
-						exactReceivedBytes += body.byteLength;
-						if (exactReceivedBytes > MAX_SNAPSHOT_BYTES) {
-							throw failure("body-budget-exceeded", "snapshot response body budget is exhausted");
+						if (primaryBody !== undefined) {
+							if (decoded.chunks.length === 1 && descriptor.index === 0) {
+								singleChunkPayload = new Uint8Array(primaryBody);
+							}
+							return primaryBody;
 						}
-						if (
-							body.byteLength !== descriptor.byteLength ||
-							snapshotChunkDigest(descriptor.index, body) !== descriptor.digest
-						) {
-							throw failure("chunk-invalid", "snapshot response body is invalid");
-						}
-						return body;
 					} catch (error) {
 						attemptErrors.push(error);
 						const code = nestedFailureCode(error);
 						if (code === "aborted" || code === "total-timeout" || code === "body-budget-exceeded") throw error;
 						failedPeers.add(peerId);
 						stream?.abort(error instanceof Error ? error : undefined);
+						if (primaryBody !== undefined) {
+							if (decoded.chunks.length === 1 && descriptor.index === 0) {
+								singleChunkPayload = new Uint8Array(primaryBody);
+							}
+							return primaryBody;
+						}
 					} finally {
 						await stream?.close().catch(() => undefined);
 					}
@@ -578,7 +621,14 @@ export function createV3SnapshotTransferOwner(
 					new AggregateError(attemptErrors, "snapshot descriptor attempts failed")
 				);
 			};
-			const missingBefore = await quarantine.missingIndices({ signal: total.controller.signal });
+			const totalSnapshotBytes = decoded.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+			const smallBatchControl =
+				totalSnapshotBytes <= 1_048_576 && missingBefore.length > 0
+					? (Reflect.get(quarantine as object, Symbol.for("ts-drp.storage-browser.smallSnapshotBatch")) as
+							| Readonly<{ begin(): void; abort(): Promise<void> }>
+							| undefined)
+					: undefined;
+			smallBatchControl?.begin();
 			const verified = verifySnapshotStreamWithReceipt({
 				exactCanonicalManifestBytes: manifestCarrier,
 				expectedManifestDigest,
@@ -592,6 +642,7 @@ export function createV3SnapshotTransferOwner(
 			try {
 				reference = await quarantine.complete(await verified.receipt, { signal: total.controller.signal });
 			} catch (error) {
+				await smallBatchControl?.abort();
 				const code = nestedFailureCode(error);
 				if (code !== undefined) throw failure(code, "snapshot verification failed", error);
 				throw failure("quarantine-failed", "snapshot quarantine completion failed", error);
@@ -612,12 +663,16 @@ export function createV3SnapshotTransferOwner(
 			if (runtime === undefined || claim === undefined) return result;
 			let exactCanonicalPayloadBytes: Uint8Array | undefined;
 			if (decoded.chunks.length === 1 && decoded.chunks[0]?.byteLength === reference.exactByteLength) {
-				const port = quarantine.verificationQuarantine.open(total.controller.signal);
-				try {
-					const body = await port.read(decoded.chunks[0]);
-					exactCanonicalPayloadBytes = body === undefined ? undefined : new Uint8Array(body);
-				} finally {
-					await port.discard();
+				if (singleChunkPayload !== undefined && singleChunkPayload.byteLength === reference.exactByteLength) {
+					exactCanonicalPayloadBytes = singleChunkPayload;
+				} else {
+					const port = quarantine.verificationQuarantine.open(total.controller.signal);
+					try {
+						const body = await port.read(decoded.chunks[0]);
+						exactCanonicalPayloadBytes = body === undefined ? undefined : new Uint8Array(body);
+					} finally {
+						await port.discard();
+					}
 				}
 			}
 			const token: VerifiedSnapshotTransfer = Object.freeze({});
