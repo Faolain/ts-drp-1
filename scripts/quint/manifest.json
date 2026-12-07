@@ -16681,6 +16681,210 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/seq-blocks-r1-abandoned-adopt.qnt",
+			"modules": [
+				{
+					"main": "seqBlocksR1AbandonedAdopt",
+					"step": "step",
+					"tests": [
+						"happyAdoptInsideAbandonedTest",
+						"refuseOutsideAbandonedTest",
+						"mutantSupersedeInsideAbandonedTest",
+						"mutantAdoptOutsideAbandonedTest",
+						"mutantReSignOnAdoptTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessAdoptedInAbandoned",
+								"witnessRefusedOutsideAbandoned",
+								"witnessMemberDepAdmitted"
+							],
+							"samples": 5000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSupersedeInsideAbandoned",
+							"invariants": [
+								"noSupersedeInsideAbandoned"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAdoptOutsideAbandoned",
+							"invariants": [
+								"noAdoptOutsideAbandoned"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepReSignOnAdopt",
+							"invariants": [
+								"exactByteAdoption"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"inductiveInvariant": "inductiveSafety"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSupersedeInsideAbandoned",
+							"invariants": [
+								"noSupersedeInsideAbandoned"
+							],
+							"maxSteps": 5,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepAdoptOutsideAbandoned",
+							"invariants": [
+								"noAdoptOutsideAbandoned"
+							],
+							"maxSteps": 3,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepReSignOnAdopt",
+							"invariants": [
+								"exactByteAdoption"
+							],
+							"maxSteps": 5,
+							"expect": "violation"
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/node/formal/settlement-gap-frontier.qnt",
+			"modules": [
+				{
+					"main": "settlementGapFrontier",
+					"step": "step",
+					"tests": [
+						"happyGapFrontierTest",
+						"happyOwnGapRetireWithTailTest",
+						"mutantFrontierStopsAtGapTest",
+						"mutantFrontierSkipsUnexplainedTest",
+						"mutantGapVoidsAdmittedTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessFrontierCrossedGap",
+								"witnessAdmittedInsideGapKept",
+								"witnessRetiredWithGapAndTail"
+							],
+							"samples": 5000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFrontierStopsAtGap",
+							"invariants": [
+								"frontierPassesAdmittedGap"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepFrontierSkipsUnexplained",
+							"invariants": [
+								"frontierNeverSkipsUnexplained"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepGapVoidsAdmitted",
+							"invariants": [
+								"gapNeverVoidsAdmitted"
+							],
+							"samples": 2000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"inductiveInvariant": "inductiveSafety"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepFrontierStopsAtGap",
+							"invariants": [
+								"frontierPassesAdmittedGap"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepFrontierSkipsUnexplained",
+							"invariants": [
+								"frontierNeverSkipsUnexplained"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepGapVoidsAdmitted",
+							"invariants": [
+								"gapNeverVoidsAdmitted"
+							],
+							"maxSteps": 4,
+							"expect": "violation"
+						}
+					]
+				}
+			]
 		}
 	]
 }

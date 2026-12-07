@@ -57,8 +57,8 @@ import {
 	type DurableIssuancePruningReceipt,
 	type DurableIssuanceRetirementControl,
 	encodeIssuanceRetirementControl,
+	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
-	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_DEFAULT_SIZE,
 	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
 	type IssuanceRetirementRows,
@@ -118,6 +118,7 @@ import {
 	readPreparedCreatorSuccessorAnchorForSizing,
 } from "@ts-drp/protocol-v3/creator-close";
 import {
+	AUTHOR_GAP_ACTION,
 	copyCanonicalForAdmittedView,
 	digestReceivedVertexPreimage,
 	openCreatorSettlementSourceTrust,
@@ -149,6 +150,7 @@ import {
 	ROOM_APPLICATION_STATE_DEFAULT_BYTES,
 	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
 	roomApplicationStateLimit,
 	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
@@ -483,6 +485,7 @@ const RESERVED_BATCH_ACTIONS = ObjectFreeze([
 	"acl",
 	APPLICATION_BATCH_ACTION,
 	AUTHOR_FENCE_ACTION,
+	AUTHOR_GAP_ACTION,
 	"causalJoin",
 	"join",
 ] as const);
@@ -3316,7 +3319,8 @@ type V3RetainedReplayReadPhase =
 
 interface V3PlaneRegistration {
 	readonly receiveOnly: boolean;
-	/** SB4 (Owner #35): host-local write-behind actions, active ONLY when room parameter authorSequenceBlocks === 1. */
+	/** SB4 (Owner #35): host-local write-behind actions, active ONLY when room parameter authorSequenceBlocks === 1 (or activated at epoch boundary in SB9). */
+	authorSequenceBlocksActivated?: boolean;
 	writeBehindActions?: ReadonlySet<string>;
 	writeBehindBlockCursor?: number;
 	writeBehindBlockEnd?: number;
@@ -4240,8 +4244,9 @@ export function resolveCreatorReceivedAppendSizing(hold: unknown, bytes: Uint8Ar
 		const scope = received.registration.issuanceScope;
 		const lineage = census.nativeIssuance.rows.lineages.find(row => sameScope(row, scope));
 		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined) return undefined;
+		const effectiveNext = lineage.sequenceBlockIssuedThrough ?? lineage.next;
 		return ObjectFreeze({signature: new Uint8ArrayConstructor(received.evidence.signature),
-			localIssuerBasis: ObjectFreeze({...scope, nextAuthorSequence: lineage.next})});
+			localIssuerBasis: ObjectFreeze({...scope, nextAuthorSequence: effectiveNext})});
 	} catch { return undefined; }
 }
 
@@ -4852,7 +4857,8 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 			candidate.scope.author, trust.profileId, false, false)) return undefined;
 		if (facts.receivedAppend === undefined) {
 			const lineage = nativeIssuanceCapture.rows.lineages.find(row => sameScope(row, candidate.scope));
-			if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || lineage.next !== candidate.sequence)
+			const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
+			if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || effectiveNext !== candidate.sequence)
 				return undefined;
 		}
 		const batch = Reflect.get(operation, "action") === APPLICATION_BATCH_ACTION ? applicationBatchEntries(registration.payload, operation) : undefined;
@@ -5135,10 +5141,11 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 					return undefined;
 				const append = ordinaryPreviewAppendCandidate(registration, unsignedBytes, value as CreatorOrdinaryIssuanceRuntimeHold),
 					received = facts.receivedAppend !== undefined, lineage = rows.lineages.find(row => sameScope(row, scope));
+				const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
 				if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined ||
-					!NumberIsSafeInteger(lineage.next) || lineage.next < Number(received) ||
-					!received && (!sameScope(append.scope, scope) || lineage.next !== append.sequence)) return undefined;
-				const sequence = received ? lineage.next - 1 : append.sequence;
+					effectiveNext === undefined || !NumberIsSafeInteger(effectiveNext) || effectiveNext < Number(received) ||
+					!received && (!sameScope(append.scope, scope) || effectiveNext !== append.sequence)) return undefined;
+				const sequence = received ? effectiveNext - 1 : append.sequence;
 				if (!NumberIsSafeInteger(sequence + 2) || sequence < 0) return undefined;
 				const history = settlementFrontierFromHistory(registration.historicalIssuance);
 				if (epoch !== 0 && (history === undefined || registration.historicalIssuance?.scopeAuthorMatches !== true ||
@@ -6640,6 +6647,14 @@ export function authorizeV3NewLocalOperation(
 
 function isAuthorFenceOperation(value: unknown): boolean {
 	return isObject(value) && Reflect.get(value, "action") === AUTHOR_FENCE_ACTION;
+}
+
+function isAuthorGapOperation(value: unknown): boolean {
+	return isObject(value) && Reflect.get(value, "action") === AUTHOR_GAP_ACTION;
+}
+
+function planeAuthorSequenceBlocksEnabled(registration: V3PlaneRegistration): boolean {
+	return registration.payload.parameters.authorSequenceBlocks || registration.authorSequenceBlocksActivated === true;
 }
 
 function isControlOperation(value: unknown, profileId: string): boolean {
@@ -8161,16 +8176,71 @@ function creatorSupersessionCandidate(
 }
 
 /**
+ * SB7 (Owner #35): attempts exact-byte adoption of a verified own-authored vertex whose
+ * `authorSequence` lies inside a committed abandoned gap range or open post-crash owed range.
+ * Never re-signs; strictly refuses outside abandoned ranges or on digest conflict.
+ * @param registration - Active plane receiving the vertex.
+ * @param evidence - Authenticated ingress evidence with exact wire preimage and signature.
+ * @returns `"adopted"` when exact bytes are durably held in the issuance store, else `"not-abandoned"`.
+ */
+async function tryAdoptOwnAbandonedVertex(
+	registration: V3PlaneRegistration,
+	evidence: VerifiedV3IngressEvidence
+): Promise<"adopted" | "not-abandoned"> {
+	if (!planeAuthorSequenceBlocksEnabled(registration)) return "not-abandoned";
+	const authenticated = evidence.authenticated;
+	if (authenticated.author !== registration.issuanceScope.author) return "not-abandoned";
+	const sequenceBlocks = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+	if (sequenceBlocks === undefined) return "not-abandoned";
+	let sbState;
+	try {
+		sbState = await sequenceBlocks.inspectSequenceBlockState(registration.issuanceScope);
+	} catch {
+		return "not-abandoned";
+	}
+	const inAbandoned =
+		findCoveringGapRange(sbState.abandonedRanges, authenticated.authorSequence) !== undefined ||
+		(sbState.owedRange !== null &&
+			authenticated.authorSequence >= sbState.owedRange.from &&
+			authenticated.authorSequence < sbState.owedRange.to);
+	if (!inAbandoned) return "not-abandoned";
+	const authorized = resolveV3AuthorizedAuthor(registration.authorization, registration.issuanceScope.author);
+	if (authorized === undefined || authorized.format !== "raw") return "not-abandoned";
+	try {
+		const digestBytes = digestReceivedVertexPreimage(evidence.exactCanonicalPreimageBytes);
+		await sequenceBlocks.adoptIssued({
+			authorPublicKey: new Uint8ArrayConstructor(authorized.bytes),
+			authorSequence: authenticated.authorSequence,
+			envelope: ObjectFreeze({
+				canonicalPreimageBytes: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
+				digest: digestBytes,
+				signature: new Uint8ArrayConstructor(evidence.signature),
+			}),
+			expectedAnchor: registration.payload.provenance.anchorDigest,
+			scope: registration.issuanceScope,
+		});
+		return "adopted";
+	} catch {
+		return "not-abandoned";
+	}
+}
+
+/**
  * R1, before admission or parking: a vertex under the creator's own key that is not its own durable
- * row at that sequence is another incarnation's (recorded and handed to the session's sink); a vertex
- * depending on one is refused with it. Pending rows depending on a newly recorded one are released.
+ * row at that sequence is another incarnation's (recorded and handed to the session's sink), EXCEPT
+ * in sequence-block rooms when the slot lies inside an abandoned range (`[from, to)`), where the
+ * genuine pre-crash own row is re-adopted byte-for-byte via `adoptIssued` (SB7, Owner #35). A vertex
+ * depending on a superseded row is refused with it. Pending rows depending on a newly recorded one
+ * are released.
  * @param registration - The creator's current plane.
  * @param authenticated - The authenticated, not yet admitted vertex.
+ * @param evidence - Exact authenticated wire evidence for abandoned-range exact-byte adoption.
  * @returns True when the vertex must not enter this plane.
  */
 async function refuseCreatorSuperseded(
 	registration: V3PlaneRegistration,
-	authenticated: AuthenticatedRecoveryVertex
+	authenticated: AuthenticatedRecoveryVertex,
+	evidence?: VerifiedV3IngressEvidence
 ): Promise<boolean> {
 	if (registration.creatorMaintenanceBound !== true) return false;
 	const closure = registration.creatorSupersededClosure;
@@ -8187,6 +8257,10 @@ async function refuseCreatorSuperseded(
 		return false;
 	}
 	if (own !== null && lowerHexDigest(own.envelope.digest) === authenticated.digest) return false;
+	if (own === null && evidence !== undefined && planeAuthorSequenceBlocksEnabled(registration)) {
+		const adopted = await tryAdoptOwnAbandonedVertex(registration, evidence);
+		if (adopted === "adopted") return false;
+	}
 	if (!currentRegistration(registration)) return true;
 	const superseded = closure ?? (registration.creatorSupersededClosure = new IntrinsicSet<string>());
 	const known = dependencies.every((dependency) => registration.index.has(dependency) || superseded.has(dependency));
@@ -8638,11 +8712,210 @@ function extractAuthorizedV3Vertex(
 		: ObjectFreeze({ ok: false as const, reason: "admission-rejected" as const });
 }
 
+async function admitAdoptedOwnVertex(
+	registration: V3PlaneRegistration,
+	evidence: VerifiedV3IngressEvidence,
+	signedAdmission?: RetainedCloseSignedAdmission
+): Promise<boolean> {
+	if (!currentRegistration(registration)) return false;
+	const authenticated = evidence.authenticated;
+	if (registration.index.has(authenticated.digest)) {
+		releasePendingIngress(registration, authenticated.digest);
+		return false;
+	}
+	if (registration.operationAdmissionHalted) {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	const authorFence = isAuthorFenceOperation(authenticated.vertex.operation);
+	const authorGap = isAuthorGapOperation(authenticated.vertex.operation);
+	if (
+		(authorFence || authorGap) &&
+		settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1"
+	) {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	const controlOperation = isControlOperation(
+		authenticated.vertex.operation,
+		registration.payload.trust.trust.profileId
+	);
+	if (!hasInstalledDependencies(registration.index, authenticated)) {
+		ingressFailureLog("graph-rejected");
+		return false;
+	}
+	if (
+		!authorFence &&
+		!authorGap &&
+		!acceptedApplicationOperation(
+			registration.payload,
+			authenticated.vertex.operation,
+			authenticated.admitted.logicalTime
+		)
+	) {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	const candidate = controlOperation
+		? null
+		: aclOperation(authenticated.author, authenticated.digest, authenticated.vertex.operation);
+	if (
+		!controlOperation &&
+		!validateLatchedOperation(
+			registration.authorization,
+			registration.latchedOperations,
+			candidate,
+			authenticated.author,
+			registration.payload.trust.trust.profileId,
+			false,
+			false
+		)
+	) {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	if (!hasGraphCapacity(registration, authenticated.author, authenticated.byteCharge)) {
+		ingressFailureLog("graph-rejected");
+		return false;
+	}
+	const reservation = controlOperation
+		? undefined
+		: reserveOperation(
+				registration.operationAdmissionPolicy,
+				authenticated.vertex.operation as Readonly<Record<string, unknown>>,
+				authenticated.author
+			);
+	if (reservation === null) {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	if (
+		!controlOperation &&
+		!applicationStateAdmits(
+			registration,
+			{
+				digest: authenticated.digest,
+				author: authenticated.author,
+				dependencies: authenticated.vertex.dependencies,
+				operation: authenticated.vertex.operation as Readonly<Record<string, unknown>>,
+				byteCharge: authenticated.byteCharge,
+			},
+			"local"
+		)
+	) {
+		releaseOperationReservation(reservation);
+		ingressFailureLog("admission-rejected", "application-state-limit");
+		return false;
+	}
+	let appended;
+	try {
+		appended = await registration.liveJournalStore.appendAccepted({
+			author: authenticated.author,
+			authorSequence: authenticated.authorSequence,
+			scope: liveJournalScope(registration.payload),
+			sourceKind: "local-issued",
+			vertexDigest: authenticated.digest,
+		});
+	} catch {
+		if (reservation !== undefined) registration.operationAdmissionHalted = true;
+		ingressFailureLog("journal-rejected");
+		return false;
+	}
+	if (
+		!appended.ok ||
+		appended.vertexDigest !== authenticated.digest ||
+		!sameLiveJournalScope(appended.scope, liveJournalScope(registration.payload))
+	) {
+		if (reservation !== undefined) registration.operationAdmissionHalted = true;
+		ingressFailureLog("journal-rejected");
+		return false;
+	}
+	const updatedEpochBytes = nextEpochBytes(
+		registration.epochBytes,
+		authenticated.byteCharge,
+		registration.payload.parameters.maxEpochBytes
+	);
+	if (updatedEpochBytes === undefined) {
+		if (reservation !== undefined) registration.operationAdmissionHalted = true;
+		ingressFailureLog("graph-rejected");
+		return false;
+	}
+	try {
+		const outcome = registration.index.append(authenticated.digest, authenticated.vertex, authenticated.byteCharge);
+		if (outcome !== undefined) {
+			if (reservation !== undefined) registration.operationAdmissionHalted = true;
+			ingressFailureLog("graph-rejected");
+			return false;
+		}
+		registration.epochBytes = updatedEpochBytes;
+		recordRetainedCheckpoint(registration);
+	} catch {
+		if (reservation !== undefined) registration.operationAdmissionHalted = true;
+		ingressFailureLog("graph-rejected");
+		return false;
+	}
+	retainCloseVertex(
+		registration.closeVertices,
+		registration.closeAuthors,
+		registration.authorVertexCounts,
+		authenticated,
+		registration.closeCharges,
+		false,
+		signedAdmission,
+		registration.vertexFacts
+	);
+	if (controlOperation) registration.controlVertices.add(authenticated.digest);
+	registration.graphVersion += 1;
+	if (candidate !== null && candidate !== undefined) registration.latchedOperations.set(candidate.digest, candidate);
+	if (!commitOperationReservation(reservation)) {
+		registration.operationAdmissionHalted = true;
+		releasePendingIngress(registration, authenticated.digest);
+		ingressFailureLog("admission-rejected");
+		return true;
+	}
+	ordinaryRuntimeCapacityGeometry.delete(registration);
+	releasePendingIngress(registration, authenticated.digest);
+	if (!currentRegistration(registration)) return true;
+	if (controlOperation) return true;
+	const delivery = ObjectFreeze({
+		vertex: authenticated.admitted,
+		exactReceivedCanonicalPreimageBytes: new Uint8ArrayConstructor(evidence.exactCanonicalPreimageBytes),
+		signature: new Uint8ArrayConstructor(evidence.signature),
+		transportSender: evidence.transportSender,
+	});
+	try {
+		await registration.onAdmittedVertex(delivery);
+	} catch {
+		ingressFailureLog("sink-rejected");
+	}
+	return true;
+}
+
 async function handleV3Ingress(
 	registration: V3PlaneRegistration,
 	evidence: VerifiedV3IngressEvidence,
 	signedAdmission?: RetainedCloseSignedAdmission
 ): Promise<boolean> {
+	// SB7: in a sequence-block room, a verified own-authored row already durably adopted in the
+	// issuance store is admitted into the live journal as `local-issued` (exact bytes, never re-signed).
+	if (
+		planeAuthorSequenceBlocksEnabled(registration) &&
+		evidence.authenticated.author === registration.issuanceScope.author &&
+		!registration.index.has(evidence.authenticated.digest)
+	) {
+		let own: DurableIssueCommit | null = null;
+		try {
+			own = await registration.issuanceStore.readIssued(
+				registration.issuanceScope,
+				evidence.authenticated.authorSequence
+			);
+		} catch {
+			own = null;
+		}
+		if (own !== null && lowerHexDigest(own.envelope.digest) === evidence.authenticated.digest) {
+			return admitAdoptedOwnVertex(registration, evidence, signedAdmission);
+		}
+	}
 	// The creator's close shut application admission (its stage set blueprintClosing after
 	// the close shut the maintenance consumer) and is about to take, or holds, the live
 	// journal's single native read reservation for its sources. Custody takes the same
@@ -8659,6 +8932,9 @@ async function handleV3Ingress(
 	if (evidence.authenticated.admitted.settlementSource === undefined) {
 		if (!registration.creatorMaintenanceBound || registration.index.has(evidence.authenticated.digest))
 			return handleV3IngressWithSource(registration, evidence, false, undefined, signedAdmission);
+		if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+			await flushWriteBehindPrefix(registration);
+		}
 		const floor = registration.payload.input.settlementFloor;
 		if (floor === undefined) return false;
 		let custody: LocalReplacementCustody | undefined;
@@ -8741,7 +9017,16 @@ async function handleV3IngressWithSource(
 	if (!currentRegistration(registration)) return false;
 	const authenticated = evidence.authenticated;
 	const authorFence = isAuthorFenceOperation(authenticated.vertex.operation);
+	const authorGap = isAuthorGapOperation(authenticated.vertex.operation);
 	if (authorFence && settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1") {
+		ingressFailureLog("admission-rejected");
+		return false;
+	}
+	if (
+		authorGap &&
+		(!planeAuthorSequenceBlocksEnabled(registration) ||
+			settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1")
+	) {
 		ingressFailureLog("admission-rejected");
 		return false;
 	}
@@ -8780,6 +9065,7 @@ async function handleV3IngressWithSource(
 	if (
 		!alreadyAccepted &&
 		!authorFence &&
+		!authorGap &&
 		!acceptedApplicationOperation(
 			registration.payload,
 			authenticated.vertex.operation,
@@ -9205,12 +9491,30 @@ async function authenticateV3Ingress(
 			transportSender: captured.sender,
 		});
 		// R1: another incarnation of this creator, or work built on it: kept out of this plane.
+		// In sequence-block rooms (SB7), genuine own-key rows inside abandoned ranges are adopted exact byte-for-byte.
 		if (
 			!registration.index.has(authenticated.digest) &&
 			creatorSupersessionCandidate(registration, authenticated) &&
-			(await refuseCreatorSuperseded(registration, authenticated))
+			(await refuseCreatorSuperseded(registration, authenticated, evidence))
 		)
 			return ingressFailureLog("admission-rejected", "creator-superseded-incarnation");
+		// SB7 (non-creator writer): re-adopt peer-delivered genuine own-key rows inside abandoned ranges.
+		if (
+			!registration.creatorMaintenanceBound &&
+			!registration.index.has(authenticated.digest) &&
+			planeAuthorSequenceBlocksEnabled(registration) &&
+			authenticated.author === registration.issuanceScope.author
+		) {
+			let own: DurableIssueCommit | null = null;
+			try {
+				own = await registration.issuanceStore.readIssued(registration.issuanceScope, authenticated.authorSequence);
+			} catch {
+				own = null;
+			}
+			if (own === null) {
+				await tryAdoptOwnAbandonedVertex(registration, evidence);
+			}
+		}
 		// Refused, not retained: held work would block the interrupted close's own
 		// recovery dependency hold (it requires an empty pending ingress). The
 		// sender's row stays in its outbox and is redelivered after the close.
@@ -17374,8 +17678,12 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 					return recoveryFailure("admission-rejected", "v3 journal row dependency bound is invalid");
 				}
 				const authorFence = isAuthorFenceOperation(authenticated.vertex.operation);
+				const authorGap = isAuthorGapOperation(authenticated.vertex.operation);
 				if (authorFence && settlementProfileFor(payload.trust.trust.profileId) !== "v1") {
 					return recoveryFailure("admission-rejected", "v3 journal fence profile is invalid");
+				}
+				if (authorGap && settlementProfileFor(payload.trust.trust.profileId) !== "v1") {
+					return recoveryFailure("admission-rejected", "v3 journal gap profile is invalid");
 				}
 				const controlOperation = isControlOperation(authenticated.vertex.operation, payload.trust.trust.profileId);
 				const candidate = controlOperation
@@ -17604,8 +17912,12 @@ export async function recoverV3LiveReplica(rawInput: RecoverV3LiveReplicaInput):
 				}
 				const authenticated = classified.authenticated;
 				const authorFence = isAuthorFenceOperation(authenticated.vertex.operation);
+				const authorGap = isAuthorGapOperation(authenticated.vertex.operation);
 				if (authorFence && settlementProfileFor(payload.trust.trust.profileId) !== "v1") {
 					return recoveryFailure("admission-rejected", "v3 recovery fence profile is invalid");
+				}
+				if (authorGap && settlementProfileFor(payload.trust.trust.profileId) !== "v1") {
+					return recoveryFailure("admission-rejected", "v3 recovery gap profile is invalid");
 				}
 				const controlOperation = isControlOperation(authenticated.vertex.operation, payload.trust.trust.profileId);
 				if (
@@ -18628,6 +18940,16 @@ function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
 	}
 }
 
+const WRITE_BEHIND_MAX_ROW_BYTES = 4_096;
+
+function isIssuanceResourceExhausted(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		(error as { retryClass?: unknown }).retryClass === "resource-exhausted"
+	);
+}
+
 async function ensureActiveSequenceBlockCapacity(
 	registration: V3PlaneRegistration,
 	sequenceBlocks: NonNullable<ReturnType<typeof durableIssuanceSequenceBlocksForStore>>,
@@ -18651,11 +18973,25 @@ async function ensureActiveSequenceBlockCapacity(
 			registration.writeBehindBlockCursor = existingState.activeReservation.cursor;
 			registration.writeBehindBlockEnd = existingState.activeReservation.to;
 		} else {
-			const reserved = await sequenceBlocks.reserveBlock({
-				blockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
-				maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
-				scope,
-			});
+			let reserved: Awaited<ReturnType<typeof sequenceBlocks.reserveBlock>> | undefined;
+			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4] as const;
+			for (let index = 0; index < sizes.length; index += 1) {
+				const candidateSize = sizes[index];
+				if (candidateSize === undefined) continue;
+				try {
+					reserved = await sequenceBlocks.reserveBlock({
+						blockSize: candidateSize,
+						maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
+						scope,
+					});
+					break;
+				} catch (error) {
+					if (!isIssuanceResourceExhausted(error) || index === sizes.length - 1) throw error;
+				}
+			}
+			if (reserved === undefined) {
+				throw new TypeError("v3 sequence block reservation did not return a block");
+			}
 			registration.writeBehindBlockCursor = reserved.from;
 			registration.writeBehindBlockEnd = reserved.to;
 		}
@@ -18663,14 +18999,293 @@ async function ensureActiveSequenceBlockCapacity(
 }
 
 /**
- * Binds host-local `writeBehindOperationActions` to a live plane handle (SB4, Owner #35).
- * Inert unless the room's authenticated parameters carry `authorSequenceBlocks === 1`.
+ * SB6 (Owner #35): if the reopened issuance store holds an abandoned reserved block
+ * (`issuedThrough < next` with no active in-memory reservation), atomically signs and commits
+ * `$drp.author-gap.v1 { action, from: issuedThrough, to: next, version: 1 }` at slot `next`
+ * via `issueGapAndReserve`, appends it to the live journal, admits it into the live graph,
+ * and broadcasts it to peers before any new move can be signed.
+ * Fast-paths in O(1) with 0 storage reads when an active block reservation is already live.
+ * @param registration - Active live plane registration.
+ * @param signRegisteredVertexDigest - Digest signer for this author's key.
+ * @param logicalTimeHint - Minimum logical time for the gap vertex.
+ * @returns Gap issuance outcome with sequence, digest, and covered range when issued.
+ */
+async function issueAuthorGapIfOwed(
+	registration: V3PlaneRegistration,
+	signRegisteredVertexDigest: SignRegisteredVertexDigest,
+	logicalTimeHint: number
+): Promise<Readonly<{ issued: boolean; authorSequence?: number; digest?: string; from?: number; to?: number }>> {
+	if (
+		registration.receiveOnly ||
+		!currentRegistration(registration) ||
+		!planeAuthorSequenceBlocksEnabled(registration) ||
+		settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1"
+	) {
+		return ObjectFreeze({ issued: false });
+	}
+	if (
+		registration.writeBehindBlockCursor !== undefined &&
+		registration.writeBehindBlockEnd !== undefined &&
+		registration.writeBehindBlockCursor < registration.writeBehindBlockEnd
+	) {
+		return ObjectFreeze({ issued: false });
+	}
+	const sequenceBlocks = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+	if (sequenceBlocks === undefined) return ObjectFreeze({ issued: false });
+	const scope = copiedScope(registration.issuanceScope);
+	if (scope === undefined || scope.objectId !== registration.payload.provenance.objectId) {
+		return ObjectFreeze({ issued: false });
+	}
+	const sbState = await sequenceBlocks.inspectSequenceBlockState(scope);
+	if (sbState.owedRange === null) return ObjectFreeze({ issued: false });
+	const authorized = resolveV3AuthorizedAuthor(registration.authorization, scope.author);
+	if (authorized === undefined) {
+		throw new TypeError("v3 sequence-block gap author is not authorized");
+	}
+	const tips = registration.index.tips();
+	if (tips.length === 0 || tips.length > registration.payload.parameters.maxDependencies) {
+		throw new TypeError("v3 sequence-block gap frontier is invalid");
+	}
+	const dependencies = ObjectFreeze([...tips].sort());
+	const admittedFrontier = localAdmittedFrontier(registration, scope);
+	let gapLogicalTime = NumberIsSafeInteger(logicalTimeHint) && logicalTimeHint > 0 ? logicalTimeHint : 1;
+	for (const vertex of registration.closeVertices.values()) {
+		const lt = Reflect.get(vertex, "logicalTime");
+		if (typeof lt === "number" && NumberIsSafeInteger(lt) && lt >= gapLogicalTime) {
+			gapLogicalTime = lt + 1;
+		}
+	}
+	const buildAndSignGap = async ({
+		authorSequence,
+		from,
+		to,
+	}: {
+		readonly authorSequence: number;
+		readonly from: number;
+		readonly to: number;
+	}): Promise<DurableIssueCommit> => {
+		if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
+			throw new V3LocalLineageBehindFrontier(scope.author, authorSequence, admittedFrontier);
+		}
+		const gapOperation = ObjectFreeze({
+			action: AUTHOR_GAP_ACTION,
+			from,
+			to,
+			version: 1,
+		});
+		const canonicalPreimageBytes = encodeCanonical(
+			ObjectFreeze({
+				anchor: registration.payload.provenance.anchorDigest,
+				author: scope.author,
+				authorSequence,
+				dependencies,
+				epoch: registration.payload.provenance.epoch,
+				kind: "drp-vertex",
+				logicalTime: gapLogicalTime,
+				objectId: registration.payload.provenance.objectId,
+				operation: gapOperation,
+				protocolMajor: 3,
+			})
+		);
+		const digest = hashDomain(V3_VERTEX_DOMAIN, canonicalPreimageBytes);
+		const signed = await withAuthoredOperationSigningRequest(canonicalPreimageBytes, (request) =>
+			signRegisteredVertexDigest(new Uint8ArrayConstructor(digest), request)
+		);
+		const signature = copyDetachedBytes(signed);
+		if (signature === undefined || signature.byteLength !== 64) {
+			throw new TypeError("v3 author gap signature is invalid");
+		}
+		const envelope = ObjectFreeze({ canonicalPreimageBytes, digest, signature });
+		return ObjectFreeze({
+			authorSequence,
+			envelope,
+			issuedRecord: ObjectFreeze({ authorSequence, envelope, scope }),
+			outboxEntry: ObjectFreeze({ authorSequence, envelope, scope }),
+		});
+	};
+	let gapResult: Awaited<ReturnType<typeof sequenceBlocks.issueGapAndReserve>> | undefined;
+	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0] as const;
+	for (let index = 0; index < nextBlockSizes.length; index += 1) {
+		const candidateNextSize = nextBlockSizes[index];
+		if (candidateNextSize === undefined) continue;
+		try {
+			gapResult = await sequenceBlocks.issueGapAndReserve({
+				maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
+				nextBlockSize: candidateNextSize,
+				scope,
+				buildAndSignGap,
+			});
+			break;
+		} catch (error) {
+			if (!isIssuanceResourceExhausted(error) || index === nextBlockSizes.length - 1) throw error;
+		}
+	}
+	if (gapResult === undefined) {
+		throw new TypeError("v3 sequence-block gap issuance did not return a commit");
+	}
+	const committedGapResult = gapResult;
+	if (committedGapResult.reservedBlock !== null) {
+		registration.writeBehindBlockCursor = committedGapResult.reservedBlock.from;
+		registration.writeBehindBlockEnd = committedGapResult.reservedBlock.to;
+	}
+	const row = outboxRowSnapshot(
+		ObjectFreeze({ commit: committedGapResult.gapCommit, publishState: "pending" as const }),
+		scope
+	);
+	if (row === undefined) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError("v3 committed author gap row is invalid");
+	}
+	const retained: RetainedCloseSignedAdmissionCapture = {};
+	const extracted = extractAuthorizedV3Vertex(
+		registration.payload,
+		row.canonicalPreimageBytes,
+		row.signature,
+		(author) => resolveV3AuthorizedAuthor(registration.authorization, author),
+		undefined,
+		retained
+	);
+	if (extracted === undefined || !extracted.ok) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError("v3 committed author gap failed authentication");
+	}
+	const authenticated = authenticatedRecoveryVertex(extracted.vertex, row.canonicalPreimageBytes.byteLength);
+	if (authenticated === undefined) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError("v3 committed author gap recovery vertex is invalid");
+	}
+	if (retained.value !== undefined) {
+		retained.value = ObjectFreeze({ ...retained.value, authorization: registration.authorization });
+	}
+	const appended = await registration.liveJournalStore.appendAccepted({
+		author: scope.author,
+		authorSequence: row.authorSequence,
+		scope: liveJournalScope(registration.payload),
+		sourceKind: "local-issued",
+		vertexDigest: authenticated.digest,
+	});
+	if (!appended.ok) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError(`v3 author gap journal append failed: ${appended.kind}`);
+	}
+	const updatedEpochBytes = nextEpochBytes(
+		registration.epochBytes,
+		authenticated.byteCharge,
+		registration.payload.parameters.maxEpochBytes
+	);
+	if (updatedEpochBytes === undefined) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError("v3 author gap graph is at capacity");
+	}
+	const appendOutcome = registration.index.append(authenticated.digest, authenticated.vertex, authenticated.byteCharge);
+	if (appendOutcome !== undefined) {
+		registration.operationAdmissionHalted = true;
+		throw new TypeError("v3 author gap index append failed");
+	}
+	registration.epochBytes = updatedEpochBytes;
+	recordRetainedCheckpoint(registration);
+	retainCloseVertex(
+		registration.closeVertices,
+		registration.closeAuthors,
+		registration.authorVertexCounts,
+		authenticated,
+		registration.closeCharges,
+		false,
+		retained.value,
+		registration.vertexFacts
+	);
+	registration.controlVertices.add(authenticated.digest);
+	registration.graphVersion += 1;
+	ordinaryRuntimeCapacityGeometry.delete(registration);
+	const wireData = V3Envelope.encode({
+		canonicalPreimage: new Uint8ArrayConstructor(row.canonicalPreimageBytes),
+		signature: new Uint8ArrayConstructor(row.signature),
+	}).finish();
+	const wireMessage = Message.create({
+		data: wireData,
+		objectId: registration.topic,
+		sender: registration.networkNode.peerId,
+		type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+	});
+	if (currentRegistration(registration)) {
+		try {
+			await registration.networkNode.publishMessage(registration.topic, wireMessage);
+			await registration.issuanceStore.compareAndMarkOutboxPublished({
+				authorSequence: row.authorSequence,
+				digest: new Uint8ArrayConstructor(row.digest),
+				scope: ObjectFreeze({ ...row.scope }),
+			});
+		} catch {
+			// Outbox row remains "pending" and will be republished by publishPending().
+		}
+	}
+	await drainPendingIngress(registration);
+	return ObjectFreeze({
+		issued: true,
+		authorSequence: row.authorSequence,
+		digest: authenticated.digest,
+		from: committedGapResult.gapRange.from,
+		to: committedGapResult.gapRange.to,
+	});
+}
+
+/**
+ * SB6 (Owner #35): proactively issues `$drp.author-gap.v1` on reopen if the plane's issuance store
+ * holds an abandoned reserved block `[issuedThrough, next)` from a prior crash, serialized in the
+ * plane's local issue queue so it can never race with ordinary moves.
+ * @param handle - Exact live plane handle.
+ * @param input - Logical time hint and registered vertex digest signer.
+ */
+export async function recoverV3PlaneSequenceBlockGap(
+	handle: V3PlaneHandle,
+	input: Readonly<{ logicalTime: number; signRegisteredVertexDigest: SignRegisteredVertexDigest }>
+): Promise<Readonly<{ issued: boolean; authorSequence?: number; digest?: string; from?: number; to?: number }>> {
+	const registration = v3HandleRegistrations.get(handle);
+	if (
+		registration === undefined ||
+		registration.receiveOnly ||
+		!currentRegistration(registration) ||
+		!planeAuthorSequenceBlocksEnabled(registration)
+	) {
+		return ObjectFreeze({ issued: false });
+	}
+	const barrier = registration.terminalBarrier;
+	return enqueueRegistrationTask(
+		registration,
+		() => async () => {
+			if (!currentRegistration(registration) || registration.operationAdmissionHalted) {
+				return ObjectFreeze({ issued: false });
+			}
+			return issueAuthorGapIfOwed(registration, input.signRegisteredVertexDigest, input.logicalTime);
+		},
+		{
+			pool: "settlement",
+			refuse: () => ObjectFreeze({ issued: false }),
+			refuseCapture: () => ObjectFreeze({ issued: false }),
+			...(barrier === undefined ? {} : { barrier }),
+		}
+	);
+}
+
+/**
+ * Binds host-local `writeBehindOperationActions` to a live plane handle (SB4/SB9, Owner #35).
+ * Inert unless the room's authenticated parameters carry `authorSequenceBlocks === 1` or the
+ * installed successor cut activated `authorSequenceBlocks === 1` at an epoch boundary.
  * @param handle - Exact live plane handle.
  * @param actions - Validated write-behind action names.
+ * @param options - Optional authenticated epoch-boundary activation flag from the installed cut.
  */
-export function bindV3PlaneWriteBehindPolicy(handle: V3PlaneHandle, actions: readonly string[]): void {
+export function bindV3PlaneWriteBehindPolicy(
+	handle: V3PlaneHandle,
+	actions: readonly string[],
+	options?: Readonly<{ epochActivated?: boolean }>
+): void {
 	const registration = v3HandleRegistrations.get(handle);
-	if (registration === undefined || !registration.payload.parameters.authorSequenceBlocks || actions.length === 0) {
+	if (registration === undefined) return;
+	if (options?.epochActivated === true) {
+		registration.authorSequenceBlocksActivated = true;
+	}
+	if (!planeAuthorSequenceBlocksEnabled(registration) || actions.length === 0) {
 		return;
 	}
 	registration.writeBehindActions = new Set(actions);
@@ -18684,6 +19299,17 @@ export async function flushV3PlaneWriteBehind(handle: V3PlaneHandle): Promise<vo
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) return;
 	await flushWriteBehindPrefix(registration);
+}
+
+/**
+ * Returns true when `handle` has reserved author-sequence blocks enabled (either via genesis room
+ * parameters or via authenticated epoch-boundary cut activation in SB9).
+ * @param handle - Exact live plane handle.
+ * @returns Whether reserved sequence blocks are enabled on the live plane.
+ */
+export function v3PlaneAuthorSequenceBlocksEnabled(handle: V3PlaneHandle): boolean {
+	const registration = v3HandleRegistrations.get(handle);
+	return registration !== undefined && planeAuthorSequenceBlocksEnabled(registration);
 }
 
 /**
@@ -18788,7 +19414,7 @@ async function issueOneVertex(
 	let terminalTransactionStarted = false;
 	let maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined;
 	const sequenceBlocks =
-		registration.payload.parameters.authorSequenceBlocks &&
+		planeAuthorSequenceBlocksEnabled(registration) &&
 		registration.writeBehindActions !== undefined &&
 		registration.writeBehindActions.size > 0
 			? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
@@ -20153,7 +20779,9 @@ async function issueAuthorFence(
 	let fenceNextSequence: number;
 	try {
 		fenceLineage = await registration.issuanceStore.readLineage(registration.issuanceScope);
-		const sb = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+		const sb = planeAuthorSequenceBlocksEnabled(registration)
+			? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
+			: undefined;
 		const sbState = sb === undefined ? undefined : await sb.inspectSequenceBlockState(registration.issuanceScope);
 		fenceNextSequence =
 			sbState?.activeReservation !== null &&
@@ -20266,6 +20894,16 @@ async function issueLocal(
 	if (registration.blueprintClosing || registration.terminalState !== "active" || registration.retainedBootstrapHold)
 		return localIssueFailure("not-active", "v3 plane is not accepting local issues");
 	if (creatorInterruptedClosePending(registration)) return localIssueFailure("not-active", CREATOR_CLOSE_PENDING);
+	if (planeAuthorSequenceBlocksEnabled(registration)) {
+		try {
+			await issueAuthorGapIfOwed(registration, input.signRegisteredVertexDigest, first.logicalTime);
+		} catch (error) {
+			return localIssueFailure(
+				"issuance-rejected",
+				`v3 sequence-block crash gap recovery failed: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
 	if (isAuthorFenceOperation(first.operation)) return issueAuthorFence(registration, input);
 	// Plain local work has no historical source/effect binding. Use the existing
 	// NEW-operation owner before frontier joins can sign or mutate native state;
@@ -25512,9 +26150,10 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 		const append = ordinaryPreviewAppendCandidate(registration, unsignedBytes, ordinarySource.hold);
 		if (!receivedAppend) return append;
 		const lineage = ordinarySource.native.rows.lineages.find(row => sameScope(row, registration.issuanceScope));
-		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || lineage.next < 1)
+		const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
+		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || effectiveNext === undefined || effectiveNext < 1)
 			throw new TypeError("ordinary successor local issuer basis is unavailable");
-		return {...append, scope: registration.issuanceScope, sequence: lineage.next - 1};
+		return {...append, scope: registration.issuanceScope, sequence: effectiveNext - 1};
 	})();
 	if (
 		!anchorRead.ok ||
@@ -29529,6 +30168,23 @@ async function activateCreatorSuccessorLive(
 		const activatedRegistration = v3HandleRegistrations.get(activated.handle);
 		if (activatedRegistration === undefined) {
 			return await rejectReplacement("internal-invariant", "creator successor runtime registration is unavailable");
+		}
+		// SB9 (Owner #35): activate authorSequenceBlocks on the successor plane when the verified
+		// predecessor hard-epoch cut carried `authorSequenceBlocks === 1` at the epoch boundary.
+		const cutActivatedSequenceBlocks = material.successor.candidates.some((candidate) => {
+			try {
+				const decoded = decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>;
+				return (
+					decoded.kind === "drp-hard-epoch-cut" &&
+					decoded.epoch === material.successor.trust.currentEpoch - 1 &&
+					decoded[ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+				);
+			} catch {
+				return false;
+			}
+		});
+		if (cutActivatedSequenceBlocks) {
+			activatedRegistration.authorSequenceBlocksActivated = true;
 		}
 		// No await, replay, terminalization or public exposure occurs between the
 		// actual activation and this gate on the SAME private registration.

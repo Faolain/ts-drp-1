@@ -19,8 +19,12 @@ import {
 	scopeCreatorAnchorSigningRequest,
 } from "./internal/seal-authority-custody.js";
 import { resolveSealAuthorityIdentity } from "./internal/seal-authority-identity.js";
+import {
+	isRegisteredRoomParameterExtension,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
+} from "./room-parameters.js";
 import { openSealAuthority, SEAL_CANONICAL_RECORD_MAX_BYTES, verifySealQC } from "./seal.js";
-import { isRegisteredRoomParameterExtension } from "./room-parameters.js";
 import { settlementProfileFor } from "./settlement-profile.js";
 import { decodeSnapshotManifest } from "./snapshot-transfer.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
@@ -278,6 +282,15 @@ function exactCanonicalRecord(bytes: Uint8Array, kind: string): Readonly<Record<
 			?.filter((field) => field.required || (plainRecord(decoded) && Object.hasOwn(decoded, field.name)))
 			.map(({ name }) => name);
 		if (
+			kind === "cutValue" &&
+			fields !== undefined &&
+			plainRecord(decoded) &&
+			Object.hasOwn(decoded, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER) &&
+			decoded[ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+		) {
+			fields.push(ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER);
+		}
+		if (
 			fields === undefined ||
 			!plainRecord(decoded) ||
 			!exactKeys(decoded, fields) ||
@@ -355,13 +368,14 @@ export function creatorCutFields(input: Readonly<{
 	values: Readonly<Record<string, unknown>>; currentAnchor: Readonly<Record<string, unknown>>;
 	currentEpoch: unknown; objectId: unknown; currentAnchorDigest: unknown;
 	nextSignerSet: unknown; parameters: unknown; availabilityPolicyDigest: unknown;
-	forwardPromotion?: unknown; recoveryRoles?: unknown; archiveAppend?: unknown;
+	forwardPromotion?: unknown; recoveryRoles?: unknown; archiveAppend?: unknown; authorSequenceBlocks?: unknown;
 }>): Readonly<Record<string, unknown>> {
 	const values = input.values, currentAnchor = input.currentAnchor;
 	return {
 		...(Object.hasOwn(input, "forwardPromotion") ? {forwardPromotion: input.forwardPromotion} : {}),
 		...(Object.hasOwn(input, "recoveryRoles") ? {recoveryRoles: input.recoveryRoles} : {}),
 		...(Object.hasOwn(input, "archiveAppend") ? {archiveAppend: input.archiveAppend} : {}),
+		...(Object.hasOwn(input, "authorSequenceBlocks") ? {authorSequenceBlocks: input.authorSequenceBlocks} : {}),
 		aclDigest: values.aclDigest,
 		archiveIndexRoot: values.archiveIndexRoot,
 		availabilityPolicyDigest: input.availabilityPolicyDigest,
@@ -851,6 +865,7 @@ function prepareClose(
 				...(promotion ? ["forwardPromotion"] : []),
 				...(Object.hasOwn(input, "recoveryRoles") ? ["recoveryRoles"] : []),
 				...(Object.hasOwn(input, "archiveAppend") ? ["archiveAppend"] : []),
+				...(Object.hasOwn(input, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER) ? [ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER] : []),
 			])
 		)
 			return failure("CUT_VALUE_MISMATCH");
@@ -920,6 +935,15 @@ function prepareClose(
 		}
 		const archiveAppend = Object.hasOwn(input, "archiveAppend")
 			? captureCreatorArchiveAppendBinding(input.archiveAppend) : undefined;
+		const authorSequenceBlocks = Object.hasOwn(input, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER)
+			? input[ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER]
+			: undefined;
+		if (
+			Object.hasOwn(input, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER) &&
+			authorSequenceBlocks !== ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
+		) {
+			return failure("CUT_VALUE_MISMATCH");
+		}
 		if (Object.hasOwn(input, "archiveAppend") && (archiveAppend === undefined ||
 			!archiveAppendMatchesCut(archiveAppend, { objectId: material.objectId, epoch: material.currentEpoch,
 				previousAnchor: material.currentAnchorDigest, previousHistorySize: currentAnchor.historySize,
@@ -953,6 +977,7 @@ function prepareClose(
 			...(promotion ? { forwardPromotion } : {}),
 			...(recoveryRoles === undefined ? {} : { recoveryRoles }),
 			...(archiveAppend === undefined ? {} : { archiveAppend }),
+			...(authorSequenceBlocks === undefined ? {} : { authorSequenceBlocks }),
 		}));
 		if (exactCanonicalCutValueBytes.byteLength > SEAL_CANONICAL_RECORD_MAX_BYTES) return failure("CUT_VALUE_MISMATCH");
 		const valueDigest = hex(hashDomain(registry.kinds.cutValue?.domain ?? "", exactCanonicalCutValueBytes));

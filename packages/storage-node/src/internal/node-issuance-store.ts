@@ -6086,10 +6086,24 @@ class NodeIssuanceImplementation {
 			}
 			const gaps = readSequenceBlockGaps(this.#database, detached);
 			const covering = findCoveringGapRange(gaps, input.authorSequence) as StoredSequenceBlockGap | undefined;
-			if (covering === undefined) {
+			const active = this.#activeBlocks.get(sequenceBlockScopeKey(detached));
+			const sbLineage = covering === undefined ? readSequenceBlockLineage(this.#database, detached) : null;
+			const inOwedRange =
+				active === undefined &&
+				sbLineage !== null &&
+				sbLineage.issuedThrough < current.next &&
+				input.authorSequence >= sbLineage.issuedThrough &&
+				input.authorSequence < current.next;
+			const allowedMaxRowBytes =
+				covering !== undefined
+					? covering.maxRowBytes
+					: inOwedRange && sbLineage !== null
+						? sbLineage.reservedMaxRowBytes
+						: undefined;
+			if (allowedMaxRowBytes === undefined) {
 				throw invalid("adoptIssued sequence is outside any durable abandoned range");
 			}
-			if (candidate.envelope.canonicalPreimageBytes.byteLength > covering.maxRowBytes) {
+			if (candidate.envelope.canonicalPreimageBytes.byteLength > allowedMaxRowBytes) {
 				throw invalid("adoptIssued row exceeds abandoned block maxRowBytes");
 			}
 			const existing = this.#queryTerminal(detached, input.authorSequence, this.#database);
