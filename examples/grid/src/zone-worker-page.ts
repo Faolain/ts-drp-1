@@ -301,6 +301,11 @@ export async function mainWithRoomWorker(fallback: () => Promise<void>): Promise
 			runTrial: (input: Parameters<ZoneFabricWorkbench["runTrial"]>[0]) => call("fabric.runTrial", input),
 			snapshot: (trialId: string) => call("fabric.snapshot", trialId),
 		}),
+		hostMigrationBackup: (targetPeerId?: string) => call("hostMigrationBackup", targetPeerId),
+		hostMigrationQuorum2of3: (targetPeerIds?: readonly string[]) => call("hostMigrationQuorum2of3", targetPeerIds),
+		hostMigrationBft3of4: (targetPeerIds?: readonly string[]) => call("hostMigrationBft3of4", targetPeerIds),
+		hostMigrationHandoff: (targetPeerId?: string) => call("hostMigrationHandoff", targetPeerId),
+		hostMigrationSeal: () => call("hostMigrationSeal"),
 	});
 
 	const session = Object.freeze({

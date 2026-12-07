@@ -2,6 +2,7 @@
  * Light room-worker contract shared by the Arena page and its dedicated worker.
  * Contains no node, room, or Three.js imports.
  */
+import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import { call, defineRoomWorkerContract, latest } from "@ts-drp/room-worker";
 
 import type { ArenaCellInput } from "./arena-blocks";
@@ -15,6 +16,11 @@ export const ARENA_WORKER_CONTRACT = defineRoomWorkerContract({
 		join: call(),
 		placeCell: call(),
 		triggerRollover: call(),
+		hostMigrationBackup: call(),
+		hostMigrationQuorum2of3: call(),
+		hostMigrationBft3of4: call(),
+		hostMigrationHandoff: call(),
+		hostMigrationSeal: call(),
 		snapshot: call(),
 		close: call(),
 		stop: call(),
@@ -51,6 +57,11 @@ export interface ArenaWorkerCommands {
 	join(invite: string): Promise<ArenaSnapshot>;
 	placeCell(input: ArenaCellInput): Promise<Readonly<{ readonly issueMs: number }>>;
 	triggerRollover(): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>>;
+	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationSeal(): Promise<HostMigrationState>;
 	snapshot(): ArenaSnapshot;
 	close(): Promise<void>;
 	stop(): Promise<void>;

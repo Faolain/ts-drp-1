@@ -68,6 +68,63 @@
 					</div>
 				</div>
 
+				<div class="divider"></div>
+				<div class="section-title">
+					<span>Host Migration / Quorum</span>
+					<span id="hmTopologyPill" class="pill pill-quorum" data-testid="host-migration-topology">1-of-1 Solo</span>
+				</div>
+				<div class="hm-status-row">
+					<span id="hmEpochValue" class="value mono hm-meta" data-testid="host-migration-epoch">Ep 0 · 0 signers</span>
+					<span id="hmRolePill" class="pill pill-role" data-testid="host-migration-role">Member</span>
+					<span id="hmFailoverBadge" class="badge badge-failover" data-testid="host-migration-failover-badge" hidden>
+						FAILOVER ACTIVE
+					</span>
+				</div>
+				<div class="hm-peer-row">
+					<label class="hm-peer-label" for="hmPeerSelect">Target Peer</label>
+					<select id="hmPeerSelect" class="hm-select" data-testid="host-migration-peer-select" disabled>
+						<option value="">Waiting for peers…</option>
+					</select>
+				</div>
+				<div class="hm-btn-grid">
+					<button
+						id="hmBackupBtn"
+						class="btn btn-cyan btn-compact"
+						data-testid="btn-backup-1of2"
+						disabled
+						title="Promote target peer to 1-of-2 Backup Co-Host (auto-failover if Creator drops)"
+					>
+						+ Backup (1/2)
+					</button>
+					<button
+						id="hmQuorum23Btn"
+						class="btn btn-cyan btn-compact"
+						data-testid="btn-quorum-2of3"
+						disabled
+						title="Upgrade room to 2-of-3 delegated Lobby Quorum (requires 2 connected peers)"
+					>
+						2/3 Quorum
+					</button>
+					<button
+						id="hmBft34Btn"
+						class="btn btn-emerald btn-compact"
+						data-testid="btn-bft-3of4"
+						disabled
+						title="Upgrade room to 3-of-4 attested-bft-v1 BFT Quorum (requires 3 connected peers)"
+					>
+						3/4 BFT
+					</button>
+					<button
+						id="hmHandoffBtn"
+						class="btn btn-amber btn-compact"
+						data-testid="btn-handoff-1of1"
+						disabled
+						title="Hand off sole 1-of-1 host authority cleanly to target peer"
+					>
+						Handoff (1/1)
+					</button>
+				</div>
+
 				<div class="action-row">
 					<button id="rolloverBtn" class="btn btn-amber" disabled title="Seal & advance arena epoch (Creator only)">
 						Rollover Epoch

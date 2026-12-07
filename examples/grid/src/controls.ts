@@ -5,7 +5,19 @@ import type { V3ZoneApi } from "./v3-zone";
  * thread or in a room worker.
  * @param zone The zone's page API.
  */
-export function bindControls(zone: Pick<V3ZoneApi, "create" | "join" | "move" | "snapshot">): void {
+export function bindControls(
+	zone: Pick<
+		V3ZoneApi,
+		| "create"
+		| "join"
+		| "move"
+		| "snapshot"
+		| "hostMigrationBackup"
+		| "hostMigrationQuorum2of3"
+		| "hostMigrationBft3of4"
+		| "hostMigrationHandoff"
+	>
+): void {
 	const createButton = document.getElementById("createGrid");
 	const joinButton = document.getElementById("joinGrid");
 	const gridInput = document.getElementById("gridInput");
@@ -47,4 +59,30 @@ export function bindControls(zone: Pick<V3ZoneApi, "create" | "join" | "move" | 
 	copyButton.addEventListener("click", () => {
 		void navigator.clipboard.writeText(zone.snapshot().invite);
 	});
+
+	const hmPeerSelect = document.getElementById("gridHmPeerSelect");
+	const hmStatus = document.getElementById("gridHmStatus");
+	const setHmStatus = (text: string): void => {
+		if (hmStatus !== null) hmStatus.textContent = text;
+	};
+	const selectedPeer = (): string | undefined =>
+		hmPeerSelect instanceof HTMLSelectElement && hmPeerSelect.value.length > 0 ? hmPeerSelect.value : undefined;
+	const bindHm = (id: string, label: string, run: () => Promise<unknown>): void => {
+		const button = document.getElementById(id);
+		if (!(button instanceof HTMLButtonElement)) return;
+		button.addEventListener("click", () => {
+			setHmStatus(`${label}…`);
+			void run()
+				.then(() => setHmStatus(`${label} complete`))
+				.catch((error: unknown) => {
+					const message = error instanceof Error ? error.message : String(error);
+					setHmStatus(`${label} failed: ${message}`);
+					console.error(`Host migration ${label} failed`, error);
+				});
+		});
+	};
+	bindHm("gridHmBackupBtn", "+ Backup (1/2)", () => zone.hostMigrationBackup(selectedPeer()));
+	bindHm("gridHmQuorum23Btn", "2/3 Quorum", () => zone.hostMigrationQuorum2of3());
+	bindHm("gridHmBft34Btn", "3/4 BFT", () => zone.hostMigrationBft3of4());
+	bindHm("gridHmHandoffBtn", "Handoff (1/1)", () => zone.hostMigrationHandoff(selectedPeer()));
 }

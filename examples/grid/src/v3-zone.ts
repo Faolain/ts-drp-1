@@ -5,11 +5,16 @@ import { decodeEntityDeltaBatch, encodeEntityDeltaBatch, type EphemeralChannel }
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomRolloverPolicy,
-	openV3RoomSuccessorDelivery,
 	createV3RoomSession,
+	emptyHostMigrationState,
+	type HostMigrationState,
+	openV3RoomHostMigration,
+	openV3RoomSuccessorDelivery,
+	prepareV3RoomPlayerDatabase,
 	type V3RoomAcceptedOperation,
 	type V3RoomCreatorInviteMaterial,
 	type V3RoomHeadAuthority,
+	type V3RoomHostMigrationController,
 	type V3RoomMigrationActivationReceipt,
 	type V3RoomMigrationProjection,
 	type V3RoomMigrationRehearsalReceipt,
@@ -17,9 +22,8 @@ import {
 	type V3RoomProjectionInput,
 	type V3RoomRolloverHooks,
 	type V3RoomRolloverPolicy,
-	type V3RoomSuccessorDelivery,
 	type V3RoomSession,
-	prepareV3RoomPlayerDatabase,
+	type V3RoomSuccessorDelivery,
 } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
 import {
@@ -240,6 +244,7 @@ export interface ZoneSnapshot {
 	readonly durableVertexCount: number;
 	readonly enrollment: string;
 	readonly fabricTrials: readonly FabricTrialView[];
+	readonly hostMigration: HostMigrationState;
 	readonly invite: string;
 	readonly localAuthor: string;
 	readonly localPeerId: string;
@@ -426,6 +431,11 @@ export interface V3ZoneApi {
 			readonly exactCanonicalPayloadHex: string;
 		}>
 	): Promise<Readonly<{ readonly kind: "accepted" | "duplicate" }>>;
+	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
+	hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState>;
+	hostMigrationSeal(): Promise<HostMigrationState>;
 	snapshot(): ZoneSnapshot;
 }
 
@@ -472,6 +482,7 @@ export function createV3ZoneApi(
 	let rollover: V3RoomRolloverPolicy | undefined;
 	// The zone's successor delivery: the creator announces offers, members install them.
 	let delivery: V3RoomSuccessorDelivery | undefined;
+	let hostMigration: V3RoomHostMigrationController | undefined;
 	let ephemeral: EphemeralChannel | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
 	// Accepted-history identity belongs to the durable projection, not to an
@@ -610,6 +621,7 @@ export function createV3ZoneApi(
 					.filter((trial): trial is FabricTrialView => trial !== undefined)
 					.sort((left, right) => compareText(left.trialId, right.trialId))
 			),
+			hostMigration: hostMigration?.state() ?? emptyHostMigrationState(localPeerId),
 			invite,
 			localAuthor,
 			localPeerId,
@@ -803,7 +815,7 @@ export function createV3ZoneApi(
 						publishSuccessor ?? ((offer, epoch): Promise<void> => delivery?.publish(offer, epoch) ?? Promise.resolve()),
 					requestSuccessor: () => delivery?.request(),
 					// Between zones (no delivery yet) the creator is not judged unreachable.
-					creatorReachable: () => delivery?.creatorReachable() ?? true,
+					creatorReachable: () => (hostMigration?.isLocalHostAuthority() ?? false) || (delivery?.creatorReachable() ?? true),
 					onStatus: (status) => {
 						if (status.state === "successor-unavailable")
 							console.warn("v3 zone is waiting for the creator's next epoch; kept placements", status.kept);
@@ -923,8 +935,20 @@ export function createV3ZoneApi(
 			}
 			migrationCreatorAuthor = creatorAuthor;
 			migrationMembers = Object.freeze(bootstrapMembers.map((member) => Object.freeze({ ...member })));
+			if (typeof Reflect.get(node, "messageQueueManager")?.subscribe === "function") {
+				const hm = openV3RoomHostMigration({
+					isCreator: creatorFinalitySigner !== undefined,
+					node,
+					objectId: zoneId,
+					onStateChange: () => emit(),
+				});
+				hostMigration = hm;
+				await hm.start();
+			}
 			emit();
 		} catch (error) {
+			await hostMigration?.close().catch(() => undefined);
+			hostMigration = undefined;
 			rollover?.close();
 			rollover = undefined;
 			delivery?.close();
@@ -1127,6 +1151,8 @@ export function createV3ZoneApi(
 				const sources = [...retainedSourceBridges];
 				retainedSourceBridges.clear();
 				rollover?.close();
+				const hm = hostMigration;
+				hostMigration = undefined;
 				rollover = undefined;
 				delivery?.close();
 				delivery = undefined;
@@ -1139,7 +1165,11 @@ export function createV3ZoneApi(
 				} catch (error) {
 					failure = error;
 				}
-				const closed = await Promise.allSettled([selected?.close(), ...sources.map((source) => source.close())]);
+				const closed = await Promise.allSettled([
+					hm?.close(),
+					selected?.close(),
+					...sources.map((source) => source.close()),
+				]);
 				for (const result of closed) {
 					if (result.status === "rejected") failure ??= result.reason;
 				}
@@ -1490,6 +1520,36 @@ export function createV3ZoneApi(
 				rehearsalNonce,
 				targetCreatorInvite: await createCreatorInviteMaterial(node, targetObjectId, migrationMembers),
 			});
+		},
+		async hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("v3 zone host migration is not open");
+			const next = await hostMigration.addBackupHost(targetPeerId);
+			emit();
+			return next;
+		},
+		async hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("v3 zone host migration is not open");
+			const next = await hostMigration.upgradeToLobbyQuorum(targetPeerIds);
+			emit();
+			return next;
+		},
+		async hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("v3 zone host migration is not open");
+			const next = await hostMigration.upgradeToBft(targetPeerIds);
+			emit();
+			return next;
+		},
+		async hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("v3 zone host migration is not open");
+			const next = await hostMigration.handoffHost(targetPeerId);
+			emit();
+			return next;
+		},
+		async hostMigrationSeal(): Promise<HostMigrationState> {
+			if (hostMigration === undefined || closeRequested) throw new TypeError("v3 zone host migration is not open");
+			const next = await hostMigration.sealEpoch("grid:certified-seal");
+			emit();
+			return next;
 		},
 		snapshot,
 	};
