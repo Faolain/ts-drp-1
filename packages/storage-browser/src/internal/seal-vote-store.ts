@@ -1285,20 +1285,12 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
 				? existingState.lockedValueDigest
 				: null;
-		const existingLockRound =
-			plainRecord(existingState) && safeNonnegative(existingState.lockRound) ? existingState.lockRound : null;
 		if (existingCommittedValue !== null && existingCommittedValue !== raw.valueDigest) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "COMMITTED_VALUE_CONFLICT", writes: 0 });
 		}
-		if (
-			existingLockedValue !== null &&
-			existingLockedValue !== raw.valueDigest &&
-			(existingLockRound === null || raw.round < existingLockRound)
-		) {
-			abort(transaction);
-			await settleAbort(transaction);
+		if (existingLockedValue !== null && existingLockedValue !== raw.valueDigest) {
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
 		}
 		const existingFinal =
@@ -1410,6 +1402,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				: exactPrepareQcBytes;
 		if (
 			(evidence.phase !== "commit-qc-committed" && evidence.phase !== "finalized") ||
+			(evidence.phase === "finalized" && evidence.exactCanonicalTrustStateRecordBytes === null) ||
 			evidence.revision !== finalRevision ||
 			evidence.exactCanonicalPrepareQcBytes === null ||
 			compareBytes(evidence.exactCanonicalPrepareQcBytes, selectedPrepareQcBytes) !== 0 ||

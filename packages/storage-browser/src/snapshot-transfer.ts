@@ -2019,17 +2019,21 @@ function createSnapshotStoreOver(
 							.openCursor(IDBKeyRange.upperBound(now));
 						cursorRequest.addEventListener("error", () => reject(cursorRequest.error), { once: true });
 						cursorRequest.addEventListener("success", () => {
-							const cursor = cursorRequest.result;
-							if (cursor === null) {
-								resolve(false);
-								return;
+							try {
+								const cursor = cursorRequest.result;
+								if (cursor === null) {
+									resolve(false);
+									return;
+								}
+								const candidate = fromScopeRow(cursor.value);
+								if (candidate.retention === "temporary") {
+									resolve(true);
+									return;
+								}
+								cursor.continue();
+							} catch (error) {
+								reject(error);
 							}
-							const candidate = fromScopeRow(cursor.value);
-							if (candidate.retention === "temporary") {
-								resolve(true);
-								return;
-							}
-							cursor.continue();
 						});
 					});
 					return hasExpiredTemporary ? undefined : existing.incarnation;
