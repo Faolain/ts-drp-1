@@ -62,7 +62,6 @@ async function buildArchiveFixture(epochCount = 2, recordsPerEpoch = 4): Promise
 	let previousEndOrdinal = -1;
 	const allSegments: ArchiveSegment[] = [];
 	const allLeaves: Uint8Array[] = [];
-	let globalOrdinal = 0;
 
 	for (let epoch = 0; epoch < epochCount; epoch++) {
 		const prevHistory = CompactMerkleAccumulator.fromSnapshot(historySnapshot);
@@ -92,9 +91,8 @@ async function buildArchiveFixture(epochCount = 2, recordsPerEpoch = 4): Promise
 					kind: "drp-epoch-anchor",
 					objectId: ROOM_ID,
 					epoch,
-					anchor,
+					hash: anchor,
 					dependencies: [],
-					operation: { type: "anchor" },
 				},
 			],
 		]);
@@ -102,6 +100,7 @@ async function buildArchiveFixture(epochCount = 2, recordsPerEpoch = 4): Promise
 		let prevHash = anchor;
 		for (let i = 0; i < recordsPerEpoch; i++) {
 			const msgId = `ep${epoch}-m${i}`;
+			const operation = { kind: "chat-post", messageId: msgId, text: `hello-${epoch}-${i}` };
 			const vertexBody = {
 				kind: "drp-vertex",
 				protocolMajor: 3,
@@ -109,31 +108,37 @@ async function buildArchiveFixture(epochCount = 2, recordsPerEpoch = 4): Promise
 				epoch,
 				anchor,
 				author: "peer:author-1",
-				authorSequence: globalOrdinal + 1,
+				authorSequence: i,
+				logicalTime: i + 1,
 				dependencies: [prevHash],
-				operation: { type: "chat", messageId: msgId, text: `hello-${epoch}-${i}` },
+				operation,
 			};
 			const exactCanonicalPreimageBytes = vertexCanonicalBytes(vertexBody);
 			const vertexDigest = hex(digestReceivedVertexPreimage(exactCanonicalPreimageBytes));
-			const detachedSignature = new Uint8Array(sign(null, exactCanonicalPreimageBytes, keyPair.privateKey));
+			const detachedSignature = new Uint8Array(
+				sign(null, digestReceivedVertexPreimage(exactCanonicalPreimageBytes), keyPair.privateKey)
+			);
 			vertices.set(vertexDigest, {
 				kind: "drp-vertex",
 				objectId: ROOM_ID,
 				epoch,
 				anchor,
 				dependencies: [prevHash],
-				operation: vertexBody.operation,
+				hash: vertexDigest,
+				operation,
 			});
 			sourceRecords.push({ vertexDigest, exactCanonicalPreimageBytes, detachedSignature });
 			prevHash = vertexDigest;
-			globalOrdinal++;
 		}
 		const closeInput = {
 			exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
 			vertices,
-			previousHistoryRoot: hex(prevHistory.root()),
+			frontier: [prevHash],
+			authenticatedCanonicalPreimageByteLengths: new Map(
+				sourceRecords.map((source) => [source.vertexDigest, source.exactCanonicalPreimageBytes.byteLength])
+			),
 			previousHistorySnapshot: historySnapshot,
-			maxEpochVertices: 128,
+			maxEpochVertices: recordsPerEpoch + 2,
 			maxEpochBytes: 65_536,
 		};
 		const commitment = await deriveCloseSetHistoryCommitment(closeInput);
