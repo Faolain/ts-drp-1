@@ -144,8 +144,16 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			{ digest: d3, byteLength: b3.byteLength },
 		];
 
+		const commitBatch = Reflect.get(
+			store as object,
+			Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+		) as (input: unknown) => Promise<
+			| { ok: true; value: { generation: { state: string }; stepResults: readonly unknown[] } }
+			| { ok: false; reason: string }
+		>;
+		expect(typeof commitBatch).toBe("function");
 		const counter = countTransactions();
-		const committed = await store.commitStagedGenerationBatch!({
+		const committed = await commitBatch({
 			objectId,
 			generationId: gen1,
 			baseExpectedHead: { kind: "none", objectId },
@@ -181,7 +189,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		const head = await store.readHead(objectId);
 		if (!head.ok || head.value.kind !== "present") throw new Error("expected present head");
 		counter.reset();
-		const failed = await store.commitStagedGenerationBatch!({
+		const failed = await commitBatch({
 			objectId,
 			generationId: gen2,
 			baseExpectedHead: head.value,
@@ -258,7 +266,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 
 		const fixture = createSnapshotQuarantineFixture({
 			objectId: "small-snap-room",
-			chunks: [new Uint8Array(1024).fill(1), new Uint8Array(1024).fill(2), new Uint8Array(1024).fill(3)],
+			chunks: [new Uint8Array(131_072).fill(1), new Uint8Array(131_072).fill(2), new Uint8Array(1024).fill(3)],
 		});
 
 		// Path 1: single-tx openAndCommitSmallSnapshot (openScope + 3 chunks + verify + complete in 1 strict tx).
@@ -287,7 +295,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		// Path 2: smallSnapshotBatch hook used by receiveKernel (all chunk writes + complete in 1 strict tx).
 		const fixture2 = createSnapshotQuarantineFixture({
 			objectId: "small-snap-batch-room",
-			chunks: [new Uint8Array(512).fill(4), new Uint8Array(512).fill(5)],
+			chunks: [new Uint8Array(131_072).fill(4), new Uint8Array(512).fill(5)],
 		});
 		const scope2 = await store.openScope(fixture2.declaration);
 		const batchHook = Reflect.get(scope2 as object, Symbol.for("ts-drp.storage-browser.smallSnapshotBatch")) as

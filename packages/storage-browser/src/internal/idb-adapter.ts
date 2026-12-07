@@ -95,7 +95,9 @@ export interface BrowserAheDurableStoreOptions {
 	readonly databaseName: string;
 }
 
-export interface BrowserAheStagedGenerationBatchInput {
+const AHE_STAGED_GENERATION_BATCH_SYMBOL = Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch");
+
+interface BrowserAheStagedGenerationBatchInput {
 	readonly objectId: StorageObjectId;
 	readonly generationId: GenerationId;
 	readonly baseExpectedHead?: ExpectedHead;
@@ -107,12 +109,12 @@ export interface BrowserAheStagedGenerationBatchInput {
 	readonly promotedDigests: readonly BlobDigest[];
 }
 
-export interface BrowserAheStagedGenerationBatchSuccess {
+interface BrowserAheStagedGenerationBatchSuccess {
 	readonly generation: GenerationRecord;
 	readonly stepResults: readonly StoreResult<unknown>[];
 }
 
-export type BrowserAheStagedGenerationBatchResult =
+type BrowserAheStagedGenerationBatchResult =
 	| Readonly<{ ok: true; value: BrowserAheStagedGenerationBatchSuccess }>
 	| (Extract<StoreResult<never>, { ok: false }> &
 			Readonly<{
@@ -120,13 +122,7 @@ export type BrowserAheStagedGenerationBatchResult =
 				failedStepIndex?: number;
 			}>);
 
-export type BrowserAheDurableStore = AheBoundedRecoveryRoleStore &
-	BlobExistencePort &
-	NativeReadReservationPort & {
-		commitStagedGenerationBatch?(
-			input: BrowserAheStagedGenerationBatchInput
-		): Promise<BrowserAheStagedGenerationBatchResult>;
-	};
+export type BrowserAheDurableStore = AheBoundedRecoveryRoleStore & BlobExistencePort & NativeReadReservationPort;
 
 type Phase2dMutationOperation = Exclude<StorageAdapterCommand["kind"], "getBlob" | "readGenerationPage" | "readHead">;
 
@@ -309,6 +305,12 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 	#heldBoundedReadFacts?: BoundedReadNativeFacts;
 
 	public constructor(private readonly lifecycle: IdbAdapterLifecycle) {
+		Object.defineProperty(this, AHE_STAGED_GENERATION_BATCH_SYMBOL, {
+			value: (input: BrowserAheStagedGenerationBatchInput) => this.commitStagedGenerationBatch(input),
+			enumerable: false,
+			configurable: false,
+			writable: false,
+		});
 		lifecycle.onInvalidation(() => {
 			this.recoveryCertificates.clear();
 			this.#heldRetirementImage = undefined;
@@ -1151,7 +1153,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 	 * @param input - Exact generation scope, optional begin metadata, blobs, and promoted digests.
 	 * @returns Completed generation and per-step results, or the failing step's typed refusal.
 	 */
-	public async commitStagedGenerationBatch(
+	private async commitStagedGenerationBatch(
 		input: BrowserAheStagedGenerationBatchInput
 	): Promise<BrowserAheStagedGenerationBatchResult> {
 		const commands: Array<{

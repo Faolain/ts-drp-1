@@ -694,7 +694,10 @@ async function stageCandidate(
 			throw new TypeError("creator successor retry custody conflicts");
 		if (existing?.state === "Complete") return material;
 	}
-	const batchCommit = Reflect.get(facts.store as object, "commitStagedGenerationBatch");
+	const batchCommit = Reflect.get(
+		facts.store as object,
+		Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+	);
 	if (typeof batchCommit === "function") {
 		const projectionDigest = digestBlob(material.exactCanonicalProjectionBytes);
 		if (!projectionDigest.ok) throw new TypeError("creator successor projection cache failed");
