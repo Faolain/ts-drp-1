@@ -377,6 +377,14 @@ const config = tsLintConfig(
 				project: "./examples/threejs-arena/tsconfig.json",
 			},
 		},
+	},
+	{
+		files: ["packages/protocol-v2/**/*.{ts,tsx,mts}"],
+		languageOptions: {
+			parserOptions: {
+				project: "./packages/protocol-v2/tsconfig.json",
+			},
+		},
 	}
 );
 
