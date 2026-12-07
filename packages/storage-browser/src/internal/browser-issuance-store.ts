@@ -148,6 +148,7 @@ import {
 	NativeReadReservationOwner,
 	type NativeReadReservationPort,
 	needsNativeReadReservationTurn,
+	readCountedRangePage,
 	type RoomRetirementSession,
 	runNativeReservedRead,
 	visitCountedRange,
@@ -905,22 +906,19 @@ async function browserRetirementRows(
 		);
 		return output;
 	};
-	// When total rows across all stores fit inside one bounded page (<= 32), fetch all
-	// non-empty stores in one parallel IDB batch, then validate and charge in the exact
-	// original store and key order so uncharged materialization stays <= 32 rows.
+	// When total rows across all stores fit inside one bounded page (count + 1 <= 32), fetch all
+	// non-empty stores in one parallel IDB batch via the governed page helper, then validate and
+	// charge in the exact original store and key order so uncharged materialization stays <= 32 rows.
 	let prefetchedByStore: Map<(typeof names)[number], Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>> | undefined;
-	if (count > 0 && count <= 32) {
+	if (count > 0 && count <= 31) {
 		const active = names.filter((name) => counts[names.indexOf(name)]! > 0);
 		if (active.length > 1) {
 			const pages = await Promise.all(
 				active.map(async (name) => {
 					const store = transaction.objectStore(roomStoreName(transaction.db, "issuance", name));
 					const want = counts[names.indexOf(name)]! + 1;
-					const [values, keys] = await Promise.all([
-						requestResult(store.getAll(range, want)),
-						requestResult(store.getAllKeys(range, want)),
-					]);
-					return [name, { values, keys }] as const;
+					const page = await readCountedRangePage(store, range, want);
+					return [name, page] as const;
 				})
 			);
 			prefetchedByStore = new Map(pages);
