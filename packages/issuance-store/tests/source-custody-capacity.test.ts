@@ -326,4 +326,21 @@ describe("accepted source custody numerical reserve", () => {
 		const native = JSON.stringify({kind: "canonical-settlement-plan-1", bytes: Buffer.from(canonical).toString("base64")});
 		expect(Buffer.byteLength(native)).toBeLessThanOrEqual(resource.nativeStorageByteLength);
 	});
+	it("separates observed live nativeIssuance census from hypothetical post-close sourceCustody plan growth", () => {
+		const commit = d109bCommit(scope, 0, 0);
+		const preimageLength = commit.envelope.canonicalPreimageBytes.byteLength;
+		const withCustody = issuanceOrdinaryFinishingCapacityWidths({rows: empty, scope, control: null,
+			maxAdditionalCurrentIssued: 5, maxCanonicalPreimageByteLength: preimageLength, sourceCustody: geometry});
+		const withoutCustody = issuanceOrdinaryFinishingCapacityWidths({rows: empty, scope, control: null,
+			maxAdditionalCurrentIssued: 5, maxCanonicalPreimageByteLength: preimageLength});
+		const withoutCustodyMax = Math.max(withoutCustody.ordinaryPending.nativeCensusBytes,
+			withoutCustody.ordinaryFinal.nativeCensusBytes);
+		const withCustodyMax = Math.max(withCustody.ordinaryPending.nativeCensusBytes,
+			withCustody.ordinaryFinal.nativeCensusBytes);
+		// Live same-epoch rows.plans does not grow with hypothetical post-close sourceCustody plans,
+		// while ordinaryPending/ordinaryFinal retain the full custody alternative.
+		expect(withCustody.observedNativeCensusBytes).toBe(withoutCustodyMax);
+		expect(withoutCustody.observedNativeCensusBytes).toBe(withoutCustodyMax);
+		expect(withCustodyMax - withCustody.observedNativeCensusBytes).toBeGreaterThan(geometry.maxContextByteLength);
+	});
 });

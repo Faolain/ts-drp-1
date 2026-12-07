@@ -30,7 +30,11 @@ export interface SqliteSigningLease {
  * @param options - Exact native filename and initialization policy.
  * @returns Alias lifetime over actual SQLite custody.
  */
-export function acquireSqliteSigningLease(options: NodeSigningStoreOptions, session?: LocalSessionLifetime): SqliteSigningLease {
+export function acquireSqliteSigningLease(
+	options: NodeSigningStoreOptions,
+	session?: LocalSessionLifetime,
+	roomMode = false
+): SqliteSigningLease {
 	session?.assertCurrent();
 	if (options === null || typeof options !== "object" || Array.isArray(options))
 		throw new TypeError("INVALID_SIGNING_DATABASE");
@@ -48,18 +52,23 @@ export function acquireSqliteSigningLease(options: NodeSigningStoreOptions, sess
 	)
 		throw new TypeError("INVALID_SIGNING_DATABASE");
 	const filename = resolve(fields.filename.value as string);
-	let shared = databases.get(filename);
+	const key = roomMode ? `room:${filename}` : filename;
+	let shared = databases.get(key);
 	if (shared?.closing) throw new Error("STORE_CLOSING");
 	if (shared === undefined) {
 		shared = {
-			database: new SqliteSigningDatabase({
-				filename,
-				initialization: fields.initialization.value as "create" | "reopen",
-			}, session),
+			database: new SqliteSigningDatabase(
+				{
+					filename,
+					initialization: fields.initialization.value as "create" | "reopen",
+				},
+				session,
+				roomMode
+			),
 			references: 0,
 			closing: false,
 		};
-		databases.set(filename, shared);
+		databases.set(key, shared);
 	} else {
 		shared.database.enforceLocalCustody(session);
 		shared.database.transact(false, () => shared?.database.assertCurrency());
@@ -73,7 +82,7 @@ export function acquireSqliteSigningLease(options: NodeSigningStoreOptions, sess
 		try {
 			await captured.database.close();
 		} finally {
-			if (databases.get(filename) === captured) databases.delete(filename);
+			if (databases.get(key) === captured) databases.delete(key);
 		}
 	}, session);
 	let closed = false;

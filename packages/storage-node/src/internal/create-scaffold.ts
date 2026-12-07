@@ -55,6 +55,7 @@ import {
 	type StorageAdapterWrite,
 } from "@ts-drp/storage/adapter";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { SqliteAheDurableStoreOptions, NodeNativeReadPort } from "../index.js";
@@ -70,6 +71,14 @@ import {
 	readNodeRetirementControlRecord,
 	type NodeRetirementControlRecord,
 } from "./retirement-control.js";
+import {
+	acquireNodeRoomOwnerWriteLock,
+	aheTablesFor,
+	isNodeRoomConnection,
+	NodeRoomOwnerReadReservation,
+	type NodeRoomRetirementSession,
+	openNodeRoomOwnerDatabase,
+} from "./room-database.js";
 import { hasExpectedPhysicalSchema, SCHEMA } from "./schema-sqlite.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import type { LocalSessionLifetime } from "./local-session-lifetime.js";
@@ -152,8 +161,9 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	private boundedClose: Promise<void> | undefined;
 	private resolveBoundedClose: (() => void) | undefined;
 	private readonly recoveryCertificates = new Map<StorageObjectId, string>();
-	private readonly readReservations: SqliteNativeReadReservationOwner;
+	private readonly readReservations: SqliteNativeReadReservationOwner | NodeRoomOwnerReadReservation;
 	readonly #filename: string;
+	readonly #roomMode: boolean;
 	#heldRetirementImage?: HeldAheRetirementAdmissionImage;
 	// AHE reads answered by this connection's exact revision (ahe-admission-image-revision-memo.qnt): every creator
 	// quote reads the retirement admission image, which changes only when the AHE file does (adoption, retirement,
@@ -166,18 +176,21 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	readonly #revisionReads = new RevisionReadMemo(16, 64 * 1024 * 1024, this.#heldRevision);
 
 	public constructor(
-		private readonly connection: DatabaseSync,
+		private connection: DatabaseSync,
 		filename: string,
 		private readonly fault?: SqliteMutationFault,
 		private readonly crashObserver?: SqliteCrashCheckpointObserver,
 		private readonly session?: LocalSessionLifetime
 	) {
 		this.#filename = filename;
+		this.#roomMode = isNodeRoomConnection(connection);
 		// Every retained replay turn and the steady move path take this reservation. Without a disposable session it
 		// reuses one idle private connection (owner decision 2026-12-03, decision row 121): a native close failure
 		// of that connection is this store's close rejection, not a release's.
 		// The same rule is delta C1 (row 137, formal/native-read-reservation-session-reuse.qnt).
-		this.readReservations = new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
+		this.readReservations = this.#roomMode
+			? new NodeRoomOwnerReadReservation(filename, "ahe")
+			: new SqliteNativeReadReservationOwner(filename, session, { keepIdle: true });
 		registerNodeAheReclamationMaintenance(this, connection, {
 			isClosed: () => this.closed,
 			isPoisoned: () => this.poisoned,
@@ -188,6 +201,33 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				this.#heldRevision.drop();
 			},
 		});
+	}
+
+	public applyRoomRetirementCommands(
+		writer: DatabaseSync,
+		objectId: StorageObjectId,
+		mutation: Exclude<AheRetirementNativeMutation, { readonly kind: "reclaim" }>
+	): StoreResult<void> {
+		const saved = this.connection;
+		this.connection = writer;
+		try {
+			for (const command of aheRetirementNativeCommands(mutation)) {
+				const prepared = prepareStorageAdapterCommand(command);
+				if (!prepared.ok) return prepared;
+				const facts = this.loadFacts(prepared.value);
+				let evaluation = evaluateStorageAdapterCommand(prepared.value, facts);
+				if (prepared.value.command.kind === "completeGeneration" || prepared.value.command.kind === "swapHead") {
+					const authorized = this.verifyCandidate(objectId, mutation.material.generationId, facts);
+					if (!authorized?.ok) return authorized ?? { ok: false, reason: "INVALID_ARGUMENT" };
+					evaluation = evaluateStorageAdapterCommand(prepared.value, facts, authorized.value);
+				}
+				if (!evaluation.result.ok) return evaluation.result;
+				this.applyWrites(evaluation, prepared.value.command.kind as SqliteMutationOperation);
+			}
+			return { ok: true, value: undefined };
+		} finally {
+			this.connection = saved;
+		}
 	}
 
 	public async acquireNativeReadReservation(
@@ -342,14 +382,23 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	public acquireRetirementControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
-		return afterBackgroundSlice(() => this.acquireRetirementControlNow(objectId));
+		return afterBackgroundSlice(() =>
+			this.#roomMode
+				? this.#afterWriterFree(() => this.acquireRetirementControlSync(objectId))
+				: this.acquireRetirementControlNow(objectId)
+		);
 	}
 
 	private acquireRetirementControlNow(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> {
+		return Promise.resolve(this.acquireRetirementControlSync(objectId));
+	}
+
+	private acquireRetirementControlSync(objectId: StorageObjectId): StoreResult<AheRetirementControlRead> {
 		const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
-		if (!prepared.ok) return Promise.resolve(prepared);
-		if (this.closed) return Promise.resolve({ ok: false, reason: "STORE_CLOSED" });
-		if (this.poisoned) return Promise.resolve({ ok: false, reason: "STORE_POISONED" });
+		if (!prepared.ok) return prepared;
+		if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
+		if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
+		const t = aheTablesFor(this.connection);
 		let active = false;
 		try {
 			this.#heldRevision.drop();
@@ -359,7 +408,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			if (!head.ok) {
 				this.connection.exec("ROLLBACK");
 				active = false;
-				return Promise.resolve(head);
+				return head;
 			}
 			const record = this.readControlRecord(objectId);
 			let control = record?.control ?? null;
@@ -386,19 +435,19 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				this.connection.exec("ROLLBACK");
 				active = false;
 				this.latchBoundedFailure(admitted);
-				return Promise.resolve(admitted);
+				return admitted;
 			}
 			if (absent) {
 				const insert = cachedStatement(
 					this.connection,
-					"INSERT INTO retirement_controls(object_id, record) VALUES (?, ?)"
+					`INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`
 				).run(objectId, expected);
 				requireOneChange(insert.changes, "retirement control initialization");
 			}
 			const expectedHead = headFingerprint(head.value);
 			this.connection.exec("COMMIT");
 			active = false;
-			return Promise.resolve({
+			return {
 				ok: true,
 				value: createAheRetirementControlRead(
 					control,
@@ -406,14 +455,18 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					admitted.value.imageDigest,
 					(next, mutation) =>
 						afterBackgroundSlice(() =>
-							Promise.resolve(
-								this.compareControl(objectId, expected, expectedHead, admitted.value.imageDigest, next, mutation)
-							)
+							this.#roomMode
+								? this.#afterWriterFree(() =>
+										this.compareControl(objectId, expected, expectedHead, admitted.value.imageDigest, next, mutation)
+									)
+								: Promise.resolve(
+										this.compareControl(objectId, expected, expectedHead, admitted.value.imageDigest, next, mutation)
+									)
 						),
 					this,
 					expected
 				),
-			});
+			};
 		} catch (cause) {
 			if (active) {
 				try {
@@ -424,9 +477,9 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			}
 			if (cause instanceof PersistedStorageError) {
 				this.poisoned = true;
-				return Promise.resolve({ ok: false, reason: cause.reason });
+				return { ok: false, reason: cause.reason };
 			}
-			return Promise.resolve({ ok: false, reason: "SUBSTRATE_FAILURE", cause });
+			return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 		}
 	}
 
@@ -609,9 +662,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
 			}
 			postimage = after.value.imageDigest;
+			const t = aheTablesFor(this.connection);
 			const write = cachedStatement(
 				this.connection,
-				"UPDATE retirement_controls SET record = ? WHERE object_id = ?"
+				`UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`
 			).run(bytes, objectId);
 			requireOneChange(write.changes, "retirement control write");
 			this.connection.exec("COMMIT");
@@ -873,6 +927,25 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	 * @returns Its result.
 	 */
 	#afterWriterFree<Value>(begin: () => StoreResult<Value>): Promise<StoreResult<Value>> {
+		if (this.#roomMode) {
+			return (async (): Promise<StoreResult<Value>> => {
+				let releaseOwner: (() => void) | undefined;
+				try {
+					releaseOwner = await acquireNodeRoomOwnerWriteLock(this.#filename, "ahe");
+					if (nativeWriterHeld(this.#filename)) {
+						const free = await awaitNativeWriterFree(this.#filename, 1000);
+						if (!free) return { ok: false, reason: "SUBSTRATE_FAILURE", cause: nativeWriterBusyError() };
+					}
+					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
+					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
+					return begin();
+				} catch (cause) {
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+				} finally {
+					releaseOwner?.();
+				}
+			})();
+		}
 		if (!nativeWriterHeld(this.#filename)) return Promise.resolve(begin());
 		return awaitNativeWriterFree(this.#filename, 1000).then((free): StoreResult<Value> => {
 			if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
@@ -1075,13 +1148,14 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private loadFacts(prepared: PreparedStorageAdapterCommand): readonly StorageAdapterFact[] {
+		const t = aheTablesFor(this.connection);
 		const facts: StorageAdapterFact[] = [];
 		const loadedBlobs = new Set<BlobDigest>();
 		const loadedPromotions = new Set<string>();
 		for (const requirement of prepared.requirements) {
 			switch (requirement.kind) {
 				case "head": {
-					const row = cachedStatement(this.connection, "SELECT head_record FROM objects WHERE object_id = ?").get(
+					const row = cachedStatement(this.connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
 						requirement.objectId
 					) as DatabaseRow | undefined;
 					const classified = classifyPersistedState({
@@ -1103,11 +1177,15 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 						requirement.afterGenerationId === null
 							? cachedStatement(
 									this.connection,
-									"SELECT generation_id, record FROM generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
+									this.#roomMode
+										? "SELECT generation_id, record FROM ahe_generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
+										: "SELECT generation_id, record FROM generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
 								).all(requirement.objectId, requirement.limitPlusOne)
 							: cachedStatement(
 									this.connection,
-									"SELECT generation_id, record FROM generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
+									this.#roomMode
+										? "SELECT generation_id, record FROM ahe_generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
+										: "SELECT generation_id, record FROM generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
 								).all(requirement.objectId, requirement.afterGenerationId, requirement.limitPlusOne)
 					) as DatabaseRow[];
 					facts.push({
@@ -1145,9 +1223,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		return facts;
 	}
 	private loadGeneration(objectId: StorageObjectId, generationId: GenerationId, facts: StorageAdapterFact[]): void {
+		const t = aheTablesFor(this.connection);
 		const row = cachedStatement(
 			this.connection,
-			"SELECT record FROM generations WHERE object_id = ? AND generation_id = ?"
+			`SELECT record FROM ${t.generations} WHERE object_id = ? AND generation_id = ?`
 		).get(objectId, generationId) as DatabaseRow | undefined;
 		if (row === undefined) {
 			facts.push({ kind: "generation", objectId, generationId, generationRecord: null });
@@ -1165,7 +1244,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 
 	private loadBlob(digest: BlobDigest, facts: StorageAdapterFact[], loaded: Set<BlobDigest>): void {
 		if (loaded.has(digest)) return;
-		const row = cachedStatement(this.connection, "SELECT bytes FROM blobs WHERE digest = ?").get(digest) as
+		const t = aheTablesFor(this.connection);
+		const row = cachedStatement(this.connection, `SELECT bytes FROM ${t.blobs} WHERE digest = ?`).get(digest) as
 			| DatabaseRow
 			| undefined;
 		facts.push({ kind: "blob", digest, bytes: row === undefined ? null : databaseBytes(row.bytes) });
@@ -1179,9 +1259,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	): void {
 		const key = `${scope.objectId}\0${scope.generationId}\0${scope.digest}`;
 		if (loaded.has(key)) return;
+		const t = aheTablesFor(this.connection);
 		const row = cachedStatement(
 			this.connection,
-			"SELECT 1 FROM promotions WHERE object_id = ? AND generation_id = ? AND digest = ?"
+			`SELECT 1 FROM ${t.promotions} WHERE object_id = ? AND generation_id = ? AND digest = ?`
 		).get(scope.objectId, scope.generationId, scope.digest);
 		if (row !== undefined) facts.push({ kind: "promotion", ...scope });
 		loaded.add(key);
@@ -1229,7 +1310,8 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private readHeadWithinTransaction(objectId: StorageObjectId): StoreResult<ExpectedHead> {
-		const row = cachedStatement(this.connection, "SELECT head_record FROM objects WHERE object_id = ?").get(
+		const t = aheTablesFor(this.connection);
+		const row = cachedStatement(this.connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
 			objectId
 		) as DatabaseRow | undefined;
 		const classified = classifyPersistedState({
@@ -1243,6 +1325,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private recoverWithinTransaction(objectId: StorageObjectId): StoreResult<ActiveGenerationSnapshot> {
+		const t = aheTablesFor(this.connection);
 		const headResult = this.readHeadWithinTransaction(objectId);
 		if (!headResult.ok) return headResult;
 		let after: string | null = null;
@@ -1254,11 +1337,11 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				after === null
 					? cachedStatement(
 							this.connection,
-							"SELECT generation_id, record FROM generations WHERE object_id = ? ORDER BY generation_id LIMIT ?"
+							`SELECT generation_id, record FROM ${t.generations} WHERE object_id = ? ORDER BY generation_id LIMIT ?`
 						).all(objectId, 129)
 					: cachedStatement(
 							this.connection,
-							"SELECT generation_id, record FROM generations WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?"
+							`SELECT generation_id, record FROM ${t.generations} WHERE object_id = ? AND generation_id > ? ORDER BY generation_id LIMIT ?`
 						).all(objectId, after, 129)
 			) as DatabaseRow[];
 			for (const row of rows) {
@@ -1338,6 +1421,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		generation: GenerationRecord,
 		mode: "adopted" | "candidate"
 	): StoreResult<unknown> {
+		const t = aheTablesFor(this.connection);
 		const session = storageAdapterClosureVerifier.start(generation, mode);
 		for (
 			let request = storageAdapterClosureVerifier.next(session);
@@ -1348,11 +1432,11 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				const present =
 					cachedStatement(
 						this.connection,
-						"SELECT 1 FROM promotions WHERE object_id = ? AND generation_id = ? AND digest = ?"
+						`SELECT 1 FROM ${t.promotions} WHERE object_id = ? AND generation_id = ? AND digest = ?`
 					).get(objectId, generation.generationId, request.reference.digest) !== undefined;
 				storageAdapterClosureVerifier.acceptPromotion(session, present);
 			} else {
-				const row = cachedStatement(this.connection, "SELECT bytes FROM blobs WHERE digest = ?").get(
+				const row = cachedStatement(this.connection, `SELECT bytes FROM ${t.blobs} WHERE digest = ?`).get(
 					request.reference.digest
 				) as DatabaseRow | undefined;
 				storageAdapterClosureVerifier.acceptBlob(session, row === undefined ? null : row.bytes);
@@ -1373,6 +1457,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 	}
 
 	private applyWrite(write: StorageAdapterWrite, observe: (statement: SqliteMutationStatement) => void): void {
+		const t = aheTablesFor(this.connection);
 		switch (write.kind) {
 			case "replace-generation": {
 				const decoded = decodeGenerationRecordV1(write.record);
@@ -1383,23 +1468,23 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				) {
 					throw new Error("adapter emitted an invalid generation write");
 				}
-				cachedStatement(this.connection, "INSERT OR IGNORE INTO objects(object_id, head_record) VALUES (?, NULL)").run(
+				cachedStatement(this.connection, `INSERT OR IGNORE INTO ${t.objects}(object_id, head_record) VALUES (?, NULL)`).run(
 					write.objectId
 				);
 				observe("object-ensure");
 				const exists = cachedStatement(
 					this.connection,
-					"SELECT 1 FROM generations WHERE object_id = ? AND generation_id = ?"
+					`SELECT 1 FROM ${t.generations} WHERE object_id = ? AND generation_id = ?`
 				).get(write.objectId, write.generationId);
 				const statement =
 					exists === undefined
 						? cachedStatement(
 								this.connection,
-								"INSERT INTO generations(object_id, generation_id, record) VALUES (?, ?, ?)"
+								`INSERT INTO ${t.generations}(object_id, generation_id, record) VALUES (?, ?, ?)`
 							)
 						: cachedStatement(
 								this.connection,
-								"UPDATE generations SET record = ? WHERE object_id = ? AND generation_id = ?"
+								`UPDATE ${t.generations} SET record = ? WHERE object_id = ? AND generation_id = ?`
 							);
 				const result =
 					exists === undefined
@@ -1416,7 +1501,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				}
 				const result = cachedStatement(
 					this.connection,
-					"INSERT INTO objects(object_id, head_record) VALUES (?, ?) " +
+					`INSERT INTO ${t.objects}(object_id, head_record) VALUES (?, ?) ` +
 						"ON CONFLICT(object_id) DO UPDATE SET head_record = excluded.head_record"
 				).run(write.objectId, new Uint8Array(write.record));
 				observe("head-upsert");
@@ -1424,7 +1509,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				return;
 			}
 			case "insert-blob": {
-				const result = cachedStatement(this.connection, "INSERT INTO blobs(digest, bytes) VALUES (?, ?)").run(
+				const result = cachedStatement(this.connection, `INSERT INTO ${t.blobs}(digest, bytes) VALUES (?, ?)`).run(
 					write.digest,
 					new Uint8Array(write.bytes)
 				);
@@ -1435,7 +1520,7 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 			case "insert-promotion": {
 				const result = cachedStatement(
 					this.connection,
-					"INSERT INTO promotions(object_id, generation_id, digest) VALUES (?, ?, ?)"
+					`INSERT INTO ${t.promotions}(object_id, generation_id, digest) VALUES (?, ?, ?)`
 				).run(write.objectId, write.generationId, write.digest);
 				observe("promotion-insert");
 				requireOneChange(result.changes, "promotion insert");
@@ -1655,4 +1740,125 @@ export function createInstrumentedSqliteScaffold(
 		},
 		store: new SqliteAheDurableStore(connection, options.filename, fault, crashObserver, session),
 	};
+}
+
+// ============================================================================
+// Single-DB Node Room AHE Store + Slice 14a Session Acquisition
+// ============================================================================
+
+const roomAheStores = new WeakMap<object, Readonly<{ roomFilename: string; store: SqliteAheDurableStore }>>();
+
+export function createNodeRoomAheDurableStore(
+	options: Readonly<{ filename: string }>
+): AheBoundedRecoveryRoleStore & NodeNativeReadPort {
+	const roomFilename = resolve(options.filename);
+	const connection = openNodeRoomOwnerDatabase(roomFilename, "ahe");
+	const store = new SqliteAheDurableStore(connection, roomFilename);
+	roomAheStores.set(store, Object.freeze({ roomFilename, store }));
+	return store;
+}
+
+export function isNodeRoomAheStore(store: unknown, roomFilename: string): boolean {
+	if (typeof store !== "object" || store === null) return false;
+	return roomAheStores.get(store)?.roomFilename === resolve(roomFilename);
+}
+
+export async function acquireNodeRoomAheRetirement(
+	store: unknown,
+	roomFilename: string,
+	session: NodeRoomRetirementSession,
+	objectId: StorageObjectId
+): Promise<StoreResult<AheRetirementControlRead>> {
+	if (typeof store !== "object" || store === null || roomAheStores.get(store)?.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
+	const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
+	if (!prepared.ok) return prepared;
+	const owner = roomAheStores.get(store)!.store;
+	return session.runWrite(async (database) => {
+		const t = aheTablesFor(database);
+		const headRow = cachedStatement(database, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
+			objectId
+		) as DatabaseRow | undefined;
+		const headClassified = classifyPersistedState({
+			kind: "head",
+			objectId,
+			row: headRow === undefined ? null : { objectId, record: headRow.head_record },
+		});
+		if (!headClassified.ok || headClassified.value.kind !== "head")
+			return headClassified as StoreResult<AheRetirementControlRead>;
+		const head = headClassified.value.head;
+		const record = readNodeRetirementControlRecord(database, objectId);
+		let control = record?.control ?? null;
+		const absent = control === null;
+		if (control === null) {
+			control = {
+				kind: "ahe-retirement-control-2",
+				objectId,
+				incarnation: randomBytes(32).toString("hex"),
+				revision: 0,
+				sequence: 0,
+				active: null,
+				completed: null,
+			};
+		}
+		const expected = record?.bytes ?? encodeAheRetirementControl(control);
+		const admitted = admitNodeRetirementControl(database, objectId, expected);
+		if (!admitted.ok) return admitted;
+		if (absent) {
+			const ins = cachedStatement(
+				database,
+				`INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`
+			).run(objectId, expected);
+			requireOneChange(ins.changes, "room retirement control initialization");
+		}
+		const expectedHead = headFingerprint(head);
+		return {
+			ok: true,
+			value: createAheRetirementControlRead(
+				control,
+				head,
+				admitted.value.imageDigest,
+				(next, mutation) =>
+					session.runWrite(async (writer) => {
+						const curRecord = readNodeRetirementControlRecord(writer, objectId);
+						const curHeadRow = cachedStatement(writer, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
+							objectId
+						) as DatabaseRow | undefined;
+						const curHeadCl = classifyPersistedState({
+							kind: "head",
+							objectId,
+							row: curHeadRow === undefined ? null : { objectId, record: curHeadRow.head_record },
+						});
+						if (!curHeadCl.ok || curHeadCl.value.kind !== "head") return curHeadCl as StoreResult<AheRetirementControl>;
+						if (
+							curRecord === null ||
+							!Buffer.from(curRecord.bytes).equals(expected) ||
+							headFingerprint(curHeadCl.value.head) !== expectedHead
+						)
+							return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
+						const bytes = encodeAheRetirementControl(next);
+						const beforeAdmit = admitNodeRetirementControl(writer, objectId, bytes);
+						if (!beforeAdmit.ok) return beforeAdmit;
+						if (beforeAdmit.value.imageDigest !== admitted.value.imageDigest)
+							return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
+						if (mutation?.kind === "reclaim") {
+							applyNodeBoundedAheReclamation(writer, owner, mutation.source.reclamation, true);
+						} else if (mutation !== undefined) {
+							const applied = owner.applyRoomRetirementCommands(writer, objectId, mutation);
+							if (!applied.ok) return applied;
+						}
+						const afterAdmit = admitNodeRetirementControl(writer, objectId, bytes);
+						if (!afterAdmit.ok) return afterAdmit;
+						const upd = cachedStatement(
+							writer,
+							`UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`
+						).run(bytes, objectId);
+						requireOneChange(upd.changes, "room retirement control write");
+						return { ok: true, value: next };
+					}),
+				owner,
+				expected
+			),
+		};
+	});
 }

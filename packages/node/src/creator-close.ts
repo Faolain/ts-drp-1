@@ -2555,6 +2555,12 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 const CREATOR_LULL_STEP_DEFERRAL_BOUND_MS = 2_000;
 /** The interval between those retries. */
 const CREATOR_LULL_STEP_RETRY_MS = 10;
+// Process-local observational hint keyed by snapshotStore: records whether any
+// ordinary proof quote reached >= 50% of the 1.25 MiB ordinary proof budget so
+// maintainRecoveryPool() can retire a collectible oldest scope at
+// maxRecoveryScopes - 1 (3 closed scopes, e.g. 64-writer rooms) without shifting
+// low-pressure 2-writer rooms' Epoch 3 scheduling. Never grants authority.
+const ordinaryProofPressureBySnapshotStore = new WeakMap<object, boolean>();
 
 async function reconcileCreatorBoundedRecoveryMaintenance(registration: V3CreatorCloseRegistration,
 	input: BindCreatorLiveCloseInput, actor: CreatorActor, generationCount: number,
@@ -3982,6 +3988,9 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-finishing-template-compile", ok: compiled});
 						}
 					}
+					if (ordinaryDomain && quote.proof.accounting.chargedBytes * 2 >= quote.proof.accounting.maxBytes) {
+						ordinaryProofPressureBySnapshotStore.set(input.snapshotStore, true);
+					}
 					report({kind: "creator-issuance-quote", path: quotePath, planEffect: planEffect?.kind ?? null,
 						received: receivedReceipt !== undefined, ms: performance.now() - quoteStart, ...(lullStep === undefined ? {} : {lullStep})});
 					if ("archiveCapacity" in quote && quote.archiveCapacity !== undefined) {
@@ -5403,12 +5412,21 @@ export async function bindCreatorLiveClose(
 						const owner = await input.snapshotStore.recoveryStatus();
 						if (owner.migration !== "ready") return Object.freeze({ kind: "not-needed" });
 						const currentEpoch = registration.currentTrust.currentEpoch;
-						const pressure = creatorRecoveryPoolPressure({
-							recoveryScopes: owner.recoveryScopes,
-							maxRecoveryScopes: owner.limits.maxRecoveryScopes,
-							generations: capacity.value.generations.length,
-							maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
-						});
+						// Also retire at maxRecoveryScopes - 1 (3 closed scopes: E-3 is already
+						// past the 2-rollback-generation window) when ordinary proof usage reached
+						// >= 50% of the 1.25 MiB budget so high-writer rooms retain 3 epochs instead
+						// of oscillating 3 <-> 4, while low-pressure rooms keep existing Epoch 3 timing.
+						// closeClean() stays at maxRecoveryScopes so waiting seals still preempt cleanly.
+						const ordinaryProofPressure =
+							owner.recoveryScopes >= owner.limits.maxRecoveryScopes - 1 &&
+							ordinaryProofPressureBySnapshotStore.get(input.snapshotStore) === true;
+						const pressure =
+							creatorRecoveryPoolPressure({
+								recoveryScopes: owner.recoveryScopes,
+								maxRecoveryScopes: owner.limits.maxRecoveryScopes,
+								generations: capacity.value.generations.length,
+								maxObjectGenerations: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
+							}) || ordinaryProofPressure;
 						// Without pressure the close still turns the pool over inline when its durable resume
 						// rule holds: a reconstruction receipt, an active intent, or a retirement completed at
 						// this epoch's boundary with no early-turnover token of this process (after a reopen
@@ -5840,6 +5858,7 @@ export async function bindCreatorLiveClose(
 							}
 							// A lull that stopped between steps still joins its passes.
 							await releasePasses();
+							if (worked && !preempted) ordinaryProofPressureBySnapshotStore.delete(input.snapshotStore);
 							return Object.freeze(preempted ? {kind: "maintained" as const, preempted: true as const} : {kind: "maintained" as const});
 						} catch (primary) {
 							let cause = primary;

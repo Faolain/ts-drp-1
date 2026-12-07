@@ -21,9 +21,28 @@ import {
 	signingRetirementStorageMetaRow,
 	type SigningSummaryRetirementPlan,
 } from "@ts-drp/seal/internal/storage-port";
+import {
+	roomRetentionControlDigest,
+	type RoomRetentionLabels,
+	type RoomRetentionProofBook,
+	RoomRetentionRefusal,
+	roomRetentionRowDigest,
+} from "@ts-drp/storage/room-head";
 import { AHE_BOUNDED_READ_LIMITS as LIMITS, type NativeReadReservation } from "@ts-drp/storage";
+import { resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 
-import type { SigningTable, SqliteSigningDatabase } from "./signing-database.js";
+import type { NodeRoomRetirementSession } from "./room-database.js";
+import {
+	type NodeRoomRetentionDraftDelete,
+	type NodeRoomRetentionSection,
+	type NodeRoomRetentionSectionDraft,
+	type NodeRoomRetentionTarget,
+	retentionStale,
+	retentionValueDigest,
+} from "./room-retention.js";
+import type { SigningKey, SigningTable, SqliteSigningDatabase } from "./signing-database.js";
+import { cachedStatement } from "./sqlite-statement-cache.js";
 
 const codec = createSigningStorageCodec(LIMITS);
 const imageLimits = { maxBytes: LIMITS.maxUnionBytes, maxDepth: 128, maxItems: 65_536 };
@@ -746,4 +765,560 @@ export class SqliteSigningRetirementOwner {
 			if (causes.length > 1) throw new AggregateError(causes, "signing owner close failed", { cause: causes[0] });
 		})());
 	}
+}
+
+// ============================================================================
+// Single-DB Node Room Signing Registry + Slice 14a/14b Session & Retention Section
+// ============================================================================
+
+interface NodeRoomSigningRegistration {
+	readonly roomFilename: string;
+	readonly incarnation: string;
+	readonly isClosed: () => boolean;
+}
+
+const roomSigningStores = new WeakMap<object, NodeRoomSigningRegistration>();
+
+export function registerNodeRoomSigningStore(
+	store: object,
+	roomFilename: string,
+	incarnation: string,
+	isClosed: () => boolean
+): void {
+	roomSigningStores.set(store, Object.freeze({ roomFilename: resolve(roomFilename), incarnation, isClosed }));
+}
+
+export function nodeRoomSigningStore(store: unknown): NodeRoomSigningRegistration | undefined {
+	return typeof store === "object" && store !== null ? roomSigningStores.get(store) : undefined;
+}
+
+function compareRoomSigningKeys(a: SigningKey, b: SigningKey): number {
+	for (let index = 0; index < a.length; index++) {
+		const left = a[index],
+			right = b[index];
+		if (left === undefined || right === undefined) throw new Error("INVALID_SIGNING_ADDRESS");
+		if (left === right) continue;
+		if (typeof left !== typeof right) throw new Error("INVALID_SIGNING_ADDRESS");
+		return left < right ? -1 : 1;
+	}
+	return 0;
+}
+
+function readRawSigningMeta(database: DatabaseSync, key: string): unknown {
+	const width = cachedStatement(database, "SELECT length(value) AS bytes FROM signing_meta WHERE key=?").get(key);
+	if (width === undefined) return undefined;
+	if (!codec.safe(width.bytes) || (width.bytes as number) > LIMITS.maxUnionBytes) throw new Error("SIGNING_IMAGE_FULL");
+	const row = cachedStatement(database, "SELECT value FROM signing_meta WHERE key=?").get(key);
+	return decodeCanonical(row?.value as Uint8Array, imageLimits);
+}
+
+function putRawSigningMeta(database: DatabaseSync, key: string, value: unknown): void {
+	cachedStatement(
+		database,
+		"INSERT INTO signing_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+	).run(key, encodeCanonical(value, imageLimits));
+}
+
+function readRawSigningRows(
+	database: DatabaseSync,
+	table: SigningTable,
+	objectId: string
+): readonly Readonly<{ key: SigningKey; value: unknown }>[] {
+	const rows = cachedStatement(
+		database,
+		"SELECT row_key, value FROM signing_rows WHERE family=? AND object_id=?"
+	).all(table, objectId) as Array<{ row_key: Uint8Array; value: Uint8Array }>;
+	return rows
+		.map((row) => ({
+			key: decodeCanonical(row.row_key, imageLimits) as SigningKey,
+			value: decodeCanonical(row.value, imageLimits),
+		}))
+		.sort((a, b) => compareRoomSigningKeys(a.key, b.key));
+}
+
+function loadRawSigningImage(
+	database: DatabaseSync,
+	objectId: string,
+	incarnation: string,
+	allowAbsent: boolean
+): SqliteSigningImage {
+	const rawControl = readRawSigningMeta(database, codec.keyFor(objectId));
+	let control: SigningRetirementControl;
+	if (rawControl === undefined) control = codec.idle(objectId, incarnation);
+	else {
+		const rec = codec.record(rawControl, ["key", "value"]);
+		if (rec.key !== codec.keyFor(objectId)) throw new Error("INVALID_SIGNING_CONTROL");
+		control = codec.control(rec.value, objectId, incarnation);
+	}
+	const payloadBytes = Number(
+		cachedStatement(database, "SELECT coalesce(sum(length(row_key)+length(value)),0) AS bytes FROM signing_rows WHERE object_id=?").get(
+			objectId
+		)?.bytes ?? 0
+	);
+	if (payloadBytes > LIMITS.maxUnionBytes) throw new Error("SIGNING_IMAGE_BYTES_FULL");
+	const frames: Uint8Array[] = [];
+	const pendingEpochs: number[] = [];
+	let logicalBytes = 0;
+	let controlBytes = 0;
+	let count = 0;
+	let present = false;
+	const add = (table: string, key: unknown, value: unknown): void => {
+		if (++count > 65_536) throw new Error("SIGNING_IMAGE_COUNT_FULL");
+		const bytes = encodeCanonical([table, key, value], {
+			...imageLimits,
+			maxBytes: LIMITS.maxUnionBytes - logicalBytes,
+		});
+		logicalBytes += bytes.byteLength;
+		frames.push(bytes);
+		if (table === "storageMeta" && key === codec.keyFor(objectId)) controlBytes = bytes.byteLength;
+	};
+	for (const key of ["incarnation", `ahe-retirement:${objectId}`, codec.keyFor(objectId)])
+		add("storageMeta", key, readRawSigningMeta(database, key) ?? null);
+	for (const table of tables) {
+		for (const { key, value } of readRawSigningRows(database, table, objectId)) {
+			if (
+				!codec.plainRecord(value) ||
+				value.objectId !== objectId ||
+				value.epoch !== key[1] ||
+				value.signerId !== key[key.length - 1]
+			)
+				throw new Error("INVALID_SIGNING_ADDRESS");
+			const short = table === "signerState" || table === "sealEvidence";
+			if (
+				table === "signerState" &&
+				(!codec.safe(value.revision) ||
+					!codec.safe(value.enteredRound) ||
+					(value.retiredBeforeRound !== undefined &&
+						(!codec.safe(value.retiredBeforeRound) || value.retiredBeforeRound > value.enteredRound)))
+			)
+				throw new Error("INVALID_SIGNING_FRONTIER");
+			if (!short && (value.round !== key[2] || value.phase !== key[3])) throw new Error("INVALID_SIGNING_ADDRESS");
+			add(table, key, value);
+			present = true;
+			if (table === "voteOutbox" && value.dispatched !== true) pendingEpochs.push(key[1]);
+		}
+	}
+	if (!present && !allowAbsent) throw new Error("SIGNING_ADDRESS_ABSENT");
+	const digest = Buffer.from(hashDomain("ts-drp/signing-native-image/v1", ...frames)).toString("hex");
+	const data = captureSigningRetirementDataImage(frames, objectId);
+	return Object.freeze({
+		control,
+		get frames() {
+			return data.readExactCanonicalRows();
+		},
+		logicalBytes,
+		controlBytes,
+		pendingEpochs: Object.freeze(pendingEpochs),
+		digest,
+		dataDigest: data.digest(),
+		data,
+	});
+}
+
+function readRoomSigningIncarnation(database: DatabaseSync, expected?: string): string {
+	const meta = readRawSigningMeta(database, "incarnation");
+	if (
+		!codec.plainRecord(meta) ||
+		meta.key !== "incarnation" ||
+		typeof meta.value !== "string" ||
+		!/^[0-9a-f]{32}$/u.test(meta.value)
+	)
+		throw new RoomRetentionRefusal("RETENTION_CORRUPT", "signing:incarnation");
+	if (expected !== undefined && meta.value !== expected) throw new Error("STORAGE_LOSS");
+	return meta.value;
+}
+
+export async function acquireNodeRoomSigningRetirement(
+	session: NodeRoomRetirementSession,
+	input: Readonly<{ objectId: string }>,
+	recovery: boolean,
+	expectedIncarnation?: string
+): Promise<SigningRetirementObservation> {
+	const objectId = input.objectId;
+	if (typeof objectId !== "string" || objectId.length === 0 || objectId.includes("\0"))
+		throw new TypeError("INVALID_SIGNING_ADDRESS");
+	return session.runWrite(async (database) => {
+		const incarnation = readRoomSigningIncarnation(database, expectedIncarnation);
+		const captured = loadRawSigningImage(database, objectId, incarnation, recovery);
+		const writeControl = (actual: SqliteSigningImage, next: SigningRetirementControl, removedBytes = 0): void => {
+			const row = signingRetirementStorageMetaRow(objectId, next);
+			const bytes = encodeCanonical(["storageMeta", row.key, row], codec.controlLimits);
+			if (actual.logicalBytes - actual.controlBytes - removedBytes + bytes.byteLength > LIMITS.maxUnionBytes)
+				throw new Error("SIGNING_IMAGE_BYTES_FULL");
+			putRawSigningMeta(database, row.key, row);
+		};
+		const applyMetadata = (
+			kind: "prepare" | "commit" | "abort",
+			proposed?: SigningRetirementPreparation
+		): Promise<SigningRetirementResult> =>
+			session.runWrite(async (writer) => {
+				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
+				try {
+					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
+					const old = actual.control;
+					if (kind === "prepare") {
+						if (proposed === undefined) throw new TypeError("INVALID_SIGNING_PREPARATION");
+						const parsed = codec.preparation(proposed, objectId);
+						if (
+							old.active !== null ||
+							codec.summaryMaintenancePending(old) ||
+							(old.drain != null && old.drain.cursor < old.drain.plan.entries.length)
+						)
+							return Object.freeze({ ok: false, reason: "RETIREMENT_FENCED" });
+						if (!codec.monotone(old.completed, parsed)) return Object.freeze({ ok: false, reason: "RETIREMENT_NOT_MONOTONE" });
+						if (actual.pendingEpochs.some((e) => codec.retired(parsed, e)))
+							return Object.freeze({ ok: false, reason: "PUBLICATION_DEBT_HELD" });
+						const next = codec.control(
+							signingRetirementMetadataFields(old, "prepare", parsed, actual.digest),
+							objectId,
+							incarnation
+						);
+						writeControl(actual, next);
+						return Object.freeze({ ok: true, control: next });
+					}
+					if (old.active === null) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
+					const next = codec.control(
+						signingRetirementMetadataFields(old, kind, undefined, actual.digest),
+						objectId,
+						incarnation
+					);
+					writeControl(actual, next);
+					return Object.freeze({ ok: true, control: next });
+				} finally {
+					releaseCapturedSigningRetirementDataImage(actual.data);
+				}
+			});
+		const applyDrain = (
+			kind: "begin" | "batch",
+			plan?: SigningEvidenceRetirementPlan | SigningSummaryRetirementPlan
+		): Promise<SigningRetirementResult> =>
+			session.runWrite(async (writer) => {
+				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
+				try {
+					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
+					const old = actual.control;
+					const activePlan = kind === "begin" ? plan : old.drain?.plan;
+					if (activePlan === undefined) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
+					const cursor = kind === "begin" ? 0 : (old.drain?.cursor ?? 0);
+					const batches = kind === "begin" ? 0 : (old.drain?.batches ?? 0);
+					const nextCursor =
+						kind === "begin" ? 0 : Math.min(cursor + SIGNING_DETAIL_RETIREMENT_BATCH_ROWS, activePlan.entries.length);
+					const removed = new Set<string>();
+					for (let index = cursor; index < nextCursor; index++) {
+						const entry = activePlan.entries[index]!;
+						const table = "store" in entry ? entry.store : "sealEvidence";
+						const keyBytes = encodeCanonical(entry.key, imageLimits);
+						const del = cachedStatement(
+							writer,
+							"DELETE FROM signing_rows WHERE family=? AND row_key=?"
+						).run(table, keyBytes);
+						if (Number(del.changes) !== 1) throw new Error("EVIDENCE_SOURCE_CHANGED");
+						removed.add(Buffer.from(encodeCanonical([table, entry.key], imageLimits)).toString("hex"));
+					}
+					let removedBytes = 0;
+					const remaining = actual.frames.filter((bytes) => {
+						const frame = decodeCanonical(bytes, imageLimits) as unknown[];
+						const keep = !removed.has(Buffer.from(encodeCanonical([frame[0], frame[1]], imageLimits)).toString("hex"));
+						if (!keep) removedBytes += bytes.byteLength;
+						return keep;
+					});
+					const next = codec.control(
+						signingRetirementDrainFields(
+							old,
+							activePlan,
+							nextCursor,
+							kind === "begin" ? 0 : batches + 1,
+							signingRetirementDataDigest(remaining, objectId)
+						),
+						objectId,
+						incarnation
+					);
+					writeControl(actual, next, removedBytes);
+					return Object.freeze({ ok: true, control: next });
+				} finally {
+					releaseCapturedSigningRetirementDataImage(actual.data);
+				}
+			});
+		const observation: SigningRetirementObservation = Object.freeze({
+			control: captured.control,
+			imageDigest: captured.digest,
+			logicalBytes: captured.logicalBytes,
+			readRetirementDataImage: () => captured.data,
+			readExactCanonicalRows: () => captured.data.readExactCanonicalRows(),
+			check: async () => {
+				await Promise.resolve();
+			},
+			checkSigningScope: async (scope: Readonly<{ epoch: number; round: number; signerId: string }>) => {
+				if (
+					scope === null ||
+					typeof scope !== "object" ||
+					!Number.isSafeInteger(scope.epoch) ||
+					scope.epoch < 0 ||
+					!Number.isSafeInteger(scope.round) ||
+					scope.round < 0 ||
+					typeof scope.signerId !== "string" ||
+					!scope.signerId ||
+					scope.signerId.includes("\0")
+				)
+					throw new TypeError("INVALID_SIGNING_SCOPE");
+				canonicalWidth(scope, codec.controlLimits);
+				return session.runRead((reader) => {
+					const raw = readRawSigningMeta(reader, codec.keyFor(objectId));
+					if (raw !== undefined) {
+						const rec = codec.record(raw, ["key", "value"]);
+						if (rec.key !== codec.keyFor(objectId)) throw new Error("INVALID_SIGNING_CONTROL");
+						const ctrl = codec.control(rec.value, objectId, incarnation);
+						if (ctrl.active !== null && codec.retired(ctrl.active.preparation, scope.epoch))
+							return Object.freeze({ ok: false as const, reason: "RETIREMENT_FENCED" });
+						if (ctrl.completed !== null && codec.retired(ctrl.completed, scope.epoch))
+							return Object.freeze({ ok: false as const, reason: "SIGNING_RETIRED" });
+					}
+					const stateRow = cachedStatement(
+						reader,
+						"SELECT value FROM signing_rows WHERE family='signerState' AND row_key=?"
+					).get(encodeCanonical([objectId, scope.epoch, scope.signerId], imageLimits)) as
+						| { value: Uint8Array }
+						| undefined;
+					if (stateRow !== undefined) {
+						const state = decodeCanonical(stateRow.value, imageLimits) as Record<string, unknown>;
+						const floor = typeof state.retiredBeforeRound === "number" ? state.retiredBeforeRound : 0;
+						if (scope.round < floor) return Object.freeze({ ok: false as const, reason: "SIGNING_RETIRED" });
+					}
+					return Object.freeze({ ok: true as const });
+				});
+			},
+			prepareFence: (proposed: SigningRetirementPreparation) => applyMetadata("prepare", proposed),
+			commitPrepared: () => applyMetadata("commit"),
+			abortPrepared: () => applyMetadata("abort"),
+			beginEvidenceDrain: (plan: SigningEvidenceRetirementPlan) => applyDrain("begin", plan),
+			beginSummaryDrain: (plan: SigningSummaryRetirementPlan) => applyDrain("begin", plan),
+			drainEvidenceBatch: () => applyDrain("batch"),
+			release: async () => {
+				releaseCapturedSigningRetirementDataImage(captured.data);
+				await Promise.resolve();
+			},
+		});
+		return observation;
+	});
+}
+
+function signingRetentionCorrupt(detail: string): never {
+	throw new RoomRetentionRefusal("RETENTION_CORRUPT", `signing:${detail}`);
+}
+
+export function nodeRoomSigningRetentionSection(roomFilename: string, store?: unknown): NodeRoomRetentionSection {
+	let expectedIncarnation: string | undefined;
+	if (store !== undefined) {
+		const owner = nodeRoomSigningStore(store);
+		if (owner === undefined || owner.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+		if (owner.isClosed()) throw new Error("STORE_CLOSED");
+		expectedIncarnation = owner.incarnation;
+	}
+	return Object.freeze<NodeRoomRetentionSection>({
+		owner: "signing" as const,
+		prepare: async ({ session, selection, book }) => {
+			await Promise.resolve();
+			const database = session.database;
+			const objectId = selection.objectId;
+			const through = selection.throughEpoch;
+			const chosen = selection.signing;
+			const owned = readRoomSigningIncarnation(database, expectedIncarnation);
+			let actual: SqliteSigningImage;
+			try {
+				actual = loadRawSigningImage(database, objectId, owned, true);
+			} catch (cause) {
+				const message = cause instanceof Error ? cause.message : "";
+				if (message.includes("FULL")) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:image");
+				return signingRetentionCorrupt("image");
+			}
+			try {
+				book.charge("signing", actual.logicalBytes);
+				const old = actual.control;
+				if (old.active !== null) retentionStale("signing:active");
+				if (codec.summaryMaintenancePending(old)) retentionStale("signing:summary-debt");
+				if (old.drain != null && old.drain.cursor < old.drain.plan.entries.length) retentionStale("signing:drain");
+
+				const bytes = actual.data.readExactCanonicalRows();
+				const selections = actual.data.frames;
+				const controlKey = codec.keyFor(objectId);
+				let base: string | undefined;
+				let controlFrame: Uint8Array | undefined;
+				const byAddress = new Map<string, number>();
+				for (const frame of selections) {
+					if (frame.addressKey !== undefined) {
+						byAddress.set(frame.addressKey, frame.index);
+						continue;
+					}
+					const decoded = decodeCanonical(bytes[frame.index]!, imageLimits) as unknown[];
+					if (decoded[1] === controlKey) {
+						base = roomRetentionRowDigest(bytes[frame.index]!);
+						controlFrame = bytes[frame.index]!;
+					}
+				}
+				if (base === undefined || controlFrame === undefined) return signingRetentionCorrupt("control-frame");
+				const address = (storeName: string, key: readonly (string | number)[]): string =>
+					Array.from(encodeCanonical([storeName, key], imageLimits)).join(",");
+				const deletes: NodeRoomRetentionDraftDelete[] = [];
+				const named = new Set<string>();
+				const removed = new Set<number>();
+
+				const verify = (
+					storeName: string,
+					key: readonly (string | number)[],
+					frameDigest: string
+				): Readonly<Record<string, unknown>> => {
+					const id = address(storeName, key);
+					if (named.has(id)) retentionStale("signing:duplicate");
+					named.add(id);
+					const index = byAddress.get(id);
+					if (index === undefined) return retentionStale("signing:row-missing");
+					const frame = bytes[index]!;
+					if (signingRetirementFrameDigest(frame) !== frameDigest) retentionStale("signing:row-changed");
+					const row = (decodeCanonical(frame, imageLimits) as unknown[])[2];
+					if (!codec.plainRecord(row) || row.objectId !== objectId || row.epoch !== key[1])
+						return signingRetentionCorrupt("row");
+					removed.add(index);
+					deletes.push(Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) }));
+					return row;
+				};
+
+				const evidenceEpochs = new Set<number>();
+				for (const entry of chosen.evidence) {
+					const key = entry.key;
+					if (!Array.isArray(key) || key.length !== 3 || key[0] !== objectId || !codec.safe(key[1]) || key[1] > through)
+						retentionStale("signing:evidence-key");
+					const row = verify("sealEvidence", key, entry.frameDigest);
+					if (
+						row.signerId !== key[2] ||
+						row.phase !== "finalized" ||
+						row.peerEvidence !== undefined ||
+						row.storageIncarnation !== owned ||
+						row.revision !== entry.revision
+					)
+						retentionStale("signing:evidence-row");
+					evidenceEpochs.add(key[1]);
+				}
+
+				const summaryEpochs = new Set<number>();
+				for (const entry of chosen.summaries) {
+					const key = entry.key;
+					const short = entry.store === "signerState";
+					if (
+						!["signerState", "voteSlots", "voteOutbox"].includes(entry.store) ||
+						!Array.isArray(key) ||
+						key.length !== (short ? 3 : 5) ||
+						key[0] !== objectId ||
+						!codec.safe(key[1]) ||
+						key[1] > through ||
+						!(evidenceEpochs.has(key[1]) || codec.retired(old.completed, key[1]))
+					)
+						retentionStale("signing:summary-key");
+					const row = verify(entry.store, key, entry.frameDigest);
+					if (
+						row.signerId !== key[short ? 2 : 4] ||
+						(short && (row.highestPrepareQC == null || row.finalizedCommitQC == null))
+					)
+						retentionStale("signing:summary-row");
+					summaryEpochs.add(key[1] as number);
+				}
+
+				for (const frame of selections) {
+					if (frame.addressKey === undefined || frame.epoch === undefined || frame.store === "storageMeta") continue;
+					if (evidenceEpochs.has(frame.epoch) && frame.store === "sealEvidence" && !removed.has(frame.index))
+						retentionStale("signing:evidence-census");
+					if (summaryEpochs.has(frame.epoch) && !removed.has(frame.index)) retentionStale("signing:summary-census");
+				}
+
+				const prior = old.completed;
+				const protectedEpochs = [
+					...new Set(
+						selections.flatMap((frame) =>
+							frame.addressKey !== undefined &&
+							frame.store !== "storageMeta" &&
+							frame.epoch !== undefined &&
+							frame.epoch <= through &&
+							!evidenceEpochs.has(frame.epoch) &&
+							(prior === null || frame.epoch > prior.throughEpoch || prior.protectedEpochs.includes(frame.epoch))
+								? [frame.epoch]
+								: []
+						)
+					),
+				].sort((a, b) => a - b);
+
+				const retires = (epoch: number): boolean => epoch <= through && !protectedEpochs.includes(epoch);
+				if (actual.pendingEpochs.some(retires)) retentionStale("signing:dispatch-debt");
+
+				let removedBytes = 0;
+				for (const frame of selections) if (removed.has(frame.index)) removedBytes += frame.byteLength;
+				const imageDigest = actual.digest;
+				const logicalBytes = actual.logicalBytes;
+				const controlBytes = actual.controlBytes;
+
+				const section: NodeRoomRetentionSectionDraft = Object.freeze({
+					owner: "signing" as const,
+					base,
+					control: roomRetentionControlDigest(controlFrame),
+					through,
+					deletes: Object.freeze(deletes),
+					rewrites: Object.freeze([]),
+					compose: async (labels: RoomRetentionLabels) => {
+						await Promise.resolve();
+						let row: Readonly<{ key: string; value: SigningRetirementControl }>;
+						try {
+							const proposed = codec.preparation(
+								{
+									throughEpoch: through,
+									protectedEpochs,
+									decisionDigest: labels.decisionDigest,
+									sourceProofDigest: labels.sourceProofDigest,
+								},
+								objectId
+							);
+							if (!codec.monotone(old.completed, proposed)) return retentionStale("signing:monotone");
+							if (old.revision >= Number.MAX_SAFE_INTEGER - 1 || old.sequence === Number.MAX_SAFE_INTEGER)
+								return retentionStale("signing:revision");
+							const prepared = codec.control(
+								signingRetirementMetadataFields(old, "prepare", proposed, imageDigest),
+								objectId,
+								owned
+							);
+							const committed = codec.control(
+								signingRetirementMetadataFields(prepared, "commit", undefined, imageDigest),
+								objectId,
+								owned
+							);
+							row = signingRetirementStorageMetaRow(objectId, committed);
+						} catch (cause) {
+							if (cause instanceof RoomRetentionRefusal) throw cause;
+							return retentionStale("signing:transition");
+						}
+						const width = canonicalWidth(["storageMeta", row.key, row], codec.controlLimits);
+						if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes)
+							throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
+						return Object.freeze({
+							value: row,
+							digest: retentionValueDigest("storageMeta", row.key, row),
+							control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], codec.controlLimits)),
+						});
+					},
+					write: async (target: NodeRoomRetentionTarget, writeBook: RoomRetentionProofBook) => {
+						await Promise.resolve();
+						const delStmt = cachedStatement(database, "DELETE FROM signing_rows WHERE family=? AND row_key=?");
+						for (const row of deletes) {
+							writeBook.write({ kind: "delete", owner: "signing", store: row.store });
+							const keyBytes = encodeCanonical(row.key, imageLimits);
+							if (Number(delStmt.run(row.store, keyBytes).changes) !== 1)
+								return signingRetentionCorrupt("delete-count");
+						}
+						writeBook.write({ kind: "control", owner: "signing" });
+						const metaRow = target.value as Readonly<{ key: string; value: SigningRetirementControl }>;
+						putRawSigningMeta(database, metaRow.key, metaRow);
+					},
+				});
+				return section;
+			} finally {
+				releaseCapturedSigningRetirementDataImage(actual.data);
+			}
+		},
+	});
 }
