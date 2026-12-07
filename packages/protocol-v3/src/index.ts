@@ -16,6 +16,7 @@ import { init as initializeModuleLexer, parse as parseModule } from "es-module-l
 import {
 	adoptSharedState,
 	assertPlainDataState,
+	clonePlainCanonicalOutput,
 	deepFreezePlainData,
 	isAdoptedSharedState,
 } from "./internal/shared-state.js";
@@ -3768,8 +3769,10 @@ function applyPreparedBlueprintOperationWith(
 	try {
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
 		if (stateField === "shared") {
-			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
+			const rawOutput: unknown = ownDataProperty(result, "output", "blueprint reducer result");
 			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
+			const fastOutput = clonePlainCanonicalOutput(rawOutput);
+			const output = fastOutput !== undefined ? fastOutput.value : deepCloneCanonical(rawOutput);
 			const adoptedResult = adoptSharedState(returned);
 			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });
 			// Not stable under the codec: the clone path's own result (unbranded), cloned again by the next call.
