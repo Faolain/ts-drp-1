@@ -17016,6 +17016,158 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/node/formal/multisigner-midroom-promotion.qnt",
+			"modules": [
+				{
+					"main": "multisignerMidroomPromotion",
+					"step": "step",
+					"tests": [
+						"soundLateJoinerPromotionAndCreatorDropTest",
+						"soundSoloToBftUpgradeAndCreatorDropTest",
+						"unauthenticatedRotationViolatesTest",
+						"removedSignerVotesViolatesTest",
+						"skipEpochCatchupViolatesTest",
+						"subQuorumRotationViolatesTest",
+						"staleSignerSetOnAnchorViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedPromotedCreatorDropSurvival",
+								"reachedSoloToBftCreatorDropSurvival",
+								"reachedColdPeerSequentialCatchup",
+								"reachedDemotedSignerExcluded"
+							],
+							"samples": 2000,
+							"maxSteps": 32,
+							"claim": "row 415: Phase 5 mid-room signer set promotion, rotation, demotion, single-creator->BFT upgrade, creator drop survival, and sequential epoch catch-up"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnauthenticatedRotation",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initPostRotationEpoch1",
+							"step": "stepRemovedSignerVotes",
+							"invariants": [
+								"removedSignerCannotVoteNextEpoch"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "initEpoch2ColdPeer",
+							"step": "stepSkipEpochCatchup",
+							"invariants": [
+								"sequentialCatchupVerifiesEachEpochSignerSet"
+							],
+							"samples": 500,
+							"maxSteps": 12
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSubQuorumRotation",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"samples": 1000,
+							"maxSteps": 24
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleSignerSetOnAnchor",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"samples": 1000,
+							"maxSteps": 24
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnauthenticatedRotation",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initPostRotationEpoch1",
+							"step": "stepRemovedSignerVotes",
+							"invariants": [
+								"removedSignerCannotVoteNextEpoch"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "initEpoch2ColdPeer",
+							"step": "stepSkipEpochCatchup",
+							"invariants": [
+								"sequentialCatchupVerifiesEachEpochSignerSet"
+							],
+							"maxSteps": 2,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSubQuorumRotation",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleSignerSetOnAnchor",
+							"invariants": [
+								"rotationOnlyAtCertifiedCut"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
