@@ -7,10 +7,15 @@ import {
 
 export interface CertifiedSealAuthorityMaterial {
 	readonly currentAnchorDigest: string;
-	readonly currentEpoch: 0;
+	readonly currentEpoch: number;
+	readonly exactCanonicalCurrentAnchorPreimageBytes: Uint8Array;
+	readonly exactCanonicalProfileBytes: Uint8Array;
 	readonly exactCanonicalSignerSetBytes: Uint8Array;
+	readonly genesisAnchorDigest: string;
 	readonly objectId: string;
+	readonly profileId: "attested-bft-v1" | "delegated-trusted-v1";
 	readonly quorum: number;
+	readonly signerCount: number;
 }
 
 export interface CreatorAnchorTrustMaterial {
@@ -31,6 +36,7 @@ export interface CreatorAnchorSigningRequest {
 }
 
 export const certifiedSealAuthorityResolver: unique symbol = Symbol("certifiedSealAuthorityResolver");
+export const certifiedAnchorTrustSuccessorMinter: unique symbol = Symbol("certifiedAnchorTrustSuccessorMinter");
 export const creatorAnchorTrustCheckpointPredecessorMinter: unique symbol = Symbol(
 	"creatorAnchorTrustCheckpointPredecessorMinter"
 );
@@ -39,8 +45,13 @@ export const creatorAnchorTrustSourceContextMinter: unique symbol = Symbol("crea
 export const creatorAnchorTrustSuccessorMinter: unique symbol = Symbol("creatorAnchorTrustSuccessorMinter");
 
 type SealAuthorityResolver = (trust: CertifiedAnchorTrust) => CertifiedSealAuthorityMaterial | undefined;
+type CertifiedAnchorTrustSuccessorMinter = (
+	currentTrust: CertifiedAnchorTrust,
+	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array
+) => CertifiedAnchorTrust | undefined;
 
 let singletonResolver: SealAuthorityResolver | undefined;
+let certifiedSuccessorMinter: CertifiedAnchorTrustSuccessorMinter | undefined;
 
 type CreatorAnchorTrustResolver = (trust: CurrentAnchorTrust) => CreatorAnchorTrustMaterial | undefined;
 type CreatorAnchorTrustSuccessorMinter = (
@@ -74,6 +85,29 @@ export function resolveCertifiedSealAuthorityMaterial(
 	trust: CertifiedAnchorTrust
 ): CertifiedSealAuthorityMaterial | undefined {
 	return singletonResolver?.(trust);
+}
+
+/**
+ * Installs the certified multi-signer successor minter owned by the anchor-trust singleton.
+ * @param minter - Successor minter bound to the singleton's private certified WeakMap.
+ */
+export function installCertifiedAnchorTrustSuccessorMinter(minter: CertifiedAnchorTrustSuccessorMinter): void {
+	if (certifiedSuccessorMinter !== undefined) throw new Error("certified anchor trust successor minter already installed");
+	certifiedSuccessorMinter = minter;
+}
+
+/**
+ * Mints a CommitQC-authenticated certified successor into the singleton's private certified registry.
+ * Only called by certified-close after full q-of-N CommitQC and CutValue verification.
+ * @param currentTrust - Genuine current certified trust capability.
+ * @param exactCanonicalSuccessorAnchorPreimageBytes - Deterministic successor epoch-anchor preimage.
+ * @returns Successor certified trust capability at currentEpoch + 1, or undefined on mismatch.
+ */
+export function mintCertifiedAnchorTrustSuccessor(
+	currentTrust: CertifiedAnchorTrust,
+	exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array
+): CertifiedAnchorTrust | undefined {
+	return certifiedSuccessorMinter?.(currentTrust, exactCanonicalSuccessorAnchorPreimageBytes);
 }
 
 /**

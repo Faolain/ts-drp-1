@@ -16923,10 +16923,10 @@
 							"init": "init",
 							"step": "stepSubQuorumQc",
 							"invariants": [
-								"lockRespectsCommitQc"
+								"epochChainVerifiedAndConvergent"
 							],
 							"samples": 1000,
-							"maxSteps": 28
+							"maxSteps": 24
 						},
 						{
 							"kind": "violate",
@@ -16974,9 +16974,9 @@
 							"init": "init",
 							"step": "stepSubQuorumQc",
 							"invariants": [
-								"lockRespectsCommitQc"
+								"epochChainVerifiedAndConvergent"
 							],
-							"maxSteps": 14,
+							"maxSteps": 8,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						},
@@ -16987,7 +16987,7 @@
 							"invariants": [
 								"lockRespectsCommitQc"
 							],
-							"maxSteps": 10,
+							"maxSteps": 9,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						},

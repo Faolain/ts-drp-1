@@ -1349,3 +1349,16 @@ export function completeCreatorForwardPromotionSuccessor(input: unknown): Return
 export function openCreatorForwardPromotionSuccessorTrust(input: unknown): ReturnType<typeof openSuccessorTrust> {
 	return openSuccessorTrust(input, true);
 }
+
+export {
+	assembleSealQC,
+	buildProposalBundle,
+	openCertifiedSuccessorTrust,
+	prepareCertifiedClose,
+	resolveCertifiedSigners,
+	type CertifiedProposalBundle,
+	type CertifiedRoundChangeCarrier,
+	type CertifiedSignerInfo,
+	type CertifiedVoteCarrier,
+	type PrepareCertifiedCloseInput,
+} from "./certified-close.js";

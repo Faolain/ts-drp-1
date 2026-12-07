@@ -13470,3 +13470,21 @@ function compareAcceptedVertices(left: V3RoomAcceptedVertex, right: V3RoomAccept
 function compareText(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
 }
+
+export {
+	createMultiSignerCloseCoordinator,
+	createTopicMultiSignerTransportBridge,
+	isMultiSignerProfile,
+	type CertifiedEpochTransition,
+	type CreateMultiSignerCloseCoordinatorInput,
+	type MultiSignerByteTopicPort,
+	type MultiSignerCloseCoordinatorHandle,
+	type MultiSignerCloseCoordinatorStatus,
+	type MultiSignerEquivocationEvidence,
+	type MultiSignerProfileId,
+	type MultiSignerRejectionRecord,
+	type MultiSignerRoomTransport,
+	type MultiSignerSealResult,
+	type MultiSignerVertexEnvelope,
+	type MultiSignerWireMessage,
+} from "./internal/multisigner-room-close.js";
