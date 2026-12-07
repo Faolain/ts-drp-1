@@ -61,10 +61,19 @@ const BLOB_PREFETCH_WINDOW = 16;
  * Each value is consumed once by its own step and every check stays with that
  * step. Nothing outlives the drive; no other transaction or caller sees it.
  */
-export type SameTransactionBlobCache = Readonly<{
-	readonly transaction: IDBTransaction;
-	readonly blobs: Map<string, Uint8Array | null>;
-}>;
+const sameTransactionBlobCaches = new WeakMap<IDBTransaction, Map<string, Uint8Array | null>>();
+
+export function enableSameTransactionBlobCache(transaction: IDBTransaction): void {
+	if (!sameTransactionBlobCaches.has(transaction)) sameTransactionBlobCaches.set(transaction, new Map());
+}
+
+export function recordSameTransactionBlob(transaction: IDBTransaction, digest: string, bytes: Uint8Array): void {
+	sameTransactionBlobCaches.get(transaction)?.set(digest, bytes);
+}
+
+export function disableSameTransactionBlobCache(transaction: IDBTransaction): void {
+	sameTransactionBlobCaches.delete(transaction);
+}
 
 export class BrowserBoundedReadPrefetch {
 	readonly #transaction: IDBTransaction;
@@ -218,10 +227,9 @@ export async function loadBrowserBoundedReadRequest(
 	transaction: IDBTransaction,
 	request: RetirementAdmissionRequest,
 	facts?: BoundedReadNativeFacts,
-	prefetch?: BrowserBoundedReadPrefetch,
-	sameTxBlobCache?: SameTransactionBlobCache
+	prefetch?: BrowserBoundedReadPrefetch
 ): Promise<unknown> {
-	const txBlobs = sameTxBlobCache?.transaction === transaction ? sameTxBlobCache.blobs : undefined;
+	const txBlobs = sameTransactionBlobCaches.get(transaction);
 	if (request.kind === "blob-preflight") {
 		// IDB clones at its native get boundary. The listed blobs are exactly the
 		// gets this driver issues next; send them ahead in this transaction.
@@ -401,8 +409,7 @@ export async function admitBrowserRetirementControl(
 	transaction: IDBTransaction,
 	objectId: StorageObjectId,
 	bytes: Uint8Array | null,
-	facts?: BoundedReadNativeFacts,
-	sameTxBlobCache?: SameTransactionBlobCache
+	facts?: BoundedReadNativeFacts
 ): Promise<StoreResult<RetirementAdmission>> {
 	const retained = facts?.within(transaction) ? facts : undefined;
 	const steps = boundedRetirementAdmissionSteps(objectId, bytes?.byteLength ?? null, true, retained);
@@ -410,7 +417,7 @@ export async function admitBrowserRetirementControl(
 	try {
 		let step = steps.next();
 		while (!step.done)
-			step = steps.next(await loadBrowserBoundedReadRequest(transaction, step.value, retained, prefetch, sameTxBlobCache));
+			step = steps.next(await loadBrowserBoundedReadRequest(transaction, step.value, retained, prefetch));
 		return step.value;
 	} catch (cause) {
 		if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
@@ -461,19 +468,12 @@ export async function writeBrowserRetirementControl(
  */
 export async function advanceBrowserRetirementControl(
 	transaction: IDBTransaction,
-	control: AheRetirementControl | null,
-	sameTxBlobCache?: SameTransactionBlobCache
+	control: AheRetirementControl | null
 ): Promise<StoreResult<void>> {
 	if (control === null) return { ok: true, value: undefined };
 	if (control.revision === Number.MAX_SAFE_INTEGER) return { ok: false, reason: "REVISION_EXHAUSTED" };
 	const next = { ...control, revision: control.revision + 1 };
-	const admitted = await admitBrowserRetirementControl(
-		transaction,
-		control.objectId,
-		encodeAheRetirementControl(next),
-		undefined,
-		sameTxBlobCache
-	);
+	const admitted = await admitBrowserRetirementControl(transaction, control.objectId, encodeAheRetirementControl(next));
 	if (!admitted.ok) return admitted;
 	await writeBrowserRetirementControl(transaction, next, false);
 	return { ok: true, value: undefined };
