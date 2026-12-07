@@ -61,6 +61,20 @@ const BLOB_PREFETCH_WINDOW = 16;
  * Each value is consumed once by its own step and every check stays with that
  * step. Nothing outlives the drive; no other transaction or caller sees it.
  */
+const sameTransactionBlobCaches = new WeakMap<object, Map<string, Uint8Array | null>>();
+
+export function enableSameTransactionBlobCache(transaction: object): void {
+	if (!sameTransactionBlobCaches.has(transaction)) sameTransactionBlobCaches.set(transaction, new Map());
+}
+
+export function recordSameTransactionBlob(transaction: object, digest: string, bytes: Uint8Array): void {
+	sameTransactionBlobCaches.get(transaction)?.set(digest, bytes);
+}
+
+export function disableSameTransactionBlobCache(transaction: object): void {
+	sameTransactionBlobCaches.delete(transaction);
+}
+
 export class BrowserBoundedReadPrefetch {
 	readonly #transaction: IDBTransaction;
 	readonly #generations = new Map<string, Promise<unknown>>();
@@ -85,11 +99,47 @@ export class BrowserBoundedReadPrefetch {
 	}
 	generations(transaction: IDBTransaction, objectId: string, keys: readonly unknown[]): void {
 		if (transaction !== this.#transaction) return;
+		const validKeys: string[] = [];
 		for (const key of keys) {
 			if (typeof key !== "string") continue;
 			const address = JSON.stringify([objectId, key]);
-			if (this.#generations.has(address)) continue;
-			const pending = this.#issue(() => transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE)).get([objectId, key]));
+			if (!this.#generations.has(address)) validKeys.push(key);
+		}
+		if (validKeys.length === 0) return;
+		if (validKeys.length === keys.length) {
+			const batch = this.#issue(() =>
+				transaction
+					.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
+					.getAll(exactObjectKeyRange(objectId), validKeys.length)
+			);
+			if (batch !== undefined) {
+				const byGeneration = batch.then((rows) => {
+					const map = new Map<string, unknown>();
+					if (Array.isArray(rows)) {
+						for (const row of rows) {
+							const gid = property(row, "generationId");
+							if (typeof gid === "string" && property(row, "objectId") === objectId) {
+								map.set(gid, row);
+							}
+						}
+					}
+					return map;
+				});
+				void byGeneration.catch(() => undefined);
+				for (const key of validKeys) {
+					const address = JSON.stringify([objectId, key]);
+					const pending = byGeneration.then((map) => map.get(key));
+					void pending.catch(() => undefined);
+					this.#generations.set(address, pending);
+				}
+				return;
+			}
+		}
+		for (const key of validKeys) {
+			const address = JSON.stringify([objectId, key]);
+			const pending = this.#issue(() =>
+				transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE)).get([objectId, key])
+			);
 			if (pending !== undefined) this.#generations.set(address, pending);
 		}
 	}
@@ -175,12 +225,18 @@ function exactObjectKeyRange(objectId: string): IDBKeyRange {
  */
 export async function loadBrowserBoundedReadRequest(
 	transaction: IDBTransaction,
-	request: RetirementAdmissionRequest, facts?: BoundedReadNativeFacts, prefetch?: BrowserBoundedReadPrefetch
+	request: RetirementAdmissionRequest,
+	facts?: BoundedReadNativeFacts,
+	prefetch?: BrowserBoundedReadPrefetch
 ): Promise<unknown> {
+	const txBlobs = sameTransactionBlobCaches.get(transaction);
 	if (request.kind === "blob-preflight") {
 		// IDB clones at its native get boundary. The listed blobs are exactly the
 		// gets this driver issues next; send them ahead in this transaction.
-		prefetch?.blobs(transaction, request.references.map((reference) => reference.digest));
+		prefetch?.blobs(
+			transaction,
+			request.references.map((reference) => reference.digest).filter((digest) => txBlobs === undefined || !txBlobs.has(digest))
+		);
 		return true;
 	}
 	if (request.kind === "blob-census-preflight") {
@@ -188,6 +244,7 @@ export async function loadBrowserBoundedReadRequest(
 			const uncertified: string[] = [];
 			for (const reference of request.references) {
 				if (facts?.within(transaction) && facts.verifiedBlobLength(reference) !== undefined) continue;
+				if (txBlobs !== undefined && txBlobs.has(reference.digest)) continue;
 				uncertified.push(reference.digest);
 			}
 			if (uncertified.length > 0) prefetch.blobs(transaction, uncertified);
@@ -200,16 +257,29 @@ export async function loadBrowserBoundedReadRequest(
 				if (total > LIMITS.maxUnionBytes) return false;
 				continue;
 			}
+			if (txBlobs !== undefined && txBlobs.has(reference.digest)) {
+				const cached = txBlobs.get(reference.digest);
+				if (cached !== null && cached !== undefined) {
+					if (cached.byteLength > LIMITS.maxBlobBytes) return false;
+					total += cached.byteLength;
+					if (total > LIMITS.maxUnionBytes) return false;
+				}
+				continue;
+			}
 			const pending =
 				prefetch?.takeBlob(transaction, reference.digest) ??
 				requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(reference.digest));
 			prefetch?.retainBlob(transaction, reference.digest, pending);
 			const row = await pending;
-			if (row === undefined) continue;
+			if (row === undefined) {
+				txBlobs?.set(reference.digest, null);
+				continue;
+			}
 			if (!exactRow(row, ["digest", "bytes"]) || property(row, "digest") !== reference.digest)
 				throw new PersistedStorageError("NON_CANONICAL_RECORD");
 			const bytes = property(row, "bytes");
 			if (bytes instanceof Uint8Array) {
+				txBlobs?.set(reference.digest, bytes);
 				if (bytes.byteLength > LIMITS.maxBlobBytes) return false;
 				total += bytes.byteLength;
 				if (total > LIMITS.maxUnionBytes) return false;
@@ -262,12 +332,20 @@ export async function loadBrowserBoundedReadRequest(
 		);
 	}
 	if (request.kind === "blob") {
+		if (txBlobs !== undefined && txBlobs.has(request.digest)) {
+			return txBlobs.get(request.digest) ?? null;
+		}
 		const row = await (prefetch?.takeBlob(transaction, request.digest) ??
 			requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(request.digest)));
-		if (row === undefined) return null;
+		if (row === undefined) {
+			txBlobs?.set(request.digest, null);
+			return null;
+		}
 		if (!exactRow(row, ["digest", "bytes"]) || property(row, "digest") !== request.digest)
 			throw new PersistedStorageError("NON_CANONICAL_RECORD");
-		return property(row, "bytes");
+		const bytes = property(row, "bytes");
+		if (bytes instanceof Uint8Array) txBlobs?.set(request.digest, bytes);
+		return bytes;
 	}
 	const head = request.kind === "head";
 	const row = await ((head ? undefined : prefetch?.takeGeneration(transaction, request.objectId, request.generationId)) ??
@@ -330,14 +408,16 @@ export async function readBrowserRetirementControl(
 export async function admitBrowserRetirementControl(
 	transaction: IDBTransaction,
 	objectId: StorageObjectId,
-	bytes: Uint8Array | null, facts?: BoundedReadNativeFacts
+	bytes: Uint8Array | null,
+	facts?: BoundedReadNativeFacts
 ): Promise<StoreResult<RetirementAdmission>> {
 	const retained = facts?.within(transaction) ? facts : undefined;
 	const steps = boundedRetirementAdmissionSteps(objectId, bytes?.byteLength ?? null, true, retained);
 	const prefetch = new BrowserBoundedReadPrefetch(transaction);
 	try {
 		let step = steps.next();
-		while (!step.done) step = steps.next(await loadBrowserBoundedReadRequest(transaction, step.value, retained, prefetch));
+		while (!step.done)
+			step = steps.next(await loadBrowserBoundedReadRequest(transaction, step.value, retained, prefetch));
 		return step.value;
 	} catch (cause) {
 		if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };

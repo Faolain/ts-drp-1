@@ -434,6 +434,7 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 	stop(): void;
 } {
 	let running = true;
+	let inTurn = false;
 	const queued: Array<{ start(): void; reject(cause: unknown): void }> = [];
 	const reject = (cause: unknown): void => {
 		running = false;
@@ -452,8 +453,14 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 			request.addEventListener(
 				"success",
 				() => {
-					pump();
-					for (const job of queued.splice(0)) job.start();
+					inTurn = true;
+					try {
+						for (const job of queued.splice(0)) job.start();
+					} finally {
+						inTurn = false;
+					}
+					// Queue the next sentinel behind real work admitted on this turn, never in front of it.
+					if (running) pump();
 				},
 				{ once: true }
 			);
@@ -465,11 +472,15 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 	pump();
 	return {
 		run<T>(operation: () => Promise<T>): Promise<T> {
-			return new Promise<T>((resolve, rejectJob) => {
-				if (!running) {
-					rejectJob(new Error("issuance job is no longer admitted"));
-					return;
+			if (!running) return Promise.reject(new Error("issuance job is no longer admitted"));
+			if (inTurn) {
+				try {
+					return operation();
+				} catch (cause) {
+					return Promise.reject(cause);
 				}
+			}
+			return new Promise<T>((resolve, rejectJob) => {
 				queued.push({
 					reject: rejectJob,
 					start: () => {

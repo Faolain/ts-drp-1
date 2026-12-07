@@ -1,8 +1,16 @@
 import {openSigningBackend, type SigningBackend} from "./signing-backend.js";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	copyCreatorCloseEvidenceRecord,
+	type CreatorCloseEvidencePhase,
+	type CreatorCloseEvidenceRecord,
+} from "@ts-drp/seal/internal/creator-close-intent";
+import {
+	copyStoredCreatorCloseEvidenceRecord as copiedEvidenceRecord,
 	copyStoredSealCarrier as copiedCarrier,
 	copyStoredPendingVoteRow as copiedPendingRow,
+	sameStoredCreatorCloseEvidenceRecord as sameEvidenceRecord,
+	storedCreatorEvidenceQcRound as evidenceQcRound,
 	storedSealExactBytes as exactBytes,
 	storedSealPlainRecord as plainRecord,
 	storedSealSafeNonnegative as safeNonnegative,
@@ -64,6 +72,32 @@ export type AdvanceSigningFrontierResult = Readonly<
 	{ ok: true; revision: number; retiredBeforeRound: number } | { ok: false; reason: string }
 >;
 
+export interface SoloSealBatchInput {
+	readonly anchor: string;
+	readonly epoch: number;
+	readonly expectedIncarnation: string;
+	readonly expectedRevision: number;
+	readonly objectId: string;
+	readonly proposalHash: string;
+	readonly quorum: 1;
+	readonly round: number;
+	readonly signerId: string;
+	readonly signers: readonly [string];
+	readonly valueDigest: string;
+	readonly prepareVoteCarrier: StoredSealCarrier;
+	readonly prepareQcDigest: string;
+	readonly prepareQcBytes: Uint8Array;
+	readonly commitVoteCarrier: StoredSealCarrier;
+	readonly commitQcDigest: string;
+	readonly commitQcBytes: Uint8Array;
+	readonly evidenceRecord: CreatorCloseEvidenceRecord;
+	readonly expectedEvidencePhase: CreatorCloseEvidencePhase | null;
+}
+
+export type SoloSealBatchResult = Readonly<
+	{ ok: true; revision: number; writes: number } | { ok: false; reason: string; writes: number }
+>;
+
 export interface InternalSealVoteStore {
 	acquireSigningDependencyObservation(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation>;
 	readonly incarnation: string;
@@ -75,6 +109,7 @@ export interface InternalSealVoteStore {
 	commitQc(input: unknown): Promise<unknown>;
 	commitRound(input: unknown): Promise<unknown>;
 	commitRoundChange(input: unknown): Promise<unknown>;
+	commitSoloSealBatch?(input: SoloSealBatchInput): Promise<SoloSealBatchResult>;
 	commitVote(input: unknown): Promise<unknown>;
 	close(): Promise<void>;
 	markDispatched(key: readonly [string, number, number, "commit" | "prepare" | "round-change", string]): Promise<void>;
@@ -147,6 +182,13 @@ export async function openInternalSealVoteStore(input: OpenInternalSealVoteStore
 /** Builds only mechanical storage methods over the original private backend. */
 export function createInternalSealVoteStore(backend: SigningBackend, input: OpenInternalSealVoteStoreInput, sharedDependencies = false): InternalSealVoteStore {
 	const {database: opened, incarnation, participant} = backend;
+	const settleAborted = async (transaction: IDBTransaction, completion: Promise<void>): Promise<void> => {
+		abort(transaction);
+		await completion.then(
+			() => undefined,
+			() => undefined
+		);
+	};
 
 	const advanceRetirementFloor = async (value: AdvanceSigningFrontierInput): Promise<AdvanceSigningFrontierResult> => {
 		if (!plainRecord(value)) return Object.freeze({ ok: false, reason: "MALFORMED_INPUT" });
@@ -357,26 +399,49 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			throw new Error("strict IndexedDB durability is unavailable");
 		}
 		const completion = transactionComplete(transaction);
-		const metaRow = await requestResult(transaction.objectStore(PHASE_5C_STORAGE_META_STORE).get("incarnation"));
+		const stateKey: [string, number, string] = [raw.objectId, raw.epoch, raw.signerId];
+		const key = voteKey({
+			epoch: raw.epoch,
+			objectId: raw.objectId,
+			phase: raw.phase,
+			round: raw.round,
+			signerId: raw.signerId,
+		});
+		const [metaResult, floorResult, refusalResult, stateResult, occupiedResult] = await Promise.allSettled([
+			requestResult(transaction.objectStore(PHASE_5C_STORAGE_META_STORE).get("incarnation")),
+			readSigningFrontier(transaction, raw as unknown as SigningFrontierScope, raw.expectedIncarnation),
+			signingMutationRefusal(transaction, raw.objectId, raw.epoch, raw.expectedIncarnation),
+			requestResult(transaction.objectStore(PHASE_5C_SIGNER_STATE_STORE).get(stateKey)),
+			requestResult(transaction.objectStore(PHASE_5C_VOTE_SLOTS_STORE).get(key)),
+		]);
+		if (metaResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw metaResult.reason;
+		}
+		const metaRow = metaResult.value;
 		if (!plainRecord(metaRow) || metaRow.value !== raw.expectedIncarnation) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
 		}
-
-		const retiredBeforeRound = await readSigningFrontier(
-			transaction,
-			raw as unknown as SigningFrontierScope,
-			raw.expectedIncarnation
-		);
-		const refusal = await signingMutationRefusal(transaction, raw.objectId, raw.epoch, raw.expectedIncarnation);
+		if (floorResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw floorResult.reason;
+		}
+		if (refusalResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw refusalResult.reason;
+		}
+		const retiredBeforeRound = floorResult.value;
+		const refusal = refusalResult.value;
 		if (refusal !== undefined || raw.round < retiredBeforeRound) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED", writes: 0 });
 		}
-		const stateKey: [string, number, string] = [raw.objectId, raw.epoch, raw.signerId];
-		const existingState = await requestResult(transaction.objectStore(PHASE_5C_SIGNER_STATE_STORE).get(stateKey));
+		if (stateResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw stateResult.reason;
+		}
+		const existingState = stateResult.value;
 		const currentRevision =
 			existingState === undefined ? 0 : plainRecord(existingState) ? existingState.revision : undefined;
 		if (
@@ -384,8 +449,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			currentRevision === Number.MAX_SAFE_INTEGER ||
 			currentRevision !== raw.expectedRevision
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
 		}
 		if (
@@ -396,8 +460,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				!safeNonnegative(existingState.enteredRound) ||
 				raw.round < existingState.enteredRound)
 		) {
-			abort(transaction);
-			await settleAbort(transaction);
+			await settleAborted(transaction, completion);
 			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
 		}
 		const existingLockedValue =
@@ -439,14 +502,11 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			await settleAbort(transaction);
 			return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
 		}
-		const key = voteKey({
-			epoch: raw.epoch,
-			objectId: raw.objectId,
-			phase: raw.phase,
-			round: raw.round,
-			signerId: raw.signerId,
-		});
-		const occupied = await requestResult(transaction.objectStore(PHASE_5C_VOTE_SLOTS_STORE).get(key));
+		if (occupiedResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw occupiedResult.reason;
+		}
+		const occupied = occupiedResult.value;
 		if (occupied !== undefined) {
 			const stored = plainRecord(occupied) ? copiedCarrier(occupied.carrier) : undefined;
 			if (stored === undefined) {
@@ -569,32 +629,50 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			throw new Error("strict IndexedDB durability is unavailable");
 		}
 		const completion = transactionComplete(transaction);
-		const metaRow = await requestResult(transaction.objectStore(PHASE_5C_STORAGE_META_STORE).get("incarnation"));
-		if (!plainRecord(metaRow) || metaRow.value !== raw.expectedIncarnation) {
-			abort(transaction);
-			await settleAbort(transaction);
-			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
-		}
-
-		const floor = await readSigningFrontier(
-			transaction,
-			raw as unknown as SigningFrontierScope,
-			raw.expectedIncarnation
-		);
-		const refusal = await signingMutationRefusal(
-			transaction,
-			raw.objectId as string,
-			raw.epoch as number,
-			raw.expectedIncarnation as string
-		);
-		if (refusal !== undefined || (raw.round as number) < floor) {
-			abort(transaction);
-			await settleAbort(transaction);
-			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
-		}
 		const stateStore = transaction.objectStore(PHASE_5C_SIGNER_STATE_STORE);
 		const stateKey: [string, number, string] = [raw.objectId, raw.epoch, raw.signerId];
-		const storedState = await requestResult(stateStore.get(stateKey));
+		const outboxStore = transaction.objectStore(PHASE_5C_VOTE_OUTBOX_STORE);
+		const outboxKey = voteKey(raw as unknown as PendingVoteRow);
+		const [metaResult, floorResult, refusalResult, stateResult, pendingResult] = await Promise.allSettled([
+			requestResult(transaction.objectStore(PHASE_5C_STORAGE_META_STORE).get("incarnation")),
+			readSigningFrontier(transaction, raw as unknown as SigningFrontierScope, raw.expectedIncarnation),
+			signingMutationRefusal(
+				transaction,
+				raw.objectId as string,
+				raw.epoch as number,
+				raw.expectedIncarnation as string
+			),
+			requestResult(stateStore.get(stateKey)),
+			requestResult(outboxStore.get(outboxKey)),
+		]);
+		if (metaResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw metaResult.reason;
+		}
+		const metaRow = metaResult.value;
+		if (!plainRecord(metaRow) || metaRow.value !== raw.expectedIncarnation) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
+		}
+		if (floorResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw floorResult.reason;
+		}
+		if (refusalResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw refusalResult.reason;
+		}
+		const floor = floorResult.value;
+		const refusal = refusalResult.value;
+		if (refusal !== undefined || (raw.round as number) < floor) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+		}
+		if (stateResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw stateResult.reason;
+		}
+		const storedState = stateResult.value;
 		if (
 			(storedState === undefined && raw.expectedRevision !== 0) ||
 			(storedState !== undefined &&
@@ -640,11 +718,13 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			// Same successful QC transaction, not a best-effort later dispatcher.
 			// An absent/unmatched carrier remains pending; duplicate QC retries may
 			// complete this exact receipt without changing the signer revision.
-			const outbox = transaction.objectStore(PHASE_5C_VOTE_OUTBOX_STORE);
-			const key = voteKey(raw as unknown as PendingVoteRow);
-			const pending = await requestResult(outbox.get(key));
+			if (pendingResult.status === "rejected") {
+				await settleAborted(transaction, completion);
+				throw pendingResult.reason;
+			}
+			const pending = pendingResult.value;
 			if (plainRecord(pending) && pending.dispatched === false && storedSealQcContainsVote(decoded, pending))
-				await requestResult(outbox.put({...pending, dispatched: true}));
+				await requestResult(outboxStore.put({...pending, dispatched: true}));
 			await completion;
 			return result;
 		};
@@ -1019,6 +1099,374 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 		return Object.freeze({ ok: true as const, revision });
 	};
 
+	const commitSoloSealBatch = async (raw: SoloSealBatchInput): Promise<SoloSealBatchResult> => {
+		if (
+			!plainRecord(raw) ||
+			raw.quorum !== 1 ||
+			!Array.isArray(raw.signers) ||
+			raw.signers.length !== 1 ||
+			raw.signers[0] !== raw.signerId ||
+			typeof raw.anchor !== "string" ||
+			typeof raw.objectId !== "string" ||
+			typeof raw.signerId !== "string" ||
+			typeof raw.expectedIncarnation !== "string" ||
+			typeof raw.proposalHash !== "string" ||
+			!safeNonnegative(raw.epoch) ||
+			!safeNonnegative(raw.round) ||
+			!safeNonnegative(raw.expectedRevision) ||
+			typeof raw.valueDigest !== "string" ||
+			!digestHex.test(raw.valueDigest) ||
+			typeof raw.prepareQcDigest !== "string" ||
+			!digestHex.test(raw.prepareQcDigest) ||
+			typeof raw.commitQcDigest !== "string" ||
+			!digestHex.test(raw.commitQcDigest)
+		) {
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
+		const prepareCarrier = copiedCarrier(raw.prepareVoteCarrier);
+		const commitCarrier = copiedCarrier(raw.commitVoteCarrier);
+		const evidence = copiedEvidenceRecord(raw.evidenceRecord);
+		if (prepareCarrier === undefined || commitCarrier === undefined || evidence === undefined) {
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
+		if (evidence.storageIncarnation !== incarnation || raw.expectedIncarnation !== incarnation) {
+			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
+		}
+		let prepareVoteDecoded: unknown, commitVoteDecoded: unknown, prepareQcDecoded: unknown, commitQcDecoded: unknown;
+		let exactPrepareQcBytes: Uint8Array, exactCommitQcBytes: Uint8Array;
+		try {
+			exactPrepareQcBytes = exactBytes(raw.prepareQcBytes);
+			exactCommitQcBytes = exactBytes(raw.commitQcBytes);
+			prepareVoteDecoded = decodeCanonical(prepareCarrier.exactCanonicalPreimageBytes);
+			commitVoteDecoded = decodeCanonical(commitCarrier.exactCanonicalPreimageBytes);
+			prepareQcDecoded = decodeCanonical(exactPrepareQcBytes);
+			commitQcDecoded = decodeCanonical(exactCommitQcBytes);
+		} catch {
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
+		const validVote = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
+			plainRecord(decoded) &&
+			decoded.kind === "drp-seal-vote" &&
+			decoded.objectId === raw.objectId &&
+			decoded.epoch === raw.epoch &&
+			decoded.phase === phase &&
+			decoded.round === raw.round &&
+			decoded.signerId === raw.signerId &&
+			decoded.proposalDigest === raw.valueDigest;
+		const validQc = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
+			plainRecord(decoded) &&
+			decoded.kind === "drp-seal-qc" &&
+			decoded.objectId === raw.objectId &&
+			decoded.epoch === raw.epoch &&
+			decoded.phase === phase &&
+			decoded.round === raw.round &&
+			decoded.proposalDigest === raw.valueDigest &&
+			decoded.proposalHash === raw.proposalHash;
+		if (
+			!validVote(prepareVoteDecoded, "prepare") ||
+			!validVote(commitVoteDecoded, "commit") ||
+			!validQc(prepareQcDecoded, "prepare") ||
+			!validQc(commitQcDecoded, "commit") ||
+			evidence.objectId !== raw.objectId ||
+			evidence.epoch !== raw.epoch ||
+			evidence.signerId !== raw.signerId ||
+			evidence.anchor !== raw.anchor ||
+			evidence.valueDigest !== raw.valueDigest
+		) {
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
+		const transaction = opened.transaction([...VOTE_TRANSACTION_STORES], "readwrite", { durability: "strict" });
+		if (transaction.durability !== "strict") {
+			abort(transaction);
+			await settleAbort(transaction);
+			throw new Error("strict IndexedDB durability is unavailable");
+		}
+		const completion = transactionComplete(transaction);
+		const stateStore = transaction.objectStore(PHASE_5C_SIGNER_STATE_STORE);
+		const slotsStore = transaction.objectStore(PHASE_5C_VOTE_SLOTS_STORE);
+		const outboxStore = transaction.objectStore(PHASE_5C_VOTE_OUTBOX_STORE);
+		const evidenceStore = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
+		const stateKey: [string, number, string] = [raw.objectId, raw.epoch, raw.signerId];
+		const prepareKey = voteKey({
+			epoch: raw.epoch,
+			objectId: raw.objectId,
+			phase: "prepare",
+			round: raw.round,
+			signerId: raw.signerId,
+		});
+		const commitKey = voteKey({
+			epoch: raw.epoch,
+			objectId: raw.objectId,
+			phase: "commit",
+			round: raw.round,
+			signerId: raw.signerId,
+		});
+		const [metaResult, floorResult, refusalResult, stateResult, prepareSlotResult, commitSlotResult, evidenceResult] =
+			await Promise.allSettled([
+				requestResult(transaction.objectStore(PHASE_5C_STORAGE_META_STORE).get("incarnation")),
+				readSigningFrontier(transaction, raw as unknown as SigningFrontierScope, raw.expectedIncarnation),
+				signingMutationRefusal(transaction, raw.objectId, raw.epoch, raw.expectedIncarnation),
+				requestResult(stateStore.get(stateKey)),
+				requestResult(slotsStore.get(prepareKey)),
+				requestResult(slotsStore.get(commitKey)),
+				requestResult(evidenceStore.get(stateKey)),
+			]);
+		if (metaResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw metaResult.reason;
+		}
+		if (!plainRecord(metaResult.value) || metaResult.value.value !== raw.expectedIncarnation) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
+		}
+		if (floorResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw floorResult.reason;
+		}
+		if (refusalResult.status === "rejected") {
+			await settleAborted(transaction, completion);
+			throw refusalResult.reason;
+		}
+		const retiredBeforeRound = floorResult.value;
+		const refusal = refusalResult.value;
+		const evRound = evidenceQcRound(evidence);
+		if (
+			refusal !== undefined ||
+			raw.round < retiredBeforeRound ||
+			(retiredBeforeRound > 0 && (evRound === undefined || evRound < retiredBeforeRound))
+		) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({
+				ok: false as const,
+				reason: refusal ?? (evRound === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
+				writes: 0,
+			});
+		}
+		if (
+			stateResult.status === "rejected" ||
+			prepareSlotResult.status === "rejected" ||
+			commitSlotResult.status === "rejected" ||
+			evidenceResult.status === "rejected"
+		) {
+			await settleAborted(transaction, completion);
+			const cause =
+				stateResult.status === "rejected"
+					? stateResult.reason
+					: prepareSlotResult.status === "rejected"
+						? prepareSlotResult.reason
+						: commitSlotResult.status === "rejected"
+							? commitSlotResult.reason
+							: (evidenceResult as PromiseRejectedResult).reason;
+			throw cause;
+		}
+		const existingState = stateResult.value;
+		const currentRevision =
+			existingState === undefined ? 0 : plainRecord(existingState) ? existingState.revision : undefined;
+		if (
+			!safeNonnegative(currentRevision) ||
+			currentRevision > Number.MAX_SAFE_INTEGER - 4 ||
+			currentRevision !== raw.expectedRevision ||
+			(existingState !== undefined &&
+				(!plainRecord(existingState) ||
+					existingState.anchor !== raw.anchor ||
+					existingState.epoch !== raw.epoch ||
+					!safeNonnegative(existingState.enteredRound) ||
+					raw.round < existingState.enteredRound))
+		) {
+			abort(transaction);
+			await settleAbort(transaction);
+			return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
+		}
+		const existingCommittedValue =
+			plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
+				? existingState.committedValueDigest
+				: null;
+		const existingLockedValue =
+			plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
+				? existingState.lockedValueDigest
+				: null;
+		if (existingCommittedValue !== null && existingCommittedValue !== raw.valueDigest) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "COMMITTED_VALUE_CONFLICT", writes: 0 });
+		}
+		if (existingLockedValue !== null && existingLockedValue !== raw.valueDigest) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
+		}
+		const existingFinal =
+			plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
+				? existingState.finalizedCommitQC
+				: null;
+		if (existingFinal !== null) {
+			abort(transaction);
+			await settleAbort(transaction);
+			return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
+		}
+		const existingHighestPrepare =
+			plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
+				? existingState.highestPrepareQC
+				: null;
+		if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
+			if (existingHighestPrepare.round > raw.round) {
+				abort(transaction);
+				await settleAbort(transaction);
+				return Object.freeze({ ok: false as const, reason: "QC_ROLLBACK", writes: 0 });
+			}
+			if (
+				existingHighestPrepare.round === raw.round &&
+				(existingHighestPrepare.valueDigest !== raw.valueDigest ||
+					(existingHighestPrepare.digest === raw.prepareQcDigest &&
+						compareBytes(exactBytes(existingHighestPrepare.exactCanonicalQcBytes), exactPrepareQcBytes) !== 0) ||
+					typeof existingHighestPrepare.digest !== "string")
+			) {
+				abort(transaction);
+				await settleAbort(transaction);
+				return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT", writes: 0 });
+			}
+		}
+		if (prepareSlotResult.value !== undefined || commitSlotResult.value !== undefined) {
+			abort(transaction);
+			await settleAbort(transaction);
+			return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT", writes: 0 });
+		}
+		const existingEvidence = copiedEvidenceRecord(evidenceResult.value);
+		if (
+			!(existingEvidence !== undefined && sameEvidenceRecord(existingEvidence, evidence)) &&
+			((raw.expectedEvidencePhase === null && existingEvidence !== undefined) ||
+				(raw.expectedEvidencePhase !== null && existingEvidence?.phase !== raw.expectedEvidencePhase) ||
+				(existingEvidence !== undefined &&
+					(existingEvidence.anchor !== evidence.anchor ||
+						existingEvidence.objectId !== evidence.objectId ||
+						existingEvidence.signerId !== evidence.signerId ||
+						compareBytes(existingEvidence.signerPublicKey, evidence.signerPublicKey) !== 0 ||
+						existingEvidence.storageIncarnation !== evidence.storageIncarnation ||
+						existingEvidence.valueDigest !== evidence.valueDigest ||
+						compareBytes(existingEvidence.exactCanonicalCutValueBytes, evidence.exactCanonicalCutValueBytes) !== 0)))
+		) {
+			abort(transaction);
+			await settleAbort(transaction);
+			return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT", writes: 0 });
+		}
+		const prepareOutboxRow: PendingVoteRow = {
+			carrier: prepareCarrier,
+			dispatched: false,
+			epoch: raw.epoch,
+			objectId: raw.objectId,
+			phase: "prepare",
+			round: raw.round,
+			signerId: raw.signerId,
+		};
+		const commitOutboxRow: PendingVoteRow = {
+			carrier: commitCarrier,
+			dispatched: false,
+			epoch: raw.epoch,
+			objectId: raw.objectId,
+			phase: "commit",
+			round: raw.round,
+			signerId: raw.signerId,
+		};
+		const prepareDispatched = storedSealQcContainsVote(prepareQcDecoded, prepareOutboxRow);
+		const commitDispatched = storedSealQcContainsVote(commitQcDecoded, commitOutboxRow);
+		const prepareExactQc = Object.freeze({
+			digest: raw.prepareQcDigest,
+			exactCanonicalQcBytes: Uint8Array.from(exactPrepareQcBytes),
+			phase: "prepare" as const,
+			proposalHash: raw.proposalHash,
+			round: raw.round,
+			valueDigest: raw.valueDigest,
+		});
+		const commitExactQc = Object.freeze({
+			digest: raw.commitQcDigest,
+			exactCanonicalQcBytes: Uint8Array.from(exactCommitQcBytes),
+			phase: "commit" as const,
+			proposalHash: raw.proposalHash,
+			round: raw.round,
+			valueDigest: raw.valueDigest,
+		});
+		const prepareAdvances =
+			existingHighestPrepare === null ||
+			!safeNonnegative(existingHighestPrepare.round) ||
+			existingHighestPrepare.round < raw.round ||
+			(existingHighestPrepare.round === raw.round &&
+				typeof existingHighestPrepare.digest === "string" &&
+				raw.prepareQcDigest < existingHighestPrepare.digest);
+		const selectedPrepareQc = prepareAdvances ? prepareExactQc : existingHighestPrepare;
+		const enteredRound = Math.max(
+			plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
+			raw.round
+		);
+		const finalRevision = currentRevision + (prepareAdvances ? 4 : 3);
+		const selectedPrepareQcBytes =
+			plainRecord(selectedPrepareQc) && selectedPrepareQc.exactCanonicalQcBytes instanceof Uint8Array
+				? selectedPrepareQc.exactCanonicalQcBytes
+				: exactPrepareQcBytes;
+		if (
+			(evidence.phase !== "commit-qc-committed" && evidence.phase !== "finalized") ||
+			(evidence.phase === "finalized" && evidence.exactCanonicalTrustStateRecordBytes === null) ||
+			evidence.revision !== finalRevision ||
+			evidence.exactCanonicalPrepareQcBytes === null ||
+			compareBytes(evidence.exactCanonicalPrepareQcBytes, selectedPrepareQcBytes) !== 0 ||
+			evidence.exactCanonicalCommitQcBytes === null ||
+			compareBytes(evidence.exactCanonicalCommitQcBytes, exactCommitQcBytes) !== 0
+		) {
+			await settleAborted(transaction, completion);
+			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+		}
+		const finalStateRow = {
+			retiredBeforeRound,
+			anchor: raw.anchor,
+			committedValueDigest: raw.valueDigest,
+			durableCommitQcCount:
+				(plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
+					? existingState.durableCommitQcCount
+					: 0) + 1,
+			durablePrepareQcCount:
+				(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
+					? existingState.durablePrepareQcCount
+					: 0) + (prepareAdvances ? 1 : 0),
+			enteredRound,
+			epoch: raw.epoch,
+			finalizedCommitQC: commitExactQc,
+			finalizedValueDigest: raw.valueDigest,
+			highestPrepareQC: selectedPrepareQc,
+			lockRound: raw.round,
+			lockedValueDigest: raw.valueDigest,
+			objectId: raw.objectId,
+			revision: finalRevision,
+			signerId: raw.signerId,
+		};
+		await Promise.all([
+			requestResult(
+				slotsStore.add({
+					carrier: prepareCarrier,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "prepare",
+					round: raw.round,
+					signerId: raw.signerId,
+				})
+			),
+			requestResult(
+				slotsStore.add({
+					carrier: commitCarrier,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "commit",
+					round: raw.round,
+					signerId: raw.signerId,
+				})
+			),
+			requestResult(outboxStore.add({ ...prepareOutboxRow, dispatched: prepareDispatched })),
+			requestResult(outboxStore.add({ ...commitOutboxRow, dispatched: commitDispatched })),
+			requestResult(stateStore.put(finalStateRow)),
+			requestResult(evidenceStore.put(copyCreatorCloseEvidenceRecord(evidence))),
+		]);
+		await completion;
+		input.onCommitted?.(copiedPendingRow({ ...prepareOutboxRow, dispatched: prepareDispatched }) as PendingVoteRow);
+		input.onCommitted?.(copiedPendingRow({ ...commitOutboxRow, dispatched: commitDispatched }) as PendingVoteRow);
+		return Object.freeze({ ok: true as const, revision: finalRevision, writes: 6 });
+	};
+
 	return Object.freeze({
 		advanceRetirementFloor,
 		acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) =>
@@ -1031,6 +1479,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 		commitQc,
 		commitRound,
 		commitRoundChange,
+		commitSoloSealBatch,
 		commitVote,
 		close: () => participant.close(),
 		incarnation,

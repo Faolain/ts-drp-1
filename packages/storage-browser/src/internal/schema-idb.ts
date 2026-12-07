@@ -214,11 +214,25 @@ function hasExactSchema(
 export function assertCurrentBrowserSchema(transaction: IDBTransaction): void {
 	const room = roomConnections.get(transaction.db);
 	if (room !== undefined) {
-		const exact =
-			transaction.db.version === ROOM_DATABASE_VERSION &&
-			(room === "all"
-				? exactRoomCatalog(transaction.db, transaction)
-				: exactRoomStores(transaction.db, ROOM_NAMESPACE_STORES[room], transaction));
+		let exact = false;
+		if (transaction.db.version === ROOM_DATABASE_VERSION) {
+			if (room === "all") {
+				if (transaction.objectStoreNames.length === ROOM_CATALOG.length) {
+					exact = exactRoomCatalog(transaction.db, transaction);
+				} else if (
+					transaction.db.objectStoreNames.length === ROOM_CATALOG.length &&
+					transaction.objectStoreNames.length > 0 &&
+					ROOM_CATALOG.every((expected) => transaction.db.objectStoreNames.contains(expected.name))
+				) {
+					const scopedStores = ROOM_CATALOG.filter((expected) => transaction.objectStoreNames.contains(expected.name));
+					exact =
+						scopedStores.length === transaction.objectStoreNames.length &&
+						exactRoomStores(transaction.db, scopedStores, transaction);
+				}
+			} else {
+				exact = exactRoomStores(transaction.db, ROOM_NAMESPACE_STORES[room], transaction);
+			}
+		}
 		if (!exact) throw new BrowserStorageSchemaError();
 		return;
 	}
@@ -589,6 +603,40 @@ export function roomReadyRecordBytes(
 
 // Keyed by the connection object; typed `object` so no raw IDB type is a receiver here.
 const roomConnections = new WeakMap<object, RoomNamespace | "all">();
+const roomDatabaseNames = new WeakMap<object, string>();
+
+/** Room database name registered for a room connection, if any. */
+export function roomConnectionDatabaseName(database: IDBDatabase): string | undefined {
+	return roomDatabaseNames.get(database);
+}
+
+/** Room namespace registered for a room connection, if any. */
+export function roomConnectionNamespace(database: IDBDatabase): RoomNamespace | "all" | undefined {
+	return roomConnections.get(database);
+}
+
+/**
+ * Physical store names covering the requested room namespaces (deduplicated).
+ * When all 5 namespaces are included, also includes `room:layout` so schema checks
+ * over an `"all"` room connection pass without opening per-owner transactions.
+ * @param namespaces - One or more room namespaces.
+ * @returns Deduplicated physical store names.
+ */
+export function roomNamespacesStoreNames(namespaces: readonly RoomNamespace[]): string[] {
+	const seen = new Set<string>();
+	const stores: string[] = [];
+	for (const namespace of namespaces) {
+		for (const store of ROOM_NAMESPACE_STORES[namespace]) {
+			if (seen.has(store.name)) continue;
+			seen.add(store.name);
+			stores.push(store.name);
+		}
+	}
+	if (namespaces.length === 5 && !seen.has(ROOM_LAYOUT_STORE)) {
+		stores.push(ROOM_LAYOUT_STORE);
+	}
+	return stores;
+}
 
 /**
  * Physical store name of an owner's logical store on this connection.
@@ -912,6 +960,7 @@ export async function openBrowserRoomOwnerConnection(
 		await done;
 		if (state !== "ready") throw new BrowserStorageSchemaError();
 		roomConnections.set(database, namespace);
+		roomDatabaseNames.set(database, databaseName);
 		return database;
 	} catch (error) {
 		database.close();
