@@ -30558,6 +30558,18 @@ export function readV3RetainedSummary(handle: V3PlaneHandle): V3RetainedSummary 
 }
 
 /**
+ * Reads the certified `archiveIndexRoot` digest bound into this live plane's authenticated epoch anchor.
+ * Observation only; grants no authority and performs zero storage I/O.
+ * @param handle - The active plane.
+ * @returns The 64-hex SHA-256 `archiveIndexRoot` digest, or undefined when the plane is inactive.
+ */
+export function readV3PlaneArchiveIndexRoot(handle: V3PlaneHandle): string | undefined {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !currentRegistration(registration)) return undefined;
+	return liveSnapshotMetadata(registration.payload)?.archiveIndexRoot;
+}
+
+/**
  * Whether this plane already holds every row the summarizing peer holds. False only when both planes
  * share an anchor and one of the peer's heads is not admitted here: the peer then has rows this plane
  * lacks, and is asked for them with this plane's own summary.
