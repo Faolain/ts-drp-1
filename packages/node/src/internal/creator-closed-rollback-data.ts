@@ -5424,11 +5424,16 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(input: Readonly<{
 		const applicationSources = creatorOrdinaryIssuanceApplicationSources(sourceFacts);
 		if (applicationSources === undefined) return undefined;
 		for (const source of applicationSources) {
-			const scanned = scanCanonicalFieldSlices(
-				source.exactCanonicalPayloadBytes,
-				SNAPSHOT_PAYLOAD_BASE_META_KEYS,
-				SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS
-			);
+			const scanned =
+				typeof scanCanonicalFieldSlices === "function" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_META_KEYS !== "undefined" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS !== "undefined"
+					? scanCanonicalFieldSlices(
+							source.exactCanonicalPayloadBytes,
+							SNAPSHOT_PAYLOAD_BASE_META_KEYS,
+							SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS
+						)
+					: undefined;
 			const appSlice = scanned?.slices.application;
 			if (
 				scanned !== undefined &&
@@ -17158,11 +17163,16 @@ export function readCreatorOrdinaryPreimageCapacityForSizing(
 ): Readonly<{ canonicalPreimageByteLength: number; canonicalEpochVertexByteLength: number;
 	canonicalAuthorByteLength: number }> | undefined {
 	try {
-		const scanned = scanCanonicalFieldSlices(
-			exactCanonicalUnsignedVertexBytes,
-			PREIMAGE_CAPACITY_META_KEYS,
-			PREIMAGE_CAPACITY_OP_SLICE_KEYS
-		);
+		const scanned =
+			typeof scanCanonicalFieldSlices === "function" &&
+			typeof PREIMAGE_CAPACITY_META_KEYS !== "undefined" &&
+			typeof PREIMAGE_CAPACITY_OP_SLICE_KEYS !== "undefined"
+				? scanCanonicalFieldSlices(
+						exactCanonicalUnsignedVertexBytes,
+						PREIMAGE_CAPACITY_META_KEYS,
+						PREIMAGE_CAPACITY_OP_SLICE_KEYS
+					)
+				: undefined;
 		const opSlice = scanned?.slices.operation;
 		if (
 			scanned !== undefined &&

@@ -4926,8 +4926,9 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 				exactCanonicalEpochVertexBytes: encodeCanonical({anchor: unsigned.anchor, dependencies: unsigned.dependencies,
 					epoch: unsigned.epoch, hash: digest, kind: "drp-vertex", objectId: unsigned.objectId, operation}),
 				exactCanonicalOperationBytes:
-					getCanonicalEncodedFragmentBytes(operation, APPLICATION_BATCH_LIMITS) ??
-					encodeCanonical(operation, APPLICATION_BATCH_LIMITS), digest,
+					(typeof getCanonicalEncodedFragmentBytes === "function"
+						? getCanonicalEncodedFragmentBytes(operation, APPLICATION_BATCH_LIMITS)
+						: undefined) ?? encodeCanonical(operation, APPLICATION_BATCH_LIMITS), digest,
 				author: candidate.scope.author, authorSequence: candidate.sequence, logicalTime: unsigned.logicalTime,
 				dependencies: ObjectFreeze([...unsigned.dependencies] as string[]), operationCount: batch?.length ?? 1,
 				...(typeof action === "string" ? {action} : {}), control}),

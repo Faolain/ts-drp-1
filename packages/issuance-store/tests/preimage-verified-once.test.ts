@@ -25,6 +25,16 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 		},
 	};
 });
+vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
+	const original = await importOriginal<typeof import("@ts-drp/canonical/exact")>();
+	return {
+		...original,
+		scanCanonicalFields: (...args: Parameters<typeof original.scanCanonicalFields>) => {
+			work.decode++;
+			return original.scanCanonicalFields(...args);
+		},
+	};
+});
 function decodes(operation: () => void): number {
 	work.decode = 0;
 	operation();
