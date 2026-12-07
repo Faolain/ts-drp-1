@@ -24,6 +24,7 @@ export const env: ArenaEnvConfig = {
 	allowInsecureFixture: import.meta.env.VITE_ALLOW_INSECURE_FIXTURE,
 	bootstrapPeers: import.meta.env.VITE_BOOTSTRAP_PEERS ?? "",
 	discoveryInterval: getNumberFromEnv(import.meta.env.VITE_DISCOVERY_INTERVAL, 0),
+	enablePrometheusMetrics: false,
 	membershipInvite: import.meta.env.VITE_MEMBERSHIP_INVITE,
 	mode: import.meta.env.MODE,
 	networkMode: import.meta.env.VITE_NETWORK_MODE,

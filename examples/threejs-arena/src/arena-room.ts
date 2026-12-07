@@ -298,7 +298,7 @@ export function createArenaRoom(
 	};
 
 	const snapshot = (): ArenaSnapshot => {
-		const liveEpoch = room !== undefined ? room.authority().epoch : currentEpoch;
+		const liveEpoch = room?.authority()?.epoch ?? currentEpoch;
 		if (liveEpoch > currentEpoch) {
 			currentEpoch = liveEpoch;
 		}
@@ -491,11 +491,11 @@ export function createArenaRoom(
 			headToClose = undefined;
 			room = opened;
 			role = isCreator ? "creator" : "member";
-			currentEpoch = opened.authority().epoch;
+			currentEpoch = opened.authority()?.epoch ?? 0;
 			policy.bind(opened);
 			delivery.bind(opened);
 			ephemeralManager.openEphemeralChannel(opened);
-			stopRoomAdopted = opened.onAdopted((adopted) => {
+			stopRoomAdopted = opened.onAdopted?.((adopted) => {
 				recordEpochTransition(adopted.epoch);
 			});
 
@@ -600,11 +600,11 @@ export function createArenaRoom(
 			const run = (async (): Promise<Readonly<{ readonly epoch: number; readonly rolloverMs: number }>> => {
 				const start = performance.now();
 				await rollover?.settled();
-				const beforeEpoch = selected.authority().epoch;
+				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
 				await selected.sealEpoch();
 				const offer = await selected.exportCreatorSuccessor();
 				await selected.adoptCreatorSuccessor();
-				const nextEpoch = selected.authority().epoch;
+				const nextEpoch = selected.authority()?.epoch ?? beforeEpoch + 1;
 				if (nextEpoch > beforeEpoch) {
 					recordEpochTransition(nextEpoch);
 				}
