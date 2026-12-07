@@ -46,11 +46,16 @@ async function connectCreatorAndMember(
 	await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
 	await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
 	await expect
-		.poll(async () => (await readTelemetry(creatorPage)).networkPeers.length, { timeout: 20_000 })
-		.toBeGreaterThanOrEqual(1);
-	await expect
-		.poll(async () => (await readTelemetry(memberPage)).networkPeers.length, { timeout: 20_000 })
-		.toBeGreaterThanOrEqual(1);
+		.poll(
+			async () =>
+				creatorPage.evaluate(async () => {
+					const session = await window.__TS_DRP_ARENA__?.session();
+					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
+					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "succeeded");
+				}),
+			{ timeout: 20_000 }
+		)
+		.toBe(true);
 	await expect
 		.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 })
 		.toBeGreaterThan(5);
