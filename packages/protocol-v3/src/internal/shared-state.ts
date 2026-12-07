@@ -106,8 +106,10 @@ function keyBytes(key: string): Uint8Array {
 	const bytes = new Uint8Array(header.length + utf8.byteLength);
 	bytes.set(header, 0);
 	bytes.set(utf8, header.length);
-	if (KEY_BYTES.size >= KEY_BYTES_LIMIT) KEY_BYTES.clear();
-	KEY_BYTES.set(key, bytes);
+	if (key.charCodeAt(0) !== 0xfeff) {
+		if (KEY_BYTES.size >= KEY_BYTES_LIMIT) KEY_BYTES.clear();
+		KEY_BYTES.set(key, bytes);
+	}
 	return bytes;
 }
 
@@ -559,12 +561,7 @@ interface DetachedCloneCounters {
 	usedFallback: boolean;
 }
 
-function clonePlainCanonicalValue(
-	value: unknown,
-	depth: number,
-	state: DetachedCloneCounters,
-	fallbackClone: (input: unknown) => unknown
-): unknown {
+function clonePlainCanonicalValue(value: unknown, depth: number, state: DetachedCloneCounters): unknown {
 	if (depth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
 	if (value === null || value === true || value === false) {
 		state.bytes += 1;
@@ -601,7 +598,7 @@ function clonePlainCanonicalValue(
 	if (state.active.has(value)) throw new SharedStateRefusal("cyclic values are outside the canonical domain");
 	if (Array.isArray(value) || !isPlainContainerKind(value)) {
 		state.usedFallback = true;
-		return fallbackClone(value);
+		return value;
 	}
 	const prototype: unknown = Object.getPrototypeOf(value);
 	if (prototype !== Object.prototype && prototype !== null) {
@@ -649,7 +646,14 @@ function clonePlainCanonicalValue(
 		for (const entry of entries) {
 			state.bytes += entry.bytes.byteLength;
 			state.items += 1;
-			copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state, fallbackClone);
+			if (state.usedFallback) {
+				if (entry.value !== null && typeof entry.value === "object" && state.active.has(entry.value)) {
+					throw new SharedStateRefusal("cyclic values are outside the canonical domain");
+				}
+				copy[entry.key] = entry.value;
+			} else {
+				copy[entry.key] = clonePlainCanonicalValue(entry.value, childDepth, state);
+			}
 		}
 		return copy;
 	} finally {
@@ -659,9 +663,9 @@ function clonePlainCanonicalValue(
 
 /**
  * Produces a fresh, mutable, detached canonical clone of a reducer output in a single observable pass
- * (never traversing caller objects twice). Plain primitive/object outputs avoid binary encode+decode;
- * any array, non-plain canonical leaf (`Uint8Array`), or leading `U+FEFF` string is cloned once via
- * `fallbackClone` and validated on the detached copy.
+ * (never traversing caller objects twice and never running more than one canonical round-trip). Plain
+ * primitive/object outputs avoid binary encode+decode; any array, non-plain canonical leaf (`Uint8Array`),
+ * or leading `U+FEFF` string/key defers remaining traversal to a single top-level `fallbackClone(cloned)`.
  * @param value - Candidate reducer output.
  * @param fallbackClone - Canonical `deepCloneCanonical` fallback for non-plain/array/BOM leaves or limit validation.
  * @returns Detached canonical output value.
@@ -675,7 +679,7 @@ export function clonePlainCanonicalOutput(value: unknown, fallbackClone: (input:
 	const state: DetachedCloneCounters = { active, bytes: 0, items: 0, usedFallback: false };
 	let cloned: unknown;
 	try {
-		cloned = clonePlainCanonicalValue(value, 0, state, fallbackClone);
+		cloned = clonePlainCanonicalValue(value, 0, state);
 	} finally {
 		if (borrowed) active.clear();
 	}
