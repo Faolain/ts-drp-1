@@ -457,6 +457,22 @@ export function createV3SnapshotTransferOwner(
 		let reservedKeys: readonly string[] = [];
 		let sessionReserved = false;
 		let claim: RecoveredV3LiveAuthorityClaim | undefined;
+		let activeBatchStream:
+			| {
+					readonly peerId: string;
+					readonly stream: SnapshotChunkProtocolStream;
+					readonly remaining: SnapshotChunkDescriptor[];
+			  }
+			| undefined;
+		const closeActiveBatchStream = async (abortReason?: unknown): Promise<void> => {
+			const current = activeBatchStream;
+			activeBatchStream = undefined;
+			if (current === undefined) return;
+			if (abortReason !== undefined) {
+				current.stream.abort(abortReason instanceof Error ? abortReason : undefined);
+			}
+			await current.stream.close().catch(() => undefined);
+		};
 		try {
 			throwIfAborted(total.controller.signal);
 			const candidates = selectAuthorizedPeers(peers, connectedPeers(), authorization);
@@ -491,22 +507,6 @@ export function createV3SnapshotTransferOwner(
 			let exactReceivedBytes = 0;
 			const missingBefore = await quarantine.missingIndices({ signal: total.controller.signal });
 			const pendingMissing = new Set<number>(missingBefore);
-			let activeBatchStream:
-				| {
-						readonly peerId: string;
-						readonly stream: SnapshotChunkProtocolStream;
-						readonly remaining: SnapshotChunkDescriptor[];
-				  }
-				| undefined;
-			const closeActiveBatchStream = async (abortReason?: unknown): Promise<void> => {
-				const current = activeBatchStream;
-				activeBatchStream = undefined;
-				if (current === undefined) return;
-				if (abortReason !== undefined) {
-					current.stream.abort(abortReason instanceof Error ? abortReason : undefined);
-				}
-				await current.stream.close().catch(() => undefined);
-			};
 			let singleChunkPayload: Uint8Array | undefined;
 			const ensureManifest = async (peerId: string): Promise<void> => {
 				if (validatedPeers.has(peerId)) return;
