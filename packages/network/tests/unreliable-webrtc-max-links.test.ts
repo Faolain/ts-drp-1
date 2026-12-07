@@ -165,7 +165,10 @@ class FakeSignalingBus {
 	#nextConnectionId = 1;
 
 	createPort(peerId: string): AuthenticatedWebRtcSignalingPort {
-		const endpoint = { connections: [] as AuthenticatedWebRtcConnection[], handler: undefined };
+		const endpoint: {
+			readonly connections: AuthenticatedWebRtcConnection[];
+			handler?: ((connection: AuthenticatedWebRtcConnection, request: Uint8Array) => Promise<Uint8Array>) | undefined;
+		} = { connections: [] };
 		this.#endpoints.set(peerId, endpoint);
 		return Object.freeze({
 			connections: (): readonly AuthenticatedWebRtcConnection[] => [...endpoint.connections],
