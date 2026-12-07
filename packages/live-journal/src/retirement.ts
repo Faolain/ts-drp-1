@@ -1166,18 +1166,6 @@ function encodeNativeImagePart(value: unknown, limits: Partial<CanonicalLimits>)
 		throw error;
 	}
 }
-function nativeImagePartWidth(value: unknown, limits: Partial<CanonicalLimits>): number {
-	try {
-		return canonicalWidth(value, limits);
-	} catch (error) {
-		if (
-			error instanceof CanonicalEncodingError &&
-			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
-		)
-			throw new TypeError("retirement-fenced", { cause: error });
-		throw error;
-	}
-}
 function nativeScopeEncoding(row: unknown): unknown {
 	if (
 		typeof row !== "object" ||
@@ -1388,11 +1376,22 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
  * @returns Its bounded canonical encoded byte length.
  */
 export function journalRetirementRowCharge(row: unknown): number {
-	return nativeImagePartWidth(nativeScopeEncoding(row), {
+	const limits = {
 		maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 		maxItems: 128,
 		maxDepth: 16,
-	});
+	};
+	if (typeof canonicalWidth !== "function") return encodeNativeImagePart(nativeScopeEncoding(row), limits).byteLength;
+	try {
+		return canonicalWidth(nativeScopeEncoding(row), limits);
+	} catch (error) {
+		if (
+			error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+		)
+			throw new TypeError("retirement-fenced", { cause: error });
+		throw error;
+	}
 }
 /**
  * Encodes one original native row and its actual address under the existing image ceiling.
@@ -1537,9 +1536,22 @@ function futureWidths(
 	};
 	// Preserve the original validation order: ALL canonical frames, then ALL
 	// standalone row charges, then the RAW image (scopes before rows).
+	const partWidth = (value: unknown, limits: Partial<CanonicalLimits>): number => {
+		if (typeof canonicalWidth !== "function") return encodeNativeImagePart(value, limits).byteLength;
+		try {
+			return canonicalWidth(value, limits);
+		} catch (error) {
+			if (
+				error instanceof CanonicalEncodingError &&
+				(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+			)
+				throw new TypeError("retirement-fenced", { cause: error });
+			throw error;
+		}
+	};
 	const canonicalRowBytes = frames.map((f, index) => {
 		const value = measured(f);
-		value.canonical ??= nativeImagePartWidth([f.table, f.key, f.table === "scopes" ? nativeScopeEncoding(f.row) : f.row], {
+		value.canonical ??= partWidth([f.table, f.key, f.table === "scopes" ? nativeScopeEncoding(f.row) : f.row], {
 			maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 			maxItems: 144,
 			maxDepth: 17,
@@ -1565,7 +1577,7 @@ function futureWidths(
 			1 + varUintWidth(scopes.length) + 1 + varUintWidth(rows.length);
 		for (const frame of [...scopes, ...rows]) {
 			const value = measured(frame);
-			value.raw ??= nativeImagePartWidth(frame.row, {
+			value.raw ??= partWidth(frame.row, {
 				maxBytes: limit, maxItems: 1 + frames.length * 128, maxDepth: 14,
 			});
 			rawImageBytes += value.raw;
@@ -1574,7 +1586,7 @@ function futureWidths(
 			throw new TypeError("retirement-fenced", { cause: new CanonicalEncodingError("canonical value exceeds byte limit") });
 	} else {
 		// Keep the ORIGINAL complete PRE image serialization and all its bounds.
-		rawImageBytes = nativeImagePartWidth(
+		rawImageBytes = partWidth(
 			{ scopes: scopes.map((f) => f.row), rows: rows.map((f) => f.row) },
 			{
 				maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
@@ -2097,7 +2109,23 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 	const recordWidth = (known: Readonly<Record<string, unknown>>, unknown: Readonly<Record<string, number>>): number => {
 		const knownKeys = Object.keys(known), unknownKeys = Object.keys(unknown);
 		if (unknownKeys.some(key => knownKeys.includes(key))) throw new TypeError("malformed-input");
-		let width = nativeImagePartWidth(known, { maxBytes: limit, maxItems: 128, maxDepth: 14 }) -
+		const knownLimits = { maxBytes: limit, maxItems: 128, maxDepth: 14 };
+		let knownWidth: number;
+		if (typeof canonicalWidth !== "function") {
+			knownWidth = encodeNativeImagePart(known, knownLimits).byteLength;
+		} else {
+			try {
+				knownWidth = canonicalWidth(known, knownLimits);
+			} catch (error) {
+				if (
+					error instanceof CanonicalEncodingError &&
+					(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+				)
+					throw new TypeError("retirement-fenced", { cause: error });
+				throw error;
+			}
+		}
+		let width = knownWidth -
 			varUintWidth(knownKeys.length) + varUintWidth(knownKeys.length + unknownKeys.length);
 		for (const key of unknownKeys) {
 			const length = unknown[key];
