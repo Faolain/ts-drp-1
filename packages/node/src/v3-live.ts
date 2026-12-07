@@ -18730,7 +18730,7 @@ function detachedCanonicalOperation(
 			custody?.chargeBytes(fragment.bytes.byteLength);
 			return fragment.value as Readonly<Record<string, unknown>>;
 		}
-		const cloned = decodeCanonical(fragment.bytes);
+		const cloned = Object.hasOwn(fragment, "decoded") ? fragment.decoded : decodeCanonical(fragment.bytes);
 		if (!isObject(cloned) || ArrayIsArray(cloned) || ObjectGetPrototypeOf(cloned) !== null) return undefined;
 		custody?.chargeBytes(fragment.bytes.byteLength);
 		return ObjectFreeze({ ...(cloned as Record<string, unknown>) });

@@ -2879,7 +2879,7 @@ function captureRoomOperation(
 			byteCharge: fragment.bytes.byteLength,
 		});
 	}
-	const decoded = decodeCanonical(fragment.bytes);
+	const decoded = Object.hasOwn(fragment, "decoded") ? fragment.decoded : decodeCanonical(fragment.bytes);
 	if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return undefined;
 	return Object.freeze({
 		operation: Object.freeze({ ...(decoded as Record<string, unknown>) }),

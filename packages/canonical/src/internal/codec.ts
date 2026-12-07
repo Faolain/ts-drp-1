@@ -2351,6 +2351,7 @@ export interface CanonicalEncodedFragment<T = unknown> {
 	readonly maxDepth: number;
 	readonly maxCollectionItems: number;
 	readonly maxStringBytes: number;
+	readonly decoded?: unknown;
 }
 
 export interface EncodeCanonicalFragmentOptions {
@@ -2373,6 +2374,7 @@ export function encodeCanonicalFragment<T>(
 	const bytes = encodeCanonical(value, limits);
 	let target: unknown = value;
 	let stats: Readonly<{ maxDepth: number; maxCollectionItems: number; maxStringBytes: number }> | undefined;
+	let detachedDecoded: { readonly value: unknown } | undefined;
 	if (value !== null && typeof value === "object") {
 		const existing = CANONICAL_FRAGMENTS.get(value);
 		if (
@@ -2398,6 +2400,9 @@ export function encodeCanonicalFragment<T>(
 		} catch {
 			decoded = undefined;
 		}
+		if (decoded !== undefined && bytes.byteLength <= DEFAULT_LIMITS.maxBytes) {
+			detachedDecoded = { value: decoded.value };
+		}
 		if (decoded !== undefined && decoded.exact && decoded.value !== null && typeof decoded.value === "object") {
 			let candidate: object = decoded.value;
 			if (
@@ -2422,6 +2427,7 @@ export function encodeCanonicalFragment<T>(
 		maxDepth: stats?.maxDepth ?? 0,
 		maxCollectionItems: stats?.maxCollectionItems ?? 0,
 		maxStringBytes: stats?.maxStringBytes ?? 0,
+		...(detachedDecoded !== undefined ? { decoded: detachedDecoded.value } : {}),
 	});
 }
 
