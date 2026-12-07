@@ -283,8 +283,10 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		expect(typeof openAtomic).toBe("function");
 		// Mutating caller-owned input after invoking openAndCommitSmallSnapshot cannot affect reopen.
 		const mutableDecl = {
+			chunks: fixture.declaration.chunks.map((chunk) => ({ ...chunk })),
 			exactCanonicalManifestBytes: new Uint8Array(fixture.declaration.exactCanonicalManifestBytes),
 			scope: { ...fixture.declaration.scope },
+			totalBytes: fixture.declaration.totalBytes,
 		};
 		const commitPromise = openAtomic(mutableDecl, fixture.chunks);
 		mutableDecl.exactCanonicalManifestBytes.fill(0);

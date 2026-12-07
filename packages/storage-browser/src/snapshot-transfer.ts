@@ -3303,8 +3303,10 @@ function createSnapshotStoreOver(
 			}).then(async (reference) => {
 				const scope = await openScope(
 					{
+						chunks: declaration.chunks.map((chunk) => ({ ...chunk })),
 						exactCanonicalManifestBytes: new Uint8Array(declaration.exactCanonicalManifestBytes),
 						scope: { ...declaration.scope },
+						totalBytes: declaration.totalBytes,
 					},
 					options
 				);
