@@ -6,7 +6,7 @@ import type { InclusionProof } from "./types.js";
 
 const DIGEST_RE = /^[0-9a-f]{64}$/u;
 const INDEX_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
-const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
+const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
 
 /** Domain separation tag for Phase 7b-r Ed25519-signed availability receipts. */
 export const ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN = "ts-drp/archive-availability-receipt/v1" as const;

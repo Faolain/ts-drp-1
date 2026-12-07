@@ -8,7 +8,7 @@ const DIGEST_RE = /^[0-9a-f]{64}$/u;
 const DEK_BYTES = 32;
 const IV_BYTES = 12;
 const ENVELOPE_LIMITS = Object.freeze({ maxBytes: 16 * 1024 * 1024, maxDepth: 8, maxItems: 64 });
-const ENTRY_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
+const ENTRY_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
 const KEYRING_EXPORT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, maxDepth: 8, maxItems: 100_000 });
 
 export const ARCHIVE_SEGMENT_ENVELOPE_DOMAIN = "ts-drp/archive-segment-envelope/v1" as const;
