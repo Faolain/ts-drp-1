@@ -456,4 +456,45 @@ describe("native node:crypto SHA-256 parity vs @noble/hashes/sha2", () => {
 			expect(Object.getPrototypeOf(actual)).toBe(Uint8Array.prototype);
 		}
 	});
+
+	it("preserves encoder per-collection maxItems semantics in encodeCanonicalFragment", () => {
+		// Encoder limits individual collections (1 key fits maxItems: 1), while decoder counts cumulative items (3 > 1).
+		const expectedBytes = encodeCanonical({ a: 1 }, { maxItems: 1 });
+		const fragment = encodeCanonicalFragment({ a: 1 }, { maxItems: 1 });
+		expect(fragment.bytes).toEqual(expectedBytes);
+		expect(encodeCanonical(fragment.value, { maxItems: 1 })).toEqual(expectedBytes);
+	});
+
+	it("isolates decodeCanonical, decodeCanonicalExactness, and scanners from caller-overridden Uint8Array methods", () => {
+		const raw = encodeCanonical({ kind: "drp-vertex", payload: Uint8Array.of(1, 2, 3, 4), epoch: 7 });
+		let customSliceCalls = 0;
+		let customSubarrayCalls = 0;
+		const poisoned = new Uint8Array(raw);
+		Object.defineProperty(poisoned, "slice", {
+			value: () => {
+				customSliceCalls++;
+				return Uint8Array.of(99, 99, 99, 99);
+			},
+		});
+		Object.defineProperty(poisoned, "subarray", {
+			value: () => {
+				customSubarrayCalls++;
+				return Uint8Array.of(88, 88, 88, 88);
+			},
+		});
+
+		const decoded = decodeCanonical(poisoned) as Record<string, unknown>;
+		expect(decoded.payload).toEqual(Uint8Array.of(1, 2, 3, 4));
+		const exact = decodeCanonicalExactness(poisoned);
+		expect(exact.exact).toBe(true);
+		expect((exact.value as Record<string, unknown>).payload).toEqual(Uint8Array.of(1, 2, 3, 4));
+		const scanned = scanCanonicalFields(poisoned, ["kind", "payload"]);
+		expect(scanned?.kind).toBe("drp-vertex");
+		expect(scanned?.payload).toEqual(Uint8Array.of(1, 2, 3, 4));
+		const sliced = scanCanonicalFieldSlices(poisoned, ["kind"], ["payload"]);
+		expect(sliced?.fields.kind).toBe("drp-vertex");
+		expect(sliced?.slices.payload?.bytes).toEqual(encodeCanonical(Uint8Array.of(1, 2, 3, 4)));
+		expect(customSliceCalls).toBe(0);
+		expect(customSubarrayCalls).toBe(0);
+	});
 });

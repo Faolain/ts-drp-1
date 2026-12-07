@@ -2191,7 +2191,21 @@ function retainedCloseSignedCurrentAdmission(authenticated: AuthenticatedRecover
 	// Bind the SAME accepted owner's existing private byte buffer, not a later
 	// equal-looking effect/graph. Every outward delivery of these bytes copies.
 	const applicationEffect = identity?.applicationEffect;
-	const derivativeEffect = applicationEffect?.vertex === authenticated.vertex ? applicationEffect : undefined;
+	let derivativeEffect: CloseVertexIdentity["applicationEffect"];
+	if (applicationEffect?.vertex === authenticated.vertex) {
+		if (typeof decodeCanonicalExactness === "function") {
+			const decoded = decodeCanonicalExactness(applicationEffect.exactCanonicalEpochVertexBytes);
+			if (
+				decoded.exact
+					? canonicalValuesEqual(decoded.value, owned.vertex)
+					: sameBytes(applicationEffect.exactCanonicalEpochVertexBytes, encodeCanonical(owned.vertex))
+			) {
+				derivativeEffect = applicationEffect;
+			}
+		} else if (sameBytes(applicationEffect.exactCanonicalEpochVertexBytes, encodeCanonical(owned.vertex))) {
+			derivativeEffect = applicationEffect;
+		}
+	}
 	// The fact owns detached verifier inputs, not a proof/book/native child. Its
 	// retention is bounded by the existing epoch bytes/vertices and closeAuthors
 	// lifecycle. Snapshot/reclamation copies deliberately omit this matcher.
@@ -3868,11 +3882,16 @@ function advanceCreatorOrdinaryPreparedAdmission(registration: V3PlaneRegistrati
 	if (!creatorOrdinaryPreparedVerticesCurrent(registration, previous.vertices))
 		throw new TypeError("ordinary accepted prefix was changed");
 	const vertex = captureCreatorOrdinaryPreparedVertex(registration, row.digest);
-	const vertexBytes =
-		vertex.identity?.applicationEffect?.vertex === vertex.vertex
-			? vertex.identity.applicationEffect.exactCanonicalEpochVertexBytes
-			: encodeCanonical(vertex.vertex);
-	if (vertex.identity === undefined || vertex.identity.sourceAuthorized || !sameBytes(vertexBytes, row.exactCanonicalVertexBytes))
+	let matchesVertex: boolean;
+	if (typeof decodeCanonicalExactness === "function" && typeof canonicalValuesEqual === "function") {
+		const decoded = decodeCanonicalExactness(row.exactCanonicalVertexBytes);
+		matchesVertex = decoded.exact
+			? canonicalValuesEqual(vertex.vertex, decoded.value)
+			: sameBytes(encodeCanonical(vertex.vertex), row.exactCanonicalVertexBytes);
+	} else {
+		matchesVertex = sameBytes(encodeCanonical(vertex.vertex), row.exactCanonicalVertexBytes);
+	}
+	if (vertex.identity === undefined || vertex.identity.sourceAuthorized || !matchesVertex)
 		throw new TypeError("ordinary accepted derivative differs");
 	const captured = ObjectFreeze({...row, exactCanonicalPreimageBytes: new Uint8ArrayConstructor(row.exactCanonicalPreimageBytes),
 		detachedSignature: new Uint8ArrayConstructor(row.detachedSignature),
@@ -9445,7 +9464,7 @@ async function authenticateV3Ingress(
 		// admission work in a foreground host turn (never inheriting an ambient
 		// background lane), then recheck the original live owner.
 		await yieldToHost("foreground");
-		closeIngressDecodeScope = openCanonicalDecodeScope();
+		closeIngressDecodeScope = typeof openCanonicalDecodeScope === "function" ? openCanonicalDecodeScope() : undefined;
 		if (traced !== undefined) {
 			traced.yielded = moveTraceOpen();
 			tracedIngressRefusal = undefined;
@@ -9502,8 +9521,11 @@ async function authenticateV3Ingress(
 		}
 		if (ed25519NeedsAsyncWebCryptoPrewarm() && signature.byteLength === 64) {
 			try {
-				const scanned = scanCanonicalFields(receivedCanonicalPreimageBytes, ["author"], { earlyExit: true });
-				const author = scanned === undefined ? undefined : Reflect.get(scanned, "author");
+				const scanned =
+					typeof scanCanonicalFields === "function"
+						? scanCanonicalFields(receivedCanonicalPreimageBytes, ["author"], { earlyExit: true })
+						: decodeCanonical(receivedCanonicalPreimageBytes);
+				const author = isObject(scanned) ? Reflect.get(scanned, "author") : undefined;
 				const resolved = typeof author === "string" ? resolveV3AuthorizedAuthor(registration.authorization, author) : undefined;
 				if (resolved !== undefined) {
 					await prewarmEd25519Verify(signature, preimageDigestBytes, resolved.bytes);

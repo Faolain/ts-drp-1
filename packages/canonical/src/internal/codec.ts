@@ -2064,6 +2064,25 @@ function decodeInternal(reader: Reader, depth: number): unknown {
 	}
 }
 
+const intrinsicUint8Array = Uint8Array;
+const intrinsicUint8ArraySlice = Uint8Array.prototype.slice;
+const intrinsicUint8ArraySubarray = Uint8Array.prototype.subarray;
+
+function intrinsicDecoderBytes(input: Uint8Array): Uint8Array {
+	if (
+		plainMemoView(input) &&
+		Object.getOwnPropertyDescriptor(input, "slice") === undefined &&
+		Object.getOwnPropertyDescriptor(input, "subarray") === undefined &&
+		Object.getOwnPropertyDescriptor(input, "constructor") === undefined &&
+		intrinsicUint8Array.prototype.slice === intrinsicUint8ArraySlice &&
+		intrinsicUint8Array.prototype.subarray === intrinsicUint8ArraySubarray &&
+		intrinsicUint8Array.prototype.constructor === intrinsicUint8Array
+	) {
+		return input;
+	}
+	return new intrinsicUint8Array(input);
+}
+
 /**
  * Decodes and validates one frozen canonical value.
  * @param input - Canonical bytes.
@@ -2076,7 +2095,7 @@ export function decodeCanonical(input: Uint8Array, limits?: Partial<CanonicalLim
 		if (parsed !== undefined) return parsed.value;
 	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
-	const bytes = plainMemoView(input) ? input : new Uint8Array(input);
+	const bytes = intrinsicDecoderBytes(input);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
@@ -2364,8 +2383,17 @@ export function encodeCanonicalFragment<T>(
 			});
 		}
 		// Only brand when exact round-trip holds (never brand BOM-stripped or non-exact decodes!).
-		const decoded = decodeCanonicalExactness(bytes, limits);
-		if (decoded.exact && decoded.value !== null && typeof decoded.value === "object") {
+		// Optional enrollment must never reject valid encoder inputs when decoder cumulative item
+		// limits are stricter than encoder per-collection item limits (e.g. `{ a: 1 }` with maxItems: 1).
+		let decoded: CanonicalExactDecoding | undefined;
+		try {
+			decoded = decodeCanonicalExactness(bytes, {
+				maxBytes: Math.max(DEFAULT_LIMITS.maxBytes, bytes.byteLength),
+			});
+		} catch {
+			decoded = undefined;
+		}
+		if (decoded !== undefined && decoded.exact && decoded.value !== null && typeof decoded.value === "object") {
 			let candidate: object = decoded.value;
 			if (
 				options?.plainPrototype === true &&
@@ -2432,7 +2460,7 @@ export function decodeCanonicalExactness(
 		if (parsed !== undefined) return parsed;
 	}
 	if (callObserver !== undefined) callObserver("decode", input.byteLength, input);
-	const bytes = plainMemoView(input) ? input : new Uint8Array(input);
+	const bytes = intrinsicDecoderBytes(input);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
@@ -2655,7 +2683,7 @@ export function scanCanonicalFields(
 	wantedKeys: readonly string[],
 	options?: CanonicalFieldScanOptions
 ): Record<string, unknown> | undefined {
-	const bytes = plainMemoView(input) ? input : new Uint8Array(input);
+	const bytes = intrinsicDecoderBytes(input);
 	const configured = resolveLimits(options?.limits);
 	const earlyExit = options?.earlyExit === true;
 	if (bytes.byteLength > configured.maxBytes) {
@@ -2780,7 +2808,7 @@ export function scanCanonicalFieldSlices(
 	slices: Record<string, Readonly<{ bytes: Uint8Array; items: number; maxDepth: number; exact: boolean }>>;
 	exact: boolean;
 }> | undefined {
-	const bytes = plainMemoView(input) ? input : new Uint8Array(input);
+	const bytes = intrinsicDecoderBytes(input);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
