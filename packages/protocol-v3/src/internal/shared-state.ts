@@ -147,6 +147,8 @@ interface Adoption {
 	copied: number;
 }
 
+const reusedActiveSet = new Set<object>();
+
 function adoptValue(
 	value: unknown,
 	depth: number,
@@ -187,10 +189,61 @@ function adoptValue(
 				items = 1 + length,
 				height = 0,
 				minId = Infinity;
+			const childDepth = depth + 1;
 			for (let index = 0; index < length; index++) {
-				if (!Object.hasOwn(value, index))
+				const item = value[index];
+				if (item === undefined && !Object.hasOwn(value, index)) {
 					throw new SharedStateRefusal("sparse arrays are outside the canonical domain");
-				const child = adoptValue(value[index], depth + 1, state, copy, index);
+				}
+				// Inline primitive fast path (eliminates recursive call + 2 wrapper objects per number/string/bool/null).
+				if (typeof item === "number") {
+					if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+					if (!Number.isFinite(item)) throw new SharedStateRefusal("NaN and Infinity are outside the canonical domain");
+					const normalized = item === 0 ? 0 : item;
+					copy[index] = normalized;
+					if (!Number.isInteger(normalized)) {
+						bytes += 9;
+					} else {
+						if (!Number.isSafeInteger(normalized))
+							throw new SharedStateRefusal("integer must be within JavaScript's safe range");
+						const zigZag = normalized >= 0 ? normalized * 2 : -normalized * 2 - 1;
+						bytes += 1 + varUintWidth(zigZag);
+					}
+					items += 1;
+					if (height === 0) height = 1;
+					continue;
+				}
+				if (typeof item === "string") {
+					if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+					copy[index] = item;
+					bytes += stringBytes(item);
+					items += 1;
+					if (height === 0) height = 1;
+					continue;
+				}
+				if (item === null || item === true || item === false) {
+					if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+					copy[index] = item;
+					bytes += 1;
+					items += 1;
+					if (height === 0) height = 1;
+					continue;
+				}
+				if (item !== null && typeof item === "object") {
+					const knownChild = adopted.get(item);
+					if (knownChild !== undefined) {
+						if (childDepth + knownChild.height > MAX_DEPTH)
+							throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+						state.kept.push({ parent: copy, key: index, node: item, metrics: knownChild });
+						copy[index] = item;
+						bytes += knownChild.bytes;
+						items += knownChild.items;
+						if (knownChild.height + 1 > height) height = knownChild.height + 1;
+						if (knownChild.minId > 0 && knownChild.minId < minId) minId = knownChild.minId;
+						continue;
+					}
+				}
+				const child = adoptValue(item, childDepth, state, copy, index);
 				copy[index] = child.value;
 				bytes += child.metrics.bytes;
 				items += child.metrics.items;
@@ -215,20 +268,71 @@ function adoptValue(
 			if (!Object.hasOwn(descriptor, "value")) {
 				throw new SharedStateRefusal(`accessor property ${ownKey} is outside the canonical domain`);
 			}
-			if (ownKey.charCodeAt(0) === 0xfeff) throw new NotStable();
-			utf8Length(ownKey);
-			entries.push({ key: ownKey, bytes: keyBytes(ownKey), value: descriptor.value as unknown });
+			let cachedBytes = KEY_BYTES.get(ownKey);
+			if (cachedBytes === undefined) {
+				if (ownKey.charCodeAt(0) === 0xfeff) throw new NotStable();
+				utf8Length(ownKey);
+				cachedBytes = keyBytes(ownKey);
+			}
+			entries.push({ key: ownKey, bytes: cachedBytes, value: descriptor.value as unknown });
 		}
 		if (entries.length > 1) {
-			entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
+			if (entries.length <= 8) {
+				for (let i = 1; i < entries.length; i += 1) {
+					const cur = entries[i] as { key: string; bytes: Uint8Array; value: unknown };
+					let j = i - 1;
+					while (j >= 0 && compareKeyBytes((entries[j] as { bytes: Uint8Array }).bytes, cur.bytes) > 0) {
+						entries[j + 1] = entries[j] as { key: string; bytes: Uint8Array; value: unknown };
+						j -= 1;
+					}
+					entries[j + 1] = cur;
+				}
+			} else {
+				entries.sort((left, right) => compareKeyBytes(left.bytes, right.bytes));
+			}
 		}
 		const copy = Object.create(null) as Record<string, unknown>;
 		let bytes = 1 + varUintWidth(entries.length),
 			items = 1 + 2 * entries.length,
 			height = 0,
 			minId = Infinity;
+		const childDepth = depth + 1;
 		for (const entry of entries) {
-			const child = adoptValue(entry.value, depth + 1, state, copy, entry.key);
+			const val = entry.value;
+			if (typeof val === "number") {
+				if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+				if (!Number.isFinite(val)) throw new SharedStateRefusal("NaN and Infinity are outside the canonical domain");
+				const normalized = val === 0 ? 0 : val;
+				copy[entry.key] = normalized;
+				if (!Number.isInteger(normalized)) {
+					bytes += entry.bytes.byteLength + 9;
+				} else {
+					if (!Number.isSafeInteger(normalized))
+						throw new SharedStateRefusal("integer must be within JavaScript's safe range");
+					const zigZag = normalized >= 0 ? normalized * 2 : -normalized * 2 - 1;
+					bytes += entry.bytes.byteLength + 1 + varUintWidth(zigZag);
+				}
+				items += 2;
+				if (height === 0) height = 1;
+				continue;
+			}
+			if (typeof val === "string") {
+				if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+				copy[entry.key] = val;
+				bytes += entry.bytes.byteLength + stringBytes(val);
+				items += 2;
+				if (height === 0) height = 1;
+				continue;
+			}
+			if (val === null || val === true || val === false) {
+				if (childDepth > MAX_DEPTH) throw new SharedStateRefusal("canonical value exceeds maximum nesting depth");
+				copy[entry.key] = val;
+				bytes += entry.bytes.byteLength + 1;
+				items += 2;
+				if (height === 0) height = 1;
+				continue;
+			}
+			const child = adoptValue(val, childDepth, state, copy, entry.key);
 			copy[entry.key] = child.value;
 			bytes += entry.bytes.byteLength + child.metrics.bytes;
 			items += 1 + child.metrics.items;
@@ -245,7 +349,7 @@ function adoptValue(
 }
 
 function brand<T extends object>(node: T, metrics: Metrics, state: Adoption): T {
-	adopted.set(node, Object.freeze(metrics));
+	adopted.set(node, metrics);
 	state.created.push(node);
 	state.copied++;
 	return node;
@@ -321,17 +425,33 @@ function separateKept(state: Adoption): void {
 	const kept = state.kept;
 	const count = kept.length;
 	if (count < 2) return;
-	// Fast path for the common small-sibling case (e.g. persistent chunked lanes): every branded node has a strictly
-	// unique monotonic `id` and every strict descendant `t` of `n` satisfies `n.minId <= t.id < n.id && t.height < n.height`.
-	// When no two kept nodes share an id and no kept node's `[minId, id)` interval encloses another of smaller height,
-	// all kept nodes are already disjoint siblings — skip all Set/array allocations and sorting.
-	if (count <= 48) {
+	// Fast path 1 (O(K), zero allocations): every branded node has a strictly unique monotonic `id`, and every strict
+	// descendant `t` of `n` lies in `[n.minId, n.id)`. If consecutive kept intervals are strictly ascending
+	// (`prev.id < curr.minId`), with an optional final earlier-branded sibling (`last.id < first.minId`, e.g. genesis
+	// `capacity` visited after `lanes` in canonical key order), all kept nodes are provably disjoint siblings.
+	let prevId = 0;
+	const firstMinId = (kept[0] as Occurrence).metrics.minId;
+	let monotone = true;
+	for (let i = 0; i < count; i += 1) {
+		const m = (kept[i] as Occurrence).metrics;
+		if (i === count - 1 && m.id < firstMinId) break;
+		if (m.minId <= prevId) {
+			monotone = false;
+			break;
+		}
+		prevId = m.id;
+	}
+	if (monotone) return;
+	// Fast path 2 (zero allocations for small out-of-order sibling sets, e.g. recreated chunks): exact pairwise
+	// distinct-id and non-enclosing interval check.
+	if (count <= 64) {
 		let conflict = false;
 		for (let i = 0; i < count; i += 1) {
 			const mi = (kept[i] as Occurrence).metrics;
 			const idi = mi.id;
 			const minIdi = mi.minId;
 			const hi = mi.height;
+			const isLeafI = minIdi === idi;
 			for (let j = i + 1; j < count; j += 1) {
 				const mj = (kept[j] as Occurrence).metrics;
 				const idj = mj.id;
@@ -339,9 +459,10 @@ function separateKept(state: Adoption): void {
 					conflict = true;
 					break;
 				}
+				if (isLeafI && mj.minId === idj) continue;
 				if (
-					(idj < idi && idj >= minIdi && mj.height < hi) ||
-					(idi < idj && idi >= mj.minId && hi < mj.height)
+					(!isLeafI && idj < idi && idj >= minIdi && mj.height < hi) ||
+					(mj.minId < idj && idi < idj && idi >= mj.minId && hi < mj.height)
 				) {
 					conflict = true;
 					break;
@@ -411,20 +532,24 @@ function separateKept(state: Adoption): void {
  *   starts with U+FEFF (not stable under the codec): the caller then takes the clone path's steps for it.
  */
 export function adoptSharedState(value: unknown): { readonly state: unknown; readonly copied: number } | undefined {
-	const state: Adoption = { active: new Set(), created: [], kept: [], copied: 0 };
+	const borrowed = reusedActiveSet.size === 0;
+	const active = borrowed ? reusedActiveSet : new Set<object>();
+	const state: Adoption = { active, created: [], kept: [], copied: 0 };
 	let result: { value: unknown; metrics: Metrics };
 	try {
 		result = adoptValue(value, 0, state, undefined, 0);
 	} catch (error) {
+		if (borrowed) active.clear();
 		if (!(error instanceof NotStable)) throw error;
 		// Nothing was frozen; the copies made so far are dropped. Their brands are unreachable from any held state.
 		return undefined;
 	}
+	if (borrowed) active.clear();
 	if (result.metrics.bytes > MAX_BYTES) throw new SharedStateRefusal("canonical value exceeds byte limit");
 	if (result.metrics.items > MAX_ITEMS) throw new SharedStateRefusal("canonical value exceeds item limit");
 	separateKept(state);
 	for (const node of state.created) Object.freeze(node);
-	return Object.freeze({ state: result.value, copied: state.copied });
+	return { state: result.value, copied: state.copied };
 }
 
 /**

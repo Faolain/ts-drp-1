@@ -982,7 +982,7 @@ export function createEphemeralChannel(
 				counters.authorityMismatch += 1;
 				return;
 			}
-			observeAuthority(authority);
+			if (authority !== installedAuthority) observeAuthority(authority);
 			const now = monotonicNow();
 			const author = v3Port.authorForPeer(sender);
 			if (author === undefined || !v3Port.isCurrentWriter(author)) {
@@ -1312,9 +1312,7 @@ export function createEphemeralChannel(
 					counters.overLimit += 1;
 					return Promise.resolve(false);
 				}
-			}
-			if (!localSequencedKeys.has(key)) {
-				if (localSequencedKeys.size >= maxSequencedKeys) {
+				if (!localSequencedKeys.has(key) && localSequencedKeys.size >= maxSequencedKeys) {
 					counters.overLimit += 1;
 					return Promise.resolve(false);
 				}
@@ -1331,7 +1329,7 @@ export function createEphemeralChannel(
 		} else {
 			const authority = authoritySnapshot(v3Port.currentAuthority(), installedAuthority);
 			if (authority === undefined) return Promise.resolve(false);
-			observeAuthority(authority);
+			if (authority !== installedAuthority) observeAuthority(authority);
 			// Claim the preceding context only while still a writer under the current one, and only
 			// when the larger frame fits; otherwise send the single-context frame.
 			const useAdjacent =
@@ -1365,12 +1363,10 @@ export function createEphemeralChannel(
 			counters.overLimit += 1;
 			return Promise.resolve(false);
 		}
-		if (deliveryClass === "unreliable-sequenced" && key !== null) {
+		if (deliveryClass === "unreliable-sequenced" && key !== null && cachedLocalKey === undefined) {
 			localSequencedKeys.add(key);
-			if (cachedLocalKey === undefined) {
-				cachedLocalKey = { allCoalesceKey: `A:${key}`, bytes: encodedKey };
-				localKeyBytes.set(key, cachedLocalKey);
-			}
+			cachedLocalKey = { allCoalesceKey: `A:${key}`, bytes: encodedKey };
+			localKeyBytes.set(key, cachedLocalKey);
 		}
 		const enqueueReliable = (): Promise<boolean> =>
 			new Promise((resolve) => {

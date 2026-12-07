@@ -626,6 +626,8 @@ interface LaneProof {
 	readonly minSeq: number;
 	readonly maxSeq: number;
 	readonly rowCount: number;
+	readonly indexRawBytes: number;
+	readonly indexItems: number;
 	readonly rawBytes: number;
 	readonly items: number;
 }
@@ -639,11 +641,14 @@ function bucketWireBytes(bucket: readonly number[]): number {
 	for (const hash of bucket) bytes += intWireBytes(hash);
 	return bytes;
 }
-function laneWireOverhead(charge: number, chunkCount: number, index: readonly (readonly number[])[]): number {
-	// Lane array header (2) + author string (66) + charge int + rows array header + index array header (2) + 8 buckets.
-	let bytes = 2 + 66 + intWireBytes(charge) + (1 + varintBytes(chunkCount)) + 2;
+function laneIndexWireBytes(index: readonly (readonly number[])[]): number {
+	let bytes = 2;
 	for (const bucket of index) bytes += bucketWireBytes(bucket);
 	return bytes;
+}
+function laneWireOverhead(charge: number, chunkCount: number, indexRawBytes: number): number {
+	// Lane array header (2) + author string (66) + charge int + rows array header + index wire bytes.
+	return 2 + 66 + intWireBytes(charge) + (1 + varintBytes(chunkCount)) + indexRawBytes;
 }
 function laneIndexItems(index: readonly (readonly number[])[]): number {
 	let items = 1 + BUCKET_COUNT;
@@ -655,12 +660,17 @@ function sameLaneRow(raw: unknown, known: ShippingChatLaneRow): boolean {
 	return raw[0] === known[0] && Object.is(raw[1], known[1]) && raw[2] === known[2] && Object.is(raw[3], known[3]);
 }
 function sameChunkRows(raw: unknown, known: ShippingChatLaneChunk): boolean {
-	if (
-		!Array.isArray(raw) ||
-		raw.length !== known.length ||
-		Object.getPrototypeOf(raw) !== Array.prototype ||
-		Reflect.ownKeys(raw).length !== raw.length + 1
-	)
+	if (!Array.isArray(raw) || raw.length !== known.length) return false;
+	// O(1) quick reject on first/last row sequence before calling Reflect.ownKeys.
+	const first = raw[0];
+	const knownFirst = known[0];
+	if (!Array.isArray(first) || knownFirst === undefined || first[3] !== knownFirst[3]) return false;
+	if (raw.length > 1) {
+		const last = raw[raw.length - 1];
+		const knownLast = known[known.length - 1];
+		if (!Array.isArray(last) || knownLast === undefined || last[3] !== knownLast[3]) return false;
+	}
+	if (Object.getPrototypeOf(raw) !== Array.prototype || Reflect.ownKeys(raw).length !== raw.length + 1)
 		return false;
 	for (let index = 0; index < known.length; index += 1) {
 		if (!sameLaneRow(raw[index], known[index] as ShippingChatLaneRow)) return false;
@@ -713,7 +723,7 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 	const row: ShippingChatLaneRow = reuseRaw
 		? (raw as ShippingChatLaneRow)
 		: Object.freeze([id, displayTimeMs, text, rowSeq] as const);
-	const proof: LaneRowProof = Object.freeze({ row, charge, hash: hashId(id), rawBytes });
+	const proof: LaneRowProof = { row, charge, hash: hashId(id), rawBytes };
 	if (!reuseRaw && raw !== null && typeof raw === "object" && Object.isFrozen(raw)) laneRowProofs.set(raw, proof);
 	laneRowProofs.set(row, proof);
 	return proof;
@@ -814,16 +824,16 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 				: Object.freeze(chunkRows);
 			if (chunk !== rawChunk) allChunksReused = false;
 			const chunkItems = 1 + chunk.length * 10;
-			const chunkProof: LaneChunkProof = Object.freeze({
+			const chunkProof: LaneChunkProof = {
 				chunk,
 				charge: chunkCharge,
 				minSeq: (chunk[0] as ShippingChatLaneRow)[3],
 				maxSeq: (chunk[chunk.length - 1] as ShippingChatLaneRow)[3],
 				count: chunk.length,
-				hashes: Object.freeze(chunkHashes),
+				hashes: chunkHashes,
 				rawBytes: chunkBytes,
 				items: chunkItems,
-			});
+			};
 			if (chunk !== rawChunk && Object.isFrozen(rawChunk)) laneChunkProofs.set(rawChunk as object, chunkProof);
 			laneChunkProofs.set(chunk, chunkProof);
 			chunks.push(chunk);
@@ -863,16 +873,20 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			allChunksReused && allBucketsReused && trustedFrozen && Object.isFrozen(rawLane) && !Object.is(fields[1], -0)
 				? (rawLane as ShippingChatLane)
 				: Object.freeze([author, laneCharge, frozenChunks, index] as const);
-		const laneProof: LaneProof = Object.freeze({
+		const indexRawBytes = laneIndexWireBytes(index);
+		const indexItems = laneIndexItems(index);
+		const laneProof: LaneProof = {
 			lane,
 			author,
 			charge: laneCharge,
 			minSeq: laneMinSeq,
 			maxSeq: laneMaxSeq,
 			rowCount: laneRowCount,
-			rawBytes: laneWireOverhead(laneCharge, frozenChunks.length, index) + laneChunksBytes,
-			items: 1 + 4 + 2 + laneChunksItems + laneIndexItems(index),
-		});
+			indexRawBytes,
+			indexItems,
+			rawBytes: laneWireOverhead(laneCharge, frozenChunks.length, indexRawBytes) + laneChunksBytes,
+			items: 1 + 4 + 2 + laneChunksItems + indexItems,
+		};
 		if (lane !== rawLane && Object.isFrozen(rawLane)) laneProofs.set(rawLane as object, laneProof);
 		laneProofs.set(lane, laneProof);
 		lanes.push(lane);
@@ -1184,7 +1198,8 @@ function continueSharedCaptureWire(
 	const rawLanes = trustedFrozen && Array.isArray(state.lanes) ? (state.lanes as readonly unknown[]) : dense(state.lanes);
 	const canReuseLanes = trustedFrozen && Object.isFrozen(rawLanes);
 	let lanes: ShippingChatLane[] | undefined = canReuseLanes ? undefined : [];
-	const freshSeqs: number[] = [];
+	let freshSeq0 = -1;
+	let freshSeqs: number[] | undefined;
 	let previousAuthor = "";
 	let totalCharge = 0;
 	let totalRawBytes = emptySharesBytes(capacity) + varintBytes(rawLanes.length);
@@ -1243,7 +1258,9 @@ function continueSharedCaptureWire(
 		const useBitmask = priorChunks.length <= 30;
 		let matchedPriorMask = 0;
 		const matchedPrior = useBitmask ? undefined : new Uint8Array(priorChunks.length);
-		const freshIds: { readonly id: string; readonly hash: number }[] = [];
+		let freshId0: string | undefined;
+		let freshHash0 = 0;
+		let freshIds: { readonly id: string; readonly hash: number }[] | undefined;
 		let prevChunkLen = CHUNK_MAX;
 		let prevSeq = 0;
 		let laneCharge = 0;
@@ -1337,11 +1354,17 @@ function continueSharedCaptureWire(
 				const rawRow = chunkEntries[ri];
 				let rp = rawRow !== null && typeof rawRow === "object" ? laneRowProofs.get(rawRow) : undefined;
 				let isFresh = false;
-				if (rp === undefined && priorLane !== undefined && pScan < priorChunks.length) {
+				if (
+					rp === undefined &&
+					priorLane !== undefined &&
+					pScan < priorChunks.length &&
+					!(Array.isArray(rawRow) && typeof rawRow[3] === "number" && rawRow[3] >= prior.seq)
+				) {
 					// Check nearby unmatched prior chunk (rollover + append/remove on the same chunk).
 					const nearby = priorChunks[pScan] as ShippingChatLaneChunk;
+					const rawRowSeq = Array.isArray(rawRow) ? rawRow[3] : undefined;
 					for (const knownRow of nearby) {
-						if (sameLaneRow(rawRow, knownRow)) {
+						if (knownRow[3] === rawRowSeq && sameLaneRow(rawRow, knownRow)) {
 							const knownProof = laneRowProofs.get(knownRow);
 							if (knownProof !== undefined) {
 								rp = knownProof;
@@ -1361,8 +1384,19 @@ function continueSharedCaptureWire(
 				if (row[3] <= prevSeq || row[3] >= stateSeq) return full();
 				if (isFresh) {
 					if (row[3] < prior.seq) return full();
-					freshSeqs.push(row[3]);
-					freshIds.push({ id: row[0], hash: rp.hash });
+					if (freshSeq0 < 0) {
+						freshSeq0 = row[3];
+					} else {
+						if (freshSeqs === undefined) freshSeqs = [freshSeq0, row[3]];
+						else freshSeqs.push(row[3]);
+					}
+					if (freshId0 === undefined) {
+						freshId0 = row[0];
+						freshHash0 = rp.hash;
+					} else {
+						if (freshIds === undefined) freshIds = [{ id: freshId0, hash: freshHash0 }, { id: row[0], hash: rp.hash }];
+						else freshIds.push({ id: row[0], hash: rp.hash });
+					}
 				}
 				prevSeq = row[3];
 				if (laneMinSeq === 0) laneMinSeq = row[3];
@@ -1382,16 +1416,16 @@ function continueSharedCaptureWire(
 			const chunk: ShippingChatLaneChunk =
 				chunkRows === undefined ? (rawChunk as ShippingChatLaneChunk) : Object.freeze(chunkRows);
 			const chunkItems = 1 + chunk.length * 10;
-			const newChunkProof: LaneChunkProof = Object.freeze({
+			const newChunkProof: LaneChunkProof = {
 				chunk,
 				charge: chunkCharge,
 				minSeq: (chunk[0] as ShippingChatLaneRow)[3],
 				maxSeq: (chunk[chunk.length - 1] as ShippingChatLaneRow)[3],
 				count: chunk.length,
-				hashes: Object.freeze(chunkHashes),
+				hashes: chunkHashes,
 				rawBytes: chunkBytes,
 				items: chunkItems,
-			});
+			};
 			if (chunk !== rawChunk && rawChunk !== null && typeof rawChunk === "object" && Object.isFrozen(rawChunk))
 				laneChunkProofs.set(rawChunk, newChunkProof);
 			laneChunkProofs.set(chunk, newChunkProof);
@@ -1416,6 +1450,8 @@ function continueSharedCaptureWire(
 
 		// Verify hash index incrementally against priorLane's index and changed chunks.
 		let frozenIndex: readonly (readonly number[])[];
+		let indexRawBytes = -1;
+		let indexItems = -1;
 		if (priorLane === undefined) {
 			const bucketLists: number[][] = Array.from({ length: BUCKET_COUNT }, () => []);
 			for (const cp of addedChunks) {
@@ -1546,6 +1582,11 @@ function continueSharedCaptureWire(
 			if (fastDiff) {
 				const addSlot = singleAdd >= 0 ? singleAdd & 7 : -1;
 				const remSlot = singleRemove >= 0 ? singleRemove & 7 : -1;
+				const priorLaneProof = laneProofs.get(priorLane);
+				if (priorLaneProof !== undefined) {
+					indexRawBytes = priorLaneProof.indexRawBytes;
+					indexItems = priorLaneProof.indexItems;
+				}
 				for (let slot = 0; slot < BUCKET_COUNT; slot += 1) {
 					const priorBucket = priorLane[3][slot] as readonly number[];
 					const rawSlot = rawIndex[slot];
@@ -1563,6 +1604,10 @@ function continueSharedCaptureWire(
 						if (!verifyBucketSingleAdd(priorBucket, rawBucket, singleAdd)) {
 							throw new TypeError("Chat shares lane index differs");
 						}
+						if (indexRawBytes >= 0) {
+							indexRawBytes += intWireBytes(singleAdd) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
+							indexItems += 2;
+						}
 						chosen =
 							trustedFrozen && Object.isFrozen(rawBucket)
 								? (rawBucket as readonly number[])
@@ -1571,6 +1616,10 @@ function continueSharedCaptureWire(
 						const rawBucket = trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
 						if (!verifyBucketSingleRemove(priorBucket, rawBucket, singleRemove)) {
 							throw new TypeError("Chat shares lane index differs");
+						}
+						if (indexRawBytes >= 0) {
+							indexRawBytes += -intWireBytes(singleRemove) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
+							indexItems -= 2;
 						}
 						chosen =
 							trustedFrozen && Object.isFrozen(rawBucket)
@@ -1586,6 +1635,9 @@ function continueSharedCaptureWire(
 						for (let pos = 0; pos < expected.length; pos += 1) {
 							if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
 								throw new TypeError("Chat shares lane index differs");
+						}
+						if (indexRawBytes >= 0) {
+							indexRawBytes += intWireBytes(singleAdd) - intWireBytes(singleRemove);
 						}
 						chosen =
 							trustedFrozen && Object.isFrozen(rawBucket)
@@ -1655,16 +1707,31 @@ function continueSharedCaptureWire(
 		}
 
 		// Verify identity uniqueness for every fresh row via its verified hash bucket count (O(1) unless 32-bit collision).
-		for (const item of freshIds) {
-			const count = countHashInBucket(frozenIndex[item.hash & 7] as readonly number[], item.hash);
-			if (count > 1) {
-				let matches = 0;
-				for (const chunk of frozenChunks) {
-					for (const row of chunk) {
-						if (row[0] === item.id) matches += 1;
+		if (freshId0 !== undefined) {
+			if (freshIds === undefined) {
+				const count = countHashInBucket(frozenIndex[freshHash0 & 7] as readonly number[], freshHash0);
+				if (count > 1) {
+					let matches = 0;
+					for (const chunk of frozenChunks) {
+						for (const row of chunk) {
+							if (row[0] === freshId0) matches += 1;
+						}
+					}
+					if (matches !== 1) throw new TypeError("Chat shares identities repeat");
+				}
+			} else {
+				for (const item of freshIds) {
+					const count = countHashInBucket(frozenIndex[item.hash & 7] as readonly number[], item.hash);
+					if (count > 1) {
+						let matches = 0;
+						for (const chunk of frozenChunks) {
+							for (const row of chunk) {
+								if (row[0] === item.id) matches += 1;
+							}
+						}
+						if (matches !== 1) throw new TypeError("Chat shares identities repeat");
 					}
 				}
-				if (matches !== 1) throw new TypeError("Chat shares identities repeat");
 			}
 		}
 
@@ -1676,18 +1743,22 @@ function continueSharedCaptureWire(
 		const lane: ShippingChatLane = reuseLane
 			? (rawLane as ShippingChatLane)
 			: Object.freeze([author, laneCharge, frozenChunks, frozenIndex] as const);
-		const laneRawBytes = laneWireOverhead(laneCharge, frozenChunks.length, frozenIndex) + laneChunksBytes;
-		const laneItems = 1 + 4 + 2 + laneChunksItems + laneIndexItems(frozenIndex);
-		const newLaneProof: LaneProof = Object.freeze({
+		if (indexRawBytes < 0) indexRawBytes = laneIndexWireBytes(frozenIndex);
+		if (indexItems < 0) indexItems = laneIndexItems(frozenIndex);
+		const laneRawBytes = laneWireOverhead(laneCharge, frozenChunks.length, indexRawBytes) + laneChunksBytes;
+		const laneItems = 1 + 4 + 2 + laneChunksItems + indexItems;
+		const newLaneProof: LaneProof = {
 			lane,
 			author,
 			charge: laneCharge,
 			minSeq: laneMinSeq,
 			maxSeq: laneMaxSeq,
 			rowCount: laneRowCount,
+			indexRawBytes,
+			indexItems,
 			rawBytes: laneRawBytes,
 			items: laneItems,
-		});
+		};
 		if (!reuseLane && rawLane !== null && typeof rawLane === "object" && Object.isFrozen(rawLane))
 			laneProofs.set(rawLane, newLaneProof);
 		laneProofs.set(lane, newLaneProof);
@@ -1705,7 +1776,7 @@ function continueSharedCaptureWire(
 		}
 	}
 
-	if (freshSeqs.length > 1) {
+	if (freshSeqs !== undefined) {
 		for (let i = 0; i < freshSeqs.length; i += 1) {
 			for (let j = i + 1; j < freshSeqs.length; j += 1) {
 				if (freshSeqs[i] === freshSeqs[j]) throw new TypeError("Chat shares sequence repeats");
@@ -1723,13 +1794,20 @@ function continueSharedCaptureWire(
 			? (rawCharges as Readonly<{ total: number }>)
 			: Object.freeze({ total: totalCharge });
 
-	const result: ShippingChatSharesV6Wire = Object.freeze({
-		version: 6 as const,
-		capacity,
-		charges: frozenCharges,
-		lanes: frozenLanes,
-		seq: stateSeq,
-	});
+	const result: ShippingChatSharesV6Wire =
+		trustedFrozen &&
+		Object.isFrozen(value) &&
+		state.capacity === capacity &&
+		frozenCharges === rawCharges &&
+		frozenLanes === rawLanes
+			? (value as ShippingChatSharesV6Wire)
+			: Object.freeze({
+					version: 6 as const,
+					capacity,
+					charges: frozenCharges,
+					lanes: frozenLanes,
+					seq: stateSeq,
+				});
 	if (debugFull()) {
 		const expected = full();
 		if (!canonicalValuesEqual(expected, result, LIMITS))
@@ -2634,6 +2712,7 @@ export async function createShippingChatSharesApplication(
 		version === 6 ? restoreV6Wire(bytes) : restoreShippingChatSharesState(bytes, 5);
 	const genesis = restoreWire(genesisBytes);
 	const projectionWireStates = new WeakMap<ShippingChatProjection, ShippingChatSharesV6Wire>();
+	const EMPTY_LIST: readonly string[] = Object.freeze([]);
 	const projectionOfV6 = (wire: ShippingChatSharesV6Wire, epoch: number): ShippingChatProjection => {
 		let merged: readonly ShippingChatMessage[] | undefined;
 		const projection: Record<string, unknown> = {
@@ -2641,8 +2720,8 @@ export async function createShippingChatSharesApplication(
 			charges: wire.charges,
 			lanes: wire.lanes,
 			seq: wire.seq,
-			transportPeerAuthors: Object.freeze([]),
-			writerAuthors: Object.freeze([]),
+			transportPeerAuthors: EMPTY_LIST,
+			writerAuthors: EMPTY_LIST,
 			epoch,
 		};
 		Object.defineProperty(projection, "messages", {
@@ -2661,8 +2740,8 @@ export async function createShippingChatSharesApplication(
 		Object.freeze({
 			messages: window.messages,
 			capacity: window.capacity,
-			transportPeerAuthors: Object.freeze([]),
-			writerAuthors: Object.freeze([]),
+			transportPeerAuthors: EMPTY_LIST,
+			writerAuthors: EMPTY_LIST,
 			epoch,
 		});
 	const stateOf = (projection: ShippingChatProjection): ShippingChatSharesV6Wire | ShippingChatSharesState => {
