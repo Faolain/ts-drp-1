@@ -8,6 +8,20 @@ import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-
 import { type DRPNetworkNode, Message, MessageType } from "@ts-drp/types";
 
 import type { EphemeralAuthorizationProvider, NodeEphemeralAdapter } from "./ephemeral.js";
+import {
+	ARCHIVE_WIRE_REQUEST_PREFIX,
+	ARCHIVE_WIRE_RESPONSE_PREFIX,
+	type ArchiveManifest,
+	type ArchiveSegmentFetchResult,
+	type ArchiveSegmentWireHandler,
+	type ArchiveWireResponse,
+	decodeArchiveWireRequest,
+	decodeArchiveWireResponse,
+	encodeArchiveWireRequest,
+	encodeArchiveWireResponse,
+	MAX_ARCHIVE_WIRE_REQUEST_BYTES,
+	MAX_ARCHIVE_WIRE_RESPONSE_BYTES,
+} from "./internal/archive-live-bridge.js";
 
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
@@ -91,6 +105,8 @@ export function creatorRoutingHint(objectId: string): string | undefined {
 }
 const SELECTION_REQUEST_PREFIX = new TextEncoder().encode("ts-drp-room-settlement-selection-request-v1\u0000");
 const SELECTION_RESPONSE_PREFIX = new TextEncoder().encode("ts-drp-room-settlement-selection-response-v1\u0000");
+const ARCHIVE_REQUEST_DEADLINE_MS = 10_000;
+const MAX_ARCHIVE_CONTROL_TASKS = 16;
 const SELECTION_DOMAIN = "ts-drp/settlement-source-selection/v1";
 const MAX_SELECTION_CONTROL_TASKS = 32;
 const MAX_SELECTION_CONTROL_BYTES = 16 * 1024 * 1024;
@@ -266,6 +282,15 @@ interface PendingSelectionRequest {
 	reject(error: Error): void;
 }
 
+interface PendingArchiveRequest {
+	readonly registration: RoomRegistration;
+	readonly peerId: string;
+	readonly kind: "manifest" | "segment";
+	readonly controller: AbortController;
+	resolve(response: ArchiveWireResponse): void;
+	reject(error: Error): void;
+}
+
 interface RoomRegistration {
 	readonly objectId: string;
 	controlPlaneObservationProvider: NodeRoomControlPlaneObservationProvider | undefined;
@@ -297,6 +322,10 @@ interface RoomRegistration {
 	/** SB9: local author identity advertised for authorSequenceBlocks support, and peer-advertised authors. */
 	advertisedAuthor: string | undefined;
 	readonly sequenceBlocksSupportedAuthors: Set<string>;
+	/** Phase 7a: optional bounded archive manifest/segment responder backed by local archive custody. */
+	archiveHandler: ArchiveSegmentWireHandler | undefined;
+	readonly archiveControllers: Set<AbortController>;
+	readonly archiveJobs: Set<Promise<void>>;
 	unsubscribePeerConnections(): void;
 }
 
@@ -307,6 +336,21 @@ export interface NodeRoomNetworkPort {
 	advertiseAuthorSequenceBlocks?(author: string): void;
 	/** SB9: authors that have advertised authorSequenceBlocks: 1 support on this room's live connections. */
 	peerSequenceBlocksSupport?(): ReadonlySet<string>;
+	/** Phase 7a: register local handler serving bounded archive manifest and segment fetches to peers. */
+	setArchiveSegmentHandler?(handler: ArchiveSegmentWireHandler | undefined): void;
+	/** Phase 7a: request a bounded archive manifest from a connected peer (0 segment bytes). */
+	requestArchiveManifest?(peerId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<ArchiveManifest | null>;
+	/** Phase 7a: request one root-pinned archive segment leaf and Merkle inclusion proof from a peer. */
+	requestArchiveSegment?(
+		peerId: string,
+		request: Readonly<{
+			archiveRootDigest: string;
+			archiveIndexSize: number;
+			leafIndex: number;
+			expectedSegmentDigest?: string;
+		}>,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<ArchiveSegmentFetchResult>;
 	close(): Promise<void>;
 	openEphemeral(provider: EphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel;
 	requestRetainedHistory(): void;
@@ -347,6 +391,8 @@ export class NodeRoomNetworkAdapter {
 	readonly #ephemeral: NodeEphemeralAdapter;
 	readonly #networkNode: DRPNetworkNode;
 	readonly #pendingSelections = new Map<string, PendingSelectionRequest>();
+	readonly #pendingArchiveRequests = new Map<string, PendingArchiveRequest>();
+	#archiveTasks = 0;
 	#selectionTasks = 0;
 	#selectionBytes = 0;
 	/**
@@ -522,7 +568,9 @@ export class NodeRoomNetworkAdapter {
 		});
 		registration.closed = true;
 		registration.controlPlaneObservationProvider = undefined;
+		registration.archiveHandler = undefined;
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
+		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
 		this.#clearRepair(registration);
 		for (const timer of registration.timers) clearTimeout(timer);
@@ -548,7 +596,11 @@ export class NodeRoomNetworkAdapter {
 		} catch (error) {
 			failure ??= error;
 		}
-		void Promise.allSettled([...registration.selectionJobs, ...registration.repair.jobs]).then(() => {
+		void Promise.allSettled([
+			...registration.selectionJobs,
+			...registration.archiveJobs,
+			...registration.repair.jobs,
+		]).then(() => {
 			if (this.#byObjectId.get(objectId) === registration) this.#byObjectId.delete(objectId);
 			if (failure !== undefined) rejectClose(failure);
 			else resolveClose();
@@ -625,6 +677,9 @@ export class NodeRoomNetworkAdapter {
 			selectionSendTail: Promise.resolve(),
 			advertisedAuthor: undefined,
 			sequenceBlocksSupportedAuthors: new Set(),
+			archiveHandler: undefined,
+			archiveControllers: new Set(),
+			archiveJobs: new Set(),
 			unsubscribePeerConnections: () => undefined,
 		};
 		this.#byObjectId.set(objectId, registration);
@@ -653,6 +708,25 @@ export class NodeRoomNetworkAdapter {
 				this.#sendCapabilityAdvertisement(registration);
 			},
 			peerSequenceBlocksSupport: (): ReadonlySet<string> => new Set(registration.sequenceBlocksSupportedAuthors),
+			setArchiveSegmentHandler: (handler: ArchiveSegmentWireHandler | undefined): void => {
+				if (registration.closed) return;
+				registration.archiveHandler = handler;
+			},
+			requestArchiveManifest: (
+				peerId: string,
+				options: Readonly<{ signal?: AbortSignal }> = {}
+			): Promise<ArchiveManifest | null> => this.#requestArchiveManifest(registration, peerId, options.signal),
+			requestArchiveSegment: (
+				peerId: string,
+				request: Readonly<{
+					archiveRootDigest: string;
+					archiveIndexSize: number;
+					leafIndex: number;
+					expectedSegmentDigest?: string;
+				}>,
+				options: Readonly<{ signal?: AbortSignal }> = {}
+			): Promise<ArchiveSegmentFetchResult> =>
+				this.#requestArchiveSegment(registration, peerId, request, options.signal),
 			close: (): Promise<void> => registration.closePromise ?? this.close(objectId),
 			openEphemeral: (provider: EphemeralAuthorizationProvider, options: EphemeralChannelOptions): EphemeralChannel => {
 				if (registration.closed) throw new Error("room network is closed");
@@ -745,6 +819,12 @@ export class NodeRoomNetworkAdapter {
 		if (startsWithBytes(message.data, CAPABILITY_ADVERT_PREFIX)) {
 			this.#handleCapabilityAdvertisement(registration, message);
 			return true;
+		}
+		if (
+			startsWithBytes(message.data, ARCHIVE_WIRE_REQUEST_PREFIX) ||
+			startsWithBytes(message.data, ARCHIVE_WIRE_RESPONSE_PREFIX)
+		) {
+			return this.#routeArchive(registration, message);
 		}
 		const request = historyRequestOf(message.data);
 		if (request === undefined) return this.#routeSelection(registration, message);
@@ -1109,6 +1189,304 @@ export class NodeRoomNetworkAdapter {
 		} finally {
 			if (!owned) release();
 		}
+	}
+
+	#reserveArchiveTask(registration: RoomRegistration): () => void {
+		if (registration.closed || this.#byObjectId.get(registration.objectId) !== registration)
+			throw new TypeError("room network is closed");
+		if (this.#archiveTasks >= MAX_ARCHIVE_CONTROL_TASKS)
+			throw new TypeError("room archive fetch capacity exhausted; retry after in-flight requests settle");
+		this.#archiveTasks++;
+		let held = true;
+		return (): void => {
+			if (!held) return;
+			held = false;
+			this.#archiveTasks--;
+		};
+	}
+
+	#trackArchiveJob(registration: RoomRegistration, work: Promise<unknown>, release: () => void): void {
+		const joined = work
+			.then(
+				() => undefined,
+				() => undefined
+			)
+			.finally(() => {
+				release();
+				registration.archiveJobs.delete(joined);
+			});
+		registration.archiveJobs.add(joined);
+	}
+
+	#sendArchiveWireRequest(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: "manifest" | "segment",
+		buildPayload: (requestId: string) => Uint8Array,
+		signal?: AbortSignal
+	): Promise<ArchiveWireResponse> {
+		if (peerId.length === 0 || peerId === this.#networkNode.peerId) {
+			return Promise.reject(new TypeError("archive peer fetch target is invalid"));
+		}
+		const release = this.#reserveArchiveTask(registration);
+		let owned = false;
+		try {
+			signal?.throwIfAborted();
+			const requestId = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+			if (this.#pendingArchiveRequests.has(requestId)) {
+				throw new TypeError("archive wire requestId collision");
+			}
+			const data = buildPayload(requestId);
+			const controller = new AbortController();
+			registration.archiveControllers.add(controller);
+			const cancel = (): void => controller.abort(signal?.reason ?? new Error("archive peer fetch cancelled"));
+			const deadline = setTimeout(
+				() => controller.abort(new Error("archive peer fetch deadline elapsed")),
+				ARCHIVE_REQUEST_DEADLINE_MS
+			);
+			registration.timers.add(deadline);
+			let resolveResponse!: (response: ArchiveWireResponse) => void;
+			let rejectResponse!: (error: Error) => void;
+			const response = new Promise<ArchiveWireResponse>((resolve, reject) => {
+				resolveResponse = resolve;
+				rejectResponse = reject;
+			});
+			void response.catch(() => undefined);
+			const pending: PendingArchiveRequest = {
+				registration,
+				peerId,
+				kind,
+				controller,
+				resolve: (value): void => {
+					this.#pendingArchiveRequests.delete(requestId);
+					resolveResponse(value);
+				},
+				reject: (error): void => {
+					this.#pendingArchiveRequests.delete(requestId);
+					rejectResponse(error);
+				},
+			};
+			this.#pendingArchiveRequests.set(requestId, pending);
+			const onAbort = (): void =>
+				pending.reject(
+					new TypeError("archive peer fetch unavailable", {
+						cause: controller.signal.reason,
+					})
+				);
+			controller.signal.addEventListener("abort", onAbort, { once: true });
+			signal?.addEventListener("abort", cancel, { once: true });
+			if (signal?.aborted) cancel();
+			const wireMessage = Message.create({
+				data,
+				objectId: registration.controlId,
+				sender: this.#networkNode.peerId,
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			});
+			const send = Promise.resolve().then(async () => {
+				if (registration.closed) throw new TypeError("room network is closed");
+				controller.signal.throwIfAborted();
+				await this.#networkNode.sendMessage(peerId, wireMessage, { signal: controller.signal });
+			});
+			void send.catch((cause: unknown) =>
+				pending.reject(new TypeError("archive peer fetch send failed", { cause }))
+			);
+			const result = response.then((value) => {
+				if (registration.closed || this.#byObjectId.get(registration.objectId) !== registration)
+					throw new TypeError("room network closed before archive response arrived");
+				controller.signal.throwIfAborted();
+				return value;
+			});
+			const lifetime = Promise.allSettled([send, result]).then(() => {
+				clearTimeout(deadline);
+				registration.timers.delete(deadline);
+				signal?.removeEventListener("abort", cancel);
+				controller.signal.removeEventListener("abort", onAbort);
+				registration.archiveControllers.delete(controller);
+				if (this.#pendingArchiveRequests.get(requestId) === pending) this.#pendingArchiveRequests.delete(requestId);
+			});
+			this.#trackArchiveJob(registration, lifetime, release);
+			owned = true;
+			return result;
+		} catch (error) {
+			return Promise.reject(error);
+		} finally {
+			if (!owned) release();
+		}
+	}
+
+	async #requestArchiveManifest(
+		registration: RoomRegistration,
+		peerId: string,
+		signal?: AbortSignal
+	): Promise<ArchiveManifest | null> {
+		try {
+			const reply = await this.#sendArchiveWireRequest(
+				registration,
+				peerId,
+				"manifest",
+				(requestId) =>
+					encodeArchiveWireRequest({
+						kind: "manifest",
+						requestId,
+						objectId: registration.objectId,
+					}),
+				signal
+			);
+			if (reply.kind !== "manifest") return null;
+			if (reply.manifest !== null && reply.manifest.objectId !== registration.objectId) return null;
+			return reply.manifest;
+		} catch {
+			return null;
+		}
+	}
+
+	async #requestArchiveSegment(
+		registration: RoomRegistration,
+		peerId: string,
+		request: Readonly<{
+			archiveRootDigest: string;
+			archiveIndexSize: number;
+			leafIndex: number;
+			expectedSegmentDigest?: string;
+		}>,
+		signal?: AbortSignal
+	): Promise<ArchiveSegmentFetchResult> {
+		if (request.leafIndex >= request.archiveIndexSize) {
+			return Object.freeze({ status: "uncommitted" as const, reason: "leaf beyond certified archiveIndexSize" });
+		}
+		try {
+			const reply = await this.#sendArchiveWireRequest(
+				registration,
+				peerId,
+				"segment",
+				(requestId) =>
+					encodeArchiveWireRequest({
+						kind: "segment",
+						requestId,
+						objectId: registration.objectId,
+						archiveRootDigest: request.archiveRootDigest,
+						archiveIndexSize: request.archiveIndexSize,
+						leafIndex: request.leafIndex,
+						...(request.expectedSegmentDigest === undefined
+							? {}
+							: { expectedSegmentDigest: request.expectedSegmentDigest }),
+					}),
+				signal
+			);
+			if (reply.kind !== "segment") {
+				return Object.freeze({ status: "unavailable" as const, reason: "unexpected archive reply kind" });
+			}
+			return reply.result;
+		} catch (cause) {
+			return Object.freeze({
+				status: "unavailable" as const,
+				reason: cause instanceof Error ? cause.message : "archive peer segment fetch failed",
+			});
+		}
+	}
+
+	#routeArchive(registration: RoomRegistration, message: Message): boolean {
+		const isRequest = startsWithBytes(message.data, ARCHIVE_WIRE_REQUEST_PREFIX);
+		const isResponse = startsWithBytes(message.data, ARCHIVE_WIRE_RESPONSE_PREFIX);
+		if (!isRequest && !isResponse) return true;
+		// Direct authenticated peer messages only; never accept broadcast gossip archive replies.
+		if (this.#networkNode.gossipTopicFor(message) !== undefined) return true;
+		const evidence = this.#networkNode.claimIngressEvidence?.(message);
+		const sender =
+			evidence !== undefined &&
+			evidence.transport.kind === "authenticated-stream" &&
+			isDirectMessageProtocol(evidence.transport.protocol) &&
+			evidence.transport.sender === evidence.message.sender &&
+			evidence.message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
+			evidence.message.objectId === registration.controlId
+				? evidence.message.sender
+				: evidence === undefined && this.#networkNode.claimIngressEvidence === undefined
+					? message.sender
+					: undefined;
+		if (sender === undefined) return true;
+		const payloadBytes = evidence === undefined ? message.data : evidence.message.data;
+		if (isResponse) {
+			if (payloadBytes.byteLength > MAX_ARCHIVE_WIRE_RESPONSE_BYTES + ARCHIVE_WIRE_RESPONSE_PREFIX.byteLength) {
+				return true;
+			}
+			const decoded = decodeArchiveWireResponse(payloadBytes.subarray(ARCHIVE_WIRE_RESPONSE_PREFIX.byteLength));
+			if (decoded === null) return true;
+			const pending = this.#pendingArchiveRequests.get(decoded.requestId);
+			if (
+				pending === undefined ||
+				pending.registration !== registration ||
+				pending.peerId !== sender ||
+				pending.kind !== decoded.kind ||
+				pending.controller.signal.aborted
+			) {
+				return true;
+			}
+			pending.resolve(decoded);
+			return true;
+		}
+		if (payloadBytes.byteLength > MAX_ARCHIVE_WIRE_REQUEST_BYTES + ARCHIVE_WIRE_REQUEST_PREFIX.byteLength) {
+			return true;
+		}
+		const decoded = decodeArchiveWireRequest(payloadBytes.subarray(ARCHIVE_WIRE_REQUEST_PREFIX.byteLength));
+		if (decoded === null || decoded.objectId !== registration.objectId) return true;
+		const handler = registration.archiveHandler;
+		if (handler === undefined) return true;
+		let release: (() => void) | undefined;
+		try {
+			release = this.#reserveArchiveTask(registration);
+		} catch {
+			return true;
+		}
+		const controller = new AbortController();
+		registration.archiveControllers.add(controller);
+		const work = Promise.resolve()
+			.then(async () => {
+				if (registration.closed || controller.signal.aborted) return;
+				let wireBytes: Uint8Array;
+				if (decoded.kind === "manifest") {
+					const manifest = await handler.getManifest({
+						objectId: decoded.objectId,
+						signal: controller.signal,
+					});
+					wireBytes = encodeArchiveWireResponse({
+						kind: "manifest",
+						requestId: decoded.requestId,
+						manifest,
+					});
+				} else {
+					const result = await handler.getSegment({
+						objectId: decoded.objectId,
+						archiveRootDigest: decoded.archiveRootDigest,
+						archiveIndexSize: decoded.archiveIndexSize,
+						leafIndex: decoded.leafIndex,
+						...(decoded.expectedSegmentDigest === undefined
+							? {}
+							: { expectedSegmentDigest: decoded.expectedSegmentDigest }),
+						signal: controller.signal,
+					});
+					wireBytes = encodeArchiveWireResponse({
+						kind: "segment",
+						requestId: decoded.requestId,
+						result,
+					});
+				}
+				if (registration.closed || controller.signal.aborted) return;
+				await this.#networkNode.sendMessage(
+					sender,
+					Message.create({
+						data: wireBytes,
+						objectId: registration.controlId,
+						sender: this.#networkNode.peerId,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					}),
+					{ signal: controller.signal }
+				);
+			})
+			.finally(() => {
+				registration.archiveControllers.delete(controller);
+			});
+		this.#trackArchiveJob(registration, work, release);
+		return true;
 	}
 
 	#requestDeliveryRepair(registration: RoomRegistration, gap: NodeRoomDeliveryGap): void {
