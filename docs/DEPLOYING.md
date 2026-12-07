@@ -337,3 +337,135 @@ seam is where one could be added later.
 - **Players:** no — they just open the browser app.
 - **Minimum for a working WebRTC demo:** one host running a registry + a relay
   (Tier 1 / co‑located modular).
+
+---
+
+## Production Ops Recipes
+
+### 1. Operator-diverse Circuit Relay v2 + TURN/STUN for internet WebRTC play
+
+Circuit Relay v2 and TURN solve **different** layers of internet connectivity:
+
+- **Circuit Relay v2** (`relay_service.enabled: true`) brokers libp2p signaling, runs DCUtR hole‑punching, and serves as a reliable fallback when direct dialing fails. Run **≥ 2 relays on distinct hosts/operators/ASNs** behind valid **WSS/TLS** certificates (`443/tcp`) and map each relay's Peer ID to a distinct operator group (`VITE_RELAY_OPERATOR_GROUPS="<peerA>=op-a,<peerB>=op-b"`).
+- **STUN/TURN** (`network_config.webrtc`) is required for **direct WebRTC data channels** (including the unreliable ephemeral channel) whenever players sit behind symmetric NATs or strict corporate/mobile firewalls. Circuit Relay v2 is **not** a TURN server; deploy operator-run TURN (e.g. `coturn` over UDP `3478` and TLS `443` with short-lived credentials) and pass it into `DRPNode`:
+
+```ts
+import { DRPNode } from "@ts-drp/node";
+
+const node = new DRPNode({
+	network_config: {
+		webrtc: {
+			// Up to 8 servers, 8 URLs per server; credentials are never logged in telemetry.
+			ice_servers: [
+				{ urls: ["stun:stun-a.example:3478", "stun:stun-b.example:3478"] },
+				{
+					urls: [
+						"turn:turn-a.example:3478?transport=udp",
+						"turns:turn-a.example:443?transport=tcp",
+					],
+					username: process.env.TURN_USERNAME!,
+					credential: process.env.TURN_CREDENTIAL!,
+				},
+			],
+			// Use "all" for direct-first + TURN fallback, or "relay" to force TURN-only traversal.
+			ice_transport_policy: "all",
+			// Bounded simultaneous unreliable WebRTC links (default 8, integer 1..64).
+			max_links: 16,
+		},
+	},
+});
+```
+
+On the relay hosts themselves, enable Circuit Relay v2 explicitly with bounded reservations and separate failure domains:
+
+```ts
+const relayNode = new DRPNode({
+	network_config: {
+		listen_addresses: ["/ip4/0.0.0.0/tcp/4001/ws"],
+		announce_addresses: ["/dns4/relay-a.example/tcp/443/wss"],
+		relay_service: { enabled: true, max_reservations: 256 },
+	},
+});
+```
+
+### 2. Tuning `maxLinks` (8 → 16–64) for larger full-mesh FPS arenas
+
+By default, `UnreliableWebRtcOwner` caps simultaneous unreliable WebRTC peer links at **`8`** (`DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS = 8`), supporting up to **9 players** in a full-mesh room. For larger full-mesh FPS or arena lobbies, configure `network_config.webrtc.max_links` (or `maxLinks` in `createDRPUnreliableWebRtcOwner`) anywhere in **`1..64`** (`DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING = 64`; values `< 1`, `> 64`, or non-integers fail closed).
+
+| `max_links` | Max full-mesh players | RTCPeerConnections / client | Outbound ephemeral BW @ 30 Hz × 100 B | Recommended use |
+| --- | --- | --- | --- | --- |
+| `8` *(default)* | 9 | ≤ 8 | ~24 KB/s | Small squads, co-op boards, mobile/low-end browsers |
+| `16` | 17 | ≤ 16 | ~48 KB/s | Medium 12–16 player FPS arenas (`examples/threejs-arena`) |
+| `32` | 33 | ≤ 32 | ~96 KB/s | Desktop battle-arena lobbies with good upstream |
+| `64` *(ceiling)* | 65 | ≤ 64 | ~192 KB/s | Maximum single-room mesh; monitor browser ICE/DTLS CPU & socket limits |
+
+**Tradeoffs:** Each additional link adds one DTLS/SCTP `RTCPeerConnection` and linear fan-out on unreliable state updates (`O(N)` per peer, `O(N²)` room-wide). Beyond **32–64 players**, prefer **spatial zone sharding** below rather than expanding a single full mesh.
+
+### 3. Spatial zone sharding for RuneScape-scale endless worlds
+
+`ts-drp` rooms are bounded state machines by design (e.g. `GRID_ZONE_ROOM_PARAMETERS` in `examples/grid/src/v3-zone.ts` caps each 32×32 zone's `maxApplicationStateBytes` at `98_304` bytes and `maxEpochVertices` at `8192`). To scale from a single arena (`examples/threejs-arena`) to a large persistent MMO world:
+
+1. **Shard space into independent rooms per zone:** Map world coordinates `(tileX, tileY)` to deterministic zone rooms (`zone:<zx>:<zy>`), each with its own room head, epoch lifecycle, durable history, and unreliable WebRTC ephemeral route (`examples/grid/src/v3-zone.ts` + `examples/threejs-arena`).
+2. **Bound per-client subscriptions (Area of Interest):** A client joins its active zone room (full read/write + unreliable WebRTC mesh with `max_links: 16..32`) and optionally opens read-only / observer handles to immediately adjacent border zones for seamless horizon rendering. Total world concurrency scales linearly with the number of active zones (`zones × playersPerZone`) while each client's memory, storage, and WebRTC link count stay strictly constant.
+3. **Cross-zone transitions & atomic handoffs:** When a player crosses a zone boundary, commit durable inventory/position transfers via `@ts-drp/outcome-commit` (see `examples/grid/src/v3-zone.ts`) before detaching the departed zone room and attaching the destination zone room.
+
+### 4. Production storage, Reserved Sequence Blocks, and Phase 7 archival mirrors
+
+For production Node hosts (dedicated room creators, zone authorities, or persistence workers), enable the three verified high-throughput storage capabilities together:
+
+1. **Node SQLite single-DB Slice 14b (`storageLayout: "room-database"`):** Co-locates all 5 room owners (AHE, Snapshot, Journal, Issuance, Signing) in a single WAL + `synchronous=FULL` SQLite database while keeping `room-head` strictly separate (G6/G24). Delivers **4.58x faster** Creator lulls, **2.34x–6.41x faster** Writer lulls, **-93%** fewer `BEGIN IMMEDIATE` transactions, and `1` `.sqlite` file per room instead of `8–9`. *(Note: G25 fail-closed — do not point `room-database` at an existing `legacy-six-store` directory; start fresh rooms on `room-database`.)*
+
+```ts
+import { createNodeV3RoomStorageHost } from "@ts-drp/storage-node/v3-room-host";
+
+const storageHost = createNodeV3RoomStorageHost({
+	directory: "/var/lib/ts-drp/rooms/zone-0-0",
+	initialization: { kind: "create" },
+	storageLayout: "room-database",
+});
+```
+
+2. **Reserved Sequence Blocks (`authorSequenceBlocks: 1`):** Opt-in genesis room parameter (`ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER = "authorSequenceBlocks"`) that pre-reserves contiguous per-author sequence blocks for steady-state **0-commit write-behind moves**, while preserving full crash safety (`$drp.author-gap.v1` emission + G5 exact-byte re-adoption on reopen):
+
+```ts
+const roomParameters = {
+	authorShareMultiplier: 4,
+	maxEpochVertices: 8192,
+	maxEpochBytes: 8_388_608,
+	maxDependencies: 16,
+	snapshotChunkBytes: 131_072,
+	maxSnapshotBytes: 268_435_456,
+	maxPendingEntries: 4096,
+	maxPendingBytes: 16_777_216,
+	maxApplicationStateBytes: 98_304,
+	authorSequenceBlocks: 1 as const,
+};
+```
+
+3. **Phase 7 archival mirrors & bounded Merkle-verified demand paging:** Keep hot rooms strictly bounded while serving long historical scrollback (e.g. millions of chat messages or audit logs) out of content-addressed archive mirrors with **`O(hot + requestedPages)`** cold-join cost and RFC 9162 Merkle inclusion verification:
+
+```ts
+import { createVerifiedArchivePager } from "@ts-drp/compaction";
+import { createNodeArchiveStorage } from "@ts-drp/storage-node";
+// In browsers, use createBrowserArchiveStorage from "@ts-drp/storage-browser/archive".
+
+const archiveMirror = createNodeArchiveStorage({
+	filename: "/var/lib/ts-drp/archives/zone-0-0.archive.sqlite",
+	initialization: "create",
+	objectId: "zone:0:0",
+	pinnedGenesisAnchorDigest: roomGenesisAnchorDigest,
+	capacity: {
+		maxControlBytes: 16 * 1024 * 1024,
+		maxTotalEncodedBytes: 2 * 1024 * 1024 * 1024,
+	},
+});
+
+// Clients page historical segments on demand against the creator-certified archive root pin:
+const pager = createVerifiedArchivePager({
+	objectId: "zone:0:0",
+	maxCachePages: 16, // strict LRU eviction before insert (G1/G21)
+	limits: archiveLimits,
+	source: untrustedArchiveMirrorSource,
+	extract: (record) => ({ key: record.vertexDigest, value: record }),
+});
+```
