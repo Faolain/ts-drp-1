@@ -194,7 +194,7 @@ test("3D Arena Live Host Migration: click + Backup (1/2) -> abrupt Creator tab c
 			const api = window.__TS_DRP_ARENA__;
 			if (api === undefined) throw new Error("member arena API missing");
 			await api.placeCell({ x: 14, z: 14, style: "emerald", height: 4 });
-			await api.placeCell({ x: 10, z: 14, style: "beacon", height: 5 });
+			await api.placeCell({ x: 10, z: 14, style: "beacon", height: 4 });
 		});
 
 		await expect
