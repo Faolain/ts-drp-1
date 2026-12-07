@@ -102,9 +102,15 @@ export function createLullPassScheduler(
 						deferred = true;
 						break;
 					}
-					// Decision row 198: the moves received during the previous step are admitted first.
-					if (ran && input.ingressSettled !== undefined) {
-						await awaitIngressSettled(input.ingressSettled, input.stopped);
+					// Decision row 198: wait for queued ingress (and before unheld speculative preparation,
+					// any initial post-install ingress/local burst) so speculative prepare sees settled state.
+					if ((ran || input.beforeAdmit !== undefined) && input.ingressSettled !== undefined) {
+						await awaitIngressSettled(
+							input.beforeAdmit !== undefined && input.localIdle !== undefined
+								? () => input.localIdle!() && input.ingressSettled!()
+								: input.ingressSettled,
+							input.stopped
+						);
 						if (input.stopped?.() === true) {
 							deferred = true;
 							break;
