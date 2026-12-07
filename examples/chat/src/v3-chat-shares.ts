@@ -2712,7 +2712,7 @@ export async function createShippingChatSharesApplication(
 		version === 6 ? restoreV6Wire(bytes) : restoreShippingChatSharesState(bytes, 5);
 	const genesis = restoreWire(genesisBytes);
 	const projectionWireStates = new WeakMap<ShippingChatProjection, ShippingChatSharesV6Wire>();
-	const EMPTY_LIST: readonly string[] = Object.freeze([]);
+	const EMPTY_LIST: readonly never[] = Object.freeze([]);
 	const projectionOfV6 = (wire: ShippingChatSharesV6Wire, epoch: number): ShippingChatProjection => {
 		let merged: readonly ShippingChatMessage[] | undefined;
 		const projection: Record<string, unknown> = {
