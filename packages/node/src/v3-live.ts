@@ -59,7 +59,6 @@ import {
 	encodeIssuanceRetirementControl,
 	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
-	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_DEFAULT_SIZE,
 	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
 	type IssuanceRetirementRows,
@@ -18935,6 +18934,16 @@ function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
 	}
 }
 
+const WRITE_BEHIND_MAX_ROW_BYTES = 4_096;
+
+function isIssuanceResourceExhausted(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		(error as { retryClass?: unknown }).retryClass === "resource-exhausted"
+	);
+}
+
 async function ensureActiveSequenceBlockCapacity(
 	registration: V3PlaneRegistration,
 	sequenceBlocks: NonNullable<ReturnType<typeof durableIssuanceSequenceBlocksForStore>>,
@@ -18958,13 +18967,22 @@ async function ensureActiveSequenceBlockCapacity(
 			registration.writeBehindBlockCursor = existingState.activeReservation.cursor;
 			registration.writeBehindBlockEnd = existingState.activeReservation.to;
 		} else {
-			const reserved = await sequenceBlocks.reserveBlock({
-				blockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
-				maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
-				scope,
-			});
-			registration.writeBehindBlockCursor = reserved.from;
-			registration.writeBehindBlockEnd = reserved.to;
+			let reserved: Awaited<ReturnType<typeof sequenceBlocks.reserveBlock>> | undefined;
+			const sizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 4];
+			for (let index = 0; index < sizes.length; index += 1) {
+				try {
+					reserved = await sequenceBlocks.reserveBlock({
+						blockSize: sizes[index]!,
+						maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
+						scope,
+					});
+					break;
+				} catch (error) {
+					if (!isIssuanceResourceExhausted(error) || index === sizes.length - 1) throw error;
+				}
+			}
+			registration.writeBehindBlockCursor = reserved!.from;
+			registration.writeBehindBlockEnd = reserved!.to;
 		}
 	}
 }
@@ -19022,57 +19040,76 @@ async function issueAuthorGapIfOwed(
 			gapLogicalTime = lt + 1;
 		}
 	}
-	const gapResult = await sequenceBlocks.issueGapAndReserve({
-		maxRowBytes: SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
-		nextBlockSize: SEQUENCE_BLOCK_DEFAULT_SIZE,
-		scope,
-		buildAndSignGap: async ({ authorSequence, from, to }) => {
-			if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
-				throw new V3LocalLineageBehindFrontier(scope.author, authorSequence, admittedFrontier);
-			}
-			const gapOperation = ObjectFreeze({
-				action: AUTHOR_GAP_ACTION,
-				from,
-				to,
-				version: 1,
-			});
-			const canonicalPreimageBytes = encodeCanonical(
-				ObjectFreeze({
-					anchor: registration.payload.provenance.anchorDigest,
-					author: scope.author,
-					authorSequence,
-					dependencies,
-					epoch: registration.payload.provenance.epoch,
-					kind: "drp-vertex",
-					logicalTime: gapLogicalTime,
-					objectId: registration.payload.provenance.objectId,
-					operation: gapOperation,
-					protocolMajor: 3,
-				})
-			);
-			const digest = hashDomain(V3_VERTEX_DOMAIN, canonicalPreimageBytes);
-			const signed = await withAuthoredOperationSigningRequest(canonicalPreimageBytes, (request) =>
-				signRegisteredVertexDigest(new Uint8ArrayConstructor(digest), request)
-			);
-			const signature = copyDetachedBytes(signed);
-			if (signature === undefined || signature.byteLength !== 64) {
-				throw new TypeError("v3 author gap signature is invalid");
-			}
-			const envelope = ObjectFreeze({ canonicalPreimageBytes, digest, signature });
-			return ObjectFreeze({
+	const buildAndSignGap = async ({
+		authorSequence,
+		from,
+		to,
+	}: {
+		readonly authorSequence: number;
+		readonly from: number;
+		readonly to: number;
+	}): Promise<DurableIssueCommit> => {
+		if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
+			throw new V3LocalLineageBehindFrontier(scope.author, authorSequence, admittedFrontier);
+		}
+		const gapOperation = ObjectFreeze({
+			action: AUTHOR_GAP_ACTION,
+			from,
+			to,
+			version: 1,
+		});
+		const canonicalPreimageBytes = encodeCanonical(
+			ObjectFreeze({
+				anchor: registration.payload.provenance.anchorDigest,
+				author: scope.author,
 				authorSequence,
-				envelope,
-				issuedRecord: ObjectFreeze({ authorSequence, envelope, scope }),
-				outboxEntry: ObjectFreeze({ authorSequence, envelope, scope }),
+				dependencies,
+				epoch: registration.payload.provenance.epoch,
+				kind: "drp-vertex",
+				logicalTime: gapLogicalTime,
+				objectId: registration.payload.provenance.objectId,
+				operation: gapOperation,
+				protocolMajor: 3,
+			})
+		);
+		const digest = hashDomain(V3_VERTEX_DOMAIN, canonicalPreimageBytes);
+		const signed = await withAuthoredOperationSigningRequest(canonicalPreimageBytes, (request) =>
+			signRegisteredVertexDigest(new Uint8ArrayConstructor(digest), request)
+		);
+		const signature = copyDetachedBytes(signed);
+		if (signature === undefined || signature.byteLength !== 64) {
+			throw new TypeError("v3 author gap signature is invalid");
+		}
+		const envelope = ObjectFreeze({ canonicalPreimageBytes, digest, signature });
+		return ObjectFreeze({
+			authorSequence,
+			envelope,
+			issuedRecord: ObjectFreeze({ authorSequence, envelope, scope }),
+			outboxEntry: ObjectFreeze({ authorSequence, envelope, scope }),
+		});
+	};
+	let gapResult: Awaited<ReturnType<typeof sequenceBlocks.issueGapAndReserve>> | undefined;
+	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0];
+	for (let index = 0; index < nextBlockSizes.length; index += 1) {
+		try {
+			gapResult = await sequenceBlocks.issueGapAndReserve({
+				maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
+				nextBlockSize: nextBlockSizes[index]!,
+				scope,
+				buildAndSignGap,
 			});
-		},
-	});
-	if (gapResult.reservedBlock !== null) {
-		registration.writeBehindBlockCursor = gapResult.reservedBlock.from;
-		registration.writeBehindBlockEnd = gapResult.reservedBlock.to;
+			break;
+		} catch (error) {
+			if (!isIssuanceResourceExhausted(error) || index === nextBlockSizes.length - 1) throw error;
+		}
+	}
+	const committedGapResult = gapResult!;
+	if (committedGapResult.reservedBlock !== null) {
+		registration.writeBehindBlockCursor = committedGapResult.reservedBlock.from;
+		registration.writeBehindBlockEnd = committedGapResult.reservedBlock.to;
 	}
 	const row = outboxRowSnapshot(
-		ObjectFreeze({ commit: gapResult.gapCommit, publishState: "pending" as const }),
+		ObjectFreeze({ commit: committedGapResult.gapCommit, publishState: "pending" as const }),
 		scope
 	);
 	if (row === undefined) {
@@ -19167,8 +19204,8 @@ async function issueAuthorGapIfOwed(
 		issued: true,
 		authorSequence: row.authorSequence,
 		digest: authenticated.digest,
-		from: gapResult.gapRange.from,
-		to: gapResult.gapRange.to,
+		from: committedGapResult.gapRange.from,
+		to: committedGapResult.gapRange.to,
 	});
 }
 

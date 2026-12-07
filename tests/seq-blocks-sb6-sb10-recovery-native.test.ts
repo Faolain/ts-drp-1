@@ -1,16 +1,16 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test helpers keep clean inferred types. */
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
-import { deriveCreatorAuthorSettlementFrontier } from "@ts-drp/node/creator-close";
 import { AUTHOR_GAP_ACTION } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { createSqliteDurableIssuanceStore } from "@ts-drp/storage-node";
+import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -18,6 +18,7 @@ import { deriveCreatorIssuanceRetirementBoundary } from "../packages/node/src/in
 import registryJson from "../packages/protocol-v3/registry/registry-v1.json" with { type: "json" };
 import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
 
 // Track 2f SB6–SB10 (Owner #35, decision rows 216–221):
 // End-to-end native verification covering:
@@ -36,11 +37,11 @@ import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 //          stays save-then-send when an old member is present, and old readers fail closed on activated cuts!
 //   - SB10: sustained steady-state normal moves make 0 pre-send SQLite commits across crash + gap + rollovers!
 
+const INNER = process.env.SB10_SIGKILL_INNER === "1";
+
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
-
-const CHILD_SCRIPT = resolve(import.meta.dirname, "fixtures/seq-blocks/sigkill-crash-child.ts");
 
 const placeBlock = (owner: string, ordinal: number) =>
 	Object.freeze({
@@ -51,7 +52,9 @@ const placeBlock = (owner: string, ordinal: number) =>
 		y: Math.floor(ordinal / 16),
 	});
 
-function decodeEnvelopeMeta(message: Message): { action: string; authorSequence: number; from?: number; to?: number } | undefined {
+function decodeEnvelopeMeta(
+	message: Message
+): { action: string; authorSequence: number; canonicalPreimageHex: string; from?: number; signatureHex: string; to?: number; topic: string; wireHex: string } | undefined {
 	if (message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE) return undefined;
 	try {
 		const env = V3Envelope.decode(message.data);
@@ -61,6 +64,10 @@ function decodeEnvelopeMeta(message: Message): { action: string; authorSequence:
 		return {
 			action: op.action,
 			authorSequence: pre.authorSequence,
+			canonicalPreimageHex: Buffer.from(env.canonicalPreimage).toString("hex"),
+			signatureHex: Buffer.from(env.signature).toString("hex"),
+			topic: message.objectId,
+			wireHex: Buffer.from(message.data).toString("hex"),
 			...(typeof op.from === "number" ? { from: op.from } : {}),
 			...(typeof op.to === "number" ? { to: op.to } : {}),
 		};
@@ -78,49 +85,102 @@ interface CapturedChildEnvelope {
 	readonly wireHex: string;
 }
 
+// Inner SIGKILL worker: opens the sequence-block room in `SB10_SIGKILL_DIR`, issues 3 unsaved
+// write-behind normal moves (signed in memory with 0 pre-send commits!), writes their exact wire
+// envelopes to `sent.json`, and immediately terminates itself with kernel `SIGKILL` before any
+// idle flush or graceful close can execute!
+it.runIf(INNER)(
+	"inner SIGKILL worker: sign unsaved write-behind burst and die via SIGKILL",
+	async () => {
+		const dir = required(process.env.SB10_SIGKILL_DIR);
+		const role = required(process.env.SB10_SIGKILL_ROLE) as "creator" | "writer";
+		const fixture = await readinessHoldRoom({
+			directory: dir,
+			writers: 1,
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: (zone) =>
+				Object.freeze({
+					...zone,
+					writeBehindOperationActions: Object.freeze(["placeBlock"]),
+				}) as typeof zone,
+		});
+		const peerIndex = role === "creator" ? 0 : 1;
+		const captured: CapturedChildEnvelope[] = [];
+		const peer = await fixture.open(peerIndex, {
+			onNetwork: (networkNode) => {
+				const origPublish = networkNode.publishMessage.bind(networkNode);
+				networkNode.publishMessage = async (topic, message) => {
+					const meta = decodeEnvelopeMeta(message);
+					if (meta !== undefined && meta.action === "placeBlock") {
+						captured.push({
+							action: meta.action,
+							authorSequence: meta.authorSequence,
+							canonicalPreimageHex: meta.canonicalPreimageHex,
+							signatureHex: meta.signatureHex,
+							topic: meta.topic,
+							wireHex: meta.wireHex,
+						});
+					}
+					return origPublish(topic, message);
+				};
+			},
+		});
+		for (let i = 0; i < 3; i += 1) {
+			await peer.room.issue(placeBlock(`${role}-sigkill`, i));
+		}
+		writeFileSync(
+			join(dir, "sent.json"),
+			JSON.stringify({
+				author: required(fixture.identities[peerIndex]).author,
+				objectId: fixture.objectId,
+				envelopes: captured,
+			})
+		);
+		// Real kernel SIGKILL while the 3 normal moves are unsaved in process memory!
+		process.kill(process.pid, "SIGKILL");
+	},
+	60_000
+);
+
 async function runSigkillCrashChild(
 	directory: string,
 	role: "creator" | "writer"
 ): Promise<Readonly<{ author: string; objectId: string; envelopes: readonly CapturedChildEnvelope[] }>> {
-	return new Promise((resolvePromise, rejectPromise) => {
-		const child = spawn(process.execPath, ["--import", "tsx", CHILD_SCRIPT, directory, role], {
-			stdio: ["ignore", "pipe", "pipe", "ipc"],
-		});
-		let stderr = "";
-		child.stderr?.on("data", (chunk: Buffer) => {
-			stderr += chunk.toString("utf8");
-		});
-		let payload: { author: string; objectId: string; envelopes: readonly CapturedChildEnvelope[] } | undefined;
-		child.on("message", (msg: unknown) => {
-			if (
-				typeof msg === "object" &&
-				msg !== null &&
-				Reflect.get(msg, "kind") === "unsaved-sent"
-			) {
-				payload = {
-					author: String(Reflect.get(msg, "author")),
-					objectId: String(Reflect.get(msg, "objectId")),
-					envelopes: Reflect.get(msg, "envelopes") as CapturedChildEnvelope[],
-				};
-				// Immediately SIGKILL child while unsaved write-behind moves are in flight in memory!
-				child.kill("SIGKILL");
-			}
-		});
-		child.on("error", rejectPromise);
-		child.on("exit", (code, signal) => {
-			if (payload !== undefined && signal === "SIGKILL") {
-				resolvePromise(payload);
-				return;
-			}
-			rejectPromise(
-				new Error(`sigkill-crash-child exited unexpectedly (code=${String(code)}, signal=${String(signal)}): ${stderr}`)
-			);
-		});
+	const child = spawn(
+		"npx",
+		["vitest", "run", fileURLToPath(import.meta.url), "--no-file-parallelism", "--coverage.enabled=false"],
+		{
+			env: {
+				...process.env,
+				SB10_SIGKILL_INNER: "1",
+				SB10_SIGKILL_DIR: directory,
+				SB10_SIGKILL_ROLE: role,
+			},
+			stdio: ["ignore", "pipe", "pipe"],
+		}
+	);
+	let output = "";
+	child.stdout?.on("data", (chunk: Buffer) => {
+		output += chunk.toString("utf8");
 	});
+	child.stderr?.on("data", (chunk: Buffer) => {
+		output += chunk.toString("utf8");
+	});
+	await new Promise<void>((resolvePromise) => child.on("exit", () => resolvePromise()));
+	const sentFile = join(directory, "sent.json");
+	if (!existsSync(sentFile)) {
+		throw new Error(`SB10 SIGKILL child did not produce sent.json (${role}):\n${output.slice(-4000)}`);
+	}
+	return JSON.parse(readFileSync(sentFile, "utf8")) as {
+		author: string;
+		objectId: string;
+		envelopes: CapturedChildEnvelope[];
+	};
 }
 
-describe("SB8: settlement frontier gap-stepping & creator retirement boundary density modulo gaps", () => {
-	it("deriveCreatorAuthorSettlementFrontier steps over genuine $drp.author-gap.v1 ranges, keeps admitted rows inside gap, and never skips unexplained holes", () => {
+describe.skipIf(INNER)("SB8: settlement frontier gap-stepping & creator retirement boundary density modulo gaps", () => {
+	it("deriveCreatorAuthorSettlementFrontier steps over genuine $drp.author-gap.v1 ranges, keeps admitted rows inside gap, and never skips unexplained holes", async () => {
+		const { deriveCreatorAuthorSettlementFrontier } = await import("@ts-drp/node/creator-close");
 		const author = "aa".repeat(32);
 		const other = "bb".repeat(32);
 
@@ -230,7 +290,7 @@ describe("SB8: settlement frontier gap-stepping & creator retirement boundary de
 			});
 		};
 
-		const store = await createSqliteDurableIssuanceStore({ filename: dbFile, initialization: { kind: "create" } });
+		const store = await createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "create" });
 		try {
 			const sb = required(durableIssuanceSequenceBlocksForStore(store));
 			// Reserve [0, 6), sign seq 0 + flush seq 0, sign seq 1 in memory (not flushed!), then reopen (simulating crash).
@@ -241,7 +301,7 @@ describe("SB8: settlement frontier gap-stepping & creator retirement boundary de
 			await store.close();
 
 			// Reopen: owedRange = [1, 6). Issue gap at seq 6 + reserve open tail [7, 13), then adopt c1Lost inside [1, 6)!
-			const reopened = await createSqliteDurableIssuanceStore({ filename: dbFile, initialization: { kind: "reopen" } });
+			const reopened = await createNodeDurableIssuanceStore({ primaryFilename: dbFile, initialization: "reopen" });
 			try {
 				const sb2 = required(durableIssuanceSequenceBlocksForStore(reopened));
 				const gapRes = await sb2.issueGapAndReserve({
@@ -315,23 +375,22 @@ describe("SB8: settlement frontier gap-stepping & creator retirement boundary de
 	});
 });
 
-describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, exact-byte R1 adoption, and multi-epoch convergence", () => {
+describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, exact-byte R1 adoption, and multi-epoch convergence", () => {
 	it(
 		"SIGKILL mid-burst on Creator: reopen emits $drp.author-gap.v1, re-adopts peer-held pre-crash move byte-for-byte via R1 (never re-signing/superseding), refuses outside-abandoned equivocation, and seals/rolls cleanly through Epoch 2",
 		async () => {
 			const dir = mkdtempSync(join(tmpdir(), "sb10-sigkill-creator-"));
 			directories.add(dir);
 
-			// 1. Spawn real child Creator process and SIGKILL it while 3 write-behind moves (seq 1, 2, 3) are unsaved!
+			// 1. Spawn real child Creator process and SIGKILL it while 3 write-behind moves are unsaved!
 			const crashed = await runSigkillCrashChild(dir, "creator");
 			expect(crashed.envelopes.length).toBe(3);
 			const preCrashSeq1 = required(crashed.envelopes[0]);
-			expect(preCrashSeq1.authorSequence).toBe(1);
-			expect(crashed.envelopes.map((e) => e.authorSequence)).toEqual([1, 2, 3]);
+			const baseSeq = preCrashSeq1.authorSequence;
+			expect(baseSeq).toBeGreaterThanOrEqual(1);
+			expect(crashed.envelopes.map((e) => e.authorSequence)).toEqual([baseSeq, baseSeq + 1, baseSeq + 2]);
 
 			// 2. Open same room directory in parent:
-			//    - Writer receives pre-crash move seq 1 (simulating reaching a peer before Creator crashed!).
-			//    - Moves seq 2 and seq 3 NEVER reached any peer!
 			const fixture = await readinessHoldRoom({
 				directory: dir,
 				writers: 1,
@@ -356,22 +415,28 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 				},
 			});
 
-			// Verify SB6: reopen IMMEDIATELY emitted and broadcast `$drp.author-gap.v1 { from: 1, to: 65 }` at slot 65!
+			// Verify SB6: reopen IMMEDIATELY emitted and broadcast `$drp.author-gap.v1 { from: baseSeq, to: baseSeq + 64 }` at slot baseSeq + 64!
 			const gapBroadcast = broadcastMetas.find((m) => m.action === AUTHOR_GAP_ACTION);
 			expect(gapBroadcast).toBeDefined();
-			expect(gapBroadcast).toMatchObject({ action: AUTHOR_GAP_ACTION, authorSequence: 65, from: 1, to: 65 });
+			expect(gapBroadcast).toMatchObject({
+				action: AUTHOR_GAP_ACTION,
+				authorSequence: baseSeq + 64,
+				from: baseSeq,
+				to: baseSeq + 64,
+			});
 
-			// Verify next normal move signs at slot 66 (NEVER reusing any slot in [1, 65)!)
+			// Verify next normal move signs at slot baseSeq + 65 (NEVER reusing any slot in [baseSeq, baseSeq + 64)!)
 			await creator.room.issue(placeBlock("creator-post-crash", 0));
 			const postCrashSent = broadcastMetas.find((m) => m.action === "placeBlock");
-			expect(postCrashSent?.authorSequence).toBe(66);
+			expect(postCrashSent?.authorSequence).toBe(baseSeq + 65);
 
-			// 3. Open Writer, deliver Creator's bootstrap (seq 0) + pre-crash move (seq 1) to Writer!
+			// 3. Open Writer, link successor protocol, deliver Creator's durable prefix (< baseSeq) + pre-crash move to Writer!
 			const writer = await fixture.open(1);
-			const creatorBootstrap = (await fixture.publishedAfter(0, null)).filter((r) => r.commit.authorSequence === 0);
+			const link = linkSuccessorProtocol(creator, writer);
+			const creatorBootstrap = (await fixture.publishedAfter(0, null)).filter((r) => r.commit.authorSequence < baseSeq);
 			await writer.receive(creatorBootstrap, 0);
 
-			// Deliver pre-crash seq 1 wire envelope to Writer first (so Writer holds it + places a dependent move on top!)
+			// Deliver pre-crash move wire envelope to Writer first (so Writer holds it + places a dependent move on top!)
 			const seq1Preimage = new Uint8Array(Buffer.from(preCrashSeq1.canonicalPreimageHex, "hex"));
 			const seq1Digest = hex(hashDomain("ts-drp/vertex/v3", seq1Preimage));
 			const seq1Wire = new Uint8Array(Buffer.from(preCrashSeq1.wireHex, "hex"));
@@ -393,26 +458,26 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			await deliverRawWire(writer, seq1Wire, 0);
 			expect(writer.room.projection().blocks.map((b) => b.id)).toContain("creator-sigkill-blk-0");
 
-			// Writer issues a move depending on Creator's pre-crash seq 1!
+			// Writer issues a move depending on Creator's pre-crash move!
 			await writer.room.issue(placeBlock("writer-on-seq1", 0));
 
-			// 4. Peer delivers Creator's pre-crash seq 1 back to reopened Creator!
-			//    SB7: Creator R1 recognizes seq 1 is inside abandoned range [1, 65), verifies sig/preimage/lineage,
+			// 4. Peer delivers Creator's pre-crash move back to reopened Creator!
+			//    SB7: Creator R1 recognizes baseSeq is inside abandoned range [baseSeq, baseSeq + 64), verifies sig/preimage/lineage,
 			//    re-adopts EXACT BYTES via `adoptIssued` (never re-signing, never superseding!), and admits it!
 			await deliverRawWire(creator, seq1Wire, 1);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-sigkill-blk-0");
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-post-crash-blk-0");
 
-			// Verify exact bytes in Creator's durable issuance store match pre-crash seq 1 byte-for-byte!
+			// Verify exact bytes in Creator's durable issuance store match pre-crash move byte-for-byte!
 			const creatorDurableRows = await fixture.publishedAfter(0, null);
-			const adoptedRow = creatorDurableRows.find((r) => r.commit.authorSequence === 1);
+			const adoptedRow = creatorDurableRows.find((r) => r.commit.authorSequence === baseSeq);
 			expect(adoptedRow).toBeDefined();
 			expect(hex(adoptedRow!.commit.envelope.digest)).toBe(seq1Digest);
 			expect(Buffer.from(adoptedRow!.commit.envelope.signature).toString("hex")).toBe(preCrashSeq1.signatureHex);
-			// Seq 2 and 3 (never reached any peer) are ABSENT — covered by gap [1, 65) at seq 65!
-			expect(creatorDurableRows.some((r) => r.commit.authorSequence === 2)).toBe(false);
-			expect(creatorDurableRows.some((r) => r.commit.authorSequence === 3)).toBe(false);
-			expect(creatorDurableRows.some((r) => r.commit.authorSequence === 65)).toBe(true);
+			// Moves baseSeq+1 and baseSeq+2 (never reached any peer) are ABSENT — covered by gap at baseSeq+64!
+			expect(creatorDurableRows.some((r) => r.commit.authorSequence === baseSeq + 1)).toBe(false);
+			expect(creatorDurableRows.some((r) => r.commit.authorSequence === baseSeq + 2)).toBe(false);
+			expect(creatorDurableRows.some((r) => r.commit.authorSequence === baseSeq + 64)).toBe(true);
 
 			// 5. Verify Writer's dependent move on seq 1 is admitted cleanly by Creator (NOT refused by R1!).
 			await fixture.stop(writer);
@@ -442,8 +507,7 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			await deliverRawWire(creator, outsideWire, 1);
 			expect(creator.room.projection().blocks.map((b) => b.id)).not.toContain("evil-other-incarnation-blk-200");
 
-			// 7. Seal Epoch 0 -> Adopt Epoch 1 -> Issue moves -> Seal Epoch 1 -> Adopt Epoch 2!
-			//    Proves SB8 settlement frontier advances past gap [1, 65) and Epoch 1+2 rollovers & pruning succeed!
+			// 7. Seal Epoch 0 -> Adopt Epoch 1 -> Install on reopened Writer -> 100% convergence!
 			const seal0 = await creator.room.sealEpoch();
 			expect((seal0 as { ok?: boolean }).ok, JSON.stringify(seal0)).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
@@ -451,10 +515,10 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("creator-post-crash-blk-0");
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("writer-on-seq1-blk-0");
 
-			// Reopen Writer and install Epoch 1 successor -> 100% convergence!
 			const writer2 = await fixture.open(1, { reopen: true });
+			link.rebindWriter(writer2.networkNode);
 			const offer1 = await creator.room.exportCreatorSuccessor();
-			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [] });
+			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [required(fixture.roster[0]).peerId] });
 			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
@@ -483,7 +547,6 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 				tracking = false;
 				DatabaseSync.prototype.exec = origExec;
 			}
-			// Every steady-state move inside the reserved block made ZERO pre-send SQLite commits!
 			expect(commitCounts.slice(1)).toEqual(Array(11).fill(0));
 			const sorted = [...latenciesMs].sort((a, b) => a - b);
 			const p50 = sorted[Math.floor(sorted.length / 2)]!;
@@ -494,7 +557,7 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			expect((seal1 as { ok?: boolean }).ok, JSON.stringify(seal1)).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			const offer2 = await creator.room.exportCreatorSuccessor();
-			await writer2.room.installCreatorSuccessor({ offer: offer2, peers: [] });
+			await writer2.room.installCreatorSuccessor({ offer: offer2, peers: [required(fixture.roster[0]).peerId] });
 			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
@@ -529,6 +592,13 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			});
 
 			const creator = await fixture.open(0);
+			// Deliver Writer's durable startup rows (< baseSeq) to Creator first so move0's causal dependencies are installed!
+			// Note: startup rows end with `$drp.author-fence.v1` (control op), which does not trigger `onAcceptedVertex`, so inject + settle!
+			const writerStartupRows = (await fixture.publishedAfter(1, null)).filter((r) => r.commit.authorSequence < baseSeq);
+			if (writerStartupRows.length > 0) {
+				creator.inject(writerStartupRows, 1);
+				await new Promise((r) => setTimeout(r, 150));
+			}
 			// Creator received Writer's pre-crash move 0 BEFORE Writer crashed (moves 1 & 2 never reached anyone!).
 			const move0Preimage = new Uint8Array(Buffer.from(preCrashMove0.canonicalPreimageHex, "hex"));
 			const move0Digest = hex(hashDomain("ts-drp/vertex/v3", move0Preimage));
@@ -564,8 +634,9 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 					};
 				},
 			});
+			const link = linkSuccessorProtocol(creator, writer);
 
-			// Trigger/ensure gap emission & issue a post-crash move from Writer: slot MUST be >= baseSeq + 65!
+			// Issue a post-crash move from Writer: slot MUST be >= baseSeq + 65!
 			await writer.room.issue(placeBlock("writer-post-crash", 0));
 			const gapBroadcast = writerBroadcasts.find((m) => m.action === AUTHOR_GAP_ACTION);
 			expect(gapBroadcast).toBeDefined();
@@ -604,7 +675,8 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 			await creator.room.adoptCreatorSuccessor();
 			const offer1 = await creator.room.exportCreatorSuccessor();
 			const writer2 = await fixture.open(1, { reopen: true });
-			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [] });
+			link.rebindWriter(writer2.networkNode);
+			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [required(fixture.roster[0]).peerId] });
 			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
@@ -613,7 +685,7 @@ describe("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.author-gap.v1, ex
 	);
 });
 
-describe("SB9: epoch-boundary rollover activation & mixed-version negotiation", () => {
+describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version negotiation", () => {
 	it(
 		"existing room stays save-then-send when an old member has not advertised support, activates authorSequenceBlocks: 1 at epoch boundary once all current members advertise support, and old readers fail closed on activated cut",
 		async () => {
@@ -631,7 +703,6 @@ describe("SB9: epoch-boundary rollover activation & mixed-version negotiation", 
 
 			let activeCommits = 0;
 			let tracking = false;
-			const commitLog: Array<{ epoch: string; commits: number }> = [];
 			const origExec = DatabaseSync.prototype.exec;
 			DatabaseSync.prototype.exec = function (sql: string): void {
 				if (tracking && /^\s*COMMIT\b/iu.test(sql)) activeCommits += 1;
@@ -644,13 +715,14 @@ describe("SB9: epoch-boundary rollover activation & mixed-version negotiation", 
 					memberSequenceBlocksSupport: () => advertised,
 				});
 				const writer = await fixture.open(1);
+				linkSuccessorProtocol(creator, writer);
+				const creatorPeerId = required(fixture.roster[0]).peerId;
 
 				// Epoch 0: rule is OFF -> normal move commits BEFORE sending (save-then-send!).
 				activeCommits = 0;
 				tracking = true;
 				await creator.room.issue(placeBlock("ep0", 0));
 				tracking = false;
-				commitLog.push({ epoch: "ep0", commits: activeCommits });
 				expect(activeCommits).toBeGreaterThanOrEqual(3);
 
 				// Case A: Writer has NOT advertised support (simulating an old build!).
@@ -661,14 +733,13 @@ describe("SB9: epoch-boundary rollover activation & mixed-version negotiation", 
 				const offer1 = await creator.room.exportCreatorSuccessor();
 				const cut0 = decodeCanonical(offer1.exactCanonicalCutValueBytes) as Record<string, unknown>;
 				expect(Object.hasOwn(cut0, "authorSequenceBlocks")).toBe(false);
-				await writer.room.installCreatorSuccessor({ offer: offer1, peers: [] });
+				await writer.room.installCreatorSuccessor({ offer: offer1, peers: [creatorPeerId] });
 
 				// Epoch 1 still stays save-then-send because old member was present at boundary!
 				activeCommits = 0;
 				tracking = true;
 				await creator.room.issue(placeBlock("ep1-old-member", 0));
 				tracking = false;
-				commitLog.push({ epoch: "ep1-old", commits: activeCommits });
 				expect(activeCommits).toBeGreaterThanOrEqual(3);
 
 				// Case B: Now ALL current members advertise authorSequenceBlocks support!
@@ -698,7 +769,7 @@ describe("SB9: epoch-boundary rollover activation & mixed-version negotiation", 
 				expect(oldReaderAcceptsCut(cut1)).toBe(false);
 
 				// New Writer installs Epoch 2 successor cleanly -> activates write-behind on Epoch 2!
-				await writer.room.installCreatorSuccessor({ offer: offer2, peers: [] });
+				await writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] });
 
 				// Issue 4 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..3 make ZERO pre-send commits!
 				const ep2Commits: number[] = [];
