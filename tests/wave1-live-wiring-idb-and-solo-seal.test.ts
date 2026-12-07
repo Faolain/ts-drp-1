@@ -308,6 +308,60 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		await Promise.all([recovered!.get("journal")!.release(), recovered!.get("issuance")!.release()]);
 	});
 
+	it("opens scoped shared room connection without blocking on excluded namespaces with held views and queued writers", async () => {
+		const databaseName = freshDb("scoped-open-no-deadlock");
+		await prepareBrowserRoomDatabase({ databaseName });
+		const ahe = await createBrowserRoomAheDurableStore({ databaseName });
+		const journal = await createBrowserRoomLiveJournalStore({ databaseName });
+		const issuance = await createBrowserRoomDurableIssuanceStore({ databaseName });
+		closers.push(() => ahe.close(), () => journal.close(), () => issuance.close());
+		const parsed = parseStorageObjectId(`creator:${"b".repeat(32)}`);
+		if (!parsed.ok) throw new Error(parsed.reason);
+		const objectId = parsed.value;
+
+		// Hold an independent journal read reservation and queue a raw readwrite transaction on journal:*
+		// BEFORE any shared room connection exists for this database.
+		const heldJournal = await journal.acquireNativeReadReservation({ objectId });
+		const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
+			const req = indexedDB.open(databaseName);
+			req.onsuccess = () => resolve(req.result);
+			req.onerror = () => reject(req.error);
+		});
+		closers.push(() => {
+			rawDb.close();
+			return Promise.resolve();
+		});
+		let writerStarted = false;
+		const queuedJournalWrite = new Promise<void>((resolve, reject) => {
+			const tx = rawDb.transaction(["journal:acceptedEntries"], "readwrite");
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+			tx.onabort = () => reject(tx.error ?? new Error("aborted"));
+			const req = tx.objectStore("journal:acceptedEntries").getKey("");
+			req.onsuccess = () => {
+				writerStarted = true;
+			};
+		});
+
+		// Regression (Codex Pass 5 P1): first shared acquisition over ahe+issuance MUST validate only
+		// ahe+issuance+room:layout and succeed immediately without waiting behind journal's queued writer.
+		const coalesced = await acquireCoalescedNativeReadReservations(
+			[
+				{ key: "ahe", owner: ahe },
+				{ key: "issuance", owner: issuance },
+			],
+			objectId
+		);
+		expect(coalesced).toBeDefined();
+		expect(writerStarted).toBe(false);
+		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
+
+		await Promise.all([coalesced!.get("ahe")!.release(), coalesced!.get("issuance")!.release()]);
+		await heldJournal.release();
+		await queuedJournalWrite;
+		expect(writerStarted).toBe(true);
+	});
+
 	it("commits live 1-of-1 creator seal in 1 strict IDB tx via paired signing store while preserving conflict & reopen invariants", async () => {
 		const databaseName = freshDb("solo-seal-live");
 		await prepareBrowserRoomDatabase({ databaseName });

@@ -931,15 +931,48 @@ export async function prepareBrowserRoomDatabase(
  * @returns The registered owner connection; its held views cover only its namespace.
  * @internal
  */
+export async function validateBrowserRoomNamespaces(
+	database: IDBDatabase,
+	namespaces: readonly RoomNamespace[]
+): Promise<void> {
+	const unique = [...new Set(namespaces)];
+	if (unique.length === 0) return;
+	const stores = unique.flatMap((ns) => ROOM_NAMESPACE_STORES[ns]);
+	const transaction = database.transaction(
+		[...stores.map((store) => store.name), ROOM_LAYOUT_STORE].filter(
+			(name, index, names) => names.indexOf(name) === index && database.objectStoreNames.contains(name)
+		),
+		"readonly"
+	);
+	const done = roomTransactionDone(transaction);
+	const exact =
+		database.version === ROOM_DATABASE_VERSION &&
+		database.objectStoreNames.contains(ROOM_LAYOUT_STORE) &&
+		exactRoomStores(database, stores, transaction);
+	if (!exact) {
+		transaction.abort();
+		await done.catch(() => undefined);
+		throw new BrowserStorageSchemaError();
+	}
+	const state = await readRoomLayout(transaction);
+	await done;
+	if (state !== "ready") throw new BrowserStorageSchemaError();
+}
+
 export async function openBrowserRoomOwnerConnection(
 	databaseName: string,
-	namespace: RoomNamespace | "all",
+	namespace: RoomNamespace | "all" | readonly RoomNamespace[],
 	onVersionChange?: () => void
 ): Promise<IDBDatabase> {
 	if (typeof databaseName !== "string" || databaseName.length === 0) throw new TypeError("INVALID_ARGUMENT");
 	const database = await openRoom(databaseName, undefined, onVersionChange);
 	try {
-		const stores = namespace === "all" ? ROOM_CATALOG : ROOM_NAMESPACE_STORES[namespace];
+		const stores: readonly RoomStoreAuthority[] =
+			typeof namespace !== "string"
+				? [...new Set(namespace)].flatMap((ns) => ROOM_NAMESPACE_STORES[ns])
+				: namespace === "all"
+					? ROOM_CATALOG
+					: ROOM_NAMESPACE_STORES[namespace];
 		const transaction = database.transaction(
 			[...stores.map((store) => store.name), ROOM_LAYOUT_STORE].filter(
 				(name, index, names) => names.indexOf(name) === index && database.objectStoreNames.contains(name)
@@ -959,7 +992,7 @@ export async function openBrowserRoomOwnerConnection(
 		const state = await readRoomLayout(transaction);
 		await done;
 		if (state !== "ready") throw new BrowserStorageSchemaError();
-		roomConnections.set(database, namespace);
+		roomConnections.set(database, typeof namespace === "string" ? namespace : "all");
 		roomDatabaseNames.set(database, databaseName);
 		return database;
 	} catch (error) {
