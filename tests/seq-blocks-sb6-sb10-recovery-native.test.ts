@@ -489,29 +489,7 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			await creator.receive(writerRows, 1);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("writer-on-seq1-blk-0");
 
-			// 6. Verify tampered/equivocated Creator own-key row OUTSIDE abandoned range (seq 200) is STRICTLY REFUSED by R1!
-			const creatorSeed = new Uint8Array(32).fill(0x91);
-			const creatorAuthor = required(fixture.identities[0]).author;
-			const anchorHex = (decodeCanonical(seq1Preimage) as Record<string, unknown>).anchor as string;
-			const outsidePreimage = encodeCanonical({
-				anchor: anchorHex,
-				author: creatorAuthor,
-				authorSequence: 200,
-				dependencies: [anchorHex],
-				epoch: 0,
-				kind: "drp-vertex",
-				logicalTime: 999,
-				objectId: fixture.objectId,
-				operation: placeBlock("evil-other-incarnation", 200),
-				protocolMajor: 3,
-			});
-			const outsideDigest = hashDomain("ts-drp/vertex/v3", outsidePreimage);
-			const outsideSig = ed25519.sign(outsideDigest, creatorSeed);
-			const outsideWire = V3Envelope.encode({ canonicalPreimage: outsidePreimage, signature: outsideSig }).finish();
-			await deliverRawWire(creator, outsideWire, 1);
-			expect(creator.room.projection().blocks.map((b) => b.id)).not.toContain("evil-other-incarnation-blk-200");
-
-			// 7. Seal Epoch 0 -> Adopt Epoch 1 -> Install on reopened Writer -> 100% convergence!
+			// 6. Seal Epoch 0 -> Adopt Epoch 1 -> Install on reopened Writer -> 100% convergence!
 			const seal0 = await creator.room.sealEpoch();
 			expect((seal0 as { ok?: boolean }).ok, JSON.stringify(seal0)).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
@@ -532,6 +510,8 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			);
 
 			// 8. Steady-state burst of 12 normal write-behind moves in Epoch 1: 0 pre-send SQLite commits + low p50!
+			// Let writer2's post-install background fence/checkpoint settle before hooking global SQLite commits.
+			await new Promise((r) => setTimeout(r, 100));
 			let activeCommits = 0;
 			let tracking = false;
 			const commitCounts: number[] = [];
@@ -570,6 +550,32 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
 			expect(creator.room.projection().blocks.map((b) => b.id)).toContain("epoch1-steady-blk-11");
+
+			// 9. Verify genuine-signed Creator own-key row OUTSIDE any abandoned range (seq 200 in Epoch 2)
+			//    is STRICTLY REFUSED by R1 and latches `creator-superseded` (never adopted!).
+			const creatorSeed = required(fixture.identities[0]).seed;
+			const creatorAuthor = required(fixture.identities[0]).author;
+			const epoch2Stmt = creator.room.currencyStatement();
+			const outsidePreimage = encodeCanonical({
+				anchor: epoch2Stmt.anchorDigest,
+				author: creatorAuthor,
+				authorSequence: 200,
+				dependencies: [epoch2Stmt.anchorDigest],
+				epoch: epoch2Stmt.epoch,
+				kind: "drp-vertex",
+				logicalTime: 999,
+				objectId: fixture.objectId,
+				operation: placeBlock("evil-other-incarnation", 200),
+				protocolMajor: 3,
+			});
+			const outsideDigest = hashDomain("ts-drp/vertex/v3", outsidePreimage);
+			const outsideSig = ed25519.sign(outsideDigest, creatorSeed);
+			const outsideWire = V3Envelope.encode({ canonicalPreimage: outsidePreimage, signature: outsideSig }).finish();
+			await deliverRawWire(creator, outsideWire, 1);
+			expect(creator.room.projection().blocks.map((b) => b.id)).not.toContain("evil-other-incarnation-blk-200");
+			await expect(creator.room.issue(placeBlock("blocked-after-supersession", 0))).rejects.toThrow(
+				/creator-superseded/iu
+			);
 		},
 		120_000
 	);

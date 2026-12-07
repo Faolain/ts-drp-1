@@ -480,4 +480,57 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 			rawDb.close();
 		}
 	});
+
+	it("SB7 browser contract: adoptIssued accepts genuine own row in open post-crash owedRange [issuedThrough, next) before gap commit and preserves exact bytes across issueGapAndReserve", async () => {
+		const { primaryDatabaseName, store } = await openDedicatedStore();
+		const blocks = durableIssuanceSequenceBlocksForStore(store)!;
+		await blocks.reserveBlock({ blockSize: 6, maxRowBytes: 4_096, scope: SCOPE });
+		await blocks.signFromBlock({
+			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
+			scope: SCOPE,
+		});
+		await blocks.flushIssued({ publishState: "published", scope: SCOPE });
+		const unsavedMove1 = await blocks.signFromBlock({
+			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 1, y: 1 }),
+			scope: SCOPE,
+		});
+		await store.close();
+
+		const reopened = await openDedicatedStore(primaryDatabaseName);
+		const blocks2 = durableIssuanceSequenceBlocksForStore(reopened.store)!;
+		// Pre-gap open owed range [1, 6): peer returns unsavedMove1 BEFORE gap commit!
+		const preGapAdopted = await blocks2.adoptIssued({
+			authorPublicKey: PUBLIC_KEY,
+			authorSequence: 1,
+			envelope: unsavedMove1.envelope,
+			expectedAnchor: ANCHOR,
+			scope: SCOPE,
+		});
+		expect(preGapAdopted).toMatchObject({ adopted: true, alreadyPresent: false });
+		expect(await reopened.store.readIssued(SCOPE, 1)).toEqual(unsavedMove1);
+
+		// Outside owedRange (seq 6) is still strictly refused!
+		const outside = makeSignedCommit(SCOPE, 6, { action: "placeBlock", x: 6, y: 6 });
+		await expect(
+			blocks2.adoptIssued({
+				authorPublicKey: PUBLIC_KEY,
+				authorSequence: 6,
+				envelope: outside.envelope,
+				expectedAnchor: ANCHOR,
+				scope: SCOPE,
+			})
+		).rejects.toThrow();
+
+		// Committing gap at seq 6 preserves exact adopted bytes at seq 1!
+		const gapRes = await blocks2.issueGapAndReserve({
+			buildAndSignGap: ({ authorSequence, from, to }) =>
+				makeSignedCommit(SCOPE, authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
+			maxRowBytes: 4_096,
+			nextBlockSize: 4,
+			scope: SCOPE,
+		});
+		expect(gapRes.gapRange).toEqual({ from: 1, gapSequence: 6, to: 6 });
+		expect(await reopened.store.readIssued(SCOPE, 1)).toEqual(unsavedMove1);
+		await reopened.store.close();
+	});
 });
