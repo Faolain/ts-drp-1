@@ -1936,6 +1936,7 @@ function resolveOwnedRecoveryRoles(transfer: VerifiedCreatorSnapshotRecoveryRole
 interface SnapshotRetirementInventoryState {
 	readonly retired: ReadonlySet<string>;
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly factBytes?: Uint8Array;
 	readonly factCarriers: readonly Uint8Array[];
 }
@@ -4631,6 +4632,7 @@ interface CreatorOrdinaryIssuanceSourceFacts {
 	readonly ahe: CreatorIssuanceMaintenanceProof["ahe"];
 	readonly snapshot: CreatorIssuanceMaintenanceProof["snapshot"];
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly snapshotScopes: readonly SnapshotQuarantineScopeKey[];
 	readonly headerScopes: readonly LiveJournalScope[];
 	readonly anchorPreimages: readonly Readonly<{scope: LiveJournalScope; bytes: Uint8Array}>[];
@@ -6330,6 +6332,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 		head: detach(forward.reader.head), floor: detach(forward.wholeFloor!), floorImage: detach(capture.floorImage),
 		ahe: detach(capture.ahe), snapshot: detach(capture.snapshot),
 		inventoryBytes: closedRetirementBytes({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
+		inventoryValue: detach({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
 		snapshotScopes: Object.freeze(custody.snapshotInventory.scopes.map(row => Object.freeze({...row.scope}))),
 		headerScopes: Object.freeze(capture.protectedJournalHeaderScopes.map(scope => Object.freeze({...scope}))),
 		anchorPreimages: Object.freeze(anchorPreimages), snapshotMaterials, retiredClassifiedSnapshotScopes, material, maintenanceResourceFacts,
@@ -7272,7 +7275,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const inventory = await inventorySource;
 		if (!closedRetirementEqual(snapshot, seed.snapshot) || !closedRetirementEqual(ahe.value, seed.ahe) ||
 			!closedRetirementEqual(floorImage, seed.floorImage) ||
-			compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0) throw unavailable;
+			(seed.inventoryValue !== undefined
+				? !closedRetirementEqual({scopes: inventory.scopes, owner: inventory.owner}, seed.inventoryValue)
+				: compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0)) throw unavailable;
 		const nativeIssuance = await nativeIssuanceSource;
 		issuanceProbe = runtime.captureNativeIssuanceCurrentProbe?.(nativeIssuance);
 		const sameOrdinaryControl = (present: Readonly<{revision: number}> | null | undefined,
@@ -7636,7 +7641,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 					async () => {
 						const freshInventory = await snapshotCall(() => bindMethod<NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>>(
 							input.snapshotStore, "captureRecoveryRoleInventory")({objectId: input.objectId}, {signal: input.signal}));
-						requireLaw(compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0, "snapshot-not-ready");
+						requireLaw(
+							seed.inventoryValue !== undefined
+								? closedRetirementEqual({scopes: freshInventory.scopes, owner: freshInventory.owner}, seed.inventoryValue)
+								: compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0,
+							"snapshot-not-ready"
+						);
 					},
 				]);
 			}, signing!);
@@ -7898,7 +7908,7 @@ function closedJournalNativeControlCarriers(
 ): readonly Uint8Array[] {
 	if (value.control === null) {
 		requireLaw(value.exactCanonicalControlCarriers.length === 0, "chain-invalid");
-		return [closedRetirementBytes(null)];
+		return [Uint8Array.of(0)];
 	}
 	requireLaw(value.exactCanonicalControlCarriers.length >= 1 &&
 		value.exactCanonicalControlCarriers.length <= 2, "chain-invalid");

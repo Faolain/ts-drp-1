@@ -558,6 +558,7 @@ const WRITER_POOL: ByteWriter[] = [];
 const POOLED_WRITER_MAX_BYTES = 1 << 20;
 const ACTIVE_SET_POOL: Set<object>[] = [];
 /** Pooled flat offset triples (keyStart, keyEnd, end) for zero-alloc sorting of objects/maps/sets. */
+const SMALL_OFFSETS_POOL: Int32Array[] = [];
 const FLAT_OFFSETS_POOL: number[][] = [];
 const OWN_KEYS_POOL: string[][] = [];
 const OWN_VALUES_POOL: unknown[][] = [];
@@ -1087,6 +1088,60 @@ function reorderArrayIndexKeys(keysOut: string[], valuesOut: unknown[]): void {
 	}
 }
 
+/** Packed Int32Array fast sorter for <= 16-key plain objects (zero HOLEY array deopts,
+ * zero duplicate-key check needed, prewritten header, skips copyWithin when already sorted). */
+function finishSortedSmallObject(
+	writer: ByteWriter,
+	contentStart: number,
+	offsets: Int32Array,
+	count: number
+): void {
+	const buffer = writer.buffer;
+	let sorted = true;
+	for (let i = 1; i < count; i++) {
+		const p = (i - 1) * 3;
+		const c = i * 3;
+		if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, offsets[c]!, offsets[c + 1]!) >= 0) {
+			sorted = false;
+			break;
+		}
+	}
+	if (sorted) return;
+	for (let i = 1; i < count; i++) {
+		const c = i * 3;
+		const ks = offsets[c]!;
+		const ke = offsets[c + 1]!;
+		const ee = offsets[c + 2]!;
+		let j = i - 1;
+		while (j >= 0) {
+			const p = j * 3;
+			if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, ks, ke) <= 0) break;
+			offsets[p + 3] = offsets[p]!;
+			offsets[p + 4] = offsets[p + 1]!;
+			offsets[p + 5] = offsets[p + 2]!;
+			j--;
+		}
+		const dst = (j + 1) * 3;
+		offsets[dst] = ks;
+		offsets[dst + 1] = ke;
+		offsets[dst + 2] = ee;
+	}
+	const regionEnd = writer.offset;
+	const contentLength = regionEnd - contentStart;
+	writer.reserve(contentLength);
+	const output = writer.buffer;
+	const scratch = regionEnd;
+	output.copyWithin(scratch, contentStart, regionEnd);
+	let offset = contentStart;
+	for (let i = 0; i < count; i++) {
+		const p = i * 3;
+		const ks = offsets[p]!;
+		const ee = offsets[p + 2]!;
+		output.copyWithin(offset, scratch + ks - contentStart, scratch + ee - contentStart);
+		offset += ee - ks;
+	}
+}
+
 function writePlainObjectEntries(
 	writer: ByteWriter,
 	keys: string[],
@@ -1099,6 +1154,33 @@ function writePlainObjectEntries(
 	if (count === 0) {
 		writer.byte(TAG.OBJECT);
 		writer.byte(0);
+		return;
+	}
+	if (count <= 16) {
+		writer.byte(TAG.OBJECT);
+		writer.byte(count);
+		const contentStart = writer.offset;
+		const offsets = SMALL_OFFSETS_POOL.pop() ?? new Int32Array(48);
+		try {
+			for (let i = 0; i < count; i++) {
+				const key = keys[i]!;
+				const v = vals[i];
+				if (v === ACCESSOR_SENTINEL) {
+					throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
+				}
+				const p = i * 3;
+				const keyStart = writer.offset;
+				writeKey(writer, key, depth + 1, limits);
+				const keyEnd = writer.offset;
+				writeValue(writer, v, active, depth + 1, limits);
+				offsets[p] = keyStart;
+				offsets[p + 1] = keyEnd;
+				offsets[p + 2] = writer.offset;
+			}
+			finishSortedSmallObject(writer, contentStart, offsets, count);
+		} finally {
+			if (SMALL_OFFSETS_POOL.length < 16) SMALL_OFFSETS_POOL.push(offsets);
+		}
 		return;
 	}
 	const regionStart = writer.offset;
@@ -1369,7 +1451,7 @@ export function encodeCanonical(value: unknown, limits?: Partial<CanonicalLimits
 			return fragment.bytes.slice();
 		}
 	}
-	const writer = WRITER_POOL.pop() ?? new ByteWriter(1024);
+	const writer = WRITER_POOL.pop() ?? new ByteWriter(2048);
 	const active = ACTIVE_SET_POOL.pop() ?? new Set<object>();
 	writer.offset = 0;
 	try {
@@ -1501,7 +1583,7 @@ function primitiveResourceWidth(value: null | boolean | number | string, configu
 		throw new CanonicalEncodingError("resource primitive is outside the canonical domain");
 	const cached = PRIMITIVE_WIDTHS.get(value);
 	if (cached !== undefined && cached <= configured.maxBytes) return cached;
-	const width = encodeCanonical(value, configured).byteLength;
+	const width = canonicalWidth(value, configured);
 	if (typeof value !== "string" || value.length <= PRIMITIVE_WIDTH_MAX_STRING) {
 		if (PRIMITIVE_WIDTHS.size >= PRIMITIVE_WIDTH_ENTRIES) PRIMITIVE_WIDTHS.clear();
 		PRIMITIVE_WIDTHS.set(value, width);
@@ -3084,7 +3166,7 @@ function stringWidth(value: string, limits: Readonly<CanonicalLimits>): number {
 /** `writeValue` for a subtree whose width needs its bytes (Map/Set ordering and duplicates, typed
  * arrays, exotic views): the ORIGINAL writer into a private scratch buffer, measured. */
 function writtenWidth(value: unknown, active: Set<object>, depth: number, limits: Readonly<CanonicalLimits>): number {
-	const writer = WRITER_POOL.pop() ?? new ByteWriter(1024);
+	const writer = WRITER_POOL.pop() ?? new ByteWriter(2048);
 	writer.offset = 0;
 	try {
 		writeValue(writer, value, active, depth, limits);

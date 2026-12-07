@@ -16649,7 +16649,7 @@ function authenticatedRecoveryVertex(
 ): AuthenticatedRecoveryVertex | undefined {
 	const digest = lowerHexDigest(admitted.digest);
 	if (digest === undefined) return undefined;
-	const vertex: EpochVertex = ObjectFreeze(creatorAuthenticatedEpochVertexFields({
+	const fields = creatorAuthenticatedEpochVertexFields({
 		anchor: admitted.anchor,
 		dependencies: admitted.dependencies,
 		epoch: admitted.epoch,
@@ -16657,7 +16657,9 @@ function authenticatedRecoveryVertex(
 		kind: admitted.kind,
 		objectId: admitted.objectId,
 		operation: admitted.operation as NonNullable<EpochVertex["operation"]>,
-	}));
+	});
+	ObjectFreeze(fields.dependencies);
+	const vertex: EpochVertex = ObjectFreeze(fields);
 	if (admitted.settlementSource !== undefined) settlementSourceByVertex.set(vertex, admitted.settlementSource);
 	return ObjectFreeze({
 		admitted,
@@ -19565,8 +19567,8 @@ async function issueOneVertexScoped(
 	const stateBoundAdmits = (bytes: Uint8Array, author: string): boolean => {
 		// The pre-signing check already judged these exact bytes; judge each candidate once.
 		if (controlOperation || (stateBoundAdmitted !== undefined && sameBytes(stateBoundAdmitted, bytes))) return true;
-		const unsigned = decodeCanonical(bytes);
-		const unsignedDependencies = ownDataValue(unsigned, "dependencies");
+		const scanned = scanCanonicalFields(bytes, ["dependencies"], { earlyExit: true });
+		const unsignedDependencies = scanned === undefined ? undefined : ownDataValue(scanned, "dependencies");
 		const admitted = applicationStateAdmits(registration, {
 			digest: bytesToLowerHex(hashDomain("ts-drp/vertex/v3", bytes)),
 			author,
