@@ -16,6 +16,20 @@ interface AppState {
 	counters?: number[][];
 	blocks?: { id: string; x: number }[];
 	messages?: { clientOperationId: string }[];
+	lanes?: readonly (readonly [string, number, readonly (readonly (readonly [string, number, string, number])[])[], unknown])[];
+}
+function chatMessageIds(state: AppState): string[] | undefined {
+	if (state.messages !== undefined) return state.messages.map((message) => message.clientOperationId);
+	if (state.lanes !== undefined) {
+		const ids: string[] = [];
+		for (const lane of state.lanes) {
+			for (const chunk of lane[2]) {
+				for (const row of chunk) ids.push(row[0]);
+			}
+		}
+		return ids;
+	}
+	return undefined;
 }
 function required<T>(value: T | undefined): T {
 	if (value === undefined) throw new Error("ENDURANCE_REQUIRED");
@@ -524,7 +538,7 @@ export async function driveActiveAppEndurance(
 				);
 			} else {
 				await required(chatModel).check(required(peers[0]));
-				const actual = new Set(required(state.messages).map((message) => message.clientOperationId));
+				const actual = new Set(required(chatMessageIds(state)));
 				for (const row of accepted.filter((row) => row.epoch === epoch))
 					assert.ok(
 						actual.has(`m-${row.role}-${row.epoch}-${row.ordinal}`),
@@ -533,7 +547,7 @@ export async function driveActiveAppEndurance(
 			}
 			return {
 				stateBytes: required(left).length / 2,
-				rows: state.messages?.length ?? state.blocks?.length ?? required(state.counters).length,
+				rows: chatMessageIds(state)?.length ?? state.blocks?.length ?? required(state.counters).length,
 			};
 		};
 		// The Writer's dropped first copies, as the creator and the Writer's settlement account for them.
