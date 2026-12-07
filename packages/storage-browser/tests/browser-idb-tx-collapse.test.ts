@@ -450,10 +450,8 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			epoch: 0,
 			phase: "prepare",
 			round: 1,
-			anchor,
-			valueDigest,
-			proposalHash,
 			signerId,
+			proposalDigest: valueDigest,
 		});
 		const commitPreimageR1 = encodeCanonical({
 			kind: "drp-seal-vote",
@@ -461,10 +459,28 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			epoch: 0,
 			phase: "commit",
 			round: 1,
-			anchor,
-			valueDigest,
-			proposalHash,
 			signerId,
+			proposalDigest: valueDigest,
+		});
+		const prepareQcBytesR1 = encodeCanonical({
+			kind: "drp-seal-qc",
+			objectId,
+			epoch: 0,
+			phase: "prepare",
+			round: 1,
+			proposalDigest: valueDigest,
+			proposalHash,
+			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: prepPreimageR1 }],
+		});
+		const commitQcBytesR1 = encodeCanonical({
+			kind: "drp-seal-qc",
+			objectId,
+			epoch: 0,
+			phase: "commit",
+			round: 1,
+			proposalDigest: valueDigest,
+			proposalHash,
+			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: commitPreimageR1 }],
 		});
 		const finalizedConflict = await voteStore.commitSoloSealBatch!({
 			anchor,
@@ -480,36 +496,58 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			valueDigest,
 			prepareVoteCarrier: { exactCanonicalPreimageBytes: prepPreimageR1, signature: sig },
 			prepareQcDigest: "11".repeat(32),
-			prepareQcBytes: encodeCanonical({
-				kind: "drp-seal-qc",
-				objectId,
-				epoch: 0,
-				phase: "prepare",
-				round: 1,
-				anchor,
-				valueDigest,
-				proposalHash,
-				votes: [{ signerId, signature: sig }],
-			}),
+			prepareQcBytes: prepareQcBytesR1,
 			commitVoteCarrier: { exactCanonicalPreimageBytes: commitPreimageR1, signature: sig },
 			commitQcDigest: "22".repeat(32),
-			commitQcBytes: encodeCanonical({
-				kind: "drp-seal-qc",
-				objectId,
-				epoch: 0,
-				phase: "commit",
-				round: 1,
-				anchor,
-				valueDigest,
-				proposalHash,
-				votes: [{ signerId, signature: sig }],
-			}),
-			evidenceRecord,
+			commitQcBytes: commitQcBytesR1,
+			evidenceRecord: {
+				...evidenceRecord,
+				exactCanonicalPrepareQcBytes: prepareQcBytesR1,
+				exactCanonicalCommitQcBytes: commitQcBytesR1,
+			},
 			expectedEvidencePhase: "commit-qc-committed",
 		});
 		expect(finalizedConflict).toEqual({ ok: false, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
 
 		// Stale incarnation returns STORAGE_LOSS promptly without hanging on aborted frontier checks.
+		const prepPreimageE2 = encodeCanonical({
+			kind: "drp-seal-vote",
+			objectId,
+			epoch: 2,
+			phase: "prepare",
+			round: 0,
+			signerId,
+			proposalDigest: valueDigest,
+		});
+		const commitPreimageE2 = encodeCanonical({
+			kind: "drp-seal-vote",
+			objectId,
+			epoch: 2,
+			phase: "commit",
+			round: 0,
+			signerId,
+			proposalDigest: valueDigest,
+		});
+		const prepareQcBytesE2 = encodeCanonical({
+			kind: "drp-seal-qc",
+			objectId,
+			epoch: 2,
+			phase: "prepare",
+			round: 0,
+			proposalDigest: valueDigest,
+			proposalHash,
+			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: prepPreimageE2 }],
+		});
+		const commitQcBytesE2 = encodeCanonical({
+			kind: "drp-seal-qc",
+			objectId,
+			epoch: 2,
+			phase: "commit",
+			round: 0,
+			proposalDigest: valueDigest,
+			proposalHash,
+			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: commitPreimageE2 }],
+		});
 		const staleIncarnation = await voteStore.commitSoloSealBatch!({
 			anchor,
 			epoch: 2,
@@ -522,13 +560,19 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			signerId,
 			signers: [signerId],
 			valueDigest,
-			prepareVoteCarrier: { exactCanonicalPreimageBytes: prepPreimage, signature: sig },
+			prepareVoteCarrier: { exactCanonicalPreimageBytes: prepPreimageE2, signature: sig },
 			prepareQcDigest,
-			prepareQcBytes,
-			commitVoteCarrier: { exactCanonicalPreimageBytes: commitPreimage, signature: sig },
+			prepareQcBytes: prepareQcBytesE2,
+			commitVoteCarrier: { exactCanonicalPreimageBytes: commitPreimageE2, signature: sig },
 			commitQcDigest,
-			commitQcBytes,
-			evidenceRecord: { ...evidenceRecord, epoch: 2 },
+			commitQcBytes: commitQcBytesE2,
+			evidenceRecord: {
+				...evidenceRecord,
+				epoch: 2,
+				exactCanonicalPrepareQcBytes: prepareQcBytesE2,
+				exactCanonicalCommitQcBytes: commitQcBytesE2,
+				storageIncarnation: "stale-incarnation-value",
+			},
 			expectedEvidencePhase: null,
 		});
 		expect(staleIncarnation).toEqual({ ok: false, reason: "STORAGE_LOSS", writes: 0 });
