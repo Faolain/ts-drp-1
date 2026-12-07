@@ -343,29 +343,30 @@ describe.skipIf(INNER)("SB8: settlement frontier gap-stepping & creator retireme
 				expect(boundary.observedLineage.next).toBe(13);
 
 				// Track 0g hygiene: when authorSequenceBlocks: false, inspectSequenceBlockState is NOT called
-				// (and fails closed because effectiveEnd === lineage.next === 13 != rows.length!).
-				let inspected = 0;
-				const origInspect = sb2.inspectSequenceBlockState;
-				Object.defineProperty(sb2, "inspectSequenceBlockState", {
-					value: async (s: DurableIssueScope) => {
-						inspected += 1;
-						return origInspect(s);
-					},
-					configurable: true,
-				});
-				await expect(
-					deriveCreatorIssuanceRetirementBoundary({
-						authorSequenceBlocks: false,
-						currentAnchorDigest: anchor,
-						currentEpoch: 0,
-						graphVertexDigests: digests,
-						issuanceScope: scope,
-						issuanceStore: reopened,
-						maxEpochVertices: 100,
-						priorAdmittedAuthorSequence: null,
-					})
-				).rejects.toThrow();
-				expect(inspected).toBe(0);
+				// (0 SQLite queries touch sequence_block_state / sequence_block_gaps, and it fails closed!).
+				let sbQueries = 0;
+				const origPrepare = DatabaseSync.prototype.prepare;
+				DatabaseSync.prototype.prepare = function (sql: string) {
+					if (/sequence_block_/iu.test(sql)) sbQueries += 1;
+					return origPrepare.call(this, sql);
+				};
+				try {
+					await expect(
+						deriveCreatorIssuanceRetirementBoundary({
+							authorSequenceBlocks: false,
+							currentAnchorDigest: anchor,
+							currentEpoch: 0,
+							graphVertexDigests: digests,
+							issuanceScope: scope,
+							issuanceStore: reopened,
+							maxEpochVertices: 100,
+							priorAdmittedAuthorSequence: null,
+						})
+					).rejects.toThrow();
+				} finally {
+					DatabaseSync.prototype.prepare = origPrepare;
+				}
+				expect(sbQueries).toBe(0);
 			} finally {
 				await reopened.close();
 			}
@@ -434,7 +435,10 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			const writer = await fixture.open(1);
 			const link = linkSuccessorProtocol(creator, writer);
 			const creatorBootstrap = (await fixture.publishedAfter(0, null)).filter((r) => r.commit.authorSequence < baseSeq);
-			await writer.receive(creatorBootstrap, 0);
+			if (creatorBootstrap.length > 0) {
+				writer.inject(creatorBootstrap, 0);
+				await new Promise((r) => setTimeout(r, 150));
+			}
 
 			// Deliver pre-crash move wire envelope to Writer first (so Writer holds it + places a dependent move on top!)
 			const seq1Preimage = new Uint8Array(Buffer.from(preCrashSeq1.canonicalPreimageHex, "hex"));
@@ -518,7 +522,11 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			const writer2 = await fixture.open(1, { reopen: true });
 			link.rebindWriter(writer2.networkNode);
 			const offer1 = await creator.room.exportCreatorSuccessor();
-			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [required(fixture.roster[0]).peerId] });
+			await writer2.room.installCreatorSuccessor({
+				currency: creator.room.currencyStatement(),
+				offer: offer1,
+				peers: [required(fixture.roster[0]).peerId],
+			});
 			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
@@ -676,7 +684,11 @@ describe.skipIf(INNER)("SB6 + SB7 + SB10 (G28): SIGKILL crash recovery, $drp.aut
 			const offer1 = await creator.room.exportCreatorSuccessor();
 			const writer2 = await fixture.open(1, { reopen: true });
 			link.rebindWriter(writer2.networkNode);
-			await writer2.room.installCreatorSuccessor({ offer: offer1, peers: [required(fixture.roster[0]).peerId] });
+			await writer2.room.installCreatorSuccessor({
+				currency: creator.room.currencyStatement(),
+				offer: offer1,
+				peers: [required(fixture.roster[0]).peerId],
+			});
 			expect(writer2.room.projection().blocks.map((b) => b.id).sort()).toEqual(
 				creator.room.projection().blocks.map((b) => b.id).sort()
 			);
@@ -770,17 +782,19 @@ describe.skipIf(INNER)("SB9: epoch-boundary rollover activation & mixed-version 
 
 				// New Writer installs Epoch 2 successor cleanly -> activates write-behind on Epoch 2!
 				await writer.room.installCreatorSuccessor({ offer: offer2, peers: [creatorPeerId] });
+				// Let writer's post-install background fence/checkpoint settle before hooking global SQLite commits.
+				await new Promise((r) => setTimeout(r, 100));
 
-				// Issue 4 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..3 make ZERO pre-send commits!
+				// Issue 6 normal moves on Creator in Epoch 2: move 0 reserves block, moves 1..5 make ZERO pre-send commits!
 				const ep2Commits: number[] = [];
-				for (let i = 0; i < 4; i += 1) {
+				for (let i = 0; i < 6; i += 1) {
 					activeCommits = 0;
 					tracking = true;
 					await creator.room.issue(placeBlock("ep2-active", i));
 					tracking = false;
 					ep2Commits.push(activeCommits);
 				}
-				expect(ep2Commits.slice(1)).toEqual([0, 0, 0]);
+				expect(ep2Commits.slice(1)).toEqual([0, 0, 0, 0, 0]);
 
 				// Monotonicity check: Epoch 2 -> Epoch 3 cut keeps `authorSequenceBlocks: 1` even if advertisement map clears!
 				advertised.clear();

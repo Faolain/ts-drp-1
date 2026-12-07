@@ -4244,8 +4244,9 @@ export function resolveCreatorReceivedAppendSizing(hold: unknown, bytes: Uint8Ar
 		const scope = received.registration.issuanceScope;
 		const lineage = census.nativeIssuance.rows.lineages.find(row => sameScope(row, scope));
 		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined) return undefined;
+		const effectiveNext = lineage.sequenceBlockIssuedThrough ?? lineage.next;
 		return ObjectFreeze({signature: new Uint8ArrayConstructor(received.evidence.signature),
-			localIssuerBasis: ObjectFreeze({...scope, nextAuthorSequence: lineage.next})});
+			localIssuerBasis: ObjectFreeze({...scope, nextAuthorSequence: effectiveNext})});
 	} catch { return undefined; }
 }
 
@@ -4856,7 +4857,8 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 			candidate.scope.author, trust.profileId, false, false)) return undefined;
 		if (facts.receivedAppend === undefined) {
 			const lineage = nativeIssuanceCapture.rows.lineages.find(row => sameScope(row, candidate.scope));
-			if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || lineage.next !== candidate.sequence)
+			const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
+			if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || effectiveNext !== candidate.sequence)
 				return undefined;
 		}
 		const batch = Reflect.get(operation, "action") === APPLICATION_BATCH_ACTION ? applicationBatchEntries(registration.payload, operation) : undefined;
@@ -5139,10 +5141,11 @@ function resolveOrdinaryIssuanceRuntimeHold(value: unknown, owners: CreatorSnaps
 					return undefined;
 				const append = ordinaryPreviewAppendCandidate(registration, unsignedBytes, value as CreatorOrdinaryIssuanceRuntimeHold),
 					received = facts.receivedAppend !== undefined, lineage = rows.lineages.find(row => sameScope(row, scope));
+				const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
 				if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined ||
-					!NumberIsSafeInteger(lineage.next) || lineage.next < Number(received) ||
-					!received && (!sameScope(append.scope, scope) || lineage.next !== append.sequence)) return undefined;
-				const sequence = received ? lineage.next - 1 : append.sequence;
+					effectiveNext === undefined || !NumberIsSafeInteger(effectiveNext) || effectiveNext < Number(received) ||
+					!received && (!sameScope(append.scope, scope) || effectiveNext !== append.sequence)) return undefined;
+				const sequence = received ? effectiveNext - 1 : append.sequence;
 				if (!NumberIsSafeInteger(sequence + 2) || sequence < 0) return undefined;
 				const history = settlementFrontierFromHistory(registration.historicalIssuance);
 				if (epoch !== 0 && (history === undefined || registration.historicalIssuance?.scopeAuthorMatches !== true ||
@@ -8929,6 +8932,9 @@ async function handleV3Ingress(
 	if (evidence.authenticated.admitted.settlementSource === undefined) {
 		if (!registration.creatorMaintenanceBound || registration.index.has(evidence.authenticated.digest))
 			return handleV3IngressWithSource(registration, evidence, false, undefined, signedAdmission);
+		if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+			await flushWriteBehindPrefix(registration);
+		}
 		const floor = registration.payload.input.settlementFloor;
 		if (floor === undefined) return false;
 		let custody: LocalReplacementCustody | undefined;
@@ -26129,9 +26135,10 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 		const append = ordinaryPreviewAppendCandidate(registration, unsignedBytes, ordinarySource.hold);
 		if (!receivedAppend) return append;
 		const lineage = ordinarySource.native.rows.lineages.find(row => sameScope(row, registration.issuanceScope));
-		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || lineage.next < 1)
+		const effectiveNext = lineage?.sequenceBlockIssuedThrough ?? lineage?.next;
+		if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined || effectiveNext === undefined || effectiveNext < 1)
 			throw new TypeError("ordinary successor local issuer basis is unavailable");
-		return {...append, scope: registration.issuanceScope, sequence: lineage.next - 1};
+		return {...append, scope: registration.issuanceScope, sequence: effectiveNext - 1};
 	})();
 	if (
 		!anchorRead.ok ||
