@@ -2109,7 +2109,10 @@ function createSnapshotStoreOver(
 					}));
 				let released = false,
 					canceled = false,
-					batchActive = false;
+					batchActive = false,
+					batchAwaitingPort = false,
+					openPortCount = 0;
+				let batchClaimedPort: object | undefined;
 				const stagedChunks = new Map<number, Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>>();
 				const writeStagedChunksInTx = async (
 					transaction: IDBTransaction,
@@ -2176,6 +2179,12 @@ function createSnapshotStoreOver(
 					open(portSignal: AbortSignal): SnapshotQuarantinePort {
 						ensureSession();
 						if (closed) throw failure("closed", "snapshot quarantine store is closed");
+						openPortCount += 1;
+						const portToken = Object.create(null) as object;
+						if (batchActive && batchAwaitingPort && batchClaimedPort === undefined) {
+							batchAwaitingPort = false;
+							batchClaimedPort = portToken;
+						}
 						let portClosed = false;
 						const ensurePort = (): void => {
 							ensureSession();
@@ -2184,14 +2193,18 @@ function createSnapshotStoreOver(
 						};
 						return Object.freeze({
 							discard: () => {
-								portClosed = true;
+								if (!portClosed) {
+									portClosed = true;
+									openPortCount -= 1;
+									if (batchClaimedPort === portToken) batchClaimedPort = undefined;
+								}
 								return Promise.resolve();
 							},
 							read: (input: SnapshotChunkDescriptor) =>
 								promiseCapture(() => {
 									const descriptor = descriptorAt(input);
 									ensurePort();
-									const staged = stagedChunks.get(descriptor.index);
+									const staged = batchClaimedPort === portToken ? stagedChunks.get(descriptor.index) : undefined;
 									if (staged !== undefined) {
 										if (staged.descriptor.digest !== descriptor.digest || staged.bytes.byteLength !== descriptor.byteLength) {
 											throw failure("poisoned", "snapshot quarantine chunk row is corrupt");
@@ -2226,7 +2239,11 @@ function createSnapshotStoreOver(
 									if (bytes.byteLength !== descriptor.byteLength)
 										throw failure("malformed-input", "snapshot chunk length is invalid");
 									ensurePort();
-									if (batchActive && declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES) {
+									if (
+										batchActive &&
+										batchClaimedPort === portToken &&
+										declaration.totalBytes <= SMALL_SNAPSHOT_SINGLE_TX_MAX_BYTES
+									) {
 										const existing = stagedChunks.get(descriptor.index);
 										if (existing !== undefined) {
 											if (
@@ -2527,6 +2544,8 @@ function createSnapshotStoreOver(
 									{ ...(signal === undefined ? {} : { signal }), requireStrictDurability: true }
 								);
 								batchActive = false;
+								batchAwaitingPort = false;
+								batchClaimedPort = undefined;
 								stagedChunks.clear();
 								if (stagedConflict || verifiedReference === undefined) {
 									throw failure("conflict", "snapshot chunk conflicts with occupied bytes");
@@ -2541,13 +2560,17 @@ function createSnapshotStoreOver(
 						value: Object.freeze({
 							begin: (): boolean => {
 								ensureSession();
-								if (batchActive) return false;
+								if (batchActive || openPortCount > 0) return false;
 								stagedChunks.clear();
 								batchActive = true;
+								batchAwaitingPort = true;
+								batchClaimedPort = undefined;
 								return true;
 							},
 							abort: async (): Promise<void> => {
 								batchActive = false;
+								batchAwaitingPort = false;
+								batchClaimedPort = undefined;
 								const entries = [...stagedChunks.values()];
 								stagedChunks.clear();
 								if (entries.length === 0 || released || terminated || closed) return;
