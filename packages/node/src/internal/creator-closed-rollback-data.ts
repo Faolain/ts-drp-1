@@ -15475,7 +15475,7 @@ function creatorOrdinarySuffixCapacityForSizing(facts: CreatorOrdinaryResourceDi
 			capture.journal.control === null ? 0 : state.journalContextControlWidth,
 			observedNativeCensusBytes, nativeUnknown, runtimeWidths.currentClose);
 		if (projectedI > CREATOR_ORDINARY_PROOF_MAX_BYTES) return undefined;
-		if (Math.max(freshJournalObservation.byteLength, finishingJournalObservation.byteLength) > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
+		if (freshJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes || finishingJournalObservation.byteLength > CLOSED_RETIREMENT_BYTES.maxBytes) return undefined; // The close's per-carrier encode cap.
 		const envelopes = Object.freeze([0, 1, 2, 3].map(index => Math.max(actual.capacity.fullFutureProofEnvelopeByteLengths[index]!, output(values, `envelope.${index}`))));
 		if (envelopes.some(value => value > CREATOR_MAINTENANCE_PROOF_MAX_BYTES)) return undefined;
 		const knownCarriers = Object.freeze([...actual.capacity.knownCarriers, encodedOperation.slice()]);

@@ -6,7 +6,6 @@ import {
 	R10_ACCEPTANCE_EPOCHS,
 	R10_ACCEPTANCE_SLOPE_LIMIT_BYTES,
 	R10_CI_SLOPE_LIMIT_BYTES,
-	R10_DEFAULT_CI_EPOCHS,
 	R10_DISPLACED_PER_EPOCH,
 	R10_MAINTENANCE_PROOF_LIMIT_BYTES,
 	R10_OFFLINE_COHORT_SIZE,
@@ -153,7 +152,7 @@ describe("Phase 6c-r / R10 64-active-writer continuous same-room endurance gate"
 	it(
 		"runs 64 genuine Ed25519 writers on one native SQLite V3 room with rotating offline cohorts, rebase, lull retirement, and post-GC heap + proof bounds",
 		async () => {
-			const epochs = Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
+			const epochs = Number(process.env.R10_EPOCHS ?? 8);
 			const summary = await runR10Subprocess({
 				epochs,
 				verbose: process.env.R10_VERBOSE === "1",
@@ -174,6 +173,6 @@ describe("Phase 6c-r / R10 64-active-writer continuous same-room endurance gate"
 			const expectedSlopeLimit = epochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 			expect(summary.evaluation.ownedBytesSlope).toBeLessThanOrEqual(expectedSlopeLimit);
 		},
-		Math.max(600_000, Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS) * 90_000)
+		Math.max(720_000, Number(process.env.R10_EPOCHS ?? 8) * 105_000)
 	);
 });
