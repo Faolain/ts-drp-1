@@ -12,8 +12,14 @@ export interface SharedRoomReadParticipant {
 	readonly databaseName: string;
 	readonly namespace: string;
 	readonly originalAcquire: unknown;
+	readonly ownerToken?: object;
 	readonly acquireShared: (
-		input: Readonly<{ databaseName: string; objectId: string; namespaces: readonly string[] }>
+		input: Readonly<{
+			databaseName: string;
+			objectId: string;
+			namespaces: readonly string[];
+			ownerTokens?: ReadonlyMap<string, object>;
+		}>
 	) => Promise<SharedRoomReadReservationHandle>;
 	validateAndPrepare(objectId: string): void;
 	wrapHandle(handle: NativeReadReservation): NativeReadReservation;
@@ -124,10 +130,15 @@ export async function acquireCoalescedNativeReadReservations<K extends string>(
 		resolved.push({ key: entry.key, participant });
 	}
 	for (const { participant } of resolved) participant.validateAndPrepare(objectId);
+	const ownerTokens = new Map<string, object>();
+	for (const { participant } of resolved) {
+		if (participant.ownerToken !== undefined) ownerTokens.set(participant.namespace, participant.ownerToken);
+	}
 	const shared = await acquireShared!({
 		databaseName: databaseName!,
 		objectId,
 		namespaces: resolved.map(({ participant }) => participant.namespace),
+		...(ownerTokens.size === resolved.length ? { ownerTokens } : {}),
 	});
 	const result = new Map<K, NativeReadReservation>();
 	try {

@@ -329,10 +329,13 @@ export interface SharedRoomReadParticipant {
 	readonly databaseName: string;
 	readonly namespace: RoomNamespace;
 	readonly originalAcquire: unknown;
+	readonly ownerToken: object;
 	readonly acquireShared: typeof acquireSharedRoomReadReservation;
 	validateAndPrepare(objectId: string): void;
 	wrapHandle(handle: NativeReadReservation): NativeReadReservation;
 }
+
+const sharedParticipantOwners = new WeakMap<object, NativeReadReservationOwner>();
 
 /**
  * Attaches non-enumerable room-DB shared-read metadata to a genuine room-mode browser facade.
@@ -353,10 +356,15 @@ export function attachSharedRoomReadParticipant(
 ): void {
 	const databaseName = roomConnectionDatabaseName(database);
 	if (databaseName === undefined || roomConnectionNamespace(database) !== namespace) return;
+	const reservationOwner = owners.get(database);
+	if (reservationOwner === undefined) return;
+	const ownerToken = Object.freeze(Object.create(null) as Record<never, never>);
+	sharedParticipantOwners.set(ownerToken, reservationOwner);
 	const participant: SharedRoomReadParticipant = Object.freeze({
 		databaseName,
 		namespace,
 		originalAcquire: hooks.originalAcquire,
+		ownerToken,
 		acquireShared: acquireSharedRoomReadReservation,
 		validateAndPrepare: hooks.validateAndPrepare,
 		wrapHandle: hooks.wrapHandle,
@@ -629,7 +637,12 @@ export interface SharedRoomReadReservation extends NativeReadReservation {
  * only once every active handle (or the shared reservation itself) has released.
  */
 export async function acquireSharedRoomReadReservation(
-	input: Readonly<{ databaseName: string; objectId: string; namespaces?: readonly RoomNamespace[] }>
+	input: Readonly<{
+		databaseName: string;
+		objectId: string;
+		namespaces?: readonly RoomNamespace[];
+		ownerTokens?: ReadonlyMap<RoomNamespace, object>;
+	}>
 ): Promise<SharedRoomReadReservation> {
 	captureNativeReadReservationInput({ objectId: input.objectId });
 	const namespaces: readonly RoomNamespace[] =
@@ -638,16 +651,23 @@ export async function acquireSharedRoomReadReservation(
 			: Object.freeze([...new Set(input.namespaces)]);
 	if (namespaces.length === 0) throw new TypeError("INVALID_ARGUMENT");
 	const stores = roomNamespacesStoreNames(namespaces);
+	const resolveOwnersForNamespace = (namespace: RoomNamespace): NativeReadReservationOwner[] => {
+		const token = input.ownerTokens?.get(namespace);
+		if (token !== undefined) {
+			const specific = sharedParticipantOwners.get(token);
+			if (specific === undefined) throw new TypeError("INVALID_ARGUMENT");
+			return [specific];
+		}
+		const registered = roomOwnersByDatabase.get(input.databaseName)?.get(namespace);
+		return registered === undefined ? [] : [...registered];
+	};
 	const reservedOwners: NativeReadReservationOwner[] = [];
 	const releaseReservedSlots = (): void => {
 		for (const owner of reservedOwners.splice(0)) owner.releaseSharedSlot();
 	};
 	try {
-		const initialByNamespace = roomOwnersByDatabase.get(input.databaseName);
 		for (const namespace of namespaces) {
-			const ownersForNamespace = initialByNamespace?.get(namespace);
-			if (ownersForNamespace === undefined) continue;
-			for (const owner of ownersForNamespace) {
+			for (const owner of resolveOwnersForNamespace(namespace)) {
 				owner.reserveSharedSlot();
 				reservedOwners.push(owner);
 			}
@@ -710,20 +730,27 @@ export async function acquireSharedRoomReadReservation(
 	};
 	try {
 		held = new HeldReadView(database, stores);
-		connectionEntry?.activeViews.add(held);
-		const byNamespace = roomOwnersByDatabase.get(input.databaseName);
+		const createdHeld = held;
+		connectionEntry?.activeViews.add(createdHeld);
 		for (const namespace of namespaces) {
-			const ownersForNamespace = byNamespace?.get(namespace);
-			if (ownersForNamespace === undefined) continue;
+			const ownersForNamespace = resolveOwnersForNamespace(namespace);
+			if (ownersForNamespace.length === 0) continue;
 			const attached: NativeReadReservationOwner[] = [];
 			attachedByNamespace.set(namespace, attached);
-			const onOwnerClose = (): Promise<void> => {
-				detachNamespace(namespace);
-				activeNamespaces.delete(namespace);
-				return activeNamespaces.size === 0 ? releaseView(true) : Promise.resolve();
-			};
 			for (const owner of ownersForNamespace) {
-				owner.attachSharedView(held, onOwnerClose);
+				const onOwnerClose = (): Promise<void> => {
+					owner.detachSharedView(createdHeld);
+					const list = attachedByNamespace.get(namespace);
+					if (list !== undefined) {
+						const idx = list.indexOf(owner);
+						if (idx !== -1) list.splice(idx, 1);
+						if (list.length > 0) return Promise.resolve();
+						attachedByNamespace.delete(namespace);
+					}
+					activeNamespaces.delete(namespace);
+					return activeNamespaces.size === 0 ? releaseView(true) : Promise.resolve();
+				};
+				owner.attachSharedView(createdHeld, onOwnerClose);
 				attached.push(owner);
 			}
 		}

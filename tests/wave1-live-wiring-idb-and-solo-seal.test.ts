@@ -243,6 +243,8 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		await Promise.all([first!.get("ahe")!.release(), first!.get("journal")!.release(), first!.get("issuance")!.release()]);
 
 		// Second acquisition on the same live room reuses the cached "all" connection -> EXACTLY 1 readonly tx!
+		const aheSibling = await createBrowserRoomAheDurableStore({ databaseName });
+		closers.push(() => aheSibling.close());
 		counter.reset();
 		const second = await acquireCoalescedNativeReadReservations(
 			[
@@ -254,6 +256,13 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		);
 		expect(second).toBeDefined();
 		expect(counter.readonly).toBe(1);
+		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
+		expect(counter.readonly).toBe(1);
+
+		// Regression (Codex Pass 4 P2): closing an unrelated store instance on the same DB+namespace
+		// MUST NOT revoke or detach the participating instance's shared reservation.
+		await aheSibling.close();
+		await expect(second!.get("ahe")!.check()).resolves.toBeUndefined();
 		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
 		expect(counter.readonly).toBe(1);
 
