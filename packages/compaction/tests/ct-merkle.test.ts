@@ -1,3 +1,4 @@
+import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
@@ -303,6 +304,64 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 					await accumulator.root();
 				})
 			).toBeInstanceOf(Error);
+		}
+	});
+
+	it("maintains exact byte-for-byte RFC 9162 parity against @noble/hashes/sha2 across empty, 1-leaf, odd, power-of-2, and 1,000-leaf trees", async () => {
+		const module = await loadCompaction();
+		const nobleLeaf = (input: Uint8Array): Uint8Array =>
+			nobleSha256.create().update(Uint8Array.of(0)).update(input).digest();
+		const nobleNode = (left: Uint8Array, right: Uint8Array): Uint8Array =>
+			nobleSha256.create().update(Uint8Array.of(1)).update(left).update(right).digest();
+		const nobleRoot = (inputs: readonly Uint8Array[]): Uint8Array => {
+			if (inputs.length === 0) return nobleSha256(new Uint8Array());
+			const leaves = inputs.map(nobleLeaf);
+			const range = (start: number, length: number): Uint8Array => {
+				if (length === 1) return leaves[start]!;
+				const split = 2 ** Math.floor(Math.log2(length - 1));
+				return nobleNode(range(start, split), range(start + split, length - split));
+			};
+			return range(0, inputs.length);
+		};
+
+		// Deterministic corpus mixing empty, small, boundary (4096 B), and large (>4096 B) leaves.
+		const corpus1000 = Array.from({ length: 1000 }, (_, i) => {
+			const len = i === 0 ? 0 : i === 1 ? 1 : i === 500 ? 4096 : i === 999 ? 5000 : 32 + (i % 192);
+			const buf = new Uint8Array(len);
+			for (let j = 0; j < len; j++) buf[j] = (i * 37 + j * 13) & 0xff;
+			return buf;
+		});
+
+		for (const size of [0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 64, 99, 256, 1000]) {
+			const inputs = corpus1000.slice(0, size);
+			const tree = await module.buildMerkleTree(inputs, { batchSize: 128 });
+			const expected = nobleRoot(inputs);
+			expect(tree.root).toEqual(expected);
+			// Ensure native Node fast path always returns an isolated plain Uint8Array (not a pooled Buffer slice).
+			expect(Object.getPrototypeOf(tree.root)).toBe(Uint8Array.prototype);
+			expect(tree.root.buffer.byteLength).toBe(32);
+
+			const acc = new module.CompactMerkleAccumulator();
+			for (const leaf of inputs) acc.append(leaf);
+			const accRoot = await acc.root();
+			expect(accRoot).toEqual(expected);
+			expect(Object.getPrototypeOf(accRoot)).toBe(Uint8Array.prototype);
+
+			if (size > 0) {
+				const sampleIndices = [...new Set([0, 1, Math.floor(size / 2), size - 1].filter((idx) => idx < size))];
+				for (const idx of sampleIndices) {
+					const proof = await module.inclusionProof(tree, idx);
+					expect(await module.verifyInclusion(inputs[idx]!, proof, expected)).toBe(true);
+				}
+			}
+		}
+
+		// Verify 1,000-leaf consistency proofs against smaller prefixes (odd, power-of-2, non-power-of-2).
+		const tree1000 = await module.buildMerkleTree(corpus1000);
+		for (const prefixSize of [0, 1, 7, 64, 256, 513, 999, 1000]) {
+			const prefixRoot = nobleRoot(corpus1000.slice(0, prefixSize));
+			const proof = await module.consistencyProof(tree1000, prefixSize);
+			expect(await module.verifyConsistency(prefixSize, 1000, prefixRoot, tree1000.root, proof.path)).toBe(true);
 		}
 	});
 });

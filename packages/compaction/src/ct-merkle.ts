@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2";
+import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
 
 import {
 	type AccumulatorSnapshot,
@@ -8,15 +8,26 @@ import {
 	type MerkleTree,
 } from "./types.js";
 
-function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
-	const output = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
-	let offset = 0;
-	for (const part of parts) {
-		output.set(part, offset);
-		offset += part.byteLength;
-	}
-	return output;
+interface NativeCryptoHash {
+	update(data: Uint8Array): NativeCryptoHash;
+	digest(): Uint8Array;
 }
+
+interface NativeCryptoModule {
+	createHash(algorithm: "sha256"): NativeCryptoHash;
+	hash?: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "buffer") => Uint8Array) | undefined;
+}
+
+type HostProcess = {
+	getBuiltinModule?(id: string): unknown;
+};
+
+const LEAF_PREFIX = Uint8Array.of(0);
+const NODE_SCRATCH = new Uint8Array(65);
+NODE_SCRATCH[0] = 1;
+const LEAF_SCRATCH_MAX = 4096;
+const LEAF_SCRATCH = new Uint8Array(LEAF_SCRATCH_MAX + 1);
+LEAF_SCRATCH[0] = 0;
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
 	if (left.byteLength !== right.byteLength) return false;
@@ -25,6 +36,72 @@ function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
 		difference |= (left[index] as number) ^ (right[index] as number);
 	}
 	return difference === 0;
+}
+
+const emptyMerkleRoot = nobleSha256(new Uint8Array());
+
+interface ResolvedSha256Backend {
+	readonly createHash: ((algorithm: "sha256") => NativeCryptoHash) | null;
+	readonly oneshotHash: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "buffer") => Uint8Array) | null;
+}
+
+let resolvedBackend: ResolvedSha256Backend | undefined;
+
+function resolveSha256Backend(): ResolvedSha256Backend {
+	if (resolvedBackend !== undefined) return resolvedBackend;
+	let createHashFn: ResolvedSha256Backend["createHash"] = null;
+	let oneshotHashFn: ResolvedSha256Backend["oneshotHash"] = null;
+	try {
+		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
+		if (typeof host?.getBuiltinModule === "function") {
+			const mod = host.getBuiltinModule("node:crypto") as NativeCryptoModule | undefined;
+			if (mod !== undefined && typeof mod.createHash === "function") {
+				const probe = new Uint8Array(mod.createHash("sha256").update(new Uint8Array()).digest());
+				if (probe.byteLength === 32 && bytesEqual(probe, emptyMerkleRoot)) {
+					createHashFn = mod.createHash.bind(mod);
+				}
+			}
+			if (mod !== undefined && typeof mod.hash === "function") {
+				const probe = new Uint8Array(mod.hash("sha256", new Uint8Array(), "buffer"));
+				if (probe.byteLength === 32 && bytesEqual(probe, emptyMerkleRoot)) {
+					oneshotHashFn = mod.hash.bind(mod);
+				}
+			}
+		}
+	} catch {
+		createHashFn = null;
+		oneshotHashFn = null;
+	}
+	resolvedBackend = { createHash: createHashFn, oneshotHash: oneshotHashFn };
+	return resolvedBackend;
+}
+
+function sha256Contiguous(data: Uint8Array): Uint8Array {
+	const { oneshotHash, createHash } = resolveSha256Backend();
+	if (oneshotHash !== null) {
+		return new Uint8Array(oneshotHash("sha256", data, "buffer"));
+	}
+	if (createHash !== null) {
+		return new Uint8Array(createHash("sha256").update(data).digest());
+	}
+	return nobleSha256(data);
+}
+
+function sha256Prefixed(prefix: Uint8Array, payload: Uint8Array): Uint8Array {
+	const { createHash } = resolveSha256Backend();
+	if (createHash !== null) {
+		const hasher = createHash("sha256");
+		hasher.update(prefix);
+		hasher.update(payload);
+		return new Uint8Array(hasher.digest());
+	}
+	return nobleSha256.create().update(prefix).update(payload).digest();
+}
+
+function viewInput(input: Uint8Array | ArrayBuffer): Uint8Array {
+	if (input instanceof Uint8Array) return input;
+	if (input instanceof ArrayBuffer) return new Uint8Array(input);
+	throw new TypeError("Merkle input must be a Uint8Array or ArrayBuffer");
 }
 
 function copyInput(input: Uint8Array | ArrayBuffer): Uint8Array {
@@ -37,9 +114,8 @@ function isHash(value: unknown): value is Uint8Array {
 	return value instanceof Uint8Array && value.byteLength === 32;
 }
 
-function copyHash(value: unknown, name: string): Uint8Array {
+function assertHash(value: unknown, name: string): asserts value is Uint8Array {
 	if (!isHash(value)) throw new TypeError(`${name} must be a 32-byte hash`);
-	return new Uint8Array(value);
 }
 
 function validateBatchSize(batchSize: number): void {
@@ -55,8 +131,6 @@ function largestPowerOfTwoLessThan(value: number): number {
 	return 2 ** Math.floor(Math.log2(value - 1));
 }
 
-const emptyMerkleRoot = sha256(new Uint8Array());
-
 /** The RFC 9162 empty-tree hash. */
 export const EMPTY_MERKLE_ROOT = new Uint8Array(emptyMerkleRoot);
 
@@ -66,7 +140,12 @@ export const EMPTY_MERKLE_ROOT = new Uint8Array(emptyMerkleRoot);
  * @returns A fresh 32-byte hash.
  */
 export function merkleLeafHash(input: Uint8Array | ArrayBuffer): Uint8Array {
-	return sha256(concatBytes(Uint8Array.of(0), copyInput(input)));
+	const view = viewInput(input);
+	if (view.byteLength <= LEAF_SCRATCH_MAX) {
+		LEAF_SCRATCH.set(view, 1);
+		return sha256Contiguous(LEAF_SCRATCH.subarray(0, 1 + view.byteLength));
+	}
+	return sha256Prefixed(LEAF_PREFIX, view);
 }
 
 /**
@@ -76,7 +155,11 @@ export function merkleLeafHash(input: Uint8Array | ArrayBuffer): Uint8Array {
  * @returns A fresh 32-byte hash.
  */
 export function merkleNodeHash(left: Uint8Array, right: Uint8Array): Uint8Array {
-	return sha256(concatBytes(Uint8Array.of(1), copyHash(left, "left node"), copyHash(right, "right node")));
+	assertHash(left, "left node");
+	assertHash(right, "right node");
+	NODE_SCRATCH.set(left, 1);
+	NODE_SCRATCH.set(right, 33);
+	return sha256Contiguous(NODE_SCRATCH);
 }
 
 /**
@@ -104,7 +187,19 @@ export async function buildMerkleTree(
 		}
 		if (yieldTask !== undefined && end < copiedInputs.length) await yieldTask();
 	}
-	const memo = new Map<string, Uint8Array>();
+	const memo = new Map<number, Uint8Array>();
+	const stride = leafHashes.length + 1;
+	const hashRangeRef = (start: number, length: number): Uint8Array => {
+		if (length === 0) return emptyMerkleRoot;
+		if (length === 1) return leafHashes[start] as Uint8Array;
+		const key = start * stride + length;
+		const cached = memo.get(key);
+		if (cached !== undefined) return cached;
+		const split = largestPowerOfTwoLessThan(length);
+		const value = merkleNodeHash(hashRangeRef(start, split), hashRangeRef(start + split, length - split));
+		memo.set(key, value);
+		return value;
+	};
 	const hashRange = (start: number, length: number): Uint8Array => {
 		if (
 			!Number.isSafeInteger(start) ||
@@ -115,17 +210,9 @@ export async function buildMerkleTree(
 		) {
 			throw new RangeError("invalid Merkle range");
 		}
-		if (length === 0) return new Uint8Array(emptyMerkleRoot);
-		if (length === 1) return new Uint8Array(leafHashes[start] as Uint8Array);
-		const key = `${start}:${length}`;
-		const cached = memo.get(key);
-		if (cached !== undefined) return new Uint8Array(cached);
-		const split = largestPowerOfTwoLessThan(length);
-		const value = merkleNodeHash(hashRange(start, split), hashRange(start + split, length - split));
-		memo.set(key, value);
-		return new Uint8Array(value);
+		return new Uint8Array(hashRangeRef(start, length));
 	};
-	const root = hashRange(0, leafHashes.length);
+	const root = new Uint8Array(hashRangeRef(0, leafHashes.length));
 	return Object.freeze({
 		hashRange,
 		inputs: copiedInputs,
@@ -135,13 +222,16 @@ export async function buildMerkleTree(
 	});
 }
 
-function inclusionPath(tree: MerkleTree, index: number, start: number, length: number): Uint8Array[] {
-	if (length === 1) return [];
+function fillInclusionPath(tree: MerkleTree, index: number, start: number, length: number, out: Uint8Array[]): void {
+	if (length === 1) return;
 	const split = largestPowerOfTwoLessThan(length);
 	if (index < split) {
-		return [...inclusionPath(tree, index, start, split), tree.hashRange(start + split, length - split)];
+		fillInclusionPath(tree, index, start, split, out);
+		out.push(tree.hashRange(start + split, length - split));
+	} else {
+		fillInclusionPath(tree, index - split, start + split, length - split, out);
+		out.push(tree.hashRange(start, split));
 	}
-	return [...inclusionPath(tree, index - split, start + split, length - split), tree.hashRange(start, split)];
 }
 
 /**
@@ -161,7 +251,9 @@ export function inclusionProof(tree: MerkleTree, index: number): InclusionProof 
 	) {
 		throw new RangeError("leaf index is outside the tree");
 	}
-	return { auditPath: inclusionPath(tree, index, 0, tree.size), leafIndex: index, treeSize: tree.size };
+	const auditPath: Uint8Array[] = [];
+	fillInclusionPath(tree, index, 0, tree.size, auditPath);
+	return { auditPath, leafIndex: index, treeSize: tree.size };
 }
 
 /**
