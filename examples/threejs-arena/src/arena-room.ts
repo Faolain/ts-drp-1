@@ -40,14 +40,11 @@ import {
 	prepareOutcomeIntent,
 	verifyOutcomeCommitAdmissionOperation,
 } from "@ts-drp/outcome-commit";
-import {
-	type BrowserRoomHeadAuthority,
-	createBrowserRoomHeadAuthority,
-} from "@ts-drp/storage-browser/room-head";
+import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
 import {
-	arenaCellPlacement,
 	type ArenaCellInput,
+	arenaCellPlacement,
 	type ArenaVoxelBlock,
 	projectArenaBlocks,
 	type RawZoneBlock,
@@ -218,10 +215,7 @@ async function defaultBrowserHeadAuthority(
 	const databaseName =
 		"ts-drp-v3-arena-head--" +
 		hex(
-			hashDomain(
-				"ts-drp/threejs-arena-head/v1",
-				new TextEncoder().encode(`${context.objectId}\u0000${context.author}`)
-			)
+			hashDomain("ts-drp/threejs-arena-head/v1", new TextEncoder().encode(`${context.objectId}\u0000${context.author}`))
 		);
 	const exists = await indexedDbExists(databaseName);
 	return createBrowserRoomHeadAuthority({
@@ -251,10 +245,7 @@ export function createArenaRoom(
 	let rollover: V3RoomRolloverPolicy | undefined;
 	let delivery: V3RoomSuccessorDelivery | undefined;
 	let projection = emptyProjection(localAuthor, localPeerId);
-	let acceptedOperationDigest = digest(
-		"ts-drp/threejs-arena-accepted/v1",
-		encodeCanonical(projection.acceptedDigests)
-	);
+	let acceptedOperationDigest = digest("ts-drp/threejs-arena-accepted/v1", encodeCanonical(projection.acceptedDigests));
 	let arenaId = "";
 	let invite = "";
 	let role: "creator" | "member" | "idle" = "idle";
@@ -381,9 +372,7 @@ export function createArenaRoom(
 			if (closeRequested) throw new Error("arena closed during open");
 
 			const isCreator = localAuthor === creatorAuthor;
-			const creatorFinalitySigner = isCreator
-				? await node.keychain.acquireLocalAuthorFinalitySigner()
-				: undefined;
+			const creatorFinalitySigner = isCreator ? await node.keychain.acquireLocalAuthorFinalitySigner() : undefined;
 			if (closeRequested) throw new Error("arena closed during open");
 
 			const application = createArenaZoneApplication(bootstrapMembers, creatorPeerId, creatorAuthor);
@@ -700,7 +689,13 @@ function createArenaZoneApplication(
 		const catalog = descriptors.catalog.value;
 		if (catalog === null || typeof catalog !== "object" || Reflect.ownKeys(catalog).length !== 7) return undefined;
 		const fields = Object.getOwnPropertyDescriptors(catalog);
-		const identityKeys = ["blueprintDigest", "artifactId", "artifactDigest", "catalogDigest", "runtimeProfile"] as const;
+		const identityKeys = [
+			"blueprintDigest",
+			"artifactId",
+			"artifactDigest",
+			"catalogDigest",
+			"runtimeProfile",
+		] as const;
 		if (
 			identityKeys.some(
 				(key) =>
@@ -728,7 +723,18 @@ function createArenaZoneApplication(
 		bound === undefined
 			? undefined
 			: Object.freeze({ byteLength: bound.byteLength, items: bound.items, maxDepth: bound.maxDepth });
-	const projectionFacade = (projection: ZonePlacementGrowthProjection | undefined) =>
+	const projectionFacade = (
+		projection: ZonePlacementGrowthProjection | undefined
+	):
+		| Readonly<{
+				advance(operations: readonly unknown[]): boolean;
+				quote(candidateOperation: unknown): CanonicalResourceFootprint | undefined;
+				quoteWithoutApplicationCandidate(): CanonicalResourceFootprint | undefined;
+				quoteWindow(
+					declaration: Parameters<ZonePlacementGrowthProjection["quoteWindow"]>[0]
+				): CanonicalResourceFootprint | undefined;
+		  }>
+		| undefined =>
 		projection === undefined
 			? undefined
 			: Object.freeze({
@@ -751,7 +757,9 @@ function createArenaZoneApplication(
 			createIncrementalProjection: (input: ResourceInput<Omit<ZonePlacementGrowthMaterial, "candidateOperation">>) => {
 				try {
 					const captured = captureResourceMaterial(input);
-					return projectionFacade(captured === undefined ? undefined : kernel.createPlacementGrowthProjection(captured));
+					return projectionFacade(
+						captured === undefined ? undefined : kernel.createPlacementGrowthProjection(captured)
+					);
 				} catch {
 					return undefined;
 				}
@@ -808,8 +816,7 @@ function createArenaZoneApplication(
 		projectAcceptedOperations: (input: V3RoomProjectionInput) => {
 			const baseBytes = input.authenticatedBase?.exactCanonicalApplicationStateBytes;
 			const prior = continuableFold(lastFold, baseBytes, input.currentEpochOperations);
-			const base =
-				prior !== undefined || baseBytes === undefined ? undefined : decodeArenaState(baseBytes, kernel);
+			const base = prior !== undefined || baseBytes === undefined ? undefined : decodeArenaState(baseBytes, kernel);
 			const fold = foldZone(input.currentEpochOperations, kernel, base, prior, baseBytes);
 			lastFold = fold;
 			const projected = toArenaProjection([...fold.acceptedDigests], fold.state);
@@ -1041,7 +1048,7 @@ function verifiedOutcomeCarrier(operation: Readonly<Record<string, unknown>>): O
 	return createOutcomeCommitAdmissionOperation(verified.verified.operation);
 }
 
-async function createArenaCreatorInviteMaterial(
+function createArenaCreatorInviteMaterial(
 	node: DRPNode,
 	objectId: string,
 	members: readonly Readonly<Enrollment & { readonly order: number }>[]

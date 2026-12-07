@@ -36,7 +36,7 @@ const TELEPORT_SNAP_DISTANCE_SQ = 36;
  * @returns Shortest signed delta in radians.
  */
 export function shortestAngleDelta(current: number, target: number): number {
-	const raw = ((target - current + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+	const raw = ((((target - current + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
 	return raw;
 }
 
@@ -86,11 +86,7 @@ export function createRemoteAvatarTrack(
  * @param nowMs - Current wall clock milliseconds.
  * @returns True if the sample updated the target state.
  */
-export function applyRemoteAvatarPose(
-	track: InterpolatedAvatarState,
-	pose: ArenaPosePayload,
-	nowMs: number
-): boolean {
+export function applyRemoteAvatarPose(track: InterpolatedAvatarState, pose: ArenaPosePayload, nowMs: number): boolean {
 	if (pose.seq <= track.lastSeq && pose.seq > 0) return false;
 	const dx = pose.x - track.x;
 	const dy = pose.y - track.y;

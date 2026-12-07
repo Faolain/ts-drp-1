@@ -92,8 +92,15 @@ export interface ArenaSceneController {
 	syncDurableBlocks(blocks: readonly ArenaVoxelBlock[]): void;
 	updateLocalAvatar(pose: AvatarRenderPose): void;
 	updateRemoteAvatars(poses: ReadonlyMap<string, AvatarRenderPose>): void;
-	setHoverCell(cell: Readonly<{ x: number; z: number }> | undefined, style: ArenaBlockStyle, existingHeight: number): void;
-	raycastFloor(clientX: number, clientY: number): Readonly<{ cell: Readonly<{ x: number; z: number }>; point: THREE.Vector3 }> | undefined;
+	setHoverCell(
+		cell: Readonly<{ x: number; z: number }> | undefined,
+		style: ArenaBlockStyle,
+		existingHeight: number
+	): void;
+	raycastFloor(
+		clientX: number,
+		clientY: number
+	): Readonly<{ cell: Readonly<{ x: number; z: number }>; point: THREE.Vector3 }> | undefined;
 	raycastAimPoint(origin: THREE.Vector3, direction: THREE.Vector3): THREE.Vector3;
 	spawnPulse(pulse: PulseVisualInput): void;
 	render(nowMs: number, dtSeconds: number): void;
@@ -472,7 +479,7 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 	const beaconHaloGeo = new THREE.TorusGeometry(0.45, 0.04, 8, 20);
 
 	// Avatars
-	let localRig = createAvatarRig(0, "YOU");
+	const localRig = createAvatarRig(0, "YOU");
 	scene.add(localRig.root);
 	const remoteRigs = new Map<string, AvatarRig>();
 
@@ -516,7 +523,9 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 		const group = new THREE.Group();
 		const { wx, wz } = gridCellToWorld(block.x, block.z);
 		group.position.set(wx, 0, wz);
-		const mat = blockMaterials.get(block.style) ?? blockMaterials.get("cyan")!;
+		const fallbackMat = blockMaterials.get("cyan");
+		const mat = blockMaterials.get(block.style) ?? fallbackMat;
+		if (mat === undefined) throw new Error("missing arena block material");
 		const geo = new THREE.BoxGeometry(0.92, block.height, 0.92);
 		const mesh = new THREE.Mesh(geo, mat);
 		mesh.position.y = block.height / 2;
@@ -602,7 +611,10 @@ export function createArenaScene(canvas: HTMLCanvasElement): ArenaSceneControlle
 			ghostMat.color.setHex(ARENA_STYLE_SPECS[style].colorHex);
 			ghostMesh.visible = true;
 		},
-		raycastFloor(clientX: number, clientY: number) {
+		raycastFloor(
+			clientX: number,
+			clientY: number
+		): Readonly<{ cell: Readonly<{ x: number; z: number }>; point: THREE.Vector3 }> | undefined {
 			const rect = canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return undefined;
 			ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;

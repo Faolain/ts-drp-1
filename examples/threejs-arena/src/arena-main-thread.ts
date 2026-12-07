@@ -56,9 +56,11 @@ export async function mainOnMainThread(): Promise<void> {
 		placeCell: (input) => arena.placeCell(input),
 		triggerRollover: () => arena.triggerRollover(),
 		snapshot: () => arena.snapshot(),
-		refresh: async () => arena.snapshot(),
-		session: async (): Promise<ArenaWorkerSessionSnapshot> =>
-			(modular?.snapshot() as ArenaWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId },
+		refresh: () => Promise.resolve(arena.snapshot()),
+		session: (): Promise<ArenaWorkerSessionSnapshot> =>
+			Promise.resolve(
+				(modular?.snapshot() as ArenaWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId }
+			),
 		close: async () => {
 			clearInterval(timer);
 			await arena.close();

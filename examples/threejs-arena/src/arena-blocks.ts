@@ -82,12 +82,23 @@ export interface RawZoneBlock {
 	readonly y: number;
 }
 
+/**
+ *
+ * @param value
+ */
 export function isArenaBlockStyle(value: unknown): value is ArenaBlockStyle {
 	return typeof value === "string" && (ARENA_BLOCK_STYLES as readonly string[]).includes(value);
 }
 
+/**
+ *
+ * @param x
+ * @param z
+ */
 export function isValidArenaCell(x: number, z: number): boolean {
-	return Number.isSafeInteger(x) && Number.isSafeInteger(z) && x >= 0 && x < ARENA_GRID_SIZE && z >= 0 && z < ARENA_GRID_SIZE;
+	return (
+		Number.isSafeInteger(x) && Number.isSafeInteger(z) && x >= 0 && x < ARENA_GRID_SIZE && z >= 0 && z < ARENA_GRID_SIZE
+	);
 }
 
 /**

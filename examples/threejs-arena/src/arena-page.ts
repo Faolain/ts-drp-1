@@ -13,12 +13,7 @@ import {
 	type ArenaCellInput,
 	worldToGridCell,
 } from "./arena-blocks";
-import {
-	ARENA_COLOR_COUNT,
-	decodeArenaEphemeralFrame,
-	encodeArenaPose,
-	encodeArenaPulse,
-} from "./arena-codec";
+import { ARENA_COLOR_COUNT, decodeArenaEphemeralFrame, encodeArenaPose, encodeArenaPulse } from "./arena-codec";
 import {
 	applyRemoteAvatarPose,
 	createRemoteAvatarTrack,
@@ -26,11 +21,7 @@ import {
 	stepRemoteAvatarInterpolation,
 } from "./arena-interpolation";
 import type { ArenaSnapshot } from "./arena-room";
-import {
-	type AvatarRenderPose,
-	type CameraMode,
-	createArenaScene,
-} from "./arena-scene";
+import { type AvatarRenderPose, type CameraMode, createArenaScene } from "./arena-scene";
 import type { ArenaWorkerNetwork, ArenaWorkerSessionSnapshot } from "./arena-worker-contract";
 
 export interface ArenaTransportBridge {

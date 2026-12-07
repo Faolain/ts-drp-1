@@ -210,11 +210,7 @@ describe("arena-interpolation: smooth remote 3D avatar tracking", () => {
 
 		// New pose across PI seam
 		expect(
-			applyRemoteAvatarPose(
-				track,
-				{ ...initial, seq: 11, x: 2, y: 1, z: -1, yaw: -Math.PI + 0.1, vx: 3, vz: 0 },
-				1_030
-			)
+			applyRemoteAvatarPose(track, { ...initial, seq: 11, x: 2, y: 1, z: -1, yaw: -Math.PI + 0.1, vx: 3, vz: 0 }, 1_030)
 		).toBe(true);
 		expect(shortestAngleDelta(Math.PI - 0.1, -Math.PI + 0.1)).toBeCloseTo(0.2, 5);
 

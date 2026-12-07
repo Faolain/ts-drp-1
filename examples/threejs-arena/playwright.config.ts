@@ -11,12 +11,7 @@ export default defineConfig({
 				...devices["Desktop Chrome"],
 				viewport: { width: 1280, height: 800 },
 				launchOptions: {
-					args: [
-						"--use-gl=angle",
-						"--use-angle=swiftshader",
-						"--enable-webgl",
-						"--ignore-gpu-blocklist",
-					],
+					args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
 				},
 			},
 		},

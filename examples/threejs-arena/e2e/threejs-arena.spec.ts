@@ -1,6 +1,6 @@
+import { expect, type Page, test } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
 
 import type { ArenaDebugApi, ArenaPageTelemetry } from "../src/arena-page";
 import type { ArenaSnapshot } from "../src/arena-room";
@@ -29,10 +29,10 @@ async function readTelemetry(page: Page): Promise<ArenaPageTelemetry> {
 }
 
 async function readSnapshot(page: Page, refresh = false): Promise<ArenaSnapshot> {
-	return page.evaluate(async (shouldRefresh) => {
+	return page.evaluate((shouldRefresh) => {
 		const api = (window as typeof window & { __TS_DRP_ARENA__?: ArenaDebugApi }).__TS_DRP_ARENA__;
 		if (api === undefined) throw new Error("arena debug API missing");
-		return shouldRefresh ? api.refresh() : api.snapshot();
+		return shouldRefresh ? api.refresh() : Promise.resolve(api.snapshot());
 	}, refresh);
 }
 
@@ -96,8 +96,12 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 		// 1. Wait for modular P2P discovery & Three.js WebGL rendering on both peers
 		await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
 		await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
-		await expect.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(5);
-		await expect.poll(async () => (await readTelemetry(memberPage)).renderFrames, { timeout: 15_000 }).toBeGreaterThan(5);
+		await expect
+			.poll(async () => (await readTelemetry(creatorPage)).renderFrames, { timeout: 15_000 })
+			.toBeGreaterThan(5);
+		await expect
+			.poll(async () => (await readTelemetry(memberPage)).renderFrames, { timeout: 15_000 })
+			.toBeGreaterThan(5);
 
 		const [creatorCanvas, memberCanvas] = await Promise.all([
 			sampleCanvasNonBlank(creatorPage),
@@ -113,15 +117,19 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 		expect(memberInit.enrollment.length).toBeGreaterThan(40);
 
 		// 2. Creator creates v3 room enrolling Member; Member joins with Creator's signed invite
-		const created = await creatorPage.evaluate(async (enrollment) => {
-			return window.__TS_DRP_ARENA__!.create(enrollment);
+		const created = await creatorPage.evaluate((enrollment) => {
+			const api = window.__TS_DRP_ARENA__;
+			if (api === undefined) throw new Error("creator arena API missing");
+			return api.create(enrollment);
 		}, memberInit.enrollment);
 		expect(created.ready).toBe(true);
 		expect(created.role).toBe("creator");
 		expect(created.invite.length).toBeGreaterThan(40);
 
-		const joined = await memberPage.evaluate(async (inv) => {
-			return window.__TS_DRP_ARENA__!.join(inv);
+		const joined = await memberPage.evaluate((inv) => {
+			const api = window.__TS_DRP_ARENA__;
+			if (api === undefined) throw new Error("member arena API missing");
+			return api.join(inv);
 		}, created.invite);
 		expect(joined.ready).toBe(true);
 		expect(joined.role).toBe("member");
@@ -156,18 +164,21 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			})
 			.toBeGreaterThanOrEqual(2);
 
-		const creatorRemoteBefore = (await readTelemetry(creatorPage)).remoteAvatars[memberInit.localPeerId]!;
-		const memberRemoteBefore = (await readTelemetry(memberPage)).remoteAvatars[creatorInit.localPeerId]!;
+		const creatorRemoteBefore = (await readTelemetry(creatorPage)).remoteAvatars[memberInit.localPeerId];
+		const memberRemoteBefore = (await readTelemetry(memberPage)).remoteAvatars[creatorInit.localPeerId];
+		if (creatorRemoteBefore === undefined || memberRemoteBefore === undefined) {
+			throw new Error("remote avatar poses missing before movement");
+		}
 
 		// Move & jump simultaneously on both peers
 		await Promise.all([
-			(async () => {
+			(async (): Promise<void> => {
 				await holdKey(creatorPage, "w", 350);
 				await holdKey(creatorPage, "d", 250);
 				await creatorPage.keyboard.press("Space");
 				await creatorPage.waitForTimeout(200);
 			})(),
-			(async () => {
+			(async (): Promise<void> => {
 				await holdKey(memberPage, "w", 350);
 				await holdKey(memberPage, "a", 250);
 				await memberPage.keyboard.press("Space");
@@ -198,10 +209,14 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			.toBeGreaterThan(0.5);
 
 		// 4. Fire 3D ephemeral pulse tracers from BOTH peers and verify receipt
-		await creatorPage.evaluate(() => window.__TS_DRP_ARENA__!.firePulse());
-		await memberPage.evaluate(() => window.__TS_DRP_ARENA__!.firePulse());
-		await expect.poll(async () => (await readTelemetry(creatorPage)).pulsesReceived, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
-		await expect.poll(async () => (await readTelemetry(memberPage)).pulsesReceived, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+		await creatorPage.evaluate(() => window.__TS_DRP_ARENA__?.firePulse());
+		await memberPage.evaluate(() => window.__TS_DRP_ARENA__?.firePulse());
+		await expect
+			.poll(async () => (await readTelemetry(creatorPage)).pulsesReceived, { timeout: 10_000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readTelemetry(memberPage)).pulsesReceived, { timeout: 10_000 })
+			.toBeGreaterThanOrEqual(1);
 
 		// 5. Place durable 3D blocks from BOTH Creator and Member (authorSequenceBlocks: 1 write-behind!)
 		const creatorIssueTimes: number[] = [];
@@ -212,7 +227,11 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			{ x: 10, z: 12, style: "cyan" as const, height: 2 },
 			{ x: 12, z: 10, style: "amber" as const, height: 2 },
 		]) {
-			const res = await creatorPage.evaluate((c) => window.__TS_DRP_ARENA__!.placeCell(c), cell);
+			const res = await creatorPage.evaluate((c) => {
+				const api = window.__TS_DRP_ARENA__;
+				if (api === undefined) throw new Error("creator arena API missing");
+				return api.placeCell(c);
+			}, cell);
 			creatorIssueTimes.push(res.issueMs);
 		}
 
@@ -221,7 +240,11 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			{ x: 14, z: 11, style: "emerald" as const, height: 2 },
 			{ x: 9, z: 10, style: "beacon" as const, height: 4 },
 		]) {
-			const res = await memberPage.evaluate((c) => window.__TS_DRP_ARENA__!.placeCell(c), cell);
+			const res = await memberPage.evaluate((c) => {
+				const api = window.__TS_DRP_ARENA__;
+				if (api === undefined) throw new Error("member arena API missing");
+				return api.placeCell(c);
+			}, cell);
 			memberIssueTimes.push(res.issueMs);
 		}
 
@@ -248,13 +271,13 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 		await Promise.all([
 			creatorPage.evaluate(() => {
 				document.getElementById("lobbyPanel")?.classList.add("collapsed");
-				window.__TS_DRP_ARENA__!.setCameraMode("overview");
-				window.__TS_DRP_ARENA__!.firePulse();
+				window.__TS_DRP_ARENA__?.setCameraMode("overview");
+				window.__TS_DRP_ARENA__?.firePulse();
 			}),
 			memberPage.evaluate(() => {
 				document.getElementById("lobbyPanel")?.classList.add("collapsed");
-				window.__TS_DRP_ARENA__!.setCameraMode("chase");
-				window.__TS_DRP_ARENA__!.firePulse();
+				window.__TS_DRP_ARENA__?.setCameraMode("chase");
+				window.__TS_DRP_ARENA__?.firePulse();
 			}),
 		]);
 		await creatorPage.waitForTimeout(180);
@@ -265,11 +288,19 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 		const preRolloverCreatorRecv = (await readTelemetry(creatorPage)).ephemeralReceived;
 		const preRolloverMemberRecv = (await readTelemetry(memberPage)).ephemeralReceived;
 
-		const rolloverResult = await creatorPage.evaluate(() => window.__TS_DRP_ARENA__!.triggerRollover());
+		const rolloverResult = await creatorPage.evaluate(() => {
+			const api = window.__TS_DRP_ARENA__;
+			if (api === undefined) throw new Error("creator arena API missing");
+			return api.triggerRollover();
+		});
 		expect(rolloverResult.epoch).toBeGreaterThanOrEqual(1);
 
-		await expect.poll(async () => (await readSnapshot(creatorPage, true)).epoch, { timeout: 25_000 }).toBeGreaterThanOrEqual(1);
-		await expect.poll(async () => (await readSnapshot(memberPage, true)).epoch, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).epoch, { timeout: 25_000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).epoch, { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(1);
 
 		// Verify rollover rebinds happened cleanly on BOTH peers
 		const postRolloverCreatorSnap = await readSnapshot(creatorPage, true);
@@ -286,12 +317,16 @@ test("2-peer Three.js 3D Arena: real ephemeral 3D pose + pulse, durable authorSe
 			.poll(async () => (await readTelemetry(memberPage)).ephemeralReceived, { timeout: 15_000 })
 			.toBeGreaterThan(preRolloverMemberRecv + 3);
 
-		const postCreatorIssue = await creatorPage.evaluate(() =>
-			window.__TS_DRP_ARENA__!.placeCell({ x: 8, z: 8, style: "emerald", height: 4 })
-		);
-		const postMemberIssue = await memberPage.evaluate(() =>
-			window.__TS_DRP_ARENA__!.placeCell({ x: 15, z: 15, style: "amber", height: 4 })
-		);
+		const postCreatorIssue = await creatorPage.evaluate(() => {
+			const api = window.__TS_DRP_ARENA__;
+			if (api === undefined) throw new Error("creator arena API missing");
+			return api.placeCell({ x: 8, z: 8, style: "emerald", height: 4 });
+		});
+		const postMemberIssue = await memberPage.evaluate(() => {
+			const api = window.__TS_DRP_ARENA__;
+			if (api === undefined) throw new Error("member arena API missing");
+			return api.placeCell({ x: 15, z: 15, style: "amber", height: 4 });
+		});
 		creatorIssueTimes.push(postCreatorIssue.issueMs);
 		memberIssueTimes.push(postMemberIssue.issueMs);
 
