@@ -19269,10 +19269,14 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 		}
 	})();
 	registration.writeBehindFlushInFlight = run;
-	void run.finally(() => {
+	const onSettled = (): void => {
 		if (registration.writeBehindFlushInFlight === run) {
 			registration.writeBehindFlushInFlight = undefined;
-			if (registration.active && (registration.writeBehindUnsaved?.length ?? 0) > 0) {
+			if (
+				registration.active &&
+				!registration.operationAdmissionHalted &&
+				(registration.writeBehindUnsaved?.length ?? 0) > 0
+			) {
 				if (
 					coordinator !== undefined &&
 					registration.writeBehindUnsaved!.length >= WRITE_BEHIND_HALF_FLUSH_THRESHOLD
@@ -19283,7 +19287,8 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 				}
 			}
 		}
-	});
+	};
+	void run.then(onSettled, onSettled);
 	return run;
 }
 
@@ -19862,11 +19867,16 @@ async function issueOneVertex(
 		input.settlementSource === undefined &&
 		registration.writeBehindBlockCursor !== undefined &&
 		registration.writeBehindBlockEnd !== undefined;
+	const estimatedStrictPreimageBytes =
+		(typeof canonicalWidth === "function" ? canonicalWidth(operation) : encodeCanonical(operation).byteLength) +
+		dependencies.length * 72 +
+		512;
 	const isStrictSingleCommitInBlock =
 		!isWriteBehindNormal &&
 		!isWriteBehindImportantInBlock &&
 		sequenceBlocksCap !== undefined &&
 		strictCoordinator !== undefined &&
+		estimatedStrictPreimageBytes <= WRITE_BEHIND_MAX_ROW_BYTES &&
 		!controlOperation &&
 		!requireTerminalAuthorization &&
 		planEffect === undefined &&
@@ -20057,21 +20067,28 @@ async function issueOneVertex(
 				readonly nativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
 			}>;
 			if (strictCoordinator !== undefined && !registration.creatorMaintenanceBound) {
-				const single = await strictCoordinator.commitSingleAtomic({
-					issuance: ObjectFreeze({
-						commits: allCommits,
-						publishState: "pending" as const,
-						scope,
-					}),
-					journal: ObjectFreeze({
-						rows: allJournalRows,
-						scope: liveJournalScope(registration.payload),
-					}),
-				});
-				journaled = ObjectFreeze({
-					...(single.journalNativeImage === undefined ? {} : { nativeImage: single.journalNativeImage }),
-					rows: single.journalRows,
-				});
+				try {
+					const single = await strictCoordinator.commitSingleAtomic({
+						issuance: ObjectFreeze({
+							commits: allCommits,
+							publishState: "pending" as const,
+							scope,
+						}),
+						journal: ObjectFreeze({
+							rows: allJournalRows,
+							scope: liveJournalScope(registration.payload),
+						}),
+					});
+					journaled = ObjectFreeze({
+						...(single.journalNativeImage === undefined ? {} : { nativeImage: single.journalNativeImage }),
+						rows: single.journalRows,
+					});
+				} catch (commitError) {
+					if (prefixRows.length > 0) {
+						registration.writeBehindUnsaved?.unshift(...prefixRows);
+					}
+					throw commitError;
+				}
 			} else {
 				await sequenceBlocks!.flushIssued({
 					commits: allCommits,
@@ -20118,6 +20135,7 @@ async function issueOneVertex(
 		}
 	}
 	if (isStrictSingleCommitInBlock) {
+		let oversizedForSequenceBlock = false;
 		const resumeIdleFlush =
 			strictCoordinator !== undefined && typeof strictCoordinator.pauseIdlePublishedFlush === "function"
 				? strictCoordinator.pauseIdlePublishedFlush()
@@ -20146,6 +20164,10 @@ async function issueOneVertex(
 							bytes: Uint8Array,
 							sign: () => Promise<Uint8Array>
 						): Promise<Uint8Array> => {
+							if (bytes.byteLength > WRITE_BEHIND_MAX_ROW_BYTES) {
+								oversizedForSequenceBlock = true;
+								throw new TypeError("v3 strict vertex exceeds sequence block maxRowBytes");
+							}
 							if (!hasGraphCapacity(registration, selectedScope.author, bytes.byteLength)) {
 								capacityRejected = true;
 								throw new TypeError("v3 local issue graph is at capacity");
@@ -20280,31 +20302,38 @@ async function issueOneVertex(
 				committedFailure
 			);
 		} catch (error) {
-			if (capacityRejected || stateLimitRejected) {
-				releaseOperationReservation(reservation);
-			} else if (cryptoEntered) {
-				registration.operationAdmissionHalted = true;
+			if (oversizedForSequenceBlock && !cryptoEntered) {
+				// Fall through cleanly to ordinary transactIssue below (supports >4 KiB vertices).
 				registration.writeBehindBlockCursor = undefined;
 				registration.writeBehindBlockEnd = undefined;
 			} else {
-				releaseOperationReservation(reservation);
+				if (capacityRejected || stateLimitRejected) {
+					releaseOperationReservation(reservation);
+				} else if (cryptoEntered) {
+					registration.operationAdmissionHalted = true;
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
+				} else {
+					releaseOperationReservation(reservation);
+				}
+				return capacityRejected
+					? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
+					: stateLimitRejected
+						? localIssueFailure(
+								"application-state-limit",
+								`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
+							)
+						: signerResolved
+							? localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
+							: localIssueFailure(
+									"issuance-rejected",
+									`v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??
+										(error instanceof Error ? error.message : String(error))}`
+								);
 			}
-			return capacityRejected
-				? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
-				: stateLimitRejected
-					? localIssueFailure(
-							"application-state-limit",
-							`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
-						)
-					: signerResolved
-						? localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
-						: localIssueFailure(
-								"issuance-rejected",
-								`v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??
-									(error instanceof Error ? error.message : String(error))}`
-							);
 		} finally {
 			await maintenanceAdmission?.release();
+			maintenanceAdmission = undefined;
 			resumeIdleFlush?.();
 		}
 	}
@@ -20448,7 +20477,15 @@ async function issueOneVertex(
 					if (!NumberIsSafeInteger(lineage.next) || lineage.next < 0 || lineage.exhausted) {
 						throw new TypeError("v3 terminal issuance lineage is unavailable");
 					}
-					const expectedSequence = lineage.next;
+					const activeBlockState =
+						sequenceBlocksCap === undefined
+							? undefined
+							: await sequenceBlocksCap.inspectSequenceBlockState(selectedScope);
+					const expectedSequence =
+						activeBlockState?.activeReservation != null &&
+						activeBlockState.activeReservation.cursor < activeBlockState.activeReservation.to
+							? activeBlockState.activeReservation.cursor
+							: lineage.next;
 					terminalTransactionStarted = true;
 					const committed = await registration.issuanceStore.transactIssue(
 						selectedScope,
@@ -20459,6 +20496,8 @@ async function issueOneVertex(
 							return buildInNativeJob(authorSequence, nativeSignAdmission);
 						}
 					);
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
 					await maintenanceAdmission?.endWrite();
 					return protocolCommit(committed);
 				}
@@ -20470,6 +20509,8 @@ async function issueOneVertex(
 					"issuance-txn",
 					() => registration.issuanceStore.transactIssue(selectedScope, buildInNativeJob)
 				);
+				registration.writeBehindBlockCursor = undefined;
+				registration.writeBehindBlockEnd = undefined;
 				await maintenanceAdmission?.endWrite();
 				return protocolCommit(committed);
 			};
@@ -23762,6 +23803,7 @@ async function publishPending(
 		if (
 			coordinator !== undefined &&
 			completionRow === undefined &&
+			row.authorSequence > 0 &&
 			registration.terminalState !== "terminal" &&
 			planeAuthorSequenceBlocksEnabled(registration)
 		) {

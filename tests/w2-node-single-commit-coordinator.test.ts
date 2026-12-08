@@ -578,4 +578,60 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			await liveJournalStore.close();
 		}
 	});
+
+	it("11. Oversized (>4 KiB) strict vertex falls back cleanly without halting admission, and subsequent moves resume single-commit", async () => {
+		const fixture = await readinessHoldRoom({
+			storageLayout: "room-database",
+			writers: 1,
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: stripWriteBehind,
+		});
+		const writer = await fixture.open(1);
+		// Open a sequence block with a normal strict move.
+		await writer.room.issue(placeBlock("w-small", 0));
+		// Issue a single >4 KiB strict vertex (exceeding WRITE_BEHIND_MAX_ROW_BYTES=4096).
+		await writer.room.issue(
+			Object.freeze({
+				action: "placeBlock" as const,
+				id: `oversized-${"x".repeat(5000)}`,
+				kind: "stone",
+				x: 1,
+				y: 1,
+			})
+		);
+		// Subsequent normal strict move must still succeed cleanly without halting admission!
+		await writer.room.issue(placeBlock("w-after-large", 1));
+		const published = await fixture.publishedAfter(1, null);
+		expect(published.some((r) => r.commit.envelope.canonicalPreimageBytes.byteLength > 4096)).toBe(true);
+		expect(published.every((r) => r.publishState === "published")).toBe(true);
+		expect(writer.room.projection().blocks.length).toBe(3);
+	});
+
+	it("12. Genesis bootstrap (authorSequence 0) is durably published immediately, and in-flight mark flush joins fences", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-r6-boot-"));
+		directories.add(dir);
+		const fixture = await readinessHoldRoom({
+			directory: dir,
+			storageLayout: "room-database",
+			writers: 1,
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: stripWriteBehind,
+		});
+		const creator = await fixture.open(0);
+		// Immediately after opening Creator (epoch 0), authorSequence 0 bootstrap MUST already be durable 'published' on disk!
+		const creatorRoomDb = peerRoomSqlitePath(dir, 0);
+		const snap = new DatabaseSync(creatorRoomDb, { readOnly: true });
+		try {
+			const seq0 = snap
+				.prepare("SELECT publish_state FROM issuance_outbox WHERE author_sequence = 0")
+				.get() as { publish_state: string } | undefined;
+			expect(seq0?.publish_state).toBe("published");
+		} finally {
+			snap.close();
+		}
+		// Issue one Creator move and verify flush fence joins cleanly.
+		await creator.room.issue(placeBlock("c-boot-follow", 0));
+		const rows = await fixture.publishedAfter(0, null);
+		expect(rows.every((r) => r.publishState === "published")).toBe(true);
+	});
 });

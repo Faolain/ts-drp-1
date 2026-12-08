@@ -3553,7 +3553,7 @@ class NodeIssuanceImplementation {
 	}
 
 	hasPendingPublishedMarks(): boolean {
-		return this.#pendingPublishedMarks.size > 0;
+		return this.#pendingPublishedMarks.size > 0 || this.#pendingPublishedFlushInFlight !== undefined;
 	}
 
 	#clearPendingPublishedTimer(): void {
@@ -3732,11 +3732,11 @@ class NodeIssuanceImplementation {
 				if (entries.length === 0) return;
 				const marks = entries.map(([, mark]) => mark);
 				for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
-				const contended = this.#writerFree("buffered publication flush failed");
-				if (contended !== undefined) await contended;
 				let releaseLock: (() => void) | undefined;
 				let began = false;
 				try {
+					const contended = this.#writerFree("buffered publication flush failed");
+					if (contended !== undefined) await contended;
 					if (this.#roomMode) {
 						releaseLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
 					}
