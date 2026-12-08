@@ -2486,6 +2486,11 @@ export class NodeRoomNetworkAdapter {
 			registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
 		)
 			return false;
+		if (!this.#svV2Capable(registration, peerId)) {
+			// Mixed-version room compatibility: v1-only peers cannot process SV v2 requests,
+			// so overflow sweeps and retries fall back to plain exact history requests.
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
+		}
 		const vectorSv = readRoomAuthorSv(registration, kind);
 		if (vectorSv === undefined) {
 			// Fall back to exact reconciliation when local SV is unavailable.
@@ -2685,6 +2690,9 @@ export class NodeRoomNetworkAdapter {
 		if (auth === undefined || auth.data.byteLength > AUTHOR_SV_V2_MAX_BATCH_BYTES) return;
 		const batch = decodeAuthorSvDeltaBatch(auth.data);
 		if (batch === null) return;
+		if (this.#summaryPeersScoped && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
+			registration.svV2Peers.add(auth.sender);
+		}
 		// Purely advisory transport framing: every unpacked vertex runs full authenticated v3 ingress.
 		if (registration.svSync?.admitEnvelope === undefined) {
 			for (const envelope of batch.envelopes) {

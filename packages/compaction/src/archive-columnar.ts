@@ -1471,6 +1471,9 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	if (!Number.isSafeInteger(recordCount) || recordCount < 1) {
 		throw new TypeError("columnar archive recordCount must be positive");
 	}
+	if (recordCount > 1_000_000) {
+		throw new RangeError("columnar archive recordCount exceeds maximum supported bound (1,000,000)");
+	}
 
 	const outer = new ByteReader(contentChunk);
 	const magic = outer.readBytes(INTERNAL_COLUMNAR_MAGIC.byteLength);
@@ -1521,6 +1524,13 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 		headerObjectId !== objectId
 	) {
 		throw new TypeError("columnar archive header metadata disagrees with segment descriptor");
+	}
+	// Every columnar or raw-fallback record contributes at least 1 payload byte in the remaining
+	// decompressed body; reject inflated record counts before allocating any dictionary or RLE column.
+	if (recordCount > r.remaining || recordCount > maxDecompressedBytes) {
+		throw new RangeError(
+			`columnar archive recordCount (${recordCount}) exceeds remaining decompressed body (${r.remaining})`
+		);
 	}
 
 	const anchorDictLen = r.readVaruint();
