@@ -531,6 +531,15 @@ export function createV3SnapshotTransferOwner(
 		) {
 			throw failure("manifest-invalid", "columnar v2 maxDecompressedBytes is invalid");
 		}
+		const capturedColumnarV2: SnapshotColumnarV2Options | undefined =
+			rawInput.columnarV2 === undefined
+				? undefined
+				: Object.freeze({
+						...(rawInput.columnarV2.decodePayload === undefined
+							? {}
+							: { decodePayload: rawInput.columnarV2.decodePayload }),
+						maxDecompressedBytes: columnarV2MaxDecompressedBytes,
+					});
 		const peers = capturePeers(rawInput.peers);
 		const authorization = captureAuthorization(rawInput.authorization);
 		const quarantine = rawInput.quarantine as SnapshotQuarantineScope<SnapshotVerificationReceipt>;
@@ -853,7 +862,7 @@ export function createV3SnapshotTransferOwner(
 				token,
 				Object.freeze({
 					claim,
-					columnarV2: rawInput.columnarV2,
+					columnarV2: capturedColumnarV2,
 					exactCanonicalPayloadBytes,
 					manifestSchemaVersion,
 					messageQueueManager: runtime.messageQueueManager,

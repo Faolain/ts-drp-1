@@ -323,12 +323,25 @@ export function encodeBinaryAclV4(input: LatchedAclSnapshot | BinaryAclV4Input):
 		if (member.groups !== undefined) {
 			const derived = groupsToRoleBits(member.groups, compatVersion);
 			if (derived === undefined) throw new TypeError("ACL member groups are invalid");
-			if (member.roleMask !== undefined && (member.roleMask & VALID_ROLE_BITS) !== derived) {
-				throw new TypeError("ACL member roleMask conflicts with groups");
+			if (member.roleMask !== undefined) {
+				if (
+					typeof member.roleMask !== "number" ||
+					!Number.isSafeInteger(member.roleMask) ||
+					member.roleMask < 1 ||
+					member.roleMask > VALID_ROLE_BITS ||
+					member.roleMask !== derived
+				) {
+					throw new TypeError("ACL member roleMask conflicts with groups or has invalid bits");
+				}
 			}
 			roleBits = derived;
 		} else if (typeof member.roleMask === "number") {
-			if (!Number.isSafeInteger(member.roleMask) || (member.roleMask & ~VALID_ROLE_BITS) !== 0 || member.roleMask === 0) {
+			if (
+				!Number.isSafeInteger(member.roleMask) ||
+				member.roleMask < 1 ||
+				member.roleMask > VALID_ROLE_BITS ||
+				(member.roleMask & ~VALID_ROLE_BITS) !== 0
+			) {
 				throw new TypeError("ACL member roleMask has invalid or zero role bits");
 			}
 			if (compatVersion === 1 && (member.roleMask & BINARY_ACL_V4_ROLE_REFEREE) !== 0) {

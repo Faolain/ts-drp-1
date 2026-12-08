@@ -263,6 +263,24 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 			})
 		).toThrow(/admin/u);
 
+		// Codex Pass 5 regression: 32-bit overflow roleMask (2^32 + 1) and extra bits with groups both fail closed.
+		expect(() =>
+			encodeBinaryAclV4({
+				epoch: 1,
+				objectId: "room:bad-mask",
+				permissionless: false,
+				members: [{ author: detHex32("w0"), roleMask: 2 ** 32 + 1 }],
+			})
+		).toThrow(/roleMask/u);
+		expect(() =>
+			encodeBinaryAclV4({
+				epoch: 1,
+				objectId: "room:bad-mask",
+				permissionless: false,
+				members: [{ author: detHex32("w0"), groups: ["admin"], roleMask: 0x41 }],
+			})
+		).toThrow(/roleMask/u);
+
 		// Digest mismatch
 		expect(decodeBinaryAclV4(valid, { expectedAclDigest: "0".repeat(64) })).toEqual({
 			ok: false,
@@ -778,5 +796,35 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		if (largeDecoded.ok) {
 			expect((largeDecoded.snapshot.application as { blob: Uint8Array }).blob.byteLength).toBe(largeBlob.byteLength);
 		}
+
+		// Codex Pass 5 regressions:
+		// 1) Unsorted non-canonical latched ACL rejected by encodeColumnarSnapshotV2 so canonicalAclV3Digest always matches.
+		expect(() =>
+			encodeColumnarSnapshotV2({
+				acl: { ...acl, members: [...acl.members].reverse() },
+				anchor: detHex32("anchor:unsorted-acl"),
+				application: { ok: true },
+				archiveIndexRoot: detHex32("archive:unsorted-acl"),
+				blueprintDigest: detHex32("bp:unsorted"),
+				epoch: 5,
+				objectId: "room:binary-acl-v4-unit",
+			})
+		).toThrow(/canonical order/u);
+
+		// 2) Aggregate maxItems budget charges items inside multiple Map/Set canonical fallbacks.
+		const multiFallbackV2 = encodeColumnarSnapshotV2({
+			acl,
+			anchor: detHex32("anchor:multi-fb"),
+			application: {
+				s1: new Set([1, 2, 3, 4, 5]),
+				s2: new Set([6, 7, 8, 9, 10]),
+			},
+			archiveIndexRoot: detHex32("archive:multi-fb"),
+			blueprintDigest: detHex32("bp:multi-fb"),
+			epoch: 5,
+			objectId: "room:binary-acl-v4-unit",
+		});
+		expect(decodeColumnarSnapshotV2(multiFallbackV2.compressedBytes, { maxItems: 10 }).ok).toBe(false);
+		expect(decodeColumnarSnapshotV2(multiFallbackV2.compressedBytes, { maxItems: 30 }).ok).toBe(true);
 	});
 });

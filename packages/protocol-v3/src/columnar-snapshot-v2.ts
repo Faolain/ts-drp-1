@@ -876,10 +876,34 @@ function encodeColumnarValue(
 		return;
 	}
 	// Lossless canonical fallback for Map, Set, BigInt, and numeric typed arrays supported by @ts-drp/canonical.
-	const canonicalFallbackBytes = encodeCanonical(value, { maxBytes });
+	const remainingDepth = Math.max(1, COLUMNAR_SNAPSHOT_V2_MAX_DEPTH - depth + 1);
+	const canonicalFallbackBytes = encodeCanonical(value, { maxBytes, maxDepth: remainingDepth });
 	writer.writeU8(TAG_CANONICAL_FALLBACK);
 	writer.writeVarUint(canonicalFallbackBytes.byteLength);
 	writer.writeBytes(canonicalFallbackBytes);
+}
+
+function countCanonicalItems(value: unknown, limit: number): number {
+	let count = 0;
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const cur = stack.pop();
+		count += 1;
+		if (count > limit) return count;
+		if (cur === null || typeof cur !== "object" || ArrayBuffer.isView(cur)) continue;
+		if (Array.isArray(cur)) {
+			for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
+		} else if (cur instanceof Map) {
+			for (const [k, v] of cur.entries()) {
+				stack.push(k, v);
+			}
+		} else if (cur instanceof Set) {
+			for (const item of cur.values()) stack.push(item);
+		} else if (isPlainRecord(cur)) {
+			for (const v of Object.values(cur)) stack.push(v);
+		}
+	}
+	return count;
 }
 
 interface DecodeBudget {
@@ -953,8 +977,14 @@ function decodeColumnarValue(
 			if (rowCount < 2 || colCount < 1) {
 				throw new TypeError("invalid columnar object array dimensions");
 			}
-			if (rowCount > budget.maxItems - budget.items) {
-				throw new RangeError("columnar object array rowCount exceeds item budget");
+			if (
+				colCount > keys.length ||
+				colCount > reader.remaining ||
+				rowCount > reader.remaining ||
+				colCount > budget.maxItems - budget.items ||
+				rowCount > budget.maxItems - budget.items
+			) {
+				throw new RangeError("columnar object array dimensions exceed budget or remaining bytes");
 			}
 			budget.items += rowCount;
 			const colKeys: string[] = new Array(colCount);
@@ -997,6 +1027,11 @@ function decodeColumnarValue(
 				) !== 0
 			) {
 				throw new TypeError("non-canonical fallback value in columnar snapshot");
+			}
+			const fallbackItems = countCanonicalItems(decoded, remainingItems);
+			budget.items += fallbackItems - 1;
+			if (budget.items > budget.maxItems) {
+				throw new RangeError("columnar snapshot fallback value exceeds aggregate item budget");
 			}
 			return decoded;
 		}
@@ -1260,8 +1295,8 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	let binaryAclV4DigestHex: string | null = null;
 
 	if (isLatchedAclCandidate(input.acl)) {
-		aclSectionBytes = encodeBinaryAclV4(input.acl);
-		const verified = decodeBinaryAclV4(aclSectionBytes, {
+		const candidateBinaryAcl = encodeBinaryAclV4(input.acl);
+		const verified = decodeBinaryAclV4(candidateBinaryAcl, {
 			expectedObjectId: input.objectId,
 		});
 		if (
@@ -1272,6 +1307,11 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 				`failed to encode Binary ACL v4 for snapshot: ${!verified.ok ? verified.reason : "epoch-mismatch"}`
 			);
 		}
+		const projectedV3 = binaryAclV4ToLatchedAclV3(verified.acl);
+		if (projectedV3 !== undefined && compareBytes(encodeCanonical(projectedV3), canonicalAclBytes) !== 0) {
+			throw new TypeError("latched ACL must already be in canonical order for lossless Binary ACL v4 encoding");
+		}
+		aclSectionBytes = candidateBinaryAcl;
 		binaryAclV4Decoded = verified.acl;
 		binaryAclV4DigestHex = verified.acl.aclDigest;
 		flags |= FLAG_HAS_BINARY_ACL_V4;
