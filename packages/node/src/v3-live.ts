@@ -19888,6 +19888,7 @@ async function issueOneVertex(
 		!isWriteBehindImportantInBlock &&
 		sequenceBlocksCap !== undefined &&
 		strictCoordinator !== undefined &&
+		settlementProfileFor(registration.payload.trust.trust.profileId) === "v1" &&
 		estimatedStrictPreimageBytes <= WRITE_BEHIND_MAX_ROW_BYTES &&
 		!controlOperation &&
 		!requireTerminalAuthorization &&
@@ -21111,6 +21112,15 @@ async function issueReplacementBatch(
 	const scope = copiedScope(registration.issuanceScope);
 	if (scope === undefined || scope.objectId !== registration.payload.provenance.objectId)
 		return localIssueFailure("authorization-rejected", "v3 local issue scope is invalid");
+	const sequenceBlocksCap = planeAuthorSequenceBlocksEnabled(registration)
+		? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
+		: undefined;
+	if (sequenceBlocksCap !== undefined) {
+		const sbState = await sequenceBlocksCap.inspectSequenceBlockState(scope);
+		if (sbState?.activeReservation !== null && sbState?.activeReservation !== undefined) {
+			return unavailable("active sequence block tail issues singly");
+		}
+	}
 	const authorized = resolveV3AuthorizedAuthor(registration.authorization, scope.author);
 	if (authorized === undefined) return localIssueFailure("authorization-rejected", "v3 local issue author is not authorized");
 	const profileId = registration.payload.trust.trust.profileId;

@@ -814,6 +814,41 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				const rows = await pagePromise;
 				expect(rows).toHaveLength(1);
 				expect(rows[0]?.publishState).toBe("published");
+
+				// Also verify wrapWrite on handle 2 flushes sibling marks BEFORE acquiring the issuance owner lock (no self-deadlock).
+				const preimage1 = encodeCanonical({
+					anchor: jScope.anchorDigest,
+					author: scope.author,
+					authorSequence: 1,
+					dependencies: [],
+					epoch: jScope.epoch,
+					kind: "drp-vertex",
+					logicalTime: 2,
+					objectId: scope.objectId,
+					operation: { action: "noop", seq: 1 },
+					protocolMajor: 3,
+				});
+				const digest1 = new Uint8Array(32).fill(0x6c);
+				const signature1 = new Uint8Array(64).fill(0x6d);
+				const env1 = Object.freeze({ canonicalPreimageBytes: preimage1, digest: digest1, signature: signature1 });
+				const rec1 = Object.freeze({ authorSequence: 1, envelope: env1, scope });
+				const commit1: DurableIssueCommit = Object.freeze({
+					authorSequence: 1,
+					envelope: env1,
+					issuedRecord: rec1,
+					outboxEntry: rec1,
+				});
+				await coordinator.commitSingleAtomic({
+					issuance: { scope, commits: [commit1], publishState: "pending" },
+					journal: {
+						scope: jScope,
+						rows: [{ author: scope.author, authorSequence: 1, vertexDigest: hex(digest1) }],
+					},
+				});
+				coordinator.bufferOutboxPublishedMark({ scope, authorSequence: 1, digest: digest1 });
+				await secondIssuance.compareAndMarkOutboxPublished({ scope, authorSequence: 1, digest: digest1 });
+				const rowsAfterWrite = await secondIssuance.readOutboxPage({ scope });
+				expect(rowsAfterWrite.every((r) => r.publishState === "published")).toBe(true);
 			} finally {
 				await lease.release();
 			}

@@ -4133,14 +4133,6 @@ class NodeIssuanceImplementation {
 	async compareAndMarkOutboxPublished(input: DurableOutboxPublicationTransitionInput): Promise<void> {
 		this.#assertAvailable();
 		const captured = this.#capturePublicationInput(input);
-		if (
-			this.#roomMode &&
-			this.#readReservations.current() === undefined &&
-			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
-		) {
-			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
-			this.#assertAvailable();
-		}
 		const contended = this.#writerFree("publication write failed");
 		if (contended !== undefined) await contended;
 		let began = false;
@@ -4321,14 +4313,6 @@ class NodeIssuanceImplementation {
 		const captured = captureSettlementPlanWriteInput(input);
 		this.session?.assertOwnedAuthor(captured.scope.author);
 		this.#assertAvailable();
-		if (
-			this.#roomMode &&
-			this.#readReservations.current() === undefined &&
-			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
-		) {
-			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
-			this.#assertAvailable();
-		}
 		const contended = this.#writerFree("settlement plan write failed");
 		if (contended !== undefined) await contended;
 		let began = false;
@@ -5240,7 +5224,12 @@ class NodeIssuanceImplementation {
 						remainingSlots > 0 ? sequenceBlockCapacityChargeBytes(remainingSlots, sbLineage.reservedMaxRowBytes, true) : 0;
 					const usage = computeSequenceBlockObjectUsage(database, detached.objectId);
 					if (
-						usage.totalBytes - sbLineage.reservedCapacityBytes + captured.bytes.byteLength + remainingReservedBytes >
+						usage.totalBytes -
+							sbLineage.reservedCapacityBytes +
+							captured.bytes.byteLength +
+							captured.digest.byteLength +
+							64 +
+							remainingReservedBytes >
 						ISSUANCE_RETIREMENT_LIMITS.maxBytes
 					) {
 						throw createDurableIssuanceFailure(
@@ -7488,6 +7477,7 @@ export function createNodeDurableIssuanceStoreImplementation(
 			admit(database, initialization);
 		}
 		const implementation = new NodeIssuanceImplementation(database, physicalFilename, session);
+		let registeredParticipant: NodeRoomIssuanceCoordinatorParticipant | undefined;
 		const wrapWrite = <Args extends readonly unknown[], Result>(
 			fn: (...args: Args) => Promise<Result>
 		): ((...args: Args) => Promise<Result>) =>
@@ -7496,6 +7486,9 @@ export function createNodeDurableIssuanceStoreImplementation(
 				: async (...args: Args): Promise<Result> => {
 						if (implementation.hasPendingPublishedMarks()) {
 							await implementation.flushPendingPublishedMarks();
+						}
+						if (hasOtherNodeRoomPendingPublishedMarks(physicalFilename, registeredParticipant)) {
+							await flushOtherNodeRoomPublishedMarks(physicalFilename, registeredParticipant);
 						}
 						const release = await acquireNodeRoomOwnerWriteLock(physicalFilename, "issuance");
 						try {
@@ -7595,6 +7588,7 @@ export function createNodeDurableIssuanceStoreImplementation(
 					input: Parameters<NodeIssuanceImplementation["checkSettlementReplacementReserve"]>[0]
 				) => implementation.checkSettlementReplacementReserve(input),
 			});
+			registeredParticipant = participant;
 			implementation.bindCoordinatorParticipant(store, participant);
 			registerNodeRoomIssuanceParticipant(store, participant);
 		}
