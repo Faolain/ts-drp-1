@@ -12,6 +12,7 @@ import {
 	RICHTEXT_SNAPSHOT_LIMITS,
 	RICHTEXT_SYNC_RUNTIME_PROFILE,
 	type RichTextAddMarkOperation,
+	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
@@ -212,7 +213,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const epoch = captureInt(rec.epoch, 0);
 	const maxLamport = captureInt(rec.maxLamport, 0);
 
-	const baseRec = captureRecord(rec.base, ["epoch", "text", "marks"]);
+	const baseRec = captureRecord(rec.base, ["epoch", "text", "marks"], ["prevBaseRemap"]);
 	const baseEpoch = captureInt(baseRec.epoch, 0);
 	if (baseEpoch !== epoch) throw new TypeError("rich-text base epoch mismatch");
 	const baseText = assertValidUnicodeString(
@@ -220,6 +221,26 @@ export function captureRichTextState(value: unknown): RichTextState {
 		"base text",
 		RICHTEXT_LIMITS.maxTotalRunChars
 	);
+	let prevBaseRemap: readonly RichTextBaseRemapSpan[] | undefined;
+	if (baseRec.prevBaseRemap !== undefined) {
+		if (baseEpoch === 0) throw new TypeError("rich-text prevBaseRemap invalid at epoch 0");
+		const rawRemap = captureDenseArray(baseRec.prevBaseRemap);
+		if (rawRemap.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text prevBaseRemap limit exceeded");
+		const parsedRemap: RichTextBaseRemapSpan[] = new Array(rawRemap.length);
+		let prevOldEnd = 0;
+		let prevNewEnd = 0;
+		for (let i = 0; i < rawRemap.length; i += 1) {
+			const tuple = captureDenseArray(rawRemap[i], 3);
+			const oldStart = captureInt(tuple[0], prevOldEnd, RICHTEXT_LIMITS.maxTotalRunChars);
+			const newStart = captureInt(tuple[1], prevNewEnd, baseText.length);
+			const maxLen = Math.min(RICHTEXT_LIMITS.maxTotalRunChars - oldStart, baseText.length - newStart);
+			const len = captureInt(tuple[2], 1, maxLen);
+			prevOldEnd = oldStart + len;
+			prevNewEnd = newStart + len;
+			parsedRemap[i] = Object.freeze([oldStart, newStart, len] as const);
+		}
+		prevBaseRemap = Object.freeze(parsedRemap);
+	}
 	const rawMarks = captureDenseArray(baseRec.marks);
 	const marks: CompactedMarkSpan[] = new Array(rawMarks.length);
 	let totalMarkAttrChars = 0;
@@ -251,6 +272,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 		epoch: baseEpoch,
 		text: baseText,
 		marks: Object.freeze(marks),
+		...(prevBaseRemap !== undefined ? { prevBaseRemap } : {}),
 	});
 
 	const rawRuns = captureDenseArray(rec.runs);

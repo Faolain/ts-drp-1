@@ -7,6 +7,7 @@ import {
 	RICHTEXT_LIMITS,
 	RICHTEXT_MARK_TYPES,
 	type RichTextAddMarkOperation,
+	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
@@ -1028,49 +1029,58 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		}
 		events.sort((a, b) => a.pos - b.pos);
 
-		const heap: number[] = [];
+		const addHeap: number[] = [];
+		const uncondRemHeap: number[] = [];
+		const expBeforeHeap: number[] = [];
+		const expAfterHeap: number[] = [];
+		const condRemByAttr = new Map<string, number[]>();
 		const ended = new Uint8Array(m);
 
-		const resolveTopCell = (): ActiveMarkCell | undefined => {
+		const heapTopLive = (heap: number[]): number => {
 			while (heap.length > 0 && ended[heap[0]!] === 1) {
 				heapPop(heap);
 			}
-			if (heap.length === 0) return undefined;
-			const topIdx = heap[0]!;
-			const topOp = ops[topIdx]!;
-			if (topOp.kind === "addMark") {
-				return { attrs: topOp.attrs, expand: topOp.expand, addStart: topOp.start, addEnd: topOp.end, rank: topIdx };
-			}
-			if (topOp.attrs === undefined) {
-				return undefined;
-			}
-			// Conditional removeMark (attrs specified): resolve ONLY against the single highest-rank preceding addMark
-			// (never resurrecting superseded older addMarks underneath!).
-			const popped: number[] = [];
-			const removedAttrs: RichTextMarkAttrs[] = [];
-			let winner: ActiveMarkCell | undefined;
-			while (heap.length > 0) {
-				const idx = heapPop(heap);
-				if (ended[idx] === 1) continue;
-				popped.push(idx);
-				const op = ops[idx]!;
-				if (op.kind === "removeMark") {
-					if (op.attrs === undefined) {
-						winner = undefined;
-						break;
-					}
-					removedAttrs.push(op.attrs);
-				} else {
-					const matchedRemoval =
-						op.attrs !== undefined && removedAttrs.some((ra) => markAttrsEqual(ra, op.attrs));
-					winner = matchedRemoval
-						? undefined
-						: { attrs: op.attrs, expand: op.expand, addStart: op.start, addEnd: op.end, rank: idx };
-					break;
+			return heap.length > 0 ? heap[0]! : -1;
+		};
+
+		const resolveTopCell = (
+			survivingAddRank: number
+		):
+			| Readonly<{
+					cell: ActiveMarkCell;
+					anyExpBefore: boolean;
+					anyExpAfter: boolean;
+					topUncondRemIdx: number;
+			  }>
+			| undefined => {
+			const topAddIdx = heapTopLive(addHeap);
+			if (topAddIdx < 0) return undefined;
+			const topUncondRemIdx = heapTopLive(uncondRemHeap);
+			if (topUncondRemIdx > topAddIdx) return undefined;
+			const topAdd = ops[topAddIdx]!;
+			if (topAdd.attrs !== undefined) {
+				const condHeap = condRemByAttr.get(markAttrsKey(topAdd.attrs));
+				if (condHeap !== undefined && heapTopLive(condHeap) > topAddIdx) {
+					return undefined;
 				}
 			}
-			for (let p = 0; p < popped.length; p += 1) heapPush(heap, popped[p]!);
-			return winner;
+			// For boolean marks (attrs === undefined), check whether ANY active addMark above topUncondRemIdx expands at boundaries!
+			let anyExpBefore = topAdd.expand === "before" || topAdd.expand === "both";
+			let anyExpAfter = topAdd.expand === "after" || topAdd.expand === "both";
+			if (topAdd.attrs === undefined) {
+				if (!anyExpBefore && (heapTopLive(expBeforeHeap) > topUncondRemIdx || survivingAddRank > topUncondRemIdx)) {
+					anyExpBefore = true;
+				}
+				if (!anyExpAfter && heapTopLive(expAfterHeap) > topUncondRemIdx) {
+					anyExpAfter = true;
+				}
+			}
+			return {
+				cell: { attrs: topAdd.attrs, expand: topAdd.expand, addStart: topAdd.start, addEnd: topAdd.end, rank: topAddIdx },
+				anyExpBefore,
+				anyExpAfter,
+				topUncondRemIdx,
+			};
 		};
 
 		interface PendingSpan {
@@ -1101,42 +1111,35 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		let openEffBefore = false;
 		let openEffAfter = false;
 		let openRank = -1;
-		let evIdx = 0;
-		while (evIdx < events.length) {
-			const curPos = events[evIdx]!.pos;
-			while (evIdx < events.length && events[evIdx]!.pos === curPos) {
-				const ev = events[evIdx]!;
-				if (ev.isStart) {
-					heapPush(heap, ev.opIdx);
-				} else {
-					ended[ev.opIdx] = 1;
-				}
-				evIdx += 1;
-			}
-			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
-			if (nextPos <= curPos) {
-				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
-				}
-				openActive = false;
-				openStart = -1;
-				openAttrs = undefined;
-				openRank = -1;
-				continue;
-			}
-			const cell = resolveTopCell();
-			if (cell === undefined) {
-				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
+
+		let pendingStart = -1;
+		let pendingResolved:
+			| Readonly<{
+					cell: ActiveMarkCell;
+					anyExpBefore: boolean;
+					anyExpAfter: boolean;
+					topUncondRemIdx: number;
+			  }>
+			| undefined;
+
+		const commitPendingInterval = (endPos: number, survivingAddRank: number): void => {
+			if (pendingStart < 0 || pendingStart >= endPos) return;
+			if (pendingResolved === undefined) {
+				if (openActive && openStart < pendingStart) {
+					emitMergedSpan(openStart, pendingStart, openAttrs, openEffBefore, openEffAfter, openRank);
 				}
 				openActive = false;
 				openStart = -1;
 				openAttrs = undefined;
 				openRank = -1;
-				continue;
+				return;
 			}
-			const cellEffBefore = curPos > cell.addStart ? true : cell.expand === "before" || cell.expand === "both";
-			const cellEffAfter = nextPos < cell.addEnd ? true : cell.expand === "after" || cell.expand === "both";
+			const { cell, anyExpBefore, anyExpAfter, topUncondRemIdx } = pendingResolved;
+			const cellEffBefore = pendingStart > cell.addStart ? true : anyExpBefore;
+			const cellEffAfter =
+				endPos < cell.addEnd ||
+				anyExpAfter ||
+				(cell.attrs === undefined && survivingAddRank > topUncondRemIdx);
 			// Only merge contiguous spans when attrs match, at least one side expands across the seam,
 			// AND (for parameterized marks like link/comment) the rank matches so an older boundary is never promoted to a newer rank!
 			if (
@@ -1148,16 +1151,71 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 				openEffAfter = cellEffAfter;
 				if (cell.rank > openRank) openRank = cell.rank;
 			} else {
-				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
+				if (openActive && openStart < pendingStart) {
+					emitMergedSpan(openStart, pendingStart, openAttrs, openEffBefore, openEffAfter, openRank);
 				}
 				openActive = true;
-				openStart = curPos;
+				openStart = pendingStart;
 				openAttrs = cell.attrs;
 				openEffBefore = cellEffBefore;
 				openEffAfter = cellEffAfter;
 				openRank = cell.rank;
 			}
+		};
+
+		let evIdx = 0;
+		while (evIdx < events.length) {
+			const curPos = events[evIdx]!.pos;
+			const batchStart = evIdx;
+			while (evIdx < events.length && events[evIdx]!.pos === curPos) {
+				const ev = events[evIdx]!;
+				if (!ev.isStart) {
+					ended[ev.opIdx] = 1;
+				}
+				evIdx += 1;
+			}
+			// Max rank of all addMarks active strictly across `curPos` (`op.start < curPos && op.end > curPos`).
+			const survivingAddRank = heapTopLive(addHeap);
+			commitPendingInterval(curPos, survivingAddRank);
+
+			for (let k = batchStart; k < evIdx; k += 1) {
+				const ev = events[k]!;
+				if (!ev.isStart) continue;
+				const op = ops[ev.opIdx]!;
+				if (op.kind === "addMark") {
+					heapPush(addHeap, ev.opIdx);
+					if (op.attrs === undefined) {
+						if (op.expand === "before" || op.expand === "both") heapPush(expBeforeHeap, ev.opIdx);
+						if (op.expand === "after" || op.expand === "both") heapPush(expAfterHeap, ev.opIdx);
+					}
+				} else if (op.attrs === undefined) {
+					heapPush(uncondRemHeap, ev.opIdx);
+				} else {
+					const attrKey = markAttrsKey(op.attrs);
+					let h = condRemByAttr.get(attrKey);
+					if (h === undefined) {
+						h = [];
+						condRemByAttr.set(attrKey, h);
+					}
+					heapPush(h, ev.opIdx);
+				}
+			}
+
+			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
+			if (nextPos <= curPos) {
+				if (openActive && openStart < curPos) {
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
+				}
+				openActive = false;
+				openStart = -1;
+				openAttrs = undefined;
+				openRank = -1;
+				pendingStart = -1;
+				pendingResolved = undefined;
+				continue;
+			}
+			pendingStart = curPos;
+			pendingResolved = resolveTopCell(survivingAddRank);
 		}
 
 		// Preserve dense precedence `order` ONLY when a span's precedence rank is inverted relative to sorted span order
@@ -1206,6 +1264,40 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 	return Object.freeze(result);
 }
 
+/** Compute run-length surviving base coordinate remap `[oldStart, newStart, len][]` during hard epoch compaction (0 tombstones). */
+function computePrevBaseRemap(state: RichTextState, newVisibleLen: number): readonly RichTextBaseRemapSpan[] | undefined {
+	if (state.runs.length === 0) return undefined;
+	const spans: RichTextBaseRemapSpan[] = [];
+	let visOffset = 0;
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (run.deleted) continue;
+		if (run.id[0] === "") {
+			const oldStart = run.id[1];
+			const newStart = visOffset;
+			const len = run.len;
+			const prev = spans.length > 0 ? spans[spans.length - 1] : undefined;
+			if (prev !== undefined && prev[0] + prev[2] === oldStart && prev[1] + prev[2] === newStart) {
+				spans[spans.length - 1] = Object.freeze([prev[0], prev[1], prev[2] + len] as const);
+			} else {
+				spans.push(Object.freeze([oldStart, newStart, len] as const));
+			}
+		}
+		visOffset += run.len;
+	}
+	// Omit remap when it is the exact identity map over the entire base text!
+	if (
+		spans.length === 1 &&
+		spans[0]![0] === 0 &&
+		spans[0]![1] === 0 &&
+		spans[0]![2] === state.base.text.length &&
+		spans[0]![2] === newVisibleLen
+	) {
+		return undefined;
+	}
+	return Object.freeze(spans);
+}
+
 /**
  * Hard Epoch Compaction (`compactEpoch`):
  * Flattens all non-deleted YATA runs and active Peritext marks into clean `base.text` + canonical
@@ -1224,11 +1316,13 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	if (compactedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
 		throw new TypeError("rich text maxTotalMarkAttrChars exceeded on epoch compaction");
 	}
+	const prevBaseRemap = computePrevBaseRemap(state, visibleText.length);
 	const nextEpoch = state.epoch + 1;
 	const base: RichTextBaseSnapshot = Object.freeze({
 		epoch: nextEpoch,
 		text: visibleText,
 		marks: compactedMarks,
+		...(prevBaseRemap !== undefined ? { prevBaseRemap } : {}),
 	});
 	return Object.freeze({
 		version: 1 as const,
@@ -1260,7 +1354,69 @@ function namespaceDisplacedOpId(opId: RichTextOpId, sourceEpoch: number): RichTe
 	return Object.freeze([opId[0], namespaceDisplacedAuthor(opId[1], sourceEpoch), opId[2]] as const);
 }
 
-/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving live active refs AND exact base coordinates! */
+/** Translate an old epoch-(E-1) base coordinate `oldIdx` through `prevBaseRemap` into epoch-E's compacted base offset (returns exact surviving index or nearest gap position). */
+function translatePrevBasePoint(
+	targetState: RichTextState,
+	oldIdx: number,
+	srcEpoch: number
+): Readonly<{ exact: boolean; newIdx: number }> {
+	const baseLen = targetState.base.text.length;
+	const remap = targetState.base.prevBaseRemap;
+	if (remap === undefined || srcEpoch !== targetState.epoch - 1) {
+		return { exact: oldIdx >= 0 && oldIdx < baseLen, newIdx: Math.max(0, Math.min(oldIdx, baseLen)) };
+	}
+	let nearest = 0;
+	for (let i = 0; i < remap.length; i += 1) {
+		const [oldStart, newStart, len] = remap[i]!;
+		if (oldIdx < oldStart) {
+			return { exact: false, newIdx: newStart };
+		}
+		if (oldIdx < oldStart + len) {
+			return { exact: true, newIdx: newStart + (oldIdx - oldStart) };
+		}
+		nearest = newStart + len;
+	}
+	return { exact: false, newIdx: Math.min(nearest, baseLen) };
+}
+
+/** Translate an old epoch-(E-1) base slice `[oldStart, oldStart + len)` through `prevBaseRemap` into surviving compacted base targets. */
+function translatePrevBaseRange(
+	targetState: RichTextState,
+	oldStart: number,
+	len: number,
+	srcEpoch: number
+): readonly RichTextDeleteTarget[] {
+	const baseText = targetState.base.text;
+	const baseLen = baseText.length;
+	if (baseLen === 0 || len <= 0) return Object.freeze([]);
+	const remap = targetState.base.prevBaseRemap;
+	if (remap === undefined || srcEpoch !== targetState.epoch - 1) {
+		if (oldStart >= baseLen) return Object.freeze([]);
+		const start = alignOffsetToCodePointBoundary(baseText, oldStart);
+		const end = alignRangeEndToCodePointBoundary(baseText, start, oldStart + len);
+		return start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
+	}
+	const oldEnd = oldStart + len;
+	const out: RichTextDeleteTarget[] = [];
+	for (let i = 0; i < remap.length; i += 1) {
+		const [rOldStart, rNewStart, rLen] = remap[i]!;
+		const rOldEnd = rOldStart + rLen;
+		if (rOldEnd <= oldStart) continue;
+		if (rOldStart >= oldEnd) break;
+		const overlapStart = Math.max(oldStart, rOldStart);
+		const overlapEnd = Math.min(oldEnd, rOldEnd);
+		const rawNewStart = rNewStart + (overlapStart - rOldStart);
+		const rawNewEnd = rNewStart + (overlapEnd - rOldStart);
+		const start = alignOffsetToCodePointBoundary(baseText, rawNewStart);
+		const end = alignRangeEndToCodePointBoundary(baseText, start, rawNewEnd);
+		if (start < end) {
+			out.push(Object.freeze(["", start, end - start] as const));
+		}
+	}
+	return Object.freeze(out);
+}
+
+/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving document boundaries, live active refs, AND remapped base coordinates! */
 function rebaseInsertOrigin(
 	targetState: RichTextState,
 	rawOrigin: RichTextItemId | null,
@@ -1268,30 +1424,28 @@ function rebaseInsertOrigin(
 	fallbackBaseIdx: number | null,
 	side: "left" | "right"
 ): RichTextItemId | null {
+	// Explicit document boundary (`null`) is ALWAYS preserved as start/end of document!
+	if (rawOrigin === null) return null;
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
-	if (rawOrigin !== null) {
-		if (rawOrigin[0] === "") {
-			// Exact base coordinate from the offline op (unaffected by earlier offline active insertions!).
-			if (baseLen === 0) return null;
-			if (side === "left") {
-				const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawOrigin[1] + 1, baseLen));
-				return alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null;
-			}
-			const alignedPoint = alignOffsetToCodePointBoundary(baseText, rawOrigin[1]);
-			return alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null;
+	if (rawOrigin[0] === "") {
+		if (baseLen === 0) return null;
+		const translated = translatePrevBasePoint(targetState, rawOrigin[1], srcEpoch);
+		if (side === "left") {
+			const rawPoint = translated.exact ? translated.newIdx + 1 : translated.newIdx;
+			const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawPoint, baseLen));
+			return alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null;
 		}
-		const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
-		if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
+		const alignedPoint = alignOffsetToCodePointBoundary(baseText, translated.newIdx);
+		return alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null;
 	}
+	const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
+	if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
 	if (fallbackBaseIdx === null || baseLen === 0) return null;
-	if (side === "left") {
-		return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
-	}
 	return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
 }
 
-/** Rebase a Peritext mark boundary anchor, preserving live active refs AND exact base coordinates! */
+/** Rebase a Peritext mark boundary anchor, preserving document boundaries, live active refs, AND remapped base coordinates! */
 function rebaseMarkBoundaryAnchor(
 	targetState: RichTextState,
 	rawAnchor: PeritextAnchor,
@@ -1300,16 +1454,20 @@ function rebaseMarkBoundaryAnchor(
 	expand: PeritextExpandPolicy,
 	isStart: boolean
 ): PeritextAnchor {
+	// Explicit document boundary anchors (`start` / `end`) are ALWAYS preserved!
+	if (rawAnchor.side === "start") return Object.freeze({ side: "start" as const, itemId: null });
+	if (rawAnchor.side === "end") return Object.freeze({ side: "end" as const, itemId: null });
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (rawAnchor.itemId !== null) {
 		if (rawAnchor.itemId[0] === "") {
-			const rawIdx = rawAnchor.itemId[1];
+			const translated = translatePrevBasePoint(targetState, rawAnchor.itemId[1], srcEpoch);
+			const rawPoint = translated.exact && rawAnchor.side === "after" ? translated.newIdx + 1 : translated.newIdx;
 			if (isStart) {
-				const pos = alignOffsetToCodePointBoundary(baseText, rawAnchor.side === "after" ? rawIdx + 1 : rawIdx);
+				const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);
 				return safeBaseStartAnchor(pos, baseLen, expand);
 			}
-			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawAnchor.side === "after" ? rawIdx + 1 : rawIdx);
+			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
 			return safeBaseEndAnchor(pos, baseLen, expand);
 		}
 		const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
@@ -1359,14 +1517,11 @@ function rebaseDeleteTargets(
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
 		if (author === "") {
-			// Base target already carries exact base coordinates (unaffected by offline active insertions!).
-			if (baseLen > 0 && startSeq < baseLen) {
-				const start = alignOffsetToCodePointBoundary(baseText, startSeq);
-				const end = alignRangeEndToCodePointBoundary(baseText, start, startSeq + len);
-				if (start < end) {
-					preserved.push(Object.freeze(["", start, end - start] as const));
-					coveredLen += end - start;
-				}
+			// Translate old base coordinates through `prevBaseRemap` into the compacted epoch's exact surviving base slice!
+			const translatedTargets = translatePrevBaseRange(targetState, startSeq, len, sourceEpoch);
+			for (let t = 0; t < translatedTargets.length; t += 1) {
+				preserved.push(translatedTargets[t]!);
+				coveredLen += translatedTargets[t]![2];
 			}
 			continue;
 		}

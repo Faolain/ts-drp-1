@@ -649,8 +649,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const finalBytes = desc.canonicalStateBytes(doc);
 		expect(doc.epoch).toBe(10);
 		expect(getRichTextTombstoneCount(doc)).toBe(0);
-		// Serialized snapshot is strictly O(visible text + marks), zero tombstone bloat!
-		expect(finalBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) + 512);
+		// Serialized snapshot is strictly O(visible text + marks + single-epoch prevBaseRemap), zero tombstone bloat across 10 epochs!
+		expect(finalBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) * 2);
+		const quiescentBytes = desc.canonicalStateBytes(desc.compactEpoch(doc));
+		expect(quiescentBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) + 512);
 
 		console.info(
 			`[RICHTEXT-BENCH] insert p50=${insertP50.toFixed(1)}us p95=${insertP95.toFixed(1)}us | delete p50=${deleteP50.toFixed(1)}us p95=${deleteP95.toFixed(1)}us | mark p50=${markP50.toFixed(1)}us p95=${markP95.toFixed(1)}us | 10k-edits-10-epochs visibleLen=${getRichTextVisibleLength(doc)} serializedBytes=${finalBytes.byteLength}B tombstones=${getRichTextTombstoneCount(doc)}`
@@ -1205,5 +1207,74 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		}
 		expect(remAttrHit).toBe(true);
 		expect(desc.restoreState(desc.canonicalStateBytes(remAttrDoc))).toEqual(remAttrDoc);
+
+		// 41 (Pass-8 P1): Online prepend + compaction records compact `prevBaseRemap` so offline base delete (`c`) deletes `c` (`Xab`),
+		// and when online replaces the entire old base with `"new"`, offline delete of old base is a safe no-op!
+		const rmE0 = createRichTextState("abc");
+		const rmOffDelC = buildDeleteOp(rmE0, authorB, 0, 2, 3);
+		const rmOnline = applyRichTextOperation(rmE0, buildInsertOp(rmE0, authorA, 0, 0, "X"));
+		const rmE1 = compactRichTextEpoch(rmOnline);
+		expect(getRichTextTombstoneCount(rmE1)).toBe(0);
+		expect(getRichTextVisibleText(rmE1)).toBe("Xabc");
+		expect(getRichTextVisibleText(applyRichTextOperation(rmE1, rmOffDelC))).toBe("Xab");
+		expect(desc.restoreState(desc.canonicalStateBytes(rmE1))).toEqual(rmE1);
+
+		const replOnline = applyRichTextOperation(
+			applyRichTextOperation(rmE0, buildDeleteOp(rmE0, authorA, 0, 0, 3)),
+			buildInsertOp(applyRichTextOperation(rmE0, buildDeleteOp(rmE0, authorA, 0, 0, 3)), authorA, 1, 0, "new")
+		);
+		const replE1 = compactRichTextEpoch(replOnline);
+		expect(getRichTextVisibleText(applyRichTextOperation(replE1, rmOffDelC))).toBe("new");
+
+		// 42 (Pass-8 P1): Explicit document-boundary origins (`null` / `start` / `end`) are always preserved on rebase!
+		const bndE0 = createRichTextState("abc");
+		const bndOffDelA = buildDeleteOp(bndE0, authorB, 0, 0, 1);
+		const bndOffAfterDel = applyRichTextOperation(bndE0, bndOffDelA);
+		const bndOffAppendY = buildInsertOp(bndOffAfterDel, authorB, 1, 2, "Y");
+		expect(bndOffAppendY.originRight).toBeNull();
+		const bndE1 = compactRichTextEpoch(bndE0);
+		const bndReplayed = applyRichTextOperation(applyRichTextOperation(bndE1, bndOffDelA), bndOffAppendY);
+		expect(getRichTextVisibleText(bndReplayed)).toBe("bcY");
+
+		// 43 (Pass-8 P1): Delivery-order-independent run admission (`maxRuns === maxTotalRunChars` pigeonhole guarantee).
+		expect(RICHTEXT_LIMITS.maxRuns).toBe(RICHTEXT_LIMITS.maxTotalRunChars);
+
+		// 44 (Pass-8 P2): Overlapping boolean mark expansion preserved across compaction (both explicit expand & interior spanning)!
+		let ovBool = createRichTextState("ab");
+		ovBool = applyRichTextOperation(ovBool, buildAddMarkOp(ovBool, authorA, 0, 0, 2, "bold", undefined, "both"));
+		ovBool = applyRichTextOperation(ovBool, buildAddMarkOp(ovBool, authorA, 1, 0, 2, "bold", undefined, "none"));
+		const ovBoolBefore = applyRichTextOperation(ovBool, buildInsertOp(ovBool, authorB, 0, 2, "Z"));
+		const ovBoolCompacted = compactRichTextEpoch(ovBool);
+		const ovBoolAfter = applyRichTextOperation(ovBoolCompacted, buildInsertOp(ovBoolCompacted, authorB, 0, 2, "Z"));
+		expect(resolveRichTextMarks(ovBoolBefore)).toEqual([{ start: 0, end: 3, markType: "bold", expand: "both" }]);
+		expect(resolveRichTextMarks(ovBoolAfter)).toEqual(resolveRichTextMarks(ovBoolBefore));
+
+		let intBool = createRichTextState("abc");
+		intBool = applyRichTextOperation(intBool, buildAddMarkOp(intBool, authorA, 0, 0, 3, "bold", undefined, "none"));
+		intBool = applyRichTextOperation(intBool, buildAddMarkOp(intBool, authorA, 1, 0, 2, "bold", undefined, "none"));
+		intBool = applyRichTextOperation(intBool, buildRemoveMarkOp(intBool, authorA, 2, 2, 3, "bold"));
+		const intBoolBefore = applyRichTextOperation(intBool, buildInsertOp(intBool, authorB, 0, 2, "X"));
+		const intBoolCompacted = compactRichTextEpoch(intBool);
+		const intBoolAfter = applyRichTextOperation(intBoolCompacted, buildInsertOp(intBoolCompacted, authorB, 0, 2, "X"));
+		expect(resolveRichTextMarks(intBoolBefore)).toEqual([{ start: 0, end: 3, markType: "bold" }]);
+		expect(resolveRichTextMarks(intBoolAfter)).toEqual(resolveRichTextMarks(intBoolBefore));
+
+		// 45 (Pass-8 P2): 4,000 nested conditional link removals resolve in O(M log M) (< 150 ms, no quadratic rescan).
+		let nestedCond = createRichTextState("a".repeat(4_096));
+		nestedCond = applyRichTextOperation(
+			nestedCond,
+			buildAddMarkOp(nestedCond, authorA, 0, 0, 4_096, "link", { href: "a" })
+		);
+		for (let k = 1; k <= 4_000; k += 1) {
+			nestedCond = applyRichTextOperation(
+				nestedCond,
+				buildRemoveMarkOp(nestedCond, authorA, k, k - 1, 4_096, "link", { href: "b" })
+			);
+		}
+		const condStart = performance.now();
+		const condResolved = resolveRichTextMarks(nestedCond);
+		const condElapsedMs = performance.now() - condStart;
+		expect(condResolved).toEqual([{ start: 0, end: 4_096, markType: "link", attrs: { href: "a" } }]);
+		expect(condElapsedMs).toBeLessThan(150);
 	});
 });

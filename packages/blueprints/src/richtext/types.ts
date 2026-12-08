@@ -82,6 +82,9 @@ export interface CompactedMarkSpan {
 	readonly order?: number;
 }
 
+/** Survivable base character slice mapping `[oldStart, newStart, len]` from epoch `E-1` into compacted epoch `E` (0 tombstones). */
+export type RichTextBaseRemapSpan = readonly [oldStart: number, newStart: number, len: number];
+
 /**
  * Hard-epoch compacted canonical snapshot: flat text + normalized marks with strictly 0 tombstones.
  */
@@ -89,6 +92,8 @@ export interface RichTextBaseSnapshot {
 	readonly epoch: number;
 	readonly text: string;
 	readonly marks: readonly CompactedMarkSpan[];
+	/** Compact run-length map from previous epoch's base indices to this epoch's base indices (omitted when identity). */
+	readonly prevBaseRemap?: readonly RichTextBaseRemapSpan[];
 }
 
 /** Complete canonical state of a `v3-richtext.v1` document. */
@@ -181,14 +186,15 @@ export const RICHTEXT_LIMITS = Object.freeze({
 	maxTextLength: 262_144,
 	maxTotalRunChars: 327_680,
 	maxInsertLength: 65_536,
-	maxRuns: 16_384,
+	// By pigeonhole principle runs.length <= totalRunChars always holds, making admission strictly delivery-order-independent.
+	maxRuns: 327_680,
 	maxMarkOps: 4_096,
 	maxTotalMarkAttrChars: 131_072,
 	maxAttrLength: 2_048,
 	maxAuthorLength: 128,
-	maxSnapshotBytes: 8_388_608,
+	maxSnapshotBytes: 67_108_864,
 	maxSnapshotDepth: 12,
-	maxSnapshotItems: 1_048_576,
+	maxSnapshotItems: 8_388_608,
 });
 
 export const RICHTEXT_SNAPSHOT_LIMITS = Object.freeze({
