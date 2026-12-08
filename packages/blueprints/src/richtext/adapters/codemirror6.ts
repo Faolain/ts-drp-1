@@ -209,8 +209,6 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 		applyRemoteState(nextState: RichTextState): readonly CodeMirrorChangeSpec[] {
 			const currentSelection = config.getSelection?.();
 			const delta = richTextDeltaToCodeMirrorChanges(state, nextState, currentSelection);
-			state = nextState;
-			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			const selectionChanged =
 				currentSelection !== undefined &&
 				delta.selection !== undefined &&
@@ -223,6 +221,9 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 					applyingRemote = false;
 				}
 			}
+			// Commit new state & seq ONLY after editor dispatch succeeds so failed dispatches remain cleanly retryable!
+			state = nextState;
+			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			return delta.changes;
 		},
 	};

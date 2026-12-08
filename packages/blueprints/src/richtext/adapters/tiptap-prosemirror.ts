@@ -57,6 +57,8 @@ export interface ProseMirrorReplaceStepLike {
 	readonly text?: string;
 	readonly slice?: Readonly<{
 		content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
+		openStart?: number;
+		openEnd?: number;
 	}>;
 	toJSON?(): Readonly<{ stepType?: string }>;
 }
@@ -90,6 +92,8 @@ export interface ProseMirrorGenericStepLike {
 	readonly text?: string;
 	readonly slice?: Readonly<{
 		content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
+		openStart?: number;
+		openEnd?: number;
 	}>;
 	readonly mark?: ProseMirrorMarkLike;
 	toJSON?(): Readonly<Record<string, unknown>>;
@@ -263,16 +267,13 @@ function collectFragmentTextAndMarks(
 		}
 		const typeName = typeof node.type === "string" ? node.type : node.type?.name;
 		if (typeName === "hardBreak" || typeName === "hard_break") {
-			// Native ProseMirror leaf nodes carry an empty `Fragment` in `content`; handle inline breaks BEFORE recursing!
+			// Native ProseMirror leaf nodes carry an empty `Fragment` in `content`; handle inline breaks BEFORE rejecting non-text nodes!
 			pushMarkedText("\n", node.marks);
 			return;
 		}
-		if (node.isLeaf === true || (node.content === undefined && typeName !== undefined)) {
-			throw new TypeError(`unsupported ProseMirror non-text leaf node: ${typeName ?? "unknown"}`);
-		}
-		if (node.content !== undefined) {
-			collectFragmentTextAndMarks(node.content, out);
-		}
+		throw new TypeError(
+			`unsupported ProseMirror non-text node in single-textblock adapter: ${typeName ?? "unknown"}`
+		);
 	};
 
 	if (Array.isArray(fragment)) {
@@ -296,6 +297,14 @@ function collectFragmentTextAndMarks(
 function extractReplacePayload(
 	step: ProseMirrorReplaceStepLike
 ): Readonly<{ text: string; segments: readonly ExtractedSliceSegment[] }> {
+	if (
+		(typeof step.slice?.openStart === "number" && step.slice.openStart > 0) ||
+		(typeof step.slice?.openEnd === "number" && step.slice.openEnd > 0)
+	) {
+		throw new TypeError(
+			`unsupported ProseMirror open-slice block structure step (openStart=${step.slice?.openStart ?? 0}, openEnd=${step.slice?.openEnd ?? 0})`
+		);
+	}
 	if (typeof step.text === "string") {
 		return { text: step.text, segments: [] };
 	}
@@ -677,8 +686,6 @@ export function createTipTapProseMirrorBinding(config: TipTapProseMirrorBindingC
 		},
 		applyRemoteState(nextState: RichTextState): readonly RemoteProseMirrorStep[] {
 			const steps = richTextDeltaToProseMirrorSteps(state, nextState, { docOffset });
-			state = nextState;
-			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			if (steps.length > 0) {
 				applyingRemote = true;
 				try {
@@ -687,6 +694,8 @@ export function createTipTapProseMirrorBinding(config: TipTapProseMirrorBindingC
 					applyingRemote = false;
 				}
 			}
+			state = nextState;
+			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			return steps;
 		},
 	};

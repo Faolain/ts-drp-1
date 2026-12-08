@@ -1861,7 +1861,8 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const dep2Replayed = applyRichTextOperation(applyRichTextOperation(dep2E1, dep2OffZ), dep2OffY);
 		expect(getRichTextVisibleText(dep2Replayed)).toBe("QQQaZYb");
 
-		// 80 (Pass-20 P2): Offline link on `Xb` in `aXbc` with `X` deleted and `Z` prepended before compaction never attaches link to unrelated `a`!
+		// 80 (Pass-20 + Pass-27 P1): Offline link on `Xb` in `aXbc` with `X` deleted and `Z` prepended before compaction
+		// preserves link on surviving `b` ONLY (`[2, 3)`), NEVER formatting unrelated `a` (`[1, 2)`) or `Z` (`[0, 1)`)!
 		const shiftMkE0 = createRichTextState("abc");
 		const shiftMkAXbc = applyRichTextOperation(shiftMkE0, buildInsertOp(shiftMkE0, authorA, 0, 1, "X"));
 		const shiftMkOff = buildAddMarkOp(shiftMkAXbc, authorB, 0, 1, 3, "link", { href: "https://xb.test" });
@@ -1870,7 +1871,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const shiftMkE1 = compactRichTextEpoch(shiftMkOnline);
 		expect(getRichTextVisibleText(shiftMkE1)).toBe("Zabc");
 		const shiftMkMarks = resolveRichTextMarks(applyRichTextOperation(shiftMkE1, shiftMkOff));
-		expect(shiftMkMarks.some((m) => m.start <= 1 && m.end >= 2)).toBe(false);
+		expect(shiftMkMarks).toEqual([{ start: 2, end: 3, markType: "link", attrs: { href: "https://xb.test" } }]);
 
 		// 81 (Pass-21 P1): Concurrent displaced inserts `Y` (same author as `Z`) and `W` (other author) after rebased `Z` converge identically in BOTH delivery orders!
 		const coalE0 = createRichTextState("ab");
@@ -2142,5 +2143,68 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 				],
 			})
 		).toThrow(TypeError);
+
+		// 97 (Pass-27 P2): ProseMirror paragraph split (`openStart=1, openEnd=1` or empty block containers) fails closed instead of desyncing coordinates!
+		expect(() =>
+			nativeLeafPm.handleLocalTransaction({
+				steps: [
+					{
+						stepType: "replace",
+						from: 2,
+						to: 2,
+						slice: {
+							openStart: 1,
+							openEnd: 1,
+							content: [
+								{ type: "paragraph", content: [] },
+								{ type: "paragraph", content: [] },
+							],
+						},
+					},
+				],
+			})
+		).toThrow(TypeError);
+
+		// 98 (Pass-27 P2): Failed remote dispatch in both TipTap/ProseMirror and CodeMirror 6 leaves binding state untouched so retrying applies the full delta!
+		let pmFailOnce = true;
+		let pmAppliedCount = 0;
+		const retryPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("a"),
+			emitOps: () => undefined,
+			applyRemoteSteps: () => {
+				if (pmFailOnce) {
+					pmFailOnce = false;
+					throw new Error("transient PM dispatch failure");
+				}
+				pmAppliedCount += 1;
+			},
+		});
+		const retryTarget = applyRichTextOperation(createRichTextState("a"), buildInsertOp(createRichTextState("a"), authorB, 0, 1, "b"));
+		expect(() => retryPm.applyRemoteState(retryTarget)).toThrow("transient PM dispatch failure");
+		expect(getRichTextVisibleText(retryPm.getState())).toBe("a");
+		expect(retryPm.applyRemoteState(retryTarget).length).toBeGreaterThan(0);
+		expect(pmAppliedCount).toBe(1);
+		expect(getRichTextVisibleText(retryPm.getState())).toBe("ab");
+
+		let cmFailOnce = true;
+		let cmAppliedCount = 0;
+		const retryCm = createCodeMirror6Binding({
+			author: authorA,
+			initialState: createRichTextState("a"),
+			emitOps: () => undefined,
+			dispatchRemote: () => {
+				if (cmFailOnce) {
+					cmFailOnce = false;
+					throw new Error("transient CM6 dispatch failure");
+				}
+				cmAppliedCount += 1;
+			},
+		});
+		expect(() => retryCm.applyRemoteState(retryTarget)).toThrow("transient CM6 dispatch failure");
+		expect(getRichTextVisibleText(retryCm.getState())).toBe("a");
+		expect(retryCm.applyRemoteState(retryTarget).length).toBeGreaterThan(0);
+		expect(cmAppliedCount).toBe(1);
+		expect(getRichTextVisibleText(retryCm.getState())).toBe("ab");
 	}, 30_000);
 });

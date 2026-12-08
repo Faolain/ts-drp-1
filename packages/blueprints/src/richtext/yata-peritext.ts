@@ -2133,6 +2133,49 @@ function rebaseInsertOriginPair(
 	return { originLeft, originRight };
 }
 
+/** Compute the half-open `[minBaseIdx, maxBaseIdx + 1)` span of current-epoch base characters inside visible `[from, to)`. */
+function computeBaseSpanForRange(
+	state: RichTextState,
+	from: number,
+	to: number
+): readonly [number, number] | undefined {
+	if (from >= to || state.base.text.length === 0) return undefined;
+	if (state.runs.length === 0) {
+		const s = Math.max(0, Math.min(from, state.base.text.length));
+		const e = Math.max(s, Math.min(to, state.base.text.length));
+		return s < e ? Object.freeze([s, e] as const) : undefined;
+	}
+	const index = getRuntimeIndex(state);
+	const runs = index.effectiveRuns;
+	const prefix = index.prefixVisible;
+	let lo = 0;
+	let hi = runs.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (prefix[mid]! <= from) lo = mid;
+		else hi = mid - 1;
+	}
+	let minBase = Infinity;
+	let maxBase = -1;
+	for (let i = lo; i < runs.length; i += 1) {
+		const run = runs[i]!;
+		const runVisStart = prefix[i]!;
+		if (runVisStart >= to) break;
+		if (run.deleted) continue;
+		const runVisEnd = runVisStart + run.len;
+		if (runVisEnd <= from) continue;
+		if (run.id[0] === "") {
+			const overlapStart = Math.max(from, runVisStart) - runVisStart;
+			const overlapEnd = Math.min(to, runVisEnd) - runVisStart;
+			const bStart = run.id[1] + overlapStart;
+			const bEnd = run.id[1] + overlapEnd - 1;
+			if (bStart < minBase) minBase = bStart;
+			if (bEnd > maxBase) maxBase = bEnd;
+		}
+	}
+	return minBase <= maxBase ? Object.freeze([minBase, maxBase + 1] as const) : undefined;
+}
+
 /** Rebase a Peritext mark boundary anchor, tracking survival AND exact mapped base position for non-empty span checks. */
 function rebaseMarkBoundaryAnchor(
 	targetState: RichTextState,
@@ -2140,7 +2183,8 @@ function rebaseMarkBoundaryAnchor(
 	srcEpoch: number,
 	fallbackPos: number,
 	expand: PeritextExpandPolicy,
-	isStart: boolean
+	isStart: boolean,
+	fallbackBaseSpan?: readonly [number, number]
 ): Readonly<{ resolved: boolean; mappedPos: number | null; anchor: PeritextAnchor }> {
 	// Explicit document boundary anchors (`start` / `end`) are ALWAYS preserved!
 	if (rawAnchor.side === "start") {
@@ -2177,6 +2221,20 @@ function rebaseMarkBoundaryAnchor(
 			}
 			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
 			return { resolved: translated.exact, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+		}
+		// When an active-epoch endpoint was deleted before compaction, recover the surviving base interior via `baseSpan`!
+		if (fallbackBaseSpan !== undefined) {
+			const bsIdx = isStart ? fallbackBaseSpan[0] : fallbackBaseSpan[1] - 1;
+			const bsTrans = translatePrevItemPoint(targetState, "", bsIdx, srcEpoch, isStart ? "right" : "left");
+			if (bsTrans !== null) {
+				const rawPoint = !isStart && bsTrans.exact ? bsTrans.newIdx + 1 : bsTrans.newIdx;
+				if (isStart) {
+					const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);
+					return { resolved: bsTrans.exact, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+				}
+				const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
+				return { resolved: bsTrans.exact, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+			}
 		}
 	}
 	return {
@@ -2340,8 +2398,8 @@ export function rebaseDisplacedRichTextOp(
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true, op.baseSpan);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false, op.baseSpan);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// If one anchor was unmapped (deleted active item) while the other is only an exterior expansion anchor (`before`/`after` an adjacent char),
@@ -2390,8 +2448,8 @@ export function rebaseDisplacedRichTextOp(
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true, op.baseSpan);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false, op.baseSpan);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
@@ -2676,6 +2734,7 @@ export function buildAddMarkOp(
 	const to = alignVisibleRangeEnd(state, from, end);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
+	const baseSpan = computeBaseSpanForRange(state, from, to);
 	const normalizedAttrs = normalizeAttrs(markType, attrs);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
@@ -2689,6 +2748,7 @@ export function buildAddMarkOp(
 		sourceEpoch: state.epoch,
 		fallbackStart: from,
 		fallbackEnd: to,
+		...(baseSpan !== undefined ? { baseSpan } : {}),
 	});
 }
 
@@ -2713,6 +2773,7 @@ export function buildRemoveMarkOp(
 	const endAnchor: PeritextAnchor =
 		from < to && to === visLen ? Object.freeze({ side: "end" as const, itemId: null }) : anchors.end;
 	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
+	const baseSpan = computeBaseSpanForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
 		action: "removeMark" as const,
@@ -2724,6 +2785,7 @@ export function buildRemoveMarkOp(
 		sourceEpoch: state.epoch,
 		fallbackStart: from,
 		fallbackEnd: to,
+		...(baseSpan !== undefined ? { baseSpan } : {}),
 	});
 }
 

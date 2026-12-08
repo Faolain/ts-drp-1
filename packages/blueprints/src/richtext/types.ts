@@ -160,6 +160,8 @@ export interface RichTextAddMarkOperation {
 	readonly sourceEpoch: number;
 	readonly fallbackStart: number;
 	readonly fallbackEnd: number;
+	/** Optional half-open `[startBaseIdx, endBaseIdx)` span of epoch-`sourceEpoch` base chars covered by `[from, to)`. */
+	readonly baseSpan?: readonly [number, number];
 }
 
 export interface RichTextRemoveMarkOperation {
@@ -172,6 +174,8 @@ export interface RichTextRemoveMarkOperation {
 	readonly sourceEpoch: number;
 	readonly fallbackStart: number;
 	readonly fallbackEnd: number;
+	/** Optional half-open `[startBaseIdx, endBaseIdx)` span of epoch-`sourceEpoch` base chars covered by `[from, to)`. */
+	readonly baseSpan?: readonly [number, number];
 }
 
 export interface RichTextReplaceRangeOperation {

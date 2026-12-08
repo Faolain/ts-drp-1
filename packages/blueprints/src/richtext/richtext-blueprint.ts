@@ -440,7 +440,7 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			const rec = captureRecord(
 				value,
 				["action", "opId", "markType", "start", "end", "sourceEpoch", "fallbackStart", "fallbackEnd"],
-				["attrs", "expand"]
+				["attrs", "expand", "baseSpan"]
 			);
 			const markType = captureMarkType(rec.markType);
 			const attrs = captureAttrs(markType, rec.attrs);
@@ -450,6 +450,13 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			}
 			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
+			let baseSpan: readonly [number, number] | undefined;
+			if (rec.baseSpan !== undefined) {
+				const bs = captureDenseArray(rec.baseSpan, 2);
+				const bsStart = captureInt(bs[0], 0, RICHTEXT_LIMITS.maxTotalRunChars);
+				const bsEnd = captureInt(bs[1], bsStart + 1, RICHTEXT_LIMITS.maxTotalRunChars);
+				baseSpan = Object.freeze([bsStart, bsEnd] as const);
+			}
 			return Object.freeze({
 				action: "addMark" as const,
 				opId: captureOpId(rec.opId),
@@ -461,18 +468,26 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				sourceEpoch: captureInt(rec.sourceEpoch, 0),
 				fallbackStart,
 				fallbackEnd,
+				...(baseSpan !== undefined ? { baseSpan } : {}),
 			}) as RichTextAddMarkOperation;
 		}
 		case "removeMark": {
 			const rec = captureRecord(
 				value,
 				["action", "opId", "markType", "start", "end", "sourceEpoch", "fallbackStart", "fallbackEnd"],
-				["attrs"]
+				["attrs", "baseSpan"]
 			);
 			const markType = captureMarkType(rec.markType);
 			const attrs = captureAttrs(markType, rec.attrs);
 			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
+			let baseSpan: readonly [number, number] | undefined;
+			if (rec.baseSpan !== undefined) {
+				const bs = captureDenseArray(rec.baseSpan, 2);
+				const bsStart = captureInt(bs[0], 0, RICHTEXT_LIMITS.maxTotalRunChars);
+				const bsEnd = captureInt(bs[1], bsStart + 1, RICHTEXT_LIMITS.maxTotalRunChars);
+				baseSpan = Object.freeze([bsStart, bsEnd] as const);
+			}
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: captureOpId(rec.opId),
@@ -483,6 +498,7 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				sourceEpoch: captureInt(rec.sourceEpoch, 0),
 				fallbackStart,
 				fallbackEnd,
+				...(baseSpan !== undefined ? { baseSpan } : {}),
 			}) as RichTextRemoveMarkOperation;
 		}
 		case "replaceRange": {
