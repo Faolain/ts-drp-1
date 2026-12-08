@@ -2017,7 +2017,10 @@ export class NodeRoomNetworkAdapter {
 					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 				})
 				.catch(() => undefined)
-				.finally(() => registration.askBacks.delete(peerId));
+				.finally(() => {
+					registration.askBacks.delete(peerId);
+					this.#drainSvDeltaOverflowPeers(registration);
+				});
 		} catch {
 			// Advisory: the requester's next request asks again.
 		}
@@ -2262,6 +2265,7 @@ export class NodeRoomNetworkAdapter {
 				.catch(() => undefined)
 				.finally(() => {
 					registration.svJobs.delete(job);
+					this.#drainSvDeltaOverflowPeers(registration);
 				});
 			registration.svJobs.add(job);
 		};
@@ -2295,14 +2299,14 @@ export class NodeRoomNetworkAdapter {
 		});
 	}
 
-	#askBackExactFallback(registration: RoomRegistration, peerId: string): void {
+	#askBackExactFallback(registration: RoomRegistration, peerId: string): boolean {
 		try {
 			if (
 				registration.closed ||
 				registration.askBacks.has(peerId) ||
 				registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
 			)
-				return;
+				return false;
 			// Send a plain v1 exact HISTORY_REQUEST so the requester publishes all requester-only
 			// operations back during bidirectional exact fallback without triggering an ask-back loop.
 			const wireMessage = Message.create({
@@ -2323,33 +2327,34 @@ export class NodeRoomNetworkAdapter {
 				.finally(() => {
 					registration.askBacks.delete(peerId);
 					registration.svJobs.delete(job);
+					this.#drainSvDeltaOverflowPeers(registration);
 				});
 			registration.svJobs.add(job);
+			return true;
 		} catch {
 			// Advisory: next sync cycle retries cleanly.
+			return false;
 		}
 	}
 
-	#askBackSv(registration: RoomRegistration, peerId: string): void {
+	#askBackSv(registration: RoomRegistration, peerId: string): boolean {
 		if (
 			registration.closed ||
 			registration.svSync === undefined ||
 			registration.askBacks.has(peerId) ||
 			registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
 		)
-			return;
+			return false;
 		const replySv = readRoomAuthorSv(registration, "reply");
 		if (replySv === undefined) {
 			// Requester suppressed its blind push; fall back to exact ask-back when reply SV is unavailable.
-			this.#askBackExactFallback(registration, peerId);
-			return;
+			return this.#askBackExactFallback(registration, peerId);
 		}
 		let encoded: Uint8Array;
 		try {
 			encoded = encodeAuthorSequenceVector(replySv);
 		} catch {
-			this.#askBackExactFallback(registration, peerId);
-			return;
+			return this.#askBackExactFallback(registration, peerId);
 		}
 		const wireMessage = Message.create({
 			data: encoded,
@@ -2369,8 +2374,33 @@ export class NodeRoomNetworkAdapter {
 			.finally(() => {
 				registration.askBacks.delete(peerId);
 				registration.svJobs.delete(job);
+				this.#drainSvDeltaOverflowPeers(registration);
 			});
 		registration.svJobs.add(job);
+		return true;
+	}
+
+	#drainSvDeltaOverflowPeers(registration: RoomRegistration): void {
+		if (
+			registration.closed ||
+			registration.svDeltaQueue.length > 0 ||
+			registration.svDeltaInflight > 0 ||
+			registration.svDeltaOverflowPeers.size === 0
+		) {
+			return;
+		}
+		// Retain any peer whose repair ask-back could not be scheduled yet (due to an active
+		// ask-back or MAX_SV_V2_INFLIGHT_JOBS); `.finally()` on svJobs/askBacks retries it as
+		// soon as capacity frees up.
+		for (const peerId of [...registration.svDeltaOverflowPeers]) {
+			if (registration.closed) break;
+			if (!this.#connected(peerId) || registration.svSync === undefined) {
+				registration.svDeltaOverflowPeers.delete(peerId);
+				this.#requestMissing(registration);
+			} else if (this.#askBackSv(registration, peerId)) {
+				registration.svDeltaOverflowPeers.delete(peerId);
+			}
+		}
 	}
 
 	#handleSvV2DeltaBatch(registration: RoomRegistration, message: Message): void {
@@ -2458,25 +2488,9 @@ export class NodeRoomNetworkAdapter {
 			registration.svDeltaJobs.add(job);
 		}
 		// When overflowed envelopes were deferred under queue pressure, immediately request the
-		// remaining suffix via SV v2 reply (or missing-history repair) once the queue drains so
-		// large catch-ups never stall or silently drop envelopes.
-		if (
-			!registration.closed &&
-			registration.svDeltaQueue.length === 0 &&
-			registration.svDeltaInflight === 0 &&
-			registration.svDeltaOverflowPeers.size > 0
-		) {
-			const peers = [...registration.svDeltaOverflowPeers];
-			registration.svDeltaOverflowPeers.clear();
-			for (const peerId of peers) {
-				if (registration.closed) break;
-				if (this.#connected(peerId)) {
-					this.#askBackSv(registration, peerId);
-				} else {
-					this.#requestMissing(registration);
-				}
-			}
-		}
+		// remaining suffix via SV v2 reply (or missing-history repair) once the queue drains,
+		// retaining unscheduled peers until ask-back/job capacity opens.
+		this.#drainSvDeltaOverflowPeers(registration);
 	}
 
 	#historyRequest(registration: RoomRegistration, kind: "ask" | "reply", peerId: string): Message {

@@ -1227,6 +1227,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 
 		let controlId = "";
 		const baseSenderNet = fakeNetwork(peerA, false);
+		Reflect.deleteProperty(baseSenderNet, "claimIngressEvidence");
 		const origSenderSubscribe = baseSenderNet.subscribe.bind(baseSenderNet);
 		Reflect.set(baseSenderNet, "getAllPeers", () => [peerB]);
 		Reflect.set(baseSenderNet, "subscribeToPeerDisconnects", () => () => undefined);
@@ -1337,6 +1338,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		let recvControlId = "";
 		const recvSentRepair: Message[] = [];
 		const baseRecvNet = fakeNetwork(peerB, false);
+		Reflect.deleteProperty(baseRecvNet, "claimIngressEvidence");
 		const origRecvSubscribe = baseRecvNet.subscribe.bind(baseRecvNet);
 		Reflect.set(baseRecvNet, "getAllPeers", () => [peerA]);
 		Reflect.set(baseRecvNet, "subscribeToPeerDisconnects", () => () => undefined);
