@@ -1436,7 +1436,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 
 	it("10 (Codex Pass 18 regression): transient SV delta send failure preserves reverse reconciliation while epoch retirement cancels it", async () => {
 		const objectId = "room:w2-sv-pass18-reverse-reconcile";
-		const anchor = new Uint8Array(32).fill(0x9b);
+		const anchor = "9b".repeat(32);
 		const peerA = "12D3KooWPass18PeerA";
 		const peerB = "12D3KooWPass18PeerB";
 
@@ -1529,5 +1529,104 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const retired = await runScenario("epoch-retired");
 		expect(retired.released).toBe(1);
 		expect(retired.sentSvKinds).toEqual([]);
+	});
+
+	it("11 (Codex Pass 19 regressions): restore currency uses durable issuedThrough inside open sequence blocks & Bloom sync is not advertised when sync traffic is structurally disabled", async () => {
+		// (a) Strict-mode writer inside an open sequence block (`issuedThrough = 2 < lineage.next = 64`):
+		//     On reopen, `confirmCurrent` MUST refuse `"behind-frontier"` when the room admitted seq 2
+		//     (which is `>= issuedThrough` even though `< lineage.next`!), and accept `"current"` when admitted is 1.
+		const dir = mkdtempSync(join(tmpdir(), "w2-pass19-restore-"));
+		fixtureDirectories.add(dir);
+		const fixture = await readinessHoldRoom({
+			directory: dir,
+			storageLayout: "room-database",
+			writers: 1,
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: (zone) => {
+				const copy = { ...zone } as Record<string, unknown>;
+				delete copy.writeBehindOperationActions;
+				return Object.freeze(copy) as typeof zone;
+			},
+		});
+		const creator = await fixture.open(0);
+		const writer1 = await fixture.open(1);
+		const baseStatement = creator.room.currencyStatement!();
+		const writerAuthor = fixture.identities[1]!.author;
+
+		await writer1.room.issue({ action: "placeBlock", id: "p19-0", kind: "wood", x: 0, y: 0 });
+		await writer1.room.issue({ action: "placeBlock", id: "p19-1", kind: "wood", x: 1, y: 0 });
+		await writer1.room.close();
+		await creator.room.close();
+
+		// Confirm open sequence block state: durable issuedThrough (2) < reservation endpoint lineage.next (64).
+		const inspectHost = createNodeV3RoomStorageHost({
+			directory: dir,
+			storageLayout: "room-database",
+			initialization: () => "reopen",
+		});
+		const inspectStore = await inspectHost.openIssuance("peer-1");
+		try {
+			const sb = durableIssuanceSequenceBlocksForStore(inspectStore)!;
+			const state = await sb.inspectSequenceBlockState({
+				objectId: fixture.objectId,
+				author: writerAuthor,
+			});
+			expect(state.issuedThrough).toBe(2);
+			expect(state.lineage.next).toBeGreaterThan(state.issuedThrough);
+		} finally {
+			await inspectStore.close();
+		}
+
+		// Reopen writer without creator auto-confirm: statement reporting admitted=2 MUST return "behind-frontier".
+		const writerBehind = await fixture.open(1, { reopen: true });
+		const behindVerdict = await writerBehind.room.confirmCurrent!({
+			...baseStatement,
+			frontiers: [[writerAuthor, 2]],
+		});
+		expect(behindVerdict).toBe("behind-frontier");
+		await writerBehind.room.close();
+
+		// Reopen again: statement reporting admitted=1 (`< issuedThrough=2`) MUST return "current".
+		const writerCurrent = await fixture.open(1, { reopen: true });
+		const currentVerdict = await writerCurrent.room.confirmCurrent!({
+			...baseStatement,
+			frontiers: [[writerAuthor, 1]],
+		});
+		expect(currentVerdict).toBe("current");
+		await writerCurrent.room.close();
+
+		// (b) DRPNetworkNode with `bloom_sync: true` + structural admission rejecting MESSAGE_TYPE_SYNC
+		//     MUST NOT advertise `/drp/message/1.1.0/bloom-sync` to peers!
+		const nodeProbe = new DRPNetworkNode({
+			bloom_sync: true,
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0"],
+		});
+		const nodeBlocked = new DRPNetworkNode({
+			bloom_sync: true,
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0"],
+		});
+		nodeBlocked.installMessageStructuralAdmission((structure) => {
+			if ((structure.typeMask & 0b1111_1110) !== 0) {
+				throw new Error("RETIRED_OBJECT_PROTOCOL");
+			}
+		});
+		await nodeProbe.start();
+		await nodeBlocked.start();
+		try {
+			const blockedAddr = nodeBlocked.getMultiaddrs()?.[0]?.toString();
+			expect(blockedAddr).toBeDefined();
+			await nodeProbe.connect([blockedAddr!]);
+			const deadline = Date.now() + 5_000;
+			while (Date.now() < deadline && !nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_HEADS_CHUNK_PROTOCOL)) {
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			expect(nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_HEADS_CHUNK_PROTOCOL)).toBe(true);
+			expect(nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(false);
+		} finally {
+			await nodeProbe.stop();
+			await nodeBlocked.stop();
+		}
 	});
 });

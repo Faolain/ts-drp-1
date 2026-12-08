@@ -6738,13 +6738,25 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	bindV3IngressCopyRefusalObserver(admittedSink, () => {
 		ingressRefusedSinceLullRepair = true;
 	});
+	const readDurableIssuedLineage = async (
+		scope: Readonly<{ author: string; objectId: string }>
+	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
+		const lineage = await issuanceStore.readLineage(scope);
+		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+		if (sb === undefined) return lineage;
+		const sbState = await sb.inspectSequenceBlockState(scope);
+		return Object.freeze({
+			exhausted: lineage.exhausted,
+			next: sbState.issuedThrough,
+		});
+	};
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).
 		// A room this open created (fresh lineage) has nothing signed elsewhere: it starts current.
 		if (creatorRestoreEligible && !freshLocalLineage && input.creatorMemberView !== undefined) {
 			const head = openedRoomHeadState?.pending?.next ?? openedRoomHeadState?.stable ?? genesisRoomHead;
-			const lineage = await issuanceStore.readLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
+			const lineage = await readDurableIssuedLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
 			creatorRestoreGate = startCreatorRestoreCurrencyGate({
 				view: input.creatorMemberView,
 				boundMs: input.creatorRestoreCurrencyBoundMs ?? V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS,
@@ -7341,7 +7353,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 		const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 		if (admitted === undefined) return;
-		const lineage = await issuanceStore.readLineage(settlementScope);
+		const lineage = await readDurableIssuedLineage(settlementScope);
 		if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 			localIssueRefusal = new V3RoomNotYetCurrent(
 				"behind-frontier",
@@ -7468,7 +7480,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @returns The hex canonical bytes of each own row's operation.
 	 */
 	const ownOperationsFrom = async (from: number): Promise<Set<string>> => {
-		const lineage = await issuanceStore.readLineage(settlementScope);
+		const lineage = await readDurableIssuedLineage(settlementScope);
 		const own = new Set<string>();
 		for (let sequence = Math.max(0, from); sequence < lineage.next; sequence++) {
 			const commit = await issuanceStore.readIssued(settlementScope, sequence);
@@ -8409,14 +8421,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @param candidates - The moves to judge.
 	 * @returns The lineage head read, and each candidate's superseding move, in order.
 	 */
-	const readDurableIssuedHead = async (): Promise<number> => {
-		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
-		if (sb !== undefined) {
-			const sbState = await sb.inspectSequenceBlockState(settlementScope);
-			return sbState.issuedThrough;
-		}
-		return (await issuanceStore.readLineage(settlementScope)).next;
-	};
+	const readDurableIssuedHead = async (): Promise<number> => (await readDurableIssuedLineage(settlementScope)).next;
 	const newerOwnMovesOf = async (
 		owner: keyof typeof supersessionFloors,
 		plan: RoomSettlementPlan | null,
@@ -12610,7 +12615,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return "other-epoch";
 			const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 			if (admitted !== undefined) {
-				const lineage = await issuanceStore.readLineage(settlementScope);
+				const lineage = await readDurableIssuedLineage(settlementScope);
 				if (localIssueCurrent) return "current";
 				if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 					localIssueRefusal = new V3RoomNotYetCurrent(

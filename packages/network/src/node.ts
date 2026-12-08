@@ -2999,6 +2999,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (this._messageStructuralAdmission !== undefined && this._messageStructuralAdmission !== admission)
 			throw new Error("message structural admission already has a different owner");
 		this._messageStructuralAdmission = admission;
+		if (this._node !== undefined && this._config?.bloom_sync === true && !this.bloomSyncEnabled) {
+			void Promise.resolve(this._node.unhandle(DRP_BLOOM_SYNC_PROTOCOL)).catch(() => undefined);
+		}
 	}
 
 	/**
@@ -3182,7 +3185,26 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	 * @param options.signal
 	 */
 	private get bloomSyncEnabled(): boolean {
-		return this._config?.bloom_sync === true;
+		if (this._config?.bloom_sync !== true) return false;
+		const admission = this._messageStructuralAdmission;
+		if (admission === undefined) return true;
+		try {
+			admission(
+				classifyRawMessage(
+					Message.encode(
+						Message.create({
+							sender: "",
+							type: MessageType.MESSAGE_TYPE_SYNC,
+							data: new Uint8Array(0),
+							objectId: "",
+						})
+					).finish()
+				)
+			);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	async sendSyncMessage(

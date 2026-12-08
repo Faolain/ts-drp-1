@@ -2220,7 +2220,10 @@ export class NodeRoomNetworkAdapter {
 			return;
 		}
 		const dispatchDiff = async (diff: AuthorSvDiffResult): Promise<void> => {
+			let diffReleased = false;
 			const releaseDiff = (): void => {
+				if (diffReleased) return;
+				diffReleased = true;
 				if (diff.mode === "delta") diff.release?.();
 			};
 			try {
