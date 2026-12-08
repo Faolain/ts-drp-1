@@ -353,7 +353,7 @@ interface RoomRegistration {
 	readonly svPendingRequests: Map<string, Readonly<{ sv: AuthorSequenceVector; rawData: Uint8Array }>>;
 	readonly svDeltaJobs: Set<Promise<void>>;
 	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
-	readonly svDeltaOverflowPeers: Set<string>;
+	readonly svDeltaOverflowPeers: Map<string, AuthorSequenceVectorKind>;
 	readonly svDeltaOverflowRetries: Map<string, number>;
 	svDeltaOverflowSweep: boolean;
 	svDeltaOverflowSweepPending: boolean;
@@ -737,7 +737,7 @@ export class NodeRoomNetworkAdapter {
 			svPendingRequests: new Map(),
 			svDeltaJobs: new Set(),
 			svDeltaQueue: [],
-			svDeltaOverflowPeers: new Set(),
+			svDeltaOverflowPeers: new Map(),
 			svDeltaOverflowRetries: new Map(),
 			svDeltaOverflowSweep: false,
 			svDeltaOverflowSweepPending: false,
@@ -2350,7 +2350,8 @@ export class NodeRoomNetworkAdapter {
 	#askBackExactFallback(
 		registration: RoomRegistration,
 		peerId: string,
-		onSendResult?: (ok: boolean) => void
+		onSendResult?: (ok: boolean) => void,
+		kind: AuthorSequenceVectorKind = "reply"
 	): boolean {
 		try {
 			if (
@@ -2359,10 +2360,15 @@ export class NodeRoomNetworkAdapter {
 				registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
 			)
 				return false;
-			// Send a plain v1 exact HISTORY_REQUEST so the requester publishes all requester-only
-			// operations back during bidirectional exact fallback without triggering an ask-back loop.
+			if (kind === "ask") {
+				// Bidirectional exact fallback for overflowed "ask" sweeps: also push our retained
+				// history so a joining peer lacking our history reconciles immediately.
+				void registration.publisher(peerId, undefined).catch(() => undefined);
+			}
+			// Send a plain v1 exact HISTORY_REQUEST so the peer publishes all peer-only
+			// operations back without triggering an ask-back loop.
 			const wireMessage = Message.create({
-				data: historyRequestData(undefined, "reply"),
+				data: historyRequestData(undefined, kind),
 				objectId: registration.controlId,
 				sender: this.#networkNode.peerId,
 				type: MessageType.MESSAGE_TYPE_CUSTOM,
@@ -2395,7 +2401,8 @@ export class NodeRoomNetworkAdapter {
 	#askBackSv(
 		registration: RoomRegistration,
 		peerId: string,
-		onSendResult?: (ok: boolean) => void
+		onSendResult?: (ok: boolean) => void,
+		kind: AuthorSequenceVectorKind = "reply"
 	): boolean {
 		if (
 			registration.closed ||
@@ -2404,16 +2411,16 @@ export class NodeRoomNetworkAdapter {
 			registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
 		)
 			return false;
-		const replySv = readRoomAuthorSv(registration, "reply");
-		if (replySv === undefined) {
-			// Requester suppressed its blind push; fall back to exact ask-back when reply SV is unavailable.
-			return this.#askBackExactFallback(registration, peerId, onSendResult);
+		const vectorSv = readRoomAuthorSv(registration, kind);
+		if (vectorSv === undefined) {
+			// Fall back to exact reconciliation when local SV is unavailable.
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
 		}
 		let encoded: Uint8Array;
 		try {
-			encoded = encodeAuthorSequenceVector(replySv);
+			encoded = encodeAuthorSequenceVector(vectorSv);
 		} catch {
-			return this.#askBackExactFallback(registration, peerId, onSendResult);
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
 		}
 		const wireMessage = Message.create({
 			data: encoded,
@@ -2442,6 +2449,25 @@ export class NodeRoomNetworkAdapter {
 		return true;
 	}
 
+	#queueSvOverflowPeer(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind
+	): void {
+		const existing = registration.svDeltaOverflowPeers.get(peerId);
+		if (existing !== undefined) {
+			if (existing !== "ask" && kind === "ask") {
+				registration.svDeltaOverflowPeers.set(peerId, "ask");
+			}
+			return;
+		}
+		if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
+			registration.svDeltaOverflowPeers.set(peerId, kind);
+		} else {
+			this.#markSvOverflowSweep(registration);
+		}
+	}
+
 	#markSvOverflowSweep(registration: RoomRegistration): void {
 		if (registration.svDeltaOverflowSweepCursor !== undefined) {
 			registration.svDeltaOverflowSweepPending = true;
@@ -2449,7 +2475,11 @@ export class NodeRoomNetworkAdapter {
 		registration.svDeltaOverflowSweep = true;
 	}
 
-	#scheduleSvOverflowRetry(registration: RoomRegistration, peerId: string): void {
+	#scheduleSvOverflowRetry(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind = "reply"
+	): void {
 		if (registration.closed) return;
 		this.#requestMissing(registration);
 		const attempt = registration.svDeltaOverflowRetries.get(peerId) ?? 0;
@@ -2467,11 +2497,7 @@ export class NodeRoomNetworkAdapter {
 		const timer = setTimeout(() => {
 			registration.timers.delete(timer);
 			if (registration.closed) return;
-			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
-				registration.svDeltaOverflowPeers.add(peerId);
-			} else {
-				this.#markSvOverflowSweep(registration);
-			}
+			this.#queueSvOverflowPeer(registration, peerId, kind);
 			this.#drainSvDeltaOverflowPeers(registration);
 		}, delayMs);
 		registration.timers.add(timer);
@@ -2500,20 +2526,25 @@ export class NodeRoomNetworkAdapter {
 		// Retain any peer whose repair ask-back could not be scheduled yet (due to an active
 		// ask-back or MAX_SV_V2_INFLIGHT_JOBS), and requeue with bounded backoff on transient
 		// send failure so overflow repair obligations are never silently dropped.
-		for (const peerId of [...registration.svDeltaOverflowPeers]) {
+		for (const [peerId, kind] of [...registration.svDeltaOverflowPeers.entries()]) {
 			if (registration.closed) break;
 			if (!this.#connected(peerId) || registration.svSync === undefined) {
 				registration.svDeltaOverflowPeers.delete(peerId);
 				registration.svDeltaOverflowRetries.delete(peerId);
 				this.#requestMissing(registration);
 			} else if (
-				this.#askBackSv(registration, peerId, (ok) => {
-					if (ok) {
-						registration.svDeltaOverflowRetries.delete(peerId);
-					} else {
-						this.#scheduleSvOverflowRetry(registration, peerId);
-					}
-				})
+				this.#askBackSv(
+					registration,
+					peerId,
+					(ok) => {
+						if (ok) {
+							registration.svDeltaOverflowRetries.delete(peerId);
+						} else {
+							this.#scheduleSvOverflowRetry(registration, peerId, kind);
+						}
+					},
+					kind
+				)
 			) {
 				registration.svDeltaOverflowPeers.delete(peerId);
 			}
@@ -2533,10 +2564,21 @@ export class NodeRoomNetworkAdapter {
 						paused = true;
 						break;
 					}
+					// Use kind="ask" on overflow sweeps so joining peers that lacked Creator history
+					// respond with their "reply" vector and achieve full bidirectional reconciliation.
 					if (
-						this.#askBackSv(registration, peerId, (ok) => {
-							if (!ok) this.#scheduleSvOverflowRetry(registration, peerId);
-						})
+						this.#askBackSv(
+							registration,
+							peerId,
+							(ok) => {
+								if (ok) {
+									registration.svDeltaOverflowRetries.delete(peerId);
+								} else {
+									this.#scheduleSvOverflowRetry(registration, peerId, "ask");
+								}
+							},
+							"ask"
+						)
 					) {
 						registration.svDeltaOverflowSweepCursor = peerId;
 					} else {
@@ -2605,11 +2647,7 @@ export class NodeRoomNetworkAdapter {
 			});
 		}
 		if (overflowed) {
-			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
-				registration.svDeltaOverflowPeers.add(auth.sender);
-			} else {
-				this.#markSvOverflowSweep(registration);
-			}
+			this.#queueSvOverflowPeer(registration, auth.sender, "reply");
 		}
 		this.#pumpSvDeltaQueue(registration);
 	}
