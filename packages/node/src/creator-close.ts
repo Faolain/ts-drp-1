@@ -7,6 +7,39 @@ const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEp
 const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
 const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
 const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
+const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
+	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
+);
+
+interface CreatorRoomMaintenanceSnapshot {
+	readonly aheGenerationCount: number;
+	readonly aheRetirementControlBytes: Uint8Array | null;
+	readonly snapshotOwner: Readonly<{
+		readonly maxRecoveryScopes: number;
+		readonly maxRecoveryContentBytes: number;
+		readonly recoveryScopes: number;
+		readonly recoveryContentBytes: number;
+		readonly legacyUnclassifiedScopes: number;
+		readonly legacyUnclassifiedContentBytes: number;
+		readonly classificationIntent: string | null;
+	}> | null;
+	readonly journalScopeCount: number;
+	readonly journalRetirementControlBytes: Uint8Array | null;
+	readonly pendingOutboxCount: number;
+}
+
+async function readCreatorRoomMaintenanceSnapshot(
+	liveJournalStore: unknown,
+	objectId: string
+): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{
+				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
+		  }>
+		| undefined;
+	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
+	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
+}
 import { type AccumulatorSnapshot, type ArchiveLimits, type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend, deriveCloseSetHistoryCommitment, measureArchiveAppendCapacityForSizing, type EpochVertex } from "@ts-drp/compaction";
 import {
@@ -111,6 +144,7 @@ import {
 import { mintSealVoterEnrollment, nativeSigningAdmissionFactory } from "@ts-drp/seal/internal/storage-port";
 import {
 	AHE_BOUNDED_READ_LIMITS,
+	type AheRetirementControl,
 	type ArchiveAppendDeclaration,
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
@@ -120,6 +154,7 @@ import {
 	type ArchiveStorage,
 	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
+	decodeAheRetirementControl,
 	digestBlob,
 	digestClosure,
 	type GenerationId,
@@ -435,6 +470,9 @@ export interface CreatorIssuanceMaintenanceAdmission {
 		nativeJournal?: Readonly<{imageDigest: string; controlBytes: Uint8Array | null}>}> | undefined): void;
 	beginWrite(): Promise<void>;
 	endWrite(): Promise<void>;
+	/** Captures floor state before endWrite(), then reacquires and verifies floor reservation across single-commit. */
+	captureFloorBeforeEndWrite?(): Promise<Uint8Array>;
+	reacquireAndVerifyFloor?(expectedFloorBytes: Uint8Array): Promise<Readonly<{ release(): Promise<void> }>>;
 	release(): Promise<void>;
 }
 export type CreatorIssuanceMaintenanceConsumer = (
@@ -3997,17 +4035,27 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-incremental-source-prime", ok: ordinaryProofSource !== undefined});
 						}
 						if (ordinaryProofSource !== undefined) {
+							const priorReadinessPrepared =
+								typeof creatorOrdinaryIssuanceSourceReadinessPrepared === "function" &&
+								creatorOrdinaryIssuanceSourceReadinessPrepared(
+									ordinaryProofSource,
+									input.readOrdinaryApplicationResourceBound
+								);
 							let sourceUnavailable = false;
 							quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
 								() => { sourceUnavailable = true; ordinaryProofSource = undefined; ordinaryTemplateReady = false; }, suffix);
 							// A genuine joined source mismatch (for example the first
-							// native issuer-control birth) needs fresh authenticated
-							// custody, not hypothetical future scenario construction.
-							// Re-prime and retry ONCE. Both attempts own distinct books;
-							// no old allowance or authority survives. Numerical misses
-							// and any second source miss retain the original exact path.
+							// native issuer-control birth or a sequence-block reservation)
+							// needs fresh authenticated custody, not hypothetical future
+							// scenario construction. Re-prime and retry ONCE, preserving
+							// explicit readiness preparedness when the prior source had it.
+							// Both attempts own distinct books; no old allowance or authority
+							// survives. Numerical misses and any second source miss retain
+							// the original exact path.
 							if (quote === undefined && sourceUnavailable) {
-								ordinaryProofSource = await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt);
+								ordinaryProofSource = priorReadinessPrepared
+									? await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt, true)
+									: await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt);
 								report({kind: "ordinary-incremental-source-prime", reason: "joined-source-refresh", ok: ordinaryProofSource !== undefined});
 								if (ordinaryProofSource !== undefined) {
 									quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
@@ -4093,6 +4141,14 @@ export async function bindCreatorLiveClose(
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 					const proof = quote.proof;
 					const accepted = captureCreatorOrdinaryAcceptedResourceUpdateForSizing(quote.proof, unsignedBytes);
+					const floorAuthority = input.promotionContext?.roomHeadAuthority;
+					const floorScope =
+						input.promotionContext === undefined
+							? undefined
+							: Object.freeze({
+									objectId: registration.objectId,
+									pinnedGenesisAnchorDigest: input.promotionContext.pinnedGenesisAnchorDigest,
+								});
 					let releaseTask: Promise<void> | undefined;
 					return Object.freeze({
 						context: quote.context,
@@ -4106,6 +4162,71 @@ export async function bindCreatorLiveClose(
 							if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 						},
 						endWrite: (): Promise<void> => proof.endWrite(),
+						...(floorAuthority === undefined ||
+						floorScope === undefined ||
+						typeof floorAuthority.acquireNativeReadReservation !== "function"
+							? {}
+							: {
+									captureFloorBeforeEndWrite: async (): Promise<Uint8Array> => {
+										if (stopping || releaseTask !== undefined)
+											throw new TypeError("creator issuance maintenance admission was revoked");
+										const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
+											| ((arg: Readonly<{ scope: typeof floorScope }>) => Promise<
+													Readonly<{ control: unknown; imageDigest: string; state: unknown }>
+												>)
+											| undefined;
+										if (typeof readFloorRetirementImage === "function") {
+											const image = await readFloorRetirementImage.call(floorAuthority, { scope: floorScope });
+											return encodeCanonical({
+												control: image.control,
+												imageDigest: image.imageDigest,
+												state: image.state,
+											});
+										}
+										const read = await floorAuthority.read({ scope: floorScope });
+										if (!read.ok) throw new TypeError("creator floor state is unavailable before endWrite");
+										return encodeCanonical(read.state);
+									},
+									reacquireAndVerifyFloor: async (
+										expectedFloorBytes: Uint8Array
+									): Promise<Readonly<{ release(): Promise<void> }>> => {
+										if (stopping || releaseTask !== undefined)
+											throw new TypeError("creator issuance maintenance admission was revoked");
+										const reservation = await floorAuthority.acquireNativeReadReservation!({ scope: floorScope });
+										try {
+											let actualBytes: Uint8Array;
+											const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
+												| ((arg: Readonly<{ scope: typeof floorScope }>) => Promise<
+														Readonly<{ control: unknown; imageDigest: string; state: unknown }>
+													>)
+												| undefined;
+											if (typeof readFloorRetirementImage === "function") {
+												const freshImage = await readFloorRetirementImage.call(floorAuthority, { scope: floorScope });
+												actualBytes = encodeCanonical({
+													control: freshImage.control,
+													imageDigest: freshImage.imageDigest,
+													state: freshImage.state,
+												});
+											} else {
+												const fresh = await floorAuthority.read({ scope: floorScope });
+												if (!fresh.ok) throw new TypeError("creator floor state is unavailable after endWrite");
+												actualBytes = encodeCanonical(fresh.state);
+											}
+											if (compareBytes(actualBytes, expectedFloorBytes) !== 0) {
+												throw new TypeError("creator floor currency changed before commit");
+											}
+											await reservation.check();
+											return Object.freeze({ release: () => reservation.release() });
+										} catch (error) {
+											try {
+												await reservation.release();
+											} catch {
+												/* preserve primary currency refusal */
+											}
+											throw error;
+										}
+									},
+								}),
 						release: (): Promise<void> => {
 							if (releaseTask !== undefined) return releaseTask;
 							releaseTask = Promise.resolve()
@@ -5569,6 +5690,35 @@ export async function bindCreatorLiveClose(
 						// it): a close admitted now would turn nothing over. Never authority.
 						const closeClean = async (): Promise<boolean> => {
 							if (retirementReconciliationPending || registration.retirementReconstruction !== undefined) return false;
+							if (
+								v3RoomRetentionOpener(registration.store) !== undefined &&
+								typeof readCreatorRoomMaintenanceSnapshot === "function"
+							) {
+								const snap = await readCreatorRoomMaintenanceSnapshot(
+									registration.liveJournalStore,
+									registration.objectId
+								);
+								if (snap !== undefined && snap.snapshotOwner !== null) {
+									if (snap.aheGenerationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2) return false;
+									const owner = snap.snapshotOwner;
+									const ready = owner.legacyUnclassifiedScopes === 0 && owner.classificationIntent === null;
+									if (!ready || owner.recoveryScopes >= owner.maxRecoveryScopes) return false;
+									let controlValue: AheRetirementControl | null = null;
+									if (snap.aheRetirementControlBytes !== null) {
+										const decoded = decodeAheRetirementControl(snap.aheRetirementControlBytes);
+										if (!decoded.ok || decoded.value.objectId !== registration.objectId) return false;
+										controlValue = decoded.value;
+									}
+									const token = captureCreatorEarlyTurnoverToken(currentEpoch, controlValue);
+									return !creatorCloseRetirementResumeRequired({
+										reconciliationPending: false,
+										reconstructionPresent: false,
+										intent: controlValue,
+										currentEpoch,
+										...(token === undefined ? {} : { earlyTurnover: token }),
+									});
+								}
+							}
 							const page = await native.readGenerationPage({objectId: registration.objectId,
 								limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
 							if (!page.ok || page.value.generations.length > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2) return false;
