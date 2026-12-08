@@ -176,15 +176,16 @@ export type RichTextEditOperation =
 export type RichTextOperation = RichTextEditOperation | RichTextCompactEpochOperation;
 
 export const RICHTEXT_LIMITS = Object.freeze({
-	maxTextLength: 1_048_576,
+	maxTextLength: 262_144,
+	maxTotalRunChars: 524_288,
 	maxInsertLength: 65_536,
-	maxRuns: 65_536,
-	maxMarkOps: 16_384,
+	maxRuns: 16_384,
+	maxMarkOps: 8_192,
 	maxAttrLength: 2_048,
 	maxAuthorLength: 128,
-	maxSnapshotBytes: 4_194_304,
+	maxSnapshotBytes: 8_388_608,
 	maxSnapshotDepth: 12,
-	maxSnapshotItems: 524_288,
+	maxSnapshotItems: 1_048_576,
 });
 
 export const RICHTEXT_SNAPSHOT_LIMITS = Object.freeze({

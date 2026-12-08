@@ -22,6 +22,7 @@ import {
 	rebaseDisplacedRichTextOp,
 	resolveRelativeCursor,
 	resolveRichTextMarks,
+	RICHTEXT_LIMITS,
 	RICHTEXT_MARK_TYPES,
 	type CodeMirrorSelectionRange,
 	type RemotePeerCursor,
@@ -763,11 +764,15 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(resolveRichTextMarks(afterAppend)).toEqual([{ start: 0, end: 4, markType: "bold", expand: "none" }]);
 
 		// 11 (P2): replaceRange at maxTextLength checks post-deletion length (does not spuriously fail when replacing 1 char with 1 char!)
-		const maxed = createRichTextState("z".repeat(1_048_576));
+		const maxed = createRichTextState("z".repeat(RICHTEXT_LIMITS.maxTextLength));
 		const repAtMax = buildReplaceRangeOp(maxed, authorA, 0, 0, 1, "A");
 		const afterRepMax = applyRichTextOperation(maxed, repAtMax);
-		expect(getRichTextVisibleLength(afterRepMax)).toBe(1_048_576);
+		expect(getRichTextVisibleLength(afterRepMax)).toBe(RICHTEXT_LIMITS.maxTextLength);
 		expect(getRichTextVisibleText(afterRepMax).startsWith("Az")).toBe(true);
+		// Every accepted state at maxTextLength (even 100% 3-byte CJK!) serializes and restores cleanly within snapshot limits!
+		const maxedCjk = createRichTextState("漢".repeat(RICHTEXT_LIMITS.maxTextLength));
+		const cjkReplaced = applyRichTextOperation(maxedCjk, buildReplaceRangeOp(maxedCjk, authorA, 0, 0, 1, "字"));
+		expect(desc.restoreState(desc.canonicalStateBytes(cjkReplaced))).toEqual(cjkReplaced);
 
 		// 12 (P2): projectAcceptedOperations rejects compactEpoch as an ordinary active-epoch operation.
 		expect(() =>
@@ -784,5 +789,48 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 				],
 			})
 		).toThrow(TypeError);
+
+		// 13 (Pass-2 P1): Canonical run coalescing after concurrent insert integration (`x`, A appends `y`, B inserts `z` -> both orders yield identical `[xy, z]` canonical bytes!).
+		const xInit = applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), authorA, 0, 0, "x"));
+		const opY = buildInsertOp(xInit, authorA, 1, 1, "y");
+		const opZ = buildInsertOp(xInit, authorB, 0, 1, "z");
+		const yThenZ = applyRichTextOperation(applyRichTextOperation(xInit, opY), opZ);
+		const zThenY = applyRichTextOperation(applyRichTextOperation(xInit, opZ), opY);
+		expect(getRichTextVisibleText(yThenZ)).toBe("xyz");
+		expect(getRichTextVisibleText(zThenY)).toBe("xyz");
+		expect(yThenZ.runs).toHaveLength(2);
+		expect(zThenY.runs).toHaveLength(2);
+		expect(Buffer.from(desc.canonicalStateBytes(yThenZ)).equals(Buffer.from(desc.canonicalStateBytes(zThenY)))).toBe(true);
+
+		// 14 (Pass-2 P2): 50,000-CJK-char insertion succeeds identically through projectAcceptedOperations retry ledger!
+		const bigCjkOp = buildInsertOp(desc.initialState, authorA, 0, 0, "漢".repeat(50_000));
+		const bigCjkProjected = desc.projectAcceptedOperations({
+			epoch: 0,
+			operations: [
+				{
+					vertexDigest: "5".repeat(64),
+					author: authorA,
+					epoch: 0,
+					operationIndex: 0,
+					operation: bigCjkOp,
+				},
+			],
+		});
+		expect(getRichTextVisibleLength(bigCjkProjected)).toBe(50_000);
+
+		// 15 (Pass-2 P2): Embedded U+FEFF is rejected at admission so splitting/deleting can never expose a leading BOM.
+		expect(() => buildInsertOp(desc.initialState, authorA, 0, 0, "a\uFEFFb")).toThrow(TypeError);
+
+		// 16 (Pass-2 P2): O(M log M) sweep-line handles 2,000 overlapping marks in milliseconds with exact precedence!
+		let heavyMarks = createRichTextState("x".repeat(4000));
+		for (let m = 0; m < 2000; m += 1) {
+			const op = buildAddMarkOp(heavyMarks, authorA, m, m, m + 1000, "bold");
+			heavyMarks = applyRichTextOperation(heavyMarks, op);
+		}
+		const tSweep0 = performance.now();
+		const resolvedHeavy = resolveRichTextMarks(heavyMarks);
+		const sweepMs = performance.now() - tSweep0;
+		expect(resolvedHeavy).toEqual([{ start: 0, end: 2999, markType: "bold" }]);
+		expect(sweepMs).toBeLessThan(100);
 	});
 });

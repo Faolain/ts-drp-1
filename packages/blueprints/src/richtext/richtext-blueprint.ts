@@ -47,7 +47,12 @@ import {
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
 const EXPAND_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
 const HEX64 = /^[0-9a-f]{64}$/u;
-const RETRY_LIMITS = Object.freeze({ maxBytes: 131_072, maxDepth: 10, maxItems: 16_384 });
+// Sized from RICHTEXT_LIMITS.maxInsertLength * 3 UTF-8 bytes + operation envelope overhead so every valid multilingual insert fits.
+const RETRY_LIMITS = Object.freeze({
+	maxBytes: RICHTEXT_LIMITS.maxInsertLength * 3 + 65_536,
+	maxDepth: 10,
+	maxItems: 65_536,
+});
 
 /** WeakMap of already-captured deep-frozen `RichTextState` objects for O(1) continuation reuse. */
 const provedRichTextStates = new WeakSet<RichTextState>();

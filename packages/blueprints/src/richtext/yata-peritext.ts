@@ -68,11 +68,12 @@ export function assertValidUnicodeString(value: string, label: string, maxLength
 	if (typeof value !== "string" || value.length > maxLength) {
 		throw new TypeError(`invalid ${label}`);
 	}
-	if (value.length > 0 && value.charCodeAt(0) === 0xfeff) {
-		throw new TypeError(`${label} cannot start with U+FEFF`);
-	}
 	for (let i = 0; i < value.length; i += 1) {
 		const code = value.charCodeAt(i);
+		// Disallow U+FEFF anywhere so splitting or deleting cannot expose a leading BOM that canonical decode strips.
+		if (code === 0xfeff) {
+			throw new TypeError(`${label} cannot contain U+FEFF`);
+		}
 		if (code >= 0xd800 && code <= 0xdbff) {
 			if (i + 1 >= value.length) throw new TypeError(`${label} contains unpaired high surrogate`);
 			const low = value.charCodeAt(i + 1);
@@ -597,6 +598,7 @@ function integrateInsertIntoRuns(
 
 	// Locate and split at `originLeft` (so `runs[leftIdx]` ends exactly at `originLeft`).
 	let leftIdx = -1;
+	let didSplitLeft = false;
 	if (originLeft !== null) {
 		leftIdx = findRunContainingInArray(runs, originLeft);
 		if (leftIdx >= 0) {
@@ -604,12 +606,14 @@ function integrateInsertIntoRuns(
 			const offsetInLeft = originLeft[1] - leftRun.id[1];
 			if (offsetInLeft < leftRun.len - 1) {
 				splitRunInPlace(runs, leftIdx, offsetInLeft + 1);
+				didSplitLeft = true;
 			}
 		}
 	}
 
 	// Locate and split at `originRight` (so `runs[rightIdx]` starts exactly at `originRight`).
 	let rightIdx = runs.length;
+	let didSplitRight = false;
 	if (originRight !== null) {
 		const foundRight = findRunContainingInArray(runs, originRight);
 		if (foundRight >= 0) {
@@ -618,6 +622,7 @@ function integrateInsertIntoRuns(
 			if (offsetInRight > 0) {
 				splitRunInPlace(runs, foundRight, offsetInRight);
 				rightIdx = foundRight + 1;
+				didSplitRight = true;
 			} else {
 				rightIdx = foundRight;
 			}
@@ -668,7 +673,19 @@ function integrateInsertIntoRuns(
 		deleted: false,
 	});
 	runs.splice(dest, 0, newRun);
+	let rightAfterDest = rightIdx + 1;
+	const beforeLen = runs.length;
 	coalesceAround(runs, dest);
+	rightAfterDest -= beforeLen - runs.length;
+	// Re-canonicalize any temporary split at leftIdx or rightIdx if the new item did not land inside that split!
+	if (didSplitLeft && leftIdx >= 0 && leftIdx + 1 < runs.length) {
+		const lenBeforeLeft = runs.length;
+		coalesceAround(runs, leftIdx);
+		rightAfterDest -= lenBeforeLeft - runs.length;
+	}
+	if (didSplitRight && rightAfterDest > 0 && rightAfterDest < runs.length) {
+		coalesceAround(runs, rightAfterDest);
+	}
 	return true;
 }
 
@@ -840,72 +857,149 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		}
 	}
 
-	// 3. Exact O(M log M) interval splitting and maximal span merging per mark type.
+	// 3. True O(M log M) sweep-line with max-heap by op precedence rank (zero O(M^2) inner loops!).
+	const heapPush = (heap: number[], val: number): void => {
+		let idx = heap.length;
+		heap.push(val);
+		while (idx > 0) {
+			const parent = (idx - 1) >>> 1;
+			if (heap[parent]! >= val) break;
+			heap[idx] = heap[parent]!;
+			idx = parent;
+		}
+		heap[idx] = val;
+	};
+	const heapPop = (heap: number[]): number => {
+		const top = heap[0]!;
+		const last = heap.pop()!;
+		if (heap.length > 0) {
+			let idx = 0;
+			const half = heap.length >>> 1;
+			while (idx < half) {
+				let child = (idx << 1) + 1;
+				const right = child + 1;
+				if (right < heap.length && heap[right]! > heap[child]!) child = right;
+				if (last >= heap[child]!) break;
+				heap[idx] = heap[child]!;
+				idx = child;
+			}
+			heap[idx] = last;
+		}
+		return top;
+	};
+
 	const result: CompactedMarkSpan[] = [];
 	for (const [markType, ops] of opsByType.entries()) {
 		const defaultExpand = PERITEXT_DEFAULT_EXPAND[markType];
-		const coordSet = new Set<number>();
-		for (let i = 0; i < ops.length; i += 1) {
-			coordSet.add(ops[i]!.start);
-			coordSet.add(ops[i]!.end);
-		}
-		const coords = Array.from(coordSet).sort((a, b) => a - b);
-		if (coords.length < 2) continue;
-		const coordIndex = new Map<number, number>();
-		for (let i = 0; i < coords.length; i += 1) coordIndex.set(coords[i]!, i);
-
-		const active: Array<ActiveMarkCell | undefined> = new Array(coords.length - 1).fill(undefined);
-		for (let i = 0; i < ops.length; i += 1) {
+		const m = ops.length;
+		const events: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(m * 2);
+		for (let i = 0; i < m; i += 1) {
 			const op = ops[i]!;
-			const startSeg = coordIndex.get(op.start)!;
-			const endSeg = coordIndex.get(op.end)!;
-			for (let seg = startSeg; seg < endSeg; seg += 1) {
-				if (op.kind === "addMark") {
-					active[seg] = { attrs: op.attrs, expand: op.expand };
-				} else {
+			events[i * 2] = { pos: op.start, opIdx: i, isStart: true };
+			events[i * 2 + 1] = { pos: op.end, opIdx: i, isStart: false };
+		}
+		events.sort((a, b) => a.pos - b.pos);
+
+		const heap: number[] = [];
+		const ended = new Uint8Array(m);
+
+		const resolveTopCell = (): ActiveMarkCell | undefined => {
+			while (heap.length > 0 && ended[heap[0]!] === 1) {
+				heapPop(heap);
+			}
+			if (heap.length === 0) return undefined;
+			const topOp = ops[heap[0]!]!;
+			if (topOp.kind === "addMark") {
+				return { attrs: topOp.attrs, expand: topOp.expand };
+			}
+			if (topOp.attrs === undefined) {
+				return undefined;
+			}
+			// Rare conditional removeMark (attrs specified): inspect beneath topOp and restore popped entries.
+			const popped: number[] = [];
+			const removedAttrs: RichTextMarkAttrs[] = [];
+			let winner: ActiveMarkCell | undefined;
+			while (heap.length > 0) {
+				const idx = heapPop(heap);
+				if (ended[idx] === 1) continue;
+				popped.push(idx);
+				const op = ops[idx]!;
+				if (op.kind === "removeMark") {
 					if (op.attrs === undefined) {
-						active[seg] = undefined;
-					} else {
-						const cur = active[seg];
-						if (cur !== undefined && cur.attrs !== undefined && markAttrsEqual(cur.attrs, op.attrs)) {
-							active[seg] = undefined;
-						}
+						winner = undefined;
+						break;
+					}
+					removedAttrs.push(op.attrs);
+				} else {
+					const matchedRemoval =
+						op.attrs !== undefined && removedAttrs.some((ra) => markAttrsEqual(ra, op.attrs));
+					if (!matchedRemoval) {
+						winner = { attrs: op.attrs, expand: op.expand };
+						break;
 					}
 				}
 			}
-		}
+			for (let p = 0; p < popped.length; p += 1) heapPush(heap, popped[p]!);
+			return winner;
+		};
 
-		let seg = 0;
-		while (seg < active.length) {
-			const val = active[seg];
-			if (val === undefined) {
-				seg += 1;
+		let openStart = -1;
+		let openCell: ActiveMarkCell | undefined;
+		let evIdx = 0;
+		while (evIdx < events.length) {
+			const curPos = events[evIdx]!.pos;
+			while (evIdx < events.length && events[evIdx]!.pos === curPos) {
+				const ev = events[evIdx]!;
+				if (ev.isStart) {
+					heapPush(heap, ev.opIdx);
+				} else {
+					ended[ev.opIdx] = 1;
+				}
+				evIdx += 1;
+			}
+			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
+			if (nextPos <= curPos) {
+				if (openCell !== undefined && openStart < curPos) {
+					result.push(
+						Object.freeze({
+							start: openStart,
+							end: curPos,
+							markType,
+							...(openCell.attrs !== undefined ? { attrs: openCell.attrs } : {}),
+							...(openCell.expand !== defaultExpand ? { expand: openCell.expand } : {}),
+						})
+					);
+				}
+				openCell = undefined;
+				openStart = -1;
 				continue;
 			}
-			const spanStart = coords[seg]!;
-			let nextSeg = seg + 1;
-			while (nextSeg < active.length) {
-				const nextVal = active[nextSeg];
-				if (nextVal === undefined) break;
-				if (nextVal.expand === val.expand && markAttrsEqual(val.attrs, nextVal.attrs)) {
-					nextSeg += 1;
+			const cell = resolveTopCell();
+			const sameAsOpen =
+				openCell !== undefined &&
+				cell !== undefined &&
+				openCell.expand === cell.expand &&
+				markAttrsEqual(openCell.attrs, cell.attrs);
+			if (!sameAsOpen) {
+				if (openCell !== undefined && openStart < curPos) {
+					result.push(
+						Object.freeze({
+							start: openStart,
+							end: curPos,
+							markType,
+							...(openCell.attrs !== undefined ? { attrs: openCell.attrs } : {}),
+							...(openCell.expand !== defaultExpand ? { expand: openCell.expand } : {}),
+						})
+					);
+				}
+				if (cell !== undefined) {
+					openStart = curPos;
+					openCell = cell;
 				} else {
-					break;
+					openStart = -1;
+					openCell = undefined;
 				}
 			}
-			const spanEnd = coords[nextSeg]!;
-			if (spanStart < spanEnd) {
-				result.push(
-					Object.freeze({
-						start: spanStart,
-						end: spanEnd,
-						markType,
-						...(val.attrs !== undefined ? { attrs: val.attrs } : {}),
-						...(val.expand !== defaultExpand ? { expand: val.expand } : {}),
-					})
-				);
-			}
-			seg = nextSeg;
 		}
 	}
 
@@ -1100,6 +1194,11 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 					: Object.freeze({ ...state, maxLamport: nextLamport });
 			}
 			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
+			let totalRunChars = 0;
+			for (let r = 0; r < runs.length; r += 1) totalRunChars += runs[r]!.len;
+			if (totalRunChars > RICHTEXT_LIMITS.maxTotalRunChars) {
+				throw new TypeError("rich text maxTotalRunChars exceeded (compact epoch required)");
+			}
 			return Object.freeze({
 				version: 1 as const,
 				epoch: state.epoch,
@@ -1180,6 +1279,11 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 					: Object.freeze({ ...state, maxLamport: nextLamport });
 			}
 			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
+			let totalRunChars = 0;
+			for (let r = 0; r < runs.length; r += 1) totalRunChars += runs[r]!.len;
+			if (totalRunChars > RICHTEXT_LIMITS.maxTotalRunChars) {
+				throw new TypeError("rich text maxTotalRunChars exceeded (compact epoch required)");
+			}
 			return Object.freeze({
 				version: 1 as const,
 				epoch: state.epoch,
