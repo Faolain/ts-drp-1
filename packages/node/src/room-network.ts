@@ -2275,6 +2275,7 @@ export class NodeRoomNetworkAdapter {
 					// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
 					const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
 					if (shouldReserveAskBack) registration.askBacks.add(sender);
+					let deltaSendFailed = false;
 					try {
 						for (const batch of diff.batches) {
 							if (registration.closed || diff.signal?.aborted) return;
@@ -2294,23 +2295,58 @@ export class NodeRoomNetworkAdapter {
 									signal: AbortSignal.any(signals),
 									acknowledged: true,
 								});
+							} catch {
+								deltaSendFailed = true;
+								break;
 							} finally {
 								registration.svControllers.delete(sendController);
 							}
 						}
+						// Capture epoch-retirement cancellation before `releaseDiff()` unregisters `diff.signal`.
+						const epochRetired = diff.signal?.aborted === true;
 						releaseDiff();
-						if (shouldReserveAskBack && !registration.closed && !diff.signal?.aborted) {
-							await this.#sendAskBackSvNow(registration, sender);
+						if (registration.closed || epochRetired) return;
+						if (deltaSendFailed) {
+							registration.svLastProgressKey.delete(sender);
+							// Preserve reverse/bidirectional reconciliation on transient delta send failure:
+							// - If we also owe a reverse ask-back, still send our SV with `kind = "ask"` so
+							//   the peer both pushes its missing vertices and sees our undelivered deltas;
+							//   if that send also fails transiently, fall back to bounded overflow retry.
+							// - Otherwise schedule a bounded `"ask"` overflow retry so undelivered deltas
+							//   reconcile once transport recovers.
+							if (shouldReserveAskBack) {
+								try {
+									await this.#sendAskBackSvNow(registration, sender, "ask", diff.signal);
+								} catch {
+									if (!registration.closed && !diff.signal?.aborted) {
+										this.#scheduleSvOverflowRetry(registration, sender, "ask");
+									}
+								}
+							} else {
+								this.#scheduleSvOverflowRetry(registration, sender, "ask");
+							}
+						} else if (shouldReserveAskBack) {
+							try {
+								await this.#sendAskBackSvNow(registration, sender, "reply", diff.signal);
+							} catch {
+								if (!registration.closed && !diff.signal?.aborted) {
+									this.#scheduleSvOverflowRetry(registration, sender, "reply");
+								}
+							}
 						}
 					} finally {
 						if (shouldReserveAskBack) registration.askBacks.delete(sender);
 					}
 				} else if (needsAskBack && !registration.askBacks.has(sender)) {
+					const epochRetired = diff.signal?.aborted === true;
 					releaseDiff();
+					if (registration.closed || epochRetired) return;
 					registration.askBacks.add(sender);
 					try {
-						if (!registration.closed) {
-							await this.#sendAskBackSvNow(registration, sender);
+						await this.#sendAskBackSvNow(registration, sender, "reply", diff.signal);
+					} catch {
+						if (!registration.closed && !diff.signal?.aborted) {
+							this.#scheduleSvOverflowRetry(registration, sender, "reply");
 						}
 					} finally {
 						registration.askBacks.delete(sender);
@@ -2346,16 +2382,22 @@ export class NodeRoomNetworkAdapter {
 		registration.svJobs.add(job);
 	}
 
-	async #sendAskBackSvNow(registration: RoomRegistration, peerId: string): Promise<void> {
-		const replySv = readRoomAuthorSv(registration, "reply");
+	async #sendAskBackSvNow(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind = "reply",
+		signal?: AbortSignal
+	): Promise<void> {
+		if (registration.closed || signal?.aborted) return;
+		const vectorSv = readRoomAuthorSv(registration, kind);
 		let data: Uint8Array;
-		if (replySv === undefined) {
-			data = historyRequestData(undefined, "reply");
+		if (vectorSv === undefined) {
+			data = historyRequestData(undefined, kind);
 		} else {
 			try {
-				data = encodeAuthorSequenceVector(replySv);
+				data = encodeAuthorSequenceVector(vectorSv);
 			} catch {
-				data = historyRequestData(undefined, "reply");
+				data = historyRequestData(undefined, kind);
 			}
 		}
 		const wireMessage = Message.create({
@@ -2364,9 +2406,17 @@ export class NodeRoomNetworkAdapter {
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
-		await this.#networkNode.sendMessage(peerId, wireMessage, {
-			signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-		});
+		const sendController = new AbortController();
+		registration.svControllers.add(sendController);
+		try {
+			const signals: AbortSignal[] = [sendController.signal, AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS)];
+			if (signal !== undefined) signals.push(signal);
+			await this.#networkNode.sendMessage(peerId, wireMessage, {
+				signal: AbortSignal.any(signals),
+			});
+		} finally {
+			registration.svControllers.delete(sendController);
+		}
 	}
 
 	#askBackExactFallback(

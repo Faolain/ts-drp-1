@@ -81,6 +81,7 @@ import {
 	AUTHOR_SV_V2_CAPABILITY_PREFIX,
 	AUTHOR_SV_V2_DELTA_PREFIX,
 	AUTHOR_SV_V2_PREFIX,
+	decodeAuthorSequenceVector,
 	encodeAuthorSequenceVector,
 	encodeAuthorSvDeltaBatch,
 	frameAuthorSvDeltaBatches,
@@ -1431,5 +1432,102 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(peakInflight).toBeLessThanOrEqual(8);
 		expect(peakInflight).toBeGreaterThan(0);
 		expect(recvSentRepair.length).toBe(1);
+	});
+
+	it("10 (Codex Pass 18 regression): transient SV delta send failure preserves reverse reconciliation while epoch retirement cancels it", async () => {
+		const objectId = "room:w2-sv-pass18-reverse-reconcile";
+		const anchor = new Uint8Array(32).fill(0x9b);
+		const peerA = "12D3KooWPass18PeerA";
+		const peerB = "12D3KooWPass18PeerB";
+
+		const runScenario = async (mode: "transient-error" | "epoch-retired") => {
+			let controlId = "";
+			const sentSvKinds: string[] = [];
+			const diffController = new AbortController();
+			let released = 0;
+
+			const baseNet = fakeNetwork(peerA, false);
+			Reflect.deleteProperty(baseNet, "claimIngressEvidence");
+			const origSubscribe = baseNet.subscribe.bind(baseNet);
+			Reflect.set(baseNet, "getAllPeers", () => [peerB]);
+			Reflect.set(baseNet, "subscribeToPeerDisconnects", () => () => undefined);
+			Reflect.set(baseNet, "subscribe", (topic: string) => {
+				if (controlId.length === 0) controlId = topic;
+				origSubscribe(topic);
+			});
+			Reflect.set(baseNet, "sendMessage", async (_peerId: string, msg: Message, options?: { acknowledged?: boolean }) => {
+				if (options?.acknowledged === true) {
+					if (mode === "epoch-retired") {
+						diffController.abort(new Error("epoch retired"));
+					}
+					throw new Error(mode === "epoch-retired" ? "epoch retired" : "transient transport timeout");
+				}
+				if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
+					const decoded = decodeAuthorSequenceVector(msg.data);
+					sentSvKinds.push(decoded.kind);
+				}
+			});
+
+			const adapter = new NodeRoomNetworkAdapter(
+				baseNet as unknown as DRPNetworkNode,
+				new NodeEphemeralAdapter(baseNet as unknown as DRPNetworkNode)
+			);
+			const port = adapter.open(objectId, peerA, async () => undefined, () => undefined);
+			const batches = frameAuthorSvDeltaBatches({
+				epochAnchorDigest: anchor,
+				envelopes: [new Uint8Array([0x0a, 0x01, 0x12, 0x01, 0x01])],
+				maxVerticesPerBatch: 16,
+			});
+			port.setAuthorSequenceVectorSync?.({
+				read: (kind) => ({
+					version: 2,
+					kind,
+					epochAnchorDigest: anchor,
+					highSeqs: [1],
+					gaps: [],
+				}),
+				diff: () => ({
+					mode: "delta" as const,
+					missingVertices: [],
+					batches,
+					remoteAhead: true,
+					signal: diffController.signal,
+					release: () => {
+						released++;
+					},
+				}),
+			});
+
+			const askWire = encodeAuthorSequenceVector({
+				version: 2,
+				kind: "ask",
+				epochAnchorDigest: anchor,
+				highSeqs: [0, 3],
+				gaps: [],
+			});
+			expect(
+				adapter.route(
+					Message.create({
+						data: askWire,
+						objectId: controlId,
+						sender: peerB,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					})
+				)
+			).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			await port.close();
+			return { sentSvKinds, released };
+		};
+
+		// (a) Transient send error on delta batch MUST still release egress budget AND send reverse "ask" SV!
+		const transient = await runScenario("transient-error");
+		expect(transient.released).toBe(1);
+		expect(transient.sentSvKinds).toEqual(["ask"]);
+
+		// (b) Epoch retirement (`diff.signal` aborted) MUST release egress budget AND cancel reverse repair!
+		const retired = await runScenario("epoch-retired");
+		expect(retired.released).toBe(1);
+		expect(retired.sentSvKinds).toEqual([]);
 	});
 });
