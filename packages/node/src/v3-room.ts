@@ -6738,9 +6738,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	bindV3IngressCopyRefusalObserver(admittedSink, () => {
 		ingressRefusedSinceLullRepair = true;
 	});
-	const writeBehindConfigured =
-		input.application.writeBehindOperationActions !== undefined &&
-		input.application.writeBehindOperationActions.length > 0;
 	const readDurableIssuedLineage = async (
 		scope: Readonly<{ author: string; objectId: string }>
 	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
@@ -6753,14 +6750,22 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			next: sbState.issuedThrough,
 		});
 	};
-	// Under strict issuance (no write-behind), no sequence >= issuedThrough can legally have been
-	// published before a crash, so restore currency gates compare against durable issuedThrough even
-	// inside an open sequence block. Under write-behind (SB6/SB7), moves in [issuedThrough, lineage.next)
-	// may legitimately have been published before SIGKILL and must be allowed to re-adopt byte-for-byte.
+	// Base restore currency on durable evidence about the outstanding reservation rather than current
+	// host write-behind config: when the stored reservation is durably marked `strictOnly` (never
+	// permitted to publish before commit), compare against `issuedThrough`; otherwise compare against
+	// `lineage.next` so SB6/SB7 write-behind crashes can always re-adopt moves in [issuedThrough, next)
+	// even if write-behind is disabled on reopen.
 	const readRestoreCurrencyLineage = async (
 		scope: Readonly<{ author: string; objectId: string }>
-	): Promise<Readonly<{ exhausted: boolean; next: number }>> =>
-		writeBehindConfigured ? issuanceStore.readLineage(scope) : readDurableIssuedLineage(scope);
+	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
+		const lineage = await issuanceStore.readLineage(scope);
+		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+		if (sb === undefined) return lineage;
+		const sbState = await sb.inspectSequenceBlockState(scope);
+		return sbState.strictOnly === true
+			? Object.freeze({ exhausted: lineage.exhausted, next: sbState.issuedThrough })
+			: lineage;
+	};
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).

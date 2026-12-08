@@ -224,8 +224,10 @@ const ISSUANCE_CONTROLS_DDL =
 	"CREATE TABLE issuance_retirement_controls (object_id TEXT PRIMARY KEY NOT NULL, record BLOB NOT NULL) WITHOUT ROWID";
 const ISSUANCE_PLAN_BEFORE_DDL =
 	"CREATE TABLE issuance_retirement_plan_before (object_id TEXT PRIMARY KEY NOT NULL, record BLOB NOT NULL) WITHOUT ROWID";
-const ISSUANCE_SEQ_LINEAGES_DDL =
+const ISSUANCE_SEQ_LINEAGES_LEGACY_DDL =
 	"CREATE TABLE issuance_sequence_block_lineages (object_id TEXT NOT NULL, author TEXT NOT NULL, issued_through INTEGER NOT NULL CHECK(issued_through BETWEEN 0 AND 9007199254740991), reserved_max_row_bytes INTEGER NOT NULL CHECK(reserved_max_row_bytes BETWEEN 256 AND 16384), reserved_capacity_bytes INTEGER NOT NULL CHECK(reserved_capacity_bytes >= 0), PRIMARY KEY (object_id,author)) WITHOUT ROWID";
+const ISSUANCE_SEQ_LINEAGES_DDL =
+	"CREATE TABLE issuance_sequence_block_lineages (object_id TEXT NOT NULL, author TEXT NOT NULL, issued_through INTEGER NOT NULL CHECK(issued_through BETWEEN 0 AND 9007199254740991), reserved_max_row_bytes INTEGER NOT NULL CHECK(reserved_max_row_bytes BETWEEN 256 AND 16384), reserved_capacity_bytes INTEGER NOT NULL CHECK(reserved_capacity_bytes >= 0), strict_only INTEGER NOT NULL DEFAULT 0 CHECK(strict_only IN (0,1)), PRIMARY KEY (object_id,author)) WITHOUT ROWID";
 const ISSUANCE_SEQ_GAPS_DDL =
 	"CREATE TABLE issuance_sequence_block_gaps (object_id TEXT NOT NULL, author TEXT NOT NULL, gap_from INTEGER NOT NULL CHECK(gap_from BETWEEN 0 AND 9007199254740991), gap_to INTEGER NOT NULL CHECK(gap_to BETWEEN 1 AND 9007199254740991 AND gap_from < gap_to), gap_sequence INTEGER NOT NULL CHECK(gap_sequence BETWEEN 1 AND 9007199254740991 AND gap_to <= gap_sequence), max_row_bytes INTEGER NOT NULL CHECK(max_row_bytes BETWEEN 256 AND 16384), PRIMARY KEY (object_id,author,gap_from)) WITHOUT ROWID";
 
@@ -389,8 +391,14 @@ export function verifyNodeRoomDatabaseCatalog(database: DatabaseSync): boolean {
 		if (typeof row.name !== "string" || typeof row.type !== "string") return false;
 		if (row.type === "table") {
 			const expected = ROOM_TABLE_DEFINITIONS.get(row.name);
-			if (expected === undefined || typeof row.sql !== "string" || compactSql(row.sql) !== compactSql(expected))
+			if (expected === undefined || typeof row.sql !== "string") return false;
+			const actualSql = compactSql(row.sql);
+			if (
+				actualSql !== compactSql(expected) &&
+				!(row.name === "issuance_sequence_block_lineages" && actualSql === compactSql(ISSUANCE_SEQ_LINEAGES_LEGACY_DDL))
+			) {
 				return false;
+			}
 		} else if (row.type === "trigger") {
 			const expected = ROOM_TRIGGER_DEFINITIONS.get(row.name);
 			if (expected === undefined || typeof row.sql !== "string" || compactSql(row.sql) !== compactSql(expected))

@@ -1471,8 +1471,10 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	if (!Number.isSafeInteger(recordCount) || recordCount < 1) {
 		throw new TypeError("columnar archive recordCount must be positive");
 	}
-	if (recordCount > 1_000_000) {
-		throw new RangeError("columnar archive recordCount exceeds maximum supported bound (1,000,000)");
+	if (recordCount > maxDecompressedBytes) {
+		throw new RangeError(
+			`columnar archive recordCount (${recordCount}) exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+		);
 	}
 
 	const outer = new ByteReader(contentChunk);

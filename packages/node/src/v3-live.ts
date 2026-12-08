@@ -19425,7 +19425,8 @@ async function ensureActiveSequenceBlockCapacity(
 	registration: V3PlaneRegistration,
 	sequenceBlocks: NonNullable<ReturnType<typeof durableIssuanceSequenceBlocksForStore>>,
 	scope: DurableIssueScope,
-	maxUnsavedBeforeSign: number
+	maxUnsavedBeforeSign: number,
+	strictOnly = false
 ): Promise<void> {
 	if ((registration.writeBehindUnsaved?.length ?? 0) + (registration.writeBehindInFlightCount ?? 0) >= maxUnsavedBeforeSign) {
 		if (registration.writeBehindFlushInFlight !== undefined) {
@@ -19459,6 +19460,7 @@ async function ensureActiveSequenceBlockCapacity(
 						blockSize: candidateSize,
 						maxRowBytes: WRITE_BEHIND_MAX_ROW_BYTES,
 						scope,
+						...(strictOnly ? { strictOnly: true } : {}),
 					});
 					break;
 				} catch (error) {
@@ -19581,6 +19583,8 @@ async function issueAuthorGapIfOwed(
 	};
 	let gapResult: Awaited<ReturnType<typeof sequenceBlocks.issueGapAndReserve>> | undefined;
 	const nextBlockSizes = [SEQUENCE_BLOCK_DEFAULT_SIZE, 16, 0] as const;
+	const strictOnlyNextBlock =
+		registration.writeBehindActions === undefined || registration.writeBehindActions.size === 0;
 	for (let index = 0; index < nextBlockSizes.length; index += 1) {
 		const candidateNextSize = nextBlockSizes[index];
 		if (candidateNextSize === undefined) continue;
@@ -19590,6 +19594,7 @@ async function issueAuthorGapIfOwed(
 				nextBlockSize: candidateNextSize,
 				scope,
 				buildAndSignGap,
+				...(strictOnlyNextBlock ? { strictOnly: true } : {}),
 			});
 			break;
 		} catch (error) {
@@ -20218,7 +20223,8 @@ async function issueOneVertex(
 					registration,
 					sequenceBlocksCap!,
 					scope,
-					SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
+					SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
+					registration.writeBehindActions === undefined || registration.writeBehindActions.size === 0
 				);
 			} catch (reserveError) {
 				const code =

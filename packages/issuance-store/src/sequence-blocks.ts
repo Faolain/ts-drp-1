@@ -48,12 +48,16 @@ export interface DurableIssuanceSequenceBlockState {
 	readonly lineage: DurableLineage;
 	readonly owedRange: Readonly<{ readonly from: number; readonly to: number }> | null;
 	readonly scope: DurableIssueScope;
+	/** True when the open reservation was created exclusively for strict save-before-send issuance. */
+	readonly strictOnly?: boolean;
 }
 
 export interface DurableIssuanceReserveBlockInput {
 	readonly blockSize?: number;
 	readonly maxRowBytes?: number;
 	readonly scope: DurableIssueScope;
+	/** Marks the reservation as strict save-before-send only (never publishes before durable commit). */
+	readonly strictOnly?: boolean;
 }
 
 export interface DurableIssuanceReservedBlock {
@@ -85,6 +89,8 @@ export interface DurableIssuanceGapAndReserveInput {
 	readonly maxRowBytes?: number;
 	readonly nextBlockSize?: number;
 	readonly scope: DurableIssueScope;
+	/** Marks the next reserved block (if any) as strict save-before-send only. */
+	readonly strictOnly?: boolean;
 }
 
 export interface DurableIssuanceGapAndReserveResult {
@@ -179,7 +185,12 @@ export function sequenceBlockCapacityChargeBytes(
  */
 export function captureReserveBlockInput(
 	input: unknown
-): Readonly<{ readonly blockSize: number; readonly maxRowBytes: number; readonly scope: DurableIssueScope }> {
+): Readonly<{
+	readonly blockSize: number;
+	readonly maxRowBytes: number;
+	readonly scope: DurableIssueScope;
+	readonly strictOnly: boolean;
+}> {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) {
 		throw new DurableIssuanceInvalidArgumentError("reserveBlock input must be a plain record");
 	}
@@ -190,7 +201,7 @@ export function captureReserveBlockInput(
 	const keys = Reflect.ownKeys(input);
 	if (
 		!keys.includes("scope") ||
-		keys.some((k) => k !== "scope" && k !== "blockSize" && k !== "maxRowBytes")
+		keys.some((k) => k !== "scope" && k !== "blockSize" && k !== "maxRowBytes" && k !== "strictOnly")
 	) {
 		throw new DurableIssuanceInvalidArgumentError("reserveBlock input has invalid keys");
 	}
@@ -218,10 +229,15 @@ export function captureReserveBlockInput(
 			`maxRowBytes must be a safe integer in [${SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES}, ${SEQUENCE_BLOCK_MAX_ROW_BYTES}]`
 		);
 	}
+	const strictOnly = record.strictOnly === undefined ? false : record.strictOnly;
+	if (typeof strictOnly !== "boolean") {
+		throw new DurableIssuanceInvalidArgumentError("strictOnly must be a boolean");
+	}
 	return Object.freeze({
 		blockSize,
 		maxRowBytes,
 		scope: Object.freeze(copyDurableIssueScope(record.scope)),
+		strictOnly,
 	});
 }
 

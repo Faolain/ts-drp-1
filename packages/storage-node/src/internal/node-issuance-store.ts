@@ -371,6 +371,7 @@ interface StoredSequenceBlockLineage {
 	readonly issuedThrough: number;
 	readonly reservedCapacityBytes: number;
 	readonly reservedMaxRowBytes: number;
+	readonly strictOnly: boolean;
 }
 
 interface StoredSequenceBlockGap extends DurableIssuanceGapRange {
@@ -395,16 +396,39 @@ function sequenceBlockScopeKey(scope: DurableIssueScope): string {
 	return JSON.stringify([scope.objectId, scope.author]);
 }
 
+const strictOnlyColumnCache = new WeakMap<DatabaseSync, boolean>();
+
+function hasSequenceBlockStrictOnlyColumn(database: DatabaseSync): boolean {
+	const cached = strictOnlyColumnCache.get(database);
+	if (cached !== undefined) return cached;
+	if (!isNodeRoomConnection(database)) {
+		strictOnlyColumnCache.set(database, false);
+		return false;
+	}
+	const cols = database.prepare("PRAGMA table_info(issuance_sequence_block_lineages)").all() as Array<{ name?: unknown }>;
+	const present = cols.some((col) => col.name === "strict_only");
+	strictOnlyColumnCache.set(database, present);
+	return present;
+}
+
 function readSequenceBlockLineage(
 	database: DatabaseSync,
 	scope: DurableIssueScope
 ): StoredSequenceBlockLineage | null {
 	if (!isV7SequenceBlockStore(database)) return null;
+	const withStrictOnly = hasSequenceBlockStrictOnlyColumn(database);
 	const row = configuredStatement(
 		database,
-		"SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes FROM sequence_block_lineages WHERE object_id=? AND author=?"
+		withStrictOnly
+			? "SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes,strict_only FROM sequence_block_lineages WHERE object_id=? AND author=?"
+			: "SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes FROM sequence_block_lineages WHERE object_id=? AND author=?"
 	).get(scope.objectId, scope.author) as
-		| { issued_through?: unknown; reserved_max_row_bytes?: unknown; reserved_capacity_bytes?: unknown }
+		| {
+				issued_through?: unknown;
+				reserved_max_row_bytes?: unknown;
+				reserved_capacity_bytes?: unknown;
+				strict_only?: unknown;
+		  }
 		| undefined;
 	if (row === undefined) return null;
 	if (
@@ -415,7 +439,8 @@ function readSequenceBlockLineage(
 		row.reserved_max_row_bytes > SEQUENCE_BLOCK_MAX_ROW_BYTES ||
 		typeof row.reserved_capacity_bytes !== "number" ||
 		!Number.isSafeInteger(row.reserved_capacity_bytes) ||
-		row.reserved_capacity_bytes < 0
+		row.reserved_capacity_bytes < 0 ||
+		(withStrictOnly && row.strict_only !== 0 && row.strict_only !== 1)
 	) {
 		throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored sequence-block lineage is malformed");
 	}
@@ -423,6 +448,7 @@ function readSequenceBlockLineage(
 		issuedThrough: row.issued_through,
 		reservedCapacityBytes: row.reserved_capacity_bytes,
 		reservedMaxRowBytes: row.reserved_max_row_bytes,
+		strictOnly: withStrictOnly && row.strict_only === 1,
 	};
 }
 
@@ -6445,6 +6471,7 @@ class NodeIssuanceImplementation {
 			lineage: Object.freeze({ exhausted: lineage.exhausted, next: lineage.next }),
 			owedRange,
 			scope: Object.freeze(detached),
+			strictOnly: sbLineage?.strictOnly === true,
 		});
 	}
 
@@ -6509,10 +6536,24 @@ class NodeIssuanceImplementation {
 						to
 					).changes;
 			if (lineageChanges !== 1) throw this.#latchCorruption("sequence block lineage update changed an impossible row count");
-			configuredStatement(
-				this.#database,
-				"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
-			).run(captured.scope.objectId, captured.scope.author, from, captured.maxRowBytes, prechargeBytes);
+			if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				configuredStatement(
+					this.#database,
+					"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes,strict_only) VALUES(?,?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes,strict_only=excluded.strict_only"
+				).run(
+					captured.scope.objectId,
+					captured.scope.author,
+					from,
+					captured.maxRowBytes,
+					prechargeBytes,
+					captured.strictOnly ? 1 : 0
+				);
+			} else {
+				configuredStatement(
+					this.#database,
+					"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
+				).run(captured.scope.objectId, captured.scope.author, from, captured.maxRowBytes, prechargeBytes);
+			}
 			bumpRetirement(this.#database, captured.scope.objectId);
 			dropConnectionSummary(this.#database);
 			dropConnectionSummary(this.#idleIssueWriter?.database);
@@ -6804,10 +6845,25 @@ class NodeIssuanceImplementation {
 				this.#database,
 				"INSERT INTO sequence_block_gaps (object_id,author,gap_from,gap_to,gap_sequence,max_row_bytes) VALUES(?,?,?,?,?,?)"
 			).run(detached.objectId, detached.author, from, to, gapSequence, currentSb.reservedMaxRowBytes);
-			configuredStatement(
-				this.#database,
-				"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
-			).run(newIssuedThrough, maxRowBytes, nextPrecharge, detached.objectId, detached.author, from);
+			if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				configuredStatement(
+					this.#database,
+					"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=?,strict_only=? WHERE object_id=? AND author=? AND issued_through=?"
+				).run(
+					newIssuedThrough,
+					maxRowBytes,
+					nextPrecharge,
+					input.strictOnly === true ? 1 : 0,
+					detached.objectId,
+					detached.author,
+					from
+				);
+			} else {
+				configuredStatement(
+					this.#database,
+					"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+				).run(newIssuedThrough, maxRowBytes, nextPrecharge, detached.objectId, detached.author, from);
+			}
 			bumpRetirement(this.#database, detached.objectId);
 			dropConnectionSummary(this.#database);
 			dropConnectionSummary(this.#idleIssueWriter?.database);
