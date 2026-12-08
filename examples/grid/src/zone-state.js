@@ -618,6 +618,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 // ---- Grid v3-zone.v3 Chunked Shared-State (ecmascript-2024-sync-shared-state-v1) ----
 
 const ZONE_STATE_V3_CHUNK_MAX = 16;
+const CANONICAL_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
+const CANONICAL_DEFAULT_MAX_ITEMS = 1_000_000;
 const HEX_CHARS_V3 = "0123456789abcdef";
 
 const V3_OBJECT_TAG = encodeCanonical({})[0];
@@ -929,8 +931,10 @@ function encodeZoneStateV3Canonical(state) {
 	const chunkCount = chunks.length;
 	const encodedChunks = new Array(chunkCount);
 	let chunksPayloadBytes = 0;
+	let totalBlockCount = 0;
 	for (let i = 0; i < chunkCount; i += 1) {
 		const chunk = chunks[i];
+		totalBlockCount += chunk.length;
 		const immutableChunk = v3DeeplyImmutableChunks.has(chunk);
 		let bytes = immutableChunk ? v3CanonicalChunkCache.get(chunk) : undefined;
 		if (bytes === undefined) {
@@ -970,6 +974,17 @@ function encodeZoneStateV3Canonical(state) {
 		creatorAuthorBytes.byteLength +
 		V3_KEY_CREATOR_PEER_ID.byteLength +
 		creatorPeerIdBytes.byteLength;
+	// Exact canonical item count bound: root(1) + 6 keys + 3 scalars + 3 arrays(1+chunkCount+totalBlockCount*9 + roster*7 + outcomes*23).
+	// If aggregate canonical byte or item limits are approached, delegate to encodeCanonical(state) for identical limit enforcement.
+	const totalItems =
+		13 +
+		chunkCount +
+		totalBlockCount * 9 +
+		state.roster.length * 7 +
+		state.outcomes.length * 23;
+	if (totalBytes > CANONICAL_DEFAULT_MAX_BYTES || totalItems > CANONICAL_DEFAULT_MAX_ITEMS) {
+		return encodeCanonical(state);
+	}
 	const out = new Uint8Array(totalBytes);
 	let offset = 0;
 	out[offset++] = V3_OBJECT_TAG;

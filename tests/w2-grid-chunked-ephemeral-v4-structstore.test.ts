@@ -1,4 +1,4 @@
-import { encodeCanonical } from "@ts-drp/canonical";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { CausalityIndex, type EpochVertex, linearizeEpoch, topologicalOrder } from "@ts-drp/compaction";
 import {
 	computeEphemeralContextTag,
@@ -318,20 +318,22 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			mkdirSync(srcDir);
 			writeFileSync(join(srcDir, "blueprint.json"), JSON.stringify(v3Manifest, null, 2));
 			writeFileSync(join(srcDir, "blueprint.ts"), authoringSource);
-			const built = await buildBlueprint(srcDir, outDir);
+			await buildBlueprint(srcDir, outDir);
 			const pkgBytes = readFileSync(join(outDir, "package.bin"));
 			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
+			const blueprintDigest = hashDomain("ts-drp/blueprint-admission/v3", pkgBytes);
 			const runtime = await prepareBlueprintRuntime({
 				preparedBlueprintAdmission: prepareBlueprintAdmission({
 					canonicalBlueprintPackageBytes: pkgBytes,
-					expectedBlueprintDigest: built.blueprintDigest,
+					expectedBlueprintDigest: blueprintDigest,
 				}),
 				canonicalBlueprintPackageBytes: pkgBytes,
-				expectedBlueprintDigest: built.blueprintDigest,
+				expectedBlueprintDigest: blueprintDigest,
 				exactArtifactBytes: artBytes,
 			});
 			const res = applyPreparedBlueprintOperationShared({
-				author: CREATOR_AUTHOR,
+				executionContext: { author: CREATOR_AUTHOR },
+				expectedBlueprintDigest: blueprintDigest,
 				operation: { action: "placeBlock", id: "cell:01:02", kind: "gold", x: 1, y: 2 },
 				preparedBlueprintRuntime: runtime,
 				state: emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER),
@@ -737,7 +739,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			}),
 			subscribe: () => () => undefined,
 		};
-		manager.bindRoom({
+		manager.openEphemeralChannel({
 			openEphemeral: (opts) => {
 				observedOptions.push(opts);
 				return fakeChannel;
@@ -802,21 +804,29 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		};
 		vertices.set(anchorHash, anchor);
 		const anc = new Map<string, Set<string>>([[anchorHash, new Set()]]);
-		const tips = new Set<string>([anchorHash]);
 		const allHashes = [anchorHash];
+		let maxConcurrentWidth = 1;
+		let mergeCount = 0;
+
+		const isRelated = (a: string, b: string): boolean =>
+			a === b || anc.get(b)!.has(a) || anc.get(a)!.has(b);
 
 		for (let i = 1; i < vertexCount; i += 1) {
 			const hash = sha256Hex(`dag:${seed}:v:${i}:w:${i % writerCount}`);
-			// Choose 1..min(4, tips.size) pairwise unrelated vertices (subset of current tips is guaranteed antichain!)
-			const tipList = [...tips];
-			const depCount = Math.min(tipList.length, 1 + Math.floor(rand() * Math.min(4, writerCount)));
+			// Pick 1..min(4, writerCount) genuinely branching pairwise-unrelated parents from all existing vertices
+			// (allowing multiple concurrent children of anchor/earlier vertices so tips fan out and diamonds merge!).
+			const targetParents = 1 + Math.floor(rand() * Math.min(4, Math.max(1, writerCount)));
 			const chosen: string[] = [];
-			const pool = [...tipList];
-			for (let k = 0; k < depCount && pool.length > 0; k += 1) {
-				const idx = Math.floor(rand() * pool.length);
-				chosen.push(pool.splice(idx, 1)[0]!);
+			// First parent: either anchor (to fork new concurrent branches) or a random existing vertex
+			const firstIdx = i <= Math.min(writerCount, 6) && rand() < 0.65 ? 0 : Math.floor(rand() * allHashes.length);
+			chosen.push(allHashes[firstIdx]!);
+			for (let attempt = 0; attempt < 16 && chosen.length < targetParents; attempt += 1) {
+				const cand = allHashes[Math.floor(rand() * allHashes.length)]!;
+				if (chosen.every((existing) => !isRelated(existing, cand))) {
+					chosen.push(cand);
+				}
 			}
-			// Optionally replace with non-tip unrelated vertices sometimes, still maintaining antichain
+			if (chosen.length > 1) mergeCount += 1;
 			const v: EpochVertex = {
 				anchor: anchorHash,
 				dependencies: chosen,
@@ -829,13 +839,17 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			vertices.set(hash, v);
 			const myAnc = new Set<string>();
 			for (const d of chosen) {
-				tips.delete(d);
 				myAnc.add(d);
 				for (const a of anc.get(d)!) myAnc.add(a);
 			}
-			tips.add(hash);
 			anc.set(hash, myAnc);
 			allHashes.push(hash);
+			// Track concurrency width via count of vertices unrelated to the latest vertex
+			let concurrent = 1;
+			for (let j = 1; j < allHashes.length - 1; j += 1) {
+				if (!isRelated(allHashes[j]!, hash)) concurrent += 1;
+			}
+			if (concurrent > maxConcurrentWidth) maxConcurrentWidth = concurrent;
 		}
 		// Shuffle insertion order into Map to stress determinism!
 		const entries = [...vertices.entries()];
@@ -843,14 +857,18 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			const j = Math.floor(rand() * (i + 1));
 			[entries[i], entries[j]] = [entries[j]!, entries[i]!];
 		}
-		return { anchorHash, vertices: new Map(entries), allHashes };
+		return { anchorHash, vertices: new Map(entries), allHashes, maxConcurrentWidth, mergeCount };
 	}
 
-	it("produces 100% bit-identical topologicalOrder, ancestry matrix, tips, and linearizeEpoch across 500 random multi-author DAGs", () => {
+	it("produces 100% bit-identical topologicalOrder, ancestry matrix, tips, and linearizeEpoch across 500 random branching multi-author DAGs", () => {
+		let totalMerges = 0;
+		let peakConcurrency = 0;
 		for (let seed = 1; seed <= 500; seed += 1) {
 			const writers = 1 + (seed % 64);
 			const size = 4 + (seed % 40);
-			const { anchorHash, vertices } = generateRandomAntichainDag(seed, writers, size);
+			const { anchorHash, vertices, maxConcurrentWidth, mergeCount } = generateRandomAntichainDag(seed, writers, size);
+			totalMerges += mergeCount;
+			if (maxConcurrentWidth > peakConcurrency) peakConcurrency = maxConcurrentWidth;
 
 			const expectedOrder = referenceTopologicalOrder(vertices);
 			const gotOrder = topologicalOrder(vertices, anchorHash);
@@ -899,9 +917,12 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 				expect(linMulti.length).toBeGreaterThanOrEqual(1);
 			}
 		}
+		// Non-vacuity: verify the 500 DAGs genuinely exercised wide branching & multi-parent merges!
+		expect(totalMerges).toBeGreaterThan(500);
+		expect(peakConcurrency).toBeGreaterThan(8);
 	});
 
-	it("grows flat-slab CausalityIndex seamlessly across 200+ incremental appends spanning 7 uint32 words", () => {
+	it("grows packed triangular flat-slab CausalityIndex seamlessly across 4,100 incremental appends under 2 MiB backing memory (Codex Pass-3 P2)", () => {
 		const { anchorHash, vertices } = generateRandomAntichainDag(9999, 64, 210);
 		const order = topologicalOrder(vertices, anchorHash);
 		const bulk = new CausalityIndex(vertices, order);
@@ -916,6 +937,34 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 				expect(inc.isAncestor(order[i]!, order[j]!)).toBe(bulk.isAncestor(order[i]!, order[j]!));
 			}
 		}
+
+		// Verify triangular slab memory footprint stays bounded (< 2 MiB) across 4,100 incremental appends!
+		const largeAnchorHash = sha256Hex("triangular:anchor");
+		const largeInc = new CausalityIndex(
+			new Map([
+				[
+					largeAnchorHash,
+					{ dependencies: [], epoch: 1, hash: largeAnchorHash, kind: "drp-epoch-anchor", objectId: "tri-mem" },
+				],
+			])
+		);
+		let prev = largeAnchorHash;
+		for (let i = 1; i < 4_100; i += 1) {
+			const h = sha256Hex(`triangular:v:${i}`);
+			largeInc.append(h, {
+				anchor: largeAnchorHash,
+				dependencies: [prev],
+				epoch: 1,
+				hash: h,
+				kind: "drp-vertex",
+				objectId: "tri-mem",
+			});
+			prev = h;
+		}
+		expect(largeInc.size).toBe(4_100);
+		expect(largeInc.isAncestor(largeAnchorHash, prev)).toBe(true);
+		const backing = largeInc as unknown as { readonly slab: Uint32Array; readonly rowOffsets: Int32Array };
+		expect(backing.slab.byteLength + backing.rowOffsets.byteLength).toBeLessThan(2 * 1024 * 1024);
 	});
 });
 

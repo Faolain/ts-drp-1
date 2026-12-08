@@ -319,12 +319,11 @@ export function topologicalOrder(
 	return topologicalOrderInternal(vertices, anchorHash, enforceDependencyAntichain, false).order;
 }
 
-/** Exact append-only ancestor bitsets for a validated graph order backed by a single flat Uint32Array slab. */
+/** Exact append-only ancestor bitsets for a validated graph order backed by a packed triangular flat Uint32Array slab. */
 export class CausalityIndex {
 	// Lightweight length view preserving internal fault-injection observability without per-row Uint32Array heap objects.
 	private readonly ancestors: { readonly length: number };
 	private readonly anchorHash: string;
-	private capacityRows: number;
 	private epochBytes: number | undefined;
 	private readonly epoch: number;
 	private readonly index: Map<string, number>;
@@ -333,12 +332,14 @@ export class CausalityIndex {
 	private readonly objectId: string;
 	private readonly published: string[];
 	private rowCount: number;
+	private rowOffsets: Int32Array;
 	private slab: Uint32Array;
-	private strideWords: number;
+	private slabUsedWords: number;
 	private readonly tipHashes: Set<string>;
 
 	/**
-	 * Builds exact ancestry for a complete topological order using a single contiguous flat Uint32Array slab.
+	 * Builds exact ancestry for a complete topological order using a single contiguous packed
+	 * triangular Uint32Array slab (row `i` uses exactly `(i >>> 5) + 1` uint32 words).
 	 * @param vertices - Complete graph.
 	 * @param suppliedOrder - Complete dependency-before-child order; inferred deterministically when omitted.
 	 * @param options - Optional anchor-inclusive active-epoch count and byte capacities.
@@ -416,11 +417,17 @@ export class CausalityIndex {
 		this.objectId = anchor.objectId;
 		this.index = index;
 		this.published = [...order];
-		const wordCount = Math.max(1, Math.ceil(orderLength / 32));
-		this.strideWords = wordCount;
-		this.capacityRows = Math.max(1, orderLength);
+		// Packed triangular layout: row `position` requires exactly `(position >>> 5) + 1` uint32 words.
+		const rowOffsets = new Int32Array(Math.max(1, orderLength));
+		let totalWords = 0;
+		for (let position = 0; position < orderLength; position++) {
+			rowOffsets[position] = totalWords;
+			totalWords += (position >>> 5) + 1;
+		}
+		this.rowOffsets = rowOffsets;
 		this.rowCount = orderLength;
-		const slab = new Uint32Array(this.capacityRows * wordCount);
+		this.slabUsedWords = totalWords;
+		const slab = new Uint32Array(Math.max(1, totalWords));
 		this.slab = slab;
 		// eslint-disable-next-line @typescript-eslint/no-this-alias -- getter closes over instance rowCount.
 		const self = this;
@@ -436,8 +443,7 @@ export class CausalityIndex {
 			if (vertex === undefined) {
 				throw new LinearizationError("MISSING_VERTEX", `missing ordered vertex ${hash}`);
 			}
-			const rowOffset = position * wordCount;
-			const activeWords = (position >>> 5) + 1;
+			const rowOffset = rowOffsets[position] as number;
 			const deps = vertex.dependencies;
 			for (let d = 0; d < deps.length; d++) {
 				const dependency = deps[d] as string;
@@ -446,8 +452,8 @@ export class CausalityIndex {
 					throw new LinearizationError("INVALID_ORDER", `dependency ${dependency} does not precede ${hash}`);
 				}
 				hasChild[dependencyPosition] = 1;
-				const depOffset = dependencyPosition * wordCount;
-				const depWords = Math.min(activeWords, (dependencyPosition >>> 5) + 1);
+				const depOffset = rowOffsets[dependencyPosition] as number;
+				const depWords = (dependencyPosition >>> 5) + 1;
 				for (let word = 0; word < depWords; word++) {
 					slab[rowOffset + word] = (slab[rowOffset + word] as number) | (slab[depOffset + word] as number);
 				}
@@ -464,35 +470,24 @@ export class CausalityIndex {
 	}
 
 	/**
-	 * Grows the contiguous flat slab geometrically when `rowIndex` exceeds `capacityRows` or
-	 * requires more uint32 words than `strideWords`. Never alters published state until swapped.
+	 * Reserves space in the packed triangular slab for appending row `rowIndex` (`rowWords` words)
+	 * using bounded 1.5x growth so total memory stays proportional to `N^2 / 64` uint32 words
+	 * (~1.0-1.5 MiB at 4,097 vertices) with zero quadratic rectangular padding.
 	 */
-	private ensureSlabCapacity(rowIndex: number): void {
-		const neededRows = rowIndex + 1;
-		const neededWords = Math.max(1, Math.ceil(neededRows / 32));
-		if (neededRows <= this.capacityRows && neededWords <= this.strideWords) return;
-		const nextCapacityRows =
-			neededRows > this.capacityRows ? Math.max(neededRows, this.capacityRows * 2) : this.capacityRows;
-		const nextStrideWords =
-			neededWords > this.strideWords ? Math.max(neededWords, this.strideWords * 2) : this.strideWords;
-		const nextSlab = new Uint32Array(nextCapacityRows * nextStrideWords);
-		const oldSlab = this.slab;
-		const oldStride = this.strideWords;
-		const existingRows = this.rowCount;
-		if (oldStride === nextStrideWords) {
-			nextSlab.set(oldSlab.subarray(0, existingRows * oldStride), 0);
-		} else {
-			for (let r = 0; r < existingRows; r++) {
-				const srcOff = r * oldStride;
-				const dstOff = r * nextStrideWords;
-				for (let w = 0; w < oldStride; w++) {
-					nextSlab[dstOff + w] = oldSlab[srcOff + w] as number;
-				}
-			}
+	private ensureTriangularCapacity(rowIndex: number, rowWords: number): void {
+		if (rowIndex >= this.rowOffsets.length) {
+			const nextLen = Math.max(rowIndex + 1, this.rowOffsets.length + Math.max(16, this.rowOffsets.length >> 1));
+			const nextOffsets = new Int32Array(nextLen);
+			nextOffsets.set(this.rowOffsets.subarray(0, this.rowCount), 0);
+			this.rowOffsets = nextOffsets;
 		}
-		this.slab = nextSlab;
-		this.capacityRows = nextCapacityRows;
-		this.strideWords = nextStrideWords;
+		const neededWords = this.slabUsedWords + rowWords;
+		if (neededWords > this.slab.length) {
+			const nextSlabLen = Math.max(neededWords, this.slab.length + Math.max(64, this.slab.length >> 1));
+			const nextSlab = new Uint32Array(nextSlabLen);
+			nextSlab.set(this.slab.subarray(0, this.slabUsedWords), 0);
+			this.slab = nextSlab;
+		}
 	}
 
 	/**
@@ -587,13 +582,14 @@ export class CausalityIndex {
 		if (this.isAtCapacity()) return epochFullOutcome;
 		if (charge !== undefined && this.isAtByteCapacity(charge)) return epochFullOutcome;
 		const vertexPosition = this.index.size;
-		this.ensureSlabCapacity(vertexPosition);
-		const stride = this.strideWords;
-		const rowOffset = vertexPosition * stride;
+		const rowWords = (vertexPosition >>> 5) + 1;
+		this.ensureTriangularCapacity(vertexPosition, rowWords);
+		const rowOffset = this.slabUsedWords;
 		const slab = this.slab;
-		for (let word = 0; word < stride; word++) slab[rowOffset + word] = 0;
+		const rowOffsets = this.rowOffsets;
+		for (let word = 0; word < rowWords; word++) slab[rowOffset + word] = 0;
 		for (const dependencyPosition of dependencyPositions) {
-			const depOffset = dependencyPosition * stride;
+			const depOffset = rowOffsets[dependencyPosition] as number;
 			const depWords = (dependencyPosition >>> 5) + 1;
 			for (let word = 0; word < depWords; word++) {
 				slab[rowOffset + word] = (slab[rowOffset + word] as number) | (slab[depOffset + word] as number);
@@ -602,6 +598,9 @@ export class CausalityIndex {
 			slab[rowOffset + word] = (slab[rowOffset + word] as number) | (1 << (dependencyPosition & 31));
 		}
 
+		rowOffsets[vertexPosition] = rowOffset;
+		const previousUsedWords = this.slabUsedWords;
+		this.slabUsedWords = rowOffset + rowWords;
 		this.rowCount = vertexPosition + 1;
 		const previousEpochBytes = this.epochBytes;
 		if (charge !== undefined) this.epochBytes = (previousEpochBytes as number) + charge;
@@ -609,7 +608,8 @@ export class CausalityIndex {
 			this.index.set(hash, vertexPosition);
 		} catch (error) {
 			this.rowCount = vertexPosition;
-			for (let word = 0; word < stride; word++) slab[rowOffset + word] = 0;
+			this.slabUsedWords = previousUsedWords;
+			for (let word = 0; word < rowWords; word++) slab[rowOffset + word] = 0;
 			this.index.delete(hash);
 			this.epochBytes = previousEpochBytes;
 			throw error;
@@ -667,10 +667,9 @@ export class CausalityIndex {
 		if (ancestorHash === descendantHash) return false;
 		const ancestor = this.index.get(ancestorHash);
 		const descendant = this.index.get(descendantHash);
-		if (ancestor === undefined || descendant === undefined) return false;
+		if (ancestor === undefined || descendant === undefined || ancestor >= descendant) return false;
 		const word = ancestor >>> 5;
-		if (word >= this.strideWords) return false;
-		return ((this.slab[descendant * this.strideWords + word] as number) & (1 << (ancestor & 31))) !== 0;
+		return ((this.slab[(this.rowOffsets[descendant] as number) + word] as number) & (1 << (ancestor & 31))) !== 0;
 	}
 
 	/**
