@@ -1738,5 +1738,27 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const rebMs = performance.now() - rebStart;
 		expect(getRichTextVisibleLength(rebAfter)).toBe(0);
 		expect(rebMs).toBeLessThan(200);
-	});
+
+		// 69 (Pass-16 P1): Missing insertion origin rebases strictly from immutable base (independent of concurrent epoch-1 inserts `Z` -> 100% convergence in both delivery orders)!
+		const commE0 = createRichTextState("ab");
+		const commAXb = applyRichTextOperation(commE0, buildInsertOp(commE0, authorA, 0, 1, "X"));
+		const commOffY = buildInsertOp(commAXb, authorB, 0, 2, "Y");
+		const commE1 = compactRichTextEpoch(applyRichTextOperation(commAXb, buildDeleteOp(commAXb, authorA, 1, 1, 2)));
+		expect(getRichTextVisibleText(commE1)).toBe("ab");
+		const commZ = buildInsertOp(commE1, "c".repeat(64), 0, 1, "Z");
+		const commOrd1 = applyRichTextOperation(applyRichTextOperation(commE1, commOffY), commZ);
+		const commOrd2 = applyRichTextOperation(applyRichTextOperation(commE1, commZ), commOffY);
+		expect(getRichTextVisibleText(commOrd1)).toBe(getRichTextVisibleText(commOrd2));
+		expect(getRichTextVisibleLength(commOrd1)).toBe(4);
+
+		// 70 (Pass-16 P2): Displaced non-expanding mark whose entire target was deleted before compaction is dropped cleanly (never formats future unrelated inserts)!
+		const colMkE0 = createRichTextState("a");
+		const colMkLink = buildAddMarkOp(colMkE0, authorB, 0, 0, 1, "link", { href: "https://h.test" }, "none");
+		const colMkE1 = compactRichTextEpoch(applyRichTextOperation(colMkE0, buildDeleteOp(colMkE0, authorA, 0, 0, 1)));
+		expect(getRichTextVisibleText(colMkE1)).toBe("");
+		const colMkReplayed = applyRichTextOperation(colMkE1, colMkLink);
+		const colMkWithB = applyRichTextOperation(colMkReplayed, buildInsertOp(colMkReplayed, "c".repeat(64), 0, 0, "b"));
+		expect(getRichTextVisibleText(colMkWithB)).toBe("b");
+		expect(resolveRichTextMarks(colMkWithB)).toEqual([]);
+	}, 30_000);
 });

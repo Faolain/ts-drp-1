@@ -2009,40 +2009,10 @@ function resolveExactInsertOrigin(
 	return { resolved: false, id: null };
 }
 
-/** Return the immediate preceding item ID before `id` in `targetState`'s `effectiveRuns`, or `null` at document start. */
-function getImmediatePredecessorItem(targetState: RichTextState, id: RichTextItemId): RichTextItemId | null {
-	const index = getRuntimeIndex(targetState);
-	const runIdx = findRunContainingIndexed(index, id);
-	if (runIdx < 0) return null;
-	const run = index.effectiveRuns[runIdx]!;
-	const off = id[1] - run.id[1];
-	if (off > 0) return Object.freeze([run.id[0], run.id[1] + off - 1] as const);
-	if (runIdx > 0) {
-		const prev = index.effectiveRuns[runIdx - 1]!;
-		return Object.freeze([prev.id[0], prev.id[1] + prev.len - 1] as const);
-	}
-	return null;
-}
-
-/** Return the immediate following item ID after `id` in `targetState`'s `effectiveRuns`, or `null` at document end. */
-function getImmediateSuccessorItem(targetState: RichTextState, id: RichTextItemId): RichTextItemId | null {
-	const index = getRuntimeIndex(targetState);
-	const runIdx = findRunContainingIndexed(index, id);
-	if (runIdx < 0) return null;
-	const run = index.effectiveRuns[runIdx]!;
-	const off = id[1] - run.id[1];
-	if (off + 1 < run.len) return Object.freeze([run.id[0], run.id[1] + off + 1] as const);
-	if (runIdx + 1 < index.effectiveRuns.length) {
-		const next = index.effectiveRuns[runIdx + 1]!;
-		return Object.freeze([next.id[0], next.id[1]] as const);
-	}
-	return null;
-}
-
 /**
- * Rebase `(originLeft, originRight)` together as a strictly ordered, valid YATA interval (`originLeft < originRight`):
- * - If one side survives while the other was deleted before compaction, derive the missing side adjacent to the surviving side.
- * - Always enforce `pos(originLeft) < pos(originRight)` in `effectiveRuns` so concurrent inserts converge in all delivery orders.
+ * Rebase `(originLeft, originRight)` together as a strictly ordered, valid YATA interval (`originLeft < originRight`)
+ * using ONLY live rebased items from the same offline source or immutable `targetState.base` coordinates
+ * (NEVER unrelated concurrent active runs, preserving 100% delivery-order-independent convergence!).
  */
 function rebaseInsertOriginPair(
 	targetState: RichTextState,
@@ -2057,40 +2027,47 @@ function rebaseInsertOriginPair(
 	let originLeft: RichTextItemId | null;
 	let originRight: RichTextItemId | null;
 
+	const immutableBasePred = (id: RichTextItemId | null): RichTextItemId | null => {
+		if (id === null) return baseLen > 0 ? Object.freeze(["", baseLen - 1] as const) : null;
+		if (id[0] === "") return id[1] > 0 ? Object.freeze(["", id[1] - 1] as const) : null;
+		return fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
+	};
+	const immutableBaseSucc = (id: RichTextItemId | null): RichTextItemId | null => {
+		if (id === null) return baseLen > 0 ? Object.freeze(["", 0] as const) : null;
+		if (id[0] === "") return id[1] + 1 < baseLen ? Object.freeze(["", id[1] + 1] as const) : null;
+		return fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
+	};
+
 	if (resLeft.resolved && resRight.resolved) {
 		originLeft = resLeft.id;
 		originRight = resRight.id;
 	} else if (resRight.resolved && !resLeft.resolved) {
 		originRight = resRight.id;
-		originLeft =
-			originRight !== null
-				? getImmediatePredecessorItem(targetState, originRight)
-				: baseLen > 0
-					? Object.freeze(["", baseLen - 1] as const)
-					: null;
+		originLeft = immutableBasePred(originRight);
 	} else if (resLeft.resolved && !resRight.resolved) {
 		originLeft = resLeft.id;
-		originRight =
-			originLeft !== null
-				? getImmediateSuccessorItem(targetState, originLeft)
-				: baseLen > 0
-					? Object.freeze(["", 0] as const)
-					: null;
+		originRight = immutableBaseSucc(originLeft);
 	} else {
 		originLeft = fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
 		originRight = fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	}
 
-	// Enforce strict YATA document-order invariant: if both sides are non-null, `originLeft` MUST strictly precede `originRight`.
+	// Enforce strict YATA document-order invariant (`originLeft < originRight`) without referencing concurrent epoch runs!
 	if (originLeft !== null && originRight !== null) {
-		const index = getRuntimeIndex(targetState);
-		const lRun = findRunContainingIndexed(index, originLeft);
-		const rRun = findRunContainingIndexed(index, originRight);
-		if (lRun >= 0 && rRun >= 0) {
-			const lOff = originLeft[1] - index.effectiveRuns[lRun]!.id[1];
-			const rOff = originRight[1] - index.effectiveRuns[rRun]!.id[1];
-			if (lRun > rRun || (lRun === rRun && lOff >= rOff)) {
-				originLeft = getImmediatePredecessorItem(targetState, originRight);
+		if (originLeft[0] === "" && originRight[0] === "") {
+			if (originLeft[1] >= originRight[1]) {
+				originLeft = originRight[1] > 0 ? Object.freeze(["", originRight[1] - 1] as const) : null;
+			}
+		} else {
+			const index = getRuntimeIndex(targetState);
+			const lRun = findRunContainingIndexed(index, originLeft);
+			const rRun = findRunContainingIndexed(index, originRight);
+			if (lRun >= 0 && rRun >= 0) {
+				const lOff = originLeft[1] - index.effectiveRuns[lRun]!.id[1];
+				const rOff = originRight[1] - index.effectiveRuns[rRun]!.id[1];
+				if (lRun > rRun || (lRun === rRun && lOff >= rOff)) {
+					originLeft = immutableBasePred(originRight);
+				}
 			}
 		}
 	}
@@ -2288,6 +2265,16 @@ export function rebaseDisplacedRichTextOp(
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true);
 			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
+			// Drop collapsed marks when compacted base is empty and neither anchor survived as a live active item or explicit document boundary!
+			if (
+				baseLen === 0 &&
+				op.start.side !== "start" &&
+				op.end.side !== "end" &&
+				startAnchor.itemId === null &&
+				endAnchor.itemId === null
+			) {
+				return null;
+			}
 			if (
 				startAnchor.side === endAnchor.side &&
 				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
@@ -2313,6 +2300,15 @@ export function rebaseDisplacedRichTextOp(
 			const end = clampEnd(start, op.fallbackEnd);
 			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true);
 			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
+			if (
+				baseLen === 0 &&
+				op.start.side !== "start" &&
+				op.end.side !== "end" &&
+				startAnchor.itemId === null &&
+				endAnchor.itemId === null
+			) {
+				return null;
+			}
 			if (
 				startAnchor.side === endAnchor.side &&
 				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
