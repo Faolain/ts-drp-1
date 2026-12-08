@@ -1076,14 +1076,13 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			throw new TypeError("v3 zone authenticated projection state is invalid");
 		}
 		let roster;
-		if (capturedRosters.has(value.roster)) {
+		if (value.roster.length > 0 && capturedRosters.has(value.roster)) {
 			roster = value.roster;
 		} else if (
 			value.roster.length === 0 &&
 			(allowUninstalledRoster || (value.blockChunks.length === 0 && value.outcomes.length === 0))
 		) {
 			roster = Object.freeze([]);
-			capturedRosters.add(roster);
 			v3DeeplyImmutableAux.add(roster);
 		} else {
 			roster = rosterValue(value.roster);

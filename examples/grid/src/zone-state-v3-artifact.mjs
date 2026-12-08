@@ -1,7 +1,3 @@
-/* eslint @typescript-eslint/explicit-function-return-type: "off" -- Pure deterministic blueprint artifact module for v3-zone.v3. */
-// Chunked shared-state transition owner for Grid v3-zone.v3 under ecmascript-2024-sync-shared-state-v1.
-// Partitions sorted blocks into 1..16 block chunks (`CHUNK_MAX = 16`, split into 8 + 9 on overflow)
-// so each `placeBlock` touches only 1 chunk (~16 entries) and structurally shares all untouched chunks.
 const CHUNK_MAX = 16;
 const CHUNK_SPLIT = 8;
 const HEX_CHARS = "0123456789abcdef";
@@ -23,7 +19,6 @@ function isCanonicalBytes(value) {
 }
 function isCanonicalArray(value) {
 	if (value === null || typeof value !== "object" || isCanonicalBytes(value)) return false;
-	if (!Array.isArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
 		if (key !== "" + count) return false;
@@ -32,7 +27,7 @@ function isCanonicalArray(value) {
 	return count === value.length;
 }
 function exactKeys(value, keys) {
-	if (value === null || typeof value !== "object" || Array.isArray(value) || isCanonicalBytes(value)) return false;
+	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
 	let count = 0;
 	for (const key in value) {
 		if (!keys.includes(key)) return false;
@@ -56,19 +51,18 @@ function bytesToHex(bytes) {
 	let out = "";
 	for (let i = 0; i < bytes.length; i += 1) {
 		const b = bytes[i];
-		out += HEX_CHARS[(b >>> 4) & 0x0f] + HEX_CHARS[b & 0x0f];
+		out += HEX_CHARS[(b >>> 4) & 15] + HEX_CHARS[b & 15];
 	}
 	return out;
 }
 function isEvenHex(value, exactLength) {
 	if (typeof value !== "string") return false;
-	if (exactLength !== undefined && value.length !== exactLength) return false;
+	if (exactLength !== void 0 && value.length !== exactLength) return false;
 	if ((value.length & 1) !== 0) return false;
 	return /^[0-9a-f]*$/u.test(value);
 }
-
 function blockValue(value, operation) {
-	if (!exactKeys(value, operation ? ["action", "id", "kind", "x", "y"] : ["id", "kind", "x", "y"])) return undefined;
+	if (!exactKeys(value, operation ? ["action", "id", "kind", "x", "y"] : ["id", "kind", "x", "y"])) return void 0;
 	if (
 		(operation && value.action !== "placeBlock") ||
 		typeof value.id !== "string" ||
@@ -78,7 +72,7 @@ function blockValue(value, operation) {
 		!isSafeInteger(value.x) ||
 		!isSafeInteger(value.y)
 	)
-		return undefined;
+		return void 0;
 	return canonicalValue({
 		id: value.id,
 		kind: value.kind,
@@ -86,9 +80,8 @@ function blockValue(value, operation) {
 		y: normalizeZero(value.y),
 	});
 }
-
-function outcomePlainValue(value) {
-	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return undefined;
+function outcomeEntries(value) {
+	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return void 0;
 	const proof = value.proof;
 	if (
 		!exactKeys(proof, [
@@ -104,55 +97,77 @@ function outcomePlainValue(value) {
 		!isCanonicalArray(proof.approvals) ||
 		proof.approvals.length !== 2
 	)
-		return undefined;
-	const intentHex = isCanonicalBytes(proof.exactCanonicalIntentBytes)
-		? bytesToHex(proof.exactCanonicalIntentBytes)
-		: isEvenHex(proof.exactCanonicalIntentBytes)
-			? proof.exactCanonicalIntentBytes
-			: undefined;
-	const payloadHex = isCanonicalBytes(proof.exactCanonicalPayloadBytes)
-		? bytesToHex(proof.exactCanonicalPayloadBytes)
-		: isEvenHex(proof.exactCanonicalPayloadBytes)
-			? proof.exactCanonicalPayloadBytes
-			: undefined;
-	if (intentHex === undefined || payloadHex === undefined) return undefined;
-	const approvals = [];
+		return void 0;
+	const intentBytes = isCanonicalBytes(proof.exactCanonicalIntentBytes) ? proof.exactCanonicalIntentBytes.slice() : void 0;
+	const payloadBytes = isCanonicalBytes(proof.exactCanonicalPayloadBytes) ? proof.exactCanonicalPayloadBytes.slice() : void 0;
+	const intentHex =
+		intentBytes !== void 0
+			? bytesToHex(intentBytes)
+			: isEvenHex(proof.exactCanonicalIntentBytes)
+				? proof.exactCanonicalIntentBytes
+				: void 0;
+	const payloadHex =
+		payloadBytes !== void 0
+			? bytesToHex(payloadBytes)
+			: isEvenHex(proof.exactCanonicalPayloadBytes)
+				? proof.exactCanonicalPayloadBytes
+				: void 0;
+	if (intentHex === void 0 || payloadHex === void 0) return void 0;
+	const plainApprovals = [];
+	const byteApprovals = [];
+	let allBytes = intentBytes !== void 0 && payloadBytes !== void 0;
 	for (const approval of proof.approvals) {
 		if (
 			!exactKeys(approval, ["signature", "signer"]) ||
 			typeof approval.signer !== "string" ||
 			!/^[0-9a-f]{64}$/u.test(approval.signer)
 		)
-			return undefined;
-		const sigHex = isCanonicalBytes(approval.signature)
+			return void 0;
+		const sigBytes = isCanonicalBytes(approval.signature)
 			? approval.signature.length === 64
-				? bytesToHex(approval.signature)
-				: undefined
-			: isEvenHex(approval.signature, 128)
-				? approval.signature
-				: undefined;
-		if (sigHex === undefined) return undefined;
-		approvals.push(canonicalValue({ signer: approval.signer, signature: sigHex }));
+				? approval.signature.slice()
+				: void 0
+			: void 0;
+		const sigHex =
+			sigBytes !== void 0
+				? bytesToHex(sigBytes)
+				: isEvenHex(approval.signature, 128)
+					? approval.signature
+					: void 0;
+		if (sigHex === void 0) return void 0;
+		plainApprovals.push(canonicalValue({ signer: approval.signer, signature: sigHex }));
+		if (sigBytes !== void 0) {
+			byteApprovals.push(canonicalValue({ signer: approval.signer, signature: sigBytes }));
+		} else {
+			allBytes = false;
+		}
 	}
-	approvals.sort((left, right) => compareText(left.signer, right.signer));
-	if (approvals[0].signer === approvals[1].signer) return undefined;
-	return canonicalValue({
+	plainApprovals.sort((left, right) => compareText(left.signer, right.signer));
+	if (plainApprovals[0].signer === plainApprovals[1].signer) return void 0;
+	const stateOutcome = canonicalValue({
 		action: "commit-outcome-v1",
 		proof: canonicalValue({
 			action: "commit-outcome-v1",
-			approvals: canonicalValue(approvals),
+			approvals: canonicalValue(plainApprovals),
 			clientOperationId: proof.clientOperationId,
 			exactCanonicalIntentBytes: intentHex,
 			exactCanonicalPayloadBytes: payloadHex,
 		}),
 	});
+	if (!allBytes) return { stateOutcome, outputOutcome: stateOutcome };
+	byteApprovals.sort((left, right) => compareText(left.signer, right.signer));
+	const outputOutcome = canonicalValue({
+		action: "commit-outcome-v1",
+		proof: canonicalValue({
+			action: "commit-outcome-v1",
+			approvals: canonicalValue(byteApprovals),
+			clientOperationId: proof.clientOperationId,
+			exactCanonicalIntentBytes: intentBytes,
+			exactCanonicalPayloadBytes: payloadBytes,
+		}),
+	});
+	return { stateOutcome, outputOutcome };
 }
-
-/**
- * Binary search the chunk list for the chunk responsible for `id`.
- * Every chunk is non-empty and sorted ascending by `block.id`; chunks are strictly ascending.
- * Returns the largest index `i` with `chunks[i][0].id <= id`, or `0` if `id < chunks[0][0].id`.
- */
 function findTargetChunkIndex(chunks, id) {
 	let lo = 0;
 	let hi = chunks.length - 1;
@@ -169,19 +184,12 @@ function findTargetChunkIndex(chunks, id) {
 	}
 	return best;
 }
-
-/**
- * Insert or overwrite `block` in `chunks` with O(log C + CHUNK_MAX) work and structural sharing
- * across all untouched chunks. Returns the original `chunks` reference if the block is already
- * present with identical fields.
- */
 function upsertBlockChunked(chunks, block) {
 	if (chunks.length === 0) {
 		return canonicalValue([canonicalValue([block])]);
 	}
 	const chunkIdx = findTargetChunkIndex(chunks, block.id);
 	const chunk = chunks[chunkIdx];
-	// Binary search inside the 1..16-element sorted chunk.
 	let lo = 0;
 	let hi = chunk.length;
 	while (lo < hi) {
@@ -200,33 +208,30 @@ function upsertBlockChunked(chunks, block) {
 		nextChunks[chunkIdx] = canonicalValue(nextChunk);
 		return canonicalValue(nextChunks);
 	}
-	// Insert new block at position `lo`.
 	const nextLen = chunk.length + 1;
 	if (nextLen <= CHUNK_MAX) {
-		const nextChunk = new Array(nextLen);
-		for (let i = 0; i < lo; i += 1) nextChunk[i] = chunk[i];
-		nextChunk[lo] = block;
-		for (let i = lo; i < chunk.length; i += 1) nextChunk[i + 1] = chunk[i];
+		const nextChunk = [];
+		for (let i = 0; i < lo; i += 1) nextChunk.push(chunk[i]);
+		nextChunk.push(block);
+		for (let i = lo; i < chunk.length; i += 1) nextChunk.push(chunk[i]);
 		const nextChunks = chunks.slice();
 		nextChunks[chunkIdx] = canonicalValue(nextChunk);
 		return canonicalValue(nextChunks);
 	}
-	// Overflow (17 entries): split cleanly into [0..7] (8 entries) and [8..16] (9 entries).
-	const leftChunk = new Array(CHUNK_SPLIT);
-	const rightChunk = new Array(nextLen - CHUNK_SPLIT);
+	const leftChunk = [];
+	const rightChunk = [];
 	for (let i = 0; i < nextLen; i += 1) {
 		const item = i < lo ? chunk[i] : i === lo ? block : chunk[i - 1];
-		if (i < CHUNK_SPLIT) leftChunk[i] = item;
-		else rightChunk[i - CHUNK_SPLIT] = item;
+		if (i < CHUNK_SPLIT) leftChunk.push(item);
+		else rightChunk.push(item);
 	}
-	const nextChunks = new Array(chunks.length + 1);
-	for (let i = 0; i < chunkIdx; i += 1) nextChunks[i] = chunks[i];
-	nextChunks[chunkIdx] = canonicalValue(leftChunk);
-	nextChunks[chunkIdx + 1] = canonicalValue(rightChunk);
-	for (let i = chunkIdx + 1; i < chunks.length; i += 1) nextChunks[i + 1] = chunks[i];
+	const nextChunks = [];
+	for (let i = 0; i < chunkIdx; i += 1) nextChunks.push(chunks[i]);
+	nextChunks.push(canonicalValue(leftChunk));
+	nextChunks.push(canonicalValue(rightChunk));
+	for (let i = chunkIdx + 1; i < chunks.length; i += 1) nextChunks.push(chunks[i]);
 	return canonicalValue(nextChunks);
 }
-
 function flattenChunks(chunks) {
 	const out = [];
 	for (let c = 0; c < chunks.length; c += 1) {
@@ -235,7 +240,6 @@ function flattenChunks(chunks) {
 	}
 	return out;
 }
-
 function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 	if (
 		typeof creatorAuthor !== "string" ||
@@ -246,7 +250,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 		reject("v3 zone creator identity is invalid");
 	}
 	function rosterValue(value) {
-		if (!isCanonicalArray(value) || value.length === 0) return undefined;
+		if (!isCanonicalArray(value) || value.length === 0) return void 0;
 		const entries = [];
 		const authors = identitySet();
 		const peers = identitySet();
@@ -264,7 +268,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				peers.has(member.peerId) ||
 				orders.has(member.order)
 			)
-				return undefined;
+				return void 0;
 			authors.add(member.author);
 			peers.add(member.peerId);
 			orders.add(member.order);
@@ -273,18 +277,18 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 		entries.sort((left, right) => left.order - right.order);
 		return entries[0].order === 0 && entries[0].author === creatorAuthor && entries[0].peerId === creatorPeerId
 			? canonicalValue(entries)
-			: undefined;
+			: void 0;
 	}
 	function apply(state, operation, author) {
 		if (
 			!exactKeys(state, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
 			state.version !== 3 ||
-			!Array.isArray(state.blockChunks) ||
-			!Array.isArray(state.outcomes) ||
-			!Array.isArray(state.roster) ||
+			!isCanonicalArray(state.blockChunks) ||
+			!isCanonicalArray(state.outcomes) ||
+			!isCanonicalArray(state.roster) ||
 			operation === null ||
 			typeof operation !== "object" ||
-			Array.isArray(operation)
+			isCanonicalArray(operation)
 		)
 			reject("v3 zone projection state is invalid");
 		const action = operation.action;
@@ -293,7 +297,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 		}
 		if (action === "placeBlock") {
 			const block = blockValue(operation, true);
-			if (block === undefined) reject("v3 zone placeBlock operation is invalid");
+			if (block === void 0) reject("v3 zone placeBlock operation is invalid");
 			const nextChunks = upsertBlockChunked(state.blockChunks, block);
 			const nextState =
 				nextChunks === state.blockChunks
@@ -330,7 +334,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				)
 					reject("invalid application batch entry");
 				const block = blockValue(entry.operation, true);
-				if (block === undefined) reject("invalid application batch entry");
+				if (block === void 0) reject("invalid application batch entry");
 				prior = entry.logicalTime;
 				chunks = upsertBlockChunked(chunks, block);
 				output.push(entry.operation);
@@ -357,7 +361,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 			}
 			const roster = rosterValue(operation.roster.entries);
 			if (
-				roster === undefined ||
+				roster === void 0 ||
 				(state.roster.length !== 0 &&
 					(state.roster.length !== roster.length ||
 						state.roster.some(
@@ -381,9 +385,13 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 			});
 		}
 		if (action === "commit-outcome-v1") {
-			const outcome = outcomePlainValue(operation);
-			if (outcome === undefined) reject("v3 zone outcome proof is invalid");
-			if (state.outcomes.some((existing) => existing.proof.clientOperationId === outcome.proof.clientOperationId)) {
+			const parsed = outcomeEntries(operation);
+			if (parsed === void 0) reject("v3 zone outcome proof is invalid");
+			if (
+				state.outcomes.some(
+					(existing) => existing.proof.clientOperationId === parsed.stateOutcome.proof.clientOperationId
+				)
+			) {
 				reject("v3 zone outcome identity conflicts");
 			}
 			return canonicalValue({
@@ -392,10 +400,10 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 					creatorAuthor: state.creatorAuthor,
 					creatorPeerId: state.creatorPeerId,
 					blockChunks: state.blockChunks,
-					outcomes: canonicalValue([...state.outcomes, outcome]),
+					outcomes: canonicalValue([...state.outcomes, parsed.stateOutcome]),
 					roster: state.roster,
 				}),
-				output: outcome,
+				output: parsed.outputOutcome,
 			});
 		}
 		if (action === "migrationRecord") {
@@ -488,11 +496,11 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				const ids = identitySet();
 				const outcomes = [];
 				for (const candidate of transferred.outcomes) {
-					const outcome = outcomePlainValue(candidate);
-					if (outcome === undefined || ids.has(outcome.proof.clientOperationId))
+					const parsed = outcomeEntries(candidate);
+					if (parsed === void 0 || ids.has(parsed.stateOutcome.proof.clientOperationId))
 						reject("invalid inherited outcome identity");
-					ids.add(outcome.proof.clientOperationId);
-					outcomes.push(outcome);
+					ids.add(parsed.stateOutcome.proof.clientOperationId);
+					outcomes.push(parsed.stateOutcome);
 				}
 				return canonicalValue({
 					state: canonicalValue({
@@ -523,7 +531,6 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 	}
 	return { apply };
 }
-
 function applicationBatchReducer(input) {
 	return zoneReducerV3(input);
 }
@@ -545,7 +552,6 @@ function migrationRecordReducer(input) {
 function placeBlockReducer(input) {
 	return zoneReducerV3(input);
 }
-
 function zoneReducerV3(input) {
 	const state = input.state;
 	if (state === null || typeof state !== "object") reject("v3 zone projection state is invalid");
@@ -555,7 +561,6 @@ function zoneReducerV3(input) {
 		input.executionContext?.author
 	);
 }
-
 export const blueprint = {
 	exportSchemaVersion: 1,
 	artifactId: "v3-zone.v3",

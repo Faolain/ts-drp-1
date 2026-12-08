@@ -150,8 +150,12 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			}
 
 			const prevChunks = s3.blockChunks;
-			s2 = v2Kernel.apply(s2, op, CREATOR_AUTHOR).state;
-			s3 = v3Kernel.apply(s3, op, CREATOR_AUTHOR).state;
+			const r2 = v2Kernel.apply(s2, op, CREATOR_AUTHOR);
+			const r3 = v3Kernel.apply(s3, op, CREATOR_AUTHOR);
+			s2 = r2.state;
+			s3 = r3.state;
+			// Codex Pass-2 P2: output parity across all operations including commit-outcome-v1 Uint8Array fields
+			expect(r3.output).toEqual(r2.output);
 
 			// Verify structural sharing on single-block placeBlock when chunk count stays constant
 			if (op.action === "placeBlock" && prevChunks.length > 4 && prevChunks.length === s3.blockChunks.length) {
@@ -239,6 +243,105 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const secondBytes = encodeZoneStateV3Canonical(shallowState);
 		expect(secondBytes).toEqual(encodeCanonical(shallowState));
 		expect(secondBytes).not.toEqual(firstBytes);
+	});
+
+	it("rejects blocks with empty roster on captureState(state, false) even after captureState(state, true) (Codex Pass-2 P1)", () => {
+		const v3Kernel = createChunkedZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+		const unrostered = v3Kernel.apply(
+			v3Kernel.emptyState(),
+			{ action: "placeBlock", id: "cell:00:00", kind: "stone", x: 0, y: 0 },
+			CREATOR_AUTHOR
+		).state;
+		// Allowed when allowUninstalledRoster = true
+		expect(v3Kernel.captureState(unrostered, true)).toBe(unrostered);
+		// Must be rejected when allowUninstalledRoster = false (default)
+		expect(() => v3Kernel.captureState(unrostered, false)).toThrow(TypeError);
+		expect(() => v3Kernel.captureState(unrostered)).toThrow(TypeError);
+		// Even a freshly reconstructed object reusing unrostered.roster must be rejected
+		expect(() =>
+			v3Kernel.captureState(
+				{
+					version: 3,
+					creatorAuthor: CREATOR_AUTHOR,
+					creatorPeerId: CREATOR_PEER,
+					blockChunks: unrostered.blockChunks,
+					outcomes: unrostered.outcomes,
+					roster: unrostered.roster,
+				},
+				false
+			)
+		).toThrow(TypeError);
+	});
+
+	it("builds v3-zone.v3 cleanly through the deterministic blueprint toolchain and executes on the shared-state runtime (Codex Pass-2 P2)", async () => {
+		const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const { join, resolve } = await import("node:path");
+		const { buildBlueprint } = await import("../packages/blueprint-toolchain/src/index.js");
+		const { prepareBlueprintAdmission, prepareBlueprintRuntime } = await import("@ts-drp/protocol-v3");
+		const { applyPreparedBlueprintOperationShared } = await import("@ts-drp/protocol-v3/blueprint-application");
+
+		const artifactPath = resolve(import.meta.dirname, "../examples/grid/src/zone-state-v3-artifact.mjs");
+		const artifactText = readFileSync(artifactPath, "utf8");
+		// Zero comments in artifact output (blueprint-toolchain deterministic lint contract)
+		expect(artifactText).not.toMatch(/\/\*|\/\//u);
+		const exportMarker = "\nexport const blueprint =";
+		const markerIndex = artifactText.indexOf(exportMarker);
+		expect(markerIndex).toBeGreaterThan(0);
+		const authoringSource = `${artifactText.slice(0, markerIndex)}\n`;
+
+		const v2Manifest = JSON.parse(
+			readFileSync(resolve(import.meta.dirname, "../examples/grid/blueprint/blueprint.json"), "utf8")
+		) as Record<string, unknown>;
+		const v3Manifest = {
+			...v2Manifest,
+			artifactId: "v3-zone.v3",
+			runtimeProfile: "ecmascript-2024-sync-shared-state-v1",
+			conformance: {
+				...(v2Manifest.conformance as Record<string, unknown>),
+				corpusVersion: "v3-zone-chunked-shared-v3",
+				initialState: {
+					version: 3,
+					creatorAuthor: "1111111111111111111111111111111111111111111111111111111111111111",
+					creatorPeerId: "peer:creator",
+					blockChunks: [],
+					outcomes: [],
+					roster: [],
+				},
+			},
+		};
+		const dir = mkdtempSync(join(tmpdir(), "v3-zone-v3-toolchain-"));
+		const srcDir = join(dir, "src");
+		const outDir = join(dir, "out");
+		try {
+			const { mkdirSync } = await import("node:fs");
+			mkdirSync(srcDir);
+			writeFileSync(join(srcDir, "blueprint.json"), JSON.stringify(v3Manifest, null, 2));
+			writeFileSync(join(srcDir, "blueprint.ts"), authoringSource);
+			const built = await buildBlueprint(srcDir, outDir);
+			const pkgBytes = readFileSync(join(outDir, "package.bin"));
+			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
+			const runtime = await prepareBlueprintRuntime({
+				preparedBlueprintAdmission: prepareBlueprintAdmission({
+					canonicalBlueprintPackageBytes: pkgBytes,
+					expectedBlueprintDigest: built.blueprintDigest,
+				}),
+				canonicalBlueprintPackageBytes: pkgBytes,
+				expectedBlueprintDigest: built.blueprintDigest,
+				exactArtifactBytes: artBytes,
+			});
+			const res = applyPreparedBlueprintOperationShared({
+				author: CREATOR_AUTHOR,
+				operation: { action: "placeBlock", id: "cell:01:02", kind: "gold", x: 1, y: 2 },
+				preparedBlueprintRuntime: runtime,
+				state: emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER),
+			});
+			expect(materializeZoneBlocks(res.state as ZoneStateV3)).toEqual([
+				{ id: "cell:01:02", kind: "gold", x: 1, y: 2 },
+			]);
+		} finally {
+			rmSync(dir, { force: true, recursive: true });
+		}
 	});
 });
 
@@ -595,6 +698,54 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		} finally {
 			adapter.closeAll();
 		}
+
+		// Codex Pass-2 P2: createV3RoomEphemeralManager must preserve wireVersion across bind/rebind
+		const { createV3RoomEphemeralManager } = await import("../examples/v3-room/src/ephemeral.js");
+		const observedOptions: unknown[] = [];
+		const manager = createV3RoomEphemeralManager({
+			options: {
+				maxMessageBytes: 512,
+				maxSequencedKeys: 8,
+				maxSequencedSenders: 8,
+				wireVersion: 4,
+			},
+		});
+		const fakeChannel = {
+			authorizedPeers: () => [],
+			close: () => undefined,
+			publish: () => Promise.resolve(true),
+			publishTo: () => Promise.resolve(true),
+			resetReliable: () => Promise.resolve(),
+			restartUnreliable: () => Promise.resolve(),
+			stats: () => ({
+				authorityMismatch: 0,
+				delivered: 0,
+				dropped: 0,
+				localSequencedKeys: 0,
+				malformed: 0,
+				overLimit: 0,
+				published: 0,
+				rateLimited: 0,
+				received: 0,
+				remoteSequencedKeys: 0,
+				sequencedKeys: 0,
+				sequencedSenders: 0,
+				stale: 0,
+				subscriberFailures: 0,
+				unauthorized: 0,
+				writerBuckets: 0,
+			}),
+			subscribe: () => () => undefined,
+		};
+		manager.bindRoom({
+			openEphemeral: (opts) => {
+				observedOptions.push(opts);
+				return fakeChannel;
+			},
+		});
+		expect(observedOptions).toHaveLength(1);
+		expect((observedOptions[0] as { wireVersion?: number }).wireVersion).toBe(4);
+		manager.close();
 	});
 });
 
