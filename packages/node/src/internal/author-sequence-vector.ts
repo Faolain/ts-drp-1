@@ -761,13 +761,19 @@ export function diffAuthorSequenceVector(
 	}
 
 	// Cross-peer equivocation / digest-divergence detection: when both peers cover identical
-	// `(author, seq)` sets (`missing.length === 0 && !remoteAhead`) and the remote SV carries
-	// `coveredDigestFingerprint`, verify exact digest-set parity; any mismatch triggers exact fallback.
-	if (
-		missing.length === 0 &&
-		!remoteAhead &&
-		input.remoteSv.coveredDigestFingerprint !== undefined
-	) {
+	// non-empty `(author, seq)` sets (`missing.length === 0 && !remoteAhead && seenDigests.size > 0`),
+	// require exact 64-bit `coveredDigestFingerprint` parity. Missing or mismatched fingerprint
+	// triggers exact fallback so cross-peer equivocation can never remain silently hidden.
+	if (missing.length === 0 && !remoteAhead && seenDigests.size > 0) {
+		if (input.remoteSv.coveredDigestFingerprint === undefined) {
+			return Object.freeze({
+				mode: "fallback-exact" as const,
+				reason: "equivocation-detected" as const,
+				missingVertices: Object.freeze([] as const),
+				batches: Object.freeze([] as const),
+				remoteAhead: true,
+			});
+		}
 		const localFp = computeCoveredDigestFingerprint(seenDigests);
 		if (!sameBytes(localFp, input.remoteSv.coveredDigestFingerprint)) {
 			return Object.freeze({

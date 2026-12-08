@@ -664,6 +664,20 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		});
 		expect(matchingDiff).toMatchObject({ mode: "delta", remoteAhead: false });
 
+		// Missing fingerprint on identical non-empty sequence coverage also triggers exact fallback!
+		const noFpEqualSv = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
+		});
+		const missingFpEquiv = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: honestVerts,
+			remoteSv: noFpEqualSv,
+		});
+		expect(missingFpEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+
 		// Conflicting digest at seq 1 -> fingerprint mismatch triggers exact fallback!
 		const conflictingRemoteSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,

@@ -2091,7 +2091,12 @@ export class NodeRoomNetworkAdapter {
 				triggerExactFallback();
 				return;
 			}
+			const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
 			if (diff.batches.length > 0 && registration.svJobs.size < MAX_SV_V2_INFLIGHT_JOBS) {
+				// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
+				// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
+				const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
+				if (shouldReserveAskBack) registration.askBacks.add(sender);
 				const job = Promise.resolve()
 					.then(async () => {
 						for (const batch of diff.batches) {
@@ -2106,14 +2111,17 @@ export class NodeRoomNetworkAdapter {
 								signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 							});
 						}
+						if (shouldReserveAskBack && !registration.closed) {
+							await this.#sendAskBackSvNow(registration, sender);
+						}
 					})
 					.catch(() => undefined)
 					.finally(() => {
+						if (shouldReserveAskBack) registration.askBacks.delete(sender);
 						registration.svJobs.delete(job);
 					});
 				registration.svJobs.add(job);
-			}
-			if (sv.kind === "ask" && diff.remoteAhead) {
+			} else if (needsAskBack) {
 				this.#askBackSv(registration, sender);
 			}
 		};
@@ -2122,6 +2130,29 @@ export class NodeRoomNetworkAdapter {
 			void settledRetained(registration).then(() => {
 				if (!registration.closed) answer();
 			});
+	}
+
+	async #sendAskBackSvNow(registration: RoomRegistration, peerId: string): Promise<void> {
+		const replySv = readRoomAuthorSv(registration, "reply");
+		let data: Uint8Array;
+		if (replySv === undefined) {
+			data = historyRequestData(undefined, "reply");
+		} else {
+			try {
+				data = encodeAuthorSequenceVector(replySv);
+			} catch {
+				data = historyRequestData(undefined, "reply");
+			}
+		}
+		const wireMessage = Message.create({
+			data,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		await this.#networkNode.sendMessage(peerId, wireMessage, {
+			signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+		});
 	}
 
 	#askBackExactFallback(registration: RoomRegistration, peerId: string): void {
