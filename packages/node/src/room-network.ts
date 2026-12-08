@@ -2159,38 +2159,45 @@ export class NodeRoomNetworkAdapter {
 	}
 
 	#askBackSv(registration: RoomRegistration, peerId: string): void {
-		try {
-			if (
-				registration.closed ||
-				registration.svSync === undefined ||
-				registration.askBacks.has(peerId) ||
-				registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
-			)
-				return;
-			const replySv = readRoomAuthorSv(registration, "reply");
-			if (replySv === undefined) return;
-			const wireMessage = Message.create({
-				data: encodeAuthorSequenceVector(replySv),
-				objectId: registration.controlId,
-				sender: this.#networkNode.peerId,
-				type: MessageType.MESSAGE_TYPE_CUSTOM,
-			});
-			registration.askBacks.add(peerId);
-			const job = Promise.resolve()
-				.then(() =>
-					this.#networkNode.sendMessage(peerId, wireMessage, {
-						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-					})
-				)
-				.catch(() => undefined)
-				.finally(() => {
-					registration.askBacks.delete(peerId);
-					registration.svJobs.delete(job);
-				});
-			registration.svJobs.add(job);
-		} catch {
-			// Advisory: next sync cycle retries cleanly.
+		if (
+			registration.closed ||
+			registration.svSync === undefined ||
+			registration.askBacks.has(peerId) ||
+			registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
+		)
+			return;
+		const replySv = readRoomAuthorSv(registration, "reply");
+		if (replySv === undefined) {
+			// Requester suppressed its blind push; fall back to exact ask-back when reply SV is unavailable.
+			this.#askBackExactFallback(registration, peerId);
+			return;
 		}
+		let encoded: Uint8Array;
+		try {
+			encoded = encodeAuthorSequenceVector(replySv);
+		} catch {
+			this.#askBackExactFallback(registration, peerId);
+			return;
+		}
+		const wireMessage = Message.create({
+			data: encoded,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		registration.askBacks.add(peerId);
+		const job = Promise.resolve()
+			.then(() =>
+				this.#networkNode.sendMessage(peerId, wireMessage, {
+					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+				})
+			)
+			.catch(() => undefined)
+			.finally(() => {
+				registration.askBacks.delete(peerId);
+				registration.svJobs.delete(job);
+			});
+		registration.svJobs.add(job);
 	}
 
 	#handleSvV2DeltaBatch(registration: RoomRegistration, message: Message): void {

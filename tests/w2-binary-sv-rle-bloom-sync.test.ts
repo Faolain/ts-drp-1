@@ -502,10 +502,10 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		}
 		// 2. Trailing garbage byte
 		expect(decodeAuthorSequenceVector(concatBytes(validBytes, Uint8Array.of(0)))).toBeNull();
-		// 3. Reserved flag bit set
-		const badFlags = validBytes.slice();
-		badFlags[AUTHOR_SV_V2_PREFIX.byteLength] = (badFlags[AUTHOR_SV_V2_PREFIX.byteLength] ?? 0) | 0x80;
-		expect(decodeAuthorSequenceVector(badFlags)).toBeNull();
+		// 3. Truncated flag (0x80) round-trips cleanly and invalid version nibbles are rejected
+		const truncatedFlagged = validBytes.slice();
+		truncatedFlagged[AUTHOR_SV_V2_PREFIX.byteLength] = (truncatedFlagged[AUTHOR_SV_V2_PREFIX.byteLength] ?? 0) | 0x80;
+		expect(decodeAuthorSequenceVector(truncatedFlagged)?.truncated).toBe(true);
 		// 4. Wrong version
 		const badVersion = validBytes.slice();
 		badVersion[AUTHOR_SV_V2_PREFIX.byteLength] = 0x03;
@@ -768,5 +768,94 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		await resp.port.close();
 		await req.port.close();
+
+		// 4. Truncated SV (gap budget exhausted) MUST signal remoteAhead=true so responder asks back
+		// for holdings above the clamped highSeq!
+		const fragmentedRemote = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
+			maxGapRanges: 1, // only [1,1) fits; seq 4 & 6 are clamped away -> truncated=true!
+		});
+		expect(fragmentedRemote.truncated).toBe(true);
+		const decodedFrag = decodeAuthorSequenceVector(encodeAuthorSequenceVector(fragmentedRemote));
+		expect(decodedFrag?.truncated).toBe(true);
+		// Responder already holds [0, 1, 2] (covers everything up to clamped highSeq=3), yet lacks 4 & 6:
+		const fragDiff = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: honestVerts,
+			remoteSv: decodedFrag!,
+		});
+		expect(fragDiff.mode).toBe("delta");
+		expect(fragDiff.remoteAhead).toBe(true);
+
+		// 5. #askBackSv fallback: when remoteAhead=true but responder's reply SV returns undefined,
+		// responder falls back to exact v1 ask-back so requester-only ops are still published!
+		const roomId2 = "peer-resp2:00112233445566778899aabbccddeeff";
+		const peers2 = ["peer-resp2", "peer-req2"];
+		const adapters2 = new Map<string, NodeRoomNetworkAdapter>();
+		let req2PublishedToResp2 = 0;
+		const wirePeer2 = (peerId: string) => {
+			const net = fakeNetwork(peerId, false);
+			Object.assign(net, {
+				getAllPeers: () => peers2.filter((p) => p !== peerId),
+				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
+				sendMessage: async (to: string, message: Message) => {
+					const target = adapters2.get(to);
+					if (target !== undefined) {
+						target.route(
+							Message.create({
+								data: message.data.slice(),
+								objectId: message.objectId,
+								sender: peerId,
+								type: message.type,
+							})
+						);
+					}
+				},
+			});
+			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
+			adapters2.set(peerId, adapter);
+			const port = adapter.open(
+				roomId2,
+				"peer-resp2",
+				() => Promise.resolve(),
+				() => undefined
+			);
+			return { adapter, port };
+		};
+		const resp2 = wirePeer2("peer-resp2");
+		const req2 = wirePeer2("peer-req2");
+		req2.port.setRetainedPublisher(async (target) => {
+			if (target === "peer-resp2") req2PublishedToResp2++;
+		});
+		resp2.port.setAuthorSequenceVectorSync?.({
+			// Responder cannot produce a reply SV -> must fall back to exact v1 ask-back!
+			read: () => undefined,
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchor,
+					localAuthors: authors,
+					localVertices: [],
+					remoteSv,
+				}),
+		});
+		req2.port.setAuthorSequenceVectorSync?.({
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					epochAnchorDigest: anchor,
+					authors,
+					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					kind,
+				}),
+			diff: () => ({ mode: "delta", missingVertices: [], batches: [], remoteAhead: false }),
+		});
+		req2.port.requestMissingRetainedHistory();
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(req2PublishedToResp2).toBe(1);
+
+		await resp2.port.close();
+		await req2.port.close();
 	});
 });

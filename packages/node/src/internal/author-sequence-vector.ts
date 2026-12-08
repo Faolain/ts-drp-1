@@ -30,7 +30,7 @@ export const AUTHOR_SV_V2_MAX_BATCH_BYTES = 262_144;
 const SV_FLAG_REPLY = 0x10;
 const SV_FLAG_HAS_GAPS = 0x20;
 const SV_FLAG_HAS_FINGERPRINT = 0x40;
-const SV_RESERVED_MASK = 0x80;
+const SV_FLAG_TRUNCATED = 0x80;
 
 const DELTA_FLAG_HAS_MORE = 0x10;
 const DELTA_RESERVED_MASK = 0xe0;
@@ -60,6 +60,11 @@ export interface AuthorSequenceVector {
 	 * automatic exact-digest fallback to surface cross-peer equivocation/divergence.
 	 */
 	readonly coveredDigestFingerprint?: Uint8Array | undefined;
+	/**
+	 * True when gap-range budget clamping omitted additional holdings above `highSeqs`,
+	 * signaling responders to always ask back so bidirectional convergence is preserved.
+	 */
+	readonly truncated?: boolean | undefined;
 }
 
 /** Local retained vertex metadata used purely for advisory SV v2 delta filtering. */
@@ -237,6 +242,7 @@ export function buildAuthorSequenceVector(
 
 	const rawHighSeqs = new Array<number>(input.authors.length).fill(0);
 	const gaps: AuthorSequenceGapRange[] = [];
+	let anyClamped = false;
 
 	for (let authorIndex = 0; authorIndex < input.authors.length; authorIndex++) {
 		const author = input.authors[authorIndex] as string;
@@ -268,9 +274,11 @@ export function buildAuthorSequenceVector(
 						})
 					);
 				} else {
-					// Conservatively clamp highSeq to `expected` so every missing sequence >= expected is offered.
+					// Conservatively clamp highSeq to `expected` so every missing sequence >= expected is offered,
+					// and mark the vector truncated so responders still ask back for holdings above `expected`.
 					highSeq = expected;
 					clamped = true;
+					anyClamped = true;
 					break;
 				}
 			}
@@ -289,7 +297,9 @@ export function buildAuthorSequenceVector(
 
 	const highSeqs = trimTrailingZeros(rawHighSeqs);
 	const coveredDigestFingerprint =
-		input.coveredDigests !== undefined ? computeCoveredDigestFingerprint(input.coveredDigests) : undefined;
+		!anyClamped && input.coveredDigests !== undefined
+			? computeCoveredDigestFingerprint(input.coveredDigests)
+			: undefined;
 	return Object.freeze({
 		version: AUTHOR_SV_V2_VERSION,
 		kind,
@@ -297,6 +307,7 @@ export function buildAuthorSequenceVector(
 		highSeqs: Object.freeze(highSeqs),
 		gaps: Object.freeze(gaps),
 		...(coveredDigestFingerprint === undefined ? {} : { coveredDigestFingerprint }),
+		...(anyClamped ? { truncated: true } : {}),
 	});
 }
 
@@ -365,7 +376,8 @@ export function encodeAuthorSequenceVector(sv: AuthorSequenceVector): Uint8Array
 		AUTHOR_SV_V2_VERSION |
 		(sv.kind === "reply" ? SV_FLAG_REPLY : 0) |
 		(sv.gaps.length > 0 ? SV_FLAG_HAS_GAPS : 0) |
-		(hasFingerprint ? SV_FLAG_HAS_FINGERPRINT : 0);
+		(hasFingerprint ? SV_FLAG_HAS_FINGERPRINT : 0) |
+		(sv.truncated === true ? SV_FLAG_TRUNCATED : 0);
 
 	const body: number[] = [];
 	pushVarUint(body, sv.highSeqs.length);
@@ -411,11 +423,11 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 
 	const flags = data[AUTHOR_SV_V2_PREFIX.byteLength] as number;
 	if ((flags & 0x0f) !== AUTHOR_SV_V2_VERSION) return null;
-	if ((flags & SV_RESERVED_MASK) !== 0) return null;
 
 	const kind: AuthorSequenceVectorKind = (flags & SV_FLAG_REPLY) !== 0 ? "reply" : "ask";
 	const hasGaps = (flags & SV_FLAG_HAS_GAPS) !== 0;
 	const hasFingerprint = (flags & SV_FLAG_HAS_FINGERPRINT) !== 0;
+	const truncated = (flags & SV_FLAG_TRUNCATED) !== 0;
 
 	const anchorStart = AUTHOR_SV_V2_PREFIX.byteLength + 1;
 	const epochAnchorDigest = bytesToHex(data.subarray(anchorStart, anchorStart + 32));
@@ -497,6 +509,7 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 		highSeqs: Object.freeze(highSeqs),
 		gaps: Object.freeze(gaps),
 		...(coveredDigestFingerprint === undefined ? {} : { coveredDigestFingerprint }),
+		...(truncated ? { truncated: true } : {}),
 	});
 }
 
@@ -718,12 +731,12 @@ export function diffAuthorSequenceVector(
 		}
 	}
 
-	// Determine exact set containment: remote is ahead iff remote covers at least one
-	// `(authorIndex, seq)` not present in `localHeld`. Because `remoteCoveredSet` has exact
-	// cardinality `remoteHigh - gapCount`, `remoteCoveredSet ⊆ localHeld` iff
-	// `|localHeld ∩ remoteCoveredSet| === remoteHigh - gapCount` (O(|localHeld| · log |gaps|), DoS-safe).
-	let remoteAhead = false;
-	for (let authorIndex = 0; authorIndex < input.remoteSv.highSeqs.length; authorIndex++) {
+	// Determine exact set containment: remote is ahead iff remote truncated holdings above its
+	// clamped highSeq OR remote covers at least one `(authorIndex, seq)` not present in `localHeld`.
+	// Because `remoteCoveredSet` has exact cardinality `remoteHigh - gapCount`, `remoteCoveredSet ⊆ localHeld`
+	// iff `|localHeld ∩ remoteCoveredSet| === remoteHigh - gapCount` (O(|localHeld| · log |gaps|), DoS-safe).
+	let remoteAhead = input.remoteSv.truncated === true;
+	for (let authorIndex = 0; !remoteAhead && authorIndex < input.remoteSv.highSeqs.length; authorIndex++) {
 		const remoteHigh = input.remoteSv.highSeqs[authorIndex] as number;
 		if (remoteHigh === 0) continue;
 		const authorGaps = gapsByAuthor.get(authorIndex);
