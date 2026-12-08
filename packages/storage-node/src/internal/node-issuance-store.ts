@@ -3602,7 +3602,11 @@ class NodeIssuanceImplementation {
 				this.#schedulePendingPublishedFlush();
 				return;
 			}
-			void this.flushPendingPublishedMarks().catch(() => undefined);
+			void this.flushPendingPublishedMarks().catch(() => {
+				if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+					this.#schedulePendingPublishedFlush();
+				}
+			});
 		}, 50);
 		if (typeof (timer as { unref?: () => void }).unref === "function") {
 			(timer as { unref: () => void }).unref();
@@ -3728,24 +3732,27 @@ class NodeIssuanceImplementation {
 			this.#clearPendingPublishedTimer();
 			if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 			const run = (async (): Promise<void> => {
-				const entries = Array.from(this.#pendingPublishedMarks.entries());
-				if (entries.length === 0) return;
-				const marks = entries.map(([, mark]) => mark);
-				for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
 				let releaseLock: (() => void) | undefined;
 				let began = false;
+				let entries: Array<
+					readonly [
+						string,
+						Readonly<{ readonly scope: DurableIssueScope; readonly authorSequence: number; readonly digest: Uint8Array }>,
+					]
+				> = [];
 				try {
 					const contended = this.#writerFree("buffered publication flush failed");
 					if (contended !== undefined) await contended;
+					if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 					if (this.#roomMode) {
 						releaseLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
 					}
-					if (this.#closed || this.#poison !== undefined) {
-						for (const [key, mark] of entries) {
-							if (!this.#pendingPublishedMarks.has(key)) this.#pendingPublishedMarks.set(key, mark);
-						}
-						return;
-					}
+					if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+					// Drain buffered marks ONLY after acquiring the write lock so sync fences and close()
+					// never observe an artificially empty map while an async flush is waiting for the lock.
+					entries = Array.from(this.#pendingPublishedMarks.entries());
+					const marks = entries.map(([, mark]) => mark);
+					for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
 					beginWriteTransaction(this.#database);
 					began = true;
 					verifyAuthority(this.#database);
@@ -3778,6 +3785,52 @@ class NodeIssuanceImplementation {
 				if (this.#pendingPublishedFlushInFlight === run) this.#pendingPublishedFlushInFlight = undefined;
 			}
 			if (this.#pendingPublishedMarks.size === 0 || this.#closed || this.#poison !== undefined) return;
+		}
+	}
+
+	checkSettlementReplacementReserve(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+			readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+		}>
+	): void {
+		this.#assertAvailable();
+		const captured = captureIssuanceNativeSignInput({
+			scope: input.scope,
+			exactCanonicalUnsignedVertexBytes: input.exactCanonicalUnsignedVertexBytes,
+		});
+		const alreadyInTx = (this.#database as { isTransaction?: boolean }).isTransaction === true;
+		let began = false;
+		try {
+			if (!alreadyInTx) {
+				this.#database.exec("BEGIN");
+				began = true;
+			}
+			const rows = retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS);
+			issuanceSettlementReplacementReserveCharge(
+				rows,
+				captured.scope,
+				{
+					authorSequence: captured.sequence,
+					canonicalPreimageBytes: captured.bytes,
+					digest: captured.digest,
+				},
+				input.reserve
+			);
+			if (began) {
+				this.#database.exec("COMMIT");
+				began = false;
+			}
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					/* preserve primary capacity refusal */
+				}
+			}
+			throw error;
 		}
 	}
 
@@ -3972,6 +4025,7 @@ class NodeIssuanceImplementation {
 	close(): Promise<void> {
 		if (this.#closePromise !== undefined) return this.#closePromise;
 		this.#clearPendingPublishedTimer();
+		const inFlightFlush = this.#pendingPublishedFlushInFlight;
 		if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
 			try {
 				this.flushPendingPublishedMarksSync();
@@ -3992,23 +4046,32 @@ class NodeIssuanceImplementation {
 		dropConnectionSummary(this.#database);
 		dropConnectionSummary(this.#idleIssueWriter?.database);
 		this.#readReservations.revoke();
-		try {
-			this.#database.close();
-		} catch {
-			// Close is an idempotent, non-rejecting capability operation.
-		}
-		try {
-			this.#idleIssueWriter?.database.close();
-		} catch {
-			// Parked connections hold no transaction; close stays non-rejecting.
-		}
-		this.#idleIssueWriter = undefined;
+		const finalizeClose = (): void => {
+			try {
+				this.#database.close();
+			} catch {
+				// Close is an idempotent, non-rejecting capability operation.
+			}
+			try {
+				this.#idleIssueWriter?.database.close();
+			} catch {
+				// Parked connections hold no transaction; close stays non-rejecting.
+			}
+			this.#idleIssueWriter = undefined;
+		};
 		const releases = Array.from(this.#signReleases);
 		const readJoined = this.session || this.#censusLease === undefined
 			? this.#readReservations.close()
 			: this.#censusLease.release().then(() => this.#readReservations.close());
+		if (inFlightFlush === undefined) {
+			finalizeClose();
+		}
 		// Revoke admission now; exclusion outlives already-entered crypto.
-		this.#closePromise = Promise.allSettled(this.#signOperations).then(async () => {
+		this.#closePromise = Promise.allSettled([
+			...(inFlightFlush === undefined ? [] : [inFlightFlush]),
+			...this.#signOperations,
+		]).then(async () => {
+			if (inFlightFlush !== undefined) finalizeClose();
 			const joined = await Promise.allSettled([readJoined, ...releases.map((release) => release())]);
 			const failures = joined
 				.filter((r): r is PromiseRejectedResult => r.status === "rejected")
@@ -7416,6 +7479,9 @@ export function createNodeDurableIssuanceStoreImplementation(
 				flushPendingPublishedMarksSync: () => implementation.flushPendingPublishedMarksSync(),
 				hasPendingPublishedMarks: () => implementation.hasPendingPublishedMarks(),
 				pauseIdlePublishedFlush: () => implementation.pauseIdlePublishedFlush(),
+				checkSettlementReplacementReserve: (
+					input: Parameters<NodeIssuanceImplementation["checkSettlementReplacementReserve"]>[0]
+				) => implementation.checkSettlementReplacementReserve(input),
 			});
 			implementation.bindCoordinatorParticipant(store, participant);
 			registerNodeRoomIssuanceParticipant(store, participant);

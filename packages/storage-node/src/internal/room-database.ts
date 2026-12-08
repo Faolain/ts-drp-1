@@ -543,7 +543,47 @@ function openOwnerLockDatabase(lockFile: string): DatabaseSync {
 	}
 }
 
+const MAX_IDLE_OWNER_LOCK_CONNECTIONS = 32;
 const idleOwnerLockConnections = new Map<string, Readonly<{ database: DatabaseSync; dev: number; ino: number }>>();
+const activeRoomParticipantCounts = new Map<string, number>();
+
+function hasActiveRoomParticipants(roomFilename: string): boolean {
+	return (activeRoomParticipantCounts.get(resolve(roomFilename)) ?? 0) > 0;
+}
+
+function retainActiveRoomParticipant(roomFilename: string): void {
+	const key = resolve(roomFilename);
+	activeRoomParticipantCounts.set(key, (activeRoomParticipantCounts.get(key) ?? 0) + 1);
+}
+
+function releaseActiveRoomParticipant(roomFilename: string): void {
+	const key = resolve(roomFilename);
+	const next = (activeRoomParticipantCounts.get(key) ?? 0) - 1;
+	if (next <= 0) activeRoomParticipantCounts.delete(key);
+	else activeRoomParticipantCounts.set(key, next);
+}
+
+function parkIdleOwnerLockConnection(
+	lockFile: string,
+	roomFilename: string,
+	entry: Readonly<{ database: DatabaseSync; dev: number; ino: number }>
+): boolean {
+	if (!hasActiveRoomParticipants(roomFilename) || idleOwnerLockConnections.has(lockFile)) {
+		return false;
+	}
+	while (idleOwnerLockConnections.size >= MAX_IDLE_OWNER_LOCK_CONNECTIONS) {
+		const oldest = idleOwnerLockConnections.entries().next();
+		if (oldest.done) break;
+		idleOwnerLockConnections.delete(oldest.value[0]);
+		try {
+			oldest.value[1].database.close();
+		} catch {
+			/* ignore eviction close failure */
+		}
+	}
+	idleOwnerLockConnections.set(lockFile, entry);
+	return true;
+}
 
 function takeIdleOwnerLockDatabase(lockFile: string): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
 	const idle = idleOwnerLockConnections.get(lockFile);
@@ -606,7 +646,7 @@ export function closeNodeRoomPooledConnections(roomFilename: string): void {
  * Reuses one `(dev, ino)`-verified idle lock connection per lock file to avoid repeated
  * file open/close churn on steady-state writes. Returns an idempotent synchronous release callback.
  */
-function acquireNativeOwnerLockSync(lockFile: string): () => void {
+function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string): () => void {
 	const releaseGate = holdNativeWriter(lockFile);
 	const reused = takeIdleOwnerLockDatabase(lockFile);
 	let db: DatabaseSync;
@@ -647,8 +687,12 @@ function acquireNativeOwnerLockSync(lockFile: string): () => void {
 					failures.push(cause);
 				}
 			}
-			if (failures.length === 0 && identity !== undefined && !idleOwnerLockConnections.has(lockFile)) {
-				idleOwnerLockConnections.set(lockFile, Object.freeze({ database: db, dev: identity.dev, ino: identity.ino }));
+			if (
+				failures.length === 0 &&
+				identity !== undefined &&
+				parkIdleOwnerLockConnection(lockFile, roomFilename, Object.freeze({ database: db, dev: identity.dev, ino: identity.ino }))
+			) {
+				// Parked for reuse while room participants are active.
 			} else {
 				try {
 					db.close();
@@ -682,7 +726,7 @@ function acquireNativeOwnerLockSync(lockFile: string): () => void {
  * (for synchronous `transact()` callers such as `SqliteSigningDatabase`).
  */
 export function acquireNodeRoomOwnerWriteLockSync(roomFilename: string, owner: NodeRoomLockOwner): () => void {
-	return acquireNativeOwnerLockSync(ownerLockFilename(roomFilename, owner));
+	return acquireNativeOwnerLockSync(ownerLockFilename(roomFilename, owner), roomFilename);
 }
 
 /**
@@ -701,7 +745,7 @@ export async function acquireNodeRoomOwnerWriteLock(
 		const free = await awaitNativeWriterFree(lockFile, remaining);
 		if (!free) throw nativeWriterBusyError();
 	}
-	return acquireNativeOwnerLockSync(lockFile);
+	return acquireNativeOwnerLockSync(lockFile, roomFilename);
 }
 
 /**
@@ -1254,6 +1298,11 @@ export interface NodeRoomIssuanceCoordinatorParticipant {
 	flushPendingPublishedMarksSync(): void;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
+	checkSettlementReplacementReserve(input: Readonly<{
+		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
+		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+		readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+	}>): void;
 }
 
 export interface NodeRoomJournalCoordinatorParticipant {
@@ -1303,6 +1352,11 @@ export interface NodeRoomSingleCommitCoordinator {
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
+	checkSettlementReplacementReserve(input: Readonly<{
+		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
+		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+		readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+	}>): void;
 }
 
 interface GlobalNodeRoomCoordinatorRegistry {
@@ -1581,6 +1635,35 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 							identity = undefined;
 						}
 					}
+					// Phase 0: Verify strict 1:1 issuance <-> journal correspondence BEFORE opening a write tx!
+					if (
+						input.issuance.scope.objectId !== input.journal.scope.objectId ||
+						input.issuance.commits.length === 0 ||
+						input.issuance.commits.length !== input.journal.rows.length
+					) {
+						throw new TypeError("single-commit issuance and journal batches do not correspond");
+					}
+					for (let idx = 0; idx < input.issuance.commits.length; idx += 1) {
+						const commit = input.issuance.commits[idx] as
+							| Readonly<{
+									readonly authorSequence?: unknown;
+									readonly envelope?: Readonly<{ readonly digest?: unknown }>;
+							  }>
+							| undefined;
+						const jRow = input.journal.rows[idx];
+						const digest = commit?.envelope?.digest;
+						if (
+							commit === undefined ||
+							jRow === undefined ||
+							jRow.author !== input.issuance.scope.author ||
+							commit.authorSequence !== jRow.authorSequence ||
+							!(digest instanceof Uint8Array) ||
+							Buffer.from(digest).toString("hex").toLowerCase() !== jRow.vertexDigest.toLowerCase()
+						) {
+							throw new TypeError("single-commit issuance and journal rows do not match");
+						}
+					}
+
 					database.exec("BEGIN IMMEDIATE");
 					began = true;
 					assertNodeRoomDatabaseReady(database);
@@ -1660,6 +1743,9 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 			flushPendingPublishedMarks: (): Promise<void> => issuance.flushPendingPublishedMarks(),
 			hasPendingPublishedMarks: (): boolean => issuance.hasPendingPublishedMarks(),
 			pauseIdlePublishedFlush: (): (() => void) => issuance.pauseIdlePublishedFlush(),
+			checkSettlementReplacementReserve: (
+				input: Parameters<NodeRoomIssuanceCoordinatorParticipant["checkSettlementReplacementReserve"]>[0]
+			): void => issuance.checkSettlementReplacementReserve(input),
 		});
 	};
 
@@ -1710,6 +1796,7 @@ export function registerNodeRoomIssuanceParticipant(
 		registry.issuanceByFilename.set(participant.roomFilename, set);
 	}
 	set.add(participant);
+	retainActiveRoomParticipant(participant.roomFilename);
 }
 
 export function unregisterNodeRoomIssuanceParticipant(
@@ -1723,6 +1810,7 @@ export function unregisterNodeRoomIssuanceParticipant(
 		set.delete(participant);
 		if (set.size === 0) registry.issuanceByFilename.delete(participant.roomFilename);
 	}
+	releaseActiveRoomParticipant(participant.roomFilename);
 	closeNodeRoomPooledConnections(participant.roomFilename);
 }
 
@@ -1732,6 +1820,7 @@ export function registerNodeRoomJournalParticipant(
 ): void {
 	const registry = getOrCreateCoordinatorRegistry();
 	registry.journalByStore.set(store, participant);
+	retainActiveRoomParticipant(participant.roomFilename);
 }
 
 export function unregisterNodeRoomJournalParticipant(
@@ -1740,6 +1829,7 @@ export function unregisterNodeRoomJournalParticipant(
 ): void {
 	const registry = getOrCreateCoordinatorRegistry();
 	registry.journalByStore.delete(store);
+	releaseActiveRoomParticipant(participant.roomFilename);
 	closeNodeRoomPooledConnections(participant.roomFilename);
 }
 

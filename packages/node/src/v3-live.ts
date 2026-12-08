@@ -19141,6 +19141,13 @@ interface LiveNodeRoomSingleCommitCoordinator {
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
+	checkSettlementReplacementReserve?(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+			readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+		}>
+	): void;
 }
 
 function resolveLiveNodeRoomSingleCommitCoordinator(
@@ -20175,6 +20182,17 @@ async function issueOneVertex(
 							if (!stateBoundAdmits(bytes, selectedScope.author)) {
 								stateLimitRejected = true;
 								throw new TypeError("v3 local operation would pass the room's application state limit");
+							}
+							if (
+								settlementReplacementReserve !== undefined &&
+								strictCoordinator !== undefined &&
+								typeof strictCoordinator.checkSettlementReplacementReserve === "function"
+							) {
+								strictCoordinator.checkSettlementReplacementReserve({
+									scope: selectedScope,
+									exactCanonicalUnsignedVertexBytes: bytes,
+									reserve: settlementReplacementReserve,
+								});
 							}
 							if (registration.creatorMaintenanceBound) {
 								const consumer = registration.creatorMaintenanceAdmission;

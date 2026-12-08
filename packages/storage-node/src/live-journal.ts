@@ -3221,7 +3221,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	};
 	let registeredJournalParticipant: NodeRoomJournalCoordinatorParticipant | undefined;
 	const coordRetirementCodec = createJournalRetirementControlCodec();
-	const coordVerifiedScopes = new Map<string, VerifiedScopeWatermark>();
+	let coordVerifiedScopesByDb = new WeakMap<DatabaseSync, Map<string, VerifiedScopeWatermark>>();
 	let coordDeletingScope: LiveJournalScope | undefined;
 
 	const close = (): Promise<void> => {
@@ -3234,7 +3234,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		snapshotValidation.release();
 		retirementCodec.clear();
 		coordRetirementCodec.clear();
-		coordVerifiedScopes.clear();
+		coordVerifiedScopesByDb = new WeakMap();
 		heldRetirementImage = undefined;
 		retirementLeaseToken = undefined;
 		verifiedReplay = undefined;
@@ -3320,8 +3320,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					coordDeletingScope = undefined;
 				}
 			});
-		const coordMatchesWatermark = (scope: StoredScope, version: number): boolean => {
-			const watermark = coordVerifiedScopes.get(watermarkKey(scope.scope));
+		const coordMatchesWatermark = (coordDb: DatabaseSync, scope: StoredScope, version: number): boolean => {
+			const watermark = coordVerifiedScopesByDb.get(coordDb)?.get(watermarkKey(scope.scope));
 			return (
 				watermark !== undefined &&
 				watermark.dataVersion === version &&
@@ -3391,10 +3391,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				admitJournalMutation(coordDb, selected);
 				const scope = readScopeWriter(coordDb, selected);
 				const writeVersion = dataVersion(coordDb);
-				const addressed = scope !== null && coordMatchesWatermark(scope, writeVersion);
+				const addressed = scope !== null && coordMatchesWatermark(coordDb, scope, writeVersion);
 				const storedRows = scope === null || !addressed ? readRows(coordDb, selected) : undefined;
 				if (scope === null) {
-					coordVerifiedScopes.delete(watermarkKey(selected));
+					coordVerifiedScopesByDb.get(coordDb)?.delete(watermarkKey(selected));
 					if (storedRows?.length !== 0) {
 						poison();
 						throw new Error("store-poisoned");
@@ -3406,7 +3406,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					throw new Error(present === undefined ? "not-installed" : "wrong-scope");
 				}
 				if (!addressed && captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined) {
-					coordVerifiedScopes.delete(watermarkKey(selected));
+					coordVerifiedScopesByDb.get(coordDb)?.delete(watermarkKey(selected));
 					poison();
 					throw new Error("store-poisoned");
 				}
@@ -3558,13 +3558,18 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				}
 				try {
 					const committedVersion = dataVersion(coordDb);
-					coordVerifiedScopes.set(watermarkKey(applied.selected), {
+					let perDb = coordVerifiedScopesByDb.get(coordDb);
+					if (perDb === undefined) {
+						perDb = new Map();
+						coordVerifiedScopesByDb.set(coordDb, perDb);
+					}
+					perDb.set(watermarkKey(applied.selected), {
 						dataVersion: committedVersion,
 						nextJournalSequence: applied.scope.nextJournalSequence + applied.appended.length,
 						scope: Object.freeze({ ...applied.selected }),
 					});
 				} catch {
-					coordVerifiedScopes.delete(watermarkKey(applied.selected));
+					coordVerifiedScopesByDb.get(coordDb)?.delete(watermarkKey(applied.selected));
 				}
 				return Object.freeze({
 					rows: Object.freeze(
@@ -3575,8 +3580,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					nativeImage: applied.nativeImage,
 				});
 			},
-			afterRollback: (_coordDb: DatabaseSync, scope: NodeRoomSingleCommitJournalInput["scope"]) => {
-				coordVerifiedScopes.delete(watermarkKey(scope));
+			afterRollback: (coordDb: DatabaseSync, scope: NodeRoomSingleCommitJournalInput["scope"]) => {
+				coordVerifiedScopesByDb.get(coordDb)?.delete(watermarkKey(scope));
 				invalidateWatermark(scope);
 			},
 		});

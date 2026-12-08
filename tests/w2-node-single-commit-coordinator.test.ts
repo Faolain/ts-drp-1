@@ -634,4 +634,68 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		const rows = await fixture.publishedAfter(0, null);
 		expect(rows.every((r) => r.publishState === "published")).toBe(true);
 	});
+
+	it("13. Coordinator refuses mismatched issuance vs journal batches before mutating either store", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-r6-mismatch-"));
+		directories.add(dir);
+		const roomFile = join(dir, "room.sqlite");
+		prepareNodeRoomDatabase({ filename: roomFile, initialization: "create" });
+		const issuanceStore = createNodeRoomDurableIssuanceStore({ filename: roomFile });
+		const liveJournalStore = createNodeRoomLiveJournalStore({ filename: roomFile });
+		try {
+			const coordinator = required(resolveNodeRoomSingleCommitCoordinator(issuanceStore, liveJournalStore));
+			const material = anchorMaterial(0);
+			expect((await liveJournalStore.installGenesis(material.install)).ok).toBe(true);
+			const jScope = material.scope;
+			const scope: DurableIssueScope = Object.freeze({ objectId: jScope.objectId, author: "author-m" });
+			const sb = required(durableIssuanceSequenceBlocksForStore(issuanceStore));
+			await sb.reserveBlock({ scope, blockSize: 8, maxRowBytes: 4096 });
+
+			const preimage = encodeCanonical({
+				anchor: jScope.anchorDigest,
+				author: scope.author,
+				authorSequence: 0,
+				dependencies: [],
+				epoch: jScope.epoch,
+				kind: "drp-vertex",
+				logicalTime: 1,
+				objectId: scope.objectId,
+				operation: { action: "noop", seq: 0 },
+				protocolMajor: 3,
+			});
+			const digest = new Uint8Array(32).fill(0x22);
+			const signature = new Uint8Array(64).fill(0x33);
+			const envelope = Object.freeze({ canonicalPreimageBytes: preimage, digest, signature });
+			const record = Object.freeze({ authorSequence: 0, envelope, scope });
+			const commit: DurableIssueCommit = Object.freeze({
+				authorSequence: 0,
+				envelope,
+				issuedRecord: record,
+				outboxEntry: record,
+			});
+
+			// Mismatched vertexDigest must be refused BEFORE either issuance or journal is written.
+			await expect(
+				coordinator.commitSingleAtomic({
+					issuance: { scope, commits: [commit], publishState: "pending" },
+					journal: {
+						scope: jScope,
+						rows: [{ author: scope.author, authorSequence: 0, vertexDigest: "ff".repeat(32) }],
+					},
+				})
+			).rejects.toThrow(/do not match/i);
+
+			expect(await issuanceStore.readIssued(scope, 0)).toBeNull();
+			const ready = await liveJournalStore.readiness({ scope: jScope });
+			expect(ready.ok).toBe(true);
+			if (ready.ok) {
+				const page = await liveJournalStore.readPage({ scope: jScope, snapshot: ready.snapshot, limit: 10 });
+				expect(page.ok).toBe(true);
+				if (page.ok) expect(page.rows.length).toBe(0);
+			}
+		} finally {
+			await issuanceStore.close();
+			await liveJournalStore.close();
+		}
+	});
 });
