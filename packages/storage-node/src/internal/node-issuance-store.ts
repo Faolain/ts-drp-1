@@ -3743,13 +3743,15 @@ class NodeIssuanceImplementation {
 				try {
 					const contended = this.#writerFree("buffered publication flush failed");
 					if (contended !== undefined) await contended;
-					if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+					if (this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 					if (this.#roomMode) {
 						releaseLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
 					}
-					if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+					if (this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 					// Drain buffered marks ONLY after acquiring the write lock so sync fences and close()
 					// never observe an artificially empty map while an async flush is waiting for the lock.
+					// Note: an already-started flush is allowed to finish during close() because close()
+					// awaits inFlightFlush before closing this.#database.
 					entries = Array.from(this.#pendingPublishedMarks.entries());
 					const marks = entries.map(([, mark]) => mark);
 					for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
@@ -4026,7 +4028,7 @@ class NodeIssuanceImplementation {
 		if (this.#closePromise !== undefined) return this.#closePromise;
 		this.#clearPendingPublishedTimer();
 		const inFlightFlush = this.#pendingPublishedFlushInFlight;
-		if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+		if (inFlightFlush === undefined && this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
 			try {
 				this.flushPendingPublishedMarksSync();
 			} catch {
@@ -4047,6 +4049,13 @@ class NodeIssuanceImplementation {
 		dropConnectionSummary(this.#idleIssueWriter?.database);
 		this.#readReservations.revoke();
 		const finalizeClose = (): void => {
+			if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+				try {
+					this.flushPendingPublishedMarksSync();
+				} catch {
+					// Best-effort final drain after in-flight async flush settles.
+				}
+			}
 			try {
 				this.#database.close();
 			} catch {
@@ -4906,6 +4915,19 @@ class NodeIssuanceImplementation {
 				// The ordinary bound was proved from the complete entry image before
 				// reserve. Fresh version/control and exact own-lineage checks above
 				// establish that only the already-sized phases have occurred.
+				if (capturedContext?.settlementReplacementReserve !== undefined) {
+					const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
+					issuanceSettlementReplacementReserveCharge(
+						rows,
+						detached,
+						{
+							authorSequence: captured.sequence,
+							canonicalPreimageBytes: captured.bytes,
+							digest: captured.digest,
+						},
+						capturedContext.settlementReplacementReserve as Readonly<{ maxDependencies: number }>
+					);
+				}
 				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
 				// Keep this exact writer connection until builder, commit and original
 				// terminal observation join; do not roll back merely when crypto returns.
@@ -5136,6 +5158,19 @@ class NodeIssuanceImplementation {
 					) {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					}
+				}
+				if (capturedContext?.settlementReplacementReserve !== undefined) {
+					const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
+					issuanceSettlementReplacementReserveCharge(
+						rows,
+						detached,
+						{
+							authorSequence: captured.sequence,
+							canonicalPreimageBytes: captured.bytes,
+							digest: captured.digest,
+						},
+						capturedContext.settlementReplacementReserve as Readonly<{ maxDependencies: number }>
+					);
 				}
 				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
 				signing = Promise.resolve()

@@ -1,7 +1,7 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1346,8 +1346,10 @@ export interface NodeRoomSingleCommitCoordinator {
 		input: Readonly<{
 			readonly issuance: NodeRoomSingleCommitIssuanceInput;
 			readonly journal: NodeRoomSingleCommitJournalInput;
+			readonly expectedCreatorRoomCurrencyDigest?: string;
 		}>
 	): Promise<NodeRoomSingleCommitResult>;
+	captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
 	bufferOutboxPublishedMark(input: unknown): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
@@ -1474,6 +1476,63 @@ export async function withNodeRoomDeferredReadSnapshot<T>(
 	}
 }
 
+function computeCreatorRoomCurrencyDigestInTx(database: DatabaseSync, objectId: string): string {
+	const hash = createHash("sha256");
+	const feed = (tag: string, value: unknown): void => {
+		hash.update(tag);
+		hash.update("\0");
+		if (value instanceof Uint8Array) hash.update(value);
+		else if (value !== null && value !== undefined) hash.update(String(value));
+		hash.update("\x1e");
+	};
+	const aheHead = cachedStatement(database, "SELECT head_record FROM ahe_objects WHERE object_id=?").get(objectId) as
+		| { head_record?: Uint8Array | null }
+		| undefined;
+	feed("ahe_head", aheHead?.head_record ?? null);
+	for (const row of cachedStatement(
+		database,
+		"SELECT generation_id, record FROM ahe_generations WHERE object_id=? ORDER BY generation_id"
+	).all(objectId) as { generation_id: string; record: Uint8Array }[]) {
+		feed("ahe_gen", row.generation_id);
+		feed("ahe_gen_rec", row.record);
+	}
+	const aheCtrl = cachedStatement(database, "SELECT record FROM ahe_retirement_controls WHERE object_id=?").get(
+		objectId
+	) as { record?: Uint8Array | null } | undefined;
+	feed("ahe_ctrl", aheCtrl?.record ?? null);
+	const snapOwner = cachedStatement(
+		database,
+		"SELECT recovery_scopes, recovery_content_bytes, legacy_unclassified_scopes, legacy_unclassified_content_bytes, classification_intent FROM snapshot_owner_v2 WHERE id=1"
+	).get() as Record<string, unknown> | undefined;
+	feed("snap_owner", snapOwner ? JSON.stringify(snapOwner) : null);
+	for (const row of cachedStatement(
+		database,
+		"SELECT epoch, anchor, manifest_digest, state, retention, incarnation FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch, anchor, manifest_digest"
+	).all(objectId) as Record<string, unknown>[]) {
+		feed("snap_scope", JSON.stringify(row));
+	}
+	const snapCtrl = cachedStatement(database, "SELECT record FROM snapshot_retirement_controls WHERE object_id=?").get(
+		objectId
+	) as { record?: Uint8Array | null } | undefined;
+	feed("snap_ctrl", snapCtrl?.record ?? null);
+	for (const row of cachedStatement(
+		database,
+		"SELECT family, epoch, row_key, value FROM signing_rows WHERE object_id=? ORDER BY family, epoch, row_key"
+	).all(objectId) as { family: string; epoch: number; row_key: Uint8Array; value: Uint8Array }[]) {
+		feed("sig_row", `${row.family}:${row.epoch}`);
+		feed("sig_key", row.row_key);
+		feed("sig_val", row.value);
+	}
+	for (const row of cachedStatement(database, "SELECT key, value FROM signing_meta ORDER BY key").all() as {
+		key: string;
+		value: Uint8Array;
+	}[]) {
+		feed("sig_meta", row.key);
+		feed("sig_meta_val", row.value);
+	}
+	return hash.digest("hex");
+}
+
 function readMaintenanceSnapshotInTx(database: DatabaseSync, objectId: string): NodeRoomMaintenanceSnapshot {
 	const genRow = cachedStatement(database, "SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(
 		objectId
@@ -1581,6 +1640,7 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 				input: Readonly<{
 					readonly issuance: NodeRoomSingleCommitIssuanceInput;
 					readonly journal: NodeRoomSingleCommitJournalInput;
+					readonly expectedCreatorRoomCurrencyDigest?: string;
 				}>
 			): Promise<NodeRoomSingleCommitResult> => {
 				if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
@@ -1647,26 +1707,52 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 						const commit = input.issuance.commits[idx] as
 							| Readonly<{
 									readonly authorSequence?: unknown;
-									readonly envelope?: Readonly<{ readonly digest?: unknown }>;
+									readonly envelope?: Readonly<{ readonly canonicalPreimageBytes?: unknown; readonly digest?: unknown }>;
 							  }>
 							| undefined;
 						const jRow = input.journal.rows[idx];
 						const digest = commit?.envelope?.digest;
+						const preimageBytes = commit?.envelope?.canonicalPreimageBytes;
 						if (
 							commit === undefined ||
 							jRow === undefined ||
 							jRow.author !== input.issuance.scope.author ||
 							commit.authorSequence !== jRow.authorSequence ||
 							!(digest instanceof Uint8Array) ||
+							!(preimageBytes instanceof Uint8Array) ||
 							Buffer.from(digest).toString("hex").toLowerCase() !== jRow.vertexDigest.toLowerCase()
 						) {
 							throw new TypeError("single-commit issuance and journal rows do not match");
+						}
+						let decodedPreimage: unknown;
+						try {
+							decodedPreimage = decodeCanonical(preimageBytes);
+						} catch {
+							throw new TypeError("single-commit issuance preimage is malformed");
+						}
+						if (
+							decodedPreimage === null ||
+							typeof decodedPreimage !== "object" ||
+							Reflect.get(decodedPreimage, "objectId") !== input.journal.scope.objectId ||
+							Reflect.get(decodedPreimage, "epoch") !== input.journal.scope.epoch ||
+							Reflect.get(decodedPreimage, "anchor") !== input.journal.scope.anchorDigest ||
+							Reflect.get(decodedPreimage, "author") !== input.issuance.scope.author ||
+							Reflect.get(decodedPreimage, "authorSequence") !== jRow.authorSequence
+						) {
+							throw new TypeError("single-commit issuance preimage scope does not match journal scope");
 						}
 					}
 
 					database.exec("BEGIN IMMEDIATE");
 					began = true;
 					assertNodeRoomDatabaseReady(database);
+
+					if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
+						const actualCurrency = computeCreatorRoomCurrencyDigestInTx(database, input.issuance.scope.objectId);
+						if (actualCurrency !== input.expectedCreatorRoomCurrencyDigest) {
+							throw new Error("creator maintenance room currency changed before commit");
+						}
+					}
 
 					// Phase 1: Validate BOTH issuance and journal pre-commit invariants BEFORE any mutation!
 					preparedIssuance = issuance.prepareInTx(database, input.issuance);
@@ -1739,6 +1825,8 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 					releaseOwnerLocks();
 				}
 			},
+			captureCreatorRoomCurrencyDigest: (objectId: string): Promise<string> =>
+				withNodeRoomDeferredReadSnapshot(roomFilename, (db) => computeCreatorRoomCurrencyDigestInTx(db, objectId)),
 			bufferOutboxPublishedMark: (input: unknown): void => issuance.bufferOutboxPublishedMark(input),
 			flushPendingPublishedMarks: (): Promise<void> => issuance.flushPendingPublishedMarks(),
 			hasPendingPublishedMarks: (): boolean => issuance.hasPendingPublishedMarks(),

@@ -19125,6 +19125,7 @@ interface LiveNodeRoomSingleCommitCoordinator {
 					readonly controlBytes: Uint8Array | null;
 				}>;
 			}>;
+			readonly expectedCreatorRoomCurrencyDigest?: string;
 		}>
 	): Promise<
 		Readonly<{
@@ -19137,6 +19138,7 @@ interface LiveNodeRoomSingleCommitCoordinator {
 			readonly flushedPublishedMarks: number;
 		}>
 	>;
+	captureCreatorRoomCurrencyDigest?(objectId: string): Promise<string>;
 	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
@@ -20142,7 +20144,8 @@ async function issueOneVertex(
 		}
 	}
 	if (isStrictSingleCommitInBlock) {
-		let oversizedForSequenceBlock = false;
+		let fallbackToOrdinaryTransact = false;
+		let creatorRoomCurrencyDigest: string | undefined;
 		const resumeIdleFlush =
 			strictCoordinator !== undefined && typeof strictCoordinator.pauseIdlePublishedFlush === "function"
 				? strictCoordinator.pauseIdlePublishedFlush()
@@ -20151,12 +20154,28 @@ async function issueOneVertex(
 			if (hasPendingWriteBehindWork(registration)) {
 				await flushWriteBehindPrefix(registration);
 			}
-			await ensureActiveSequenceBlockCapacity(
-				registration,
-				sequenceBlocksCap!,
-				scope,
-				SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
-			);
+			try {
+				await ensureActiveSequenceBlockCapacity(
+					registration,
+					sequenceBlocksCap!,
+					scope,
+					SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
+				);
+			} catch (reserveError) {
+				const code =
+					reserveError !== null && typeof reserveError === "object"
+						? (reserveError as { code?: unknown; retryClass?: unknown }).code
+						: undefined;
+				const retryClass =
+					reserveError !== null && typeof reserveError === "object"
+						? (reserveError as { retryClass?: unknown }).retryClass
+						: undefined;
+				if (code === "ISSUANCE_RETRY_REQUIRED" || retryClass === "resource-exhausted") {
+					fallbackToOrdinaryTransact = true;
+					throw reserveError;
+				}
+				throw reserveError;
+			}
 			const signStrictViaBlock = async (
 				selectedScope: DurableIssueScope,
 				buildAndSign: DurableBuildAndSign
@@ -20172,7 +20191,7 @@ async function issueOneVertex(
 							sign: () => Promise<Uint8Array>
 						): Promise<Uint8Array> => {
 							if (bytes.byteLength > WRITE_BEHIND_MAX_ROW_BYTES) {
-								oversizedForSequenceBlock = true;
+								fallbackToOrdinaryTransact = true;
 								throw new TypeError("v3 strict vertex exceeds sequence block maxRowBytes");
 							}
 							if (!hasGraphCapacity(registration, selectedScope.author, bytes.byteLength)) {
@@ -20205,6 +20224,16 @@ async function issueOneVertex(
 									...(finishingSuffix === undefined ? {} : { finishingSuffix }),
 								});
 								await maintenanceAdmission.beginWrite();
+								// Capture exact AHE/snapshot/signing room currency WHILE read reservations are still held,
+								// so commitSingleAtomic re-verifies all 5 room owners atomically before mutating.
+								if (
+									strictCoordinator !== undefined &&
+									typeof strictCoordinator.captureCreatorRoomCurrencyDigest === "function"
+								) {
+									creatorRoomCurrencyDigest = await strictCoordinator.captureCreatorRoomCurrencyDigest(
+										selectedScope.objectId
+									);
+								}
 								const signature = await sign();
 								// Release journal/ahe/floor/signing read reservations BEFORE acquiring
 								// canonical `issuance -> journal` write locks for the single atomic commit.
@@ -20297,6 +20326,9 @@ async function issueOneVertex(
 					scope: liveJournalScope(registration.payload),
 					...(maintenanceJournal === undefined ? {} : { expectedNativeImage: maintenanceJournal }),
 				}),
+				...(creatorRoomCurrencyDigest === undefined
+					? {}
+					: { expectedCreatorRoomCurrencyDigest: creatorRoomCurrencyDigest }),
 			});
 			const ownJournalRow = single.journalRows[0];
 			if (ownJournalRow === undefined) {
@@ -20320,8 +20352,9 @@ async function issueOneVertex(
 				committedFailure
 			);
 		} catch (error) {
-			if (oversizedForSequenceBlock && !cryptoEntered) {
-				// Fall through cleanly to ordinary transactIssue below (supports >4 KiB vertices).
+			if (fallbackToOrdinaryTransact && !cryptoEntered) {
+				// Fall through cleanly to ordinary transactIssue below (supports >4 KiB vertices and
+				// single-row fallback when a 4-row sequence block reservation exceeds remaining capacity).
 				registration.writeBehindBlockCursor = undefined;
 				registration.writeBehindBlockEnd = undefined;
 			} else {

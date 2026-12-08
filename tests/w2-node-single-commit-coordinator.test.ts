@@ -693,6 +693,52 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				expect(page.ok).toBe(true);
 				if (page.ok) expect(page.rows.length).toBe(0);
 			}
+
+			// Mismatched preimage epoch vs journal scope must also be refused before mutating either store.
+			const wrongEpochPreimage = encodeCanonical({
+				anchor: jScope.anchorDigest,
+				author: scope.author,
+				authorSequence: 0,
+				dependencies: [],
+				epoch: jScope.epoch + 1,
+				kind: "drp-vertex",
+				logicalTime: 1,
+				objectId: scope.objectId,
+				operation: { action: "noop", seq: 0 },
+				protocolMajor: 3,
+			});
+			const wrongEpochEnv = Object.freeze({ canonicalPreimageBytes: wrongEpochPreimage, digest, signature });
+			const wrongEpochRec = Object.freeze({ authorSequence: 0, envelope: wrongEpochEnv, scope });
+			const wrongEpochCommit: DurableIssueCommit = Object.freeze({
+				authorSequence: 0,
+				envelope: wrongEpochEnv,
+				issuedRecord: wrongEpochRec,
+				outboxEntry: wrongEpochRec,
+			});
+			await expect(
+				coordinator.commitSingleAtomic({
+					issuance: { scope, commits: [wrongEpochCommit], publishState: "pending" },
+					journal: {
+						scope: jScope,
+						rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(digest) }],
+					},
+				})
+			).rejects.toThrow(/preimage scope does not match/i);
+
+			// Stale expectedCreatorRoomCurrencyDigest must refuse commit atomically before mutating either store.
+			const currency = await coordinator.captureCreatorRoomCurrencyDigest(jScope.objectId);
+			expect(currency).toMatch(/^[0-9a-f]{64}$/);
+			await expect(
+				coordinator.commitSingleAtomic({
+					issuance: { scope, commits: [commit], publishState: "pending" },
+					journal: {
+						scope: jScope,
+						rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(digest) }],
+					},
+					expectedCreatorRoomCurrencyDigest: "0".repeat(64),
+				})
+			).rejects.toThrow(/room currency changed/i);
+			expect(await issuanceStore.readIssued(scope, 0)).toBeNull();
 		} finally {
 			await issuanceStore.close();
 			await liveJournalStore.close();
