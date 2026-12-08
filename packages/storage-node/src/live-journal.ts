@@ -2078,6 +2078,18 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		});
 	};
 
+	const advanceScopeNextJournalSequence = (
+		targetDb: DatabaseSync,
+		selected: LiveJournalScope,
+		journalSequence: number
+	): number => {
+		const update = configuredStatement(
+			targetDb,
+			"UPDATE scopes SET next_journal_sequence=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND next_journal_sequence=?"
+		).run(journalSequence + 1, ...scopeParameters(selected), journalSequence);
+		return Number(update.changes);
+	};
+
 	// One drain chunk's freshly issued local rows in ONE BEGIN IMMEDIATE (each row appended exactly as its
 	// source-bound single would be: the same duplicate decision, sequence, fence admission and mutation
 	// advance), then ONE read of the header, the rows and the postimage. Whole or nothing.
@@ -2179,11 +2191,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
 						)
 					);
-					const update = configuredStatement(
-						database,
-						"UPDATE scopes SET next_journal_sequence=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND next_journal_sequence=?"
-					).run(journalSequence + 1, ...scopeParameters(selected), journalSequence);
-					if (update.changes !== 1) rejected = "internal-invariant";
+					if (advanceScopeNextJournalSequence(database, selected, journalSequence) !== 1) rejected = "internal-invariant";
 					else {
 						expectedWriteChanges += 2;
 						if (retirement !== null) {
@@ -3476,11 +3484,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
 						)
 					);
-					const update = configuredStatement(
-						coordDb,
-						"UPDATE scopes SET next_journal_sequence=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND next_journal_sequence=?"
-					).run(journalSequence + 1, ...scopeParameters(selected), journalSequence);
-					if (update.changes !== 1) throw new Error("internal-invariant");
+					if (advanceScopeNextJournalSequence(coordDb, selected, journalSequence) !== 1)
+						throw new Error("internal-invariant");
 					expectedWriteChanges += 2;
 					if (retirement !== null) {
 						expectedWriteChanges += 1;

@@ -31910,12 +31910,6 @@ export function requestV3RetainedRepair(
 export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promise<void> {
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) throw new TypeError("v3 plane deactivation owner is unavailable");
-	if (hasPendingWriteBehindWork(registration)) {
-		await flushWriteBehindPrefix(registration).catch(() => undefined);
-	}
-	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
-		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore).catch(() => undefined);
-	}
 	const revoked = !registration.active || deactivateRegistration(registration);
 	// Room shutdown joins retained/completion sends from every retired epoch on
 	// this stable topic before its host may discard the network and native stores.
@@ -31934,6 +31928,12 @@ export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promis
 	const failures: unknown[] = [];
 	for (const outcome of await Promise.allSettled(joined))
 		if (outcome.status === "rejected") failures.push(outcome.reason);
+	if (typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) {
+		await flushWriteBehindPrefix(registration).catch(() => undefined);
+	}
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore).catch(() => undefined);
+	}
 	if (handle !== registration.handle) {
 		try { await handle.deactivate(); } catch (cause) { failures.push(cause); }
 	}
@@ -31946,7 +31946,7 @@ async function readSettlementSources(
 	registration: V3PlaneRegistration,
 	settlementFrontier?: SettlementFrontierContext
 ): Promise<V3RebaseOutboxResult> {
-	if (hasPendingWriteBehindWork(registration)) {
+	if (typeof hasPendingWriteBehindWork === "function" && hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
 	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
