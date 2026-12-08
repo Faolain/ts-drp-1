@@ -373,16 +373,20 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		}
 
 		// Gap budget overflow clamping: 300 alternating holes exceeds AUTHOR_SV_V2_MAX_GAP_RANGES (256)
-		// -> clamps highSeq down so EVERY missing sequence is still offered (zero silent drops!)
+		// -> clamps highSeq down so EVERY missing sequence is still offered (zero silent drops!),
+		// while `heldVertices` computes exact clamped-prefix fingerprint parity!
 		const alternatingHeld = Array.from({ length: 300 }, (_, i) => i * 2);
+		const heldSet = new Set(alternatingHeld);
+		const bigSenderVerts = Array.from({ length: 600 }, (_, seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor1));
 		const clampedSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor1,
 			authors,
 			heldSequencesByAuthor: new Map([[authors[0]!, alternatingHeld]]),
+			heldVertices: bigSenderVerts.filter((v) => heldSet.has(v.authorSequence)),
 		});
 		expect(clampedSv.gaps.length).toBeLessThanOrEqual(AUTHOR_SV_V2_MAX_GAP_RANGES);
-		const heldSet = new Set(alternatingHeld);
-		const bigSenderVerts = Array.from({ length: 600 }, (_, seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor1));
+		expect(clampedSv.truncated).toBe(true);
+		expect(clampedSv.coveredDigestFingerprint).toBeDefined();
 		const clampedDiff = diffAuthorSequenceVector({
 			localAnchorDigest: anchor1,
 			localAuthors: authors,
@@ -804,19 +808,21 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		await resp.port.close();
 		await req.port.close();
 
-		// 4. Truncated SV (gap budget exhausted) MUST signal remoteAhead=true AND when missing===0
-		// with shared unverified vertices, fall back to exact reconciliation (catching both truncated
-		// tails and any shared-prefix digest divergence)!
-		const fragmentedRemote = buildAuthorSequenceVector({
+		// 4. Truncated SV (gap budget exhausted) with heldVertices preserves exact clamped-prefix
+		// fingerprint parity AND signals remoteAhead=true; without a fingerprint (or on digest conflict)
+		// it unconditionally falls back to exact sync!
+		const fragmentedRemoteWithFp = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
 			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
+			heldVertices: [honestVerts[0]!, honestVerts[2]!, makeSyntheticEnvelope(authors[0]!, 4, anchor), makeSyntheticEnvelope(authors[0]!, 6, anchor)],
 			maxGapRanges: 1, // only [1,1) fits; seq 4 & 6 are clamped away -> truncated=true!
 		});
-		expect(fragmentedRemote.truncated).toBe(true);
-		const decodedFrag = decodeAuthorSequenceVector(encodeAuthorSequenceVector(fragmentedRemote));
+		expect(fragmentedRemoteWithFp.truncated).toBe(true);
+		expect(fragmentedRemoteWithFp.coveredDigestFingerprint).toBeDefined();
+		const decodedFrag = decodeAuthorSequenceVector(encodeAuthorSequenceVector(fragmentedRemoteWithFp));
 		expect(decodedFrag?.truncated).toBe(true);
-		// Responder holds [0, 1, 2] (has missing seq 1 for requester) -> ships delta + sets remoteAhead=true:
+		// Responder holds [0, 1, 2] (honest matching clamped prefix [0, 2]) -> ships delta seq 1 + sets remoteAhead=true:
 		const fragDiff = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
 			localAuthors: authors,
@@ -825,14 +831,20 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		});
 		expect(fragDiff.mode).toBe("delta");
 		expect(fragDiff.remoteAhead).toBe(true);
-		// When responder holds only [0, 2] (missing===0 on clamped prefix) -> falls back to exact sync!
-		const fragEqualPrefix = diffAuthorSequenceVector({
+		// Truncated SV WITHOUT fingerprint on shared prefix -> unconditionally triggers exact fallback even if missing > 0!
+		const fragmentedRemoteNoFp = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
+			maxGapRanges: 1,
+		});
+		const fragNoFpFallback = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
 			localAuthors: authors,
-			localVertices: [honestVerts[0]!, honestVerts[2]!],
-			remoteSv: decodedFrag!,
+			localVertices: honestVerts,
+			remoteSv: fragmentedRemoteNoFp,
 		});
-		expect(fragEqualPrefix).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+		expect(fragNoFpFallback).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
 
 		// 5. #askBackSv fallback: when remoteAhead=true but responder's reply SV returns undefined,
 		// responder falls back to exact v1 ask-back so requester-only ops are still published!

@@ -221,6 +221,12 @@ export function buildAuthorSequenceVector(
 		heldSequencesByAuthor: ReadonlyMap<string, Iterable<number>>;
 		/** Optional digests of the exact covered vertices to attach an 8-byte cross-peer equivocation fingerprint. */
 		coveredDigests?: Iterable<string> | undefined;
+		/**
+		 * Optional `(author, authorSequence, digest)` tuples; when provided, computes `coveredDigestFingerprint`
+		 * over ONLY the exact clamped covered set `(seq < highSeqs[i] && !inGap)`, preserving digest parity
+		 * even when gap clamping sets `truncated: true`.
+		 */
+		heldVertices?: readonly Readonly<{ author: string; authorSequence: number; digest: string }>[] | undefined;
 		kind?: AuthorSequenceVectorKind;
 		maxGapRanges?: number;
 	}>
@@ -296,10 +302,33 @@ export function buildAuthorSequenceVector(
 	}
 
 	const highSeqs = trimTrailingZeros(rawHighSeqs);
-	const coveredDigestFingerprint =
-		!anyClamped && input.coveredDigests !== undefined
-			? computeCoveredDigestFingerprint(input.coveredDigests)
-			: undefined;
+	let coveredDigestFingerprint: Uint8Array | undefined;
+	if (input.heldVertices !== undefined) {
+		const authorIndexByName = new Map<string, number>();
+		for (let i = 0; i < input.authors.length; i++) authorIndexByName.set(input.authors[i] as string, i);
+		const gapsByAuthor = new Map<number, AuthorSequenceGapRange[]>();
+		for (const gap of gaps) {
+			let list = gapsByAuthor.get(gap.authorIndex);
+			if (list === undefined) {
+				list = [];
+				gapsByAuthor.set(gap.authorIndex, list);
+			}
+			list.push(gap);
+		}
+		const exactCoveredDigests: string[] = [];
+		for (const v of input.heldVertices) {
+			const idx = authorIndexByName.get(v.author);
+			if (idx === undefined) continue;
+			const high = idx < highSeqs.length ? (highSeqs[idx] as number) : 0;
+			if (v.authorSequence >= high) continue;
+			const authorGaps = gapsByAuthor.get(idx);
+			if (authorGaps !== undefined && sequenceInGaps(authorGaps, v.authorSequence)) continue;
+			exactCoveredDigests.push(v.digest);
+		}
+		coveredDigestFingerprint = computeCoveredDigestFingerprint(exactCoveredDigests);
+	} else if (!anyClamped && input.coveredDigests !== undefined) {
+		coveredDigestFingerprint = computeCoveredDigestFingerprint(input.coveredDigests);
+	}
 	return Object.freeze({
 		version: AUTHOR_SV_V2_VERSION,
 		kind,
@@ -766,24 +795,21 @@ export function diffAuthorSequenceVector(
 
 	// Cross-peer equivocation / digest-divergence detection:
 	// Whenever `!sequenceRemoteAhead` and at least one locally-held vertex would be suppressed as
-	// covered by `remoteSv` (`localCoveredByRemoteDigests.size > 0`):
-	// - If a `coveredDigestFingerprint` is present, verify exact 64-bit digest-set parity.
-	// - If no fingerprint is present (and either the vector is not truncated, or `missing.length === 0`
-	//   so delta repair cannot un-truncate it), fall back to exact reconciliation so shared-prefix
-	//   equivocation can never remain hidden across repeated sync rounds.
+	// covered by `remoteSv` (`localCoveredByRemoteDigests.size > 0`), ALWAYS require exact 64-bit
+	// `coveredDigestFingerprint` parity (including on truncated vectors) before suppressing shared
+	// vertices. Missing or mismatched fingerprint triggers exact fallback unconditionally.
 	if (!sequenceRemoteAhead && localCoveredByRemoteDigests.size > 0) {
-		if (input.remoteSv.coveredDigestFingerprint !== undefined) {
-			const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
-			if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
-				return Object.freeze({
-					mode: "fallback-exact" as const,
-					reason: "equivocation-detected" as const,
-					missingVertices: Object.freeze([] as const),
-					batches: Object.freeze([] as const),
-					remoteAhead: true,
-				});
-			}
-		} else if (input.remoteSv.truncated !== true || missing.length === 0) {
+		if (input.remoteSv.coveredDigestFingerprint === undefined) {
+			return Object.freeze({
+				mode: "fallback-exact" as const,
+				reason: "equivocation-detected" as const,
+				missingVertices: Object.freeze([] as const),
+				batches: Object.freeze([] as const),
+				remoteAhead: true,
+			});
+		}
+		const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
+		if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
 			return Object.freeze({
 				mode: "fallback-exact" as const,
 				reason: "equivocation-detected" as const,
