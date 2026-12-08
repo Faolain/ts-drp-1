@@ -820,7 +820,8 @@ export function createV3SnapshotTransferOwner(
 				}
 			} else if (
 				manifestSchemaVersion === 2 &&
-				reference.exactByteLength <= columnarV2MaxDecompressedBytes &&
+				reference.exactByteLength <=
+					columnarV2MaxDecompressedBytes + Math.max(1, Math.ceil(columnarV2MaxDecompressedBytes / 65_535)) * 5 + 32 &&
 				decoded.chunks.length > 1
 			) {
 				const port = quarantine.verificationQuarantine.open(total.controller.signal);

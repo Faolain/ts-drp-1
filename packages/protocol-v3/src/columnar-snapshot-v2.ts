@@ -53,7 +53,7 @@ const TAG_COLUMNAR_OBJECT_ARRAY = 0x0a;
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
 const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
+const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const BI_ZERO = BigInt(0);
 const BI_ONE = BigInt(1);
@@ -1159,6 +1159,21 @@ function isLatchedAclCandidate(value: unknown): value is LatchedAclSnapshot {
 	);
 }
 
+function isWellFormedUtf16(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const u = text.charCodeAt(i);
+		if (u >= 0xd800 && u <= 0xdbff) {
+			if (i + 1 >= text.length) return false;
+			const next = text.charCodeAt(i + 1);
+			if (next < 0xdc00 || next > 0xdfff) return false;
+			i++;
+		} else if (u >= 0xdc00 && u <= 0xdfff) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Encodes a v3 snapshot payload (`acl`, metadata, optional compact `frontiers`, and `application` state)
  * into a deterministic cross-runtime Columnar Snapshot Payload v2 (`drp-snap-col-v2\0`, `schemaVersion: 2`).
@@ -1174,7 +1189,12 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	if (!Number.isSafeInteger(input.epoch) || input.epoch < 0) {
 		throw new RangeError("epoch must be a non-negative safe integer");
 	}
-	if (typeof input.objectId !== "string" || input.objectId.length === 0 || input.objectId.length > 1024) {
+	if (
+		typeof input.objectId !== "string" ||
+		input.objectId.length === 0 ||
+		input.objectId.length > 1024 ||
+		!isWellFormedUtf16(input.objectId)
+	) {
 		throw new TypeError("objectId is invalid");
 	}
 	const anchorBytes = hexToBytes32(input.anchor);
@@ -1197,7 +1217,10 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 
 	if (isLatchedAclCandidate(input.acl)) {
 		aclSectionBytes = encodeBinaryAclV4(input.acl);
-		const verified = decodeBinaryAclV4(aclSectionBytes);
+		const verified = decodeBinaryAclV4(aclSectionBytes, {
+			expectedEpoch: input.epoch,
+			expectedObjectId: input.objectId,
+		});
 		if (!verified.ok) {
 			throw new TypeError(`failed to encode Binary ACL v4 for snapshot: ${verified.reason}`);
 		}
@@ -1292,17 +1315,19 @@ export function transcodeV1SnapshotPayloadToColumnarV2(
 	options?: Readonly<{
 		readonly frontiers?: readonly (CreatorAuthorIssuanceFrontier | CompactFrontierEntryInput)[];
 		readonly maxDecompressedBytes?: number;
+		readonly maxV1InputBytes?: number;
 	}>
 ): EncodedColumnarSnapshotV2 {
-	const safe = copySafeBytes(
-		exactCanonicalV1PayloadBytes,
-		options?.maxDecompressedBytes ?? COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES
-	);
+	const maxV1InputBytes = options?.maxV1InputBytes ?? 268_435_456;
+	if (!Number.isSafeInteger(maxV1InputBytes) || maxV1InputBytes < 1) {
+		throw new RangeError("maxV1InputBytes must be a positive safe integer");
+	}
+	const safe = copySafeBytes(exactCanonicalV1PayloadBytes, maxV1InputBytes);
 	if (safe === undefined || safe.byteLength === 0) {
 		throw new TypeError("exactCanonicalV1PayloadBytes must be a non-empty unshared Uint8Array");
 	}
-	const decoded = decodeCanonical(safe);
-	if (!isPlainRecord(decoded) || compareBytes(encodeCanonical(decoded), safe) !== 0) {
+	const decoded = decodeCanonical(safe, { maxBytes: maxV1InputBytes });
+	if (!isPlainRecord(decoded) || compareBytes(encodeCanonical(decoded, { maxBytes: maxV1InputBytes }), safe) !== 0) {
 		throw new TypeError("exactCanonicalV1PayloadBytes must be exact canonical bytes");
 	}
 	if (decoded.kind !== "drp-snapshot-payload" || decoded.protocolMajor !== 3 || decoded.schemaVersion !== 1) {
@@ -1414,8 +1439,10 @@ export function decodeColumnarSnapshotV2(
 	try {
 		const reader = new StrictBinaryReader(uncompressed);
 		const epoch = reader.readVarUint();
-		const objectId = reader.readString(1024);
-		if (objectId.length === 0) return Object.freeze({ ok: false, reason: "corrupted-stream" });
+		const objectId = reader.readString(4096);
+		if (objectId.length === 0 || objectId.length > 1024) {
+			return Object.freeze({ ok: false, reason: "corrupted-stream" });
+		}
 		const anchor = bytesToHex(reader.readSubarray(32));
 		const archiveIndexRoot = bytesToHex(reader.readSubarray(32));
 		const blueprintDigest = bytesToHex(reader.readSubarray(32));

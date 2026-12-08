@@ -582,5 +582,68 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 			maxDecompressedBytes: tightCap,
 		});
 		expect(incompDecoded.ok).toBe(true);
+
+		// Codex Pass 2 regression 1: leading BOM (U+FEFF) in strings and object keys round-trips bit-identically
+		// with matching applicationStateDigest via encodeColumnarSnapshotV2 + decodeColumnarSnapshotV2.
+		const bomApp = { "\uFEFFbomKey": "\uFEFFbomValue", list: ["\uFEFFitem"] };
+		const bomV2 = encodeColumnarSnapshotV2({
+			acl,
+			anchor: detHex32("anchor:bom"),
+			application: bomApp,
+			archiveIndexRoot: detHex32("archive:bom"),
+			blueprintDigest: detHex32("bp:bom"),
+			epoch: 5,
+			objectId: "room:binary-acl-v4-unit",
+		});
+		const bomDecoded = decodeColumnarSnapshotV2(bomV2.compressedBytes, {
+			expectedPayloadDigest: bomV2.payloadDigest,
+			expectedStateDigest: bomV2.applicationStateDigest,
+		});
+		expect(bomDecoded.ok).toBe(true);
+		if (bomDecoded.ok) {
+			expect(bomDecoded.snapshot.application).toEqual(bomApp);
+			expect(bomDecoded.snapshot.applicationStateDigest).toBe(bomV2.applicationStateDigest);
+		}
+
+		// Codex Pass 2 regression 2: mismatched ACL epoch or objectId fails immediately at encode time.
+		expect(() =>
+			encodeColumnarSnapshotV2({
+				acl: makeV3Snapshot(4, 99, false, 3),
+				anchor: detHex32("anchor:mismatch"),
+				application: { ok: true },
+				archiveIndexRoot: detHex32("archive:mismatch"),
+				blueprintDigest: detHex32("bp:mismatch"),
+				epoch: 5,
+				objectId: "room:binary-acl-v4-unit",
+			})
+		).toThrow(/epoch-mismatch/u);
+
+		// Codex Pass 2 regression 3: multibyte objectId of <= 1,024 UTF-16 code units (> 1,024 UTF-8 bytes)
+		// round-trips cleanly with non-binary ACL.
+		const multiByteObjectId = "α".repeat(600); // 600 chars, 1,200 UTF-8 bytes
+		const multiByteV2 = encodeColumnarSnapshotV2({
+			acl: { customAcl: true },
+			anchor: detHex32("anchor:mb"),
+			application: { ok: true },
+			archiveIndexRoot: detHex32("archive:mb"),
+			blueprintDigest: detHex32("bp:mb"),
+			epoch: 5,
+			objectId: multiByteObjectId,
+		});
+		const multiByteDecoded = decodeColumnarSnapshotV2(multiByteV2.compressedBytes, {
+			expectedPayloadDigest: multiByteV2.payloadDigest,
+		});
+		expect(multiByteDecoded.ok).toBe(true);
+		if (multiByteDecoded.ok) {
+			expect(multiByteDecoded.snapshot.objectId).toBe(multiByteObjectId);
+		}
+
+		// Codex Pass 2 regression 4: verbose v1 payload larger than maxDecompressedBytes still transcodes
+		// when the compacted v2 uncompressed representation fits within maxDecompressedBytes.
+		expect(v1PayloadBytes.byteLength).toBeGreaterThan(encoded.uncompressedBytes);
+		const transcodedTight = transcodeV1SnapshotPayloadToColumnarV2(v1PayloadBytes, {
+			maxDecompressedBytes: encoded.uncompressedBytes + 64,
+		});
+		expect(decodeColumnarSnapshotV2(transcodedTight.compressedBytes, { maxDecompressedBytes: encoded.uncompressedBytes + 64 }).ok).toBe(true);
 	});
 });
