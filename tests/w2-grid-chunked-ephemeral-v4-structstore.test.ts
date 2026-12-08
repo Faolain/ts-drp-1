@@ -562,6 +562,9 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		const a0 = auth(ROOM_A, 0, 0);
 		const b0 = { ...a0, objectId: ROOM_B };
 		expect(computeEphemeralContextTag(a0)).not.toEqual(computeEphemeralContextTag(b0));
+		// Codex Pass-9 P2: reject unpaired UTF-16 surrogates in objectId to prevent U+FFFD tag collisions
+		expect(() => computeEphemeralContextTag({ ...a0, objectId: "room-\uD800" })).toThrow(TypeError);
+		expect(() => computeEphemeralContextTag({ ...a0, objectId: "room-\uDC00" })).toThrow(TypeError);
 	});
 
 	it("shrinks 32 B pose frame from 125 B (v2) to exact 73 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {

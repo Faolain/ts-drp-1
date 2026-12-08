@@ -450,6 +450,20 @@ function deriveContextTagBytes(
 	return sha256Bytes(preimage);
 }
 
+function isWellFormedUnicode(value: string): boolean {
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code >= 0xd800 && code <= 0xdbff) {
+			const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+			if (next < 0xdc00 || next > 0xdfff) return false;
+			i += 1;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Computes the domain-separated 32-byte Ephemeral Compact Header v4 `contextTag` binding
  * protocol domain (`ts-drp-ephemeral-context-v4`), `objectId`, `epoch`, `anchorDigest`, and `aclDigest`.
@@ -467,6 +481,7 @@ export function computeEphemeralContextTag(authority: EphemeralAuthorityContextI
 		aclDigestBytes === undefined ||
 		typeof authority.objectId !== "string" ||
 		authority.objectId.length === 0 ||
+		!isWellFormedUnicode(authority.objectId) ||
 		typeof authority.epoch !== "number" ||
 		!Number.isSafeInteger(authority.epoch) ||
 		authority.epoch < 0
@@ -920,6 +935,7 @@ function authoritySnapshot(
 		aclDigestBytes === undefined ||
 		typeof candidate.objectId !== "string" ||
 		candidate.objectId.length === 0 ||
+		!isWellFormedUnicode(candidate.objectId) ||
 		typeof candidate.epoch !== "number" ||
 		!Number.isSafeInteger(candidate.epoch) ||
 		candidate.epoch < 0
