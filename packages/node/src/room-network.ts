@@ -336,6 +336,7 @@ interface RoomRegistration {
 	/** Wave 2 Rank 8: optional binary AuthorSequenceVector v2 provider, per-room SV v2 peer capabilities, and send jobs. */
 	svSync: NodeRoomAuthorSequenceVectorProvider | undefined;
 	readonly svV2Peers: Set<string>;
+	readonly svLastProgressKey: Map<string, string>;
 	readonly svJobs: Set<Promise<void>>;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
 	readonly askBacks: Set<string>;
@@ -449,7 +450,10 @@ export class NodeRoomNetworkAdapter {
 			scoped =
 				typeof networkNode.subscribeToPeerDisconnects?.((peerId) => {
 					this.#summaryPeers.delete(peerId);
-					for (const registration of this.#byObjectId.values()) registration.svV2Peers.delete(peerId);
+					for (const registration of this.#byObjectId.values()) {
+						registration.svV2Peers.delete(peerId);
+						registration.svLastProgressKey.delete(peerId);
+					}
 				}) === "function";
 		} catch {
 			scoped = false;
@@ -616,6 +620,7 @@ export class NodeRoomNetworkAdapter {
 		registration.archiveHandler = undefined;
 		registration.svSync = undefined;
 		registration.svV2Peers.clear();
+		registration.svLastProgressKey.clear();
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
@@ -689,6 +694,7 @@ export class NodeRoomNetworkAdapter {
 			summary: undefined,
 			svSync: undefined,
 			svV2Peers: new Set(),
+			svLastProgressKey: new Map(),
 			svJobs: new Set(),
 			askBacks: new Set(),
 			repair: {
@@ -2094,8 +2100,37 @@ export class NodeRoomNetworkAdapter {
 				// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
 				// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
 				// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
+				registration.svLastProgressKey.delete(sender);
 				triggerExactFallback(diff.reason === "equivocation-detected");
 				return;
+			}
+			// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
+			// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
+			// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
+			// escalate automatically to bidirectional exact reconciliation.
+			if (diff.remoteAhead || diff.batches.length > 0) {
+				const localSv = readRoomAuthorSv(registration, "reply");
+				let localKey = "";
+				if (localSv !== undefined) {
+					try {
+						localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
+					} catch {
+						localKey = "";
+					}
+				}
+				const progressKey = `${bytesToHex(sha256(auth.data))}:${localKey}`;
+				if (registration.svLastProgressKey.get(sender) === progressKey) {
+					registration.svLastProgressKey.delete(sender);
+					triggerExactFallback(true);
+					return;
+				}
+				if (registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS && !registration.svLastProgressKey.has(sender)) {
+					const oldest = registration.svLastProgressKey.keys().next().value;
+					if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
+				}
+				registration.svLastProgressKey.set(sender, progressKey);
+			} else {
+				registration.svLastProgressKey.delete(sender);
 			}
 			const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
 			if (diff.batches.length > 0 && registration.svJobs.size < MAX_SV_V2_INFLIGHT_JOBS) {

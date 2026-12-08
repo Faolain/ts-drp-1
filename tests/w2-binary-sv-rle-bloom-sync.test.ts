@@ -913,5 +913,107 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		await resp2.port.close();
 		await req2.port.close();
+
+		// 6. Zero-progress escalation for incomparable/divergent histories:
+		// Peer A holds (seq=0: X, seq=1: A1) and Peer B holds (seq=0: Y, seq=2: B2), where A1/B2
+		// stay pending on the opposite peer due to missing divergent seq=0 dependency.
+		// Round 1 exchanges SV v2 deltas without progress; Round 2 detects identical (incomingSv, localSv)
+		// and automatically escalates to bidirectional exact reconciliation!
+		const roomId3 = "peer-inc-b:00112233445566778899aabbccddeeff";
+		const peers3 = ["peer-inc-b", "peer-inc-a"];
+		const adapters3 = new Map<string, NodeRoomNetworkAdapter>();
+		let exactFallbackPubB = 0;
+		let exactFallbackPubA = 0;
+		const wirePeer3 = (peerId: string) => {
+			const net = fakeNetwork(peerId, false);
+			Object.assign(net, {
+				getAllPeers: () => peers3.filter((p) => p !== peerId),
+				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
+				sendMessage: async (to: string, message: Message) => {
+					const target = adapters3.get(to);
+					if (target !== undefined) {
+						target.route(
+							Message.create({
+								data: message.data.slice(),
+								objectId: message.objectId,
+								sender: peerId,
+								type: message.type,
+							})
+						);
+					}
+				},
+			});
+			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
+			adapters3.set(peerId, adapter);
+			const port = adapter.open(
+				roomId3,
+				"peer-inc-b",
+				() => Promise.resolve(),
+				() => undefined
+			);
+			return { adapter, port };
+		};
+		const peerB = wirePeer3("peer-inc-b");
+		const peerA = wirePeer3("peer-inc-a");
+		peerB.port.setRetainedPublisher(async (target) => {
+			if (target === "peer-inc-a") exactFallbackPubB++;
+		});
+		peerA.port.setRetainedPublisher(async (target) => {
+			if (target === "peer-inc-b") exactFallbackPubA++;
+		});
+		const vertsA = [
+			{ ...makeSyntheticEnvelope(authors[0]!, 0, anchor), digest: shaHex("incomp-X") },
+			makeSyntheticEnvelope(authors[0]!, 1, anchor),
+		];
+		const vertsB = [
+			{ ...makeSyntheticEnvelope(authors[0]!, 0, anchor), digest: shaHex("incomp-Y") },
+			makeSyntheticEnvelope(authors[0]!, 2, anchor),
+		];
+		peerA.port.setAuthorSequenceVectorSync?.({
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					epochAnchorDigest: anchor,
+					authors,
+					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					heldVertices: vertsA,
+					kind,
+				}),
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchor,
+					localAuthors: authors,
+					localVertices: vertsA,
+					remoteSv,
+				}),
+		});
+		peerB.port.setAuthorSequenceVectorSync?.({
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					epochAnchorDigest: anchor,
+					authors,
+					heldSequencesByAuthor: new Map([[authors[0]!, [0, 2]]]),
+					heldVertices: vertsB,
+					kind,
+				}),
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchor,
+					localAuthors: authors,
+					localVertices: vertsB,
+					remoteSv,
+				}),
+		});
+		// Round 1: incomparable SV v2 deltas exchanged (no exact fallback yet)
+		peerA.port.requestRetainedHistory();
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(exactFallbackPubB).toBe(0);
+		// Round 2 (second scheduled/manual request with zero progress): escalates to bidirectional exact fallback!
+		peerA.port.requestMissingRetainedHistory();
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(exactFallbackPubB).toBe(1);
+		expect(exactFallbackPubA).toBe(1);
+
+		await peerB.port.close();
+		await peerA.port.close();
 	});
 });
