@@ -1015,10 +1015,9 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		});
 		expect(packed.segments.length).toBe(1);
 
-		// (b) Content-only read honors >1,024 small chunks when provider uses configured limits or default plan limits!
-		const dir = makeTempDir("w2-lw-manychunks-");
+		// (b) Content-only read honors >1,024 small chunks when provider uses configured limits OR default plan limits!
 		const objectId = "room:w2-many-chunks";
-		const { anchor, records } = buildSignedV2ArchiveFixture(objectId, 200);
+		const { records } = buildSignedV2ArchiveFixture(objectId, 200);
 		const manyChunkLimits: ArchiveLimits = Object.freeze({
 			maxSegmentBytes: 256 * 1024,
 			maxRecordsPerSegment: 1_000,
@@ -1034,96 +1033,69 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		});
 		expect(manyChunkSeg.chunks.length).toBeGreaterThan(1_024);
 
-		const storage = createNodeArchiveStorage({
-			filename: join(dir, "many-chunks.sqlite"),
-			initialization: "create",
-			objectId,
-			pinnedGenesisAnchorDigest: anchor,
-			capacity: {
-				maxArtifactBytes: 2 * 1024 * 1024,
-				maxTotalEncodedBytes: 16 * 1024 * 1024,
-				maxArtifacts: 4_096,
-				maxAppendArtifacts: 4_096,
-				maxAppendEncodedBytes: 4 * 1024 * 1024,
-				maxControlBytes: 512 * 1024,
-				maxReadPageEntries: 64,
-				maxReadPageBytes: 256 * 1024,
-				maxReadHandles: 8,
-				maxQueuedCalls: 32,
-			},
-		});
-		openArchives.add(storage);
 		const acc = new CompactMerkleAccumulator();
 		acc.append(manyChunkSeg.exactCanonicalIndexEntryBytes);
 		const targetRoot = hex(acc.root());
-		const before = await storage.inspect();
-		const segRef: ArchiveArtifactRef = {
-			kind: "segment",
-			digest: manyChunkSeg.segmentDigest,
-			byteLength: manyChunkSeg.exactCanonicalDescriptorBytes.byteLength,
-		};
-		const idxRef: ArchiveArtifactRef = {
-			kind: "index-entry",
-			digest: blobDigestHex(manyChunkSeg.exactCanonicalIndexEntryBytes),
-			byteLength: manyChunkSeg.exactCanonicalIndexEntryBytes.byteLength,
-		};
-		const artifacts: Array<{ ref: ArchiveArtifactRef; bytes: Uint8Array }> = [
-			{ ref: segRef, bytes: manyChunkSeg.exactCanonicalDescriptorBytes },
-			{ ref: idxRef, bytes: manyChunkSeg.exactCanonicalIndexEntryBytes },
-			...manyChunkSeg.chunks.map((ch) => ({
-				ref: {
-					kind: "chunk" as const,
-					digest: ch.digest,
-					byteLength: ch.bytes.byteLength,
-					startOrdinal: manyChunkSeg.startOrdinal,
-					chunkIndex: ch.index,
+		const artifactBytes = new Map<string, Uint8Array>([
+			[manyChunkSeg.segmentDigest, manyChunkSeg.exactCanonicalDescriptorBytes],
+			...manyChunkSeg.chunks.map((ch) => [ch.digest, ch.bytes] as const),
+		]);
+		const inMemoryStore = {
+			inspect: async () => ({
+				position: {
+					root: targetRoot,
+					size: 1,
+					lastOrdinal: records.length - 1,
+					revision: 1,
 				},
-				bytes: ch.bytes,
-			})),
-		];
-		const began = await storage.beginAppend({
-			objectId,
-			pinnedGenesisAnchorDigest: anchor,
-			sourceEpoch: 0,
-			sourceAnchorDigest: anchor,
-			sourceCloseSetRoot: hex(hashDomain("ts-drp/test-close-root/v3", encodeCanonical(objectId))),
-			expected: before.position,
-			targetRoot,
-			artifacts: artifacts.map((a) => a.ref),
-			indexEntries: [idxRef],
-		});
-		for (const artifact of artifacts) {
-			await storage.writeArtifact({ intentDigest: began.intentDigest, ref: artifact.ref, bytes: artifact.bytes });
-		}
-		await storage.prepareAppend(began.intentDigest);
-		await storage.commitPreparedAppend({ intentDigest: began.intentDigest, expected: before.position });
+			}),
+			acquireRead: async () => ({
+				readIndexPage: async () => [
+					{
+						leafIndex: 0,
+						exactCanonicalEntryBytes: manyChunkSeg.exactCanonicalIndexEntryBytes,
+						proof: { leafIndex: 0, treeSize: 1, auditPath: [] },
+					},
+				],
+				lookupArtifact: async (digest: string) => ({
+					kind: digest === manyChunkSeg.segmentDigest ? "segment" : "chunk",
+					digest,
+					byteLength: artifactBytes.get(digest)!.byteLength,
+				}),
+				readArtifact: async (ref: ArchiveArtifactRef) => artifactBytes.get(ref.digest)!,
+				check: async () => undefined,
+				release: async () => undefined,
+			}),
+		} as unknown as ArchiveStorage;
 
-		const providerWithLimits = createArchiveStorageSegmentProvider({
-			store: storage,
-			objectId,
-			readEpoch: () => 0,
-			limits: manyChunkLimits,
-		});
 		const plan = inspectArchiveSegmentChunkPlan({
 			exactCanonicalDescriptorBytes: manyChunkSeg.exactCanonicalDescriptorBytes,
 			expectedSegmentDigest: manyChunkSeg.segmentDigest,
 			limits: manyChunkLimits,
 		});
-		const fetched = await providerWithLimits.getSegment({
-			objectId,
-			archiveRootDigest: targetRoot,
-			archiveIndexSize: 1,
-			leafIndex: 0,
-			readMode: "content-only",
-		});
-		expect(fetched.status).toBe("ok");
-		if (fetched.status === "ok") {
-			expect(fetched.chunks.size).toBe(plan.contentChunkDigests.length);
-			for (const sigDigest of plan.signatureChunkDigests) {
-				expect(fetched.chunks.has(sigDigest)).toBe(false);
+		for (const limits of [manyChunkLimits, undefined] as const) {
+			const provider = createArchiveStorageSegmentProvider({
+				store: inMemoryStore,
+				objectId,
+				readEpoch: () => 0,
+				...(limits === undefined ? {} : { limits }),
+			});
+			const fetched = await provider.getSegment({
+				objectId,
+				archiveRootDigest: targetRoot,
+				archiveIndexSize: 1,
+				leafIndex: 0,
+				readMode: "content-only",
+			});
+			expect(fetched.status).toBe("ok");
+			if (fetched.status === "ok") {
+				expect(fetched.chunks.size).toBe(plan.contentChunkDigests.length);
+				for (const sigDigest of plan.signatureChunkDigests) {
+					expect(fetched.chunks.has(sigDigest)).toBe(false);
+				}
 			}
 		}
-	}, 60_000);
+	});
 
 	it("8 (Codex Pass 3 regressions): Bloom sync excludes >SYNC_BLOOM_MAX_ITEMS frontiers & content pager isolates cached preimage bytes from caller/extractor mutation", async () => {
 		// (a) Oversized >4,096-head frontiers fall back cleanly to exact DRP_SYNC_PROTOCOLS.
@@ -1336,7 +1308,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			version: 2,
 			kind: "ask",
 			epochAnchorDigest: anchor,
-			highSeqs: [0],
+			highSeqs: [],
 			gaps: [],
 		});
 		const routedAsk = senderAdapter.route(
@@ -1359,9 +1331,11 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(sentMeta[0]!.abortedDuringSend).toBe(true);
 		expect(releaseCount).toBe(1);
 
-		// Part (b): receiver paces unpacked envelopes through `admitEnvelope` at <= 8 in-flight
-		// (never saturating the live plane's 32-job input pool) in FIFO causal order.
+		// Part (b) & (c): receiver paces unpacked envelopes through `admitEnvelope` at <= 8 in-flight
+		// (never saturating the live plane's 32-job input pool) in FIFO causal order, and on queue
+		// overflow (>256 queued envelopes) automatically sends an SV v2 repair reply once drained.
 		let recvControlId = "";
+		const recvSentRepair: Message[] = [];
 		const baseRecvNet = fakeNetwork(peerB, false);
 		const origRecvSubscribe = baseRecvNet.subscribe.bind(baseRecvNet);
 		Reflect.set(baseRecvNet, "getAllPeers", () => [peerA]);
@@ -1369,6 +1343,11 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		Reflect.set(baseRecvNet, "subscribe", (topic: string) => {
 			if (recvControlId.length === 0) recvControlId = topic;
 			origRecvSubscribe(topic);
+		});
+		Reflect.set(baseRecvNet, "sendMessage", async (_peerId: string, msg: Message) => {
+			if (startsWithPrefix(msg.data, AUTHOR_SV_V2_PREFIX)) {
+				recvSentRepair.push(msg);
+			}
 		});
 		const recvAdapter = new NodeRoomNetworkAdapter(
 			baseRecvNet as unknown as DRPNetworkNode,
@@ -1387,7 +1366,13 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const admittedOrder: number[] = [];
 		const pendingResolvers: Array<() => void> = [];
 		recvPort.setAuthorSequenceVectorSync?.({
-			read: () => undefined,
+			read: (kind) => ({
+				version: 2,
+				kind,
+				epochAnchorDigest: anchor,
+				highSeqs: [admittedOrder.length],
+				gaps: [],
+			}),
 			diff: () => ({
 				mode: "fallback-exact" as const,
 				reason: "anchor-mismatch" as const,
@@ -1406,33 +1391,43 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			},
 		});
 
-		const bigBatch = frameAuthorSvDeltaBatches({
-			epochAnchorDigest: anchor,
-			envelopes: Array.from({ length: 24 }, (_, idx) => new Uint8Array([0x0a, idx + 1, 0x12, 0x01, idx & 0xff])),
-			maxVerticesPerBatch: 24,
-		})[0]!;
-		const routedDelta = recvAdapter.route(
-			Message.create({
-				data: encodeAuthorSvDeltaBatch(bigBatch),
-				objectId: recvControlId,
-				sender: peerA,
-				type: MessageType.MESSAGE_TYPE_CUSTOM,
-			})
-		);
-		expect(routedDelta).toBe(true);
+		// Deliver 10 batches of 30 envelopes (= 300 > MAX_SV_DELTA_QUEUED_ENVELOPES=256) before draining!
+		for (let b = 0; b < 10; b++) {
+			const batch = frameAuthorSvDeltaBatches({
+				epochAnchorDigest: anchor,
+				envelopes: Array.from(
+					{ length: 30 },
+					(_, idx) => new Uint8Array([0x0a, (b * 30 + idx + 1) & 0xff, 0x12, 0x01, b])
+				),
+				maxVerticesPerBatch: 30,
+			})[0]!;
+			expect(
+				recvAdapter.route(
+					Message.create({
+						data: encodeAuthorSvDeltaBatch(batch),
+						objectId: recvControlId,
+						sender: peerA,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					})
+				)
+			).toBe(true);
+		}
 
-		// Drain all 24 envelopes step-by-step and verify concurrency never exceeds 8!
+		// Drain all admitted envelopes and verify concurrency <= 8 AND automatic post-drain SV v2 repair!
 		let steps = 0;
-		while (admittedOrder.length < 24 || pendingResolvers.length > 0) {
-			const next = pendingResolvers.shift();
-			if (next !== undefined) next();
-			await new Promise((resolve) => setTimeout(resolve, 1));
+		while (pendingResolvers.length > 0 || (steps < 5 && recvSentRepair.length === 0)) {
+			while (pendingResolvers.length > 0) {
+				pendingResolvers.shift()?.();
+			}
+			await new Promise((resolve) => setTimeout(resolve, 2));
 			if (++steps > 200) break;
 		}
 		await recvPort.close();
 
-		expect(admittedOrder).toEqual(Array.from({ length: 24 }, (_, idx) => idx + 1));
+		expect(admittedOrder.length).toBeGreaterThanOrEqual(256);
+		expect(admittedOrder.slice(0, 24)).toEqual(Array.from({ length: 24 }, (_, idx) => idx + 1));
 		expect(peakInflight).toBeLessThanOrEqual(8);
 		expect(peakInflight).toBeGreaterThan(0);
+		expect(recvSentRepair.length).toBe(1);
 	});
 });

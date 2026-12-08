@@ -351,6 +351,7 @@ interface RoomRegistration {
 	readonly svJobs: Set<Promise<void>>;
 	readonly svDeltaJobs: Set<Promise<void>>;
 	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
+	readonly svDeltaOverflowPeers: Set<string>;
 	svDeltaQueuedBytes: number;
 	svDeltaInflight: number;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
@@ -638,6 +639,7 @@ export class NodeRoomNetworkAdapter {
 		registration.svV2Peers.clear();
 		registration.svLastProgressKey.clear();
 		registration.svDeltaQueue.length = 0;
+		registration.svDeltaOverflowPeers.clear();
 		registration.svDeltaQueuedBytes = 0;
 		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
@@ -719,6 +721,7 @@ export class NodeRoomNetworkAdapter {
 			svJobs: new Set(),
 			svDeltaJobs: new Set(),
 			svDeltaQueue: [],
+			svDeltaOverflowPeers: new Set(),
 			svDeltaQueuedBytes: 0,
 			svDeltaInflight: 0,
 			askBacks: new Set(),
@@ -2391,6 +2394,7 @@ export class NodeRoomNetworkAdapter {
 			}
 			return;
 		}
+		let overflowed = false;
 		for (const envelope of batch.envelopes) {
 			if (registration.closed) return;
 			const bytes = envelope.byteLength;
@@ -2398,6 +2402,7 @@ export class NodeRoomNetworkAdapter {
 				registration.svDeltaQueue.length >= MAX_SV_DELTA_QUEUED_ENVELOPES ||
 				registration.svDeltaQueuedBytes + bytes > MAX_SV_DELTA_QUEUED_BYTES
 			) {
+				overflowed = true;
 				break;
 			}
 			registration.svDeltaQueuedBytes += bytes;
@@ -2410,6 +2415,9 @@ export class NodeRoomNetworkAdapter {
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 				}),
 			});
+		}
+		if (overflowed && registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
+			registration.svDeltaOverflowPeers.add(auth.sender);
 		}
 		this.#pumpSvDeltaQueue(registration);
 	}
@@ -2448,6 +2456,26 @@ export class NodeRoomNetworkAdapter {
 					if (!registration.closed) this.#pumpSvDeltaQueue(registration);
 				});
 			registration.svDeltaJobs.add(job);
+		}
+		// When overflowed envelopes were deferred under queue pressure, immediately request the
+		// remaining suffix via SV v2 reply (or missing-history repair) once the queue drains so
+		// large catch-ups never stall or silently drop envelopes.
+		if (
+			!registration.closed &&
+			registration.svDeltaQueue.length === 0 &&
+			registration.svDeltaInflight === 0 &&
+			registration.svDeltaOverflowPeers.size > 0
+		) {
+			const peers = [...registration.svDeltaOverflowPeers];
+			registration.svDeltaOverflowPeers.clear();
+			for (const peerId of peers) {
+				if (registration.closed) break;
+				if (this.#connected(peerId)) {
+					this.#askBackSv(registration, peerId);
+				} else {
+					this.#requestMissing(registration);
+				}
+			}
 		}
 	}
 
