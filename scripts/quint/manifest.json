@@ -17580,6 +17580,156 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/compaction/formal/archive-columnar-v2.qnt",
+			"modules": [
+				{
+					"main": "archiveColumnarV2",
+					"step": "step",
+					"tests": [
+						"soundV1V2ScrollbackAuditAnd7cTest",
+						"lossyColumnarDecodeMutantTest",
+						"unboundSignatureChunkMutantTest",
+						"unboundedInflateMutantTest",
+						"swapChunkAadMutantTest",
+						"retainKeyOnErasureMutantTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedContentOnlyAndFullAudit",
+								"reachedZipBombRejected",
+								"reachedEncryptedAndErased"
+							],
+							"samples": 1000,
+							"maxSteps": 24,
+							"claim": "row 487: Wave 2 Rank 7 columnar archive segment v2 (drp-columnar-v1) preserves bit-exact round-trip, split contentChunk/signatureChunk Merkle binding, bounded deflate-raw decompression, and compress-before-7c-AEAD per-chunk AAD + erasure"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLossyColumnarDecode",
+							"invariants": [
+								"bitExactRoundTrip"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundSignatureChunk",
+							"invariants": [
+								"splitChunkMerkleBinding"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundedInflate",
+							"invariants": [
+								"boundedDecompression"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSwapChunkAad",
+							"invariants": [
+								"compressBeforeAeadAndErasure"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRetainKeyOnErasure",
+							"invariants": [
+								"compressBeforeAeadAndErasure"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepLossyColumnarDecode",
+							"invariants": [
+								"bitExactRoundTrip"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundSignatureChunk",
+							"invariants": [
+								"splitChunkMerkleBinding"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundedInflate",
+							"invariants": [
+								"boundedDecompression"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSwapChunkAad",
+							"invariants": [
+								"compressBeforeAeadAndErasure"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRetainKeyOnErasure",
+							"invariants": [
+								"compressBeforeAeadAndErasure"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
