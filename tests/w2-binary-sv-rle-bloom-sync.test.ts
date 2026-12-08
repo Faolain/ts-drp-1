@@ -678,7 +678,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		});
 		expect(missingFpEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
 
-		// Conflicting digest at seq 1 -> fingerprint mismatch triggers exact fallback!
+		// Conflicting digest at seq 1 -> fingerprint mismatch triggers exact fallback even when local has newer vertices!
 		const conflictingRemoteSv = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
@@ -692,6 +692,17 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			remoteSv: conflictingRemoteSv,
 		});
 		expect(crossPeerEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+
+		// Subset divergence: local holds [0, 1, 2, 3] while remote covers [0, 1, 2] with conflicting seq 1 digest ->
+		// subset fingerprint comparison detects divergence immediately instead of only shipping seq 3!
+		const localAheadVerts = [...honestVerts, makeSyntheticEnvelope(authors[0]!, 3, anchor)];
+		const subsetDivergence = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: localAheadVerts,
+			remoteSv: conflictingRemoteSv,
+		});
+		expect(subsetDivergence).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
 
 		// 3. Bidirectional exact fallback in NodeRoomNetworkAdapter:
 		// Requester sends SV v2 ask on anchorOther while responder is on anchor -> responder BOTH publishes

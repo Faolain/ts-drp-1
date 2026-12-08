@@ -2047,7 +2047,11 @@ export class NodeRoomNetworkAdapter {
 			return;
 		}
 		const alreadyKnown = registration.svV2Peers.has(auth.sender);
-		if (!alreadyKnown && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
+		if (
+			this.#summaryPeersScoped &&
+			!alreadyKnown &&
+			registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+		) {
 			registration.svV2Peers.add(auth.sender);
 			if (registration.svSync !== undefined && auth.sender !== this.#networkNode.peerId) {
 				this.#sendSvV2CapabilityAdvertisement(registration, auth.sender);
@@ -2061,7 +2065,7 @@ export class NodeRoomNetworkAdapter {
 		if (auth === undefined || auth.data.byteLength > AUTHOR_SV_V2_MAX_FRAME_BYTES) return;
 		const sv = decodeAuthorSequenceVector(auth.data);
 		if (sv === null) return;
-		if (registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
+		if (this.#summaryPeersScoped && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
 			registration.svV2Peers.add(auth.sender);
 		}
 		const sender = auth.sender;

@@ -689,6 +689,7 @@ export function diffAuthorSequenceVector(
 	// and compute local sequence holdings per author simultaneously.
 	const seenAuthorSeqDigest = new Map<string, string>();
 	const seenDigests = new Set<string>();
+	const localCoveredByRemoteDigests = new Set<string>();
 	const localHeldSeqsByAuthor = new Map<number, Set<number>>();
 	const missing: AuthorSvVertexEntry[] = [];
 
@@ -728,6 +729,8 @@ export function diffAuthorSequenceVector(
 
 		if (!authorSequenceVectorCovers(input.remoteSv, authorIndex, entry.authorSequence, gapsByAuthor)) {
 			missing.push(entry);
+		} else {
+			localCoveredByRemoteDigests.add(entry.digest);
 		}
 	}
 
@@ -760,22 +763,25 @@ export function diffAuthorSequenceVector(
 		}
 	}
 
-	// Cross-peer equivocation / digest-divergence detection: when both peers cover identical
-	// non-empty `(author, seq)` sets (`missing.length === 0 && !remoteAhead && seenDigests.size > 0`),
-	// require exact 64-bit `coveredDigestFingerprint` parity. Missing or mismatched fingerprint
-	// triggers exact fallback so cross-peer equivocation can never remain silently hidden.
-	if (missing.length === 0 && !remoteAhead && seenDigests.size > 0) {
-		if (input.remoteSv.coveredDigestFingerprint === undefined) {
-			return Object.freeze({
-				mode: "fallback-exact" as const,
-				reason: "equivocation-detected" as const,
-				missingVertices: Object.freeze([] as const),
-				batches: Object.freeze([] as const),
-				remoteAhead: true,
-			});
-		}
-		const localFp = computeCoveredDigestFingerprint(seenDigests);
-		if (!sameBytes(localFp, input.remoteSv.coveredDigestFingerprint)) {
+	// Cross-peer equivocation / digest-divergence detection:
+	// 1. Whenever `!remoteAhead` (every slot covered by remote is held locally, even when local also
+	//    holds newer vertices in `missing`), compare `remoteSv.coveredDigestFingerprint` against the
+	//    exact locally-held subset `localCoveredByRemoteDigests`. Any divergence triggers exact fallback.
+	// 2. When both peers report identical non-empty coverage (`missing.length === 0 && !remoteAhead &&
+	//    seenDigests.size > 0`) without a fingerprint, also fall back to exact reconciliation.
+	if (!remoteAhead && localCoveredByRemoteDigests.size > 0) {
+		if (input.remoteSv.coveredDigestFingerprint !== undefined) {
+			const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
+			if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
+				return Object.freeze({
+					mode: "fallback-exact" as const,
+					reason: "equivocation-detected" as const,
+					missingVertices: Object.freeze([] as const),
+					batches: Object.freeze([] as const),
+					remoteAhead: true,
+				});
+			}
+		} else if (missing.length === 0) {
 			return Object.freeze({
 				mode: "fallback-exact" as const,
 				reason: "equivocation-detected" as const,
