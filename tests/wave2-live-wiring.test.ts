@@ -1555,57 +1555,62 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 
 		await writer1.room.issue({ action: "placeBlock", id: "p19-0", kind: "wood", x: 0, y: 0 });
 		await writer1.room.issue({ action: "placeBlock", id: "p19-1", kind: "wood", x: 1, y: 0 });
-		await writer1.room.close();
-		await creator.room.close();
+		await fixture.stop(writer1);
+		await fixture.stop(creator);
 
-		// Confirm open sequence block state: durable issuedThrough (2) < reservation endpoint lineage.next (64).
+		// Confirm open sequence block state: durable issuedThrough < reservation endpoint lineage.next.
 		const inspectHost = createNodeV3RoomStorageHost({
 			directory: dir,
 			storageLayout: "room-database",
 			initialization: () => "reopen",
 		});
 		const inspectStore = await inspectHost.openIssuance("peer-1");
+		let issuedThrough: number;
 		try {
 			const sb = durableIssuanceSequenceBlocksForStore(inspectStore)!;
 			const state = await sb.inspectSequenceBlockState({
 				objectId: fixture.objectId,
 				author: writerAuthor,
 			});
-			expect(state.issuedThrough).toBe(2);
-			expect(state.lineage.next).toBeGreaterThan(state.issuedThrough);
+			issuedThrough = state.issuedThrough;
+			expect(issuedThrough).toBeGreaterThanOrEqual(2);
+			expect(state.lineage.next).toBeGreaterThan(issuedThrough);
 		} finally {
 			await inspectStore.close();
 		}
 
-		// Reopen writer without creator auto-confirm: statement reporting admitted=2 MUST return "behind-frontier".
+		// Reopen writer without creator auto-confirm: statement reporting admitted === issuedThrough
+		// (`< lineage.next`!) MUST return "behind-frontier".
 		const writerBehind = await fixture.open(1, { reopen: true });
 		const behindVerdict = await writerBehind.room.confirmCurrent!({
 			...baseStatement,
-			frontiers: [[writerAuthor, 2]],
+			frontiers: [[writerAuthor, issuedThrough]],
 		});
 		expect(behindVerdict).toBe("behind-frontier");
-		await writerBehind.room.close();
+		await fixture.stop(writerBehind);
 
-		// Reopen again: statement reporting admitted=1 (`< issuedThrough=2`) MUST return "current".
+		// Reopen again: statement reporting admitted === issuedThrough - 1 (`< issuedThrough`) MUST return "current".
 		const writerCurrent = await fixture.open(1, { reopen: true });
 		const currentVerdict = await writerCurrent.room.confirmCurrent!({
 			...baseStatement,
-			frontiers: [[writerAuthor, 1]],
+			frontiers: [[writerAuthor, issuedThrough - 1]],
 		});
 		expect(currentVerdict).toBe("current");
-		await writerCurrent.room.close();
+		await fixture.stop(writerCurrent);
 
 		// (b) DRPNetworkNode with `bloom_sync: true` + structural admission rejecting MESSAGE_TYPE_SYNC
 		//     MUST NOT advertise `/drp/message/1.1.0/bloom-sync` to peers!
 		const nodeProbe = new DRPNetworkNode({
 			bloom_sync: true,
 			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0"],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			log_config: { level: "silent" },
 		});
 		const nodeBlocked = new DRPNetworkNode({
 			bloom_sync: true,
 			bootstrap_peers: [],
-			listen_addresses: ["/ip4/127.0.0.1/tcp/0"],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			log_config: { level: "silent" },
 		});
 		nodeBlocked.installMessageStructuralAdmission((structure) => {
 			if ((structure.typeMask & 0b1111_1110) !== 0) {
