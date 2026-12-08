@@ -6503,6 +6503,13 @@ class NodeIssuanceImplementation {
 			if (existingSb !== null && existingSb.issuedThrough < current.next) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "abandoned sequence block range must be closed with a gap record first");
 			}
+			if (captured.strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"legacy sequence-block schema cannot persist strictOnly reservation provenance",
+					"resource-exhausted"
+				);
+			}
 			const prechargeBytes = sequenceBlockCapacityChargeBytes(captured.blockSize, captured.maxRowBytes, true);
 			const usage = computeSequenceBlockObjectUsage(this.#database, captured.scope.objectId);
 			if (
@@ -6728,15 +6735,20 @@ class NodeIssuanceImplementation {
 		assertDurableIssueScope(input.scope);
 		const detached = copyDurableIssueScope(input.scope);
 		this.session?.assertOwnedAuthor(detached.author);
-		const nextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
+		const requestedNextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
 		if (
-			typeof nextBlockSize !== "number" ||
-			!Number.isSafeInteger(nextBlockSize) ||
-			nextBlockSize < 0 ||
-			nextBlockSize > SEQUENCE_BLOCK_MAX_SIZE
+			typeof requestedNextBlockSize !== "number" ||
+			!Number.isSafeInteger(requestedNextBlockSize) ||
+			requestedNextBlockSize < 0 ||
+			requestedNextBlockSize > SEQUENCE_BLOCK_MAX_SIZE
 		) {
 			throw invalid(`nextBlockSize must be a safe integer in [0, ${SEQUENCE_BLOCK_MAX_SIZE}]`);
 		}
+		const strictOnly = input.strictOnly === true;
+		// Legacy databases without `strict_only` cannot persist strict reservation provenance;
+		// close the abandoned gap cleanly without opening a new strict-only sequence block.
+		const nextBlockSize =
+			strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database) ? 0 : requestedNextBlockSize;
 		const maxRowBytes = input.maxRowBytes === undefined ? SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES : input.maxRowBytes;
 		if (
 			typeof maxRowBytes !== "number" ||
@@ -6853,7 +6865,7 @@ class NodeIssuanceImplementation {
 					newIssuedThrough,
 					maxRowBytes,
 					nextPrecharge,
-					input.strictOnly === true ? 1 : 0,
+					nextBlockSize > 0 && strictOnly ? 1 : 0,
 					detached.objectId,
 					detached.author,
 					from
