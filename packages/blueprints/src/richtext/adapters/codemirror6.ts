@@ -111,9 +111,14 @@ export function richTextDeltaToCodeMirrorChanges(
 	const prevText = getRichTextVisibleText(prevState);
 	const nextText = getRichTextVisibleText(nextState);
 	if (prevText === nextText) {
+		let unchangedMappedSel = selection;
+		if (selection !== undefined && prevState.epoch === nextState.epoch && prevState !== nextState) {
+			const rel = captureRelativeCursor(prevState, selection.anchor, selection.head);
+			unchangedMappedSel = resolveRelativeCursor(nextState, rel);
+		}
 		return Object.freeze({
 			changes: Object.freeze([]),
-			...(selection !== undefined ? { selection } : {}),
+			...(unchangedMappedSel !== undefined ? { selection: unchangedMappedSel } : {}),
 		});
 	}
 	const prevLen = prevText.length;
@@ -206,7 +211,11 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 			const delta = richTextDeltaToCodeMirrorChanges(state, nextState, currentSelection);
 			state = nextState;
 			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
-			if (delta.changes.length > 0) {
+			const selectionChanged =
+				currentSelection !== undefined &&
+				delta.selection !== undefined &&
+				(delta.selection.anchor !== currentSelection.anchor || delta.selection.head !== currentSelection.head);
+			if (delta.changes.length > 0 || selectionChanged) {
 				applyingRemote = true;
 				try {
 					config.dispatchRemote(delta.changes, delta.selection, CODEMIRROR_REMOTE_ANNOTATION);

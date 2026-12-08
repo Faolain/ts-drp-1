@@ -1906,19 +1906,14 @@ function translatePrevItemPoint(
 		if (author === "") {
 			return { exact: false, newIdx: Math.min(sp[2], baseLen) };
 		}
-		// For non-base authors, pick the closer sequence neighbor between `list[lo - 1]` and `list[lo]`.
-		if (lo > 0) {
-			const prev = list[lo - 1]!;
-			const distPrev = oldIdx - (prev[1] + prev[3] - 1);
-			const distNext = sp[1] - oldIdx;
-			if (distPrev <= distNext) {
-				return { exact: false, newIdx: Math.min(prev[2] + prev[3], baseLen) };
-			}
-		}
-		return { exact: false, newIdx: Math.min(sp[2], baseLen) };
+		// Non-base author sequence numbers are NOT in document order; never approximate with another run by the same author!
+		return null;
 	}
-	const last = list[list.length - 1]!;
-	return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
+	if (author === "") {
+		const last = list[list.length - 1]!;
+		return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
+	}
+	return null;
 }
 
 /** Translate an epoch-(E-1) item slice `[author, oldStart, len]` through `prevBaseRemap` in O(log K + matches) time. */
@@ -2277,8 +2272,15 @@ export function rebaseDisplacedRichTextOp(
 			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
-			// Drop marks whose targets were completely discarded before compaction (never transfer formatting onto unrelated surviving chars!).
-			if (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) {
+			// If one anchor was unmapped (deleted active item) while the other is only an exterior expansion anchor (`before`/`after` an adjacent char),
+			// no interior marked character is known to have survived — drop the mark rather than formatting unrelated neighbors!
+			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
+			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
+			if (
+				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) ||
+				(startUnmapped && op.end.side === "before") ||
+				(endUnmapped && op.start.side === "after")
+			) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;
@@ -2310,7 +2312,13 @@ export function rebaseDisplacedRichTextOp(
 			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
-			if (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) {
+			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
+			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
+			if (
+				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) ||
+				(startUnmapped && op.end.side === "before") ||
+				(endUnmapped && op.start.side === "after")
+			) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;

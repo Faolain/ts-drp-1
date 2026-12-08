@@ -1810,5 +1810,40 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		);
 		expect(getRichTextVisibleText(retMkE2)).toBe("ac");
 		expect(resolveRichTextMarks(applyRichTextOperation(retMkE2, retMkOff))).toEqual([]);
+
+		// 76 (Pass-19 P1): Offline insert `Y` before `X` in `aXb` stays right after exact surviving `a` (`ZaYb`, never `YZab`) even when same author deleted `X` and prepended `Z`!
+		const survOrigE0 = createRichTextState("ab");
+		const survOrigAXb = applyRichTextOperation(survOrigE0, buildInsertOp(survOrigE0, authorA, 0, 1, "X"));
+		const survOrigOffY = buildInsertOp(survOrigAXb, authorB, 0, 1, "Y");
+		let survOrigOnline = applyRichTextOperation(survOrigAXb, buildDeleteOp(survOrigAXb, authorA, 1, 1, 2));
+		survOrigOnline = applyRichTextOperation(survOrigOnline, buildInsertOp(survOrigOnline, authorA, 2, 0, "Z"));
+		const survOrigE1 = compactRichTextEpoch(survOrigOnline);
+		expect(getRichTextVisibleText(survOrigE1)).toBe("Zab");
+		expect(getRichTextVisibleText(applyRichTextOperation(survOrigE1, survOrigOffY))).toBe("ZaYb");
+
+		// 77 (Pass-19 P1): Offline `bold` on `X` in `aXb` (whose end anchor is exterior `before('b')`) is dropped cleanly when `X` is deleted and `Z` is prepended (never bolds `a`)!
+		const extBoldOff = buildAddMarkOp(survOrigAXb, authorB, 1, 1, 2, "bold");
+		expect(resolveRichTextMarks(applyRichTextOperation(survOrigE1, extBoldOff))).toEqual([]);
+
+		// 78 (Pass-19 P2): CodeMirror 6 remaps YATA-anchored selection (`[1, 2]` -> `[2, 3]`) and dispatches selection update even when remote edits leave visible text `"aaa"` unchanged!
+		const cmSame0 = createRichTextState("aaa");
+		let cmSameSel: CodeMirrorSelectionRange = { anchor: 1, head: 2 };
+		let cmDispatches = 0;
+		const cmSameBinding = createCodeMirror6Binding({
+			author: authorA,
+			initialState: cmSame0,
+			emitOps: () => undefined,
+			getSelection: () => cmSameSel,
+			dispatchRemote: (_changes, mapped) => {
+				cmDispatches += 1;
+				if (mapped !== undefined) cmSameSel = mapped;
+			},
+		});
+		let cmSameRemote = applyRichTextOperation(cmSame0, buildInsertOp(cmSame0, authorB, 0, 0, "a"));
+		cmSameRemote = applyRichTextOperation(cmSameRemote, buildDeleteOp(cmSameRemote, authorB, 1, 3, 4));
+		expect(getRichTextVisibleText(cmSameRemote)).toBe("aaa");
+		cmSameBinding.applyRemoteState(cmSameRemote);
+		expect(cmDispatches).toBe(1);
+		expect(cmSameSel).toEqual({ anchor: 2, head: 3 });
 	}, 30_000);
 });
