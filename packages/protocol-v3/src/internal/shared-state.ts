@@ -640,7 +640,7 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 				entry.value = clonePlainCanonicalValue(entry.value, childDepth, state);
 			}
 		}
-		if (entries.length > 1) {
+		if (!state.usedFallback && entries.length > 1) {
 			if (entries.length <= 8) {
 				for (let i = 1; i < entries.length; i += 1) {
 					const cur = entries[i] as { key: string; bytes: Uint8Array; value: unknown };
