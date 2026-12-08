@@ -1,4 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { CausalityIndex, type EpochVertex, linearizeEpoch, topologicalOrder } from "@ts-drp/compaction";
 import {
@@ -236,7 +235,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		});
 	}
 
-	it("matches @noble/hashes/sha2 bit-for-bit for computeEphemeralContextTag and isolates room/epoch/anchor/ACL", () => {
+	it("matches OpenSSL node:crypto SHA-256 bit-for-bit for computeEphemeralContextTag and isolates room/epoch/anchor/ACL", () => {
 		const encoder = new TextEncoder();
 		const domain = encoder.encode("ts-drp-ephemeral-context-v4\u0000");
 		const hexToBytes = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
@@ -265,7 +264,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			off += 8;
 			preimage.set(hexToBytes(ctx.anchorDigest), off);
 			preimage.set(hexToBytes(ctx.aclDigest), off + 32);
-			const expected = sha256(preimage);
+			const expected = new Uint8Array(createHash("sha256").update(preimage).digest());
 			expect(got).toEqual(expected);
 		}
 
@@ -500,6 +499,78 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		bomFrame[36] = bomBytes.byteLength;
 		bomFrame.set(bomBytes, 37);
 		expect(inspectEphemeralDeliveryClass(bomFrame)).toBeUndefined();
+	});
+
+	it("validates wireVersion option strictly in createEphemeralChannel and NodeEphemeralAdapter", async () => {
+		const dummyPort = {
+			localPeerId: "peer-a",
+			authorizedPeers: () => [],
+			isAuthorized: () => false,
+			maxEnvelopeBytes: () => 1200,
+			onMessage: () => () => undefined,
+			send: () => Promise.resolve(false),
+		};
+		expect(() =>
+			createEphemeralChannel(dummyPort, {
+				maxMessageBytes: 512,
+				maxSequencedKeys: 8,
+				maxSequencedSenders: 8,
+				wireVersion: 5 as unknown as 4,
+			})
+		).toThrow(TypeError);
+
+		const { NodeEphemeralAdapter } = await import("../packages/node/dist/src/ephemeral.js");
+		const fakeNetwork = {
+			peerId: "peer-local",
+			getAllPeers: () => [],
+			getGroupPeers: () => [],
+			subscribe: () => undefined,
+			unsubscribe: () => undefined,
+			gossipTopicFor: () => undefined,
+			sendMessage: () => Promise.resolve(),
+		} as unknown as ConstructorParameters<typeof NodeEphemeralAdapter>[0];
+		const adapter = new NodeEphemeralAdapter(fakeNetwork, null);
+		const provider = {
+			authorForPeer: () => "author-local",
+			currentAuthority: () => auth(ROOM_A, 0),
+			isCurrentWriter: () => true,
+		};
+		try {
+			const ch4 = adapter.openAuthorized(ROOM_A, provider, {
+				maxMessageBytes: 512,
+				maxSequencedKeys: 8,
+				maxSequencedSenders: 8,
+				wireVersion: 4,
+			});
+			// Reopening with identical wireVersion: 4 returns the same channel
+			expect(
+				adapter.openAuthorized(ROOM_A, provider, {
+					maxMessageBytes: 512,
+					maxSequencedKeys: 8,
+					maxSequencedSenders: 8,
+					wireVersion: 4,
+				})
+			).toBe(ch4);
+			// Reopening with mismatched wireVersion (default 3 vs active 4) throws
+			expect(() =>
+				adapter.openAuthorized(ROOM_A, provider, {
+					maxMessageBytes: 512,
+					maxSequencedKeys: 8,
+					maxSequencedSenders: 8,
+				})
+			).toThrow("ephemeral channel options differ from the active object channel");
+			// Invalid wireVersion throws TypeError
+			expect(() =>
+				adapter.openAuthorized(ROOM_B, provider, {
+					maxMessageBytes: 512,
+					maxSequencedKeys: 8,
+					maxSequencedSenders: 8,
+					wireVersion: 2 as unknown as 4,
+				})
+			).toThrow(TypeError);
+		} finally {
+			adapter.closeAll();
+		}
 	});
 });
 
@@ -757,9 +828,9 @@ describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCovering
 		const packed = new PackedSequenceGapRanges();
 		const MAX = Number.MAX_SAFE_INTEGER;
 		expect(packed.addRange(MAX - 5, MAX - 2)).toBe(4);
-		expect(packed.addSequence(MAX)).toBe(1);
+		expect(packed.addSequence(MAX)).toBe(true);
 		expect(packed.runCount).toBe(2);
-		expect(packed.addSequence(MAX - 1)).toBe(1);
+		expect(packed.addSequence(MAX - 1)).toBe(true);
 		expect(packed.runCount).toBe(1);
 		expect(packed.coversRange(MAX - 5, MAX)).toBe(true);
 		expect(packed.removeSequence(MAX)).toBe(true);

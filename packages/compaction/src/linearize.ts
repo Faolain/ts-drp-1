@@ -398,7 +398,12 @@ export class CausalityIndex {
 		}
 		const inferredAnchor = [...vertices].find(([, vertex]) => vertex.kind === "drp-epoch-anchor")?.[0];
 		const order = suppliedOrder === undefined ? topologicalOrder(vertices, inferredAnchor ?? "") : [...suppliedOrder];
-		if (order.length !== vertices.size || new Set(order).size !== order.length) {
+		const orderLength = order.length;
+		const index = new Map<string, number>();
+		for (let position = 0; position < orderLength; position++) {
+			index.set(order[position] as string, position);
+		}
+		if (orderLength !== vertices.size || index.size !== orderLength) {
 			throw new LinearizationError("INVALID_ORDER", "order must contain every graph vertex exactly once");
 		}
 		const anchorHash = inferredAnchor;
@@ -409,9 +414,8 @@ export class CausalityIndex {
 		this.anchorHash = anchorHash;
 		this.epoch = anchor.epoch;
 		this.objectId = anchor.objectId;
-		this.index = new Map(order.map((hash, position) => [hash, position]));
+		this.index = index;
 		this.published = [...order];
-		const orderLength = order.length;
 		const wordCount = Math.max(1, Math.ceil(orderLength / 32));
 		this.strideWords = wordCount;
 		this.capacityRows = Math.max(1, orderLength);
@@ -425,7 +429,7 @@ export class CausalityIndex {
 				return self.rowCount;
 			},
 		};
-		const tipHashes = new Set(order);
+		const hasChild = new Uint8Array(orderLength);
 		for (let position = 0; position < orderLength; position++) {
 			const hash = order[position] as string;
 			const vertex = vertices.get(hash);
@@ -434,12 +438,14 @@ export class CausalityIndex {
 			}
 			const rowOffset = position * wordCount;
 			const activeWords = (position >>> 5) + 1;
-			for (const dependency of vertex.dependencies) {
-				tipHashes.delete(dependency);
-				const dependencyPosition = this.index.get(dependency);
+			const deps = vertex.dependencies;
+			for (let d = 0; d < deps.length; d++) {
+				const dependency = deps[d] as string;
+				const dependencyPosition = index.get(dependency);
 				if (dependencyPosition === undefined || dependencyPosition >= position) {
 					throw new LinearizationError("INVALID_ORDER", `dependency ${dependency} does not precede ${hash}`);
 				}
+				hasChild[dependencyPosition] = 1;
 				const depOffset = dependencyPosition * wordCount;
 				const depWords = Math.min(activeWords, (dependencyPosition >>> 5) + 1);
 				for (let word = 0; word < depWords; word++) {
@@ -448,6 +454,10 @@ export class CausalityIndex {
 				const word = dependencyPosition >>> 5;
 				slab[rowOffset + word] = (slab[rowOffset + word] as number) | (1 << (dependencyPosition & 31));
 			}
+		}
+		const tipHashes = new Set<string>();
+		for (let position = 0; position < orderLength; position++) {
+			if (hasChild[position] === 0) tipHashes.add(order[position] as string);
 		}
 		this.tipHashes = tipHashes;
 		this.epochBytes = initialEpochBytes;

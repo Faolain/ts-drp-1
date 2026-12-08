@@ -620,6 +620,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 const ZONE_STATE_V3_CHUNK_MAX = 16;
 const HEX_CHARS_V3 = "0123456789abcdef";
 
+const V3_OBJECT_TAG = encodeCanonical({})[0];
+const V3_ARRAY_TAG = encodeCanonical([])[0];
 const V3_KEY_ROSTER = encodeCanonical("roster");
 const V3_KEY_VERSION = encodeCanonical("version");
 const V3_VAL_VERSION = encodeCanonical(3);
@@ -946,7 +948,7 @@ function encodeZoneStateV3Canonical(state) {
 		creatorPeerIdBytes.byteLength;
 	const out = new Uint8Array(totalBytes);
 	let offset = 0;
-	out[offset++] = 0x07;
+	out[offset++] = V3_OBJECT_TAG;
 	out[offset++] = 0x06;
 	out.set(V3_KEY_ROSTER, offset);
 	offset += V3_KEY_ROSTER.byteLength;
@@ -962,7 +964,7 @@ function encodeZoneStateV3Canonical(state) {
 	offset += outcomesBytes.byteLength;
 	out.set(V3_KEY_BLOCK_CHUNKS, offset);
 	offset += V3_KEY_BLOCK_CHUNKS.byteLength;
-	out[offset++] = 0x06;
+	out[offset++] = V3_ARRAY_TAG;
 	offset = writeCanonicalVarUint(out, offset, chunkCount);
 	for (let i = 0; i < chunkCount; i += 1) {
 		const cb = encodedChunks[i];
