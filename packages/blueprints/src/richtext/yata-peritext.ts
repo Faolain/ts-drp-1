@@ -469,6 +469,38 @@ export function deriveNextAuthorSeq(state: RichTextState, author: string): numbe
 	return next;
 }
 
+/**
+ * Monotonic, delivery-order-independent upper bound on compacted mark attribute characters.
+ * Because `sum(addAttrs)`, `count(paramRemoves)`, and `max(attrLen)` are symmetric & monotone under op union,
+ * every prefix in every causal delivery order has bound <= final bound, guaranteeing 100% delivery-order-independent
+ * admission AND guaranteeing `compactRichTextEpoch` can never exceed `maxTotalMarkAttrChars`!
+ */
+export function getMonotoneMarkAttrBound(state: RichTextState): number {
+	let addSum = 0;
+	let maxAttr = 0;
+	let paramRemoves = 0;
+	for (let i = 0; i < state.base.marks.length; i += 1) {
+		const len = markAttrsCharLength(state.base.marks[i]!.attrs);
+		if (len > 0) {
+			addSum += len;
+			if (len > maxAttr) maxAttr = len;
+		}
+	}
+	for (let i = 0; i < state.markOps.length; i += 1) {
+		const op = state.markOps[i]!;
+		if (op.kind === "addMark") {
+			const len = markAttrsCharLength(op.attrs);
+			if (len > 0) {
+				addSum += len;
+				if (len > maxAttr) maxAttr = len;
+			}
+		} else if (op.markType === "link" || op.markType === "comment") {
+			paramRemoves += 1;
+		}
+	}
+	return addSum + paramRemoves * maxAttr;
+}
+
 /** Total UTF-16 character length of all mark attributes across `base.marks` and `markOps`. */
 export function getTotalMarkAttrChars(state: RichTextState): number {
 	let total = 0;
@@ -1105,9 +1137,14 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			}
 			const cellEffBefore = curPos > cell.addStart ? true : cell.expand === "before" || cell.expand === "both";
 			const cellEffAfter = nextPos < cell.addEnd ? true : cell.expand === "after" || cell.expand === "both";
-			// Only merge contiguous spans when attrs match AND at least one side expands across the seam
-			// (preserves non-expanding boundaries between two adjacent identical links!).
-			if (openActive && markAttrsEqual(openAttrs, cell.attrs) && (openEffAfter || cellEffBefore)) {
+			// Only merge contiguous spans when attrs match, at least one side expands across the seam,
+			// AND (for parameterized marks like link/comment) the rank matches so an older boundary is never promoted to a newer rank!
+			if (
+				openActive &&
+				markAttrsEqual(openAttrs, cell.attrs) &&
+				(openEffAfter || cellEffBefore) &&
+				(cell.attrs === undefined || openRank === cell.rank)
+			) {
 				openEffAfter = cellEffAfter;
 				if (cell.rank > openRank) openRank = cell.rank;
 			} else {
@@ -1240,7 +1277,7 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	return false;
 }
 
-/** Rebase delete target list preserving both live rebased active targets AND remaining compacted base range characters. */
+/** Rebase delete target list preserving live rebased active targets, exact base targets, and fallback ranges. */
 function rebaseDeleteTargets(
 	targetState: RichTextState,
 	rawTargets: readonly RichTextDeleteTarget[],
@@ -1249,11 +1286,24 @@ function rebaseDeleteTargets(
 	fallbackEnd: number
 ): readonly RichTextDeleteTarget[] {
 	const baseText = targetState.base.text;
+	const baseLen = baseText.length;
 	const preserved: RichTextDeleteTarget[] = [];
-	let coveredActiveLen = 0;
+	let coveredLen = 0;
+	let hasUnmappedNonBase = false;
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
-		if (author === "") continue;
+		if (author === "") {
+			// Base target already carries exact base coordinates (unaffected by offline active insertions!).
+			if (baseLen > 0 && startSeq < baseLen) {
+				const start = alignOffsetToCodePointBoundary(baseText, startSeq);
+				const end = alignRangeEndToCodePointBoundary(baseText, start, startSeq + len);
+				if (start < end) {
+					preserved.push(Object.freeze(["", start, end - start] as const));
+					coveredLen += end - start;
+				}
+			}
+			continue;
+		}
 		const nsTarget: RichTextDeleteTarget = Object.freeze([
 			namespaceDisplacedAuthor(author, sourceEpoch),
 			startSeq,
@@ -1261,19 +1311,51 @@ function rebaseDeleteTargets(
 		] as const);
 		if (hasLiveActiveTarget(targetState, nsTarget)) {
 			preserved.push(nsTarget);
-			coveredActiveLen += len;
+			coveredLen += len;
+		} else {
+			hasUnmappedNonBase = true;
 		}
 	}
-	const totalWanted = Math.max(0, fallbackEnd - fallbackStart);
-	const remainingBase = totalWanted - coveredActiveLen;
-	if (remainingBase > 0 && baseText.length > 0) {
-		const start = alignOffsetToCodePointBoundary(baseText, fallbackStart);
-		const end = alignRangeEndToCodePointBoundary(baseText, start, start + remainingBase);
-		if (start < end) {
-			preserved.push(Object.freeze(["", start, end - start] as const));
+	if (hasUnmappedNonBase && baseLen > 0) {
+		const totalWanted = Math.max(0, fallbackEnd - fallbackStart);
+		const remaining = totalWanted - coveredLen;
+		if (remaining > 0) {
+			const start = alignOffsetToCodePointBoundary(baseText, fallbackStart);
+			const end = alignRangeEndToCodePointBoundary(baseText, start, start + remaining);
+			if (start < end) {
+				preserved.push(Object.freeze(["", start, end - start] as const));
+			}
 		}
 	}
 	return Object.freeze(preserved);
+}
+
+/** Construct a valid compacted-base start anchor safely even when `baseLen === 0` or `start >= baseLen`. */
+function safeBaseStartAnchor(start: number, baseLen: number, expand: PeritextExpandPolicy): PeritextAnchor {
+	if (baseLen === 0) return Object.freeze({ side: "start" as const, itemId: null });
+	const clamped = Math.max(0, Math.min(start, baseLen));
+	if (expand === "before" || expand === "both") {
+		return clamped === 0
+			? Object.freeze({ side: "start" as const, itemId: null })
+			: Object.freeze({ side: "after" as const, itemId: Object.freeze(["", clamped - 1] as const) });
+	}
+	return clamped >= baseLen
+		? Object.freeze({ side: "end" as const, itemId: null })
+		: Object.freeze({ side: "before" as const, itemId: Object.freeze(["", clamped] as const) });
+}
+
+/** Construct a valid compacted-base end anchor safely even when `baseLen === 0` or `end <= 0`. */
+function safeBaseEndAnchor(end: number, baseLen: number, expand: PeritextExpandPolicy): PeritextAnchor {
+	if (baseLen === 0) return Object.freeze({ side: "end" as const, itemId: null });
+	const clamped = Math.max(0, Math.min(end, baseLen));
+	if (expand === "after" || expand === "both") {
+		return clamped >= baseLen
+			? Object.freeze({ side: "end" as const, itemId: null })
+			: Object.freeze({ side: "before" as const, itemId: Object.freeze(["", clamped] as const) });
+	}
+	return clamped <= 0
+		? Object.freeze({ side: "start" as const, itemId: null })
+		: Object.freeze({ side: "after" as const, itemId: Object.freeze(["", clamped - 1] as const) });
 }
 
 /**
@@ -1339,18 +1421,10 @@ export function rebaseDisplacedRichTextOp(
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const startAnchor: PeritextAnchor = keepStart
 				? Object.freeze({ side: op.start.side, itemId: nsStartItem })
-				: expand === "before" || expand === "both"
-					? start === 0
-						? Object.freeze({ side: "start" as const, itemId: null })
-						: Object.freeze({ side: "after" as const, itemId: baseItem(start - 1) })
-					: Object.freeze({ side: "before" as const, itemId: baseItem(start) });
+				: safeBaseStartAnchor(start, baseLen, expand);
 			const endAnchor: PeritextAnchor = keepEnd
 				? Object.freeze({ side: op.end.side, itemId: nsEndItem })
-				: expand === "after" || expand === "both"
-					? end >= baseLen
-						? Object.freeze({ side: "end" as const, itemId: null })
-						: Object.freeze({ side: "before" as const, itemId: baseItem(end) })
-					: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) });
+				: safeBaseEndAnchor(end, baseLen, expand);
 			return Object.freeze({
 				action: "addMark" as const,
 				opId: op.opId,
@@ -1378,10 +1452,10 @@ export function rebaseDisplacedRichTextOp(
 				markType: op.markType,
 				start: keepStart
 					? Object.freeze({ side: op.start.side, itemId: nsStartItem })
-					: Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
+					: safeBaseStartAnchor(start, baseLen, "none"),
 				end: keepEnd
 					? Object.freeze({ side: op.end.side, itemId: nsEndItem })
-					: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
+					: safeBaseEndAnchor(end, baseLen, "none"),
 				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
@@ -1510,12 +1584,6 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 			if (nextMarkOps.length > RICHTEXT_LIMITS.maxMarkOps) {
 				throw new TypeError("rich text maxMarkOps exceeded");
 			}
-			if (nextMarkOps !== state.markOps && attrs !== undefined) {
-				const addedChars = markAttrsCharLength(attrs);
-				if (getTotalMarkAttrChars(state) + addedChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
-					throw new TypeError("rich text maxTotalMarkAttrChars exceeded");
-				}
-			}
 			const nextState = Object.freeze({
 				version: 1 as const,
 				epoch: state.epoch,
@@ -1524,15 +1592,10 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 				markOps: nextMarkOps,
 				maxLamport: nextLamport,
 			});
-			// For parameterized marks (link/comment), verify post-fragmentation compacted attribute budget so compaction can never fail!
+			// Enforce symmetric, monotone attribute budget so admission is 100% delivery-order-independent AND compaction never overflows!
 			if (nextMarkOps !== state.markOps && (op.markType === "link" || op.markType === "comment")) {
-				const resolved = resolveRichTextMarks(nextState);
-				let resolvedAttrChars = 0;
-				for (let r = 0; r < resolved.length; r += 1) {
-					resolvedAttrChars += markAttrsCharLength(resolved[r]!.attrs);
-				}
-				if (resolvedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
-					throw new TypeError("rich text compacted mark attribute budget exceeded");
+				if (getMonotoneMarkAttrBound(nextState) > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
+					throw new TypeError("rich text maxTotalMarkAttrChars exceeded");
 				}
 			}
 			return nextState;

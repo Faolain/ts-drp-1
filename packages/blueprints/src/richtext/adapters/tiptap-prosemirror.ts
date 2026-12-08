@@ -502,6 +502,7 @@ export function createTipTapProseMirrorBinding(config: TipTapProseMirrorBindingC
 		applyRemoteState(nextState: RichTextState): readonly RemoteProseMirrorStep[] {
 			const steps = richTextDeltaToProseMirrorSteps(state, nextState, { docOffset });
 			state = nextState;
+			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			if (steps.length > 0) {
 				applyingRemote = true;
 				try {

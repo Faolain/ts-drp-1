@@ -1071,5 +1071,69 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(
 			resolveRichTextMarks(precAfterCompact).find((m) => m.markType === "link" && m.start === 0 && m.end === 4)?.attrs?.href
 		).toBe("https://new.test");
+
+		// 33 (Pass-6 P1): Offline prepend `X` + delete `c` at [3, 4) rebases cleanly to `Xab` (never drops base target!).
+		const coordE0 = createRichTextState("abc");
+		const coordInsX = buildInsertOp(coordE0, authorB, 0, 0, "X");
+		const coordDelC = buildDeleteOp(applyRichTextOperation(coordE0, coordInsX), authorB, 1, 3, 4);
+		const coordE1 = compactRichTextEpoch(coordE0);
+		const coordReplayed = applyRichTextOperation(applyRichTextOperation(coordE1, coordInsX), coordDelC);
+		expect(getRichTextVisibleText(coordReplayed)).toBe("Xab");
+
+		// 34 (Pass-6 P1): Offline mark spanning rebased insert + deleted-to-empty compacted base uses valid boundary anchors (never ["", -1]!).
+		const emptyE0 = createRichTextState("old");
+		const offInsHi = buildInsertOp(emptyE0, authorB, 0, 0, "hi");
+		const offAfterHi = applyRichTextOperation(emptyE0, offInsHi);
+		const offLinkSpan = buildAddMarkOp(offAfterHi, authorB, 10, 0, 5, "link", { href: "https://hi.test" });
+		const emptyE1 = compactRichTextEpoch(applyRichTextOperation(emptyE0, buildDeleteOp(emptyE0, authorA, 0, 0, 3)));
+		expect(getRichTextVisibleText(emptyE1)).toBe("");
+		const afterEmptyMark = applyRichTextOperation(applyRichTextOperation(emptyE1, offInsHi), offLinkSpan);
+		expect(getRichTextVisibleText(afterEmptyMark)).toBe("hi");
+		expect(resolveRichTextMarks(afterEmptyMark)).toMatchObject([
+			{ start: 0, end: 2, markType: "link", attrs: { href: "https://hi.test" } },
+		]);
+
+		// 35 (Pass-6 P1): Monotone mark-attr budget is 100% delivery-order-independent across concurrent removeMark + addMark!
+		const mDoc = createRichTextState("x".repeat(100));
+		const mAdd1 = buildAddMarkOp(mDoc, authorA, 0, 0, 100, "link", { href: `https://a.test/${"k".repeat(1000)}` });
+		const mRem1 = buildRemoveMarkOp(mDoc, authorB, 0, 10, 11, "link");
+		const mAdd2 = buildAddMarkOp(mDoc, authorB, 1, 0, 100, "link", { href: `https://b.test/${"m".repeat(1000)}` });
+		const mOrd1 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(mDoc, mAdd1), mRem1), mAdd2);
+		const mOrd2 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(mDoc, mAdd2), mRem1), mAdd1);
+		expect(resolveRichTextMarks(mOrd1)).toEqual(resolveRichTextMarks(mOrd2));
+
+		// 36 (Pass-6 P2): Boundary precedence preserved when adjacent spans have distinct ranks (`b` linkB, `a` linkA, `c` linkB)!
+		let bndDoc = createRichTextState("abc");
+		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 0, 1, 2, "link", { href: "https://B.test" }, "before"));
+		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 1, 0, 1, "link", { href: "https://A.test" }, "after"));
+		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 2, 2, 3, "link", { href: "https://B.test" }, "before"));
+		const bndBefore = applyRichTextOperation(bndDoc, buildInsertOp(bndDoc, authorB, 0, 1, "X"));
+		const bndCompacted = compactRichTextEpoch(bndDoc);
+		const bndAfter = applyRichTextOperation(bndCompacted, buildInsertOp(bndCompacted, authorB, 0, 1, "X"));
+		expect(resolveRichTextMarks(bndBefore).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe("https://A.test");
+		expect(resolveRichTextMarks(bndAfter).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe("https://A.test");
+
+		// 37 (Pass-6 P2): Remote state containing own author's ops advances binding seq counter cleanly in both CM6 and TipTap!
+		const syncBase = createRichTextState();
+		const syncCm = createCodeMirror6Binding({
+			author: authorA,
+			initialState: syncBase,
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		const remoteWithOwnOp = applyRichTextOperation(syncBase, buildInsertOp(syncBase, authorA, 0, 0, "abc"));
+		syncCm.applyRemoteState(remoteWithOwnOp);
+		syncCm.handleLocalUpdate({ changes: { iterChanges: (fn) => fn(3, 3, 3, 4, "d") } });
+		expect(getRichTextVisibleText(syncCm.getState())).toBe("abcd");
+
+		const syncPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: syncBase,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		syncPm.applyRemoteState(remoteWithOwnOp);
+		syncPm.handleLocalTransaction({ steps: [{ stepType: "replace", from: 3, to: 3, text: "e" }] });
+		expect(getRichTextVisibleText(syncPm.getState())).toBe("abce");
 	});
 });

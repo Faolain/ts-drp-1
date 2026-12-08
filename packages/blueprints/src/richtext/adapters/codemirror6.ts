@@ -205,6 +205,7 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 			const currentSelection = config.getSelection?.();
 			const delta = richTextDeltaToCodeMirrorChanges(state, nextState, currentSelection);
 			state = nextState;
+			seq = Math.max(seq, deriveNextAuthorSeq(nextState, config.author));
 			if (delta.changes.length > 0) {
 				applyingRemote = true;
 				try {
