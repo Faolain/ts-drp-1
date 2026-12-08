@@ -1167,6 +1167,7 @@ function resolveRichTextMarksInternal(
 
 	const opsByType = new Map<RichTextMarkType, ResolvedOp[]>();
 	const gapOpsByType = computeBoundaries ? new Map<RichTextMarkType, ResolvedOp[]>() : undefined;
+	const extraGapCandidatesByType = computeBoundaries ? new Map<RichTextMarkType, Set<number>>() : undefined;
 	const pushOp = (op: ResolvedOp): void => {
 		if (op.start < op.end) {
 			let list = opsByType.get(op.markType);
@@ -1177,6 +1178,13 @@ function resolveRichTextMarksInternal(
 			list.push(op);
 		}
 		if (gapOpsByType !== undefined) {
+			let extras = extraGapCandidatesByType!.get(op.markType);
+			if (extras === undefined) {
+				extras = new Set<number>();
+				extraGapCandidatesByType!.set(op.markType, extras);
+			}
+			extras.add(op.start);
+			extras.add(op.end);
 			const expBefore = op.expand === "before" || op.expand === "both";
 			const expAfter = op.expand === "after" || op.expand === "both";
 			const covStart = expBefore ? op.start : op.start + 1;
@@ -1567,6 +1575,10 @@ function resolveRichTextMarksInternal(
 				candidateSet.add(op.end);
 				candidateSet.add(covStart);
 				candidateSet.add(covEnd);
+			}
+			const extraCands = extraGapCandidatesByType?.get(markType);
+			if (extraCands !== undefined) {
+				for (const pos of extraCands) candidateSet.add(pos);
 			}
 			const visSpans = spansByType?.get(markType) ?? [];
 			const endSpanAt = new Map<number, (typeof visSpans)[number]>();

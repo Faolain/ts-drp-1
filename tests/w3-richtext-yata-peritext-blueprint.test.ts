@@ -1532,5 +1532,63 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(resolveRichTextMarks(linkPmBinding.getState())).toEqual([
 			{ start: 0, end: 52, markType: "link", attrs: { href: bigHref } },
 		]);
+
+		// 60 (Pass-13 P1): Deleting alternating chars from a 262,144-char doc produces 262,144 runs that serialize AND restore cleanly within maxSnapshotItems!
+		let altState = createRichTextState("a".repeat(RICHTEXT_LIMITS.maxTextLength));
+		const altTargets: Array<readonly [string, number, number]> = [];
+		for (let i = 0; i < RICHTEXT_LIMITS.maxTextLength; i += 2) {
+			altTargets.push(Object.freeze(["", i, 1] as const));
+		}
+		altState = applyRichTextOperation(altState, {
+			action: "delete",
+			opId: Object.freeze([1, authorA, 0] as const),
+			targets: Object.freeze(altTargets),
+			sourceEpoch: 0,
+			fallbackStart: 0,
+			fallbackEnd: RICHTEXT_LIMITS.maxTextLength,
+		});
+		expect(altState.runs.length).toBe(RICHTEXT_LIMITS.maxTextLength);
+		const altBytes = desc.canonicalStateBytes(altState);
+		const altRestored = desc.restoreState(altBytes);
+		expect(altRestored.runs.length).toBe(RICHTEXT_LIMITS.maxTextLength);
+
+		// 61 (Pass-13 P1): Accumulating > 8,192 boundary marks across 3 epoch cuts serializes AND restores cleanly!
+		let bmAcc = createRichTextState("a".repeat(30_000));
+		let bmSeq = 0;
+		for (let ep = 0; ep < 3; ep += 1) {
+			const baseOff = ep * 9_000;
+			for (let k = 0; k < 4_096; k += 1) {
+				const p = baseOff + k * 2;
+				bmAcc = applyRichTextOperation(bmAcc, buildAddMarkOp(bmAcc, authorA, bmSeq++, p, p + 1, "bold", undefined, "both"));
+			}
+			const delTs: Array<readonly [string, number, number]> = [];
+			for (let k = 0; k < 4_096; k += 1) {
+				delTs.push(Object.freeze(["", baseOff + k * 2, 1] as const));
+			}
+			bmAcc = applyRichTextOperation(bmAcc, {
+				action: "delete",
+				opId: Object.freeze([bmAcc.maxLamport + 1, authorA, bmSeq++] as const),
+				targets: Object.freeze(delTs),
+				sourceEpoch: bmAcc.epoch,
+				fallbackStart: 0,
+				fallbackEnd: 0,
+			});
+			bmAcc = desc.compactEpoch(bmAcc);
+		}
+		expect((bmAcc.base.boundaryMarks?.length ?? 0)).toBeGreaterThan(8_192);
+		expect(desc.restoreState(desc.canonicalStateBytes(bmAcc))).toEqual(bmAcc);
+
+		// 62 (Pass-13 P2): Applying bold to `abcde` then removing bold from each char individually preserves identical insertion formatting at EVERY offset 0..5 across compaction!
+		let carveAll = createRichTextState("abcde");
+		carveAll = applyRichTextOperation(carveAll, buildAddMarkOp(carveAll, authorA, 0, 0, 5, "bold"));
+		for (let p = 0; p < 5; p += 1) {
+			carveAll = applyRichTextOperation(carveAll, buildRemoveMarkOp(carveAll, authorA, p + 1, p, p + 1, "bold"));
+		}
+		const carveComp = compactRichTextEpoch(carveAll);
+		for (let pos = 0; pos <= 5; pos += 1) {
+			const bef = applyRichTextOperation(carveAll, buildInsertOp(carveAll, authorB, pos, pos, "X"));
+			const aft = applyRichTextOperation(carveComp, buildInsertOp(carveComp, authorB, pos, pos, "X"));
+			expect(stripOrder(resolveRichTextMarks(aft))).toEqual(stripOrder(resolveRichTextMarks(bef)));
+		}
 	});
 });

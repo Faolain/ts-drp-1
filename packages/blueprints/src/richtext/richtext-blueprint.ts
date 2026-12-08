@@ -58,7 +58,7 @@ const RETRY_LIMITS = Object.freeze({
 		RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 40) +
 		65_536,
 	maxDepth: 10,
-	maxItems: RICHTEXT_LIMITS.maxRuns * 6 + 65_536,
+	maxItems: RICHTEXT_LIMITS.maxRuns * 12 + 65_536,
 });
 
 /** WeakMap of already-captured deep-frozen `RichTextState` objects for O(1) continuation reuse. */
@@ -284,7 +284,8 @@ export function captureRichTextState(value: unknown): RichTextState {
 	let boundaryMarks: readonly CompactedBoundaryMark[] | undefined;
 	if (baseRec.boundaryMarks !== undefined) {
 		const rawBm = captureDenseArray(baseRec.boundaryMarks);
-		if (rawBm.length > RICHTEXT_LIMITS.maxMarkOps * 2) throw new TypeError("rich-text boundaryMarks limit exceeded");
+		const maxBoundaryMarks = (baseText.length + 1) * RICHTEXT_MARK_TYPES.length;
+		if (rawBm.length > maxBoundaryMarks) throw new TypeError("rich-text boundaryMarks limit exceeded");
 		const parsedBm: CompactedBoundaryMark[] = new Array(rawBm.length);
 		for (let i = 0; i < rawBm.length; i += 1) {
 			const bRec = captureRecord(rawBm[i], ["pos", "markType"], ["attrs", "remove"]);

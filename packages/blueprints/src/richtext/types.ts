@@ -215,10 +215,10 @@ export const RICHTEXT_LIMITS = Object.freeze({
 	maxFreshAuthorBytes: 96,
 	/** Maximum UTF-8 byte length of any author identifier including epoch namespace. */
 	maxAuthorLength: 128,
-	// Strictly exceeds worst-case canonical encoding of maxRuns 1-char runs (~168 MiB) + prevBaseRemap (~52 MiB) + base + marks (~232 MiB).
-	maxSnapshotBytes: 268_435_456,
+	// Strictly exceeds theoretical worst-case canonical encoding (327,680 runs + prevBaseRemap + marks + boundaryMarks < 395 MiB / 46M items).
+	maxSnapshotBytes: 536_870_912,
 	maxSnapshotDepth: 12,
-	maxSnapshotItems: 8_388_608,
+	maxSnapshotItems: 67_108_864,
 });
 
 export const RICHTEXT_SNAPSHOT_LIMITS = Object.freeze({
