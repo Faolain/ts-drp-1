@@ -1536,7 +1536,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const boundarySv = buildAuthorSequenceVector({
 			authors: ["author-max"],
 			epochAnchorDigest: anchor,
-			heldByAuthor: new Map([["author-max", [0, 1, Number.MAX_SAFE_INTEGER]]]),
+			heldSequencesByAuthor: new Map([["author-max", [0, 1, Number.MAX_SAFE_INTEGER]]]),
 			kind: "ask",
 		});
 		expect(boundarySv.truncated).toBe(true);
