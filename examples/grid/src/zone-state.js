@@ -817,28 +817,52 @@ function materializeZoneBlocks(state) {
 
 function zoneStateV2ToV3(v2State) {
 	if (
+		!isPlainCanonicalObject(v2State) ||
 		!exactKeys(v2State, ["version", "creatorAuthor", "creatorPeerId", "blocks", "outcomes", "roster"]) ||
 		v2State.version !== 2 ||
+		typeof v2State.creatorAuthor !== "string" ||
+		!/^[0-9a-f]{64}$/u.test(v2State.creatorAuthor) ||
+		typeof v2State.creatorPeerId !== "string" ||
+		v2State.creatorPeerId.length === 0 ||
 		!Array.isArray(v2State.blocks) ||
 		!Array.isArray(v2State.outcomes) ||
 		!Array.isArray(v2State.roster)
 	) {
 		throw new TypeError("v3 zone v2 state is invalid");
 	}
-	const blockChunks = [];
-	for (let i = 0; i < v2State.blocks.length; i += ZONE_STATE_V3_CHUNK_MAX) {
-		const slice = [];
-		const end = Math.min(i + ZONE_STATE_V3_CHUNK_MAX, v2State.blocks.length);
-		for (let j = i; j < end; j += 1) {
-			const b = v2State.blocks[j];
-			slice.push(Object.freeze({ id: b.id, kind: b.kind, x: b.x === 0 ? 0 : b.x, y: b.y === 0 ? 0 : b.y }));
+	const validatedBlocks = [];
+	let prevId = undefined;
+	for (const candidate of v2State.blocks) {
+		const block = blockValue(candidate, false);
+		if (block === undefined || (prevId !== undefined && compareText(prevId, block.id) >= 0)) {
+			throw new TypeError("v3 zone v2 state is invalid");
 		}
+		prevId = block.id;
+		validatedBlocks.push(
+			Object.freeze({
+				id: block.id,
+				kind: block.kind,
+				x: block.x === 0 ? 0 : block.x,
+				y: block.y === 0 ? 0 : block.y,
+			})
+		);
+	}
+	const blockChunks = [];
+	for (let i = 0; i < validatedBlocks.length; i += ZONE_STATE_V3_CHUNK_MAX) {
+		const slice = validatedBlocks.slice(i, Math.min(i + ZONE_STATE_V3_CHUNK_MAX, validatedBlocks.length));
 		const frozenChunk = Object.freeze(slice);
 		v3DeeplyImmutableChunks.add(frozenChunk);
 		blockChunks.push(frozenChunk);
 	}
-	const outcomes = Object.freeze(
-		v2State.outcomes.map((o) =>
+	const outcomeIds = new Set();
+	const validatedOutcomes = [];
+	for (const candidate of v2State.outcomes) {
+		const o = outcomeValue(candidate);
+		if (o === undefined || outcomeIds.has(o.proof.clientOperationId)) {
+			throw new TypeError("v3 zone v2 state is invalid");
+		}
+		outcomeIds.add(o.proof.clientOperationId);
+		validatedOutcomes.push(
 			Object.freeze({
 				action: "commit-outcome-v1",
 				proof: Object.freeze({
@@ -851,11 +875,50 @@ function zoneStateV2ToV3(v2State) {
 					exactCanonicalPayloadBytes: bytesToHexV3(o.proof.exactCanonicalPayloadBytes),
 				}),
 			})
-		)
-	);
-	const roster = Object.freeze(
-		v2State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }))
-	);
+		);
+	}
+	const outcomes = Object.freeze(validatedOutcomes);
+	const rosterAuthors = new Set();
+	const rosterPeers = new Set();
+	const rosterOrders = new Set();
+	const validatedRoster = [];
+	for (const member of v2State.roster) {
+		if (
+			!isPlainCanonicalObject(member) ||
+			!exactKeys(member, ["author", "peerId", "order"]) ||
+			typeof member.author !== "string" ||
+			!/^[0-9a-f]{64}$/u.test(member.author) ||
+			typeof member.peerId !== "string" ||
+			member.peerId.length === 0 ||
+			!Number.isSafeInteger(member.order) ||
+			member.order < 0 ||
+			rosterAuthors.has(member.author) ||
+			rosterPeers.has(member.peerId) ||
+			rosterOrders.has(member.order)
+		) {
+			throw new TypeError("v3 zone v2 state is invalid");
+		}
+		rosterAuthors.add(member.author);
+		rosterPeers.add(member.peerId);
+		rosterOrders.add(member.order);
+		validatedRoster.push(
+			Object.freeze({
+				author: member.author,
+				peerId: member.peerId,
+				order: member.order === 0 ? 0 : member.order,
+			})
+		);
+	}
+	validatedRoster.sort((left, right) => left.order - right.order);
+	if (
+		validatedRoster.length > 0 &&
+		(validatedRoster[0].order !== 0 ||
+			validatedRoster[0].author !== v2State.creatorAuthor ||
+			validatedRoster[0].peerId !== v2State.creatorPeerId)
+	) {
+		throw new TypeError("v3 zone v2 state is invalid");
+	}
+	const roster = Object.freeze(validatedRoster);
 	v3DeeplyImmutableAux.add(outcomes);
 	v3DeeplyImmutableAux.add(roster);
 	const converted = Object.freeze({

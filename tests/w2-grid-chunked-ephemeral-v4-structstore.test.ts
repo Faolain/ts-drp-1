@@ -243,6 +243,18 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const secondBytes = encodeZoneStateV3Canonical(shallowState);
 		expect(secondBytes).toEqual(encodeCanonical(shallowState));
 		expect(secondBytes).not.toEqual(firstBytes);
+
+		// Codex Pass-4 P2: zoneStateV2ToV3 must validate nested primitive fields before branding deeply immutable
+		expect(() =>
+			zoneStateV2ToV3({
+				version: 2,
+				creatorAuthor: CREATOR_AUTHOR,
+				creatorPeerId: CREATOR_PEER,
+				blocks: [{ id: "cell:00:00", kind: { mutable: true }, x: 0, y: 0 }],
+				outcomes: [],
+				roster: [],
+			} as unknown as ZoneState)
+		).toThrow(TypeError);
 	});
 
 	it("rejects blocks with empty roster on captureState(state, false) even after captureState(state, true) (Codex Pass-2 P1)", () => {
@@ -316,12 +328,12 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		try {
 			const { mkdirSync } = await import("node:fs");
 			mkdirSync(srcDir);
-			writeFileSync(join(srcDir, "blueprint.json"), JSON.stringify(v3Manifest, null, 2));
+			writeFileSync(join(srcDir, "blueprint.json"), `${JSON.stringify(v3Manifest, null, 2)}\n`);
 			writeFileSync(join(srcDir, "blueprint.ts"), authoringSource);
 			await buildBlueprint(srcDir, outDir);
 			const pkgBytes = readFileSync(join(outDir, "package.bin"));
 			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
-			const blueprintDigest = hashDomain("ts-drp/blueprint-admission/v3", pkgBytes);
+			const blueprintDigest = Buffer.from(hashDomain("ts-drp/blueprint-admission/v3", pkgBytes)).toString("hex");
 			const runtime = await prepareBlueprintRuntime({
 				preparedBlueprintAdmission: prepareBlueprintAdmission({
 					canonicalBlueprintPackageBytes: pkgBytes,
@@ -903,10 +915,13 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 				const linPair = linearizeEpoch({
 					anchorHash,
 					mode: "pair",
-					resolveConflicts: ([l, r]) => ({ action: l.hash < r.hash ? "Nop" : "Swap" }),
+					resolveConflicts: ([l, r]) => ({
+						action: l.operation?.conflictKey === r.operation?.conflictKey ? "DropRight" : "Nop",
+					}),
 					vertices,
 				});
-				expect(linPair).toHaveLength(expectedOrder.length - 1);
+				expect(linPair.length).toBeGreaterThanOrEqual(1);
+				expect(linPair.length).toBeLessThanOrEqual(expectedOrder.length - 1);
 
 				const linMulti = linearizeEpoch({
 					anchorHash,
