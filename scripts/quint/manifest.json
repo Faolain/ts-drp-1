@@ -17580,6 +17580,161 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/ephemeral/formal/ephemeral-compact-v4.qnt",
+			"modules": [
+				{
+					"main": "ephemeralCompactV4",
+					"step": "step",
+					"tests": [
+						"v4SteadyAndMonotoneSeqTest",
+						"v4RolloverContinuityAndDualModeTest",
+						"crossRoomContextIsolationTest",
+						"removedSenderRefusedAfterInstallTest",
+						"noObjectBindingMutantViolatesTest",
+						"prevAclMutantViolatesTest",
+						"noSeqMonotoneMutantViolatesTest",
+						"unboundedElidedPayloadMutantViolatesTest",
+						"noFloorMutantViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedV4SteadyDeliver",
+								"reachedV4RolloverDeliver",
+								"reachedDualModeV3AndV4",
+								"reachedSeqMonotoneAdvance",
+								"reachedCrossRoomRefusal"
+							],
+							"samples": 500,
+							"maxSteps": 32,
+							"claim": "rows 499-504: opt-in Ephemeral Compact Header v4 preserves cross-room/branch contextTag isolation, current-epoch writer ACL, monotone sequence and sender-floor anti-replay, bounded elided payload DoS protection, and seamless dual-mode v3/v4 interoperability"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoObjectBinding",
+							"invariants": [
+								"invContextIsolation"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepPrevAcl",
+							"invariants": [
+								"invEpochAndAcl"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoSeqMonotone",
+							"invariants": [
+								"invMonotoneSeqAndFloor"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundedElidedPayload",
+							"invariants": [
+								"invBoundedPayload"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNoFloor",
+							"invariants": [
+								"invMonotoneSeqAndFloor"
+							],
+							"samples": 500,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoObjectBinding",
+							"invariants": [
+								"invContextIsolation"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepPrevAcl",
+							"invariants": [
+								"invEpochAndAcl"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoSeqMonotone",
+							"invariants": [
+								"invMonotoneSeqAndFloor"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundedElidedPayload",
+							"invariants": [
+								"invBoundedPayload"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNoFloor",
+							"invariants": [
+								"invMonotoneSeqAndFloor"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
