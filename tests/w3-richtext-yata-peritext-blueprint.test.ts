@@ -1442,5 +1442,40 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(getRichTextVisibleLength(bulkAfter)).toBe(0);
 		expect(getRichTextTombstoneCount(bulkAfter)).toBe(20_000);
 		expect(bulkMs).toBeLessThan(200);
+
+		// 54 (Pass-11 P1): Out-of-sequence document-order `prevBaseRemap` spans (`ab` then prepend `z` -> `zab`, offline insert `X` between `a` and `b` -> `zaXb`)!
+		let oosDoc = createRichTextState("");
+		oosDoc = applyRichTextOperation(oosDoc, buildInsertOp(oosDoc, authorA, 0, 0, "ab"));
+		oosDoc = applyRichTextOperation(oosDoc, buildInsertOp(oosDoc, authorA, 2, 0, "z"));
+		const oosOffX = buildInsertOp(oosDoc, authorB, 0, 2, "X");
+		const oosCompacted = compactRichTextEpoch(oosDoc);
+		expect(getRichTextVisibleText(oosCompacted)).toBe("zab");
+		expect(getRichTextVisibleText(applyRichTextOperation(oosCompacted, oosOffX))).toBe("zaXb");
+
+		// 55 (Pass-11 P1): Partially rebased deletion (`a` compacted + offline append `b` + offline delete `ab` -> `""`)!
+		const partE0 = createRichTextState("");
+		const partWithA = applyRichTextOperation(partE0, buildInsertOp(partE0, authorA, 0, 0, "a"));
+		const partOffB = buildInsertOp(partWithA, authorA, 1, 1, "b");
+		const partOffWithAB = applyRichTextOperation(partWithA, partOffB);
+		const partOffDelAB = buildDeleteOp(partOffWithAB, authorA, 2, 0, 2);
+		const partE1 = compactRichTextEpoch(partWithA);
+		const partAfterB = applyRichTextOperation(partE1, partOffB);
+		const partAfterDel = applyRichTextOperation(partAfterB, partOffDelAB);
+		expect(getRichTextVisibleText(partAfterDel)).toBe("");
+
+		// 56 (Pass-11 P2): Suppressed unformatted insertion boundary preserved across compaction (`abcde`, link B [1,4) both, link A [3,5) before, remove link A [1,4) -> insert X at 3 stays unformatted)!
+		let supDoc = createRichTextState("abcde");
+		supDoc = applyRichTextOperation(supDoc, buildAddMarkOp(supDoc, authorA, 0, 1, 4, "link", { href: "https://B.test" }, "both"));
+		supDoc = applyRichTextOperation(supDoc, buildAddMarkOp(supDoc, authorA, 1, 3, 5, "link", { href: "https://A.test" }, "before"));
+		supDoc = applyRichTextOperation(supDoc, buildRemoveMarkOp(supDoc, authorA, 2, 1, 4, "link", { href: "https://A.test" }));
+		const supBefore = applyRichTextOperation(supDoc, buildInsertOp(supDoc, authorB, 0, 3, "X"));
+		const supComp1 = compactRichTextEpoch(supDoc);
+		const supComp2 = compactRichTextEpoch(supComp1);
+		const supAfter1 = applyRichTextOperation(supComp1, buildInsertOp(supComp1, authorB, 0, 3, "X"));
+		const supAfter2 = applyRichTextOperation(supComp2, buildInsertOp(supComp2, authorB, 0, 3, "X"));
+		expect(stripOrder(resolveRichTextMarks(supAfter1))).toEqual(stripOrder(resolveRichTextMarks(supBefore)));
+		expect(stripOrder(resolveRichTextMarks(supAfter2))).toEqual(stripOrder(resolveRichTextMarks(supBefore)));
+		expect(resolveRichTextMarks(supAfter1).some((m) => m.start <= 3 && m.end >= 4)).toBe(false);
+		expect(desc.restoreState(desc.canonicalStateBytes(supComp1))).toEqual(supComp1);
 	});
 });

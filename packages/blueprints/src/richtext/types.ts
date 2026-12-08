@@ -83,13 +83,15 @@ export interface CompactedMarkSpan {
 }
 
 /**
- * Zero-width boundary mark preserved ONLY when a shadowed mark (e.g. expanding `old` link beneath a non-expanding `new` link)
- * remains active for freshly inserted characters at `pos` without covering adjacent visible text.
+ * Zero-width boundary mark preserved ONLY when a shadowed mark (or boundary-suppressing removal)
+ * changes formatting for freshly inserted characters at `pos` relative to adjacent visible spans.
  */
 export interface CompactedBoundaryMark {
 	readonly pos: number;
 	readonly markType: RichTextMarkType;
 	readonly attrs?: RichTextMarkAttrs;
+	/** When true, suppresses adjacent span expansion at insertion gap `pos`. */
+	readonly remove?: true;
 }
 
 /** Surviving visible slice `[authorIdx, oldStart, newStart, len]` referencing `RichTextPrevRemap.authors` (0 tombstones). */

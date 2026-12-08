@@ -287,10 +287,17 @@ export function captureRichTextState(value: unknown): RichTextState {
 		if (rawBm.length > RICHTEXT_LIMITS.maxMarkOps * 2) throw new TypeError("rich-text boundaryMarks limit exceeded");
 		const parsedBm: CompactedBoundaryMark[] = new Array(rawBm.length);
 		for (let i = 0; i < rawBm.length; i += 1) {
-			const bRec = captureRecord(rawBm[i], ["pos", "markType"], ["attrs"]);
+			const bRec = captureRecord(rawBm[i], ["pos", "markType"], ["attrs", "remove"]);
 			const pos = captureInt(bRec.pos, 0, baseText.length);
 			const markType = captureMarkType(bRec.markType);
+			const remove = bRec.remove;
+			if (remove !== undefined && remove !== true) {
+				throw new TypeError("invalid compacted boundary mark remove flag");
+			}
 			const attrs = captureAttrs(markType, bRec.attrs);
+			if (remove === true && attrs !== undefined) {
+				throw new TypeError("suppressed boundary mark cannot carry attrs");
+			}
 			if (attrs !== undefined) {
 				totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 			}
@@ -298,6 +305,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 				pos,
 				markType,
 				...(attrs !== undefined ? { attrs } : {}),
+				...(remove === true ? { remove: true as const } : {}),
 			});
 		}
 		boundaryMarks = Object.freeze(parsedBm);

@@ -1215,7 +1215,14 @@ function resolveRichTextMarksInternal(
 			const s = resolveAnchorToVisibleOffset(state, startAnchor);
 			const e = resolveAnchorToVisibleOffset(state, endAnchor);
 			if (s <= e) {
-				pushOp({ kind: "addMark", markType: bm.markType, start: s, end: e, attrs: bm.attrs, expand: "both" });
+				pushOp({
+					kind: bm.remove === true ? "removeMark" : "addMark",
+					markType: bm.markType,
+					start: s,
+					end: e,
+					...(bm.remove === true ? {} : { attrs: bm.attrs }),
+					expand: "both",
+				});
 			}
 		}
 	}
@@ -1585,13 +1592,20 @@ function resolveRichTextMarksInternal(
 					geIdx += 1;
 				}
 				const topAddIdx = gTopLive(gAddHeap);
-				if (topAddIdx < 0) continue;
 				const topUncond = gTopLive(gUncondRemHeap);
-				if (topUncond > topAddIdx) continue;
-				const topAdd = gOps[topAddIdx]!;
-				if (topAdd.attrs !== undefined) {
-					const ch = gCondRemByAttr.get(markAttrsKey(topAdd.attrs));
-					if (ch !== undefined && gTopLive(ch) > topAddIdx) continue;
+				let topAdd: ResolvedOp | undefined;
+				if (topAddIdx >= 0 && topUncond <= topAddIdx) {
+					const cand = gOps[topAddIdx]!;
+					let suppressedByCond = false;
+					if (cand.attrs !== undefined) {
+						const ch = gCondRemByAttr.get(markAttrsKey(cand.attrs));
+						if (ch !== undefined && gTopLive(ch) > topAddIdx) {
+							suppressedByCond = true;
+						}
+					}
+					if (!suppressedByCond) {
+						topAdd = cand;
+					}
 				}
 
 				// Determine what compacted visible spans alone produce at insertion gap `pos`.
@@ -1614,7 +1628,18 @@ function resolveRichTextMarksInternal(
 						spanWinner = rightSp;
 					}
 				}
-				if (spanWinner === undefined || !markAttrsEqual(spanWinner.attrs, topAdd.attrs)) {
+
+				if (topAdd === undefined) {
+					if (spanWinner !== undefined) {
+						emittedBoundaries.push(
+							Object.freeze({
+								pos,
+								markType,
+								remove: true as const,
+							})
+						);
+					}
+				} else if (spanWinner === undefined || !markAttrsEqual(spanWinner.attrs, topAdd.attrs)) {
 					emittedBoundaries.push(
 						Object.freeze({
 							pos,
@@ -1794,20 +1819,35 @@ function translatePrevItemPoint(
 	if (targetAuthorIdx < 0) {
 		return author === "" ? { exact: false, newIdx: 0 } : null;
 	}
-	let nearest = 0;
 	const spans = remap.spans;
+	// Spans are emitted in document order (`newStart`), NOT author sequence order, so search ALL matching spans for an exact hit first!
+	let bestSeqFallbackNewIdx = 0;
+	let bestSeqFallbackDist = Infinity;
+	let baseNearest = 0;
+	let baseFoundAfter = false;
 	for (let i = 0; i < spans.length; i += 1) {
 		const [rAuthorIdx, oldStart, newStart, len] = spans[i]!;
 		if (rAuthorIdx !== targetAuthorIdx) continue;
-		if (oldIdx < oldStart) {
-			return { exact: false, newIdx: newStart };
-		}
-		if (oldIdx < oldStart + len) {
+		if (oldIdx >= oldStart && oldIdx < oldStart + len) {
 			return { exact: true, newIdx: newStart + (oldIdx - oldStart) };
 		}
-		nearest = newStart + len;
+		if (author === "") {
+			if (!baseFoundAfter && oldIdx < oldStart) {
+				baseNearest = newStart;
+				baseFoundAfter = true;
+			} else if (!baseFoundAfter) {
+				baseNearest = newStart + len;
+			}
+		} else {
+			const dist = oldIdx < oldStart ? oldStart - oldIdx : oldIdx - (oldStart + len - 1);
+			if (dist < bestSeqFallbackDist) {
+				bestSeqFallbackDist = dist;
+				bestSeqFallbackNewIdx = oldIdx < oldStart ? newStart : newStart + len;
+			}
+		}
 	}
-	return { exact: false, newIdx: Math.min(nearest, baseLen) };
+	const fallbackNewIdx = author === "" ? baseNearest : bestSeqFallbackNewIdx;
+	return { exact: false, newIdx: Math.min(fallbackNewIdx, baseLen) };
 }
 
 /** Translate an epoch-(E-1) item slice `[author, oldStart, len]` through `prevBaseRemap` into exact surviving compacted base targets. */
@@ -1962,6 +2002,7 @@ function rebaseDeleteTargets(
 	const translatedPerIdx: Array<readonly RichTextDeleteTarget[] | null> = new Array(rawTargets.length);
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
+		const activeMatches: RichTextDeleteTarget[] = [];
 		if (author !== "") {
 			const nsTarget: RichTextDeleteTarget = Object.freeze([
 				namespaceDisplacedAuthor(author, sourceEpoch),
@@ -1969,11 +2010,23 @@ function rebaseDeleteTargets(
 				len,
 			] as const);
 			if (hasLiveActiveTarget(targetState, nsTarget)) {
-				translatedPerIdx[i] = Object.freeze([nsTarget]);
-				continue;
+				activeMatches.push(nsTarget);
 			}
 		}
-		translatedPerIdx[i] = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
+		const compactedMatches = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
+		if (compactedMatches !== null) {
+			if (activeMatches.length === 0) {
+				translatedPerIdx[i] = compactedMatches;
+			} else if (compactedMatches.length === 0) {
+				translatedPerIdx[i] = Object.freeze(activeMatches);
+			} else {
+				translatedPerIdx[i] = Object.freeze([...compactedMatches, ...activeMatches]);
+			}
+		} else if (activeMatches.length > 0) {
+			translatedPerIdx[i] = Object.freeze(activeMatches);
+		} else {
+			translatedPerIdx[i] = null;
+		}
 	}
 	const nextMappedBaseStart = new Int32Array(rawTargets.length);
 	let nextBaseStart = baseLen;
