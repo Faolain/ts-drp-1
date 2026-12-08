@@ -1789,5 +1789,26 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(partialTagDecoded.head).toBe(3);
 		expect(partialTagDecoded.anchorTag).toBeUndefined();
 		expect(partialTagDecoded.headTag).toBeUndefined();
+
+		// 74 (Pass-18 P1): Offline link on `abc` preserves link on surviving interior `b` even when BOTH endpoints `a` and `c` were deleted before compaction!
+		const intLinkE0 = createRichTextState("abc");
+		const intLinkOff = buildAddMarkOp(intLinkE0, authorB, 0, 0, 3, "link", { href: "https://keep.test" });
+		let intLinkOnline = applyRichTextOperation(intLinkE0, buildDeleteOp(intLinkE0, authorA, 0, 0, 1));
+		intLinkOnline = applyRichTextOperation(intLinkOnline, buildDeleteOp(intLinkOnline, authorA, 1, 1, 2));
+		const intLinkE1 = compactRichTextEpoch(intLinkOnline);
+		expect(getRichTextVisibleText(intLinkE1)).toBe("b");
+		const intLinkAfter = applyRichTextOperation(intLinkE1, intLinkOff);
+		expect(resolveRichTextMarks(intLinkAfter)).toEqual([
+			{ start: 0, end: 1, markType: "link", attrs: { href: "https://keep.test" } },
+		]);
+
+		// 75 (Pass-18 P2): Retired-epoch (>= 2 cuts ago) mark targeting deleted `b` in `abc` is dropped cleanly (never formats unrelated `c`)!
+		const retMkE0 = createRichTextState("abc");
+		const retMkOff = buildAddMarkOp(retMkE0, authorB, 0, 1, 2, "link", { href: "https://stale.test" });
+		const retMkE2 = compactRichTextEpoch(
+			compactRichTextEpoch(applyRichTextOperation(retMkE0, buildDeleteOp(retMkE0, authorA, 0, 1, 2)))
+		);
+		expect(getRichTextVisibleText(retMkE2)).toBe("ac");
+		expect(resolveRichTextMarks(applyRichTextOperation(retMkE2, retMkOff))).toEqual([]);
 	}, 30_000);
 });
