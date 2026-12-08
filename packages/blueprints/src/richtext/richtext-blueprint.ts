@@ -30,6 +30,7 @@ import {
 } from "./types.js";
 import {
 	applyRichTextOperation,
+	assertValidAuthor,
 	assertValidUnicodeString,
 	buildAddMarkOp,
 	buildDeleteOp,
@@ -48,12 +49,12 @@ import {
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
 const EXPAND_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
 const HEX64 = /^[0-9a-f]{64}$/u;
-// Sized from RICHTEXT_LIMITS for both maximum multilingual inserts AND maximum fragmented range deletions across maxRuns.
+// Sized from RICHTEXT_LIMITS for worst-case replaceRange ops (maxInsertLength UTF-8 text + maxRuns fragmented delete targets).
 const RETRY_LIMITS = Object.freeze({
-	maxBytes: Math.max(
-		RICHTEXT_LIMITS.maxInsertLength * 3 + 65_536,
-		RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 32) + 65_536
-	),
+	maxBytes:
+		RICHTEXT_LIMITS.maxInsertLength * 3 +
+		RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 40) +
+		65_536,
 	maxDepth: 10,
 	maxItems: RICHTEXT_LIMITS.maxRuns * 6 + 65_536,
 });
@@ -120,11 +121,10 @@ function captureInt(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): num
 function captureItemId(value: unknown, allowEmptyAuthor: boolean): RichTextItemId {
 	const tuple = captureDenseArray(value, 2);
 	const author = tuple[0];
-	if (typeof author !== "string" || author.length > RICHTEXT_LIMITS.maxAuthorLength) {
+	if (typeof author !== "string") {
 		throw new TypeError("invalid rich-text item author");
 	}
-	if (!allowEmptyAuthor && author.length === 0) throw new TypeError("rich-text item author cannot be empty");
-	assertValidUnicodeString(author, "item author", RICHTEXT_LIMITS.maxAuthorLength);
+	assertValidAuthor(author, allowEmptyAuthor);
 	const seq = captureInt(tuple[1], 0);
 	return Object.freeze([author, seq] as const);
 }
@@ -138,10 +138,10 @@ function captureOpId(value: unknown): RichTextOpId {
 	const tuple = captureDenseArray(value, 3);
 	const lamport = captureInt(tuple[0], 0);
 	const author = tuple[1];
-	if (typeof author !== "string" || author.length === 0 || author.length > RICHTEXT_LIMITS.maxAuthorLength) {
+	if (typeof author !== "string") {
 		throw new TypeError("invalid rich-text opId author");
 	}
-	assertValidUnicodeString(author, "opId author", RICHTEXT_LIMITS.maxAuthorLength);
+	assertValidAuthor(author, false);
 	const seq = captureInt(tuple[2], 0);
 	return Object.freeze([lamport, author, seq] as const);
 }
@@ -192,10 +192,10 @@ function captureDeleteTargets(value: unknown): readonly RichTextDeleteTarget[] {
 	for (let i = 0; i < arr.length; i += 1) {
 		const tuple = captureDenseArray(arr[i], 3);
 		const author = tuple[0];
-		if (typeof author !== "string" || author.length > RICHTEXT_LIMITS.maxAuthorLength) {
+		if (typeof author !== "string") {
 			throw new TypeError("invalid delete target author");
 		}
-		assertValidUnicodeString(author, "delete target author", RICHTEXT_LIMITS.maxAuthorLength);
+		assertValidAuthor(author, true);
 		const startSeq = captureInt(tuple[1], 0);
 		const len = captureInt(tuple[2], 1, RICHTEXT_LIMITS.maxTotalRunChars);
 		out[i] = Object.freeze([author, startSeq, len] as const);

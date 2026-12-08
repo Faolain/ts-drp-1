@@ -65,6 +65,34 @@ export function alignRangeEndToCodePointBoundary(text: string, start: number, ra
 	return end;
 }
 
+export function utf8ByteLength(value: string): number {
+	let bytes = 0;
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			bytes += 4;
+			i += 1;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
+export function assertValidAuthor(author: string, allowEmpty: boolean): string {
+	if (typeof author !== "string") throw new TypeError("invalid rich-text author");
+	if (!allowEmpty && author.length === 0) throw new TypeError("rich-text author cannot be empty");
+	assertValidUnicodeString(author, "author", RICHTEXT_LIMITS.maxAuthorLength);
+	if (utf8ByteLength(author) > RICHTEXT_LIMITS.maxAuthorLength) {
+		throw new TypeError("rich-text author exceeds max UTF-8 byte length");
+	}
+	return author;
+}
+
 export function assertValidUnicodeString(value: string, label: string, maxLength: number): string {
 	if (typeof value !== "string" || value.length > maxLength) {
 		throw new TypeError(`invalid ${label}`);
@@ -144,9 +172,7 @@ function normalizeAttrs(markType: RichTextMarkType, attrs: RichTextMarkAttrs | u
 function freezeItemId(id: RichTextItemId | null): RichTextItemId | null {
 	if (id === null) return null;
 	if (!Number.isSafeInteger(id[1]) || id[1] < 0) throw new TypeError("invalid item seq");
-	if (typeof id[0] !== "string" || id[0].length > RICHTEXT_LIMITS.maxAuthorLength) {
-		throw new TypeError("invalid item author");
-	}
+	assertValidAuthor(id[0], true);
 	return Object.freeze([id[0], id[1] === 0 ? 0 : id[1]] as const);
 }
 
@@ -154,14 +180,12 @@ function freezeOpId(opId: RichTextOpId): RichTextOpId {
 	if (
 		!Number.isSafeInteger(opId[0]) ||
 		opId[0] < 0 ||
-		typeof opId[1] !== "string" ||
-		opId[1].length === 0 ||
-		opId[1].length > RICHTEXT_LIMITS.maxAuthorLength ||
 		!Number.isSafeInteger(opId[2]) ||
 		opId[2] < 0
 	) {
 		throw new TypeError("invalid opId");
 	}
+	assertValidAuthor(opId[1], false);
 	return Object.freeze([opId[0] === 0 ? 0 : opId[0], opId[1], opId[2] === 0 ? 0 : opId[2]] as const);
 }
 
@@ -1338,11 +1362,23 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 function namespaceDisplacedAuthor(author: string, sourceEpoch: number): string {
 	if (author.length === 0) return "";
 	const tag = `@e${sourceEpoch}`;
-	if (author.endsWith(tag)) return author;
-	const combined = `${author}${tag}`;
-	return combined.length <= RICHTEXT_LIMITS.maxAuthorLength
-		? combined
-		: `${author.slice(0, RICHTEXT_LIMITS.maxAuthorLength - tag.length)}${tag}`;
+	if (author.endsWith(tag) && utf8ByteLength(author) <= RICHTEXT_LIMITS.maxAuthorLength) return author;
+	const maxPrefixBytes = RICHTEXT_LIMITS.maxAuthorLength - tag.length;
+	if (maxPrefixBytes <= 0) return tag.slice(0, RICHTEXT_LIMITS.maxAuthorLength);
+	if (utf8ByteLength(author) <= maxPrefixBytes) {
+		return `${author}${tag}`;
+	}
+	let prefixEnd = 0;
+	let usedBytes = 0;
+	while (prefixEnd < author.length) {
+		const code = author.charCodeAt(prefixEnd);
+		const isSurrogatePair = code >= 0xd800 && code <= 0xdbff && prefixEnd + 1 < author.length;
+		const charBytes = code < 0x80 ? 1 : code < 0x800 ? 2 : isSurrogatePair ? 4 : 3;
+		if (usedBytes + charBytes > maxPrefixBytes) break;
+		usedBytes += charBytes;
+		prefixEnd += isSurrogatePair ? 2 : 1;
+	}
+	return `${author.slice(0, prefixEnd)}${tag}`;
 }
 
 function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number): RichTextItemId | null {
@@ -1501,7 +1537,7 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	return false;
 }
 
-/** Rebase delete target list preserving live rebased active targets, exact base targets, and fallback ranges. */
+/** Rebase delete target list preserving live rebased active targets, remapped base targets, and non-overlapping compacted active slices. */
 function rebaseDeleteTargets(
 	targetState: RichTextState,
 	rawTargets: readonly RichTextDeleteTarget[],
@@ -1511,17 +1547,40 @@ function rebaseDeleteTargets(
 ): readonly RichTextDeleteTarget[] {
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
+	const translatedPerIdx: Array<readonly RichTextDeleteTarget[] | null> = new Array(rawTargets.length);
+	for (let i = 0; i < rawTargets.length; i += 1) {
+		const [author, startSeq, len] = rawTargets[i]!;
+		translatedPerIdx[i] =
+			author === "" ? translatePrevBaseRange(targetState, startSeq, len, sourceEpoch) : null;
+	}
+	const nextMappedBaseStart = new Int32Array(rawTargets.length);
+	let nextBaseStart = baseLen;
+	for (let i = rawTargets.length - 1; i >= 0; i -= 1) {
+		nextMappedBaseStart[i] = nextBaseStart;
+		const mapped = translatedPerIdx[i];
+		if (mapped !== null && mapped.length > 0) {
+			nextBaseStart = mapped[0]![1];
+		} else if (rawTargets[i]![0] === "") {
+			const pt = translatePrevBasePoint(targetState, rawTargets[i]![1], sourceEpoch);
+			nextBaseStart = Math.min(nextBaseStart, pt.newIdx);
+		}
+	}
+
 	const preserved: RichTextDeleteTarget[] = [];
-	let coveredLen = 0;
-	let hasUnmappedNonBase = false;
+	const fallbackLimit = alignOffsetToCodePointBoundary(baseText, Math.max(fallbackStart, fallbackEnd));
+	let cursor = alignOffsetToCodePointBoundary(baseText, fallbackStart);
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
 		if (author === "") {
-			// Translate old base coordinates through `prevBaseRemap` into the compacted epoch's exact surviving base slice!
-			const translatedTargets = translatePrevBaseRange(targetState, startSeq, len, sourceEpoch);
+			const translatedTargets = translatedPerIdx[i]!;
 			for (let t = 0; t < translatedTargets.length; t += 1) {
-				preserved.push(translatedTargets[t]!);
-				coveredLen += translatedTargets[t]![2];
+				const slice = translatedTargets[t]!;
+				preserved.push(slice);
+				cursor = Math.max(cursor, slice[1] + slice[2]);
+			}
+			if (translatedTargets.length === 0) {
+				const pt = translatePrevBasePoint(targetState, startSeq + len, sourceEpoch);
+				cursor = Math.max(cursor, pt.newIdx);
 			}
 			continue;
 		}
@@ -1532,20 +1591,20 @@ function rebaseDeleteTargets(
 		] as const);
 		if (hasLiveActiveTarget(targetState, nsTarget)) {
 			preserved.push(nsTarget);
-			coveredLen += len;
-		} else {
-			hasUnmappedNonBase = true;
+			continue;
 		}
-	}
-	if (hasUnmappedNonBase && baseLen > 0) {
-		const totalWanted = Math.max(0, fallbackEnd - fallbackStart);
-		const remaining = totalWanted - coveredLen;
-		if (remaining > 0) {
-			const start = alignOffsetToCodePointBoundary(baseText, fallbackStart);
-			const end = alignRangeEndToCodePointBoundary(baseText, start, start + remaining);
-			if (start < end) {
-				preserved.push(Object.freeze(["", start, end - start] as const));
-			}
+		if (baseLen === 0 || len <= 0) continue;
+		const maxEnd = Math.min(baseLen, nextMappedBaseStart[i]!);
+		const start = alignOffsetToCodePointBoundary(baseText, Math.min(cursor, maxEnd));
+		let end = alignRangeEndToCodePointBoundary(baseText, start, Math.min(start + len, maxEnd));
+		if (end > maxEnd) {
+			end = alignOffsetToCodePointBoundary(baseText, maxEnd);
+		}
+		if (start < end) {
+			preserved.push(Object.freeze(["", start, end - start] as const));
+			cursor = end;
+		} else if (cursor < fallbackLimit && cursor < maxEnd) {
+			cursor = Math.min(cursor + len, maxEnd);
 		}
 	}
 	return Object.freeze(preserved);
@@ -1941,17 +2000,24 @@ export function buildRemoveMarkOp(
 	markType: RichTextMarkType,
 	attrs?: RichTextMarkAttrs
 ): RichTextRemoveMarkOperation {
+	const visLen = getRichTextVisibleLength(state);
 	const from = alignVisibleOffset(state, start);
 	const to = alignVisibleRangeEnd(state, from, end);
 	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
+	// When removing a mark all the way to the document start or end, anchor on the document boundary
+	// so older `expand: "before" | "after" | "both"` marks do not leak formatting past the removed boundary.
+	const startAnchor: PeritextAnchor =
+		from < to && from === 0 ? Object.freeze({ side: "start" as const, itemId: null }) : anchors.start;
+	const endAnchor: PeritextAnchor =
+		from < to && to === visLen ? Object.freeze({ side: "end" as const, itemId: null }) : anchors.end;
 	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
 		action: "removeMark" as const,
 		opId: Object.freeze([lamport, author, seq] as const),
 		markType,
-		start: anchors.start,
-		end: anchors.end,
+		start: startAnchor,
+		end: endAnchor,
 		...(normalizedAttrs !== undefined ? { attrs: normalizedAttrs } : {}),
 		sourceEpoch: state.epoch,
 		fallbackStart: from,

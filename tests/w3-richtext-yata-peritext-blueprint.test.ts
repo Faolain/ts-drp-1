@@ -1276,5 +1276,90 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const condElapsedMs = performance.now() - condStart;
 		expect(condResolved).toEqual([{ start: 0, end: 4_096, markType: "link", attrs: { href: "a" } }]);
 		expect(condElapsedMs).toBeLessThan(150);
+
+		// 46 (Pass-9 P1): Mixed base+active delete targets across compaction (`aXbc` -> offline delete `aX` -> `bc`, `Xabc` -> delete `Xa` -> `bc`, deleted-before-compact `aXb` -> `c`)!
+		const mix2E0 = createRichTextState("abc");
+		const mix2WithX = applyRichTextOperation(mix2E0, buildInsertOp(mix2E0, authorA, 0, 1, "X"));
+		const mix2OffDelAX = buildDeleteOp(mix2WithX, authorB, 0, 0, 2);
+		const mix2E1 = compactRichTextEpoch(mix2WithX);
+		expect(getRichTextVisibleText(applyRichTextOperation(mix2E1, mix2OffDelAX))).toBe("bc");
+
+		const mix3WithX = applyRichTextOperation(mix2E0, buildInsertOp(mix2E0, authorA, 0, 0, "X"));
+		const mix3OffDelXa = buildDeleteOp(mix3WithX, authorB, 0, 0, 2);
+		const mix3E1 = compactRichTextEpoch(mix3WithX);
+		expect(getRichTextVisibleText(applyRichTextOperation(mix3E1, mix3OffDelXa))).toBe("bc");
+
+		const mix4OffDelAXb = buildDeleteOp(mix2WithX, authorB, 0, 0, 3);
+		const mix4WithoutX = applyRichTextOperation(mix2WithX, buildDeleteOp(mix2WithX, authorA, 1, 1, 2));
+		const mix4E1 = compactRichTextEpoch(mix4WithoutX);
+		expect(getRichTextVisibleText(applyRichTextOperation(mix4E1, mix4OffDelAXb))).toBe("c");
+
+		// 47 (Pass-9 P1): Worst-case snapshot budget exceeds 327,680 fragmented 1-char runs, AND >128-byte UTF-8 authors are rejected!
+		expect(RICHTEXT_LIMITS.maxSnapshotBytes).toBeGreaterThanOrEqual(
+			RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength * 3 + 128) + RICHTEXT_LIMITS.maxTotalRunChars * 3
+		);
+		expect(() => applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), "€".repeat(50), 0, 0, "x"))).toThrow(
+			TypeError
+		);
+
+		// 48 (Pass-9 P2): `bold("ab", expand="both")` + `removeMark([0, 1))` (and symmetric `[1, 2)`) matches at ALL offsets before & after compaction!
+		let bndRem1 = createRichTextState("ab");
+		bndRem1 = applyRichTextOperation(bndRem1, buildAddMarkOp(bndRem1, authorA, 0, 0, 2, "bold", undefined, "both"));
+		bndRem1 = applyRichTextOperation(bndRem1, buildRemoveMarkOp(bndRem1, authorA, 1, 0, 1, "bold"));
+		const bndRem1Comp = compactRichTextEpoch(bndRem1);
+		for (const pos of [0, 1, 2]) {
+			const bef = applyRichTextOperation(bndRem1, buildInsertOp(bndRem1, authorB, pos, pos, "X"));
+			const aft = applyRichTextOperation(bndRem1Comp, buildInsertOp(bndRem1Comp, authorB, pos, pos, "X"));
+			expect(resolveRichTextMarks(aft)).toEqual(resolveRichTextMarks(bef));
+		}
+
+		let bndRem2 = createRichTextState("ab");
+		bndRem2 = applyRichTextOperation(bndRem2, buildAddMarkOp(bndRem2, authorA, 0, 0, 2, "bold", undefined, "both"));
+		bndRem2 = applyRichTextOperation(bndRem2, buildRemoveMarkOp(bndRem2, authorA, 1, 1, 2, "bold"));
+		const bndRem2Comp = compactRichTextEpoch(bndRem2);
+		for (const pos of [0, 1, 2]) {
+			const bef = applyRichTextOperation(bndRem2, buildInsertOp(bndRem2, authorB, pos, pos, "Y"));
+			const aft = applyRichTextOperation(bndRem2Comp, buildInsertOp(bndRem2Comp, authorB, pos, pos, "Y"));
+			expect(resolveRichTextMarks(aft)).toEqual(resolveRichTextMarks(bef));
+		}
+
+		// 49 (Pass-9 P2): Native `prosemirror-transform` base `Step[]` transaction is directly assignable with ZERO casts!
+		abstract class NativeProseMirrorStepBase {
+			abstract toJSON(): Record<string, unknown>;
+		}
+		class NativeReplaceStep extends NativeProseMirrorStepBase {
+			constructor(
+				readonly from: number,
+				readonly to: number,
+				readonly slice: { readonly content: { readonly textContent: string } }
+			) {
+				super();
+			}
+			override toJSON(): Record<string, unknown> {
+				return { stepType: "replace", from: this.from, to: this.to };
+			}
+		}
+		class NativeAttrStep extends NativeProseMirrorStepBase {
+			override toJSON(): Record<string, unknown> {
+				return { stepType: "attr", pos: 0, attr: "level", value: 2 };
+			}
+		}
+		interface NativeProseMirrorTx {
+			readonly steps: readonly NativeProseMirrorStepBase[];
+			getMeta(key: string): unknown;
+		}
+		const nativePmBinding = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("hi"),
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		const nativeTx: NativeProseMirrorTx = {
+			steps: [new NativeAttrStep(), new NativeReplaceStep(2, 2, { content: { textContent: "!" } })],
+			getMeta: () => undefined,
+		};
+		const nativeEmitted = nativePmBinding.handleLocalTransaction(nativeTx);
+		expect(nativeEmitted).toHaveLength(1);
+		expect(getRichTextVisibleText(nativePmBinding.getState())).toBe("hi!");
 	});
 });

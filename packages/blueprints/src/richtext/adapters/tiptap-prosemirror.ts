@@ -77,12 +77,29 @@ export interface ProseMirrorRemoveMarkStepLike {
 	toJSON?(): Readonly<{ stepType?: string }>;
 }
 
+/**
+ * Structural base ProseMirror `Step` shape (directly assignable from native `prosemirror-transform` `Step` / `Transaction.steps`
+ * without casts, including non-text steps like `AttrStep` that are safely ignored).
+ */
+export interface ProseMirrorGenericStepLike {
+	readonly stepType?: string;
+	readonly from?: number;
+	readonly to?: number;
+	readonly text?: string;
+	readonly slice?: Readonly<{
+		content?: ProseMirrorFragmentLike;
+	}>;
+	readonly mark?: ProseMirrorMarkLike;
+	toJSON?(): Readonly<Record<string, unknown>>;
+}
+
 export type ProseMirrorStepLike =
 	| ProseMirrorReplaceStepLike
 	| ProseMirrorAddMarkStepLike
-	| ProseMirrorRemoveMarkStepLike;
+	| ProseMirrorRemoveMarkStepLike
+	| ProseMirrorGenericStepLike;
 
-/** Structural ProseMirror/TipTap transaction interface. */
+/** Structural ProseMirror/TipTap transaction interface (directly accepts native `prosemirror-state` `Transaction`). */
 export interface ProseMirrorTransactionLike {
 	readonly steps: readonly ProseMirrorStepLike[];
 	getMeta?(key: string): unknown;
@@ -103,15 +120,21 @@ export interface ProseMirrorAdapterOptions {
 }
 
 /** Normalize both JSON-style steps and native ProseMirror `Step` instances (`toJSON().stepType` / constructor name). */
-function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "removeMark" | "replace" {
-	const explicit = step.stepType ?? step.toJSON?.()?.stepType;
+function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "removeMark" | "replace" | "other" {
+	const jsonStepType = step.toJSON?.()?.stepType;
+	const explicit = typeof step.stepType === "string" ? step.stepType : typeof jsonStepType === "string" ? jsonStepType : undefined;
 	if (explicit === "addMark" || explicit === "removeMark" || explicit === "replace") {
 		return explicit;
 	}
+	if (explicit !== undefined) return "other";
 	const ctorName = (step as { constructor?: { name?: string } }).constructor?.name;
 	if (ctorName === "AddMarkStep") return "addMark";
 	if (ctorName === "RemoveMarkStep") return "removeMark";
-	return "replace";
+	if (ctorName === "ReplaceStep") return "replace";
+	if (typeof step.from === "number" && typeof step.to === "number" && !("mark" in step && step.mark !== undefined)) {
+		return "replace";
+	}
+	return "other";
 }
 
 function extractMarkType(mark: ProseMirrorMarkLike): RichTextMarkType | null {
@@ -224,14 +247,19 @@ export function prosemirrorStepsToRichTextOps(
 	for (let i = 0; i < steps.length; i += 1) {
 		const step = steps[i]!;
 		const kind = classifyProseMirrorStep(step);
-		const from = Math.max(0, step.from - offset);
-		const to = Math.max(from, step.to - offset);
+		if (kind === "other") continue;
+		const rawFrom = step.from;
+		const rawTo = step.to;
+		if (typeof rawFrom !== "number" || typeof rawTo !== "number") continue;
+		const from = Math.max(0, rawFrom - offset);
+		const to = Math.max(from, rawTo - offset);
 
 		if (kind === "addMark") {
-			const markStep = step as ProseMirrorAddMarkStepLike;
-			const markType = extractMarkType(markStep.mark);
+			const mark = "mark" in step ? step.mark : undefined;
+			if (mark === undefined) continue;
+			const markType = extractMarkType(mark);
 			if (markType === null || from >= to) continue;
-			const attrs = extractMarkAttrs(markType, markStep.mark);
+			const attrs = extractMarkAttrs(markType, mark);
 			const op = buildAddMarkOp(state, author, seq, from, to, markType, attrs);
 			seq += 1;
 			state = applyRichTextOperation(state, op);
@@ -240,10 +268,11 @@ export function prosemirrorStepsToRichTextOps(
 		}
 
 		if (kind === "removeMark") {
-			const markStep = step as ProseMirrorRemoveMarkStepLike;
-			const markType = extractMarkType(markStep.mark);
+			const mark = "mark" in step ? step.mark : undefined;
+			if (mark === undefined) continue;
+			const markType = extractMarkType(mark);
 			if (markType === null || from >= to) continue;
-			const attrs = extractMarkAttrs(markType, markStep.mark);
+			const attrs = extractMarkAttrs(markType, mark);
 			const op = buildRemoveMarkOp(state, author, seq, from, to, markType, attrs);
 			seq += 1;
 			state = applyRichTextOperation(state, op);

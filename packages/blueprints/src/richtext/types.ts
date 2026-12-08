@@ -191,8 +191,10 @@ export const RICHTEXT_LIMITS = Object.freeze({
 	maxMarkOps: 4_096,
 	maxTotalMarkAttrChars: 131_072,
 	maxAttrLength: 2_048,
+	/** Maximum UTF-8 byte length of an author identifier (covers 64-byte hex pubkeys + `@e<epoch>` namespace). */
 	maxAuthorLength: 128,
-	maxSnapshotBytes: 67_108_864,
+	// Strictly exceeds worst-case canonical encoding of maxRuns 1-char runs (327,680 * ~512B) + base + remap + marks (~182 MiB).
+	maxSnapshotBytes: 268_435_456,
 	maxSnapshotDepth: 12,
 	maxSnapshotItems: 8_388_608,
 });
