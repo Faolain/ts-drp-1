@@ -744,4 +744,83 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			await liveJournalStore.close();
 		}
 	});
+
+	it("14. Unquoted single-commit skips retirement image and contended second handle joins pending mark flush", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-scc-p6-"));
+		directories.add(dir);
+		const roomFile = join(dir, "room.sqlite");
+		prepareNodeRoomDatabase({ filename: roomFile, initialization: "create" });
+		const issuanceStore = createNodeRoomDurableIssuanceStore({ filename: roomFile });
+		const liveJournalStore = createNodeRoomLiveJournalStore({ filename: roomFile });
+		let secondIssuance: ReturnType<typeof createNodeRoomDurableIssuanceStore> | undefined;
+		try {
+			const coordinator = required(resolveNodeRoomSingleCommitCoordinator(issuanceStore, liveJournalStore));
+			const material = anchorMaterial(0);
+			expect((await liveJournalStore.installGenesis(material.install)).ok).toBe(true);
+			const jScope = material.scope;
+			const scope: DurableIssueScope = Object.freeze({ objectId: jScope.objectId, author: "author-p6" });
+			const sb = required(durableIssuanceSequenceBlocksForStore(issuanceStore));
+			await sb.reserveBlock({ scope, blockSize: 8, maxRowBytes: 4096 });
+
+			const preimage = encodeCanonical({
+				anchor: jScope.anchorDigest,
+				author: scope.author,
+				authorSequence: 0,
+				dependencies: [],
+				epoch: jScope.epoch,
+				kind: "drp-vertex",
+				logicalTime: 1,
+				objectId: scope.objectId,
+				operation: { action: "noop", seq: 0 },
+				protocolMajor: 3,
+			});
+			const digest = new Uint8Array(32).fill(0x5c);
+			const signature = new Uint8Array(64).fill(0x5d);
+			const envelope = Object.freeze({ canonicalPreimageBytes: preimage, digest, signature });
+			const record = Object.freeze({ authorSequence: 0, envelope, scope });
+			const commit: DurableIssueCommit = Object.freeze({
+				authorSequence: 0,
+				envelope,
+				issuedRecord: record,
+				outboxEntry: record,
+			});
+
+			// Unquoted commit (no expectedNativeImage) must not require or construct a retirement image.
+			const committed = await coordinator.commitSingleAtomic({
+				issuance: { scope, commits: [commit], publishState: "pending" },
+				journal: {
+					scope: jScope,
+					rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(digest) }],
+				},
+			});
+			expect(committed.journalRows).toHaveLength(1);
+			expect(committed.journalNativeImage).toBeUndefined();
+
+			// Buffer publication mark on handle 1 while handle 1 holds an active read reservation.
+			coordinator.bufferOutboxPublishedMark({ scope, authorSequence: 0, digest });
+			const lease = await issuanceStore.acquireNativeReadReservation({ objectId: scope.objectId });
+			try {
+				// Second handle opens while handle 1 holds a read reservation; sync flush defers,
+				// and handle 2's async readOutboxPage must join handle 1's flush once the lease releases.
+				secondIssuance = createNodeRoomDurableIssuanceStore({ filename: roomFile });
+				let resolvedEarly = false;
+				const pagePromise = secondIssuance.readOutboxPage({ scope }).then((rows) => {
+					resolvedEarly = true;
+					return rows;
+				});
+				await new Promise((r) => setTimeout(r, 25));
+				expect(resolvedEarly).toBe(false);
+				await lease.release();
+				const rows = await pagePromise;
+				expect(rows).toHaveLength(1);
+				expect(rows[0]?.publishState).toBe("published");
+			} finally {
+				await lease.release();
+			}
+		} finally {
+			if (secondIssuance !== undefined) await secondIssuance.close();
+			await issuanceStore.close();
+			await liveJournalStore.close();
+		}
+	});
 });

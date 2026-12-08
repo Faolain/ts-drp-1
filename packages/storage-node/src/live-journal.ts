@@ -3368,6 +3368,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (!captured.ok) throw new Error(captured.kind);
 				const { scope: selected, rows: candidates, expectedNativeImage } = captured.value;
 				const opened = journalConnectionCurrency(coordDb);
+				const wantNativeImage = expectedNativeImage !== undefined;
 				let verifiedPre: Readonly<JournalImageEntry> | undefined;
 				if (expectedNativeImage !== undefined) {
 					const image = retirementImage(coordDb, selected.objectId);
@@ -3382,11 +3383,6 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						throw new Error("retirement-stale");
 					}
 					verifiedPre = verifiedImageEntry(coordDb, selected.objectId, image);
-				} else {
-					const unchanged = journalRetirementImageMemo(coordDb).unchanged(selected.objectId, false, opened);
-					if (unchanged !== undefined && unchanged.frames !== undefined) {
-						verifiedPre = unchanged;
-					}
 				}
 				admitJournalMutation(coordDb, selected);
 				const scope = readScopeWriter(coordDb, selected);
@@ -3437,6 +3433,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					scope,
 					opened,
 					verifiedPre,
+					wantNativeImage,
 					writeVersion,
 				});
 			},
@@ -3451,9 +3448,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					readonly scope: StoredScope;
 					readonly opened: JournalImageCurrency;
 					readonly verifiedPre: Readonly<JournalImageEntry> | undefined;
+					readonly wantNativeImage: boolean;
 					readonly writeVersion: number;
 				}>;
-				const { selected, candidates, scope, opened, verifiedPre } = prepared;
+				const { selected, candidates, scope, opened, verifiedPre, wantNativeImage } = prepared;
 				const beforeWrites = journalConnectionCurrency(coordDb);
 				const appended: StoredRow[] = [];
 				let expectedWriteChanges = 0;
@@ -3499,28 +3497,33 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						vertexDigest: candidate.vertexDigest,
 					} as StoredRow);
 				}
-				const afterWrites = journalConnectionCurrency(coordDb);
 				let derived: ReturnType<typeof deriveOwnAppendBatchEntry>;
-				if (
-					verifiedPre !== undefined &&
-					beforeWrites.dataVersion === opened.dataVersion &&
-					afterWrites.schemaVersion === opened.schemaVersion &&
-					afterWrites.totalChanges - beforeWrites.totalChanges === expectedWriteChanges
-				) {
-					derived = deriveOwnAppendBatchEntry(
-						coordDb,
-						verifiedPre,
-						selected,
-						appended.map((r) => r.journalSequence),
-						shedScopes
-					);
+				let nativeImage:
+					| Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>
+					| undefined;
+				if (wantNativeImage) {
+					const afterWrites = journalConnectionCurrency(coordDb);
+					if (
+						verifiedPre !== undefined &&
+						beforeWrites.dataVersion === opened.dataVersion &&
+						afterWrites.schemaVersion === opened.schemaVersion &&
+						afterWrites.totalChanges - beforeWrites.totalChanges === expectedWriteChanges
+					) {
+						derived = deriveOwnAppendBatchEntry(
+							coordDb,
+							verifiedPre,
+							selected,
+							appended.map((r) => r.journalSequence),
+							shedScopes
+						);
+					}
+					const postimage = derived?.image ?? retirementImage(coordDb, selected.objectId);
+					const postControl = readRetirementControl(coordDb, selected.objectId, coordRetirementCodec);
+					nativeImage = Object.freeze({
+						imageDigest: postimage.imageDigest,
+						controlBytes: postControl === null ? null : encodeJournalRetirementControl(postControl),
+					});
 				}
-				const postimage = derived?.image ?? retirementImage(coordDb, selected.objectId);
-				const postControl = readRetirementControl(coordDb, selected.objectId, coordRetirementCodec);
-				const nativeImage = Object.freeze({
-					imageDigest: postimage.imageDigest,
-					controlBytes: postControl === null ? null : encodeJournalRetirementControl(postControl),
-				});
 				const written = journalConnectionCurrency(coordDb);
 				return Object.freeze({
 					selected,
@@ -3537,7 +3540,9 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					readonly selected: LiveJournalScope;
 					readonly scope: StoredScope;
 					readonly appended: readonly StoredRow[];
-					readonly nativeImage: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+					readonly nativeImage:
+						| Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>
+						| undefined;
 					readonly derived: ReturnType<typeof deriveOwnAppendBatchEntry>;
 					readonly opened: JournalImageCurrency;
 					readonly written: JournalImageCurrency;
@@ -3577,7 +3582,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 							Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest })
 						)
 					),
-					nativeImage: applied.nativeImage,
+					...(applied.nativeImage === undefined ? {} : { nativeImage: applied.nativeImage }),
 				});
 			},
 			afterRollback: (coordDb: DatabaseSync, scope: NodeRoomSingleCommitJournalInput["scope"]) => {

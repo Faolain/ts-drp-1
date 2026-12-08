@@ -2003,6 +2003,35 @@ export function unregisterNodeRoomJournalParticipant(
 	closeNodeRoomPooledConnections(participant.roomFilename);
 }
 
+export function hasOtherNodeRoomPendingPublishedMarks(
+	roomFilename: string,
+	excludeParticipant?: NodeRoomIssuanceCoordinatorParticipant
+): boolean {
+	const registry = getOrCreateCoordinatorRegistry();
+	const participants = registry.issuanceByFilename.get(resolve(roomFilename));
+	if (participants === undefined || participants.size === 0) return false;
+	for (const participant of participants) {
+		if (participant !== excludeParticipant && !participant.isClosed() && participant.hasPendingPublishedMarks()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+export async function flushOtherNodeRoomPublishedMarks(
+	roomFilename: string,
+	excludeParticipant?: NodeRoomIssuanceCoordinatorParticipant
+): Promise<void> {
+	const registry = getOrCreateCoordinatorRegistry();
+	const participants = registry.issuanceByFilename.get(resolve(roomFilename));
+	if (participants === undefined || participants.size === 0) return;
+	for (const participant of [...participants]) {
+		if (participant !== excludeParticipant && !participant.isClosed() && participant.hasPendingPublishedMarks()) {
+			await participant.flushPendingPublishedMarks();
+		}
+	}
+}
+
 export async function flushNodeRoomPublishedMarks(roomFilename: string): Promise<void> {
 	const registry = getOrCreateCoordinatorRegistry();
 	const participants = registry.issuanceByFilename.get(resolve(roomFilename));

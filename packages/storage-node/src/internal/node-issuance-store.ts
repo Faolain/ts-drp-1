@@ -164,6 +164,8 @@ import {
 	acquireNodeRoomOwnerWriteLock,
 	acquireNodeRoomOwnerWriteLockSync,
 	flushNodeRoomPublishedMarksSync,
+	flushOtherNodeRoomPublishedMarks,
+	hasOtherNodeRoomPendingPublishedMarks,
 	isNodeRoomConnection,
 	isNodeRoomOwnerLockHeldInProcess,
 	type NodeRoomIssuanceCoordinatorParticipant,
@@ -2882,6 +2884,14 @@ class NodeIssuanceImplementation {
 			if (turn !== undefined) await turn;
 		}
 		this.#assertAvailable();
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
 		this.#postponePendingPublishedTimer();
 		captureIssuanceRetirementObject(input);
 		const native = await this.#readReservations.acquire();
@@ -3791,6 +3801,9 @@ class NodeIssuanceImplementation {
 					for (const [key, mark] of entries) {
 						if (!this.#pendingPublishedMarks.has(key)) this.#pendingPublishedMarks.set(key, mark);
 					}
+					if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+						this.#schedulePendingPublishedFlush();
+					}
 					if (began) {
 						dropConnectionSummary(this.#database);
 						try {
@@ -4120,6 +4133,14 @@ class NodeIssuanceImplementation {
 	async compareAndMarkOutboxPublished(input: DurableOutboxPublicationTransitionInput): Promise<void> {
 		this.#assertAvailable();
 		const captured = this.#capturePublicationInput(input);
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
 		const contended = this.#writerFree("publication write failed");
 		if (contended !== undefined) await contended;
 		let began = false;
@@ -4300,6 +4321,14 @@ class NodeIssuanceImplementation {
 		const captured = captureSettlementPlanWriteInput(input);
 		this.session?.assertOwnedAuthor(captured.scope.author);
 		this.#assertAvailable();
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
 		const contended = this.#writerFree("settlement plan write failed");
 		if (contended !== undefined) await contended;
 		let began = false;
@@ -4397,9 +4426,16 @@ class NodeIssuanceImplementation {
 	}
 
 	// Async is intentional: all capability failures are Promise rejections.
-	// eslint-disable-next-line @typescript-eslint/require-await
 	async readOutboxPage(input: DurableOutboxPageInput = {}): Promise<readonly DurableIssuanceOutboxRecord[]> {
 		this.#assertAvailable();
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
 		this.#postponePendingPublishedTimer();
 		const parsed = this.#parsePageInput(input);
 		try {
