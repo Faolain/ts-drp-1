@@ -389,4 +389,114 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 			channel.close();
 		}
 	});
+
+	it("preserves O(1) lane continuation cache across mid-epoch canonicalStateBytes() exports (< 120 us post-export fold)", async () => {
+		const writers = Array.from({ length: 8 }, (_, i) => i.toString(16).padStart(64, "a"));
+		const wideAcl = encodeCanonical({
+			epoch: 0,
+			kind: "drp-v3-latched-acl",
+			members: writers.map((author, index) => ({
+				author,
+				finalityKey: index === 0 ? author : null,
+				groups: index === 0 ? ["admin", "finality", "writer"] : ["writer"],
+			})),
+			objectId: OBJECT,
+			permissionless: false,
+			version: 3,
+		});
+		const app = (await createShippingV3ChatApplication({
+			catalog: v6.catalog,
+			blueprintDigest: v6.blueprintDigest,
+			exactCanonicalGenesisLatchedAclBytes: wideAcl,
+		})) as V3RoomApplication<ShippingChatProjection> & {
+			foldAcceptedOperations: NonNullable<V3RoomApplication<ShippingChatProjection>["foldAcceptedOperations"]>;
+		};
+
+		let projection = app.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] });
+		// Populate a full ~31 KiB multi-author window at steady-state eviction and thoroughly warm JIT.
+		for (let i = 0; i < 450; i += 1) {
+			const author = writers[i % writers.length] as string;
+			const op = makeOp(author, `seed-${i}`, `msg ${i} ${"x".repeat(40)}`, 1_791_662_400_000 + i);
+			projection = app.foldAcceptedOperations({ projection, operations: [op] });
+		}
+		expect(projection.lanes?.length).toBe(8);
+
+		// Measure pre-export fold latency at full steady-state window.
+		const preSamplesUs: number[] = [];
+		for (let i = 0; i < 60; i += 1) {
+			const op = makeOp(writers[i % writers.length] as string, `pre-${i}`, `msg ${i} ${"x".repeat(40)}`, 1_791_662_600_000 + i);
+			const t0 = performance.now();
+			projection = app.foldAcceptedOperations({ projection, operations: [op] });
+			preSamplesUs.push((performance.now() - t0) * 1000);
+		}
+
+		// Mid-epoch canonicalStateBytes() + shallow-copy shippingChatSharesStateBytes() export.
+		const exportedBytes = app.migration!.canonicalStateBytes(projection);
+		const shallowBytes = shippingChatSharesStateBytes(
+			{
+				version: 6,
+				capacity: projection.capacity,
+				charges: { total: projection.charges!.total },
+				lanes: projection.lanes,
+				seq: projection.seq,
+			},
+			6
+		);
+		const exportedSnapshotProjection = projection;
+
+		// Measure 60 post-export folds (re-exporting mid-epoch every 10 folds to prove repeated exports never poison the cache).
+		// Before the fix, every fold immediately after canonicalStateBytes() fell back to full() (~1,400-3,000 us)
+		// and replaced every untouched lane reference.
+		const postSamplesUs: number[] = [];
+		let minReusedUntouchedLanes = Number.POSITIVE_INFINITY;
+		for (let i = 0; i < 60; i += 1) {
+			if (i > 0 && i % 10 === 0) {
+				const midBytes = app.migration!.canonicalStateBytes(projection);
+				expect(midBytes.byteLength).toBeGreaterThan(0);
+			}
+			const beforeLanes = projection.lanes!;
+			const touchedAuthor = writers[i % writers.length] as string;
+			const op = makeOp(touchedAuthor, `post-${i}`, `msg ${i} ${"x".repeat(40)}`, 1_791_662_700_000 + i);
+			const t0 = performance.now();
+			projection = app.foldAcceptedOperations({ projection, operations: [op] });
+			postSamplesUs.push((performance.now() - t0) * 1000);
+
+			// Every untouched lane must retain exact object identity (proves O(1) continueSharedCaptureWire hit, zero fallback to full()).
+			const afterLanes = projection.lanes!;
+			let reusedCount = 0;
+			for (let laneIdx = 0; laneIdx < afterLanes.length; laneIdx += 1) {
+				const lane = afterLanes[laneIdx]!;
+				if (lane[0] !== touchedAuthor) {
+					const beforeLane = beforeLanes[laneIdx];
+					if (beforeLane !== undefined && beforeLane[0] === lane[0] && beforeLane[1] === lane[1]) {
+						expect(lane).toBe(beforeLane);
+						reusedCount += 1;
+					}
+				}
+			}
+			if (reusedCount < minReusedUntouchedLanes) minReusedUntouchedLanes = reusedCount;
+		}
+		expect(minReusedUntouchedLanes).toBeGreaterThanOrEqual(6);
+
+		// Verify canonical bytes byte-exactness and restore equivalence after timed loop.
+		expect(Buffer.from(exportedBytes).equals(Buffer.from(shallowBytes))).toBe(true);
+		const restored = restoreShippingChatSharesState(exportedBytes, 6);
+		expect(restored.messages).toEqual(exportedSnapshotProjection.messages);
+
+		const sortedPre = [...preSamplesUs].sort((a, b) => a - b);
+		const sortedPost = [...postSamplesUs].sort((a, b) => a - b);
+		const preP50 = sortedPre[Math.floor(sortedPre.length / 2)] as number;
+		const postP50 = sortedPost[Math.floor(sortedPost.length / 2)] as number;
+		const postP95 = sortedPost[Math.min(sortedPost.length - 1, Math.floor(sortedPost.length * 0.95))] as number;
+		console.info(
+			`[CHAT-V6-EXPORT-CACHE] preExportP50=${preP50.toFixed(1)}us postExportP50=${postP50.toFixed(1)}us postExportP95=${postP95.toFixed(1)}us exportedBytes=${exportedBytes.byteLength}`
+		);
+		// Post-export fold must stay fast and never regress toward the 1,400-3,000 us fallback cliff:
+		// strictly < 120 us on uninstrumented runs (where preP50 < 100 us), and <= 1.5x preP50 + 20 us under V8 coverage.
+		expect(postP50).toBeLessThan(Math.max(120, preP50 * 1.5 + 20));
+		expect(postP50).toBeLessThan(500);
+		if (preP50 < 100) {
+			expect(postP50).toBeLessThan(120);
+		}
+	});
 });

@@ -1,0 +1,209 @@
+import { type RichTextEditOperation, type RichTextState } from "../types.js";
+import {
+	applyRichTextOperation,
+	buildDeleteOp,
+	buildInsertOp,
+	buildReplaceRangeOp,
+	getRichTextVisibleText,
+} from "../yata-peritext.js";
+
+/** Annotation identifier tagging remote CodeMirror 6 transactions (prevents feedback loops). */
+export const CODEMIRROR_REMOTE_ANNOTATION = "ts-drp-richtext-remote" as const;
+
+/** Structural CodeMirror 6 `Text` slice interface (compatible with `@codemirror/state` `Text`). */
+export interface CodeMirrorTextLike {
+	readonly length: number;
+	toString(): string;
+}
+
+/** Structural CodeMirror 6 `ChangeSet` interface (compatible with `@codemirror/state` `ChangeSet`). */
+export interface CodeMirrorChangeSetLike {
+	readonly empty?: boolean;
+	iterChanges(
+		f: (fromA: number, toA: number, fromB: number, toB: number, inserted: CodeMirrorTextLike | string) => void
+	): void;
+}
+
+/** CodeMirror 6 `ChangeSpec` unit emitted for remote updates. */
+export interface CodeMirrorChangeSpec {
+	readonly from: number;
+	readonly to: number;
+	readonly insert: string;
+}
+
+/** CodeMirror 6 single-range selection (`anchor` and `head` UTF-16 offsets). */
+export interface CodeMirrorSelectionRange {
+	readonly anchor: number;
+	readonly head: number;
+}
+
+/** Structural CodeMirror 6 transaction update interface. */
+export interface CodeMirrorUpdateLike {
+	readonly changes: CodeMirrorChangeSetLike;
+	readonly isRemote?: boolean;
+	annotation?(key: string): unknown;
+}
+
+/**
+ * Convert a local CodeMirror 6 `ChangeSet` into `v3-richtext.v1` operations,
+ * adjusting offsets incrementally as each change in the set is applied.
+ */
+export function codeMirrorChangeSetToRichTextOps(
+	initialState: RichTextState,
+	author: string,
+	startSeq: number,
+	changeSet: CodeMirrorChangeSetLike
+): Readonly<{ ops: readonly RichTextEditOperation[]; nextState: RichTextState; nextSeq: number }> {
+	if (changeSet.empty === true) {
+		return Object.freeze({ ops: Object.freeze([]), nextState: initialState, nextSeq: startSeq });
+	}
+	let state = initialState;
+	let seq = startSeq;
+	let offsetDelta = 0;
+	const ops: RichTextEditOperation[] = [];
+
+	changeSet.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+		const insertText = typeof inserted === "string" ? inserted : inserted.toString();
+		const from = Math.max(0, fromA + offsetDelta);
+		const to = Math.max(from, toA + offsetDelta);
+		if (from === to && insertText.length === 0) return;
+
+		if (from === to && insertText.length > 0) {
+			const op = buildInsertOp(state, author, seq, from, insertText);
+			seq += insertText.length;
+			state = applyRichTextOperation(state, op);
+			ops.push(op);
+		} else if (insertText.length === 0) {
+			const op = buildDeleteOp(state, author, seq, from, to);
+			seq += 1;
+			state = applyRichTextOperation(state, op);
+			ops.push(op);
+		} else {
+			const op = buildReplaceRangeOp(state, author, seq, from, to, insertText);
+			seq += insertText.length;
+			state = applyRichTextOperation(state, op);
+			ops.push(op);
+		}
+		offsetDelta += insertText.length - (toA - fromA);
+	});
+
+	return Object.freeze({ ops: Object.freeze(ops), nextState: state, nextSeq: seq });
+}
+
+/** Map a single cursor offset across a replacement `[from, to) -> insertedLen`. */
+export function mapOffsetAcrossChange(offset: number, from: number, to: number, insertedLen: number): number {
+	if (offset <= from) return offset;
+	if (offset >= to) return offset + insertedLen - (to - from);
+	return from + insertedLen;
+}
+
+/**
+ * Compute minimal CodeMirror 6 `ChangeSpec[]` and mapped selection for transitioning `prevState -> nextState`.
+ */
+export function richTextDeltaToCodeMirrorChanges(
+	prevState: RichTextState,
+	nextState: RichTextState,
+	selection?: CodeMirrorSelectionRange
+): Readonly<{ changes: readonly CodeMirrorChangeSpec[]; selection?: CodeMirrorSelectionRange }> {
+	const prevText = getRichTextVisibleText(prevState);
+	const nextText = getRichTextVisibleText(nextState);
+	if (prevText === nextText) {
+		return Object.freeze({
+			changes: Object.freeze([]),
+			...(selection !== undefined ? { selection } : {}),
+		});
+	}
+	const prevLen = prevText.length;
+	const nextLen = nextText.length;
+	const minLen = Math.min(prevLen, nextLen);
+	let prefix = 0;
+	while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
+		prefix += 1;
+	}
+	let suffix = 0;
+	while (
+		suffix < minLen - prefix &&
+		prevText.charCodeAt(prevLen - 1 - suffix) === nextText.charCodeAt(nextLen - 1 - suffix)
+	) {
+		suffix += 1;
+	}
+	const from = prefix;
+	const to = prevLen - suffix;
+	const insert = nextText.slice(prefix, nextLen - suffix);
+	const spec: CodeMirrorChangeSpec = Object.freeze({ from, to, insert });
+
+	const mappedSelection: CodeMirrorSelectionRange | undefined =
+		selection === undefined
+			? undefined
+			: Object.freeze({
+					anchor: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen)),
+					head: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen)),
+				});
+
+	return Object.freeze({
+		changes: Object.freeze([spec]),
+		...(mappedSelection !== undefined ? { selection: mappedSelection } : {}),
+	});
+}
+
+export interface CodeMirror6BindingConfig {
+	readonly author: string;
+	readonly initialState: RichTextState;
+	readonly initialSeq?: number;
+	readonly emitOps: (ops: readonly RichTextEditOperation[]) => void;
+	readonly dispatchRemote: (
+		changes: readonly CodeMirrorChangeSpec[],
+		mappedSelection: CodeMirrorSelectionRange | undefined,
+		annotationKey: typeof CODEMIRROR_REMOTE_ANNOTATION
+	) => void;
+	readonly getSelection?: () => CodeMirrorSelectionRange | undefined;
+}
+
+export interface CodeMirror6Binding {
+	getState(): RichTextState;
+	getNextSeq(): number;
+	handleLocalUpdate(update: CodeMirrorUpdateLike): readonly RichTextEditOperation[];
+	applyRemoteState(nextState: RichTextState): readonly CodeMirrorChangeSpec[];
+}
+
+/** Create a loop-free CodeMirror 6 ↔ `v3-richtext.v1` binding. */
+export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): CodeMirror6Binding {
+	let state = config.initialState;
+	let seq = config.initialSeq ?? 0;
+	let applyingRemote = false;
+
+	return {
+		getState: () => state,
+		getNextSeq: () => seq,
+		handleLocalUpdate(update: CodeMirrorUpdateLike): readonly RichTextEditOperation[] {
+			if (
+				applyingRemote ||
+				update.isRemote === true ||
+				update.annotation?.(CODEMIRROR_REMOTE_ANNOTATION) === true
+			) {
+				return Object.freeze([]);
+			}
+			const translated = codeMirrorChangeSetToRichTextOps(state, config.author, seq, update.changes);
+			state = translated.nextState;
+			seq = translated.nextSeq;
+			if (translated.ops.length > 0) {
+				config.emitOps(translated.ops);
+			}
+			return translated.ops;
+		},
+		applyRemoteState(nextState: RichTextState): readonly CodeMirrorChangeSpec[] {
+			const currentSelection = config.getSelection?.();
+			const delta = richTextDeltaToCodeMirrorChanges(state, nextState, currentSelection);
+			state = nextState;
+			if (delta.changes.length > 0) {
+				applyingRemote = true;
+				try {
+					config.dispatchRemote(delta.changes, delta.selection, CODEMIRROR_REMOTE_ANNOTATION);
+				} finally {
+					applyingRemote = false;
+				}
+			}
+			return delta.changes;
+		},
+	};
+}

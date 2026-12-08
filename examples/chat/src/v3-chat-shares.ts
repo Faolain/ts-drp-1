@@ -724,7 +724,8 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 		? (raw as ShippingChatLaneRow)
 		: Object.freeze([id, displayTimeMs, text, rowSeq] as const);
 	const proof: LaneRowProof = { row, charge, hash: hashId(id), rawBytes };
-	if (!reuseRaw && raw !== null && typeof raw === "object" && Object.isFrozen(raw)) laneRowProofs.set(raw, proof);
+	if (!reuseRaw && raw !== null && typeof raw === "object" && Object.isFrozen(raw) && !laneRowProofs.has(raw))
+		laneRowProofs.set(raw, proof);
 	laneRowProofs.set(row, proof);
 	return proof;
 }
@@ -834,7 +835,8 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 				rawBytes: chunkBytes,
 				items: chunkItems,
 			};
-			if (chunk !== rawChunk && Object.isFrozen(rawChunk)) laneChunkProofs.set(rawChunk as object, chunkProof);
+			if (chunk !== rawChunk && Object.isFrozen(rawChunk) && !laneChunkProofs.has(rawChunk as object))
+				laneChunkProofs.set(rawChunk as object, chunkProof);
 			laneChunkProofs.set(chunk, chunkProof);
 			chunks.push(chunk);
 			laneCharge += chunkCharge;
@@ -887,7 +889,8 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			rawBytes: laneWireOverhead(laneCharge, frozenChunks.length, indexRawBytes) + laneChunksBytes,
 			items: 1 + 4 + 2 + laneChunksItems + indexItems,
 		};
-		if (lane !== rawLane && Object.isFrozen(rawLane)) laneProofs.set(rawLane as object, laneProof);
+		if (lane !== rawLane && Object.isFrozen(rawLane) && !laneProofs.has(rawLane as object))
+			laneProofs.set(rawLane as object, laneProof);
 		laneProofs.set(lane, laneProof);
 		lanes.push(lane);
 		total += laneCharge;
@@ -910,6 +913,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 		seq: stateSeq,
 	});
 	canonicalWidth(wire, LIMITS);
+	v6WireMap.set(wire, wire);
 	return wire;
 }
 
@@ -1426,7 +1430,13 @@ function continueSharedCaptureWire(
 				rawBytes: chunkBytes,
 				items: chunkItems,
 			};
-			if (chunk !== rawChunk && rawChunk !== null && typeof rawChunk === "object" && Object.isFrozen(rawChunk))
+			if (
+				chunk !== rawChunk &&
+				rawChunk !== null &&
+				typeof rawChunk === "object" &&
+				Object.isFrozen(rawChunk) &&
+				!laneChunkProofs.has(rawChunk)
+			)
 				laneChunkProofs.set(rawChunk, newChunkProof);
 			laneChunkProofs.set(chunk, newChunkProof);
 			if (chunks === undefined) {
@@ -1759,7 +1769,13 @@ function continueSharedCaptureWire(
 			rawBytes: laneRawBytes,
 			items: laneItems,
 		};
-		if (!reuseLane && rawLane !== null && typeof rawLane === "object" && Object.isFrozen(rawLane))
+		if (
+			!reuseLane &&
+			rawLane !== null &&
+			typeof rawLane === "object" &&
+			Object.isFrozen(rawLane) &&
+			!laneProofs.has(rawLane)
+		)
 			laneProofs.set(rawLane, newLaneProof);
 		laneProofs.set(lane, newLaneProof);
 		previousAuthor = author;
@@ -1813,6 +1829,7 @@ function continueSharedCaptureWire(
 		if (!canonicalValuesEqual(expected, result, LIMITS))
 			throw new Error("Chat shares capture continuation diverged from the full capture");
 	}
+	v6WireMap.set(result, result);
 	return result;
 }
 

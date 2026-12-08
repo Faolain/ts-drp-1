@@ -1,0 +1,652 @@
+import {
+	applyRichTextOperation,
+	buildAddMarkOp,
+	buildDeleteOp,
+	buildInsertOp,
+	buildRemoveMarkOp,
+	buildReplaceRangeOp,
+	captureRelativeCursor,
+	CODEMIRROR_REMOTE_ANNOTATION,
+	compactRichTextEpoch,
+	createCodeMirror6Binding,
+	createRichTextEphemeralCursorSync,
+	createRichTextState,
+	createTipTapProseMirrorBinding,
+	createV3RichTextDescriptor,
+	decodeRichTextCursorPayload,
+	encodeRichTextCursorPayload,
+	getRichTextTombstoneCount,
+	getRichTextVisibleLength,
+	getRichTextVisibleText,
+	PROSEMIRROR_REMOTE_META_KEY,
+	rebaseDisplacedRichTextOp,
+	resolveRelativeCursor,
+	resolveRichTextMarks,
+	RICHTEXT_MARK_TYPES,
+	type CodeMirrorSelectionRange,
+	type RemotePeerCursor,
+	type RichTextEditOperation,
+	type RichTextMarkType,
+	type RichTextState,
+} from "@ts-drp/blueprints";
+import {
+	createEphemeralChannel,
+	type EphemeralAuthorityContextInput,
+	type EphemeralIngress,
+	type EphemeralTransportPort,
+	type EphemeralTransportSendInput,
+} from "@ts-drp/ephemeral";
+import { describe, expect, it } from "vitest";
+
+function createPrng(seedInit: number): () => number {
+	let s = seedInit >>> 0;
+	return () => {
+		s = (Math.imul(s, 1_664_525) + 1_013_904_223) >>> 0;
+		return s / 0x1_0000_0000;
+	};
+}
+
+function randInt(rng: () => number, maxExclusive: number): number {
+	return Math.floor(rng() * maxExclusive);
+}
+
+interface CausalOpNode {
+	readonly id: number;
+	readonly deps: readonly number[];
+	readonly op: RichTextEditOperation;
+}
+
+/** Generate a random valid topological order of `nodes` respecting `deps`. */
+function randomTopologicalOrder(nodes: readonly CausalOpNode[], rng: () => number): CausalOpNode[] {
+	const inDegree = new Int32Array(nodes.length);
+	const children: number[][] = Array.from({ length: nodes.length }, () => []);
+	for (let i = 0; i < nodes.length; i += 1) {
+		const deps = nodes[i]!.deps;
+		inDegree[i] = deps.length;
+		for (const dep of deps) {
+			children[dep]!.push(i);
+		}
+	}
+	const ready: number[] = [];
+	for (let i = 0; i < nodes.length; i += 1) {
+		if (inDegree[i] === 0) ready.push(i);
+	}
+	const result: CausalOpNode[] = [];
+	while (ready.length > 0) {
+		const pick = randInt(rng, ready.length);
+		const idx = ready[pick]!;
+		ready[pick] = ready[ready.length - 1]!;
+		ready.pop();
+		result.push(nodes[idx]!);
+		for (const child of children[idx]!) {
+			inDegree[child] = inDegree[child]! - 1;
+			if (inDegree[child] === 0) ready.push(child);
+		}
+	}
+	if (result.length !== nodes.length) throw new Error("cycle in causal op DAG");
+	return result;
+}
+
+function alignCodePoint(text: string, offset: number): number {
+	let pos = Math.max(0, Math.min(offset, text.length));
+	if (pos > 0 && pos < text.length) {
+		const code = text.charCodeAt(pos);
+		const prev = text.charCodeAt(pos - 1);
+		if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+			pos -= 1;
+		}
+	}
+	return pos;
+}
+
+function alignCodePointEnd(text: string, start: number, rawEnd: number): number {
+	let end = Math.max(start, Math.min(rawEnd, text.length));
+	if (end > start && end < text.length) {
+		const code = text.charCodeAt(end);
+		const prev = text.charCodeAt(end - 1);
+		if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+			end += 1;
+		}
+	}
+	return end;
+}
+
+/** Create a pair of real `@ts-drp/ephemeral` `wireVersion: 4` channels connected via an in-memory wire capturing exact byte lengths. */
+function createEphemeralV4Pair(authorityRef: { current: EphemeralAuthorityContextInput }) {
+	const listenersA = new Set<(ingress: EphemeralIngress) => void>();
+	const listenersB = new Set<(ingress: EphemeralIngress) => void>();
+	const capturedWireFrames: Uint8Array[] = [];
+	const authorA = "a".repeat(64);
+	const authorB = "b".repeat(64);
+	const peerToAuthor = new Map([
+		["peer-a", authorA],
+		["peer-b", authorB],
+	]);
+
+	const makePort = (
+		senderPeer: string,
+		ownListeners: Set<(ingress: EphemeralIngress) => void>,
+		peerListeners: Set<(ingress: EphemeralIngress) => void>
+	): EphemeralTransportPort & {
+		authorForPeer(peerId: string): string | undefined;
+		currentAuthority(): EphemeralAuthorityContextInput;
+		isCurrentWriter(author: string): boolean;
+		onPeerDisconnect(listener: (peerId: string) => void): () => void;
+	} => ({
+		authorForPeer: (peerId: string) => peerToAuthor.get(peerId),
+		currentAuthority: () => authorityRef.current,
+		isCurrentWriter: (author: string) => author === authorA || author === authorB,
+		onPeerDisconnect: () => () => undefined,
+		maxEnvelopeBytes: () => 1200,
+		onMessage: (cb) => {
+			ownListeners.add(cb);
+			return () => ownListeners.delete(cb);
+		},
+		send: async (input: EphemeralTransportSendInput) => {
+			capturedWireFrames.push(input.bytes.slice());
+			for (const cb of peerListeners) {
+				cb({ bytes: input.bytes.slice(), deliveryClass: input.class, sender: senderPeer });
+			}
+			return true;
+		},
+	});
+
+	const chA = createEphemeralChannel(makePort("peer-a", listenersA, listenersB), {
+		maxMessageBytes: 1200,
+		maxSequencedKeys: 16,
+		maxSequencedSenders: 16,
+		wireVersion: 4,
+	});
+	const chB = createEphemeralChannel(makePort("peer-b", listenersB, listenersA), {
+		maxMessageBytes: 1200,
+		maxSequencedKeys: 16,
+		maxSequencedSenders: 16,
+		wireVersion: 4,
+	});
+	return { chA, chB, capturedWireFrames };
+}
+
+describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (v3-richtext.v1)", () => {
+	it("converges 100% across 2,000 concurrent 8-writer ops + Peritext marks + 10 hard epoch compactions (0 tombstones every cut)", () => {
+		const rng = createPrng(0x13c2026);
+		const desc = createV3RichTextDescriptor("Seed document for Track 13c collaborative editing.");
+		const writers = Array.from({ length: 8 }, (_, i) => i.toString(16).padStart(64, "c"));
+		const writerSeq = new Int32Array(writers.length);
+		const numEpochs = 10;
+		const opsPerEpoch = 200; // 10 * 200 = 2,000 ops total!
+
+		let baseState = desc.initialState;
+		let totalOpsExecuted = 0;
+
+		for (let epoch = 0; epoch < numEpochs; epoch += 1) {
+			// Each of the 8 writers starts from the exact compacted epoch base.
+			const writerStates: RichTextState[] = writers.map(() => baseState);
+			const writerSeen: Set<number>[] = writers.map(() => new Set<number>());
+			const epochNodes: CausalOpNode[] = [];
+
+			for (let step = 0; step < opsPerEpoch; step += 1) {
+				const w = randInt(rng, writers.length);
+				const author = writers[w]!;
+
+				// Periodically gossip a subset of causal ops from other writers to simulate realistic concurrent DAG branching.
+				if (epochNodes.length > 0 && rng() < 0.35) {
+					const target = randInt(rng, epochNodes.length);
+					// Deliver target and its transitive causal closure to writer w.
+					const deliverClosure = (nodeId: number): void => {
+						if (writerSeen[w]!.has(nodeId)) return;
+						for (const dep of epochNodes[nodeId]!.deps) deliverClosure(dep);
+						writerStates[w] = applyRichTextOperation(writerStates[w]!, epochNodes[nodeId]!.op);
+						writerSeen[w]!.add(nodeId);
+					};
+					deliverClosure(target);
+				}
+
+				const st = writerStates[w]!;
+				const visText = getRichTextVisibleText(st);
+				const visLen = visText.length;
+				const roll = rng();
+				let op: RichTextEditOperation;
+
+				if (visLen === 0 || roll < 0.45) {
+					// Insert 1..6 chars (ASCII + occasional UTF-8 / emoji).
+					const chunks = ["a", "bc", "def ", "xyz!", "é", "🚀", "world "];
+					const txt = chunks[randInt(rng, chunks.length)]!;
+					const pos = alignCodePoint(visText, randInt(rng, visLen + 1));
+					op = buildInsertOp(st, author, writerSeq[w]!, pos, txt);
+					writerSeq[w] = writerSeq[w]! + txt.length;
+				} else if (roll < 0.65) {
+					// Delete a random slice [from, to) aligned to UTF-16 codepoint boundaries.
+					const from = alignCodePoint(visText, randInt(rng, visLen));
+					const to = alignCodePointEnd(visText, from, from + 1 + randInt(rng, Math.min(4, visLen - from)));
+					op = buildDeleteOp(st, author, writerSeq[w]!, from, to);
+					writerSeq[w] = writerSeq[w]! + 1;
+				} else if (roll < 0.78) {
+					// Replace range aligned to UTF-16 codepoint boundaries.
+					const from = alignCodePoint(visText, randInt(rng, visLen));
+					const to = alignCodePointEnd(visText, from, from + 1 + randInt(rng, Math.min(3, visLen - from)));
+					const replacement = ["R", "ok", "★"][randInt(rng, 3)]!;
+					op = buildReplaceRangeOp(st, author, writerSeq[w]!, from, to, replacement);
+					writerSeq[w] = writerSeq[w]! + replacement.length;
+				} else if (roll < 0.92) {
+					// Add Peritext mark across all 7 mark types.
+					const from = alignCodePoint(visText, randInt(rng, visLen));
+					const to = alignCodePointEnd(visText, from, from + 1 + randInt(rng, Math.min(8, visLen - from)));
+					const markType: RichTextMarkType = RICHTEXT_MARK_TYPES[randInt(rng, RICHTEXT_MARK_TYPES.length)]!;
+					const attrs =
+						markType === "link"
+							? { href: `https://example.com/${step % 5}` }
+							: markType === "comment"
+								? { commentId: `c-${step % 4}` }
+								: undefined;
+					op = buildAddMarkOp(st, author, writerSeq[w]!, from, to, markType, attrs);
+					writerSeq[w] = writerSeq[w]! + 1;
+				} else {
+					// Remove Peritext mark.
+					const from = alignCodePoint(visText, randInt(rng, visLen));
+					const to = alignCodePointEnd(visText, from, from + 1 + randInt(rng, Math.min(8, visLen - from)));
+					const markType: RichTextMarkType = RICHTEXT_MARK_TYPES[randInt(rng, RICHTEXT_MARK_TYPES.length)]!;
+					op = buildRemoveMarkOp(st, author, writerSeq[w]!, from, to, markType);
+					writerSeq[w] = writerSeq[w]! + 1;
+				}
+
+				const nodeId = epochNodes.length;
+				const deps = Array.from(writerSeen[w]!);
+				epochNodes.push({ id: nodeId, deps, op });
+				writerStates[w] = applyRichTextOperation(st, op);
+				writerSeen[w]!.add(nodeId);
+				totalOpsExecuted += 1;
+			}
+
+			// Replay all 200 concurrent ops across 4 independent replicas in completely different random causal permutations!
+			const replicaStates: RichTextState[] = [];
+			for (let r = 0; r < 4; r += 1) {
+				const order = randomTopologicalOrder(epochNodes, rng);
+				let repState = baseState;
+				for (const node of order) {
+					repState = applyRichTextOperation(repState, node.op);
+				}
+				replicaStates.push(repState);
+			}
+
+			// Assert 100% convergence across all 4 independent delivery orders!
+			const refText = getRichTextVisibleText(replicaStates[0]!);
+			const refMarks = resolveRichTextMarks(replicaStates[0]!);
+			for (let r = 1; r < 4; r += 1) {
+				expect(getRichTextVisibleText(replicaStates[r]!)).toBe(refText);
+				expect(resolveRichTextMarks(replicaStates[r]!)).toEqual(refMarks);
+				expect(Buffer.from(desc.canonicalStateBytes(replicaStates[r]!)).equals(Buffer.from(desc.canonicalStateBytes(replicaStates[0]!)))).toBe(true);
+			}
+
+			// Hard epoch cut: compact into next epoch and verify EXACTLY 0 tombstones and byte-identical equivalence!
+			const compacted = desc.compactEpoch(replicaStates[0]!);
+			expect(compacted.epoch).toBe(epoch + 1);
+			expect(compacted.runs).toHaveLength(0);
+			expect(compacted.markOps).toHaveLength(0);
+			expect(getRichTextTombstoneCount(compacted)).toBe(0);
+			expect(getRichTextVisibleText(compacted)).toBe(refText);
+			expect(compacted.base.marks).toEqual(refMarks);
+
+			// Verify canonical snapshot round-trip!
+			const snapBytes = desc.canonicalStateBytes(compacted);
+			baseState = desc.restoreState(snapBytes);
+			expect(getRichTextTombstoneCount(baseState)).toBe(0);
+
+			// Verify every compacted mark span stays strictly within [0, base.text.length], non-empty, sorted.
+			for (let m = 0; m < baseState.base.marks.length; m += 1) {
+				const span = baseState.base.marks[m]!;
+				expect(span.start).toBeGreaterThanOrEqual(0);
+				expect(span.start).toBeLessThan(span.end);
+				expect(span.end).toBeLessThanOrEqual(baseState.base.text.length);
+			}
+		}
+
+		expect(totalOpsExecuted).toBe(2000);
+		expect(baseState.epoch).toBe(10);
+		expect(getRichTextTombstoneCount(baseState)).toBe(0);
+	});
+
+	it("deterministically rebases displaced offline edits across hard epoch cuts with 100% replica convergence", () => {
+		const onlineAuthor = "1".repeat(64);
+		const offlineAuthor = "2".repeat(64);
+		const onlineAuthor2 = "3".repeat(64);
+
+		// Epoch 0 shared state.
+		const epoch0 = createRichTextState("Hello brave new world");
+
+		// Offline writer creates edits anchored to Epoch 0 BEFORE epoch 1 compaction happens.
+		const offlineInsert = buildInsertOp(epoch0, offlineAuthor, 0, 12, "very ");
+		const offlineMark = buildAddMarkOp(epoch0, offlineAuthor, 10, 0, 5, "bold");
+		const offlineDelete = buildDeleteOp(epoch0, offlineAuthor, 11, 16, 21); // "world" (may shift/clamp!)
+		const offlineReplace = buildReplaceRangeOp(epoch0, offlineAuthor, 12, 6, 11, "bold");
+
+		// Meanwhile online writers delete "brave new " and compact into Epoch 1!
+		let online = applyRichTextOperation(epoch0, buildDeleteOp(epoch0, onlineAuthor, 0, 6, 16));
+		expect(getRichTextVisibleText(online)).toBe("Hello world");
+		const epoch1Base = compactRichTextEpoch(online);
+		expect(epoch1Base.epoch).toBe(1);
+		expect(getRichTextTombstoneCount(epoch1Base)).toBe(0);
+
+		// Online writer 2 also makes a concurrent Epoch-1 edit ("!" at end).
+		const onlineEpoch1Insert = buildInsertOp(epoch1Base, onlineAuthor2, 0, 11, "!");
+
+		// Verify deterministic rebase produces identical rebased ops on every replica.
+		const rebasedA = rebaseDisplacedRichTextOp(epoch1Base, offlineInsert);
+		const rebasedB = rebaseDisplacedRichTextOp(epoch1Base, offlineInsert);
+		expect(rebasedA).toEqual(rebasedB);
+		expect(rebasedA?.sourceEpoch).toBe(1);
+
+		// Replica 1 applies online Epoch-1 edit first, then displaced Epoch-0 edits.
+		let r1 = applyRichTextOperation(epoch1Base, onlineEpoch1Insert);
+		r1 = applyRichTextOperation(r1, offlineInsert);
+		r1 = applyRichTextOperation(r1, offlineMark);
+		r1 = applyRichTextOperation(r1, offlineDelete);
+		r1 = applyRichTextOperation(r1, offlineReplace);
+
+		// Replica 2 applies displaced Epoch-0 edits first, then online Epoch-1 edit.
+		let r2 = applyRichTextOperation(epoch1Base, offlineInsert);
+		r2 = applyRichTextOperation(r2, offlineMark);
+		r2 = applyRichTextOperation(r2, offlineDelete);
+		r2 = applyRichTextOperation(r2, offlineReplace);
+		r2 = applyRichTextOperation(r2, onlineEpoch1Insert);
+
+		expect(getRichTextVisibleText(r1)).toBe(getRichTextVisibleText(r2));
+		expect(resolveRichTextMarks(r1)).toEqual(resolveRichTextMarks(r2));
+		expect(getRichTextVisibleText(r1)).toContain("!");
+		expect(getRichTextVisibleText(r1)).toContain("very ");
+		expect(resolveRichTextMarks(r1).some((m) => m.markType === "bold")).toBe(true);
+
+		// Compact Epoch 1 -> Epoch 2: 0 tombstones again!
+		const epoch2 = compactRichTextEpoch(r1);
+		expect(epoch2.epoch).toBe(2);
+		expect(getRichTextTombstoneCount(epoch2)).toBe(0);
+	});
+
+	it("round-trips TipTap/ProseMirror & CodeMirror 6 adapters with concurrent edits, marks, cursor mapping, and loop suppression", () => {
+		const authorA = "a".repeat(64);
+		const authorB = "b".repeat(64);
+		const initial = createRichTextState("Hello world");
+
+		// --- 1. TipTap/ProseMirror adapter (docOffset = 1 for ProseMirror <p> wrapper) ---
+		let pmDocText = "Hello world";
+		let pmRemoteApplyCount = 0;
+		const pmEmitted: RichTextEditOperation[] = [];
+		const pmBinding = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: initial,
+			docOffset: 1,
+			emitOps: (ops) => pmEmitted.push(...ops),
+			applyRemoteSteps: (steps, metaKey) => {
+				pmRemoteApplyCount += 1;
+				for (const s of steps) {
+					if (s.stepType === "replace") {
+						const from = s.from - 1;
+						const to = s.to - 1;
+						pmDocText = pmDocText.slice(0, from) + s.text + pmDocText.slice(to);
+					}
+				}
+				// Re-feeding a remote-tagged transaction MUST NOT echo ops back (loop suppression!).
+				const echoed = pmBinding.handleLocalTransaction({
+					steps,
+					getMeta: (k) => k === metaKey,
+				});
+				expect(echoed).toHaveLength(0);
+			},
+		});
+
+		// Local ProseMirror edits: type "!" at end (pos 12) + add bold on "Hello" [1, 6) + link on "world" [7, 12).
+		const localPmOps = pmBinding.handleLocalTransaction({
+			steps: [
+				{ stepType: "replace", from: 12, to: 12, text: "!" },
+				{ stepType: "addMark", from: 1, to: 6, mark: { type: { name: "bold" } } },
+				{ stepType: "addMark", from: 7, to: 12, mark: { type: "link", attrs: { href: "https://drp.tech" } } },
+			],
+		});
+		pmDocText = "Hello world!";
+		expect(localPmOps).toHaveLength(3);
+		expect(pmEmitted).toHaveLength(3);
+
+		// --- 2. CodeMirror 6 adapter (concurrent writer B!) ---
+		let cmDocText = "Hello world";
+		let cmSelection: CodeMirrorSelectionRange = { anchor: 6, head: 11 }; // selecting "world"
+		const cmEmitted: RichTextEditOperation[] = [];
+		const cmBinding = createCodeMirror6Binding({
+			author: authorB,
+			initialState: initial,
+			emitOps: (ops) => cmEmitted.push(...ops),
+			getSelection: () => cmSelection,
+			dispatchRemote: (changes, mappedSelection, annotationKey) => {
+				for (const ch of changes) {
+					cmDocText = cmDocText.slice(0, ch.from) + ch.insert + cmDocText.slice(ch.to);
+				}
+				if (mappedSelection !== undefined) cmSelection = mappedSelection;
+				// Loop suppression check.
+				const echoed = cmBinding.handleLocalUpdate({
+					changes: {
+						iterChanges: (fn) => {
+							for (const ch of changes) fn(ch.from, ch.to, ch.from, ch.from + ch.insert.length, ch.insert);
+						},
+					},
+					annotation: (k) => k === annotationKey,
+				});
+				expect(echoed).toHaveLength(0);
+			},
+		});
+
+		// CodeMirror 6 writer inserts "DRP " at offset 0.
+		const localCmOps = cmBinding.handleLocalUpdate({
+			changes: {
+				iterChanges: (fn) => fn(0, 0, 0, 4, "DRP "),
+			},
+		});
+		cmDocText = "DRP Hello world";
+		cmSelection = { anchor: 10, head: 15 };
+		expect(localCmOps).toHaveLength(1);
+
+		// Cross-apply: PM gets CM's op, CM gets PM's ops -> both editors converge identically!
+		let mergedForPm = pmBinding.getState();
+		for (const op of cmEmitted) mergedForPm = applyRichTextOperation(mergedForPm, op);
+		const remotePmSteps = pmBinding.applyRemoteState(mergedForPm);
+		expect(remotePmSteps.length).toBeGreaterThan(0);
+		expect(pmRemoteApplyCount).toBe(1);
+
+		let mergedForCm = cmBinding.getState();
+		for (const op of pmEmitted) mergedForCm = applyRichTextOperation(mergedForCm, op);
+		cmBinding.applyRemoteState(mergedForCm);
+
+		expect(pmDocText).toBe("DRP Hello world!");
+		expect(cmDocText).toBe("DRP Hello world!");
+		expect(getRichTextVisibleText(pmBinding.getState())).toBe("DRP Hello world!");
+		expect(getRichTextVisibleText(cmBinding.getState())).toBe("DRP Hello world!");
+		expect(resolveRichTextMarks(pmBinding.getState())).toEqual([
+			{ start: 4, end: 9, markType: "bold" },
+			{ start: 10, end: 15, markType: "link", attrs: { href: "https://drp.tech" } },
+		]);
+		// CodeMirror selection stayed mapped cleanly on "world" ([10, 15])!
+		expect(cmSelection).toEqual({ anchor: 10, head: 15 });
+	});
+
+	it("syncs compact binary live cursors over real @ts-drp/ephemeral wireVersion: 4 in <= 73 B frames with relative-position & epoch-rollover mapping", async () => {
+		const authorityRef: { current: EphemeralAuthorityContextInput } = {
+			current: {
+				aclDigest: "11".repeat(32),
+				anchorDigest: "22".repeat(32),
+				epoch: 0,
+				objectId: "richtext-cursor-room",
+			},
+		};
+		const { chA, chB, capturedWireFrames } = createEphemeralV4Pair(authorityRef);
+
+		let stateA = createRichTextState("Hello collaborative world");
+		let stateB = stateA;
+		const receivedOnB: RemotePeerCursor[] = [];
+
+		const cursorsA = createRichTextEphemeralCursorSync(chA, {
+			color: "#3b82f6",
+			name: "Alice",
+			getState: () => stateA,
+		});
+		const cursorsB = createRichTextEphemeralCursorSync(chB, {
+			color: "#ef4444",
+			name: "Bob",
+			getState: () => stateB,
+			onRemoteCursor: (cursor) => receivedOnB.push(cursor),
+		});
+
+		try {
+			// 1. Payload codec roundtrip & UTF-8 boundary truncation check.
+			const longPayload = encodeRichTextCursorPayload({
+				epoch: 7,
+				anchor: 120,
+				head: 145,
+				color: "#10b981",
+				name: "SuperLongDisplayNameWithEmoji🚀🚀🚀",
+			});
+			const decodedLong = decodeRichTextCursorPayload(longPayload);
+			expect(decodedLong.epoch).toBe(7);
+			expect(decodedLong.anchor).toBe(120);
+			expect(decodedLong.head).toBe(145);
+			expect(decodedLong.color).toBe("#10b981");
+			expect(new TextEncoder().encode(decodedLong.name).byteLength).toBeLessThanOrEqual(20);
+
+			// 2. Publish Alice's selection [6, 19] ("collaborative") over real @ts-drp/ephemeral wireVersion: 4!
+			const sent = await cursorsA.publishCursor(stateA, 6, 19);
+			expect(sent).toBe(true);
+			expect(capturedWireFrames).toHaveLength(1);
+			const wireFrameBytes = capturedWireFrames[0]!.byteLength;
+			// Strictly <= 73 B total wire frame on @ts-drp/ephemeral v4!
+			expect(wireFrameBytes).toBeLessThanOrEqual(73);
+			expect(receivedOnB).toHaveLength(1);
+			expect(receivedOnB[0]!.name).toBe("Alice");
+			expect(receivedOnB[0]!.color).toBe("#3b82f6");
+			expect(receivedOnB[0]!.resolvedAnchor).toBe(6);
+			expect(receivedOnB[0]!.resolvedHead).toBe(19);
+
+			// 3. Relative-position tracking: Bob inserts ">>> " at offset 0 -> Alice's cursor shifts automatically by +4 to [10, 23]!
+			const prefixOp = buildInsertOp(stateB, "b".repeat(64), 0, 0, ">>> ");
+			stateB = applyRichTextOperation(stateB, prefixOp);
+			const mappedPeers = cursorsB.getPeerCursors(stateB);
+			const aliceCursor = mappedPeers.get("peer-a")!;
+			expect(aliceCursor.resolvedAnchor).toBe(10);
+			expect(aliceCursor.resolvedHead).toBe(23);
+
+			// 4. Relative cursor across hard epoch rollover (epoch 0 -> epoch 1): clamps deterministically!
+			const relCursor = captureRelativeCursor(stateB, 10, 23);
+			stateB = compactRichTextEpoch(stateB);
+			expect(stateB.epoch).toBe(1);
+			const afterRollover = resolveRelativeCursor(stateB, relCursor);
+			expect(afterRollover).toEqual({ anchor: 10, head: 23 });
+
+			// Publish collapsed cursor on epoch 1 -> even smaller frame!
+			authorityRef.current = {
+				...authorityRef.current,
+				epoch: 1,
+				anchorDigest: "33".repeat(32),
+			};
+			stateA = stateB;
+			await cursorsA.publishCursor(stateA, 10, 10);
+			const collapsedFrameBytes = capturedWireFrames[1]!.byteLength;
+			expect(collapsedFrameBytes).toBeLessThanOrEqual(73);
+
+			console.info(
+				`[RICHTEXT-EPHEMERAL-V4] selectionFrameBytes=${wireFrameBytes}B collapsedFrameBytes=${collapsedFrameBytes}B (limit <=73B)`
+			);
+		} finally {
+			cursorsA.close();
+			cursorsB.close();
+		}
+	});
+
+	it("benchmarks keystroke insert/delete/mark latency (us/op) and 10,000-edit 10-epoch size with 0 tombstones", () => {
+		const desc = createV3RichTextDescriptor();
+		const author = "a".repeat(64);
+		let state = desc.initialState;
+		let seq = 0;
+
+		// Warm up JIT.
+		for (let i = 0; i < 200; i += 1) {
+			const op = buildInsertOp(state, author, seq, getRichTextVisibleLength(state), "a");
+			seq += 1;
+			state = applyRichTextOperation(state, op);
+		}
+		state = desc.compactEpoch(state);
+
+		// Measure 500 single-keystroke inserts, 100 deletes, 100 Peritext marks.
+		const insertSamplesUs: number[] = [];
+		for (let i = 0; i < 500; i += 1) {
+			const len = getRichTextVisibleLength(state);
+			const t0 = performance.now();
+			const op = buildInsertOp(state, author, seq, len, "x");
+			state = applyRichTextOperation(state, op);
+			insertSamplesUs.push((performance.now() - t0) * 1000);
+			seq += 1;
+		}
+		const deleteSamplesUs: number[] = [];
+		for (let i = 0; i < 100; i += 1) {
+			const len = getRichTextVisibleLength(state);
+			const t0 = performance.now();
+			const op = buildDeleteOp(state, author, seq, len - 1, len);
+			state = applyRichTextOperation(state, op);
+			deleteSamplesUs.push((performance.now() - t0) * 1000);
+			seq += 1;
+		}
+		const markSamplesUs: number[] = [];
+		for (let i = 0; i < 100; i += 1) {
+			const t0 = performance.now();
+			const op = buildAddMarkOp(state, author, seq, i % 50, (i % 50) + 10, i % 2 === 0 ? "bold" : "italic");
+			state = applyRichTextOperation(state, op);
+			markSamplesUs.push((performance.now() - t0) * 1000);
+			seq += 1;
+		}
+
+		const pct = (arr: number[], p: number): number => {
+			const sorted = [...arr].sort((a, b) => a - b);
+			return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]!;
+		};
+		const insertP50 = pct(insertSamplesUs, 0.5);
+		const insertP95 = pct(insertSamplesUs, 0.95);
+		const deleteP50 = pct(deleteSamplesUs, 0.5);
+		const deleteP95 = pct(deleteSamplesUs, 0.95);
+		const markP50 = pct(markSamplesUs, 0.5);
+		const markP95 = pct(markSamplesUs, 0.95);
+
+		// 10,000-edit document across 10 hard epochs (alternating inserts, deletes, and marks -> steady ~1,500 char doc).
+		let doc = createRichTextState();
+		let docSeq = 0;
+		const writerA = "a".repeat(64);
+		const writerB = "b".repeat(64);
+		for (let epoch = 0; epoch < 10; epoch += 1) {
+			for (let e = 0; e < 1000; e += 1) {
+				const w = e % 2 === 0 ? writerA : writerB;
+				const visLen = getRichTextVisibleLength(doc);
+				if (e % 5 === 4 && visLen > 200) {
+					const op = buildDeleteOp(doc, w, docSeq++, Math.floor(visLen / 2), Math.floor(visLen / 2) + 3);
+					doc = applyRichTextOperation(doc, op);
+				} else if (e % 25 === 0 && visLen > 20) {
+					const op = buildAddMarkOp(doc, w, docSeq++, 0, 20, "bold");
+					doc = applyRichTextOperation(doc, op);
+				} else {
+					const op = buildInsertOp(doc, w, docSeq++, visLen, "a");
+					doc = applyRichTextOperation(doc, op);
+				}
+			}
+			// Before compaction there ARE tombstones (~600 deleted chars per epoch); after compaction strictly 0!
+			expect(getRichTextTombstoneCount(doc)).toBeGreaterThan(0);
+			doc = desc.compactEpoch(doc);
+			expect(getRichTextTombstoneCount(doc)).toBe(0);
+			expect(doc.runs).toHaveLength(0);
+			expect(doc.markOps).toHaveLength(0);
+		}
+		const finalBytes = desc.canonicalStateBytes(doc);
+		expect(doc.epoch).toBe(10);
+		expect(getRichTextTombstoneCount(doc)).toBe(0);
+		// Serialized snapshot is strictly O(visible text + marks), zero tombstone bloat!
+		expect(finalBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) + 512);
+
+		console.info(
+			`[RICHTEXT-BENCH] insert p50=${insertP50.toFixed(1)}us p95=${insertP95.toFixed(1)}us | delete p50=${deleteP50.toFixed(1)}us p95=${deleteP95.toFixed(1)}us | mark p50=${markP50.toFixed(1)}us p95=${markP95.toFixed(1)}us | 10k-edits-10-epochs visibleLen=${getRichTextVisibleLength(doc)} serializedBytes=${finalBytes.byteLength}B tombstones=${getRichTextTombstoneCount(doc)}`
+		);
+		expect(insertP50).toBeLessThan(100);
+		expect(deleteP50).toBeLessThan(150);
+		expect(markP50).toBeLessThan(100);
+	});
+});

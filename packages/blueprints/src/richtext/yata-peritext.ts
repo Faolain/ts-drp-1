@@ -1,0 +1,1282 @@
+import {
+	type CompactedMarkSpan,
+	PERITEXT_DEFAULT_EXPAND,
+	type PeritextAnchor,
+	type PeritextExpandPolicy,
+	type PeritextMarkOp,
+	RICHTEXT_LIMITS,
+	RICHTEXT_MARK_TYPES,
+	type RichTextAddMarkOperation,
+	type RichTextBaseSnapshot,
+	type RichTextDeleteOperation,
+	type RichTextDeleteTarget,
+	type RichTextEditOperation,
+	type RichTextInsertOperation,
+	type RichTextItemId,
+	type RichTextMarkAttrs,
+	type RichTextMarkType,
+	type RichTextOpId,
+	type RichTextOperation,
+	type RichTextRemoveMarkOperation,
+	type RichTextReplaceRangeOperation,
+	type RichTextState,
+	type YataRun,
+} from "./types.js";
+
+const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
+
+/** Derived in-memory runtime index cached weakly beside a frozen `RichTextState`. Never authority. */
+interface RichTextRuntimeIndex {
+	readonly visibleLength: number;
+	readonly tombstoneCount: number;
+	readonly effectiveRuns: readonly YataRun[];
+	/** Prefix visible offsets: `prefixVisible[i]` = visible chars strictly before `effectiveRuns[i]`. */
+	readonly prefixVisible: Int32Array;
+	/** Per-author sorted list of run indices for O(log k) item lookup. */
+	readonly byAuthor: ReadonlyMap<string, readonly number[]>;
+}
+
+const stateIndexCache = new WeakMap<RichTextState, RichTextRuntimeIndex>();
+
+export function assertValidUnicodeString(value: string, label: string, maxLength: number): string {
+	if (typeof value !== "string" || value.length > maxLength) {
+		throw new TypeError(`invalid ${label}`);
+	}
+	if (value.length > 0 && value.charCodeAt(0) === 0xfeff) {
+		throw new TypeError(`${label} cannot start with U+FEFF`);
+	}
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code >= 0xd800 && code <= 0xdbff) {
+			if (i + 1 >= value.length) throw new TypeError(`${label} contains unpaired high surrogate`);
+			const low = value.charCodeAt(i + 1);
+			if (low < 0xdc00 || low > 0xdfff) throw new TypeError(`${label} contains unpaired high surrogate`);
+			i += 1;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			throw new TypeError(`${label} contains unpaired low surrogate`);
+		}
+	}
+	return value;
+}
+
+export function compareItemId(a: RichTextItemId, b: RichTextItemId): number {
+	if (a[0] < b[0]) return -1;
+	if (a[0] > b[0]) return 1;
+	return a[1] - b[1];
+}
+
+export function itemIdsEqual(a: RichTextItemId | null, b: RichTextItemId | null): boolean {
+	if (a === b) return true;
+	if (a === null || b === null) return false;
+	return a[0] === b[0] && a[1] === b[1];
+}
+
+export function compareOpId(a: RichTextOpId, b: RichTextOpId): number {
+	if (a[0] !== b[0]) return a[0] - b[0];
+	if (a[1] < b[1]) return -1;
+	if (a[1] > b[1]) return 1;
+	return a[2] - b[2];
+}
+
+export function markAttrsKey(attrs: RichTextMarkAttrs | undefined): string {
+	if (attrs === undefined) return "";
+	if (attrs.href !== undefined && attrs.commentId !== undefined) {
+		return `h:${attrs.href}\u0000c:${attrs.commentId}`;
+	}
+	if (attrs.href !== undefined) return `h:${attrs.href}`;
+	if (attrs.commentId !== undefined) return `c:${attrs.commentId}`;
+	return "";
+}
+
+export function markAttrsEqual(a: RichTextMarkAttrs | undefined, b: RichTextMarkAttrs | undefined): boolean {
+	if (a === b) return true;
+	if (a === undefined || b === undefined) return false;
+	return a.href === b.href && a.commentId === b.commentId;
+}
+
+function normalizeAttrs(markType: RichTextMarkType, attrs: RichTextMarkAttrs | undefined): RichTextMarkAttrs | undefined {
+	if (attrs === undefined) return undefined;
+	if (markType === "link") {
+		if (typeof attrs.href !== "string" || attrs.href.length === 0) {
+			throw new TypeError("link mark requires non-empty href");
+		}
+		assertValidUnicodeString(attrs.href, "link href", RICHTEXT_LIMITS.maxAttrLength);
+		return Object.freeze({ href: attrs.href });
+	}
+	if (markType === "comment") {
+		if (typeof attrs.commentId !== "string" || attrs.commentId.length === 0) {
+			throw new TypeError("comment mark requires non-empty commentId");
+		}
+		assertValidUnicodeString(attrs.commentId, "commentId", RICHTEXT_LIMITS.maxAttrLength);
+		return Object.freeze({ commentId: attrs.commentId });
+	}
+	return undefined;
+}
+
+function freezeItemId(id: RichTextItemId | null): RichTextItemId | null {
+	if (id === null) return null;
+	if (!Number.isSafeInteger(id[1]) || id[1] < 0) throw new TypeError("invalid item seq");
+	if (typeof id[0] !== "string" || id[0].length > RICHTEXT_LIMITS.maxAuthorLength) {
+		throw new TypeError("invalid item author");
+	}
+	return Object.freeze([id[0], id[1] === 0 ? 0 : id[1]] as const);
+}
+
+function freezeOpId(opId: RichTextOpId): RichTextOpId {
+	if (
+		!Number.isSafeInteger(opId[0]) ||
+		opId[0] < 0 ||
+		typeof opId[1] !== "string" ||
+		opId[1].length === 0 ||
+		opId[1].length > RICHTEXT_LIMITS.maxAuthorLength ||
+		!Number.isSafeInteger(opId[2]) ||
+		opId[2] < 0
+	) {
+		throw new TypeError("invalid opId");
+	}
+	return Object.freeze([opId[0] === 0 ? 0 : opId[0], opId[1], opId[2] === 0 ? 0 : opId[2]] as const);
+}
+
+function freezeAnchor(anchor: PeritextAnchor): PeritextAnchor {
+	if (anchor.side === "start" || anchor.side === "end") {
+		if (anchor.itemId !== null) throw new TypeError("boundary anchor itemId must be null");
+		return Object.freeze({ side: anchor.side, itemId: null });
+	}
+	if (anchor.side !== "before" && anchor.side !== "after") {
+		throw new TypeError("invalid Peritext anchor side");
+	}
+	if (anchor.itemId === null) throw new TypeError("character anchor requires itemId");
+	return Object.freeze({ side: anchor.side, itemId: freezeItemId(anchor.itemId) });
+}
+
+function makeBaseRun(text: string): YataRun {
+	return Object.freeze({
+		id: Object.freeze(["", 0] as const),
+		len: text.length,
+		text,
+		originLeft: null,
+		originRight: null,
+		deleted: false,
+	});
+}
+
+function materializeRuns(state: RichTextState): YataRun[] {
+	if (state.runs.length > 0) return state.runs.slice();
+	if (state.base.text.length === 0) return [];
+	return [makeBaseRun(state.base.text)];
+}
+
+function getRuntimeIndex(state: RichTextState): RichTextRuntimeIndex {
+	const cached = stateIndexCache.get(state);
+	if (cached !== undefined) return cached;
+	const effectiveRuns: readonly YataRun[] =
+		state.runs.length > 0 ? state.runs : state.base.text.length > 0 ? Object.freeze([makeBaseRun(state.base.text)]) : Object.freeze([]);
+	const prefixVisible = new Int32Array(effectiveRuns.length + 1);
+	const byAuthor = new Map<string, number[]>();
+	let visible = 0;
+	let tombstones = 0;
+	for (let i = 0; i < effectiveRuns.length; i += 1) {
+		prefixVisible[i] = visible;
+		const run = effectiveRuns[i]!;
+		if (run.deleted) {
+			tombstones += run.len;
+		} else {
+			visible += run.len;
+		}
+		const author = run.id[0];
+		let list = byAuthor.get(author);
+		if (list === undefined) {
+			list = [];
+			byAuthor.set(author, list);
+		}
+		list.push(i);
+	}
+	prefixVisible[effectiveRuns.length] = visible;
+	// Sort each author's run index list by ascending `run.id[1]` for binary search.
+	for (const list of byAuthor.values()) {
+		if (list.length > 1) {
+			list.sort((a, b) => effectiveRuns[a]!.id[1] - effectiveRuns[b]!.id[1]);
+		}
+	}
+	const index: RichTextRuntimeIndex = {
+		visibleLength: visible,
+		tombstoneCount: tombstones,
+		effectiveRuns,
+		prefixVisible,
+		byAuthor,
+	};
+	stateIndexCache.set(state, index);
+	return index;
+}
+
+/** Find run index containing `[author, seq]` using linear scan (small) or author map. */
+function findRunContainingInArray(runs: readonly YataRun[], id: RichTextItemId): number {
+	const targetAuthor = id[0];
+	const targetSeq = id[1];
+	for (let i = 0; i < runs.length; i += 1) {
+		const run = runs[i]!;
+		if (run.id[0] === targetAuthor && targetSeq >= run.id[1] && targetSeq < run.id[1] + run.len) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/** Find run index containing `[author, seq]` using cached author binary search. */
+function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemId): number {
+	const list = index.byAuthor.get(id[0]);
+	if (list === undefined || list.length === 0) return -1;
+	const targetSeq = id[1];
+	const runs = index.effectiveRuns;
+	let lo = 0;
+	let hi = list.length - 1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >>> 1;
+		const runIdx = list[mid]!;
+		const run = runs[runIdx]!;
+		if (targetSeq < run.id[1]) {
+			hi = mid - 1;
+		} else if (targetSeq >= run.id[1] + run.len) {
+			lo = mid + 1;
+		} else {
+			return runIdx;
+		}
+	}
+	return -1;
+}
+
+/** Split `runs[runIdx]` at relative offset `splitOffset` (`0 < splitOffset < run.len`) per exact YATA splitting law. */
+function splitRunInPlace(runs: YataRun[], runIdx: number, splitOffset: number): void {
+	const run = runs[runIdx]!;
+	const leftLen = splitOffset;
+	const rightLen = run.len - splitOffset;
+	const leftRun: YataRun = Object.freeze({
+		id: run.id,
+		len: leftLen,
+		text: run.text.slice(0, leftLen),
+		originLeft: run.originLeft,
+		originRight: run.originRight,
+		deleted: run.deleted,
+	});
+	const rightRun: YataRun = Object.freeze({
+		id: Object.freeze([run.id[0], run.id[1] + leftLen] as const),
+		len: rightLen,
+		text: run.text.slice(leftLen),
+		originLeft: Object.freeze([run.id[0], run.id[1] + leftLen - 1] as const),
+		originRight: run.originRight,
+		deleted: run.deleted,
+	});
+	runs.splice(runIdx, 1, leftRun, rightRun);
+}
+
+/** Check whether two adjacent runs can be run-length coalesced without altering YATA semantics. */
+function canCoalesceRuns(left: YataRun, right: YataRun): boolean {
+	if (left.id[0] !== right.id[0]) return false;
+	if (left.id[1] + left.len !== right.id[1]) return false;
+	if (left.deleted !== right.deleted) return false;
+	if (left.len + right.len > RICHTEXT_LIMITS.maxInsertLength) return false;
+	if (right.originLeft === null) return false;
+	if (right.originLeft[0] !== left.id[0] || right.originLeft[1] !== left.id[1] + left.len - 1) return false;
+	return itemIdsEqual(left.originRight, right.originRight);
+}
+
+function mergeTwoRuns(left: YataRun, right: YataRun): YataRun {
+	return Object.freeze({
+		id: left.id,
+		len: left.len + right.len,
+		text: left.text + right.text,
+		originLeft: left.originLeft,
+		originRight: left.originRight,
+		deleted: left.deleted,
+	});
+}
+
+function coalesceAround(runs: YataRun[], index: number): void {
+	let idx = index;
+	if (idx > 0 && idx < runs.length && canCoalesceRuns(runs[idx - 1]!, runs[idx]!)) {
+		runs.splice(idx - 1, 2, mergeTwoRuns(runs[idx - 1]!, runs[idx]!));
+		idx -= 1;
+	}
+	if (idx >= 0 && idx + 1 < runs.length && canCoalesceRuns(runs[idx]!, runs[idx + 1]!)) {
+		runs.splice(idx, 2, mergeTwoRuns(runs[idx]!, runs[idx + 1]!));
+	}
+}
+
+/** Create an empty or pre-seeded compacted `v3-richtext.v1` state. */
+export function createRichTextState(initialText = "", epoch = 0): RichTextState {
+	if (!Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError("invalid epoch");
+	assertValidUnicodeString(initialText, "initialText", RICHTEXT_LIMITS.maxTextLength);
+	const base: RichTextBaseSnapshot = Object.freeze({
+		epoch: epoch === 0 ? 0 : epoch,
+		text: initialText,
+		marks: Object.freeze([]),
+	});
+	return Object.freeze({
+		version: 1 as const,
+		epoch: epoch === 0 ? 0 : epoch,
+		base,
+		runs: Object.freeze([]),
+		markOps: Object.freeze([]),
+		maxLamport: 0,
+	});
+}
+
+/** Return the visible plain text of a `RichTextState`. */
+export function getRichTextVisibleText(state: RichTextState): string {
+	if (state.runs.length === 0) return state.base.text;
+	let out = "";
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (!run.deleted) out += run.text;
+	}
+	return out;
+}
+
+/** Return visible character length in O(1) via weak index cache. */
+export function getRichTextVisibleLength(state: RichTextState): number {
+	if (state.runs.length === 0) return state.base.text.length;
+	return getRuntimeIndex(state).visibleLength;
+}
+
+/** Return current active-epoch tombstone character count (strictly 0 after `compactRichTextEpoch`). */
+export function getRichTextTombstoneCount(state: RichTextState): number {
+	if (state.runs.length === 0) return 0;
+	return getRuntimeIndex(state).tombstoneCount;
+}
+
+/** Find the visible character index of a given character `itemId` (`before` = strictly before; `after` = including). */
+export function resolveAnchorToVisibleOffset(state: RichTextState, anchor: PeritextAnchor): number {
+	const index = getRuntimeIndex(state);
+	if (anchor.side === "start") return 0;
+	if (anchor.side === "end") return index.visibleLength;
+	if (anchor.itemId === null) return 0;
+	const runIdx = findRunContainingIndexed(index, anchor.itemId);
+	if (runIdx < 0) {
+		return anchor.side === "before" ? 0 : index.visibleLength;
+	}
+	const run = index.effectiveRuns[runIdx]!;
+	const beforeRun = index.prefixVisible[runIdx]!;
+	if (run.deleted) {
+		return beforeRun;
+	}
+	const offsetInRun = anchor.itemId[1] - run.id[1];
+	return anchor.side === "before" ? beforeRun + offsetInRun : beforeRun + offsetInRun + 1;
+}
+
+/** Locate the YATA character ID at visible character index `visOffset` (`0 <= visOffset < visibleLength`). */
+export function getItemIdAtVisibleOffset(state: RichTextState, visOffset: number): RichTextItemId | null {
+	const index = getRuntimeIndex(state);
+	if (visOffset < 0 || visOffset >= index.visibleLength) return null;
+	// Binary search `prefixVisible` for the last run with `prefixVisible[i] <= visOffset` that is not deleted.
+	const runs = index.effectiveRuns;
+	const prefix = index.prefixVisible;
+	let lo = 0;
+	let hi = runs.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (prefix[mid]! <= visOffset) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	// If runs[lo] is deleted, advance right until we find the non-deleted run covering visOffset.
+	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visOffset)) {
+		lo += 1;
+	}
+	if (lo >= runs.length) return null;
+	const run = runs[lo]!;
+	const delta = visOffset - prefix[lo]!;
+	return Object.freeze([run.id[0], run.id[1] + delta] as const);
+}
+
+/**
+ * Compute exact YATA `(originLeft, originRight)` for inserting at visible offset `offset` (`0 <= offset <= visibleLength`).
+ * Upkeeps the YATA Empty-Origin-Interval Axiom: `(originLeft, originRight)` are ALWAYS immediate neighbors in
+ * `effectiveRuns` (never skipping tombstones) so concurrent inserts converge across every causal delivery order!
+ */
+export function getInsertOriginsAtOffset(
+	state: RichTextState,
+	offset: number
+): Readonly<{ originLeft: RichTextItemId | null; originRight: RichTextItemId | null }> {
+	const index = getRuntimeIndex(state);
+	const runs = index.effectiveRuns;
+	const clamped = Math.max(0, Math.min(offset, index.visibleLength));
+	if (runs.length === 0) {
+		return Object.freeze({ originLeft: null, originRight: null });
+	}
+	if (clamped === 0) {
+		const firstRun = runs[0]!;
+		return Object.freeze({
+			originLeft: null,
+			originRight: Object.freeze([firstRun.id[0], firstRun.id[1]] as const),
+		});
+	}
+	// Locate the exact `(runIdx, delta)` of the visible character at `clamped - 1`.
+	const visTarget = clamped - 1;
+	const prefix = index.prefixVisible;
+	let lo = 0;
+	let hi = runs.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (prefix[mid]! <= visTarget) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visTarget)) {
+		lo += 1;
+	}
+	const leftRun = runs[lo]!;
+	const delta = visTarget - prefix[lo]!;
+	const originLeft = Object.freeze([leftRun.id[0], leftRun.id[1] + delta] as const);
+	let originRight: RichTextItemId | null;
+	if (delta + 1 < leftRun.len) {
+		originRight = Object.freeze([leftRun.id[0], leftRun.id[1] + delta + 1] as const);
+	} else if (lo + 1 < runs.length) {
+		const nextRun = runs[lo + 1]!;
+		originRight = Object.freeze([nextRun.id[0], nextRun.id[1]] as const);
+	} else {
+		originRight = null;
+	}
+	return Object.freeze({ originLeft, originRight });
+}
+
+/** Collect exact YATA `RichTextDeleteTarget` ranges covering visible slice `[start, end)`. */
+export function getDeleteTargetsForRange(
+	state: RichTextState,
+	start: number,
+	end: number
+): readonly RichTextDeleteTarget[] {
+	const index = getRuntimeIndex(state);
+	const from = Math.max(0, Math.min(start, index.visibleLength));
+	const to = Math.max(from, Math.min(end, index.visibleLength));
+	if (from >= to) return Object.freeze([]);
+	const targets: RichTextDeleteTarget[] = [];
+	const runs = index.effectiveRuns;
+	const prefix = index.prefixVisible;
+	// Binary search first run where visible end > from.
+	let lo = 0;
+	let hi = runs.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const run = runs[mid]!;
+		const runEnd = prefix[mid]! + (run.deleted ? 0 : run.len);
+		if (runEnd <= from) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	for (let i = lo; i < runs.length; i += 1) {
+		const run = runs[i]!;
+		const runStart = prefix[i]!;
+		if (runStart >= to) break;
+		if (run.deleted) continue;
+		const runEnd = runStart + run.len;
+		const sliceStart = Math.max(from, runStart) - runStart;
+		const sliceEnd = Math.min(to, runEnd) - runStart;
+		if (sliceEnd > sliceStart) {
+			targets.push(Object.freeze([run.id[0], run.id[1] + sliceStart, sliceEnd - sliceStart] as const));
+		}
+	}
+	return Object.freeze(targets);
+}
+
+/** Build Peritext `(start, end)` anchors for visible range `[start, end)` under the given expand policy. */
+export function getPeritextAnchorsForRange(
+	state: RichTextState,
+	start: number,
+	end: number,
+	expand: PeritextExpandPolicy
+): Readonly<{ start: PeritextAnchor; end: PeritextAnchor }> {
+	const visLen = getRichTextVisibleLength(state);
+	const from = Math.max(0, Math.min(start, visLen));
+	const to = Math.max(from, Math.min(end, visLen));
+	if (from >= to) {
+		const anchor =
+			from === 0
+				? Object.freeze({ side: "start" as const, itemId: null })
+				: Object.freeze({ side: "after" as const, itemId: getItemIdAtVisibleOffset(state, from - 1) });
+		return Object.freeze({ start: anchor, end: anchor });
+	}
+	let startAnchor: PeritextAnchor;
+	if (expand === "before" || expand === "both") {
+		startAnchor =
+			from === 0
+				? Object.freeze({ side: "start" as const, itemId: null })
+				: Object.freeze({ side: "after" as const, itemId: getItemIdAtVisibleOffset(state, from - 1) });
+	} else {
+		startAnchor = Object.freeze({ side: "before" as const, itemId: getItemIdAtVisibleOffset(state, from) });
+	}
+
+	let endAnchor: PeritextAnchor;
+	if (expand === "after" || expand === "both") {
+		endAnchor =
+			to >= visLen
+				? Object.freeze({ side: "end" as const, itemId: null })
+				: Object.freeze({ side: "before" as const, itemId: getItemIdAtVisibleOffset(state, to) });
+	} else {
+		endAnchor = Object.freeze({ side: "after" as const, itemId: getItemIdAtVisibleOffset(state, to - 1) });
+	}
+	return Object.freeze({ start: startAnchor, end: endAnchor });
+}
+
+/**
+ * Integrate a single YATA insert run into `runs` (mutates `runs` in-place on the caller's working copy).
+ * Implements exact YATA/Yjs conflict resolution with run-length splitting and coalescing.
+ */
+function integrateInsertIntoRuns(
+	runs: YataRun[],
+	itemId: RichTextItemId,
+	originLeft: RichTextItemId | null,
+	originRight: RichTextItemId | null,
+	text: string
+): boolean {
+	if (text.length === 0) return false;
+	const newLen = text.length;
+
+	// Fast path: check sequential typing coalesce at the end of an existing run (very common hot path!).
+	if (originLeft !== null && originRight === null && runs.length > 0) {
+		const lastIdx = runs.length - 1;
+		const last = runs[lastIdx]!;
+		if (
+			!last.deleted &&
+			last.id[0] === itemId[0] &&
+			last.id[1] + last.len === itemId[1] &&
+			originLeft[0] === last.id[0] &&
+			originLeft[1] === last.id[1] + last.len - 1 &&
+			last.originRight === null &&
+			last.len + newLen <= RICHTEXT_LIMITS.maxInsertLength &&
+			findRunContainingInArray(runs, itemId) < 0
+		) {
+			runs[lastIdx] = Object.freeze({
+				id: last.id,
+				len: last.len + newLen,
+				text: last.text + text,
+				originLeft: last.originLeft,
+				originRight: last.originRight,
+				deleted: false,
+			});
+			return true;
+		}
+	}
+
+	// Idempotency check: skip if this exact item range is already present.
+	const existing = findRunContainingInArray(runs, itemId);
+	if (existing >= 0) {
+		return false;
+	}
+
+	// Locate and split at `originLeft` (so `runs[leftIdx]` ends exactly at `originLeft`).
+	let leftIdx = -1;
+	if (originLeft !== null) {
+		leftIdx = findRunContainingInArray(runs, originLeft);
+		if (leftIdx >= 0) {
+			const leftRun = runs[leftIdx]!;
+			const offsetInLeft = originLeft[1] - leftRun.id[1];
+			if (offsetInLeft < leftRun.len - 1) {
+				splitRunInPlace(runs, leftIdx, offsetInLeft + 1);
+			}
+		}
+	}
+
+	// Locate and split at `originRight` (so `runs[rightIdx]` starts exactly at `originRight`).
+	let rightIdx = runs.length;
+	if (originRight !== null) {
+		const foundRight = findRunContainingInArray(runs, originRight);
+		if (foundRight >= 0) {
+			const rightRun = runs[foundRight]!;
+			const offsetInRight = originRight[1] - rightRun.id[1];
+			if (offsetInRight > 0) {
+				splitRunInPlace(runs, foundRight, offsetInRight);
+				rightIdx = foundRight + 1;
+			} else {
+				rightIdx = foundRight;
+			}
+		}
+	}
+
+	// Guard against inverted causal references (defensive clamp to keep deterministic termination).
+	if (rightIdx <= leftIdx) {
+		rightIdx = leftIdx + 1;
+	}
+
+	// Exact YATA/Yjs conflict scan over `(leftIdx, rightIdx)` with zero Set allocations:
+	//   itemsBeforeOrigin = runs[leftIdx + 1 .. i - 1]
+	//   conflictingItems  = runs[dest .. i - 1]
+	//   o.originLeft in itemsBeforeOrigin \ conflictingItems  <=>  leftIdx < oLeftIdx && oLeftIdx < dest
+	let dest = leftIdx + 1;
+	for (let i = leftIdx + 1; i < rightIdx; i += 1) {
+		const o = runs[i]!;
+		if (itemIdsEqual(o.originLeft, originLeft)) {
+			// Case 1: identical originLeft -> tie-break deterministically by itemId.
+			if (compareItemId(o.id, itemId) < 0) {
+				dest = i + 1;
+			} else if (itemIdsEqual(o.originRight, originRight)) {
+				break;
+			}
+		} else if (o.originLeft !== null) {
+			const oLeftIdx = findRunContainingInArray(runs, o.originLeft);
+			if (oLeftIdx > leftIdx) {
+				if (oLeftIdx < dest) {
+					dest = i + 1;
+				}
+			} else {
+				// o.originLeft is at or left of leftIdx (and not equal to originLeft): non-crossing stop.
+				break;
+			}
+		} else {
+			// o.originLeft === null while item.originLeft !== null => strictly left of originLeft: stop.
+			break;
+		}
+	}
+
+	const newRun: YataRun = Object.freeze({
+		id: itemId,
+		len: newLen,
+		text,
+		originLeft,
+		originRight,
+		deleted: false,
+	});
+	runs.splice(dest, 0, newRun);
+	coalesceAround(runs, dest);
+	return true;
+}
+
+/** Tombstone every character covered by `targets` in `runs` (mutates `runs` in-place on working copy). */
+function integrateDeleteIntoRuns(runs: YataRun[], targets: readonly RichTextDeleteTarget[]): boolean {
+	let changed = false;
+	for (let t = 0; t < targets.length; t += 1) {
+		const [author, startSeq, len] = targets[t]!;
+		if (len <= 0) continue;
+		const endSeq = startSeq + len;
+		let i = 0;
+		while (i < runs.length) {
+			const run = runs[i]!;
+			if (run.id[0] !== author) {
+				i += 1;
+				continue;
+			}
+			const runStart = run.id[1];
+			const runEnd = runStart + run.len;
+			if (runEnd <= startSeq || runStart >= endSeq) {
+				i += 1;
+				continue;
+			}
+			if (run.deleted) {
+				i += 1;
+				continue;
+			}
+			// Split left untouched prefix if needed.
+			if (startSeq > runStart) {
+				splitRunInPlace(runs, i, startSeq - runStart);
+				i += 1;
+				continue;
+			}
+			// Split right untouched suffix if needed.
+			const current = runs[i]!;
+			if (endSeq < current.id[1] + current.len) {
+				splitRunInPlace(runs, i, endSeq - current.id[1]);
+			}
+			const targetRun = runs[i]!;
+			runs[i] = Object.freeze({
+				id: targetRun.id,
+				len: targetRun.len,
+				text: targetRun.text,
+				originLeft: targetRun.originLeft,
+				originRight: targetRun.originRight,
+				deleted: true,
+			});
+			coalesceAround(runs, i);
+			changed = true;
+			i += 1;
+		}
+	}
+	return changed;
+}
+
+/** Insert a Peritext mark op into `markOps` in strict ascending `opId` order (idempotent). */
+function insertMarkOpSorted(markOps: readonly PeritextMarkOp[], op: PeritextMarkOp): readonly PeritextMarkOp[] {
+	// Binary search for exact insertion position.
+	let lo = 0;
+	let hi = markOps.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const cmp = compareOpId(markOps[mid]!.opId, op.opId);
+		if (cmp === 0) {
+			// Idempotent duplicate opId.
+			return markOps;
+		}
+		if (cmp < 0) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	const next = markOps.slice();
+	next.splice(lo, 0, op);
+	return Object.freeze(next);
+}
+
+/**
+ * Resolve all active Peritext marks (compacted `base.marks` + active-epoch `markOps`) into
+ * canonical sorted, merged, non-empty `CompactedMarkSpan[]` strictly within `[0, visibleLength]`.
+ * Runs in O(M log M) time independent of document text length!
+ */
+export function resolveRichTextMarks(state: RichTextState): readonly CompactedMarkSpan[] {
+	if (state.runs.length === 0 && state.markOps.length === 0) {
+		return state.base.marks;
+	}
+	const index = getRuntimeIndex(state);
+	const visLen = index.visibleLength;
+	if (visLen === 0) return Object.freeze([]);
+
+	interface ResolvedOp {
+		readonly kind: "addMark" | "removeMark";
+		readonly markType: RichTextMarkType;
+		readonly start: number;
+		readonly end: number;
+		readonly attrs?: RichTextMarkAttrs;
+	}
+
+	const opsByType = new Map<RichTextMarkType, ResolvedOp[]>();
+	const pushOp = (op: ResolvedOp): void => {
+		if (op.start >= op.end) return;
+		let list = opsByType.get(op.markType);
+		if (list === undefined) {
+			list = [];
+			opsByType.set(op.markType, list);
+		}
+		list.push(op);
+	};
+
+	// 1. Project compacted base marks as virtual opId=[0, "", i] anchored to base characters using default expand policies.
+	const baseLen = state.base.text.length;
+	for (let i = 0; i < state.base.marks.length; i += 1) {
+		const span = state.base.marks[i]!;
+		if (span.start >= span.end || span.start >= baseLen) continue;
+		const expand = PERITEXT_DEFAULT_EXPAND[span.markType];
+		const clampedEnd = Math.min(span.end, baseLen);
+		const startAnchor: PeritextAnchor =
+			expand === "before" || expand === "both"
+				? span.start === 0
+					? { side: "start", itemId: null }
+					: { side: "after", itemId: ["", span.start - 1] }
+				: { side: "before", itemId: ["", span.start] };
+		const endAnchor: PeritextAnchor =
+			expand === "after" || expand === "both"
+				? clampedEnd >= baseLen
+					? { side: "end", itemId: null }
+					: { side: "before", itemId: ["", clampedEnd] }
+				: { side: "after", itemId: ["", clampedEnd - 1] };
+		const s = resolveAnchorToVisibleOffset(state, startAnchor);
+		const e = resolveAnchorToVisibleOffset(state, endAnchor);
+		if (s < e) {
+			pushOp({ kind: "addMark", markType: span.markType, start: s, end: e, attrs: span.attrs });
+		}
+	}
+
+	// 2. Apply active-epoch Peritext mark ops in canonical ascending `opId` order.
+	for (let i = 0; i < state.markOps.length; i += 1) {
+		const op = state.markOps[i]!;
+		const s = resolveAnchorToVisibleOffset(state, op.start);
+		const e = resolveAnchorToVisibleOffset(state, op.end);
+		if (s < e) {
+			pushOp({ kind: op.kind, markType: op.markType, start: s, end: e, attrs: op.attrs });
+		}
+	}
+
+	// 3. Exact O(M log M) interval splitting and maximal span merging per mark type.
+	const result: CompactedMarkSpan[] = [];
+	for (const [markType, ops] of opsByType.entries()) {
+		const coordSet = new Set<number>();
+		for (let i = 0; i < ops.length; i += 1) {
+			coordSet.add(ops[i]!.start);
+			coordSet.add(ops[i]!.end);
+		}
+		const coords = Array.from(coordSet).sort((a, b) => a - b);
+		if (coords.length < 2) continue;
+		const coordIndex = new Map<number, number>();
+		for (let i = 0; i < coords.length; i += 1) coordIndex.set(coords[i]!, i);
+
+		// Elementary intervals: active[k] = undefined (inactive), null (active no-attrs), or RichTextMarkAttrs.
+		const active: Array<RichTextMarkAttrs | null | undefined> = new Array(coords.length - 1).fill(undefined);
+		for (let i = 0; i < ops.length; i += 1) {
+			const op = ops[i]!;
+			const startSeg = coordIndex.get(op.start)!;
+			const endSeg = coordIndex.get(op.end)!;
+			for (let seg = startSeg; seg < endSeg; seg += 1) {
+				if (op.kind === "addMark") {
+					active[seg] = op.attrs ?? null;
+				} else {
+					// removeMark: if attrs specified, remove only matching attrs; otherwise clear unconditionally.
+					if (op.attrs === undefined) {
+						active[seg] = undefined;
+					} else {
+						const cur = active[seg];
+						if (cur !== undefined && cur !== null && markAttrsEqual(cur, op.attrs)) {
+							active[seg] = undefined;
+						}
+					}
+				}
+			}
+		}
+
+		// Merge adjacent elementary intervals with identical mark value.
+		let seg = 0;
+		while (seg < active.length) {
+			const val = active[seg];
+			if (val === undefined) {
+				seg += 1;
+				continue;
+			}
+			const spanStart = coords[seg]!;
+			let nextSeg = seg + 1;
+			while (nextSeg < active.length) {
+				const nextVal = active[nextSeg];
+				if (nextVal === undefined) break;
+				if (val === null && nextVal === null) {
+					nextSeg += 1;
+				} else if (val !== null && nextVal !== null && markAttrsEqual(val, nextVal)) {
+					nextSeg += 1;
+				} else {
+					break;
+				}
+			}
+			const spanEnd = coords[nextSeg]!;
+			if (spanStart < spanEnd) {
+				result.push(
+					val === null
+						? Object.freeze({ start: spanStart, end: spanEnd, markType })
+						: Object.freeze({ start: spanStart, end: spanEnd, markType, attrs: val })
+				);
+			}
+			seg = nextSeg;
+		}
+	}
+
+	result.sort((a, b) => {
+		if (a.start !== b.start) return a.start - b.start;
+		if (a.end !== b.end) return a.end - b.end;
+		if (a.markType < b.markType) return -1;
+		if (a.markType > b.markType) return 1;
+		const ak = markAttrsKey(a.attrs);
+		const bk = markAttrsKey(b.attrs);
+		return ak < bk ? -1 : ak > bk ? 1 : 0;
+	});
+	return Object.freeze(result);
+}
+
+/**
+ * Hard Epoch Compaction (`compactEpoch`):
+ * Flattens all non-deleted YATA runs and active Peritext marks into clean `base.text` + canonical
+ * merged `base.marks`, discarding 100% of tombstones and resetting active-epoch item/mark tables!
+ */
+export function compactRichTextEpoch(state: RichTextState): RichTextState {
+	const visibleText = getRichTextVisibleText(state);
+	const compactedMarks = resolveRichTextMarks(state);
+	const nextEpoch = state.epoch + 1;
+	const base: RichTextBaseSnapshot = Object.freeze({
+		epoch: nextEpoch,
+		text: visibleText,
+		marks: compactedMarks,
+	});
+	return Object.freeze({
+		version: 1 as const,
+		epoch: nextEpoch,
+		base,
+		runs: Object.freeze([]),
+		markOps: Object.freeze([]),
+		maxLamport: state.maxLamport,
+	});
+}
+
+/**
+ * Deterministic Displaced-Edit Rebase (`rebaseDisplacedRichTextOp`):
+ * Maps an edit authored against an earlier epoch `op.sourceEpoch < targetState.epoch` cleanly onto
+ * `targetState.base` so all online and offline replicas derive the exact same rebased operation!
+ */
+export function rebaseDisplacedRichTextOp(
+	targetState: RichTextState,
+	op: RichTextEditOperation
+): RichTextEditOperation | null {
+	if (op.sourceEpoch >= targetState.epoch) {
+		return op;
+	}
+	const baseLen = targetState.base.text.length;
+	const clamp = (pos: number): number => Math.max(0, Math.min(pos, baseLen));
+	const baseItem = (idx: number): RichTextItemId => Object.freeze(["", idx] as const);
+
+	switch (op.action) {
+		case "insert": {
+			const pos = clamp(op.fallbackOffset);
+			const originLeft = pos > 0 ? baseItem(pos - 1) : null;
+			const originRight = pos < baseLen ? baseItem(pos) : null;
+			return Object.freeze({
+				action: "insert" as const,
+				opId: op.opId,
+				itemId: op.itemId,
+				originLeft,
+				originRight,
+				text: op.text,
+				sourceEpoch: targetState.epoch,
+				fallbackOffset: pos,
+			});
+		}
+		case "delete": {
+			const start = clamp(op.fallbackStart);
+			const end = clamp(op.fallbackEnd);
+			if (start >= end) return null;
+			return Object.freeze({
+				action: "delete" as const,
+				opId: op.opId,
+				targets: Object.freeze([Object.freeze(["", start, end - start] as const)]),
+				sourceEpoch: targetState.epoch,
+				fallbackStart: start,
+				fallbackEnd: end,
+			});
+		}
+		case "addMark": {
+			const start = clamp(op.fallbackStart);
+			const end = clamp(op.fallbackEnd);
+			if (start >= end) return null;
+			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
+			const startAnchor: PeritextAnchor =
+				expand === "before" || expand === "both"
+					? start === 0
+						? Object.freeze({ side: "start" as const, itemId: null })
+						: Object.freeze({ side: "after" as const, itemId: baseItem(start - 1) })
+					: Object.freeze({ side: "before" as const, itemId: baseItem(start) });
+			const endAnchor: PeritextAnchor =
+				expand === "after" || expand === "both"
+					? end >= baseLen
+						? Object.freeze({ side: "end" as const, itemId: null })
+						: Object.freeze({ side: "before" as const, itemId: baseItem(end) })
+					: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) });
+			return Object.freeze({
+				action: "addMark" as const,
+				opId: op.opId,
+				markType: op.markType,
+				start: startAnchor,
+				end: endAnchor,
+				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
+				expand,
+				sourceEpoch: targetState.epoch,
+				fallbackStart: start,
+				fallbackEnd: end,
+			});
+		}
+		case "removeMark": {
+			const start = clamp(op.fallbackStart);
+			const end = clamp(op.fallbackEnd);
+			if (start >= end) return null;
+			return Object.freeze({
+				action: "removeMark" as const,
+				opId: op.opId,
+				markType: op.markType,
+				start: Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
+				end: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
+				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
+				sourceEpoch: targetState.epoch,
+				fallbackStart: start,
+				fallbackEnd: end,
+			});
+		}
+		case "replaceRange": {
+			const start = clamp(op.fallbackStart);
+			const end = clamp(op.fallbackEnd);
+			const deleteTargets: readonly RichTextDeleteTarget[] =
+				start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
+			// Upkeep YATA Empty-Origin-Interval Axiom: originRight is immediately adjacent to originLeft (at `start`, never skipping `[start, end)`!).
+			const insertSpec =
+				op.insert !== undefined
+					? Object.freeze({
+							itemId: op.insert.itemId,
+							originLeft: start > 0 ? baseItem(start - 1) : null,
+							originRight: start < baseLen ? baseItem(start) : null,
+							text: op.insert.text,
+						})
+					: undefined;
+			if (deleteTargets.length === 0 && insertSpec === undefined) return null;
+			return Object.freeze({
+				action: "replaceRange" as const,
+				opId: op.opId,
+				deleteTargets,
+				...(insertSpec !== undefined ? { insert: insertSpec } : {}),
+				sourceEpoch: targetState.epoch,
+				fallbackStart: start,
+				fallbackEnd: end,
+			});
+		}
+	}
+}
+
+/** Apply one `RichTextOperation` deterministically to a `RichTextState`. */
+export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOperation): RichTextState {
+	if (rawOp.action === "compactEpoch") {
+		return compactRichTextEpoch(state);
+	}
+	// Automatically rebase displaced ops from earlier epochs deterministically onto the current epoch base.
+	const op = rawOp.sourceEpoch < state.epoch ? rebaseDisplacedRichTextOp(state, rawOp) : rawOp;
+	if (op === null) return state;
+
+	const nextLamport = Math.max(state.maxLamport, op.opId[0]);
+
+	switch (op.action) {
+		case "insert": {
+			assertValidUnicodeString(op.text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+			if (op.text.length === 0) return state;
+			if (getRichTextVisibleLength(state) + op.text.length > RICHTEXT_LIMITS.maxTextLength) {
+				throw new TypeError("rich text maxTextLength exceeded");
+			}
+			const itemId = freezeItemId(op.itemId)!;
+			if (itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
+			const originLeft = freezeItemId(op.originLeft);
+			const originRight = freezeItemId(op.originRight);
+			const runs = materializeRuns(state);
+			const changed = integrateInsertIntoRuns(runs, itemId, originLeft, originRight, op.text);
+			if (!changed) {
+				return nextLamport === state.maxLamport
+					? state
+					: Object.freeze({ ...state, maxLamport: nextLamport });
+			}
+			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
+			return Object.freeze({
+				version: 1 as const,
+				epoch: state.epoch,
+				base: state.base,
+				runs: Object.freeze(runs),
+				markOps: state.markOps,
+				maxLamport: nextLamport,
+			});
+		}
+		case "delete": {
+			if (op.targets.length === 0) return state;
+			const runs = materializeRuns(state);
+			const changed = integrateDeleteIntoRuns(runs, op.targets);
+			if (!changed) {
+				return nextLamport === state.maxLamport
+					? state
+					: Object.freeze({ ...state, maxLamport: nextLamport });
+			}
+			return Object.freeze({
+				version: 1 as const,
+				epoch: state.epoch,
+				base: state.base,
+				runs: Object.freeze(runs),
+				markOps: state.markOps,
+				maxLamport: nextLamport,
+			});
+		}
+		case "addMark":
+		case "removeMark": {
+			if (!MARK_TYPE_SET.has(op.markType)) throw new TypeError(`unsupported markType: ${String(op.markType)}`);
+			const attrs = normalizeAttrs(op.markType, op.attrs);
+			const markOp: PeritextMarkOp = Object.freeze({
+				opId: freezeOpId(op.opId),
+				kind: op.action,
+				markType: op.markType,
+				start: freezeAnchor(op.start),
+				end: freezeAnchor(op.end),
+				...(attrs !== undefined ? { attrs } : {}),
+			});
+			const nextMarkOps = insertMarkOpSorted(state.markOps, markOp);
+			if (nextMarkOps.length > RICHTEXT_LIMITS.maxMarkOps) {
+				throw new TypeError("rich text maxMarkOps exceeded");
+			}
+			return Object.freeze({
+				version: 1 as const,
+				epoch: state.epoch,
+				base: state.base,
+				runs: state.runs,
+				markOps: nextMarkOps,
+				maxLamport: nextLamport,
+			});
+		}
+		case "replaceRange": {
+			const runs = materializeRuns(state);
+			let changed = false;
+			if (op.deleteTargets.length > 0) {
+				changed = integrateDeleteIntoRuns(runs, op.deleteTargets) || changed;
+			}
+			if (op.insert !== undefined && op.insert.text.length > 0) {
+				assertValidUnicodeString(op.insert.text, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
+				if (getRichTextVisibleLength(state) + op.insert.text.length > RICHTEXT_LIMITS.maxTextLength) {
+					throw new TypeError("rich text maxTextLength exceeded");
+				}
+				const itemId = freezeItemId(op.insert.itemId)!;
+				if (itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
+				const originLeft = freezeItemId(op.insert.originLeft);
+				const originRight = freezeItemId(op.insert.originRight);
+				changed = integrateInsertIntoRuns(runs, itemId, originLeft, originRight, op.insert.text) || changed;
+			}
+			if (!changed) {
+				return nextLamport === state.maxLamport
+					? state
+					: Object.freeze({ ...state, maxLamport: nextLamport });
+			}
+			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
+			return Object.freeze({
+				version: 1 as const,
+				epoch: state.epoch,
+				base: state.base,
+				runs: Object.freeze(runs),
+				markOps: state.markOps,
+				maxLamport: nextLamport,
+			});
+		}
+	}
+}
+
+// ============================================================================
+// LOCAL OPERATION BUILDERS (visible offsets -> YATA/Peritext ops)
+// ============================================================================
+
+export function buildInsertOp(
+	state: RichTextState,
+	author: string,
+	seq: number,
+	offset: number,
+	text: string
+): RichTextInsertOperation {
+	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+	const clamped = Math.max(0, Math.min(offset, getRichTextVisibleLength(state)));
+	const { originLeft, originRight } = getInsertOriginsAtOffset(state, clamped);
+	const lamport = state.maxLamport + 1;
+	return Object.freeze({
+		action: "insert" as const,
+		opId: Object.freeze([lamport, author, seq] as const),
+		itemId: Object.freeze([author, seq] as const),
+		originLeft,
+		originRight,
+		text,
+		sourceEpoch: state.epoch,
+		fallbackOffset: clamped,
+	});
+}
+
+export function buildDeleteOp(
+	state: RichTextState,
+	author: string,
+	seq: number,
+	start: number,
+	end: number
+): RichTextDeleteOperation {
+	const visLen = getRichTextVisibleLength(state);
+	const from = Math.max(0, Math.min(start, visLen));
+	const to = Math.max(from, Math.min(end, visLen));
+	const targets = getDeleteTargetsForRange(state, from, to);
+	const lamport = state.maxLamport + 1;
+	return Object.freeze({
+		action: "delete" as const,
+		opId: Object.freeze([lamport, author, seq] as const),
+		targets,
+		sourceEpoch: state.epoch,
+		fallbackStart: from,
+		fallbackEnd: to,
+	});
+}
+
+export function buildAddMarkOp(
+	state: RichTextState,
+	author: string,
+	seq: number,
+	start: number,
+	end: number,
+	markType: RichTextMarkType,
+	attrs?: RichTextMarkAttrs,
+	expand?: PeritextExpandPolicy
+): RichTextAddMarkOperation {
+	const visLen = getRichTextVisibleLength(state);
+	const from = Math.max(0, Math.min(start, visLen));
+	const to = Math.max(from, Math.min(end, visLen));
+	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
+	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
+	const normalizedAttrs = normalizeAttrs(markType, attrs);
+	const lamport = state.maxLamport + 1;
+	return Object.freeze({
+		action: "addMark" as const,
+		opId: Object.freeze([lamport, author, seq] as const),
+		markType,
+		start: anchors.start,
+		end: anchors.end,
+		...(normalizedAttrs !== undefined ? { attrs: normalizedAttrs } : {}),
+		expand: effectiveExpand,
+		sourceEpoch: state.epoch,
+		fallbackStart: from,
+		fallbackEnd: to,
+	});
+}
+
+export function buildRemoveMarkOp(
+	state: RichTextState,
+	author: string,
+	seq: number,
+	start: number,
+	end: number,
+	markType: RichTextMarkType,
+	attrs?: RichTextMarkAttrs
+): RichTextRemoveMarkOperation {
+	const visLen = getRichTextVisibleLength(state);
+	const from = Math.max(0, Math.min(start, visLen));
+	const to = Math.max(from, Math.min(end, visLen));
+	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
+	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
+	const lamport = state.maxLamport + 1;
+	return Object.freeze({
+		action: "removeMark" as const,
+		opId: Object.freeze([lamport, author, seq] as const),
+		markType,
+		start: anchors.start,
+		end: anchors.end,
+		...(normalizedAttrs !== undefined ? { attrs: normalizedAttrs } : {}),
+		sourceEpoch: state.epoch,
+		fallbackStart: from,
+		fallbackEnd: to,
+	});
+}
+
+export function buildReplaceRangeOp(
+	state: RichTextState,
+	author: string,
+	seq: number,
+	start: number,
+	end: number,
+	insertText: string
+): RichTextReplaceRangeOperation {
+	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
+	const visLen = getRichTextVisibleLength(state);
+	const from = Math.max(0, Math.min(start, visLen));
+	const to = Math.max(from, Math.min(end, visLen));
+	const deleteTargets = getDeleteTargetsForRange(state, from, to);
+	const lamport = state.maxLamport + 1;
+	let insertSpec:
+		| Readonly<{
+				itemId: RichTextItemId;
+				originLeft: RichTextItemId | null;
+				originRight: RichTextItemId | null;
+				text: string;
+		  }>
+		| undefined;
+	if (insertText.length > 0) {
+		const { originLeft, originRight } = getInsertOriginsAtOffset(state, from);
+		insertSpec = Object.freeze({
+			itemId: Object.freeze([author, seq] as const),
+			originLeft,
+			originRight,
+			text: insertText,
+		});
+	}
+	return Object.freeze({
+		action: "replaceRange" as const,
+		opId: Object.freeze([lamport, author, seq] as const),
+		deleteTargets,
+		...(insertSpec !== undefined ? { insert: insertSpec } : {}),
+		sourceEpoch: state.epoch,
+		fallbackStart: from,
+		fallbackEnd: to,
+	});
+}
