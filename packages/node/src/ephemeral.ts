@@ -120,9 +120,13 @@ export class NodeEphemeralAdapter {
 					key === "maxMessageBytes" ||
 					key === "maxSequencedKeys" ||
 					key === "maxSequencedSenders" ||
-					key === "receiveRateLimit"
+					key === "receiveRateLimit" ||
+					key === "wireVersion"
 			)
 		) {
+			throw new TypeError("ephemeral channel options differ");
+		}
+		if (options.wireVersion !== undefined && options.wireVersion !== 3 && options.wireVersion !== 4) {
 			throw new TypeError("ephemeral channel options differ");
 		}
 		const existing = this.#byObject.get(objectId);
@@ -131,7 +135,8 @@ export class NodeEphemeralAdapter {
 				existing.options.maxMessageBytes !== options.maxMessageBytes ||
 				existing.options.maxSequencedKeys !== options.maxSequencedKeys ||
 				existing.options.maxSequencedSenders !== options.maxSequencedSenders ||
-				!sameReceiveRateLimit(existing.options.receiveRateLimit, options.receiveRateLimit)
+				!sameReceiveRateLimit(existing.options.receiveRateLimit, options.receiveRateLimit) ||
+				(existing.options.wireVersion ?? 3) !== (options.wireVersion ?? 3)
 			) {
 				throw new Error("ephemeral channel options differ from the active object channel");
 			}
@@ -295,6 +300,7 @@ export class NodeEphemeralAdapter {
 				...(options.receiveRateLimit === undefined
 					? {}
 					: { receiveRateLimit: { ...options.receiveRateLimit } }),
+				...(options.wireVersion === undefined ? {} : { wireVersion: options.wireVersion }),
 			},
 			rawRoute,
 			reconcileRaw,

@@ -163,10 +163,18 @@ import type { NodeNativeReadPort } from "../index.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	acquireNodeRoomOwnerWriteLockSync,
+	flushNodeRoomPublishedMarksSync,
+	flushOtherNodeRoomPublishedMarks,
+	hasOtherNodeRoomPendingPublishedMarks,
 	isNodeRoomConnection,
+	isNodeRoomOwnerLockHeldInProcess,
+	type NodeRoomIssuanceCoordinatorParticipant,
+	type NodeRoomSingleCommitIssuanceInput,
 	NodeRoomOwnerReadReservation,
 	type NodeRoomRetirementSession,
 	openNodeRoomOwnerDatabase,
+	registerNodeRoomIssuanceParticipant,
+	unregisterNodeRoomIssuanceParticipant,
 	verifyNodeRoomDatabaseCatalog,
 } from "./room-database.js";
 import {
@@ -363,6 +371,7 @@ interface StoredSequenceBlockLineage {
 	readonly issuedThrough: number;
 	readonly reservedCapacityBytes: number;
 	readonly reservedMaxRowBytes: number;
+	readonly strictOnly: boolean;
 }
 
 interface StoredSequenceBlockGap extends DurableIssuanceGapRange {
@@ -387,16 +396,39 @@ function sequenceBlockScopeKey(scope: DurableIssueScope): string {
 	return JSON.stringify([scope.objectId, scope.author]);
 }
 
+const strictOnlyColumnCache = new WeakMap<DatabaseSync, boolean>();
+
+function hasSequenceBlockStrictOnlyColumn(database: DatabaseSync): boolean {
+	const cached = strictOnlyColumnCache.get(database);
+	if (cached !== undefined) return cached;
+	if (!isNodeRoomConnection(database)) {
+		strictOnlyColumnCache.set(database, false);
+		return false;
+	}
+	const cols = database.prepare("PRAGMA table_info(issuance_sequence_block_lineages)").all() as Array<{ name?: unknown }>;
+	const present = cols.some((col) => col.name === "strict_only");
+	strictOnlyColumnCache.set(database, present);
+	return present;
+}
+
 function readSequenceBlockLineage(
 	database: DatabaseSync,
 	scope: DurableIssueScope
 ): StoredSequenceBlockLineage | null {
 	if (!isV7SequenceBlockStore(database)) return null;
+	const withStrictOnly = hasSequenceBlockStrictOnlyColumn(database);
 	const row = configuredStatement(
 		database,
-		"SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes FROM sequence_block_lineages WHERE object_id=? AND author=?"
+		withStrictOnly
+			? "SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes,strict_only FROM sequence_block_lineages WHERE object_id=? AND author=?"
+			: "SELECT issued_through,reserved_max_row_bytes,reserved_capacity_bytes FROM sequence_block_lineages WHERE object_id=? AND author=?"
 	).get(scope.objectId, scope.author) as
-		| { issued_through?: unknown; reserved_max_row_bytes?: unknown; reserved_capacity_bytes?: unknown }
+		| {
+				issued_through?: unknown;
+				reserved_max_row_bytes?: unknown;
+				reserved_capacity_bytes?: unknown;
+				strict_only?: unknown;
+		  }
 		| undefined;
 	if (row === undefined) return null;
 	if (
@@ -407,7 +439,8 @@ function readSequenceBlockLineage(
 		row.reserved_max_row_bytes > SEQUENCE_BLOCK_MAX_ROW_BYTES ||
 		typeof row.reserved_capacity_bytes !== "number" ||
 		!Number.isSafeInteger(row.reserved_capacity_bytes) ||
-		row.reserved_capacity_bytes < 0
+		row.reserved_capacity_bytes < 0 ||
+		(withStrictOnly && row.strict_only !== 0 && row.strict_only !== 1)
 	) {
 		throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored sequence-block lineage is malformed");
 	}
@@ -415,6 +448,7 @@ function readSequenceBlockLineage(
 		issuedThrough: row.issued_through,
 		reservedCapacityBytes: row.reserved_capacity_bytes,
 		reservedMaxRowBytes: row.reserved_max_row_bytes,
+		strictOnly: withStrictOnly && row.strict_only === 1,
 	};
 }
 
@@ -1304,12 +1338,24 @@ type SummaryRowEntry<T> = {
 	readonly nativeBytes: number;
 };
 
+/** Packed run-coalesced summary of contiguous author-sequence rows per author (Rank 6 bonus). */
+type ObjectRowSummarySeqRun = Readonly<{
+	readonly author: string;
+	readonly fromSeq: number;
+	readonly toSeq: number;
+	readonly count: number;
+	readonly nativeBytes: number;
+	readonly canonicalBytes: number;
+	readonly maxRowWidth: number;
+}>;
+
 type ObjectRowSummary = Readonly<{
 	objectId: string;
 	lineages: readonly SummaryRowEntry<IssuanceRetirementRows["lineages"][number]>[];
 	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[];
 	outbox: readonly SummaryRowEntry<IssuanceRetirementRows["outbox"][number]>[];
 	plans: readonly SummaryRowEntry<SettlementPlan>[];
+	issuedRuns: readonly ObjectRowSummarySeqRun[];
 	rowCount: number;
 	nativeBytes: number;
 	canonicalBytes: number;
@@ -1458,12 +1504,99 @@ function cloneSummaryRows(summary: ObjectRowSummary): IssuanceRetirementRows {
 	};
 }
 
+function coalesceIssuedRuns(
+	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[]
+): readonly ObjectRowSummarySeqRun[] {
+	const runs: Array<{
+		author: string;
+		fromSeq: number;
+		toSeq: number;
+		count: number;
+		nativeBytes: number;
+		canonicalBytes: number;
+		maxRowWidth: number;
+	}> = [];
+	for (const entry of issued) {
+		const { author, authorSequence } = entry.row;
+		const last = runs[runs.length - 1];
+		if (last !== undefined && last.author === author && last.toSeq + 1 === authorSequence) {
+			last.toSeq = authorSequence;
+			last.count += 1;
+			last.nativeBytes += entry.nativeBytes;
+			last.canonicalBytes += entry.fact.width;
+			if (entry.fact.width > last.maxRowWidth) last.maxRowWidth = entry.fact.width;
+		} else {
+			runs.push({
+				author,
+				fromSeq: authorSequence,
+				toSeq: authorSequence,
+				count: 1,
+				nativeBytes: entry.nativeBytes,
+				canonicalBytes: entry.fact.width,
+				maxRowWidth: entry.fact.width,
+			});
+		}
+	}
+	return runs.map((run) => Object.freeze(run));
+}
+
+function appendIssuedRunIncremental(
+	runs: readonly ObjectRowSummarySeqRun[],
+	entry: SummaryRowEntry<IssuanceRetirementRows["issued"][number]>
+): readonly ObjectRowSummarySeqRun[] | undefined {
+	const { author, authorSequence } = entry.row;
+	const last = runs[runs.length - 1];
+	if (last === undefined) {
+		return [
+			Object.freeze({
+				author,
+				fromSeq: authorSequence,
+				toSeq: authorSequence,
+				count: 1,
+				nativeBytes: entry.nativeBytes,
+				canonicalBytes: entry.fact.width,
+				maxRowWidth: entry.fact.width,
+			}),
+		];
+	}
+	const cmp = compareSqliteBinaryText(last.author, author);
+	if (cmp === 0 && last.toSeq + 1 === authorSequence) {
+		const next = runs.slice();
+		next[next.length - 1] = Object.freeze({
+			author,
+			fromSeq: last.fromSeq,
+			toSeq: authorSequence,
+			count: last.count + 1,
+			nativeBytes: last.nativeBytes + entry.nativeBytes,
+			canonicalBytes: last.canonicalBytes + entry.fact.width,
+			maxRowWidth: Math.max(last.maxRowWidth, entry.fact.width),
+		});
+		return next;
+	}
+	if (cmp < 0 || (cmp === 0 && last.toSeq < authorSequence)) {
+		return [
+			...runs,
+			Object.freeze({
+				author,
+				fromSeq: authorSequence,
+				toSeq: authorSequence,
+				count: 1,
+				nativeBytes: entry.nativeBytes,
+				canonicalBytes: entry.fact.width,
+				maxRowWidth: entry.fact.width,
+			}),
+		];
+	}
+	return undefined;
+}
+
 function buildObjectRowSummary(
 	objectId: string,
 	lineages: readonly SummaryRowEntry<IssuanceRetirementRows["lineages"][number]>[],
 	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[],
 	outbox: readonly SummaryRowEntry<IssuanceRetirementRows["outbox"][number]>[],
-	plans: readonly SummaryRowEntry<SettlementPlan>[]
+	plans: readonly SummaryRowEntry<SettlementPlan>[],
+	existingIssuedRuns?: readonly ObjectRowSummarySeqRun[]
 ): ObjectRowSummary {
 	let nativeBytes = 0;
 	let canonicalBytes = 0;
@@ -1476,7 +1609,12 @@ function buildObjectRowSummary(
 		}
 	};
 	accumulate(lineages);
-	accumulate(issued);
+	const issuedRuns = existingIssuedRuns ?? coalesceIssuedRuns(issued);
+	for (const run of issuedRuns) {
+		nativeBytes += run.nativeBytes;
+		canonicalBytes += run.canonicalBytes;
+		if (run.maxRowWidth > maxRowWidth) maxRowWidth = run.maxRowWidth;
+	}
 	accumulate(outbox);
 	accumulate(plans);
 	return Object.freeze({
@@ -1485,6 +1623,7 @@ function buildObjectRowSummary(
 		issued,
 		outbox,
 		plans,
+		issuedRuns,
 		rowCount: lineages.length + issued.length + outbox.length + plans.length,
 		nativeBytes,
 		canonicalBytes,
@@ -1601,7 +1740,8 @@ function summaryUpsertLineage(
 		upsertSortedByAuthor(summary.lineages, entry),
 		summary.issued,
 		summary.outbox,
-		summary.plans
+		summary.plans,
+		summary.issuedRuns
 	);
 }
 
@@ -1637,6 +1777,10 @@ function summaryApplyCommit(
 	if (lineageEntry === undefined) return undefined;
 	let issued = summary.issued;
 	let outbox = summary.outbox;
+	let issuedRuns: readonly ObjectRowSummarySeqRun[] | undefined = summary.issuedRuns;
+	let deltaNativeBytes = 0;
+	let deltaCanonicalBytes = 0;
+	let maxAddedWidth = 0;
 	for (const commit of commits) {
 		const issuedRow = cloneIssuedSummaryRow({
 			objectId: scope.objectId,
@@ -1660,14 +1804,47 @@ function summaryApplyCommit(
 		});
 		const outboxEntry = makeSummaryEntry(outboxRow, 0);
 		if (outboxEntry === undefined) return undefined;
+		const prevIssuedLen = issued.length;
 		issued = insertSortedByAuthorSeq(issued, issuedEntry);
 		outbox = insertSortedByAuthorSeq(outbox, outboxEntry);
+		if (issued.length === prevIssuedLen + 1 && issuedRuns !== undefined) {
+			issuedRuns = appendIssuedRunIncremental(issuedRuns, issuedEntry);
+		} else {
+			issuedRuns = undefined;
+		}
+		deltaNativeBytes += issuedEntry.nativeBytes;
+		deltaCanonicalBytes += issuedEntry.fact.width + outboxEntry.fact.width;
+		if (issuedEntry.fact.width > maxAddedWidth) maxAddedWidth = issuedEntry.fact.width;
+		if (outboxEntry.fact.width > maxAddedWidth) maxAddedWidth = outboxEntry.fact.width;
 	}
 	let plans = summary.plans;
 	if (updatedPlan !== undefined) {
 		const planEntry = makeSummaryEntry(clonePlanSummaryRow(updatedPlan), updatedPlanJsonBytes);
 		if (planEntry === undefined) return undefined;
 		plans = upsertSortedPlan(plans, planEntry);
+	}
+	// Fast O(1) incremental path when no plan changed and lineage width did not shrink maxRowWidth.
+	const prevLineageEntry = summary.lineages.find((e) => e.row.author === scope.author);
+	if (
+		updatedPlan === undefined &&
+		issuedRuns !== undefined &&
+		(prevLineageEntry === undefined || prevLineageEntry.fact.width < summary.maxRowWidth || lineageEntry.fact.width >= prevLineageEntry.fact.width)
+	) {
+		const nextLineages = upsertSortedByAuthor(summary.lineages, lineageEntry);
+		const prevLineageNative = prevLineageEntry?.nativeBytes ?? 0;
+		const prevLineageWidth = prevLineageEntry?.fact.width ?? 0;
+		return Object.freeze({
+			objectId: summary.objectId,
+			lineages: nextLineages,
+			issued,
+			outbox,
+			plans,
+			issuedRuns,
+			rowCount: nextLineages.length + issued.length + outbox.length + plans.length,
+			nativeBytes: summary.nativeBytes - prevLineageNative + lineageEntry.nativeBytes + deltaNativeBytes,
+			canonicalBytes: summary.canonicalBytes - prevLineageWidth + lineageEntry.fact.width + deltaCanonicalBytes,
+			maxRowWidth: Math.max(summary.maxRowWidth, lineageEntry.fact.width, maxAddedWidth),
+		});
 	}
 	return buildObjectRowSummary(
 		summary.objectId,
@@ -1703,7 +1880,14 @@ function summaryMarkOutboxPublished(
 	if (entry === undefined) return undefined;
 	const nextOutbox = summary.outbox.slice();
 	nextOutbox[low] = entry;
-	return buildObjectRowSummary(summary.objectId, summary.lineages, summary.issued, nextOutbox, summary.plans);
+	return buildObjectRowSummary(
+		summary.objectId,
+		summary.lineages,
+		summary.issued,
+		nextOutbox,
+		summary.plans,
+		summary.issuedRuns
+	);
 }
 
 function summaryUpsertPlan(
@@ -1718,7 +1902,8 @@ function summaryUpsertPlan(
 		summary.lineages,
 		summary.issued,
 		summary.outbox,
-		upsertSortedPlan(summary.plans, entry)
+		upsertSortedPlan(summary.plans, entry),
+		summary.issuedRuns
 	);
 }
 
@@ -2548,6 +2733,20 @@ class NodeIssuanceImplementation {
 		readonly result: Uint8Array | "exceeded";
 	}>;
 	readonly #activeBlocks = new Map<string, ActiveInMemoryBlock>();
+	readonly #pendingPublishedMarks = new Map<
+		string,
+		Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly authorSequence: number;
+			readonly digest: Uint8Array;
+		}>
+	>();
+	#pendingPublishedTimer?: ReturnType<typeof setTimeout>;
+	#pendingPublishedFlushInFlight?: Promise<void>;
+	#pendingPublishedFirstBufferedAt = 0;
+	#idleFlushPauseDepth = 0;
+	#registeredStore?: object;
+	#registeredParticipant?: NodeRoomIssuanceCoordinatorParticipant;
 
 	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
 		this.#database = database;
@@ -2723,6 +2922,15 @@ class NodeIssuanceImplementation {
 			if (turn !== undefined) await turn;
 		}
 		this.#assertAvailable();
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
+		this.#postponePendingPublishedTimer();
 		captureIssuanceRetirementObject(input);
 		const native = await this.#readReservations.acquire();
 		const pending = new Set<Promise<boolean>>(), token = Object.freeze({});
@@ -2758,6 +2966,7 @@ class NodeIssuanceImplementation {
 			if (turn !== undefined) await turn;
 		}
 		this.#assertAvailable();
+		this.#postponePendingPublishedTimer();
 		this.#censusEnrollment = undefined;
 		const captured = captureDurableIssuanceRecoveryCensusInput(input);
 		let began = false;
@@ -3384,9 +3593,580 @@ class NodeIssuanceImplementation {
 		return undefined;
 	}
 
+	bindCoordinatorParticipant(store: object, participant: NodeRoomIssuanceCoordinatorParticipant): void {
+		this.#registeredStore = store;
+		this.#registeredParticipant = participant;
+	}
+
+	isClosed(): boolean {
+		return this.#closed || this.#poison !== undefined;
+	}
+
+	hasPendingPublishedMarks(): boolean {
+		return this.#pendingPublishedMarks.size > 0 || this.#pendingPublishedFlushInFlight !== undefined;
+	}
+
+	#clearPendingPublishedTimer(): void {
+		if (this.#pendingPublishedTimer !== undefined) {
+			clearTimeout(this.#pendingPublishedTimer);
+			this.#pendingPublishedTimer = undefined;
+		}
+	}
+
+	#postponePendingPublishedTimer(): void {
+		if (
+			this.#pendingPublishedTimer !== undefined &&
+			this.#pendingPublishedFirstBufferedAt > 0 &&
+			Date.now() - this.#pendingPublishedFirstBufferedAt < 250
+		) {
+			this.#clearPendingPublishedTimer();
+			this.#schedulePendingPublishedFlush();
+		}
+	}
+
+	pauseIdlePublishedFlush(): () => void {
+		this.#idleFlushPauseDepth += 1;
+		this.#clearPendingPublishedTimer();
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			if (this.#idleFlushPauseDepth > 0) this.#idleFlushPauseDepth -= 1;
+			if (this.#idleFlushPauseDepth === 0) {
+				if (
+					!this.#closed &&
+					this.#poison === undefined &&
+					this.#pendingPublishedMarks.size > 0 &&
+					this.#pendingPublishedFirstBufferedAt > 0 &&
+					Date.now() - this.#pendingPublishedFirstBufferedAt >= 250 &&
+					this.#readReservations.current() === undefined
+				) {
+					void this.flushPendingPublishedMarks().catch(() => {
+						if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+							this.#schedulePendingPublishedFlush(50);
+						}
+					});
+					return;
+				}
+				this.#schedulePendingPublishedFlush();
+			}
+		};
+	}
+
+	#schedulePendingPublishedFlush(minDelayMs = 0): void {
+		if (
+			this.#idleFlushPauseDepth > 0 ||
+			this.#closed ||
+			this.#poison !== undefined ||
+			this.#pendingPublishedMarks.size === 0
+		) {
+			return;
+		}
+		if (this.#pendingPublishedTimer !== undefined) return;
+		const remainingToMaxAge =
+			this.#pendingPublishedFirstBufferedAt > 0
+				? Math.max(0, 250 - (Date.now() - this.#pendingPublishedFirstBufferedAt))
+				: 50;
+		const delayMs = Math.max(minDelayMs, Math.min(50, remainingToMaxAge));
+		const timer = setTimeout(() => {
+			this.#pendingPublishedTimer = undefined;
+			if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+			// Never queue a background mark flush behind an active in-process read reservation or paused local activity.
+			if (this.#idleFlushPauseDepth > 0 || this.#readReservations.current() !== undefined) {
+				this.#schedulePendingPublishedFlush(50);
+				return;
+			}
+			void this.flushPendingPublishedMarks().catch(() => {
+				if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+					this.#schedulePendingPublishedFlush(50);
+				}
+			});
+		}, delayMs);
+		if (typeof (timer as { unref?: () => void }).unref === "function") {
+			(timer as { unref: () => void }).unref();
+		}
+		this.#pendingPublishedTimer = timer;
+	}
+
+	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void {
+		this.#assertAvailable();
+		const captured = this.#capturePublicationInput(input);
+		const key = `${captured.scope.objectId}\0${captured.scope.author}\0${captured.authorSequence}`;
+		if (this.#pendingPublishedMarks.size === 0) {
+			this.#pendingPublishedFirstBufferedAt = Date.now();
+		}
+		this.#pendingPublishedMarks.set(
+			key,
+			Object.freeze({
+				scope: copyDurableIssueScope(captured.scope),
+				authorSequence: captured.authorSequence,
+				digest: new Uint8Array(captured.digest),
+			})
+		);
+		this.#schedulePendingPublishedFlush();
+	}
+
+	#applyBufferedPublishedMarksInTx(
+		database: DatabaseSync,
+		marks: readonly Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly authorSequence: number;
+			readonly digest: Uint8Array;
+		}>[],
+		skipBumpObjectId?: string
+	): number {
+		let applied = 0;
+		const touchedObjectIds = new Set<string>();
+		for (const mark of marks) {
+			const observation = this.#queryTerminal(mark.scope, mark.authorSequence, database);
+			const status = this.#publicationStatus(observation, mark);
+			if (
+				status === "published" ||
+				status === "pruned" ||
+				status === "never-issued" ||
+				status === "foreign-digest"
+			) {
+				// Definitively obsolete or non-applicable mark: drop from buffer without blocking
+				// other buffered marks or subsequent coordinated commits.
+				continue;
+			}
+			if (status === "corrupt") {
+				throw this.#latchCorruption("buffered publication closure is incomplete or malformed");
+			}
+			const expiryPlan = readSettlementPlanRow(database, mark.scope);
+			if (expiryPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
+			try {
+				if (observation.issuedRecord) {
+					assertRetirementRow(
+						database,
+						mark.scope,
+						mark.authorSequence,
+						observation.issuedRecord.envelope.canonicalPreimageBytes,
+						observation.issuedRecord.envelope.digest
+					);
+				}
+				assertSettlementExpiryPublicationExclusive(expiryPlan, [
+					{ authorSequence: mark.authorSequence, publishState: "published" },
+				]);
+			} catch (refusal) {
+				const code =
+					refusal !== null && typeof refusal === "object"
+						? (refusal as { code?: unknown }).code
+						: undefined;
+				if (refusal instanceof RoomRetentionRefusal || code === "ISSUANCE_RETRY_REQUIRED") {
+					// Another process durably expired or retired this row after the mark was buffered;
+					// drop this superseded mark instead of wedging future commits/flushes.
+					continue;
+				}
+				throw refusal;
+			}
+			const changes = configuredStatement(
+				database,
+				"UPDATE issuance_outbox SET publish_state = 'published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state = 'pending'"
+			).run(mark.scope.objectId, mark.scope.author, mark.authorSequence, mark.digest).changes;
+			if (changes !== 1) throw this.#latchCorruption("buffered publication update changed an impossible row count");
+			applied += 1;
+			touchedObjectIds.add(mark.scope.objectId);
+		}
+		for (const objectId of touchedObjectIds) {
+			if (objectId !== skipBumpObjectId) {
+				bumpRetirement(database, objectId);
+			}
+		}
+		return applied;
+	}
+
+	flushPendingPublishedMarksSync(allowDuringClose = false): void {
+		if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+		// Never block the single-threaded JS event loop synchronously waiting on a lock held by an
+		// in-process read reservation or async writer/flush; preserve retry scheduling instead.
+		if (
+			this.#readReservations.current() !== undefined ||
+			this.#pendingPublishedFlushInFlight !== undefined ||
+			(this.#roomMode && isNodeRoomOwnerLockHeldInProcess(this.#filename, "issuance"))
+		) {
+			if (!allowDuringClose) this.#schedulePendingPublishedFlush();
+			return;
+		}
+		this.#clearPendingPublishedTimer();
+		const entries = Array.from(this.#pendingPublishedMarks.entries());
+		if (entries.length === 0) return;
+		const marks = entries.map(([, mark]) => mark);
+		for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
+		if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
+		let releaseLock: (() => void) | undefined;
+		let began = false;
+		try {
+			if (this.#roomMode) releaseLock = acquireNodeRoomOwnerWriteLockSync(this.#filename, "issuance");
+			beginWriteTransaction(this.#database);
+			began = true;
+			verifyAuthority(this.#database);
+			this.#applyBufferedPublishedMarksInTx(this.#database, marks);
+			dropConnectionSummary(this.#database);
+			dropConnectionSummary(this.#idleIssueWriter?.database);
+			this.#database.exec("COMMIT");
+			began = false;
+		} catch (error) {
+			for (const [key, mark] of entries) {
+				if (!this.#pendingPublishedMarks.has(key)) this.#pendingPublishedMarks.set(key, mark);
+			}
+			if (!allowDuringClose && this.#pendingPublishedMarks.size > 0) {
+				this.#schedulePendingPublishedFlush();
+			}
+			if (began) {
+				dropConnectionSummary(this.#database);
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					/* preserve primary error */
+				}
+			}
+			throw this.#mapOperationError(error, "buffered publication flush failed");
+		} finally {
+			releaseLock?.();
+		}
+	}
+
+	async flushPendingPublishedMarks(allowDuringClose = false): Promise<void> {
+		for (;;) {
+			if (this.#pendingPublishedFlushInFlight !== undefined) {
+				await this.#pendingPublishedFlushInFlight;
+				if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
+				continue;
+			}
+			this.#clearPendingPublishedTimer();
+			if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+			const run = (async (): Promise<void> => {
+				let releaseLock: (() => void) | undefined;
+				let began = false;
+				let entries: Array<
+					readonly [
+						string,
+						Readonly<{ readonly scope: DurableIssueScope; readonly authorSequence: number; readonly digest: Uint8Array }>,
+					]
+				> = [];
+				try {
+					const contended = this.#writerFree("buffered publication flush failed");
+					if (contended !== undefined) await contended;
+					if (this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+					if (this.#roomMode) {
+						releaseLock = await acquireNodeRoomOwnerWriteLock(this.#filename, "issuance");
+					}
+					if (this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+					// Drain buffered marks ONLY after acquiring the write lock so sync fences and close()
+					// never observe an artificially empty map while an async flush is waiting for the lock.
+					// Note: an already-started flush is allowed to finish during close() because close()
+					// awaits inFlightFlush before closing this.#database.
+					entries = Array.from(this.#pendingPublishedMarks.entries());
+					const marks = entries.map(([, mark]) => mark);
+					for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
+					if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
+					beginWriteTransaction(this.#database);
+					began = true;
+					verifyAuthority(this.#database);
+					this.#applyBufferedPublishedMarksInTx(this.#database, marks);
+					dropConnectionSummary(this.#database);
+					dropConnectionSummary(this.#idleIssueWriter?.database);
+					this.#database.exec("COMMIT");
+					began = false;
+				} catch (error) {
+					for (const [key, mark] of entries) {
+						if (!this.#pendingPublishedMarks.has(key)) this.#pendingPublishedMarks.set(key, mark);
+					}
+					if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+						this.#schedulePendingPublishedFlush();
+					}
+					if (began) {
+						dropConnectionSummary(this.#database);
+						try {
+							this.#database.exec("ROLLBACK");
+						} catch {
+							/* preserve primary error */
+						}
+					}
+					throw this.#mapOperationError(error, "buffered publication flush failed");
+				} finally {
+					releaseLock?.();
+				}
+			})();
+			this.#pendingPublishedFlushInFlight = run;
+			try {
+				await run;
+			} finally {
+				if (this.#pendingPublishedFlushInFlight === run) this.#pendingPublishedFlushInFlight = undefined;
+			}
+			if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
+		}
+	}
+
+	checkSettlementReplacementReserve(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+			readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
+		}>
+	): void {
+		this.#assertAvailable();
+		const captured = captureIssuanceNativeSignInput({
+			scope: input.scope,
+			exactCanonicalUnsignedVertexBytes: input.exactCanonicalUnsignedVertexBytes,
+		});
+		if (input.reserve === undefined) {
+			try {
+				assertRetirementRow(this.#database, captured.scope, captured.sequence, captured.bytes, captured.digest);
+			} catch (error) {
+				throw this.#mapOperationError(error, "issuance retirement admission check failed");
+			}
+			return;
+		}
+		const alreadyInTx = (this.#database as { isTransaction?: boolean }).isTransaction === true;
+		let began = false;
+		try {
+			if (!alreadyInTx) {
+				this.#database.exec("BEGIN");
+				began = true;
+			}
+			const rows = retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS);
+			issuanceSettlementReplacementReserveCharge(
+				rows,
+				captured.scope,
+				{
+					authorSequence: captured.sequence,
+					canonicalPreimageBytes: captured.bytes,
+					digest: captured.digest,
+				},
+				input.reserve
+			);
+			assertRetirementRow(this.#database, captured.scope, captured.sequence, captured.bytes, captured.digest);
+			if (began) {
+				this.#database.exec("COMMIT");
+				began = false;
+			}
+		} catch (error) {
+			if (began) {
+				try {
+					this.#database.exec("ROLLBACK");
+				} catch {
+					/* preserve primary capacity refusal */
+				}
+			}
+			throw error;
+		}
+	}
+
+	prepareCoordinatorInTx(
+		database: DatabaseSync,
+		input: NodeRoomSingleCommitIssuanceInput
+	): Readonly<{
+		readonly detached: DurableIssueScope;
+		readonly key: string;
+		readonly active: ActiveInMemoryBlock | undefined;
+		readonly current: NativeLineage;
+		readonly sbLineage: StoredSequenceBlockLineage;
+		readonly validated: readonly DurableIssueCommit[];
+		readonly publishState: "pending" | "published";
+		readonly drainedMarks: readonly (readonly [
+			string,
+			Readonly<{ readonly scope: DurableIssueScope; readonly authorSequence: number; readonly digest: Uint8Array }>,
+		])[];
+	}> {
+		this.#assertAvailable();
+		assertDurableIssueScope(input.scope);
+		const detached = copyDurableIssueScope(input.scope);
+		this.session?.assertOwnedAuthor(detached.author);
+		const publishState = input.publishState;
+		if (publishState !== "pending" && publishState !== "published") {
+			throw invalid("publishState must be pending or published");
+		}
+		if (!Array.isArray(input.commits) || input.commits.length === 0) {
+			throw invalid("single-commit coordinator requires at least one commit");
+		}
+		if (!isV7SequenceBlockStore(database)) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "store has no active sequence block reservation");
+		}
+		const current = readNativeLineage(database, detached, "writer");
+		if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
+		if (current.exhausted) throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage is exhausted");
+		const sbLineage = readSequenceBlockLineage(database, detached);
+		if (sbLineage === null) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "scope has no active sequence block reservation");
+		}
+		if (sbLineage.issuedThrough + input.commits.length > current.next) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "single-commit batch exceeds reserved sequence block");
+		}
+		const validated: DurableIssueCommit[] = [];
+		for (let i = 0; i < input.commits.length; i += 1) {
+			const seq = sbLineage.issuedThrough + i;
+			const commit = copyAndValidateDurableIssueCommit(input.commits[i], detached, seq);
+			if (commit.planEffect !== undefined) {
+				throw invalid("coordinated single-commit does not support settlement planEffect");
+			}
+			if (commit.envelope.canonicalPreimageBytes.byteLength > sbLineage.reservedMaxRowBytes) {
+				throw invalid("single-commit row exceeds reserved block maxRowBytes");
+			}
+			validated.push(commit);
+		}
+		// Verify pre-commit issuance quote currency BEFORE any mutation (including piggybacked marks)!
+		if (input.expectedIssuanceImageDigest !== undefined) {
+			const facts: IssuanceRetirementRowFact[] = [];
+			const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS, facts);
+			const image = issuanceRetirementImage(rows, detached.objectId, facts);
+			const control = readRetirementControlRecord(database, detached.objectId);
+			const actualControlBytes = control === null ? null : control.bytes;
+			const expectedControlBytes = input.expectedIssuanceControlBytes ?? null;
+			if (
+				image.imageDigest !== input.expectedIssuanceImageDigest ||
+				(actualControlBytes === null
+					? expectedControlBytes !== null
+					: expectedControlBytes === null || !issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
+			) {
+				throw issuanceRetirementRefusal("native issuance quote currency changed");
+			}
+		}
+		if (input.settlementReplacementReserve !== undefined) {
+			const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
+			const first = validated[0]!;
+			issuanceSettlementReplacementReserveCharge(
+				rows,
+				detached,
+				{
+					authorSequence: first.authorSequence,
+					canonicalPreimageBytes: first.envelope.canonicalPreimageBytes,
+					digest: first.envelope.digest,
+				},
+				input.settlementReplacementReserve
+			);
+		}
+		for (const candidate of validated) {
+			assertRetirementRow(
+				database,
+				detached,
+				candidate.authorSequence,
+				candidate.envelope.canonicalPreimageBytes,
+				candidate.envelope.digest
+			);
+		}
+		const key = sequenceBlockScopeKey(detached);
+		const active = this.#activeBlocks.get(key);
+		this.#clearPendingPublishedTimer();
+		const drainedMarks = Array.from(this.#pendingPublishedMarks.entries());
+		for (const [markKey] of drainedMarks) this.#pendingPublishedMarks.delete(markKey);
+		if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
+		return Object.freeze({
+			detached,
+			key,
+			active,
+			current,
+			sbLineage,
+			validated: Object.freeze(validated),
+			publishState,
+			drainedMarks: Object.freeze(drainedMarks),
+		});
+	}
+
+	applyCoordinatorInTx(
+		database: DatabaseSync,
+		prepared: ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]>
+	): Readonly<{ flushedPublishedMarks: number }> {
+		const { detached, current, sbLineage, validated, publishState, drainedMarks } = prepared;
+		let flushedPublishedMarks = 0;
+		if (drainedMarks.length > 0) {
+			flushedPublishedMarks = this.#applyBufferedPublishedMarksInTx(
+				database,
+				drainedMarks.map(([, mark]) => mark),
+				detached.objectId
+			);
+		}
+		for (const candidate of validated) {
+			const issuedChanges = configuredStatement(
+				database,
+				"INSERT INTO issued_records (object_id,author,author_sequence,canonical_preimage,digest,signature) VALUES(?,?,?,?,?,?)"
+			).run(
+				detached.objectId,
+				detached.author,
+				candidate.authorSequence,
+				candidate.envelope.canonicalPreimageBytes,
+				candidate.envelope.digest,
+				candidate.envelope.signature
+			).changes;
+			if (issuedChanges !== 1) throw this.#latchCorruption("coordinator issued insert changed an impossible row count");
+			const outboxChanges = configuredStatement(
+				database,
+				"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
+			).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, publishState).changes;
+			if (outboxChanges !== 1) throw this.#latchCorruption("coordinator outbox insert changed an impossible row count");
+		}
+		const newIssuedThrough = sbLineage.issuedThrough + validated.length;
+		const remaining = Math.max(0, current.next - newIssuedThrough);
+		const newReservedBytes =
+			remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, sbLineage.reservedMaxRowBytes, true) : 0;
+		const sbChanges = configuredStatement(
+			database,
+			"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+		).run(newIssuedThrough, newReservedBytes, detached.objectId, detached.author, sbLineage.issuedThrough).changes;
+		if (sbChanges !== 1) throw this.#latchCorruption("coordinator sequence block update changed an impossible row count");
+		bumpRetirement(database, detached.objectId);
+		dropConnectionSummary(database);
+		dropConnectionSummary(this.#database);
+		dropConnectionSummary(this.#idleIssueWriter?.database);
+		return Object.freeze({ flushedPublishedMarks });
+	}
+
+	afterCoordinatorCommit(
+		prepared: ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]>
+	): readonly DurableIssueCommit[] {
+		const { key, active, sbLineage, validated } = prepared;
+		const newIssuedThrough = sbLineage.issuedThrough + validated.length;
+		if (active !== undefined && this.#activeBlocks.get(key) === active) {
+			if (active.cursor < newIssuedThrough) active.cursor = newIssuedThrough;
+			while (active.unsaved.length > 0 && active.unsaved[0]!.authorSequence < newIssuedThrough) {
+				active.unsaved.shift();
+			}
+			if (newIssuedThrough >= active.to) {
+				this.#activeBlocks.delete(key);
+			}
+		}
+		return Object.freeze(validated.map((c) => cloneDurableIssueCommit(c)));
+	}
+
+	afterCoordinatorRollback(
+		database: DatabaseSync | undefined,
+		scope: Readonly<{ readonly objectId: string; readonly author: string }>,
+		prepared: ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]> | undefined
+	): void {
+		if (database !== undefined) dropConnectionSummary(database);
+		dropConnectionSummary(this.#database);
+		dropConnectionSummary(this.#idleIssueWriter?.database);
+		// Drop any in-memory sequence-block cursor for this scope so recovery observes the exact
+		// durable SQLite block state (abandoned tail) rather than an advanced uncommitted cursor.
+		this.#activeBlocks.delete(sequenceBlockScopeKey(scope));
+		if (prepared !== undefined && prepared.drainedMarks.length > 0) {
+			for (const [markKey, mark] of prepared.drainedMarks) {
+				if (!this.#pendingPublishedMarks.has(markKey)) {
+					this.#pendingPublishedMarks.set(markKey, mark);
+				}
+			}
+			this.#schedulePendingPublishedFlush();
+		}
+	}
+
 	close(): Promise<void> {
 		if (this.#closePromise !== undefined) return this.#closePromise;
+		this.#clearPendingPublishedTimer();
+		const inFlightFlush = this.#pendingPublishedFlushInFlight;
+		if (inFlightFlush === undefined && this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+			try {
+				this.flushPendingPublishedMarksSync();
+			} catch {
+				// Close stays non-rejecting; uncommitted marks remain pending for idempotent recovery.
+			}
+		}
 		this.#closed = true;
+		if (this.#registeredStore !== undefined && this.#registeredParticipant !== undefined) {
+			unregisterNodeRoomIssuanceParticipant(this.#registeredStore, this.#registeredParticipant);
+			this.#registeredStore = undefined;
+			this.#registeredParticipant = undefined;
+		}
 		this.#activeBlocks.clear();
 		this.#censusEnrollment = undefined;
 		this.#censusCarried = undefined;
@@ -3394,24 +4174,51 @@ class NodeIssuanceImplementation {
 		dropConnectionSummary(this.#database);
 		dropConnectionSummary(this.#idleIssueWriter?.database);
 		this.#readReservations.revoke();
-		try {
-			this.#database.close();
-		} catch {
-			// Close is an idempotent, non-rejecting capability operation.
-		}
-		try {
-			this.#idleIssueWriter?.database.close();
-		} catch {
-			// Parked connections hold no transaction; close stays non-rejecting.
-		}
-		this.#idleIssueWriter = undefined;
+		const finalizeClose = (): void => {
+			if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+				try {
+					this.flushPendingPublishedMarksSync(true);
+				} catch {
+					// Best-effort final drain after in-flight async flush settles.
+				}
+			}
+			try {
+				this.#database.close();
+			} catch {
+				// Close is an idempotent, non-rejecting capability operation.
+			}
+			try {
+				this.#idleIssueWriter?.database.close();
+			} catch {
+				// Parked connections hold no transaction; close stays non-rejecting.
+			}
+			this.#idleIssueWriter = undefined;
+		};
 		const releases = Array.from(this.#signReleases);
 		const readJoined = this.session || this.#censusLease === undefined
 			? this.#readReservations.close()
 			: this.#censusLease.release().then(() => this.#readReservations.close());
+		const needsAsyncDrain =
+			inFlightFlush !== undefined || (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined);
+		if (!needsAsyncDrain) {
+			finalizeClose();
+		}
 		// Revoke admission now; exclusion outlives already-entered crypto.
-		this.#closePromise = Promise.allSettled(this.#signOperations).then(async () => {
+		this.#closePromise = Promise.allSettled([
+			...(inFlightFlush === undefined ? [] : [inFlightFlush]),
+			...this.#signOperations,
+		]).then(async () => {
 			const joined = await Promise.allSettled([readJoined, ...releases.map((release) => release())]);
+			if (needsAsyncDrain) {
+				if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+					try {
+						await this.flushPendingPublishedMarks(true);
+					} catch {
+						// Best-effort async drain under cross-handle owner-lock contention before closing DB.
+					}
+				}
+				finalizeClose();
+			}
 			const failures = joined
 				.filter((r): r is PromiseRejectedResult => r.status === "rejected")
 				.map((r) => r.reason as unknown);
@@ -3702,9 +4509,17 @@ class NodeIssuanceImplementation {
 	}
 
 	// Async is intentional: all capability failures are Promise rejections.
-	// eslint-disable-next-line @typescript-eslint/require-await
 	async readOutboxPage(input: DurableOutboxPageInput = {}): Promise<readonly DurableIssuanceOutboxRecord[]> {
 		this.#assertAvailable();
+		if (
+			this.#roomMode &&
+			this.#readReservations.current() === undefined &&
+			hasOtherNodeRoomPendingPublishedMarks(this.#filename, this.#registeredParticipant)
+		) {
+			await flushOtherNodeRoomPublishedMarks(this.#filename, this.#registeredParticipant);
+			this.#assertAvailable();
+		}
+		this.#postponePendingPublishedTimer();
 		const parsed = this.#parsePageInput(input);
 		try {
 			const hold = this.#readReservations.heldProof();
@@ -4475,7 +5290,41 @@ class NodeIssuanceImplementation {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					}
 				}
+				if (capturedContext?.settlementReplacementReserve !== undefined) {
+					const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
+					issuanceSettlementReplacementReserveCharge(
+						rows,
+						detached,
+						{
+							authorSequence: captured.sequence,
+							canonicalPreimageBytes: captured.bytes,
+							digest: captured.digest,
+						},
+						capturedContext.settlementReplacementReserve as Readonly<{ maxDependencies: number }>
+					);
+				}
 				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
+				if (captured.bytes.byteLength > sbLineage.reservedMaxRowBytes) {
+					const remainingSlots = Math.max(0, current.next - (targetSequence + 1));
+					const remainingReservedBytes =
+						remainingSlots > 0 ? sequenceBlockCapacityChargeBytes(remainingSlots, sbLineage.reservedMaxRowBytes, true) : 0;
+					const usage = computeSequenceBlockObjectUsage(database, detached.objectId);
+					if (
+						usage.totalBytes -
+							sbLineage.reservedCapacityBytes +
+							captured.bytes.byteLength +
+							captured.digest.byteLength +
+							64 +
+							remainingReservedBytes >
+						ISSUANCE_RETIREMENT_LIMITS.maxBytes
+					) {
+						throw createDurableIssuanceFailure(
+							"ISSUANCE_RETRY_REQUIRED",
+							"oversized fallback row exceeds remaining sequence block capacity",
+							"resource-exhausted"
+						);
+					}
+				}
 				signing = Promise.resolve()
 					.then(() => {
 						this.#assertAvailable();
@@ -5622,6 +6471,7 @@ class NodeIssuanceImplementation {
 			lineage: Object.freeze({ exhausted: lineage.exhausted, next: lineage.next }),
 			owedRange,
 			scope: Object.freeze(detached),
+			strictOnly: sbLineage?.strictOnly === true,
 		});
 	}
 
@@ -5652,6 +6502,13 @@ class NodeIssuanceImplementation {
 			const existingSb = readSequenceBlockLineage(this.#database, captured.scope);
 			if (existingSb !== null && existingSb.issuedThrough < current.next) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "abandoned sequence block range must be closed with a gap record first");
+			}
+			if (captured.strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"legacy sequence-block schema cannot persist strictOnly reservation provenance",
+					"resource-exhausted"
+				);
 			}
 			const prechargeBytes = sequenceBlockCapacityChargeBytes(captured.blockSize, captured.maxRowBytes, true);
 			const usage = computeSequenceBlockObjectUsage(this.#database, captured.scope.objectId);
@@ -5686,10 +6543,24 @@ class NodeIssuanceImplementation {
 						to
 					).changes;
 			if (lineageChanges !== 1) throw this.#latchCorruption("sequence block lineage update changed an impossible row count");
-			configuredStatement(
-				this.#database,
-				"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
-			).run(captured.scope.objectId, captured.scope.author, from, captured.maxRowBytes, prechargeBytes);
+			if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				configuredStatement(
+					this.#database,
+					"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes,strict_only) VALUES(?,?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes,strict_only=excluded.strict_only"
+				).run(
+					captured.scope.objectId,
+					captured.scope.author,
+					from,
+					captured.maxRowBytes,
+					prechargeBytes,
+					captured.strictOnly ? 1 : 0
+				);
+			} else {
+				configuredStatement(
+					this.#database,
+					"INSERT INTO sequence_block_lineages (object_id,author,issued_through,reserved_max_row_bytes,reserved_capacity_bytes) VALUES(?,?,?,?,?) ON CONFLICT(object_id,author) DO UPDATE SET issued_through=excluded.issued_through,reserved_max_row_bytes=excluded.reserved_max_row_bytes,reserved_capacity_bytes=excluded.reserved_capacity_bytes"
+				).run(captured.scope.objectId, captured.scope.author, from, captured.maxRowBytes, prechargeBytes);
+			}
 			bumpRetirement(this.#database, captured.scope.objectId);
 			dropConnectionSummary(this.#database);
 			dropConnectionSummary(this.#idleIssueWriter?.database);
@@ -5864,15 +6735,20 @@ class NodeIssuanceImplementation {
 		assertDurableIssueScope(input.scope);
 		const detached = copyDurableIssueScope(input.scope);
 		this.session?.assertOwnedAuthor(detached.author);
-		const nextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
+		const requestedNextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
 		if (
-			typeof nextBlockSize !== "number" ||
-			!Number.isSafeInteger(nextBlockSize) ||
-			nextBlockSize < 0 ||
-			nextBlockSize > SEQUENCE_BLOCK_MAX_SIZE
+			typeof requestedNextBlockSize !== "number" ||
+			!Number.isSafeInteger(requestedNextBlockSize) ||
+			requestedNextBlockSize < 0 ||
+			requestedNextBlockSize > SEQUENCE_BLOCK_MAX_SIZE
 		) {
 			throw invalid(`nextBlockSize must be a safe integer in [0, ${SEQUENCE_BLOCK_MAX_SIZE}]`);
 		}
+		const strictOnly = input.strictOnly === true;
+		// Legacy databases without `strict_only` cannot persist strict reservation provenance;
+		// close the abandoned gap cleanly without opening a new strict-only sequence block.
+		const nextBlockSize =
+			strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database) ? 0 : requestedNextBlockSize;
 		const maxRowBytes = input.maxRowBytes === undefined ? SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES : input.maxRowBytes;
 		if (
 			typeof maxRowBytes !== "number" ||
@@ -5915,6 +6791,9 @@ class NodeIssuanceImplementation {
 
 		const contended = this.#writerFree("sequence block gap commit failed");
 		if (contended !== undefined) await contended;
+		if (this.#pendingPublishedMarks.size > 0) {
+			await this.flushPendingPublishedMarks();
+		}
 		let began = false;
 		let releaseGapLock: (() => void) | undefined;
 		try {
@@ -5978,10 +6857,25 @@ class NodeIssuanceImplementation {
 				this.#database,
 				"INSERT INTO sequence_block_gaps (object_id,author,gap_from,gap_to,gap_sequence,max_row_bytes) VALUES(?,?,?,?,?,?)"
 			).run(detached.objectId, detached.author, from, to, gapSequence, currentSb.reservedMaxRowBytes);
-			configuredStatement(
-				this.#database,
-				"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
-			).run(newIssuedThrough, maxRowBytes, nextPrecharge, detached.objectId, detached.author, from);
+			if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
+				configuredStatement(
+					this.#database,
+					"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=?,strict_only=? WHERE object_id=? AND author=? AND issued_through=?"
+				).run(
+					newIssuedThrough,
+					maxRowBytes,
+					nextPrecharge,
+					nextBlockSize > 0 && strictOnly ? 1 : 0,
+					detached.objectId,
+					detached.author,
+					from
+				);
+			} else {
+				configuredStatement(
+					this.#database,
+					"UPDATE sequence_block_lineages SET issued_through=?,reserved_max_row_bytes=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
+				).run(newIssuedThrough, maxRowBytes, nextPrecharge, detached.objectId, detached.author, from);
+			}
 			bumpRetirement(this.#database, detached.objectId);
 			dropConnectionSummary(this.#database);
 			dropConnectionSummary(this.#idleIssueWriter?.database);
@@ -6711,12 +7605,19 @@ export function createNodeDurableIssuanceStoreImplementation(
 			admit(database, initialization);
 		}
 		const implementation = new NodeIssuanceImplementation(database, physicalFilename, session);
+		let registeredParticipant: NodeRoomIssuanceCoordinatorParticipant | undefined;
 		const wrapWrite = <Args extends readonly unknown[], Result>(
 			fn: (...args: Args) => Promise<Result>
 		): ((...args: Args) => Promise<Result>) =>
 			!roomMode
 				? fn
 				: async (...args: Args): Promise<Result> => {
+						if (implementation.hasPendingPublishedMarks()) {
+							await implementation.flushPendingPublishedMarks();
+						}
+						if (hasOtherNodeRoomPendingPublishedMarks(physicalFilename, registeredParticipant)) {
+							await flushOtherNodeRoomPublishedMarks(physicalFilename, registeredParticipant);
+						}
 						const release = await acquireNodeRoomOwnerWriteLock(physicalFilename, "issuance");
 						try {
 							return await fn(...args);
@@ -6783,6 +7684,46 @@ export function createNodeDurableIssuanceStoreImplementation(
 			const entry = Object.freeze({ roomFilename: physicalFilename });
 			roomIssuanceStores.set(store, entry);
 			roomIssuanceStores.set(maintenance, entry);
+			const participant: NodeRoomIssuanceCoordinatorParticipant = Object.freeze({
+				roomFilename: physicalFilename,
+				originalTransactIssue: store.transactIssue,
+				originalCompareAndMarkOutboxPublished: store.compareAndMarkOutboxPublished,
+				isClosed: () => implementation.isClosed(),
+				configureTriggers: (db: DatabaseSync) => registerRetirementConnection(db),
+				prepareInTx: (db: DatabaseSync, input: NodeRoomSingleCommitIssuanceInput) =>
+					implementation.prepareCoordinatorInTx(db, input),
+				applyInTx: (db: DatabaseSync, prepared: unknown) =>
+					implementation.applyCoordinatorInTx(
+						db,
+						prepared as ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]>
+					),
+				afterCommit: (prepared: unknown) =>
+					implementation.afterCoordinatorCommit(
+						prepared as ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]>
+					),
+				afterRollback: (
+					db: DatabaseSync | undefined,
+					scope: Readonly<{ readonly objectId: string; readonly author: string }>,
+					prepared: unknown
+				) =>
+					implementation.afterCoordinatorRollback(
+						db,
+						scope,
+						prepared as ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]> | undefined
+					),
+				bufferOutboxPublishedMark: (input: unknown) =>
+					implementation.bufferOutboxPublishedMark(input as DurableOutboxPublicationTransitionInput),
+				flushPendingPublishedMarks: () => implementation.flushPendingPublishedMarks(),
+				flushPendingPublishedMarksSync: () => implementation.flushPendingPublishedMarksSync(),
+				hasPendingPublishedMarks: () => implementation.hasPendingPublishedMarks(),
+				pauseIdlePublishedFlush: () => implementation.pauseIdlePublishedFlush(),
+				checkSettlementReplacementReserve: (
+					input: Parameters<NodeIssuanceImplementation["checkSettlementReplacementReserve"]>[0]
+				) => implementation.checkSettlementReplacementReserve(input),
+			});
+			registeredParticipant = participant;
+			implementation.bindCoordinatorParticipant(store, participant);
+			registerNodeRoomIssuanceParticipant(store, participant);
 		}
 		return store;
 	} catch (error) {
@@ -6826,6 +7767,7 @@ const roomIssuanceStores = new WeakMap<object, Readonly<{ roomFilename: string }
 export function createNodeRoomDurableIssuanceStore(
 	options: Readonly<{ filename: string }>
 ): DurableIssuanceStore & NodeNativeReadPort {
+	flushNodeRoomPublishedMarksSync(options.filename);
 	return createNodeDurableIssuanceStoreImplementation(
 		{ primaryFilename: options.filename, initialization: "reopen" },
 		undefined,

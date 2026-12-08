@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
+import type { ArchivePageReadMode } from "@ts-drp/compaction";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
 import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
@@ -22,6 +23,22 @@ import {
 	MAX_ARCHIVE_WIRE_REQUEST_BYTES,
 	MAX_ARCHIVE_WIRE_RESPONSE_BYTES,
 } from "./internal/archive-live-bridge.js";
+import {
+	AUTHOR_SV_V2_CAPABILITY_PREFIX,
+	AUTHOR_SV_V2_DELTA_PREFIX,
+	AUTHOR_SV_V2_MAX_BATCH_BYTES,
+	AUTHOR_SV_V2_MAX_FRAME_BYTES,
+	AUTHOR_SV_V2_PREFIX,
+	AUTHOR_SV_V2_VERSION,
+	type AuthorSequenceVector,
+	type AuthorSequenceVectorKind,
+	type AuthorSvDiffResult,
+	decodeAuthorSequenceVector,
+	decodeAuthorSvDeltaBatch,
+	DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
+	encodeAuthorSequenceVector,
+	encodeAuthorSvDeltaBatch,
+} from "./internal/author-sequence-vector.js";
 
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
@@ -107,6 +124,10 @@ const SELECTION_REQUEST_PREFIX = new TextEncoder().encode("ts-drp-room-settlemen
 const SELECTION_RESPONSE_PREFIX = new TextEncoder().encode("ts-drp-room-settlement-selection-response-v1\u0000");
 const ARCHIVE_REQUEST_DEADLINE_MS = 10_000;
 const MAX_ARCHIVE_CONTROL_TASKS = 16;
+const MAX_SV_V2_INFLIGHT_JOBS = 16;
+const MAX_SV_DELTA_UNPACK_INFLIGHT = 8;
+const MAX_SV_DELTA_QUEUED_ENVELOPES = 256;
+const MAX_SV_DELTA_QUEUED_BYTES = 512 * 1024;
 const SELECTION_DOMAIN = "ts-drp/settlement-source-selection/v1";
 const MAX_SELECTION_CONTROL_TASKS = 32;
 const MAX_SELECTION_CONTROL_BYTES = 16 * 1024 * 1024;
@@ -187,6 +208,21 @@ export interface NodeRoomRetainedSummaryProvider {
 	 * and decides an ask-back only once this holds (or after RETAINED_SETTLED_WAIT_BOUND_MS).
 	 */
 	settled?(): boolean;
+}
+
+/**
+ * Wave 2 Rank 8 (rows 493-498): purely advisory binary AuthorSequenceVector v2 sync provider.
+ * Every received delta vertex still re-enters normal authenticated v3 ingress and admission.
+ */
+export interface NodeRoomAuthorSequenceVectorProvider {
+	read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
+	diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+	/**
+	 * Optional paced ingress admission callback for unpacked SV v2 delta envelopes.
+	 * Resolves once the live plane's ingress job settles so multi-batch catch-up never
+	 * saturates the live plane's bounded 32-job input pool.
+	 */
+	admitEnvelope?(message: Message): Promise<void>;
 }
 
 export interface NodeRoomDeliveryGap {
@@ -307,6 +343,24 @@ interface RoomRegistration {
 	publisher(targetPeerId?: string, summary?: NodeRoomRetainedSummary): Promise<void>;
 	/** Track 51 (f): the room's summary provider, once bound. */
 	summary: NodeRoomRetainedSummaryProvider | undefined;
+	/** Wave 2 Rank 8: optional binary AuthorSequenceVector v2 provider, per-room SV v2 peer capabilities, and send jobs. */
+	svSync: NodeRoomAuthorSequenceVectorProvider | undefined;
+	readonly svV2Peers: Set<string>;
+	readonly svLastProgressKey: Map<string, string>;
+	readonly svControllers: Set<AbortController>;
+	readonly svJobs: Set<Promise<void>>;
+	readonly svInflightPeers: Set<string>;
+	readonly svPendingRequests: Map<string, Readonly<{ sv: AuthorSequenceVector; rawData: Uint8Array }>>;
+	svSettledWait: Promise<void> | undefined;
+	readonly svDeltaJobs: Set<Promise<void>>;
+	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
+	readonly svDeltaOverflowPeers: Map<string, AuthorSequenceVectorKind>;
+	readonly svDeltaOverflowRetries: Map<string, number>;
+	svDeltaOverflowSweep: boolean;
+	svDeltaOverflowSweepPending: boolean;
+	svDeltaOverflowSweepCursor: string | undefined;
+	svDeltaQueuedBytes: number;
+	svDeltaInflight: number;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
 	readonly askBacks: Set<string>;
 	readonly repair: DeliveryRepair;
@@ -351,6 +405,7 @@ export interface NodeRoomNetworkPort {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		options?: Readonly<{ signal?: AbortSignal }>
 	): Promise<ArchiveSegmentFetchResult>;
@@ -376,6 +431,8 @@ export interface NodeRoomNetworkPort {
 	setRetainedPublisher(publisher: (targetPeerId?: string, summary?: NodeRoomRetainedSummary) => Promise<void>): void;
 	/** Track 51 (f): the room's retained summary, sent with each retained-history request. */
 	setRetainedSummary?(provider: NodeRoomRetainedSummaryProvider): void;
+	/** Wave 2 Rank 8: opt-in negotiated binary AuthorSequenceVector v2 sync with windowed delta batches. */
+	setAuthorSequenceVectorSync?(provider: NodeRoomAuthorSequenceVectorProvider | undefined): void;
 	requestSettlementSourceAuthorization(
 		request: NodeRoomSettlementSourceRequest,
 		options?: Readonly<{ signal?: AbortSignal }>
@@ -415,11 +472,28 @@ export class NodeRoomNetworkAdapter {
 		let scoped = false;
 		try {
 			scoped =
-				typeof networkNode.subscribeToPeerDisconnects?.((peerId) => this.#summaryPeers.delete(peerId)) === "function";
+				typeof networkNode.subscribeToPeerDisconnects?.((peerId) => {
+					this.#summaryPeers.delete(peerId);
+					for (const registration of this.#byObjectId.values()) {
+						registration.svV2Peers.delete(peerId);
+						registration.svLastProgressKey.delete(peerId);
+						registration.svPendingRequests.delete(peerId);
+						registration.svDeltaOverflowRetries.delete(peerId);
+					}
+				}) === "function";
 		} catch {
 			scoped = false;
 		}
 		this.#summaryPeersScoped = scoped;
+	}
+
+	#svV2Capable(registration: RoomRegistration, peerId: string): boolean {
+		try {
+			if (this.#networkNode.peerAdvertisesProtocol?.(peerId, DRP_ROOM_HISTORY_SV_V2_PROTOCOL) === true) return true;
+		} catch {
+			// Unknown: not capable.
+		}
+		return registration.svV2Peers.has(peerId);
 	}
 
 	/**
@@ -570,6 +644,20 @@ export class NodeRoomNetworkAdapter {
 		registration.closed = true;
 		registration.controlPlaneObservationProvider = undefined;
 		registration.archiveHandler = undefined;
+		registration.svSync = undefined;
+		registration.svV2Peers.clear();
+		registration.svLastProgressKey.clear();
+		registration.svInflightPeers.clear();
+		registration.svPendingRequests.clear();
+		registration.svSettledWait = undefined;
+		registration.svDeltaQueue.length = 0;
+		registration.svDeltaOverflowPeers.clear();
+		registration.svDeltaOverflowRetries.clear();
+		registration.svDeltaOverflowSweep = false;
+		registration.svDeltaOverflowSweepPending = false;
+		registration.svDeltaOverflowSweepCursor = undefined;
+		registration.svDeltaQueuedBytes = 0;
+		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
@@ -600,6 +688,8 @@ export class NodeRoomNetworkAdapter {
 		void Promise.allSettled([
 			...registration.selectionJobs,
 			...registration.archiveJobs,
+			...registration.svJobs,
+			...registration.svDeltaJobs,
 			...registration.repair.jobs,
 		]).then(() => {
 			if (this.#byObjectId.get(objectId) === registration) this.#byObjectId.delete(objectId);
@@ -640,6 +730,23 @@ export class NodeRoomNetworkAdapter {
 			missingRequestTimer: undefined,
 			publisher: () => Promise.resolve(),
 			summary: undefined,
+			svSync: undefined,
+			svV2Peers: new Set(),
+			svLastProgressKey: new Map(),
+			svControllers: new Set(),
+			svJobs: new Set(),
+			svInflightPeers: new Set(),
+			svPendingRequests: new Map(),
+			svSettledWait: undefined,
+			svDeltaJobs: new Set(),
+			svDeltaQueue: [],
+			svDeltaOverflowPeers: new Map(),
+			svDeltaOverflowRetries: new Map(),
+			svDeltaOverflowSweep: false,
+			svDeltaOverflowSweepPending: false,
+			svDeltaOverflowSweepCursor: undefined,
+			svDeltaQueuedBytes: 0,
+			svDeltaInflight: 0,
 			askBacks: new Set(),
 			repair: {
 				probe: undefined,
@@ -692,6 +799,7 @@ export class NodeRoomNetworkAdapter {
 				registration.unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, () => {
 					void this.#request(registration);
 					this.#sendCapabilityAdvertisement(registration);
+					this.#sendSvV2CapabilityAdvertisement(registration);
 				});
 			}
 		} catch (error) {
@@ -724,6 +832,7 @@ export class NodeRoomNetworkAdapter {
 					archiveIndexSize: number;
 					leafIndex: number;
 					expectedSegmentDigest?: string;
+					readMode?: ArchivePageReadMode;
 				}>,
 				options: Readonly<{ signal?: AbortSignal }> = {}
 			): Promise<ArchiveSegmentFetchResult> =>
@@ -758,6 +867,13 @@ export class NodeRoomNetworkAdapter {
 			setRetainedSummary: (provider: NodeRoomRetainedSummaryProvider): void => {
 				if (registration.closed) throw new Error("room network is closed");
 				registration.summary = provider;
+			},
+			setAuthorSequenceVectorSync: (provider: NodeRoomAuthorSequenceVectorProvider | undefined): void => {
+				if (registration.closed) throw new Error("room network is closed");
+				registration.svSync = provider;
+				if (provider !== undefined) {
+					this.#sendSvV2CapabilityAdvertisement(registration);
+				}
 			},
 			requestSettlementSourceAuthorization: (
 				request: NodeRoomSettlementSourceRequest,
@@ -819,6 +935,18 @@ export class NodeRoomNetworkAdapter {
 		if (registration === undefined || registration.closed) return false;
 		if (startsWithBytes(message.data, CAPABILITY_ADVERT_PREFIX)) {
 			this.#handleCapabilityAdvertisement(registration, message);
+			return true;
+		}
+		if (startsWithBytes(message.data, AUTHOR_SV_V2_CAPABILITY_PREFIX)) {
+			this.#handleSvV2CapabilityAdvertisement(registration, message);
+			return true;
+		}
+		if (startsWithBytes(message.data, AUTHOR_SV_V2_DELTA_PREFIX)) {
+			this.#handleSvV2DeltaBatch(registration, message);
+			return true;
+		}
+		if (startsWithBytes(message.data, AUTHOR_SV_V2_PREFIX)) {
+			this.#handleSvV2Request(registration, message);
 			return true;
 		}
 		if (
@@ -1344,6 +1472,7 @@ export class NodeRoomNetworkAdapter {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		signal?: AbortSignal
 	): Promise<ArchiveSegmentFetchResult> {
@@ -1366,6 +1495,7 @@ export class NodeRoomNetworkAdapter {
 						...(request.expectedSegmentDigest === undefined
 							? {}
 							: { expectedSegmentDigest: request.expectedSegmentDigest }),
+						...(request.readMode === undefined ? {} : { readMode: request.readMode }),
 					}),
 				signal
 			);
@@ -1458,6 +1588,7 @@ export class NodeRoomNetworkAdapter {
 						...(decoded.expectedSegmentDigest === undefined
 							? {}
 							: { expectedSegmentDigest: decoded.expectedSegmentDigest }),
+						...(decoded.readMode === undefined ? {} : { readMode: decoded.readMode }),
 						signal: controller.signal,
 					});
 					wireBytes = encodeArchiveWireResponse({
@@ -1909,7 +2040,10 @@ export class NodeRoomNetworkAdapter {
 					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 				})
 				.catch(() => undefined)
-				.finally(() => registration.askBacks.delete(peerId));
+				.finally(() => {
+					registration.askBacks.delete(peerId);
+					this.#drainSvDeltaOverflowPeers(registration);
+				});
 		} catch {
 			// Advisory: the requester's next request asks again.
 		}
@@ -1924,7 +2058,741 @@ export class NodeRoomNetworkAdapter {
 	 * @param peerId - The peer it goes to.
 	 * @returns The request message.
 	 */
+	#sendSvV2CapabilityAdvertisement(registration: RoomRegistration, targetPeerId?: string): void {
+		if (registration.closed || registration.svSync === undefined || !this.#summaryPeersScoped) return;
+		const payload = concatBytes(AUTHOR_SV_V2_CAPABILITY_PREFIX, Uint8Array.of(AUTHOR_SV_V2_VERSION));
+		const message = Message.create({
+			data: payload,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		const peers =
+			targetPeerId !== undefined
+				? [targetPeerId]
+				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
+		for (const peer of peers) {
+			if (peer === this.#networkNode.peerId) continue;
+			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+		}
+	}
+
+	#authenticatedControlSender(
+		registration: RoomRegistration,
+		message: Message
+	): Readonly<{ sender: string; data: Uint8Array }> | undefined {
+		if (this.#networkNode.gossipTopicFor(message) !== undefined) return undefined;
+		const evidence = this.#networkNode.claimIngressEvidence?.(message);
+		if (evidence !== undefined) {
+			if (
+				evidence.transport.kind !== "authenticated-stream" ||
+				!isDirectMessageProtocol(evidence.transport.protocol) ||
+				evidence.transport.sender !== evidence.message.sender ||
+				evidence.message.type !== MessageType.MESSAGE_TYPE_CUSTOM ||
+				evidence.message.objectId !== registration.controlId
+			) {
+				return undefined;
+			}
+			return { sender: evidence.message.sender, data: evidence.message.data };
+		}
+		if (this.#networkNode.claimIngressEvidence !== undefined) return undefined;
+		if (!this.#connected(message.sender)) return undefined;
+		return { sender: message.sender, data: message.data };
+	}
+
+	#handleSvV2CapabilityAdvertisement(registration: RoomRegistration, message: Message): void {
+		if (registration.closed) return;
+		const auth = this.#authenticatedControlSender(registration, message);
+		if (auth === undefined) return;
+		if (
+			auth.data.byteLength !== AUTHOR_SV_V2_CAPABILITY_PREFIX.byteLength + 1 ||
+			auth.data[AUTHOR_SV_V2_CAPABILITY_PREFIX.byteLength] !== AUTHOR_SV_V2_VERSION
+		) {
+			return;
+		}
+		const alreadyKnown = registration.svV2Peers.has(auth.sender);
+		if (
+			this.#summaryPeersScoped &&
+			!alreadyKnown &&
+			registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+		) {
+			registration.svV2Peers.add(auth.sender);
+			if (registration.svSync !== undefined && auth.sender !== this.#networkNode.peerId) {
+				this.#sendSvV2CapabilityAdvertisement(registration, auth.sender);
+			}
+		}
+	}
+
+	#handleSvV2Request(registration: RoomRegistration, message: Message): void {
+		if (registration.closed) return;
+		const auth = this.#authenticatedControlSender(registration, message);
+		if (auth === undefined || auth.data.byteLength > AUTHOR_SV_V2_MAX_FRAME_BYTES) return;
+		const sv = decodeAuthorSequenceVector(auth.data);
+		if (sv === null) return;
+		if (this.#summaryPeersScoped && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
+			registration.svV2Peers.add(auth.sender);
+		}
+		const sender = auth.sender;
+		const rawData = auth.data;
+		if (retainedSettled(registration)) {
+			this.#dispatchSvV2Request(registration, sender, sv, rawData);
+			return;
+		}
+		// Bound & coalesce incoming SV requests BEFORE waiting for retained ingress to settle,
+		// sharing at most one per-room settle waiter instead of spawning an unbounded polling task per frame.
+		this.#enqueuePendingSvV2Request(registration, sender, sv, rawData);
+		if (registration.svSettledWait === undefined) {
+			const wait = settledRetained(registration)
+				.catch(() => undefined)
+				.finally(() => {
+					if (registration.svSettledWait === wait) registration.svSettledWait = undefined;
+					if (!registration.closed) this.#drainSvDeltaOverflowPeers(registration);
+				});
+			registration.svSettledWait = wait;
+		}
+	}
+
+	#enqueuePendingSvV2Request(
+		registration: RoomRegistration,
+		sender: string,
+		sv: AuthorSequenceVector,
+		rawData: Uint8Array
+	): void {
+		if (
+			registration.svPendingRequests.has(sender) ||
+			registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
+		) {
+			const prior = registration.svPendingRequests.get(sender);
+			const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
+			registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: new Uint8Array(rawData) });
+		} else {
+			// Both in-flight and per-peer pending queues are full: record a bounded sweep
+			// obligation so the missed peer is reconciled once job capacity opens.
+			this.#markSvOverflowSweep(registration);
+		}
+	}
+
+	#dispatchSvV2Request(
+		registration: RoomRegistration,
+		sender: string,
+		sv: AuthorSequenceVector,
+		rawData: Uint8Array
+	): void {
+		if (registration.closed) return;
+		const provider = registration.svSync;
+		const sendExactAskBackInJob = async (): Promise<void> => {
+			if (registration.closed || registration.askBacks.has(sender)) return;
+			registration.askBacks.add(sender);
+			try {
+				if (registration.closed) return;
+				const wireMessage = Message.create({
+					data: historyRequestData(undefined, "reply"),
+					objectId: registration.controlId,
+					sender: this.#networkNode.peerId,
+					type: MessageType.MESSAGE_TYPE_CUSTOM,
+				});
+				await this.#networkNode.sendMessage(sender, wireMessage, {
+					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+				});
+			} catch {
+				// Advisory: next sync cycle retries cleanly.
+			} finally {
+				registration.askBacks.delete(sender);
+			}
+		};
+		const triggerExactFallback = (alwaysAskBack = false): void => {
+			void registration.publisher(sender, undefined).catch(() => undefined);
+			if (sv.kind === "ask" || alwaysAskBack) {
+				this.#askBackExactFallback(registration, sender);
+			}
+		};
+		if (provider === undefined) {
+			// Responder does not have SV v2 bound: fall back bidirectionally to v1 exact sync.
+			triggerExactFallback();
+			return;
+		}
+		if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS || registration.svInflightPeers.has(sender)) {
+			// Coalesce overlapping requests from the same peer (preventing false zero-progress
+			// escalation while an earlier delta response is still in flight, and preserving any
+			// queued reciprocal "ask" obligation) and retain excess requests at capacity until
+			// an in-flight job slot opens.
+			this.#enqueuePendingSvV2Request(registration, sender, sv, rawData);
+			return;
+		}
+		const dispatchDiff = async (diff: AuthorSvDiffResult): Promise<void> => {
+			let diffReleased = false;
+			const releaseDiff = (): void => {
+				if (diffReleased) return;
+				diffReleased = true;
+				if (diff.mode === "delta") diff.release?.();
+			};
+			try {
+				if (registration.closed || (diff.mode === "delta" && diff.signal?.aborted)) return;
+				if (diff.mode === "fallback-exact") {
+					// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
+					// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
+					// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
+					registration.svLastProgressKey.delete(sender);
+					void registration.publisher(sender, undefined).catch(() => undefined);
+					if (sv.kind === "ask" || diff.reason === "equivocation-detected") {
+						await sendExactAskBackInJob();
+					}
+					return;
+				}
+				// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
+				// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
+				// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
+				// escalate automatically to bidirectional exact reconciliation.
+				if (diff.remoteAhead || diff.batches.length > 0) {
+					const localSv = readRoomAuthorSv(registration, "reply");
+					let localKey = "";
+					if (localSv !== undefined) {
+						try {
+							localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
+						} catch {
+							localKey = "";
+						}
+					}
+					const progressKey = `${bytesToHex(sha256(rawData))}:${localKey}`;
+					if (registration.svLastProgressKey.get(sender) === progressKey) {
+						registration.svLastProgressKey.delete(sender);
+						releaseDiff();
+						void registration.publisher(sender, undefined).catch(() => undefined);
+						await sendExactAskBackInJob();
+						return;
+					}
+					if (
+						registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS &&
+						!registration.svLastProgressKey.has(sender)
+					) {
+						const oldest = registration.svLastProgressKey.keys().next().value;
+						if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
+					}
+					registration.svLastProgressKey.set(sender, progressKey);
+				} else {
+					registration.svLastProgressKey.delete(sender);
+				}
+				const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
+				if (diff.batches.length > 0) {
+					// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
+					// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
+					const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
+					if (shouldReserveAskBack) registration.askBacks.add(sender);
+					let deltaSendFailed = false;
+					try {
+						for (const batch of diff.batches) {
+							if (registration.closed || diff.signal?.aborted) return;
+							const wireMessage = Message.create({
+								data: encodeAuthorSvDeltaBatch(batch),
+								objectId: registration.controlId,
+								sender: this.#networkNode.peerId,
+								type: MessageType.MESSAGE_TYPE_CUSTOM,
+							});
+							const sendController = new AbortController();
+							registration.svControllers.add(sendController);
+							try {
+								const deadline = AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS);
+								const signals: AbortSignal[] = [sendController.signal, deadline];
+								if (diff.signal !== undefined) signals.push(diff.signal);
+								await this.#networkNode.sendMessage(sender, wireMessage, {
+									signal: AbortSignal.any(signals),
+									acknowledged: true,
+								});
+							} catch {
+								deltaSendFailed = true;
+								break;
+							} finally {
+								registration.svControllers.delete(sendController);
+							}
+						}
+						// Capture epoch-retirement cancellation before `releaseDiff()` unregisters `diff.signal`.
+						const epochRetired = diff.signal?.aborted === true;
+						releaseDiff();
+						if (registration.closed || epochRetired) return;
+						if (deltaSendFailed) {
+							registration.svLastProgressKey.delete(sender);
+							// Preserve reverse/bidirectional reconciliation on transient delta send failure:
+							// - If we also owe a reverse ask-back, still send our SV with `kind = "ask"` so
+							//   the peer both pushes its missing vertices and sees our undelivered deltas;
+							//   if that send also fails transiently, fall back to bounded overflow retry.
+							// - Otherwise schedule a bounded `"ask"` overflow retry so undelivered deltas
+							//   reconcile once transport recovers.
+							if (shouldReserveAskBack) {
+								try {
+									await this.#sendAskBackSvNow(registration, sender, "ask", diff.signal);
+								} catch {
+									if (!registration.closed && !diff.signal?.aborted) {
+										this.#scheduleSvOverflowRetry(registration, sender, "ask");
+									}
+								}
+							} else {
+								this.#scheduleSvOverflowRetry(registration, sender, "ask");
+							}
+						} else if (shouldReserveAskBack) {
+							try {
+								await this.#sendAskBackSvNow(registration, sender, "reply", diff.signal);
+							} catch {
+								if (!registration.closed && !diff.signal?.aborted) {
+									this.#scheduleSvOverflowRetry(registration, sender, "reply");
+								}
+							}
+						}
+					} finally {
+						if (shouldReserveAskBack) registration.askBacks.delete(sender);
+					}
+				} else if (needsAskBack && !registration.askBacks.has(sender)) {
+					const epochRetired = diff.signal?.aborted === true;
+					releaseDiff();
+					if (registration.closed || epochRetired) return;
+					registration.askBacks.add(sender);
+					try {
+						await this.#sendAskBackSvNow(registration, sender, "reply", diff.signal);
+					} catch {
+						if (!registration.closed && !diff.signal?.aborted) {
+							this.#scheduleSvOverflowRetry(registration, sender, "reply");
+						}
+					} finally {
+						registration.askBacks.delete(sender);
+					}
+				}
+			} finally {
+				releaseDiff();
+			}
+		};
+		let diffOrPromise: AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+		try {
+			diffOrPromise = provider.diff(sv);
+		} catch {
+			triggerExactFallback();
+			return;
+		}
+		registration.svInflightPeers.add(sender);
+		const job = Promise.resolve(diffOrPromise)
+			.then(
+				(diff) => dispatchDiff(diff),
+				async () => {
+					if (registration.closed) return;
+					void registration.publisher(sender, undefined).catch(() => undefined);
+					if (sv.kind === "ask") await sendExactAskBackInJob();
+				}
+			)
+			.catch(() => undefined)
+			.finally(() => {
+				registration.svInflightPeers.delete(sender);
+				registration.svJobs.delete(job);
+				this.#drainSvDeltaOverflowPeers(registration);
+			});
+		registration.svJobs.add(job);
+	}
+
+	async #sendAskBackSvNow(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind = "reply",
+		signal?: AbortSignal
+	): Promise<void> {
+		if (registration.closed || signal?.aborted) return;
+		const vectorSv = readRoomAuthorSv(registration, kind);
+		let data: Uint8Array;
+		if (vectorSv === undefined) {
+			data = historyRequestData(undefined, kind);
+		} else {
+			try {
+				data = encodeAuthorSequenceVector(vectorSv);
+			} catch {
+				data = historyRequestData(undefined, kind);
+			}
+		}
+		const wireMessage = Message.create({
+			data,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		const sendController = new AbortController();
+		registration.svControllers.add(sendController);
+		try {
+			const signals: AbortSignal[] = [sendController.signal, AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS)];
+			if (signal !== undefined) signals.push(signal);
+			await this.#networkNode.sendMessage(peerId, wireMessage, {
+				signal: AbortSignal.any(signals),
+			});
+		} finally {
+			registration.svControllers.delete(sendController);
+		}
+	}
+
+	#askBackExactFallback(
+		registration: RoomRegistration,
+		peerId: string,
+		onSendResult?: (ok: boolean) => void,
+		kind: AuthorSequenceVectorKind = "reply"
+	): boolean {
+		try {
+			if (
+				registration.closed ||
+				registration.askBacks.has(peerId) ||
+				registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
+			)
+				return false;
+			if (kind === "ask") {
+				// Bidirectional exact fallback for overflowed "ask" sweeps: also push our retained
+				// history so a joining peer lacking our history reconciles immediately.
+				void registration.publisher(peerId, undefined).catch(() => undefined);
+			}
+			// Send a plain v1 exact HISTORY_REQUEST so the peer publishes all peer-only
+			// operations back without triggering an ask-back loop.
+			const wireMessage = Message.create({
+				data: historyRequestData(undefined, kind),
+				objectId: registration.controlId,
+				sender: this.#networkNode.peerId,
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			});
+			registration.askBacks.add(peerId);
+			let succeeded = false;
+			const job = Promise.resolve()
+				.then(async () => {
+					if (registration.closed) return;
+					await this.#networkNode.sendMessage(peerId, wireMessage, {
+						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+					});
+					succeeded = true;
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					registration.askBacks.delete(peerId);
+					registration.svJobs.delete(job);
+					if (!registration.closed) onSendResult?.(succeeded);
+					this.#drainSvDeltaOverflowPeers(registration);
+				});
+			registration.svJobs.add(job);
+			return true;
+		} catch {
+			// Advisory: next sync cycle retries cleanly.
+			return false;
+		}
+	}
+
+	#askBackSv(
+		registration: RoomRegistration,
+		peerId: string,
+		onSendResult?: (ok: boolean) => void,
+		kind: AuthorSequenceVectorKind = "reply"
+	): boolean {
+		if (
+			registration.closed ||
+			registration.svSync === undefined ||
+			registration.askBacks.has(peerId) ||
+			registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
+		)
+			return false;
+		if (!this.#svV2Capable(registration, peerId)) {
+			// Mixed-version room compatibility: v1-only peers cannot process SV v2 requests,
+			// so overflow sweeps and retries fall back to plain exact history requests.
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
+		}
+		const vectorSv = readRoomAuthorSv(registration, kind);
+		if (vectorSv === undefined) {
+			// Fall back to exact reconciliation when local SV is unavailable.
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
+		}
+		let encoded: Uint8Array;
+		try {
+			encoded = encodeAuthorSequenceVector(vectorSv);
+		} catch {
+			return this.#askBackExactFallback(registration, peerId, onSendResult, kind);
+		}
+		const wireMessage = Message.create({
+			data: encoded,
+			objectId: registration.controlId,
+			sender: this.#networkNode.peerId,
+			type: MessageType.MESSAGE_TYPE_CUSTOM,
+		});
+		registration.askBacks.add(peerId);
+		let succeeded = false;
+		const job = Promise.resolve()
+			.then(async () => {
+				if (registration.closed) return;
+				await this.#networkNode.sendMessage(peerId, wireMessage, {
+					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+				});
+				succeeded = true;
+			})
+			.catch(() => undefined)
+			.finally(() => {
+				registration.askBacks.delete(peerId);
+				registration.svJobs.delete(job);
+				if (!registration.closed) onSendResult?.(succeeded);
+				this.#drainSvDeltaOverflowPeers(registration);
+			});
+		registration.svJobs.add(job);
+		return true;
+	}
+
+	#queueSvOverflowPeer(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind
+	): void {
+		const existing = registration.svDeltaOverflowPeers.get(peerId);
+		if (existing !== undefined) {
+			if (existing !== "ask" && kind === "ask") {
+				registration.svDeltaOverflowPeers.set(peerId, "ask");
+			}
+			return;
+		}
+		if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
+			registration.svDeltaOverflowPeers.set(peerId, kind);
+		} else {
+			this.#markSvOverflowSweep(registration);
+		}
+	}
+
+	#markSvOverflowSweep(registration: RoomRegistration): void {
+		if (registration.svDeltaOverflowSweepCursor !== undefined) {
+			registration.svDeltaOverflowSweepPending = true;
+		}
+		registration.svDeltaOverflowSweep = true;
+	}
+
+	#scheduleSvOverflowRetry(
+		registration: RoomRegistration,
+		peerId: string,
+		kind: AuthorSequenceVectorKind = "reply"
+	): void {
+		if (registration.closed) return;
+		this.#requestMissing(registration);
+		const attempt = registration.svDeltaOverflowRetries.get(peerId) ?? 0;
+		if (
+			attempt >= 3 ||
+			!this.#connected(peerId) ||
+			(!registration.svDeltaOverflowRetries.has(peerId) &&
+				registration.svDeltaOverflowRetries.size >= MAX_SV_V2_INFLIGHT_JOBS)
+		) {
+			registration.svDeltaOverflowRetries.delete(peerId);
+			return;
+		}
+		registration.svDeltaOverflowRetries.set(peerId, attempt + 1);
+		const delayMs = MISSING_HISTORY_REQUEST_INTERVAL_MS * (1 << attempt);
+		const timer = setTimeout(() => {
+			registration.timers.delete(timer);
+			if (registration.closed) return;
+			this.#queueSvOverflowPeer(registration, peerId, kind);
+			this.#drainSvDeltaOverflowPeers(registration);
+		}, delayMs);
+		registration.timers.add(timer);
+	}
+
+	#drainSvDeltaOverflowPeers(registration: RoomRegistration): void {
+		if (registration.closed) return;
+		// First resume any queued incoming SV sync/overflow-repair requests once retained ingress
+		// is settled (or no waiter is active) and MAX_SV_V2_INFLIGHT_JOBS slots are available.
+		if (registration.svSettledWait === undefined) {
+			for (const [peerId, pending] of [...registration.svPendingRequests.entries()]) {
+				if (registration.closed || registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) break;
+				if (registration.svInflightPeers.has(peerId)) continue;
+				registration.svPendingRequests.delete(peerId);
+				if (!this.#connected(peerId)) continue;
+				this.#dispatchSvV2Request(registration, peerId, pending.sv, pending.rawData);
+			}
+		}
+		if (
+			registration.closed ||
+			registration.svDeltaQueue.length > 0 ||
+			registration.svDeltaInflight > 0 ||
+			(registration.svDeltaOverflowPeers.size === 0 && !registration.svDeltaOverflowSweep)
+		) {
+			return;
+		}
+		// Retain any peer whose repair ask-back could not be scheduled yet (due to an active
+		// ask-back or MAX_SV_V2_INFLIGHT_JOBS), and requeue with bounded backoff on transient
+		// send failure so overflow repair obligations are never silently dropped.
+		for (const [peerId, kind] of [...registration.svDeltaOverflowPeers.entries()]) {
+			if (registration.closed) break;
+			if (!this.#connected(peerId) || registration.svSync === undefined) {
+				registration.svDeltaOverflowPeers.delete(peerId);
+				registration.svDeltaOverflowRetries.delete(peerId);
+				this.#requestMissing(registration);
+			} else if (
+				this.#askBackSv(
+					registration,
+					peerId,
+					(ok) => {
+						if (ok) {
+							registration.svDeltaOverflowRetries.delete(peerId);
+						} else {
+							this.#scheduleSvOverflowRetry(registration, peerId, kind);
+						}
+					},
+					kind
+				)
+			) {
+				registration.svDeltaOverflowPeers.delete(peerId);
+			}
+		}
+		for (let pass = 0; pass < 2 && registration.svDeltaOverflowSweep && !registration.closed; pass++) {
+			registration.svDeltaOverflowSweep = false;
+			this.#requestMissing(registration);
+			if (registration.creatorPeerId === this.#networkNode.peerId && registration.svSync !== undefined) {
+				const cursor = registration.svDeltaOverflowSweepCursor;
+				const peers = this.#networkNode
+					.getAllPeers()
+					.filter((peerId) => peerId !== this.#networkNode.peerId && (cursor === undefined || peerId > cursor))
+					.sort();
+				let paused = false;
+				for (const peerId of peers) {
+					if (registration.closed) {
+						paused = true;
+						break;
+					}
+					// Use kind="ask" on overflow sweeps so joining peers that lacked Creator history
+					// respond with their "reply" vector and achieve full bidirectional reconciliation.
+					if (
+						this.#askBackSv(
+							registration,
+							peerId,
+							(ok) => {
+								if (ok) {
+									registration.svDeltaOverflowRetries.delete(peerId);
+								} else {
+									this.#scheduleSvOverflowRetry(registration, peerId, "ask");
+								}
+							},
+							"ask"
+						)
+					) {
+						registration.svDeltaOverflowSweepCursor = peerId;
+					} else {
+						// Stop at the first unscheduled peer so subsequent turns resume from here
+						// without re-serving earlier peers in the same sweep.
+						registration.svDeltaOverflowSweep = true;
+						paused = true;
+						break;
+					}
+				}
+				if (!paused) {
+					registration.svDeltaOverflowSweepCursor = undefined;
+					if (registration.svDeltaOverflowSweepPending) {
+						registration.svDeltaOverflowSweepPending = false;
+						registration.svDeltaOverflowSweep = true;
+					}
+				}
+			} else {
+				registration.svDeltaOverflowSweepCursor = undefined;
+				registration.svDeltaOverflowSweepPending = false;
+			}
+		}
+	}
+
+	#handleSvV2DeltaBatch(registration: RoomRegistration, message: Message): void {
+		if (registration.closed || registration.ingressId === undefined) return;
+		const auth = this.#authenticatedControlSender(registration, message);
+		if (auth === undefined || auth.data.byteLength > AUTHOR_SV_V2_MAX_BATCH_BYTES) return;
+		const batch = decodeAuthorSvDeltaBatch(auth.data);
+		if (batch === null) return;
+		if (this.#summaryPeersScoped && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
+			registration.svV2Peers.add(auth.sender);
+		}
+		// Purely advisory transport framing: every unpacked vertex runs full authenticated v3 ingress.
+		if (registration.svSync?.admitEnvelope === undefined) {
+			for (const envelope of batch.envelopes) {
+				if (registration.closed) return;
+				registration.ingress(
+					Message.create({
+						data: envelope.slice(),
+						objectId: registration.ingressId,
+						sender: auth.sender,
+						type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+					})
+				);
+			}
+			return;
+		}
+		let overflowed = false;
+		for (const envelope of batch.envelopes) {
+			if (registration.closed) return;
+			const bytes = envelope.byteLength;
+			if (
+				registration.svDeltaQueue.length >= MAX_SV_DELTA_QUEUED_ENVELOPES ||
+				registration.svDeltaQueuedBytes + bytes > MAX_SV_DELTA_QUEUED_BYTES
+			) {
+				overflowed = true;
+				break;
+			}
+			registration.svDeltaQueuedBytes += bytes;
+			registration.svDeltaQueue.push({
+				bytes,
+				message: Message.create({
+					data: envelope.slice(),
+					objectId: registration.ingressId,
+					sender: auth.sender,
+					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+				}),
+			});
+		}
+		if (overflowed) {
+			this.#queueSvOverflowPeer(registration, auth.sender, "reply");
+		}
+		this.#pumpSvDeltaQueue(registration);
+	}
+
+	#pumpSvDeltaQueue(registration: RoomRegistration): void {
+		while (
+			!registration.closed &&
+			registration.svDeltaInflight < MAX_SV_DELTA_UNPACK_INFLIGHT &&
+			registration.svDeltaQueue.length > 0
+		) {
+			const admit = registration.svSync?.admitEnvelope;
+			if (admit === undefined) {
+				const remaining = registration.svDeltaQueue.splice(0);
+				registration.svDeltaQueuedBytes = 0;
+				for (const item of remaining) {
+					if (registration.closed) return;
+					registration.ingress(item.message);
+				}
+				return;
+			}
+			const item = registration.svDeltaQueue.shift();
+			if (item === undefined) break;
+			registration.svDeltaQueuedBytes = Math.max(0, registration.svDeltaQueuedBytes - item.bytes);
+			registration.svDeltaInflight++;
+			let settled: Promise<void>;
+			try {
+				settled = Promise.resolve(admit(item.message));
+			} catch {
+				settled = Promise.resolve();
+			}
+			const job = settled
+				.catch(() => undefined)
+				.finally(() => {
+					registration.svDeltaJobs.delete(job);
+					registration.svDeltaInflight--;
+					if (!registration.closed) this.#pumpSvDeltaQueue(registration);
+				});
+			registration.svDeltaJobs.add(job);
+		}
+		// When overflowed envelopes were deferred under queue pressure, immediately request the
+		// remaining suffix via SV v2 reply (or missing-history repair) once the queue drains,
+		// retaining unscheduled peers until ask-back/job capacity opens.
+		this.#drainSvDeltaOverflowPeers(registration);
+	}
+
 	#historyRequest(registration: RoomRegistration, kind: "ask" | "reply", peerId: string): Message {
+		if (registration.svSync !== undefined && this.#svV2Capable(registration, peerId)) {
+			const sv = readRoomAuthorSv(registration, kind);
+			if (sv !== undefined) {
+				try {
+					return Message.create({
+						data: encodeAuthorSequenceVector(sv),
+						objectId: registration.controlId,
+						sender: this.#networkNode.peerId,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					});
+				} catch {
+					// Fall back to v1 summary/full request on any encoding error.
+				}
+			}
+		}
 		const summarized = kind === "reply" || this.#summaryCapable(peerId);
 		return Message.create({
 			data: historyRequestData(summarized ? roomSummary(registration) : undefined, kind),
@@ -2060,6 +2928,7 @@ async function settledRetained(registration: RoomRegistration): Promise<void> {
  * @returns Whether the room's summary includes every row it received.
  */
 function retainedSettled(registration: RoomRegistration): boolean {
+	if (registration.svDeltaQueue.length > 0 || registration.svDeltaInflight > 0) return false;
 	try {
 		return registration.summary?.settled?.() !== false;
 	} catch {
@@ -2070,6 +2939,17 @@ function retainedSettled(registration: RoomRegistration): boolean {
 function roomSummary(registration: RoomRegistration): NodeRoomRetainedSummary | undefined {
 	try {
 		return registration.summary?.read();
+	} catch {
+		return undefined;
+	}
+}
+
+function readRoomAuthorSv(
+	registration: RoomRegistration,
+	kind: AuthorSequenceVectorKind
+): AuthorSequenceVector | undefined {
+	try {
+		return registration.svSync?.read(kind);
 	} catch {
 		return undefined;
 	}

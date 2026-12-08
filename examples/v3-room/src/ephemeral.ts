@@ -114,6 +114,7 @@ function cloneChannelOptions(options: EphemeralChannelOptions): EphemeralChannel
 		...(options.receiveRateLimit === undefined
 			? {}
 			: { receiveRateLimit: Object.freeze({ ...options.receiveRateLimit }) }),
+		...(options.wireVersion === undefined ? {} : { wireVersion: options.wireVersion }),
 	});
 }
 

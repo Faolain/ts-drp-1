@@ -3,12 +3,17 @@ import "fake-indexeddb/auto";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	type ArchiveLimits,
+	buildArchiveSegmentV2,
 	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
+	createVerifiedArchiveContentPager,
 	deriveClosedEpochArchiveAppend,
 	EMPTY_MERKLE_ROOT,
 	type EpochVertex,
+	inspectArchiveSegmentChunkPlan,
 	produceClosedEpochArchive,
+	type UntrustedArchivePageFetchResult,
+	type UntrustedArchivePageSource,
 	verifyArchiveIndexEntry,
 } from "@ts-drp/compaction";
 import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
@@ -979,6 +984,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		let finalArchiveRoot = EMPTY_ROOT_HEX;
 
 		for (let epoch = 0; epoch < EPOCH_COUNT; epoch++) {
+			if (epoch > 0 && epoch % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
 			const epochAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			const closeSetRoot = hex(hashDomain("ts-drp/close-set/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			let dependency = epochAnchor;
@@ -1446,4 +1452,491 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 			expect(verifyArchiveIndexEntry(rawSeg.exactCanonicalEntryBytes, rawSeg.merkleProof, finalRoot)).toBe(true);
 		}
 	}, 60_000);
+
+	it("passes the 1,000,000-message v2 columnar (drp-columnar-v1) cold-join E2E gate with ~8-10x archive compression, ultra-compact content-only scrollback, and full Ed25519 audit parity", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "phase7a-1m-v2-columnar-"));
+		directories.add(directory);
+
+		const TOTAL_ARCHIVED_MESSAGES = 1_000_000;
+		const EPOCH_COUNT = 200;
+		const SEGMENTS_PER_EPOCH = 5;
+		const RECORDS_PER_SEGMENT = 1_000;
+		expect(EPOCH_COUNT * SEGMENTS_PER_EPOCH * RECORDS_PER_SEGMENT).toBe(TOTAL_ARCHIVED_MESSAGES);
+
+		const OBJECT_ID = "creator-1m:phase7a-chat-1m-v2-columnar";
+		const GENESIS_ANCHOR = "11".repeat(32);
+		const AUTHOR = "aa".repeat(32);
+		const keyPair = generateKeyPairSync("ed25519");
+		const fallbackSignature = new Uint8Array(sign(null, Buffer.from("phase7a-1m-v2-template-sig"), keyPair.privateKey));
+
+		const limits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: 1_048_576,
+			maxRecordsPerSegment: RECORDS_PER_SEGMENT,
+			chunkBytes: 524_288,
+			maxChunks: 8,
+			maxSegments: 32,
+		});
+		const capacity: ArchiveStorageCapacity = Object.freeze({
+			maxArtifactBytes: 1_048_576,
+			maxTotalEncodedBytes: 268_435_456, // 256 MiB ceiling (v1 required 663.6 MiB!)
+			maxArtifacts: 10_000,
+			maxAppendArtifacts: 128,
+			maxAppendEncodedBytes: 4_194_304,
+			maxControlBytes: 65_536,
+			maxReadPageEntries: 16,
+			maxReadPageBytes: 1_048_576,
+			maxReadHandles: 4,
+			maxQueuedCalls: 32,
+		});
+
+		const sqlitePath = join(directory, "archive-1m-v2.sqlite");
+		const store = createNodeArchiveStorage({
+			filename: sqlitePath,
+			initialization: "create",
+			objectId: OBJECT_ID,
+			pinnedGenesisAnchorDigest: GENESIS_ANCHOR,
+			capacity,
+		});
+		openArchives.add(store);
+
+		// First: prove byte-for-byte parity between buildArchiveSegmentV2 and produceClosedEpochArchive({ schemaVersion: 2 })!
+		{
+			const parityAnchorBytes = encodeCanonical({
+				kind: "drp-epoch-anchor",
+				protocolMajor: 3,
+				objectId: OBJECT_ID,
+				epoch: 0,
+				aclDigest: "11".repeat(32),
+				archiveIndexRoot: EMPTY_ROOT_HEX,
+				blueprintDigest: "22".repeat(32),
+				cryptoSuiteId: "ed25519-sha256-v3",
+				cutDigest: "33".repeat(32),
+				historyRoot: EMPTY_ROOT_HEX,
+				historySize: 0,
+				parametersDigest: "44".repeat(32),
+				previousAnchor: "55".repeat(32),
+				profileDigest: "66".repeat(32),
+				signerSetDigest: "77".repeat(32),
+				stateDigest: "88".repeat(32),
+			});
+			const parityAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", parityAnchorBytes));
+			const vertices = new Map<string, EpochVertex>([
+				[
+					parityAnchor,
+					{ kind: "drp-epoch-anchor", objectId: OBJECT_ID, epoch: 0, hash: parityAnchor, dependencies: [] },
+				],
+			]);
+			const sources: ClosedArchiveSourceRecord[] = [];
+			const orderedRecords = [];
+			let dep = parityAnchor;
+			for (let i = 0; i < 3; i++) {
+				const op = {
+					action: "message",
+					clientOperationId: `m${i}`,
+					displayTimeMs: 1_791_662_400_000 + i,
+					text: `archived chat message #${i} (epoch 0)`,
+				};
+				const preimage = vertexCanonicalBytes({
+					kind: "drp-vertex",
+					protocolMajor: 3,
+					objectId: OBJECT_ID,
+					epoch: 0,
+					anchor: parityAnchor,
+					author: AUTHOR,
+					authorSequence: i,
+					logicalTime: i + 1,
+					dependencies: [dep],
+					operation: op,
+				});
+				const d = digestReceivedVertexPreimage(preimage);
+				const vDigest = hex(d);
+				const sig = new Uint8Array(sign(null, d, keyPair.privateKey));
+				vertices.set(vDigest, {
+					kind: "drp-vertex",
+					objectId: OBJECT_ID,
+					epoch: 0,
+					anchor: parityAnchor,
+					dependencies: [dep],
+					hash: vDigest,
+					operation: op,
+				});
+				sources.push({ vertexDigest: vDigest, exactCanonicalPreimageBytes: preimage, detachedSignature: sig });
+				orderedRecords.push({
+					ordinal: i,
+					vertexDigest: vDigest,
+					exactCanonicalPreimageBytes: preimage,
+					detachedSignature: sig,
+				});
+				dep = vDigest;
+			}
+			const producedV2 = await produceClosedEpochArchive({
+				close: {
+					exactCanonicalEpochAnchorPreimageBytes: parityAnchorBytes,
+					vertices,
+					frontier: [dep],
+					authenticatedCanonicalPreimageByteLengths: new Map(
+						sources.map((s) => [s.vertexDigest, s.exactCanonicalPreimageBytes.byteLength])
+					),
+					maxEpochBytes: 65_536,
+					maxEpochVertices: 16,
+					previousHistorySnapshot: new CompactMerkleAccumulator().snapshot(),
+				},
+				sourceRecords: sources,
+				limits,
+				schemaVersion: 2,
+			});
+			const directV2 = buildArchiveSegmentV2({
+				objectId: OBJECT_ID,
+				epoch: 0,
+				records: orderedRecords,
+				limits,
+			});
+			expect(directV2.segmentDigest).toBe(producedV2.segments[0]?.segmentDigest);
+			const derivedAppend = await deriveClosedEpochArchiveAppend({
+				archive: producedV2,
+				expectedPreviousRoot: EMPTY_ROOT_HEX,
+				previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+				previousEndOrdinal: -1,
+				limits,
+			});
+			expect(derivedAppend.binding.targetArchiveIndexRoot).toBe(
+				hex(CompactMerkleAccumulator.fromSnapshot(derivedAppend.snapshot).root())
+			);
+		}
+
+		const GENUINELY_SIGNED_LEAVES = new Set([0, 500, 999]);
+		const buildStartedMs = performance.now();
+		const accumulator = new CompactMerkleAccumulator();
+		let globalOrdinal = 0;
+		let leafCounter = 0;
+		let finalArchiveRoot = EMPTY_ROOT_HEX;
+		let totalContentChunkBytes = 0;
+		let totalSignatureChunkBytes = 0;
+
+		for (let epoch = 0; epoch < EPOCH_COUNT; epoch++) {
+			if (epoch > 0 && epoch % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+			const epochAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
+			const closeSetRoot = hex(hashDomain("ts-drp/close-set/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
+			let dependency = epochAnchor;
+			let authorSequence = 0;
+			const epochSegments = [];
+			for (let s = 0; s < SEGMENTS_PER_EPOCH; s++) {
+				const currentLeaf = leafCounter++;
+				const signRecord = GENUINELY_SIGNED_LEAVES.has(currentLeaf)
+					? (d: Uint8Array) => new Uint8Array(sign(null, d, keyPair.privateKey))
+					: undefined;
+				const records = new Array<{
+					ordinal: number;
+					vertexDigest: string;
+					exactCanonicalPreimageBytes: Uint8Array;
+					detachedSignature: Uint8Array;
+				}>(RECORDS_PER_SEGMENT);
+				for (let i = 0; i < RECORDS_PER_SEGMENT; i++) {
+					const ordinal = globalOrdinal + i;
+					const seq = authorSequence + i;
+					const operation = {
+						action: "message",
+						clientOperationId: `m${ordinal}`,
+						displayTimeMs: 1_791_662_400_000 + ordinal,
+						text: `archived chat message #${ordinal} (epoch ${epoch})`,
+					};
+					const preimage = vertexCanonicalBytes({
+						kind: "drp-vertex",
+						protocolMajor: 3,
+						objectId: OBJECT_ID,
+						epoch,
+						anchor: epochAnchor,
+						author: AUTHOR,
+						authorSequence: seq,
+						logicalTime: seq + 1,
+						dependencies: [dependency],
+						operation,
+					});
+					const digestBytes = digestReceivedVertexPreimage(preimage);
+					const vertexDigest = hex(digestBytes);
+					const detachedSignature = signRecord !== undefined ? signRecord(digestBytes) : fallbackSignature;
+					records[i] = {
+						ordinal,
+						vertexDigest,
+						exactCanonicalPreimageBytes: preimage,
+						detachedSignature,
+					};
+					dependency = vertexDigest;
+				}
+				const seg = buildArchiveSegmentV2({
+					objectId: OBJECT_ID,
+					epoch,
+					records,
+					limits,
+				});
+				expect(seg.chunks).toHaveLength(2);
+				totalContentChunkBytes += seg.chunks[0]!.bytes.byteLength;
+				totalSignatureChunkBytes += seg.chunks[1]!.bytes.byteLength;
+
+				const segmentRef: ArchiveArtifactRef = {
+					kind: "segment",
+					digest: seg.segmentDigest,
+					byteLength: seg.exactCanonicalDescriptorBytes.byteLength,
+				};
+				const indexEntryRef: ArchiveArtifactRef = {
+					kind: "index-entry",
+					digest: blobDigestHex(seg.exactCanonicalIndexEntryBytes),
+					byteLength: seg.exactCanonicalIndexEntryBytes.byteLength,
+				};
+				const artifacts: Array<{ ref: ArchiveArtifactRef; bytes: Uint8Array }> = [
+					{ ref: segmentRef, bytes: seg.exactCanonicalDescriptorBytes },
+					{ ref: indexEntryRef, bytes: seg.exactCanonicalIndexEntryBytes },
+					...seg.chunks.map((ch) => ({
+						ref: {
+							kind: "chunk" as const,
+							digest: ch.digest,
+							byteLength: ch.bytes.byteLength,
+							startOrdinal: seg.startOrdinal,
+							chunkIndex: ch.index,
+						},
+						bytes: ch.bytes,
+					})),
+				];
+				epochSegments.push({
+					indexEntryBytes: seg.exactCanonicalIndexEntryBytes,
+					indexEntryRef,
+					artifacts,
+				});
+				globalOrdinal += RECORDS_PER_SEGMENT;
+				authorSequence += RECORDS_PER_SEGMENT;
+			}
+			finalArchiveRoot = await commitArchiveEpoch({
+				store,
+				objectId: OBJECT_ID,
+				pinnedGenesisAnchorDigest: GENESIS_ANCHOR,
+				sourceEpoch: epoch,
+				sourceAnchorDigest: epochAnchor,
+				sourceCloseSetRoot: closeSetRoot,
+				accumulator,
+				segments: epochSegments,
+			});
+		}
+		const buildMs = Math.round(performance.now() - buildStartedMs);
+
+		const storeStatus = await store.inspect();
+		expect(storeStatus.position.size).toBe(1_000);
+		expect(storeStatus.position.lastOrdinal).toBe(TOTAL_ARCHIVED_MESSAGES - 1);
+		expect(storeStatus.position.root).toBe(finalArchiveRoot);
+		const totalArchiveBytes = storeStatus.storedArtifactBytes;
+		const totalArchiveMiB = Number((totalArchiveBytes / (1024 * 1024)).toFixed(2));
+		// Target: ~67–85 MiB for 1,000,000 messages (8–10× smaller than 663.6 MiB v1!)
+		expect(totalArchiveMiB).toBeLessThan(90);
+
+		// 1) Content-Only Scrollback Fast Path: reads ONLY `contentChunk` (chunk 0) directly from
+		// SQLite ArchiveStorage — ZERO `signatureChunk` bytes are ever read from disk or transferred!
+		const storageProvider = createArchiveStorageSegmentProvider({
+			store,
+			objectId: OBJECT_ID,
+			readEpoch: () => EPOCH_COUNT,
+		});
+		let signatureChunksReadFromStore = 0;
+		const contentOnlySource: UntrustedArchivePageSource = {
+			async fetchLeafPage(req): Promise<UntrustedArchivePageFetchResult> {
+				const st = await store.inspect();
+				if (req.leafIndex >= req.archiveIndexSize) return { status: "uncommitted" };
+				if (st.position.root !== req.archiveIndexRoot || st.position.size !== req.archiveIndexSize) {
+					return { status: "unavailable", reason: "root mismatch" };
+				}
+				const reader = await store.acquireRead(st.position);
+				try {
+					const page = await reader.readIndexPage({
+						afterLeafIndex: req.leafIndex === 0 ? null : req.leafIndex - 1,
+						limit: 1,
+					});
+					const entry = page[0];
+					if (entry === undefined || entry.leafIndex !== req.leafIndex) {
+						return { status: "unavailable", reason: "missing index leaf" };
+					}
+					const decodedEntry = decodeCanonical(entry.exactCanonicalEntryBytes) as Record<string, unknown>;
+					const segmentDigest = String(decodedEntry.segmentDigest);
+					const descriptorRef = await reader.lookupArtifact(segmentDigest);
+					const exactCanonicalDescriptorBytes = await reader.readArtifact(descriptorRef);
+					const plan = inspectArchiveSegmentChunkPlan({
+						exactCanonicalDescriptorBytes,
+						expectedSegmentDigest: segmentDigest,
+						limits,
+					});
+					const wantDigests =
+						req.readMode === "content-only" && plan.schemaVersion === 2
+							? plan.contentChunkDigests
+							: [...plan.contentChunkDigests, ...plan.signatureChunkDigests];
+					const sigDigestSet = new Set(plan.signatureChunkDigests);
+					const selectedChunks = new Map<string, Uint8Array>();
+					let chunkBytes = 0;
+					for (const chunkDigest of wantDigests) {
+						if (sigDigestSet.has(chunkDigest)) signatureChunksReadFromStore++;
+						const chunkRef = await reader.lookupArtifact(chunkDigest);
+						const bytes = await reader.readArtifact(chunkRef);
+						selectedChunks.set(chunkDigest, bytes);
+						chunkBytes += bytes.byteLength;
+					}
+					await reader.check();
+					return {
+						status: "ok",
+						page: {
+							exactCanonicalEntryBytes: entry.exactCanonicalEntryBytes,
+							proof: {
+								leafIndex: entry.proof.leafIndex,
+								treeSize: entry.proof.treeSize,
+								auditPath: entry.proof.auditPath.map((node) => new Uint8Array(node)),
+							},
+							exactCanonicalDescriptorBytes,
+							chunks: selectedChunks,
+						},
+						transferredBytes:
+							entry.exactCanonicalEntryBytes.byteLength +
+							entry.proof.auditPath.length * 32 +
+							exactCanonicalDescriptorBytes.byteLength +
+							chunkBytes,
+					};
+				} finally {
+					await reader.release();
+				}
+			},
+		};
+
+		const scrollbackPager = createVerifiedArchiveContentPager<{ id: string; text: string }>({
+			objectId: OBJECT_ID,
+			maxCachePages: 2,
+			limits,
+			source: contentOnlySource,
+			extract: (rec) => {
+				const dec = decodeCanonical(rec.exactCanonicalPreimageBytes) as Record<string, unknown>;
+				const op = dec.operation as Record<string, unknown>;
+				return { key: `${String(dec.author)}/${String(op.clientOperationId)}`, value: { id: String(op.clientOperationId), text: String(op.text) } };
+			},
+		});
+		expect(
+			scrollbackPager.bootstrap({
+				objectId: OBJECT_ID,
+				epoch: EPOCH_COUNT,
+				archiveIndexRoot: finalArchiveRoot,
+				archiveIndexSize: 1_000,
+				lastArchivedOrdinal: 999_999,
+			}).ok
+		).toBe(true);
+		expect(scrollbackPager.inspect().transferredBytes).toBe(0);
+
+		scrollbackPager.applyOverlay({
+			kind: "edit",
+			key: `${AUTHOR}/m500000`,
+			value: { id: "m500000", text: "HOT-EDITED V2 #500000" },
+			version: 2,
+		});
+		scrollbackPager.applyOverlay({ kind: "tombstone", key: `${AUTHOR}/m500001`, version: 3 });
+
+		const scrollStartMs = performance.now();
+		const scRecent = await scrollbackPager.getPage(999);
+		const scMiddle = await scrollbackPager.getPage(500);
+		const scOldest = await scrollbackPager.getPage(0);
+		const scrollbackPagingLatencyMs = Number((performance.now() - scrollStartMs).toFixed(2));
+		expect(scRecent.ok && scMiddle.ok && scOldest.ok).toBe(true);
+		if (scMiddle.ok) {
+			expect(scMiddle.page.schemaVersion).toBe(2);
+			expect(scMiddle.items.find((it) => it.ordinal === 500_000)).toMatchObject({
+				status: "edited",
+				value: { text: "HOT-EDITED V2 #500000" },
+			});
+			expect(scMiddle.items.find((it) => it.ordinal === 500_001)).toMatchObject({ status: "tombstoned" });
+		}
+		const scrollbackStats = scrollbackPager.inspect();
+		const scrollback3PageKiB = Number((scrollbackStats.transferredBytes / 1024).toFixed(2));
+		const scrollbackBytesPerMsg = Number((scrollbackStats.transferredBytes / 3_000).toFixed(2));
+		// Target: ~21–75 KiB for 3,000 messages (< 25 B/msg, beating Automerge's 30 B/msg WITH 0 B bootstrap + Merkle!)
+		expect(scrollback3PageKiB).toBeLessThan(75);
+		expect(scrollbackBytesPerMsg).toBeLessThan(30);
+		expect(scrollbackStats.cachedPageCount).toBe(2);
+		expect(signatureChunksReadFromStore).toBe(0);
+
+		// 2) Full Cryptographic Audit over live NodeRoomNetworkAdapter + createChatArchiveHistoryClient (fetches BOTH chunks + verifies Ed25519!)
+		const linked = createLinkedRoomNetworkPair("creator-1m-v2-peer", "cold-joiner-1m-v2-peer");
+		const creatorPort = linked.adapterA.open(OBJECT_ID, "creator-1m-v2-peer", () => Promise.resolve(), () => undefined);
+		const joinerPort = linked.adapterB.open(OBJECT_ID, "creator-1m-v2-peer", () => Promise.resolve(), () => undefined);
+		creatorPort.setArchiveSegmentHandler?.(storageProvider);
+		const fullTransport: ArchiveSegmentTransport = {
+			getManifest: (req) =>
+				joinerPort.requestArchiveManifest?.("creator-1m-v2-peer", req.signal === undefined ? {} : { signal: req.signal }) ??
+				Promise.resolve(null),
+			getSegment: (req) =>
+				joinerPort.requestArchiveSegment?.(
+					"creator-1m-v2-peer",
+					{
+						archiveRootDigest: req.archiveRootDigest,
+						archiveIndexSize: req.archiveIndexSize,
+						leafIndex: req.leafIndex,
+					},
+					req.signal === undefined ? {} : { signal: req.signal }
+				) ?? Promise.resolve({ status: "unavailable" as const }),
+		};
+		const auditClient = createChatArchiveHistoryClient({
+			objectId: OBJECT_ID,
+			transport: fullTransport,
+			limits,
+			maxCachePages: 2,
+		});
+		expect(
+			auditClient.bootstrapFromPin({
+				objectId: OBJECT_ID,
+				epoch: EPOCH_COUNT,
+				archiveIndexRoot: finalArchiveRoot,
+				archiveIndexSize: 1_000,
+				lastArchivedOrdinal: 999_999,
+			}).ok
+		).toBe(true);
+		const fullStartMs = performance.now();
+		const auditRecent = await auditClient.loadPageForOrdinal(999_900, { hintLeafIndex: 999 });
+		const auditMiddle = await auditClient.loadPageForOrdinal(500_000, { hintLeafIndex: 500 });
+		const auditOldest = await auditClient.loadPageForOrdinal(100, { hintLeafIndex: 0 });
+		const fullAuditPagingLatencyMs = Number((performance.now() - fullStartMs).toFixed(2));
+		for (const [res, targetOrd] of [
+			[auditRecent, 999_900],
+			[auditMiddle, 500_000],
+			[auditOldest, 100],
+		] as const) {
+			expect(res.ok).toBe(true);
+			if (!res.ok) throw new Error(res.detail);
+			const targetRec = required(
+				res.page.records.find((r) => r.ordinal === targetOrd),
+				`v2 audit target record ${targetOrd}`
+			);
+			expect(
+				verify(
+					null,
+					digestReceivedVertexPreimage(targetRec.exactCanonicalPreimageBytes),
+					keyPair.publicKey,
+					targetRec.detachedSignature
+				)
+			).toBe(true);
+		}
+		const fullAuditStats = auditClient.inspect();
+		const fullAudit3PageKiB = Number((fullAuditStats.transferredBytes / 1024).toFixed(2));
+
+		console.info(
+			`[PHASE7A-1M-V2-COLUMNAR-GATE] ${JSON.stringify({
+				schemaVersion: 2,
+				totalMessages: TOTAL_ARCHIVED_MESSAGES,
+				epochs: EPOCH_COUNT,
+				segments: storeStatus.position.size,
+				totalArchiveBytes,
+				totalArchiveMiB,
+				bytesPerMsg: Number((totalArchiveBytes / TOTAL_ARCHIVED_MESSAGES).toFixed(2)),
+				totalContentChunkMiB: Number((totalContentChunkBytes / (1024 * 1024)).toFixed(2)),
+				totalSignatureChunkMiB: Number((totalSignatureChunkBytes / (1024 * 1024)).toFixed(2)),
+				bootstrapArchiveBytes: 0,
+				scrollback3PageBytes: scrollbackStats.transferredBytes,
+				scrollback3PageKiB,
+				scrollbackBytesPerMsg,
+				scrollbackPagingLatencyMs,
+				fullAudit3PageBytes: fullAuditStats.transferredBytes,
+				fullAudit3PageKiB,
+				fullAuditPagingLatencyMs,
+				buildMs,
+			})}`
+		);
+	}, 180_000);
 });

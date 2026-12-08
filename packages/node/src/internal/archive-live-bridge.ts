@@ -1,9 +1,12 @@
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	type ArchiveLimits,
+	type ArchivePageReadMode,
 	type ColdJoinArchivePin,
 	type InclusionProof,
+	inspectArchiveSegmentChunkPlan,
 	readArchiveSegment,
+	readArchiveSegmentContentOnly,
 	type UntrustedArchivePageFetchResult,
 	type UntrustedArchivePageSource,
 	verifyArchiveIndexEntry,
@@ -47,6 +50,7 @@ export interface ArchiveSegmentFetchRequest {
 	readonly archiveIndexSize: number;
 	readonly leafIndex: number;
 	readonly expectedSegmentDigest?: string | undefined;
+	readonly readMode?: ArchivePageReadMode | undefined;
 	readonly signal?: AbortSignal | undefined;
 }
 
@@ -91,6 +95,7 @@ export type ArchiveWireRequest =
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string | undefined;
+			readMode?: ArchivePageReadMode | undefined;
 	  }>;
 
 export type ArchiveWireResponse =
@@ -142,6 +147,18 @@ function isObjectId(value: unknown): value is string {
 function isRequestId(value: unknown): value is string {
 	return typeof value === "string" && REQUEST_ID.test(value);
 }
+
+function isArchivePageReadMode(value: unknown): value is ArchivePageReadMode {
+	return value === "full" || value === "content-only";
+}
+
+const DEFAULT_CONTENT_PLAN_LIMITS: ArchiveLimits = Object.freeze({
+	maxSegmentBytes: 64 * 1024 * 1024,
+	maxRecordsPerSegment: 1_000_000,
+	chunkBytes: 64 * 1024 * 1024,
+	maxChunks: 100_000,
+	maxSegments: 1_000_000,
+});
 
 function decodeExactCanonicalRecord(
 	bytes: Uint8Array,
@@ -213,6 +230,9 @@ export function encodeArchiveWireRequest(request: ArchiveWireRequest): Uint8Arra
 	if (!isRequestId(request.requestId) || !isObjectId(request.objectId)) {
 		throw new TypeError("archive wire request identity is invalid");
 	}
+	if (request.kind === "segment" && request.readMode !== undefined && !isArchivePageReadMode(request.readMode)) {
+		throw new TypeError("archive wire request readMode is invalid");
+	}
 	const payload =
 		request.kind === "manifest"
 			? {
@@ -230,6 +250,7 @@ export function encodeArchiveWireRequest(request: ArchiveWireRequest): Uint8Arra
 					...(request.expectedSegmentDigest === undefined
 						? {}
 						: { expectedSegmentDigest: request.expectedSegmentDigest }),
+					...(request.readMode === "content-only" ? { readMode: "content-only" } : {}),
 				};
 	return concatPrefix(ARCHIVE_WIRE_REQUEST_PREFIX, encodeCanonical(payload, WIRE_REQUEST_LIMITS));
 }
@@ -261,6 +282,8 @@ export function decodeArchiveWireRequest(body: Uint8Array): ArchiveWireRequest |
 			}
 			const expectedSegmentDigest = decoded.expectedSegmentDigest;
 			if (expectedSegmentDigest !== undefined && !isDigest(expectedSegmentDigest)) return null;
+			const readMode = decoded.readMode;
+			if (readMode !== undefined && !isArchivePageReadMode(readMode)) return null;
 			return Object.freeze({
 				kind: "segment" as const,
 				requestId: decoded.requestId,
@@ -269,6 +292,7 @@ export function decodeArchiveWireRequest(body: Uint8Array): ArchiveWireRequest |
 				archiveIndexSize: decoded.archiveIndexSize,
 				leafIndex: decoded.leafIndex,
 				...(expectedSegmentDigest === undefined ? {} : { expectedSegmentDigest }),
+				...(readMode === undefined ? {} : { readMode }),
 			});
 		}
 		return null;
@@ -434,6 +458,7 @@ export function createArchiveStorageSegmentProvider(
 		store: ArchiveStorage;
 		objectId: string;
 		readEpoch(): number;
+		limits?: ArchiveLimits | undefined;
 	}>
 ): ArchiveSegmentTransport {
 	if (!isObjectId(options.objectId)) throw new TypeError("archive storage provider objectId is invalid");
@@ -483,20 +508,34 @@ export function createArchiveStorageSegmentProvider(
 			}
 			const descriptorRef = await reader.lookupArtifact(segmentDigest);
 			const exactCanonicalDescriptorBytes = await reader.readArtifact(descriptorRef);
-			const descriptor = decodeExactCanonicalRecord(exactCanonicalDescriptorBytes, DESCRIPTOR_LIMITS);
-			if (!Array.isArray(descriptor.chunks) || descriptor.chunks.length === 0) {
-				return Object.freeze({ status: "unavailable", reason: "segment descriptor chunks are missing" });
-			}
 			const chunks = new Map<string, Uint8Array>();
 			let chunkTotalBytes = 0;
-			for (const chunkDescriptor of descriptor.chunks) {
-				if (!isPlainRecord(chunkDescriptor) || !isDigest(chunkDescriptor.digest)) {
-					return Object.freeze({ status: "unavailable", reason: "segment chunk descriptor is malformed" });
+			if (request.readMode === "content-only") {
+				const plan = inspectArchiveSegmentChunkPlan({
+					exactCanonicalDescriptorBytes,
+					expectedSegmentDigest: segmentDigest,
+					limits: options.limits ?? DEFAULT_CONTENT_PLAN_LIMITS,
+				});
+				for (const chunkDigest of plan.contentChunkDigests) {
+					const chunkRef = await reader.lookupArtifact(chunkDigest);
+					const chunkBytes = await reader.readArtifact(chunkRef);
+					chunks.set(chunkDigest, chunkBytes);
+					chunkTotalBytes += chunkBytes.byteLength;
 				}
-				const chunkRef = await reader.lookupArtifact(chunkDescriptor.digest);
-				const chunkBytes = await reader.readArtifact(chunkRef);
-				chunks.set(chunkDescriptor.digest, chunkBytes);
-				chunkTotalBytes += chunkBytes.byteLength;
+			} else {
+				const descriptor = decodeExactCanonicalRecord(exactCanonicalDescriptorBytes, DESCRIPTOR_LIMITS);
+				if (!Array.isArray(descriptor.chunks) || descriptor.chunks.length === 0) {
+					return Object.freeze({ status: "unavailable", reason: "segment descriptor chunks are missing" });
+				}
+				for (const chunkDescriptor of descriptor.chunks) {
+					if (!isPlainRecord(chunkDescriptor) || !isDigest(chunkDescriptor.digest)) {
+						return Object.freeze({ status: "unavailable", reason: "segment chunk descriptor is malformed" });
+					}
+					const chunkRef = await reader.lookupArtifact(chunkDescriptor.digest);
+					const chunkBytes = await reader.readArtifact(chunkRef);
+					chunks.set(chunkDescriptor.digest, chunkBytes);
+					chunkTotalBytes += chunkBytes.byteLength;
+				}
 			}
 			await reader.check();
 			const transferredBytes =
@@ -579,6 +618,7 @@ export function createVerifiedArchivePageSource(transport: ArchiveSegmentTranspo
 				archiveIndexRoot: string;
 				archiveIndexSize: number;
 				leafIndex: number;
+				readMode?: ArchivePageReadMode | undefined;
 			}>
 		): Promise<UntrustedArchivePageFetchResult> {
 			const response = await transport.getSegment({
@@ -586,6 +626,7 @@ export function createVerifiedArchivePageSource(transport: ArchiveSegmentTranspo
 				archiveRootDigest: input.archiveIndexRoot,
 				archiveIndexSize: input.archiveIndexSize,
 				leafIndex: input.leafIndex,
+				...(input.readMode === undefined ? {} : { readMode: input.readMode }),
 			});
 			if (response.status === "unavailable") {
 				return Object.freeze({
@@ -678,6 +719,7 @@ export function createHttpArchiveMirrorTransport(
 					size: String(request.archiveIndexSize),
 					leaf: String(request.leafIndex),
 					...(request.expectedSegmentDigest === undefined ? {} : { segmentDigest: request.expectedSegmentDigest }),
+					...(request.readMode === "content-only" ? { readMode: "content-only" } : {}),
 				});
 				const response = await fetchImpl(`${baseUrl}/archive/v1/segment?${params.toString()}`, {
 					method: "GET",
@@ -730,6 +772,19 @@ function verifyCandidateSegment(
 			(request.expectedSegmentDigest !== undefined && entry.segmentDigest !== request.expectedSegmentDigest)
 		) {
 			return false;
+		}
+		if (request.readMode === "content-only") {
+			const content = readArchiveSegmentContentOnly({
+				exactCanonicalDescriptorBytes: candidate.exactCanonicalDescriptorBytes,
+				expectedSegmentDigest: entry.segmentDigest,
+				chunks: candidate.chunks,
+				limits,
+			});
+			return (
+				content.records.length === entry.recordCount &&
+				content.records[0]?.ordinal === entry.startOrdinal &&
+				content.records[content.records.length - 1]?.ordinal === entry.endOrdinal
+			);
 		}
 		const records = readArchiveSegment({
 			exactCanonicalDescriptorBytes: candidate.exactCanonicalDescriptorBytes,

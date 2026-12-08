@@ -13,6 +13,7 @@ import {
 	type ArchiveLimits,
 	type ArchiveOverlayEntry,
 	type ArchiveOverlayMutation,
+	type ArchivePageReadMode,
 	type ArchiveRecord,
 	type ColdJoinArchivePin,
 	type ColdJoinPinErrorCode,
@@ -36,6 +37,11 @@ import {
 	type VerifiedArchivePageViewResult,
 	verifyColdJoinPin,
 } from "@ts-drp/compaction";
+import type {
+	AuthorSequenceVector,
+	AuthorSequenceVectorKind,
+	AuthorSvDiffResult,
+} from "./internal/author-sequence-vector.js";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import {
@@ -158,6 +164,8 @@ import {
 	recoverV3LiveReplica,
 	recoverV3PlaneSequenceBlockGap,
 	readV3PlaneArchiveIndexRoot,
+	readV3AuthorSequenceVector,
+	diffV3AuthorSequenceVector,
 	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
@@ -165,6 +173,7 @@ import {
 	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
+	routeV3RetainedIngressSettled,
 	v3PlaneAuthorSequenceBlocksEnabled,
 	v3PlaneIngressSettled,
 	speculateV3IngressVertex,
@@ -761,6 +770,7 @@ export interface V3RoomTransport {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		options?: Readonly<{ signal?: AbortSignal }>
 	): Promise<ArchiveSegmentFetchResult>;
@@ -797,6 +807,16 @@ export interface V3RoomTransport {
 			/** Decision row 264: no received row still waits in this room's ingress (its durable admission included). */
 			settled?(): boolean;
 		}>
+	): void;
+	/** Optional (Wave 2 Rank 8): negotiated binary AuthorSequenceVector v2 sync with windowed delta batches. */
+	setAuthorSequenceVectorSync?(
+		provider:
+			| Readonly<{
+					read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
+					diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+					admitEnvelope?(message: Message): Promise<void>;
+			  }>
+			| undefined
 	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
@@ -6718,13 +6738,41 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	bindV3IngressCopyRefusalObserver(admittedSink, () => {
 		ingressRefusedSinceLullRepair = true;
 	});
+	const readDurableIssuedLineage = async (
+		scope: Readonly<{ author: string; objectId: string }>
+	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
+		const lineage = await issuanceStore.readLineage(scope);
+		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+		if (sb === undefined) return lineage;
+		const sbState = await sb.inspectSequenceBlockState(scope);
+		return Object.freeze({
+			exhausted: lineage.exhausted,
+			next: sbState.issuedThrough,
+		});
+	};
+	// Base restore currency on durable evidence about the outstanding reservation rather than current
+	// host write-behind config: when the stored reservation is durably marked `strictOnly` (never
+	// permitted to publish before commit), compare against `issuedThrough`; otherwise compare against
+	// `lineage.next` so SB6/SB7 write-behind crashes can always re-adopt moves in [issuedThrough, next)
+	// even if write-behind is disabled on reopen.
+	const readRestoreCurrencyLineage = async (
+		scope: Readonly<{ author: string; objectId: string }>
+	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
+		const lineage = await issuanceStore.readLineage(scope);
+		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+		if (sb === undefined) return lineage;
+		const sbState = await sb.inspectSequenceBlockState(scope);
+		return sbState.strictOnly === true
+			? Object.freeze({ exhausted: lineage.exhausted, next: sbState.issuedThrough })
+			: lineage;
+	};
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).
 		// A room this open created (fresh lineage) has nothing signed elsewhere: it starts current.
 		if (creatorRestoreEligible && !freshLocalLineage && input.creatorMemberView !== undefined) {
 			const head = openedRoomHeadState?.pending?.next ?? openedRoomHeadState?.stable ?? genesisRoomHead;
-			const lineage = await issuanceStore.readLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
+			const lineage = await readRestoreCurrencyLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
 			creatorRestoreGate = startCreatorRestoreCurrencyGate({
 				view: input.creatorMemberView,
 				boundMs: input.creatorRestoreCurrencyBoundMs ?? V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS,
@@ -7032,6 +7080,30 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// includes every row this room received.
 			settled: () => closed || activeHandle === undefined || v3PlaneIngressSettled(activeHandle),
 		});
+		// Wave 2 Rank 8: bind negotiated binary AuthorSequenceVector v2 sync to the active live plane;
+		// falls back seamlessly to v1 summary / exact sync for v1 peers, permissionless rooms, or anchor mismatch.
+		openedTransport.setAuthorSequenceVectorSync?.({
+			read: (kind) => (closed || activeHandle === undefined ? undefined : readV3AuthorSequenceVector(activeHandle, kind)),
+			diff: (remoteSv) =>
+				closed || activeHandle === undefined
+					? Promise.resolve(
+							Object.freeze({
+								mode: "fallback-exact" as const,
+								reason: "anchor-mismatch" as const,
+								missingVertices: Object.freeze([] as const),
+								batches: Object.freeze([] as const),
+								remoteAhead: false,
+							})
+						)
+					: diffV3AuthorSequenceVector(activeHandle, remoteSv),
+			admitEnvelope: async (message) => {
+				if (closed || activeHandle === undefined) return;
+				localOwner?.assertCurrent();
+				const accepted = routeV3RetainedIngressSettled(activeHandle, message);
+				observeCreatorVertex(message);
+				await accepted;
+			},
+		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
 			const { vote: voteStore, evidence: evidenceStore } = await ownCreatorSigningStores();
@@ -7045,6 +7117,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					store: archive.store,
 					objectId: input.objectId,
 					readEpoch: () => currentEpoch(),
+					limits: archive.limits,
 				});
 				openedTransport.setArchiveSegmentHandler?.(localArchiveProvider);
 			}
@@ -7296,7 +7369,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 		const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 		if (admitted === undefined) return;
-		const lineage = await issuanceStore.readLineage(settlementScope);
+		const lineage = await readRestoreCurrencyLineage(settlementScope);
 		if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 			localIssueRefusal = new V3RoomNotYetCurrent(
 				"behind-frontier",
@@ -7423,7 +7496,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @returns The hex canonical bytes of each own row's operation.
 	 */
 	const ownOperationsFrom = async (from: number): Promise<Set<string>> => {
-		const lineage = await issuanceStore.readLineage(settlementScope);
+		const lineage = await readDurableIssuedLineage(settlementScope);
 		const own = new Set<string>();
 		for (let sequence = Math.max(0, from); sequence < lineage.next; sequence++) {
 			const commit = await issuanceStore.readIssued(settlementScope, sequence);
@@ -8364,6 +8437,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @param candidates - The moves to judge.
 	 * @returns The lineage head read, and each candidate's superseding move, in order.
 	 */
+	const readDurableIssuedHead = async (): Promise<number> => (await readDurableIssuedLineage(settlementScope)).next;
 	const newerOwnMovesOf = async (
 		owner: keyof typeof supersessionFloors,
 		plan: RoomSettlementPlan | null,
@@ -8371,7 +8445,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): Promise<Readonly<{ head: number; newer: readonly (HandBackSupersededBy | undefined)[] }>> => {
 		const from = candidates.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...candidates.map(({ origin }) => origin)) + 1;
 		setSupersessionFloor(owner, from);
-		const head = (await issuanceStore.readLineage(settlementScope)).next;
+		const head = await readDurableIssuedHead();
 		if (candidates.length === 0) return Object.freeze({ head, newer: Object.freeze([]) });
 		for (let sequence = from; sequence < head; sequence++) {
 			if (rowIdentities.has(sequence)) continue;
@@ -8432,8 +8506,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			handBackSupersession = Object.freeze({ revision, head: -1, superseded: new Map() });
 			return;
 		}
-		const head = (await issuanceStore.readLineage(settlementScope)).next;
-		// Plan revisions and the lineage head only grow: a refresh never replaces a newer one.
+		const head = await readDurableIssuedHead();
+		// Plan revisions and the durable issued head only grow: a refresh never replaces a newer one.
 		if (
 			handBackSupersession !== undefined &&
 			(handBackSupersession.revision > revision ||
@@ -9452,7 +9526,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
 		const prior = await issuanceStore.readSettlementPlan(settlementScope);
 		const lineage = await issuanceStore.readLineage(settlementScope);
-		if (prior === null || lineage.exhausted || !Number.isSafeInteger(lineage.next))
+		const issuedHead = await readDurableIssuedHead();
+		if (
+			prior === null ||
+			lineage.exhausted ||
+			!Number.isSafeInteger(lineage.next) ||
+			!Number.isSafeInteger(issuedHead) ||
+			issuedHead < 0
+		)
 			throw new TypeError("v3 room settlement issue custody is unavailable");
 		let signed = false;
 		const localInput = {
@@ -9503,10 +9584,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			const unchangedPlan = await issuanceStore.readSettlementPlan(settlementScope);
 			const unchangedLineage = await issuanceStore.readLineage(settlementScope);
+			const unchangedIssuedHead = await readDurableIssuedHead();
 			if (
 				unchangedPlan === null ||
 				!canonicalValuesEqual(unchangedPlan, prior) ||
-				unchangedLineage.next !== lineage.next
+				unchangedLineage.next !== lineage.next ||
+				unchangedIssuedHead !== issuedHead
 			)
 				break;
 			issued = await attemptIssue();
@@ -9533,7 +9616,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return SETTLEMENT_REPLAY_SETTLED;
 			}
 			const observed = await issuanceStore.readSettlementPlan(settlementScope);
-			const linked = readSettlementEffect(prior, observed, lineage.next, effect, source?.sourceObjectId);
+			const linked = readSettlementEffect(prior, observed, issuedHead, effect, source?.sourceObjectId);
 			const unchanged = observed !== null && canonicalValuesEqual(observed, prior);
 			if (!mayRecover || (!linked && !(signed && unchanged))) {
 				throw new TypeError(
@@ -12548,7 +12631,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return "other-epoch";
 			const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 			if (admitted !== undefined) {
-				const lineage = await issuanceStore.readLineage(settlementScope);
+				const lineage = await readRestoreCurrencyLineage(settlementScope);
 				if (localIssueCurrent) return "current";
 				if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 					localIssueRefusal = new V3RoomNotYetCurrent(
@@ -12662,6 +12745,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 											...(req.expectedSegmentDigest === undefined
 												? {}
 												: { expectedSegmentDigest: req.expectedSegmentDigest }),
+											...(req.readMode === undefined ? {} : { readMode: req.readMode }),
 										},
 										req.signal === undefined ? {} : { signal: req.signal }
 									);

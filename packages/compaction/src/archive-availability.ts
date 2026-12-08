@@ -22,6 +22,234 @@ export const ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN = "ts-drp/archive-availability-
 /** Profile-agnostic receipt format identifier (works identically across all settlement profiles). */
 export const ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID = "archive-availability-receipt-v1" as const;
 
+/** Wire format version for compact Phase 7b RLE availability bitmaps in `probeManifest`. */
+export const RLE_AVAILABILITY_BITMAP_VERSION = 1 as const;
+
+/** Hard DoS cap on total segments decoded by `decodeRleAvailabilityBitmap`. */
+export const MAX_RLE_AVAILABILITY_SEGMENTS = 1_000_000;
+
+/** Hard DoS cap on encoded byte length of an RLE availability bitmap frame. */
+export const MAX_RLE_AVAILABILITY_BITMAP_BYTES = 65_536;
+
+const RLE_FLAG_INITIAL_PRESENT = 0x10;
+const RLE_RESERVED_MASK = 0xe0;
+
+/**
+ * Decoded, DoS-bounded Phase 7b RLE availability bitmap.
+ * Represents the exact same available segment set as `availableLeafIndices` in O(runs) memory.
+ */
+export interface DecodedRleAvailabilityBitmap {
+	readonly version: typeof RLE_AVAILABILITY_BITMAP_VERSION;
+	readonly totalSegments: number;
+	/** Strictly sorted, disjoint, non-adjacent half-open ranges `[start, end)` of available leaves. */
+	readonly presentRanges: readonly Readonly<{ start: number; end: number }>[];
+	readonly availableCount: number;
+	has(leafIndex: number): boolean;
+	toLeafIndices(): readonly number[];
+}
+
+function pushRleVarUint(out: number[], value: number): void {
+	let remaining = value;
+	while (remaining >= 0x80) {
+		out.push((remaining % 0x80) | 0x80);
+		remaining = Math.floor(remaining / 128);
+	}
+	out.push(remaining);
+}
+
+function readRleVarUint(bytes: Uint8Array, startOffset: number): Readonly<{ value: number; nextOffset: number }> | null {
+	let offset = startOffset;
+	let value = 0;
+	let multiplier = 1;
+	for (let byteIndex = 0; byteIndex < 8; byteIndex++) {
+		if (offset >= bytes.byteLength) return null;
+		const byte = bytes[offset++] as number;
+		const lowBits = byte & 0x7f;
+		const hasMore = (byte & 0x80) !== 0;
+		if (byteIndex === 7 && (hasMore || lowBits > 0x0f)) return null;
+		if (!hasMore && byteIndex > 0 && lowBits === 0) return null;
+		value += lowBits * multiplier;
+		if (!hasMore) return { value, nextOffset: offset };
+		multiplier *= 128;
+	}
+	return null;
+}
+
+/**
+ * Encodes a mirror's available archive leaf indices into a compact canonical RLE availability bitmap.
+ * For 10,000 contiguous segments, encodes in 5 bytes (vs ~40 KiB raw index arrays / digests).
+ * @param totalSegments - Total segment count (`archiveIndexSize`) in `[0, MAX_RLE_AVAILABILITY_SEGMENTS]`.
+ * @param availableLeafIndices - Available leaf indices, each in `[0, totalSegments)`.
+ * @returns Compact canonical RLE-encoded availability bitmap bytes.
+ */
+export function encodeRleAvailabilityBitmap(
+	totalSegments: number,
+	availableLeafIndices: Iterable<number>
+): Uint8Array {
+	if (!isSafeInt(totalSegments, 0) || totalSegments > MAX_RLE_AVAILABILITY_SEGMENTS) {
+		throw new RangeError(`totalSegments must be a safe integer in 0..${MAX_RLE_AVAILABILITY_SEGMENTS}`);
+	}
+	if (totalSegments === 0) {
+		for (const leaf of availableLeafIndices) {
+			throw new RangeError(`leaf index ${String(leaf)} is out of bounds for empty archive`);
+		}
+		return Uint8Array.of(RLE_AVAILABILITY_BITMAP_VERSION, 0);
+	}
+
+	const bitset = new Uint8Array(Math.ceil(totalSegments / 8));
+	for (const leaf of availableLeafIndices) {
+		if (!isSafeInt(leaf, 0) || leaf >= totalSegments) {
+			throw new RangeError(`leaf index ${String(leaf)} out of range 0..${totalSegments - 1}`);
+		}
+		bitset[leaf >>> 3] = (bitset[leaf >>> 3] as number) | (1 << (leaf & 7));
+	}
+
+	const firstBit = ((bitset[0] as number) & 1) !== 0;
+	const out: number[] = [RLE_AVAILABILITY_BITMAP_VERSION | (firstBit ? RLE_FLAG_INITIAL_PRESENT : 0)];
+	pushRleVarUint(out, totalSegments);
+
+	let currentBit = firstBit;
+	let runLength = 0;
+	for (let leaf = 0; leaf < totalSegments; leaf++) {
+		const bit = (((bitset[leaf >>> 3] as number) >>> (leaf & 7)) & 1) !== 0;
+		if (bit === currentBit) {
+			runLength++;
+		} else {
+			pushRleVarUint(out, runLength);
+			currentBit = bit;
+			runLength = 1;
+		}
+	}
+	if (runLength > 0) {
+		pushRleVarUint(out, runLength);
+	}
+	if (out.length > MAX_RLE_AVAILABILITY_BITMAP_BYTES) {
+		throw new RangeError(
+			`encoded RLE availability bitmap (${out.length} bytes) exceeds ${MAX_RLE_AVAILABILITY_BITMAP_BYTES} byte cap`
+		);
+	}
+	return Uint8Array.from(out);
+}
+
+/**
+ * Strictly decodes a Phase 7b RLE availability bitmap with hard DoS caps (`maxSegments`, `maxBytes`).
+ * Rejects malformed headers, reserved bits, non-minimal varints, zero-length runs, truncated buffers,
+ * trailing garbage, and any expansion beyond `maxSegments`.
+ * @param bytes - Encoded RLE availability bitmap bytes.
+ * @param options - Optional strict `maxSegments` and `maxBytes` decode caps.
+ * @returns Frozen decoded availability bitmap view.
+ */
+export function decodeRleAvailabilityBitmap(
+	bytes: Uint8Array,
+	options?: Readonly<{ maxSegments?: number | undefined; maxBytes?: number | undefined }>
+): DecodedRleAvailabilityBitmap {
+	const maxBytes = options?.maxBytes ?? MAX_RLE_AVAILABILITY_BITMAP_BYTES;
+	if (!isSafeInt(maxBytes, 2) || maxBytes > MAX_RLE_AVAILABILITY_BITMAP_BYTES) {
+		throw new RangeError(`maxBytes must be within 2..${MAX_RLE_AVAILABILITY_BITMAP_BYTES}`);
+	}
+	const maxSegments = options?.maxSegments ?? MAX_RLE_AVAILABILITY_SEGMENTS;
+	if (!isSafeInt(maxSegments, 0) || maxSegments > MAX_RLE_AVAILABILITY_SEGMENTS) {
+		throw new RangeError(`maxSegments must be within 0..${MAX_RLE_AVAILABILITY_SEGMENTS}`);
+	}
+
+	const copied = copyExactByteCarrier(bytes, "RLE availability bitmap", { maxBytes });
+	if (copied.byteLength < 2) {
+		throw new TypeError("RLE availability bitmap is truncated");
+	}
+	const header = copied[0] as number;
+	if ((header & 0x0f) !== RLE_AVAILABILITY_BITMAP_VERSION || (header & RLE_RESERVED_MASK) !== 0) {
+		throw new TypeError("RLE availability bitmap header is invalid");
+	}
+	const initialBit = (header & RLE_FLAG_INITIAL_PRESENT) !== 0;
+
+	const totalRes = readRleVarUint(copied, 1);
+	if (totalRes === null) {
+		throw new TypeError("RLE availability bitmap totalSegments is malformed");
+	}
+	const totalSegments = totalRes.value;
+	if (totalSegments > maxSegments) {
+		throw new RangeError(
+			`RLE availability bitmap totalSegments (${totalSegments}) exceeds maxSegments cap (${maxSegments})`
+		);
+	}
+
+	let offset = totalRes.nextOffset;
+	if (totalSegments === 0) {
+		if (initialBit || offset !== copied.byteLength) {
+			throw new TypeError("empty RLE availability bitmap must have initialBit=0 and no runs");
+		}
+		return Object.freeze({
+			version: RLE_AVAILABILITY_BITMAP_VERSION,
+			totalSegments: 0,
+			presentRanges: Object.freeze([]),
+			availableCount: 0,
+			has: () => false,
+			toLeafIndices: () => Object.freeze([]),
+		});
+	}
+
+	const presentRanges: Array<Readonly<{ start: number; end: number }>> = [];
+	let accumulated = 0;
+	let availableCount = 0;
+	let currentBit = initialBit;
+
+	while (offset < copied.byteLength) {
+		const runRes = readRleVarUint(copied, offset);
+		if (runRes === null || runRes.value < 1) {
+			throw new TypeError("RLE availability bitmap contains malformed or zero-length run");
+		}
+		offset = runRes.nextOffset;
+		if (runRes.value > totalSegments - accumulated) {
+			throw new RangeError("RLE availability bitmap run sum exceeds declared totalSegments");
+		}
+		const nextAccumulated = accumulated + runRes.value;
+		if (currentBit) {
+			presentRanges.push(Object.freeze({ start: accumulated, end: nextAccumulated }));
+			availableCount += runRes.value;
+		}
+		accumulated = nextAccumulated;
+		currentBit = !currentBit;
+	}
+
+	if (accumulated !== totalSegments) {
+		throw new TypeError("RLE availability bitmap run sum does not match totalSegments");
+	}
+
+	const frozenRanges = Object.freeze(presentRanges);
+	const has = (leafIndex: number): boolean => {
+		if (!isSafeInt(leafIndex, 0) || leafIndex >= totalSegments) return false;
+		let lo = 0;
+		let hi = frozenRanges.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const range = frozenRanges[mid] as Readonly<{ start: number; end: number }>;
+			if (leafIndex < range.start) hi = mid - 1;
+			else if (leafIndex >= range.end) lo = mid + 1;
+			else return true;
+		}
+		return false;
+	};
+	const toLeafIndices = (): readonly number[] => {
+		const indices = new Array<number>(availableCount);
+		let pos = 0;
+		for (const range of frozenRanges) {
+			for (let leaf = range.start; leaf < range.end; leaf++) {
+				indices[pos++] = leaf;
+			}
+		}
+		return Object.freeze(indices);
+	};
+
+	return Object.freeze({
+		version: RLE_AVAILABILITY_BITMAP_VERSION,
+		totalSegments,
+		presentRanges: frozenRanges,
+		availableCount,
+		has,
+		toLeafIndices,
+	});
+}
+
 /** Settlement profiles supported uniformly by 7b-r availability receipts. */
 export type ArchiveSettlementProfile =
 	| "creator-trusted-settlement-v1"
@@ -648,7 +876,10 @@ export interface ArchiveMirrorLocalStore {
 }
 
 export interface ArchiveMirrorProbeResponse {
-	readonly availableLeafIndices: readonly number[];
+	/** Backwards-compatible v1 explicit available leaf list (optional when `availabilityBitmapRle` is supplied). */
+	readonly availableLeafIndices?: readonly number[] | undefined;
+	/** Compact Phase 7b v2 RLE-encoded availability bitmap (decodes to exact leaf set with strict DoS bounds). */
+	readonly availabilityBitmapRle?: Uint8Array | undefined;
 	readonly receipt?: SignedArchiveAvailabilityReceipt | undefined;
 }
 
@@ -928,7 +1159,7 @@ export class ArchiveMirrorRepairController {
 					if (check.receipt.payload.mirrorPeerId === mirror.mirrorPeerId) {
 						verifiedReceipts.push(check.receipt);
 						healthyMirrorIds.push(mirror.mirrorPeerId);
-						for (const leaf of probe.availableLeafIndices) {
+						const recordLeafCoverage = (leaf: number): void => {
 							if (isSafeInt(leaf, 0) && leaf < input.archiveIndexSize) {
 								let set = leafMirrorCoverage.get(leaf);
 								if (set === undefined) {
@@ -936,6 +1167,24 @@ export class ArchiveMirrorRepairController {
 									leafMirrorCoverage.set(leaf, set);
 								}
 								set.add(mirror.mirrorPeerId);
+							}
+						};
+						if (probe.availabilityBitmapRle !== undefined) {
+							try {
+								const decoded = decodeRleAvailabilityBitmap(probe.availabilityBitmapRle, {
+									maxSegments: input.archiveIndexSize,
+								});
+								for (const range of decoded.presentRanges) {
+									for (let leaf = range.start; leaf < range.end; leaf++) {
+										recordLeafCoverage(leaf);
+									}
+								}
+							} catch {
+								// Fail closed on malformed or DoS-oversized RLE availability bitmap: credit 0 leaves.
+							}
+						} else if (Array.isArray(probe.availableLeafIndices)) {
+							for (const leaf of probe.availableLeafIndices) {
+								recordLeafCoverage(leaf);
 							}
 						}
 					} else {
