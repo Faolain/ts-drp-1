@@ -80,7 +80,7 @@ function blockValue(value, operation) {
 		y: normalizeZero(value.y),
 	});
 }
-function outcomeEntries(value) {
+function outcomeEntries(value, allowHex) {
 	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return void 0;
 	const proof = value.proof;
 	if (
@@ -103,13 +103,13 @@ function outcomeEntries(value) {
 	const intentHex =
 		intentBytes !== void 0
 			? bytesToHex(intentBytes)
-			: isEvenHex(proof.exactCanonicalIntentBytes)
+			: allowHex && isEvenHex(proof.exactCanonicalIntentBytes)
 				? proof.exactCanonicalIntentBytes
 				: void 0;
 	const payloadHex =
 		payloadBytes !== void 0
 			? bytesToHex(payloadBytes)
-			: isEvenHex(proof.exactCanonicalPayloadBytes)
+			: allowHex && isEvenHex(proof.exactCanonicalPayloadBytes)
 				? proof.exactCanonicalPayloadBytes
 				: void 0;
 	if (intentHex === void 0 || payloadHex === void 0) return void 0;
@@ -131,7 +131,7 @@ function outcomeEntries(value) {
 		const sigHex =
 			sigBytes !== void 0
 				? bytesToHex(sigBytes)
-				: isEvenHex(approval.signature, 128)
+				: allowHex && isEvenHex(approval.signature, 128)
 					? approval.signature
 					: void 0;
 		if (sigHex === void 0) return void 0;
@@ -142,6 +142,7 @@ function outcomeEntries(value) {
 			allBytes = false;
 		}
 	}
+	if (!allowHex && !allBytes) return void 0;
 	plainApprovals.sort((left, right) => compareText(left.signer, right.signer));
 	if (plainApprovals[0].signer === plainApprovals[1].signer) return void 0;
 	const stateOutcome = canonicalValue({
@@ -378,7 +379,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 			});
 		}
 		if (action === "commit-outcome-v1") {
-			const parsed = outcomeEntries(operation);
+			const parsed = outcomeEntries(operation, false);
 			if (parsed === void 0) reject("v3 zone outcome proof is invalid");
 			if (
 				state.outcomes.some(
@@ -517,7 +518,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				const ids = identitySet();
 				const outcomes = [];
 				for (const candidate of transferred.outcomes) {
-					const parsed = outcomeEntries(candidate);
+					const parsed = outcomeEntries(candidate, isV3Transferred);
 					if (parsed === void 0 || ids.has(parsed.stateOutcome.proof.clientOperationId))
 						reject("invalid inherited outcome identity");
 					ids.add(parsed.stateOutcome.proof.clientOperationId);

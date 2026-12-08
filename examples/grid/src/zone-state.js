@@ -695,8 +695,10 @@ function fastValidatePlaceBlockOp(operation) {
 		operation.action !== "placeBlock" ||
 		typeof operation.id !== "string" ||
 		operation.id.length === 0 ||
+		operation.id.length > 65_536 ||
 		typeof operation.kind !== "string" ||
 		operation.kind.length === 0 ||
+		operation.kind.length > 65_536 ||
 		!Number.isSafeInteger(operation.x) ||
 		!Number.isSafeInteger(operation.y) ||
 		!isWellFormedCanonicalString(operation.id) ||

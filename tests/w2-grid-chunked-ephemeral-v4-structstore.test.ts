@@ -433,6 +433,27 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 				roster: [],
 			})
 		).toThrow(TypeError);
+
+		// Codex Pass-6 P2: commit-outcome-v1 operation MUST require binary Uint8Array fields (never accept hex strings directly)
+		expect(() =>
+			v3Kernel.apply(
+				v3Kernel.emptyState(),
+				{
+					action: "commit-outcome-v1",
+					proof: {
+						action: "commit-outcome-v1",
+						approvals: [
+							{ signer: CREATOR_AUTHOR, signature: "aa".repeat(64) },
+							{ signer: WRITER_AUTHOR, signature: "bb".repeat(64) },
+						],
+						clientOperationId: "hex-op-forbidden",
+						exactCanonicalIntentBytes: "0102",
+						exactCanonicalPayloadBytes: "0304",
+					},
+				},
+				CREATOR_AUTHOR
+			)
+		).toThrow(TypeError);
 	});
 });
 
