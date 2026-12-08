@@ -918,6 +918,46 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			const committed = await commitPromise;
 			expect(committed.journalRows).toHaveLength(1);
 
+			// Verify a rolled-back strict commit after signFromBlock clears the in-memory sequence block
+			// reservation so same-store recovery observes the exact durable abandoned tail.
+			const signed1 = await sb.signFromBlock({
+				scope,
+				buildAndSign: async (authorSequence) => {
+					const preimage1 = encodeCanonical({
+						anchor: jScope.anchorDigest,
+						author: scope.author,
+						authorSequence,
+						dependencies: [],
+						epoch: jScope.epoch,
+						kind: "drp-vertex",
+						logicalTime: 2,
+						objectId: scope.objectId,
+						operation: { action: "noop", seq: authorSequence },
+						protocolMajor: 3,
+					});
+					const digest1 = new Uint8Array(32).fill(0x7c);
+					const sig1 = new Uint8Array(64).fill(0x7d);
+					const env1 = Object.freeze({ canonicalPreimageBytes: preimage1, digest: digest1, signature: sig1 });
+					const rec1 = Object.freeze({ authorSequence, envelope: env1, scope });
+					return Object.freeze({ authorSequence, envelope: env1, issuedRecord: rec1, outboxEntry: rec1 });
+				},
+			});
+			expect((await sb.inspectSequenceBlockState(scope))?.activeReservation?.cursor).toBe(2);
+			await expect(
+				coordinator.commitSingleAtomic({
+					issuance: { scope, commits: [signed1], publishState: "pending" },
+					journal: {
+						scope: jScope,
+						rows: [{ author: scope.author, authorSequence: 1, vertexDigest: hex(signed1.envelope.digest) }],
+					},
+					expectedCreatorRoomCurrencyDigest: "0".repeat(64),
+				})
+			).rejects.toThrow(/room currency changed/i);
+			const postRollbackState = await sb.inspectSequenceBlockState(scope);
+			expect(postRollbackState?.activeReservation).toBeNull();
+			expect(postRollbackState?.issuedThrough).toBe(1);
+			expect(postRollbackState?.owedRange).toEqual({ from: 1, to: 8 });
+
 			// Now buffer markPublished while holding an issuance read reservation, then close() cleanly:
 			// close() must join the reservation release and flush buffered marks BEFORE closing SQLite.
 			coordinator.bufferOutboxPublishedMark({ scope, authorSequence: 0, digest });

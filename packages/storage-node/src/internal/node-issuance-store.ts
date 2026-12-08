@@ -4046,12 +4046,16 @@ class NodeIssuanceImplementation {
 	}
 
 	afterCoordinatorRollback(
-		database: DatabaseSync,
+		database: DatabaseSync | undefined,
+		scope: Readonly<{ readonly objectId: string; readonly author: string }>,
 		prepared: ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]> | undefined
 	): void {
-		dropConnectionSummary(database);
+		if (database !== undefined) dropConnectionSummary(database);
 		dropConnectionSummary(this.#database);
 		dropConnectionSummary(this.#idleIssueWriter?.database);
+		// Drop any in-memory sequence-block cursor for this scope so recovery observes the exact
+		// durable SQLite block state (abandoned tail) rather than an advanced uncommitted cursor.
+		this.#activeBlocks.delete(sequenceBlockScopeKey(scope));
 		if (prepared !== undefined && prepared.drainedMarks.length > 0) {
 			for (const [markKey, mark] of prepared.drainedMarks) {
 				if (!this.#pendingPublishedMarks.has(markKey)) {
@@ -7575,9 +7579,14 @@ export function createNodeDurableIssuanceStoreImplementation(
 					implementation.afterCoordinatorCommit(
 						prepared as ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]>
 					),
-				afterRollback: (db: DatabaseSync, prepared: unknown) =>
+				afterRollback: (
+					db: DatabaseSync | undefined,
+					scope: Readonly<{ readonly objectId: string; readonly author: string }>,
+					prepared: unknown
+				) =>
 					implementation.afterCoordinatorRollback(
 						db,
+						scope,
 						prepared as ReturnType<NodeIssuanceImplementation["prepareCoordinatorInTx"]> | undefined
 					),
 				bufferOutboxPublishedMark: (input: unknown) =>

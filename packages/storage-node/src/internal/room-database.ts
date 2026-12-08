@@ -514,7 +514,7 @@ function ownerLockFilename(roomFilename: string, owner: NodeRoomLockOwner): stri
 	return `${resolve(roomFilename)}.${owner}.rsv.lock`;
 }
 
-function openOwnerLockDatabase(lockFile: string): DatabaseSync {
+function openOwnerLockDatabase(lockFile: string, nonBlocking = false): DatabaseSync {
 	const uri = pathToFileURL(lockFile);
 	uri.searchParams.set("mode", "rwc");
 	const db = new DatabaseSync(uri.href, {
@@ -523,7 +523,7 @@ function openOwnerLockDatabase(lockFile: string): DatabaseSync {
 		enableForeignKeyConstraints: false,
 	});
 	try {
-		db.exec(`PRAGMA busy_timeout=${ROOM_BUSY_TIMEOUT_MS}`);
+		db.exec(`PRAGMA busy_timeout=${nonBlocking ? 0 : ROOM_BUSY_TIMEOUT_MS}`);
 		const names = cachedStatement(db, "SELECT name FROM sqlite_schema WHERE type='table'").all();
 		if (names.length === 0) {
 			db.exec(
@@ -646,7 +646,7 @@ export function closeNodeRoomPooledConnections(roomFilename: string): void {
  * Reuses one `(dev, ino)`-verified idle lock connection per lock file to avoid repeated
  * file open/close churn on steady-state writes. Returns an idempotent synchronous release callback.
  */
-function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string): () => void {
+function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string, nonBlocking = false): () => void {
 	const releaseGate = holdNativeWriter(lockFile);
 	const reused = takeIdleOwnerLockDatabase(lockFile);
 	let db: DatabaseSync;
@@ -656,7 +656,7 @@ function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string): () 
 			db = reused.database;
 			identity = reused;
 		} else {
-			db = openOwnerLockDatabase(lockFile);
+			db = openOwnerLockDatabase(lockFile, nonBlocking);
 			try {
 				const st = statSync(lockFile);
 				identity = { dev: st.dev, ino: st.ino };
@@ -670,8 +670,10 @@ function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string): () 
 	}
 	let active = false;
 	try {
+		if (nonBlocking) db.exec("PRAGMA busy_timeout=0");
 		db.exec("BEGIN EXCLUSIVE");
 		active = true;
+		if (nonBlocking) db.exec(`PRAGMA busy_timeout=${ROOM_BUSY_TIMEOUT_MS}`);
 		if (cachedStatement(db, "SELECT id FROM room_owner_lock").get()?.id !== 1)
 			throw new Error("ROOM_OWNER_LOCK_POISONED");
 		let released = false;
@@ -799,7 +801,7 @@ export async function acquireNodeRoomOwnerLocks(
 						break;
 					}
 					try {
-						releases.push(acquireNativeOwnerLockSync(lockFile, roomFilename));
+						releases.push(acquireNativeOwnerLockSync(lockFile, roomFilename, true));
 					} catch (error) {
 						const message = error instanceof Error ? error.message : String(error);
 						if (/SQLITE_BUSY|database is locked|NATIVE_WRITER_BUSY/i.test(message) && Date.now() < deadline) {
@@ -1356,7 +1358,11 @@ export interface NodeRoomIssuanceCoordinatorParticipant {
 	prepareInTx(database: DatabaseSync, input: NodeRoomSingleCommitIssuanceInput): unknown;
 	applyInTx(database: DatabaseSync, prepared: unknown): Readonly<{ flushedPublishedMarks: number }>;
 	afterCommit(prepared: unknown): readonly unknown[];
-	afterRollback(database: DatabaseSync, prepared: unknown): void;
+	afterRollback(
+		database: DatabaseSync | undefined,
+		scope: Readonly<{ readonly objectId: string; readonly author: string }>,
+		prepared: unknown
+	): void;
 	bufferOutboxPublishedMark(input: unknown): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	flushPendingPublishedMarksSync(): void;
@@ -1770,9 +1776,12 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 					readonly expectedCreatorRoomCurrencyDigest?: string;
 				}>
 			): Promise<NodeRoomSingleCommitResult> => {
-				if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
+				if (issuance.isClosed() || journal.isClosed()) {
+					issuance.afterRollback(undefined, input.issuance.scope, undefined);
+					throw new Error("STORE_CLOSED");
+				}
 				// Canonical NODE_ROOM_LOCK_OWNERS order: issuance (1) -> journal (2).
-				const releaseOwnerLocks = await acquireNodeRoomOwnerLocks(roomFilename, ["issuance", "journal"]);
+				let releaseOwnerLocks: (() => void) | undefined;
 				let releaseDbGate: (() => void) | undefined;
 				let database: DatabaseSync | undefined;
 				let identity: Readonly<{ dev: number; ino: number }> | undefined;
@@ -1780,6 +1789,7 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 				let preparedIssuance: unknown;
 				let healthy = false;
 				try {
+					releaseOwnerLocks = await acquireNodeRoomOwnerLocks(roomFilename, ["issuance", "journal"]);
 					if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
 					const gateDeadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
 					while (nativeWriterHeld(roomFilename)) {
@@ -1913,12 +1923,12 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 						}
 						began = false;
 					}
+					try {
+						issuance.afterRollback(database, input.issuance.scope, preparedIssuance);
+					} catch {
+						/* best effort */
+					}
 					if (database !== undefined) {
-						try {
-							issuance.afterRollback(database, preparedIssuance);
-						} catch {
-							/* best effort */
-						}
 						try {
 							journal.afterRollback(database, input.journal.scope);
 						} catch {
@@ -1960,7 +1970,7 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 						}
 					}
 					releaseDbGate?.();
-					releaseOwnerLocks();
+					releaseOwnerLocks?.();
 				}
 			},
 			captureCreatorRoomCurrencyDigest: (objectId: string): Promise<string> =>
