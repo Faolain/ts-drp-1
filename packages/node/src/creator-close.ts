@@ -4035,10 +4035,12 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-incremental-source-prime", ok: ordinaryProofSource !== undefined});
 						}
 						if (ordinaryProofSource !== undefined) {
-							const priorReadinessPrepared = creatorOrdinaryIssuanceSourceReadinessPrepared(
-								ordinaryProofSource,
-								input.readOrdinaryApplicationResourceBound
-							);
+							const priorReadinessPrepared =
+								typeof creatorOrdinaryIssuanceSourceReadinessPrepared === "function" &&
+								creatorOrdinaryIssuanceSourceReadinessPrepared(
+									ordinaryProofSource,
+									input.readOrdinaryApplicationResourceBound
+								);
 							let sourceUnavailable = false;
 							quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
 								() => { sourceUnavailable = true; ordinaryProofSource = undefined; ordinaryTemplateReady = false; }, suffix);
@@ -4051,12 +4053,9 @@ export async function bindCreatorLiveClose(
 							// survives. Numerical misses and any second source miss retain
 							// the original exact path.
 							if (quote === undefined && sourceUnavailable) {
-								ordinaryProofSource = await captureCreatorOrdinarySourceWithoutForecast(
-									registration,
-									input,
-									receivedReceipt,
-									priorReadinessPrepared
-								);
+								ordinaryProofSource = priorReadinessPrepared
+									? await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt, true)
+									: await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt);
 								report({kind: "ordinary-incremental-source-prime", reason: "joined-source-refresh", ok: ordinaryProofSource !== undefined});
 								if (ordinaryProofSource !== undefined) {
 									quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
