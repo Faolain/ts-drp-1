@@ -1076,7 +1076,8 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		}
 		expect(largeInc.size).toBe(4_100);
 		expect(largeInc.isAncestor(largeAnchorHash, prev)).toBe(true);
-		const backing = largeInc as unknown as { readonly slab: Uint32Array; readonly rowOffsets: Int32Array };
+		const backing = largeInc as unknown as { readonly slab: Uint32Array; readonly rowOffsets: Float64Array };
+		expect(backing.rowOffsets).toBeInstanceOf(Float64Array);
 		expect(backing.slab.byteLength + backing.rowOffsets.byteLength).toBeLessThan(2 * 1024 * 1024);
 	});
 });

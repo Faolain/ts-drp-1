@@ -332,7 +332,7 @@ export class CausalityIndex {
 	private readonly objectId: string;
 	private readonly published: string[];
 	private rowCount: number;
-	private rowOffsets: Int32Array;
+	private rowOffsets: Float64Array;
 	private slab: Uint32Array;
 	private slabUsedWords: number;
 	private readonly tipHashes: Set<string>;
@@ -418,7 +418,8 @@ export class CausalityIndex {
 		this.index = index;
 		this.published = [...order];
 		// Packed triangular layout: row `position` requires exactly `(position >>> 5) + 1` uint32 words.
-		const rowOffsets = new Int32Array(Math.max(1, orderLength));
+		// Float64Array offsets address exact 53-bit word indices (zero signed 32-bit overflow past 370k vertices).
+		const rowOffsets = new Float64Array(Math.max(1, orderLength));
 		let totalWords = 0;
 		for (let position = 0; position < orderLength; position++) {
 			rowOffsets[position] = totalWords;
@@ -476,14 +477,14 @@ export class CausalityIndex {
 	 */
 	private ensureTriangularCapacity(rowIndex: number, rowWords: number): void {
 		if (rowIndex >= this.rowOffsets.length) {
-			const nextLen = Math.max(rowIndex + 1, this.rowOffsets.length + Math.max(16, this.rowOffsets.length >> 1));
-			const nextOffsets = new Int32Array(nextLen);
+			const nextLen = Math.max(rowIndex + 1, this.rowOffsets.length + Math.max(16, Math.floor(this.rowOffsets.length / 2)));
+			const nextOffsets = new Float64Array(nextLen);
 			nextOffsets.set(this.rowOffsets.subarray(0, this.rowCount), 0);
 			this.rowOffsets = nextOffsets;
 		}
 		const neededWords = this.slabUsedWords + rowWords;
 		if (neededWords > this.slab.length) {
-			const nextSlabLen = Math.max(neededWords, this.slab.length + Math.max(64, this.slab.length >> 1));
+			const nextSlabLen = Math.max(neededWords, this.slab.length + Math.max(64, Math.floor(this.slab.length / 2)));
 			const nextSlab = new Uint32Array(nextSlabLen);
 			nextSlab.set(this.slab.subarray(0, this.slabUsedWords), 0);
 			this.slab = nextSlab;
