@@ -3374,6 +3374,7 @@ interface V3PlaneRegistration {
 			readonly author: string;
 			readonly authorSequence: number;
 			readonly commit: DurableIssueCommit;
+			readonly publishState: "pending" | "published";
 			readonly scope: DurableIssueScope;
 			readonly vertexDigest: string;
 		}>
@@ -3922,12 +3923,14 @@ function advanceCreatorOrdinaryPreparedAdmission(registration: V3PlaneRegistrati
 	const lineages = issued === undefined ? previous.lineages : ObjectFreeze(previous.lineages.map(prior =>
 		prior.objectId === issued.objectId && prior.author === issued.author
 			? prior.sequenceBlockIssuedThrough !== undefined
-				? ObjectFreeze({...prior, sequenceBlockIssuedThrough: issued.authorSequence + 1})
+				? issued.authorSequence < prior.next
+					? ObjectFreeze({...prior, sequenceBlockIssuedThrough: issued.authorSequence + 1})
+					: ObjectFreeze({...prior, next: issued.authorSequence + 1, sequenceBlockIssuedThrough: issued.authorSequence + 1})
 				: ObjectFreeze({...prior, next: issued.authorSequence + 1})
 			: prior));
 	if (issued !== undefined && !previous.lineages.some(prior => prior.objectId === issued.objectId && prior.author === issued.author &&
 		(prior.sequenceBlockIssuedThrough ?? prior.next) === issued.authorSequence &&
-		(prior.sequenceBlockIssuedThrough === undefined || issued.authorSequence < prior.next) &&
+		(prior.sequenceBlockIssuedThrough === undefined || issued.authorSequence <= prior.next) &&
 		!prior.exhausted && prior.pendingUnsigned === undefined))
 		throw new TypeError("ordinary accepted lineage differs");
 	return ObjectFreeze({...previous, rows: ObjectFreeze([...previous.rows, captured]),
@@ -19271,7 +19274,19 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 			: undefined;
 	const run = (async (): Promise<void> => {
 		clearWriteBehindTimers(registration);
-		const chunk = unsaved.splice(0, maxChunkRows);
+		if (unsaved.length === 0) return;
+		// Preserve each entry's actual wire publication outcome: splice the maximal contiguous prefix
+		// sharing the same publishState so unsent shutdown rows persist as "pending" for outbox recovery.
+		const publishState = unsaved[0]!.publishState;
+		let runLength = 1;
+		while (
+			runLength < maxChunkRows &&
+			runLength < unsaved.length &&
+			unsaved[runLength]!.publishState === publishState
+		) {
+			runLength++;
+		}
+		const chunk = unsaved.splice(0, runLength);
 		if (chunk.length === 0) return;
 		registration.writeBehindInFlightCount = chunk.length;
 		try {
@@ -19286,7 +19301,7 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 				await coordinator.commitSingleAtomic({
 					issuance: ObjectFreeze({
 						commits: chunk.map((entry) => entry.commit),
-						publishState: "published" as const,
+						publishState,
 						scope: registration.issuanceScope,
 					}),
 					journal: ObjectFreeze({
@@ -19298,7 +19313,7 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 			} else {
 				await sequenceBlocks.flushIssued({
 					commits: chunk.map((entry) => entry.commit),
-					publishState: "published",
+					publishState,
 					scope: registration.issuanceScope,
 				});
 				await appendWriteBehindJournalRows(registration, journalRows);
@@ -20062,8 +20077,9 @@ async function issueOneVertex(
 					sender: registration.networkNode.peerId,
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 				});
+				let publishedOnWire = false;
 				if (currentRegistration(registration)) {
-					await registration.networkNode.publishMessage(registration.topic, wireMessage);
+					publishedOnWire = (await registration.networkNode.publishMessage(registration.topic, wireMessage)) === true;
 				}
 				registration.writeBehindUnsaved ??= [];
 				registration.writeBehindUnsaved.push(
@@ -20071,12 +20087,15 @@ async function issueOneVertex(
 						author: scope.author,
 						authorSequence: row.authorSequence,
 						commit: signedCommit,
+						publishState: publishedOnWire ? ("published" as const) : ("pending" as const),
 						scope,
 						vertexDigest: authenticated.digest,
 					})
 				);
-				registration.writeBehindPublishedDigests ??= new Set();
-				registration.writeBehindPublishedDigests.add(authenticated.digest);
+				if (publishedOnWire) {
+					registration.writeBehindPublishedDigests ??= new Set();
+					registration.writeBehindPublishedDigests.add(authenticated.digest);
+				}
 				if (
 					strictCoordinator !== undefined &&
 					registration.writeBehindUnsaved.length >= WRITE_BEHIND_HALF_FLUSH_THRESHOLD &&

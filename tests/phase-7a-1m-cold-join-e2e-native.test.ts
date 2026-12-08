@@ -984,6 +984,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		let finalArchiveRoot = EMPTY_ROOT_HEX;
 
 		for (let epoch = 0; epoch < EPOCH_COUNT; epoch++) {
+			if (epoch > 0 && epoch % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
 			const epochAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			const closeSetRoot = hex(hashDomain("ts-drp/close-set/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			let dependency = epochAnchor;
@@ -1613,6 +1614,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		let totalSignatureChunkBytes = 0;
 
 		for (let epoch = 0; epoch < EPOCH_COUNT; epoch++) {
+			if (epoch > 0 && epoch % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
 			const epochAnchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			const closeSetRoot = hex(hashDomain("ts-drp/close-set/v3", encodeCanonical({ objectId: OBJECT_ID, epoch })));
 			let dependency = epochAnchor;

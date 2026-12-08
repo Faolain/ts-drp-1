@@ -1244,7 +1244,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				msg: Message,
 				options?: { readonly signal?: AbortSignal; readonly acknowledged?: boolean }
 			) => {
-				if (startsWithPrefix(msg.data, AUTHOR_SV_V2_DELTA_PREFIX)) {
+				if (startsWithBytes(msg.data, AUTHOR_SV_V2_DELTA_PREFIX)) {
 					const entry = { acknowledged: options?.acknowledged, abortedDuringSend: false };
 					sentMeta.push(entry);
 					if (sentMeta.length === 1) {
@@ -1347,7 +1347,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			origRecvSubscribe(topic);
 		});
 		Reflect.set(baseRecvNet, "sendMessage", async (_peerId: string, msg: Message) => {
-			if (startsWithPrefix(msg.data, AUTHOR_SV_V2_PREFIX)) {
+			if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
 				recvSentRepair.push(msg);
 			}
 		});
