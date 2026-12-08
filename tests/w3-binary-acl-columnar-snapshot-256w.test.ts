@@ -191,8 +191,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(aclV4Decoded.ok).toBe(true);
 			if (!aclV4Decoded.ok) throw new Error("ACL v4 decode failed");
 
-			// 2. Frontiers bytes: v3 canonical vs v4 compact ACL-indexed (both seq-only & seq+headDigest)
+			// 2. Frontiers bytes: v3 canonical vs v4 compact ACL-indexed (issuance, settlement 3-tuple, and seq+headDigest)
 			const frontiersSeqOnly = authors.map((author, idx) => [author, 100 + idx] as const);
+			const settlementFrontiers = authors.map((author, idx) => [author, idx % 10, 100 + idx] as const);
 			const frontiersWithHeads = authors.map((author, idx) => ({
 				admittedAuthorSequence: 100 + idx,
 				author,
@@ -200,14 +201,17 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			}));
 			const frontiersV3SeqBytes = encodeCanonical(frontiersSeqOnly);
 			const frontiersV4SeqBytes = encodeCompactFrontiers({ acl: aclV4Decoded.acl, frontiers: frontiersSeqOnly });
+			const settlementV3Bytes = encodeCanonical(settlementFrontiers);
+			const settlementV4Bytes = encodeCompactFrontiers({ acl: aclV4Decoded.acl, frontiers: settlementFrontiers });
 			const frontiersV3HeadBytes = encodeCanonical(frontiersWithHeads);
 			const frontiersV4HeadBytes = encodeCompactFrontiers({ acl: aclV4Decoded.acl, frontiers: frontiersWithHeads });
 
 			expect(aclV4Bytes.byteLength).toBeLessThan(aclV3Bytes.byteLength / 3);
 			expect(frontiersV4SeqBytes.byteLength).toBeLessThan(frontiersV3SeqBytes.byteLength / 20);
+			expect(settlementV4Bytes.byteLength).toBeLessThan(settlementV3Bytes.byteLength / 15);
 			expect(frontiersV4HeadBytes.byteLength).toBeLessThan(frontiersV3HeadBytes.byteLength / 3);
 
-			// 3. 10-epoch Grid & Chat snapshot transfer bytes: v1 vs columnar v2
+			// 3. 10-epoch Grid & Chat snapshot transfer bytes: v1 vs columnar v2 (using production successor ACL epoch + 1!)
 			let gridV1Total10 = 0;
 			let gridV2Total10 = 0;
 			let chatV1Total10 = 0;
@@ -216,14 +220,14 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			let latestGridV2Bytes = 0;
 
 			for (let ep = 0; ep < 10; ep++) {
-				const epAcl = buildWriterAcl(writerCount, ep, objectId);
-				const epFrontiers = authors.map((author, idx) => [author, ep * 12 + idx] as const);
+				const epSuccessorAcl = buildWriterAcl(writerCount, ep + 1, objectId);
+				const epFrontiers = authors.map((author, idx) => [author, ep, ep * 12 + idx] as const);
 				const anchor = detHex32(`anchor:${writerCount}:${ep}`);
 				const archiveIndexRoot = detHex32(`archive:${writerCount}:${ep}`);
 
 				const gridApp = buildRealisticGridState(authors, ep);
 				const gridV1 = encodeCanonical({
-					acl: epAcl,
+					acl: epSuccessorAcl,
 					anchor,
 					application: gridApp,
 					archiveIndexRoot,
@@ -235,7 +239,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 					schemaVersion: 1,
 				});
 				const gridV2 = encodeColumnarSnapshotV2({
-					acl: epAcl,
+					acl: epSuccessorAcl,
 					anchor,
 					application: gridApp,
 					archiveIndexRoot,
@@ -251,7 +255,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 				const chatApp = buildRealisticChatState(authors, ep);
 				const chatV1 = encodeCanonical({
-					acl: epAcl,
+					acl: epSuccessorAcl,
 					anchor,
 					application: chatApp,
 					archiveIndexRoot,
@@ -263,7 +267,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 					schemaVersion: 1,
 				});
 				const chatV2 = encodeColumnarSnapshotV2({
-					acl: epAcl,
+					acl: epSuccessorAcl,
 					anchor,
 					application: chatApp,
 					archiveIndexRoot,
@@ -351,6 +355,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 				frontiersV3SeqB: frontiersV3SeqBytes.byteLength,
 				frontiersV4SeqB: frontiersV4SeqBytes.byteLength,
 				frontiersSeqReductionX: Number((frontiersV3SeqBytes.byteLength / frontiersV4SeqBytes.byteLength).toFixed(2)),
+				settlementV3B: settlementV3Bytes.byteLength,
+				settlementV4B: settlementV4Bytes.byteLength,
+				settlementReductionX: Number((settlementV3Bytes.byteLength / settlementV4Bytes.byteLength).toFixed(2)),
 				frontiersV3HeadB: frontiersV3HeadBytes.byteLength,
 				frontiersV4HeadB: frontiersV4HeadBytes.byteLength,
 				grid10EpV1MiB: Number((gridV1Total10 / (1024 * 1024)).toFixed(3)),

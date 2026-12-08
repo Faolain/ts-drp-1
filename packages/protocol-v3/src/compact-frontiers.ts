@@ -4,7 +4,10 @@ import {
 	type BinaryAclV4,
 	lookupBinaryAclV4Index,
 } from "./binary-acl-v4.js";
-import type { CreatorAuthorIssuanceFrontier } from "./creator-author-issuance-frontiers.js";
+import type {
+	CreatorAuthorIssuanceFrontier,
+	CreatorAuthorSettlementFrontier,
+} from "./creator-author-issuance-frontiers.js";
 
 /** Magic header bytes identifying a Compact ACL-Indexed Frontiers v4 carrier (`'F'`, `0x04`). */
 export const COMPACT_FRONTIERS_V4_MAGIC_0 = 0x46 as const;
@@ -14,7 +17,8 @@ export const COMPACT_FRONTIERS_V4_DEFAULT_MAX_BYTES = 65_536 as const;
 
 const FLAG_HAS_HEAD_DIGESTS = 0x01;
 const FLAG_DENSE_BITMASK_MODE = 0x02;
-const FLAG_RESERVED_MASK = 0xfc;
+const FLAG_HAS_ADMISSION_EPOCHS = 0x04;
+const FLAG_RESERVED_MASK = 0xf8;
 
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
@@ -46,6 +50,7 @@ const TypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(TypedArrayPro
 export type CompactFrontiersEncodingMode = "auto" | "sparse" | "dense";
 
 export interface CompactFrontierEntryInput {
+	readonly admissionEpoch?: number;
 	readonly admittedAuthorSequence: number | null;
 	readonly author: string;
 	readonly headDigest?: string | null;
@@ -53,6 +58,7 @@ export interface CompactFrontierEntryInput {
 
 export interface DecodedCompactFrontierEntry {
 	readonly aclIndex: number;
+	readonly admissionEpoch: number | null;
 	readonly admittedAuthorSequence: number | null;
 	readonly author: string;
 	readonly headDigest: string | null;
@@ -66,7 +72,9 @@ export interface DecodedCompactFrontiers {
 	readonly entries: readonly DecodedCompactFrontierEntry[];
 	readonly epoch: number;
 	readonly frontiers: readonly CreatorAuthorIssuanceFrontier[];
+	readonly hasAdmissionEpochs: boolean;
 	readonly hasHeadDigests: boolean;
+	readonly settlementFrontiers: readonly CreatorAuthorSettlementFrontier[] | null;
 }
 
 export type DecodeCompactFrontiersFailureReason =
@@ -210,7 +218,11 @@ export function encodeCompactFrontiers(
 	input: Readonly<{
 		readonly acl: BinaryAclV4;
 		readonly encodingMode?: CompactFrontiersEncodingMode;
-		readonly frontiers: readonly (CreatorAuthorIssuanceFrontier | CompactFrontierEntryInput)[];
+		readonly frontiers: readonly (
+			| CreatorAuthorIssuanceFrontier
+			| CreatorAuthorSettlementFrontier
+			| CompactFrontierEntryInput
+		)[];
 	}>
 ): Uint8Array {
 	if (input === null || typeof input !== "object") {
@@ -244,24 +256,36 @@ export function encodeCompactFrontiers(
 
 	interface IndexedEntry {
 		readonly aclIndex: number;
+		readonly admissionEpoch: number | null;
 		readonly seq: number | null;
 		readonly headDigestBytes: Uint8Array | null;
 	}
 
 	const entries: IndexedEntry[] = [];
 	let anyHeadDigest = false;
+	let anyAdmissionEpoch = false;
+	let anyMissingAdmissionEpoch = false;
 
 	for (const raw of input.frontiers) {
 		let author: string;
+		let admissionEpoch: number | null = null;
 		let seq: number | null;
 		let headDigest: string | null = null;
 		if (Array.isArray(raw)) {
-			if (raw.length !== 2) throw new TypeError("frontier tuple must have length 2");
-			author = raw[0] as string;
-			seq = raw[1] as number | null;
+			if (raw.length === 2) {
+				author = raw[0] as string;
+				seq = raw[1] as number | null;
+			} else if (raw.length === 3) {
+				author = raw[0] as string;
+				admissionEpoch = raw[1] as number;
+				seq = raw[2] as number | null;
+			} else {
+				throw new TypeError("frontier tuple must have length 2 (issuance) or 3 (settlement)");
+			}
 		} else if (raw !== null && typeof raw === "object") {
 			const obj = raw as CompactFrontierEntryInput;
 			author = obj.author;
+			admissionEpoch = obj.admissionEpoch ?? null;
 			seq = obj.admittedAuthorSequence;
 			headDigest = obj.headDigest ?? null;
 		} else {
@@ -269,6 +293,14 @@ export function encodeCompactFrontiers(
 		}
 		if (typeof author !== "string" || !HEX64_RE.test(author)) {
 			throw new TypeError("frontier author must be a 64-char lowercase hex pubkey");
+		}
+		if (admissionEpoch !== null) {
+			if (typeof admissionEpoch !== "number" || !Number.isSafeInteger(admissionEpoch) || admissionEpoch < 0) {
+				throw new RangeError("frontier admissionEpoch must be a non-negative safe integer");
+			}
+			anyAdmissionEpoch = true;
+		} else {
+			anyMissingAdmissionEpoch = true;
 		}
 		if (seq !== null && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)) {
 			throw new RangeError("frontier admittedAuthorSequence must be null or a non-negative safe integer");
@@ -284,7 +316,10 @@ export function encodeCompactFrontiers(
 		if (aclIndex < 0 || aclIndex >= acl.memberCount) {
 			throw new RangeError(`frontier author ${author} is not present in the epoch Binary ACL v4`);
 		}
-		entries.push({ aclIndex, seq, headDigestBytes });
+		entries.push({ aclIndex, admissionEpoch, seq, headDigestBytes });
+	}
+	if (anyAdmissionEpoch && anyMissingAdmissionEpoch) {
+		throw new TypeError("cannot mix issuance frontiers and settlement frontiers (missing admissionEpoch)");
 	}
 
 	// Deterministic ascending order by ACL index (identical to canonical author ascending order).
@@ -304,7 +339,10 @@ export function encodeCompactFrontiers(
 	const useDense =
 		mode === "dense" || (mode === "auto" && entries.length > 0 && bitmapBytes < sparseDeltaBytes);
 
-	const flags = (anyHeadDigest ? FLAG_HAS_HEAD_DIGESTS : 0) | (useDense ? FLAG_DENSE_BITMASK_MODE : 0);
+	const flags =
+		(anyHeadDigest ? FLAG_HAS_HEAD_DIGESTS : 0) |
+		(useDense ? FLAG_DENSE_BITMASK_MODE : 0) |
+		(anyAdmissionEpoch ? FLAG_HAS_ADMISSION_EPOCHS : 0);
 	const out: number[] = [COMPACT_FRONTIERS_V4_MAGIC_0, COMPACT_FRONTIERS_V4_MAGIC_1, flags];
 	for (let i = 0; i < 32; i++) out.push(aclDigestBytes[i]!);
 	writeVarUint(out, acl.epoch);
@@ -317,6 +355,7 @@ export function encodeCompactFrontiers(
 		}
 		for (let i = 0; i < bitmap.byteLength; i++) out.push(bitmap[i]!);
 		for (const entry of entries) {
+			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
@@ -332,6 +371,7 @@ export function encodeCompactFrontiers(
 			const entry = entries[i]!;
 			const delta = i === 0 ? entry.aclIndex : entry.aclIndex - entries[i - 1]!.aclIndex - 1;
 			writeVarUint(out, delta);
+			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
@@ -415,6 +455,7 @@ export function decodeCompactFrontiers(
 	}
 	const hasHeadDigests = (flags & FLAG_HAS_HEAD_DIGESTS) !== 0;
 	const denseBitmaskMode = (flags & FLAG_DENSE_BITMASK_MODE) !== 0;
+	const hasAdmissionEpochs = (flags & FLAG_HAS_ADMISSION_EPOCHS) !== 0;
 
 	const carrierAclDigestBytes = raw.subarray(3, 35);
 	if (compareBytes(carrierAclDigestBytes, expectedAclDigestBytes) !== 0) {
@@ -466,6 +507,7 @@ export function decodeCompactFrontiers(
 
 	const entries: DecodedCompactFrontierEntry[] = [];
 	const frontiers: CreatorAuthorIssuanceFrontier[] = [];
+	const settlementFrontiers: CreatorAuthorSettlementFrontier[] = [];
 	let prevIndex = -1;
 
 	for (let i = 0; i < entryCount; i++) {
@@ -481,6 +523,14 @@ export function decodeCompactFrontiers(
 				return Object.freeze({ ok: false, reason: "oob-acl-index" });
 			}
 			prevIndex = aclIndex;
+		}
+
+		let admissionEpoch: number | null = null;
+		if (hasAdmissionEpochs) {
+			const aeRes = readVarUintStrict(raw, pos);
+			if (aeRes === undefined) return Object.freeze({ ok: false, reason: "invalid-varint" });
+			admissionEpoch = aeRes.value;
+			pos = aeRes.nextOffset;
 		}
 
 		const seqRes = readBigVarUintStrict(raw, pos);
@@ -508,12 +558,16 @@ export function decodeCompactFrontiers(
 		entries.push(
 			Object.freeze({
 				aclIndex,
+				admissionEpoch,
 				admittedAuthorSequence,
 				author: member.author,
 				headDigest,
 			})
 		);
 		frontiers.push(Object.freeze([member.author, admittedAuthorSequence] as const));
+		if (hasAdmissionEpochs) {
+			settlementFrontiers.push(Object.freeze([member.author, admissionEpoch!, admittedAuthorSequence] as const));
+		}
 	}
 
 	if (pos !== raw.byteLength) {
@@ -535,7 +589,9 @@ export function decodeCompactFrontiers(
 			entries: Object.freeze(entries),
 			epoch,
 			frontiers: Object.freeze(frontiers),
+			hasAdmissionEpochs,
 			hasHeadDigests,
+			settlementFrontiers: hasAdmissionEpochs ? Object.freeze(settlementFrontiers) : null,
 		}),
 	});
 }

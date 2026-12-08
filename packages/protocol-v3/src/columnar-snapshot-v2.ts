@@ -11,7 +11,10 @@ import {
 	decodeCompactFrontiers,
 	encodeCompactFrontiers,
 } from "./compact-frontiers.js";
-import type { CreatorAuthorIssuanceFrontier } from "./creator-author-issuance-frontiers.js";
+import type {
+	CreatorAuthorIssuanceFrontier,
+	CreatorAuthorSettlementFrontier,
+} from "./creator-author-issuance-frontiers.js";
 import type { LatchedAclSnapshot } from "./latched-acl.js";
 
 /** Fixed 16-byte magic header identifying a Columnar Snapshot Payload v2 (`drp-snap-col-v2\0`). */
@@ -795,7 +798,13 @@ function collectTables(value: unknown, tables: ColumnarInternTables, depth: numb
 	}
 }
 
-function encodeColumnarValue(value: unknown, writer: BinaryWriter, tables: ColumnarInternTables, depth: number): void {
+function encodeColumnarValue(
+	value: unknown,
+	writer: BinaryWriter,
+	tables: ColumnarInternTables,
+	depth: number,
+	maxBytes: number
+): void {
 	if (depth > COLUMNAR_SNAPSHOT_V2_MAX_DEPTH) throw new RangeError("application state exceeds maximum depth");
 	if (value === null) {
 		writer.writeU8(TAG_NULL);
@@ -830,7 +839,7 @@ function encodeColumnarValue(value: unknown, writer: BinaryWriter, tables: Colum
 		return;
 	}
 	if (value instanceof Uint8Array) {
-		const safe = copySafeBytes(value, COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES);
+		const safe = copySafeBytes(value, maxBytes);
 		if (safe === undefined) throw new TypeError("invalid Uint8Array in application state");
 		writer.writeU8(TAG_BYTES);
 		writer.writeVarUint(safe.byteLength);
@@ -846,14 +855,14 @@ function encodeColumnarValue(value: unknown, writer: BinaryWriter, tables: Colum
 			for (const k of homKeys) writer.writeVarUint(internKey(tables, k));
 			for (const k of homKeys) {
 				for (let r = 0; r < value.length; r++) {
-					encodeColumnarValue((value[r] as Record<string, unknown>)[k], writer, tables, depth + 2);
+					encodeColumnarValue((value[r] as Record<string, unknown>)[k], writer, tables, depth + 2, maxBytes);
 				}
 			}
 			return;
 		}
 		writer.writeU8(TAG_ARRAY);
 		writer.writeVarUint(value.length);
-		for (let i = 0; i < value.length; i++) encodeColumnarValue(value[i], writer, tables, depth + 1);
+		for (let i = 0; i < value.length; i++) encodeColumnarValue(value[i], writer, tables, depth + 1, maxBytes);
 		return;
 	}
 	if (isPlainRecord(value)) {
@@ -862,12 +871,12 @@ function encodeColumnarValue(value: unknown, writer: BinaryWriter, tables: Colum
 		writer.writeVarUint(keys.length);
 		for (const k of keys) {
 			writer.writeVarUint(internKey(tables, k));
-			encodeColumnarValue(value[k], writer, tables, depth + 1);
+			encodeColumnarValue(value[k], writer, tables, depth + 1, maxBytes);
 		}
 		return;
 	}
 	// Lossless canonical fallback for Map, Set, BigInt, and numeric typed arrays supported by @ts-drp/canonical.
-	const canonicalFallbackBytes = encodeCanonical(value);
+	const canonicalFallbackBytes = encodeCanonical(value, { maxBytes });
 	writer.writeU8(TAG_CANONICAL_FALLBACK);
 	writer.writeVarUint(canonicalFallbackBytes.byteLength);
 	writer.writeBytes(canonicalFallbackBytes);
@@ -1018,7 +1027,11 @@ export interface EncodeColumnarSnapshotV2Input {
 	readonly archiveIndexRoot: string;
 	readonly blueprintDigest: string;
 	readonly epoch: number;
-	readonly frontiers?: readonly (CreatorAuthorIssuanceFrontier | CompactFrontierEntryInput)[];
+	readonly frontiers?: readonly (
+		| CreatorAuthorIssuanceFrontier
+		| CreatorAuthorSettlementFrontier
+		| CompactFrontierEntryInput
+	)[];
 	readonly maxDecompressedBytes?: number;
 	readonly objectId: string;
 }
@@ -1234,7 +1247,9 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	}
 
 	// Canonicalize application state once to validate canonicality and compute exact stateDigest.
-	const canonicalAppBytes = encodeCanonical(input.application);
+	const canonicalAppBytes = encodeCanonical(input.application, {
+		maxBytes: Math.max(maxDecompressedBytes, COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES),
+	});
 	const applicationStateDigest = bytesToHex(hashDomain(STATE_DOMAIN, canonicalAppBytes));
 	const canonicalAclBytes = encodeCanonical(input.acl);
 	const canonicalAclV3Digest = bytesToHex(hashDomain(ACL_V3_DOMAIN, canonicalAclBytes));
@@ -1247,11 +1262,15 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	if (isLatchedAclCandidate(input.acl)) {
 		aclSectionBytes = encodeBinaryAclV4(input.acl);
 		const verified = decodeBinaryAclV4(aclSectionBytes, {
-			expectedEpoch: input.epoch,
 			expectedObjectId: input.objectId,
 		});
-		if (!verified.ok) {
-			throw new TypeError(`failed to encode Binary ACL v4 for snapshot: ${verified.reason}`);
+		if (
+			!verified.ok ||
+			(verified.acl.epoch !== input.epoch && verified.acl.epoch !== input.epoch + 1)
+		) {
+			throw new TypeError(
+				`failed to encode Binary ACL v4 for snapshot: ${!verified.ok ? verified.reason : "epoch-mismatch"}`
+			);
 		}
 		binaryAclV4Decoded = verified.acl;
 		binaryAclV4DigestHex = verified.acl.aclDigest;
@@ -1302,7 +1321,7 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	writer.writeVarUint(tables.hex32List.length);
 	for (const h of tables.hex32List) writer.writeBytes(h);
 
-	encodeColumnarValue(input.application, writer, tables, 0);
+	encodeColumnarValue(input.application, writer, tables, 0, maxDecompressedBytes);
 
 	const uncompressed = writer.finish();
 	if (uncompressed.byteLength > maxDecompressedBytes) {
@@ -1342,7 +1361,11 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 export function transcodeV1SnapshotPayloadToColumnarV2(
 	exactCanonicalV1PayloadBytes: Uint8Array,
 	options?: Readonly<{
-		readonly frontiers?: readonly (CreatorAuthorIssuanceFrontier | CompactFrontierEntryInput)[];
+		readonly frontiers?: readonly (
+			| CreatorAuthorIssuanceFrontier
+			| CreatorAuthorSettlementFrontier
+			| CompactFrontierEntryInput
+		)[];
 		readonly maxDecompressedBytes?: number;
 		readonly maxV1InputBytes?: number;
 	}>
@@ -1484,10 +1507,9 @@ export function decodeColumnarSnapshotV2(
 		let aclV3Digest: string;
 		if (header.hasBinaryAclV4) {
 			const decodedAcl = decodeBinaryAclV4(aclRawBytes, {
-				expectedEpoch: epoch,
 				expectedObjectId: objectId,
 			});
-			if (!decodedAcl.ok) {
+			if (!decodedAcl.ok || (decodedAcl.acl.epoch !== epoch && decodedAcl.acl.epoch !== epoch + 1)) {
 				return Object.freeze({ ok: false, reason: "acl-invalid" });
 			}
 			binaryAclV4 = decodedAcl.acl;
@@ -1535,7 +1557,7 @@ export function decodeColumnarSnapshotV2(
 			const decodedFrontiers = decodeCompactFrontiers({
 				acl: binaryAclV4,
 				bytes: frontiersRawBytes,
-				expectedEpoch: epoch,
+				expectedEpoch: binaryAclV4.epoch,
 			});
 			if (!decodedFrontiers.ok) {
 				return Object.freeze({ ok: false, reason: "frontiers-invalid" });
@@ -1560,24 +1582,28 @@ export function decodeColumnarSnapshotV2(
 			return Object.freeze({ ok: false, reason: "trailing-bytes" });
 		}
 
-		const canonicalAppBytes = encodeCanonical(application);
+		const canonicalLimit = Math.max(maxDecompressedBytes, COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES);
+		const canonicalAppBytes = encodeCanonical(application, { maxBytes: canonicalLimit });
 		const applicationStateDigest = bytesToHex(hashDomain(STATE_DOMAIN, canonicalAppBytes));
 		if (options?.expectedStateDigest !== undefined && applicationStateDigest !== options.expectedStateDigest) {
 			return Object.freeze({ ok: false, reason: "state-digest-mismatch" });
 		}
 
-		const canonicalV1PayloadBytes = encodeCanonical({
-			acl,
-			anchor,
-			application,
-			archiveIndexRoot,
-			blueprintDigest,
-			epoch,
-			kind: "drp-snapshot-payload",
-			objectId,
-			protocolMajor: 3,
-			schemaVersion: 1,
-		});
+		const canonicalV1PayloadBytes = encodeCanonical(
+			{
+				acl,
+				anchor,
+				application,
+				archiveIndexRoot,
+				blueprintDigest,
+				epoch,
+				kind: "drp-snapshot-payload",
+				objectId,
+				protocolMajor: 3,
+				schemaVersion: 1,
+			},
+			{ maxBytes: canonicalLimit + 262_144 }
+		);
 		const canonicalV1PayloadDigest = bytesToHex(hashDomain(PAYLOAD_DOMAIN, canonicalV1PayloadBytes));
 
 		return Object.freeze({

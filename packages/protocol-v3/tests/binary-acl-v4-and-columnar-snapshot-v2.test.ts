@@ -355,6 +355,30 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 			headDigest: e.headDigest,
 		}))).toEqual(sparseEntries);
 
+		// Dense 128-writer settlement frontiers (3-tuple [author, admissionEpoch, terminalThrough])
+		// matching CreatorAuthorSettlementFrontier (Codex Pass 4 P1 regression).
+		const settlementFrontiers128 = acl.members.map(
+			(m, i) => [m.author, i % 8, i === 0 ? null : i * 25] as const
+		);
+		const settlementBytes = encodeCompactFrontiers({ acl, frontiers: settlementFrontiers128 });
+		const decodedSettlement = decodeCompactFrontiers({ acl, bytes: settlementBytes });
+		expect(decodedSettlement.ok).toBe(true);
+		if (!decodedSettlement.ok) return;
+		expect(decodedSettlement.decoded.hasAdmissionEpochs).toBe(true);
+		expect(decodedSettlement.decoded.settlementFrontiers).toEqual(settlementFrontiers128);
+		expect(settlementBytes.byteLength).toBeLessThan(encodeCanonical(settlementFrontiers128).byteLength / 15);
+
+		// Mixing 2-tuple issuance and 3-tuple settlement frontiers fails closed.
+		expect(() =>
+			encodeCompactFrontiers({
+				acl,
+				frontiers: [
+					[acl.members[0]!.author, 1, 10],
+					[acl.members[1]!.author, 20],
+				],
+			})
+		).toThrow(/mix/u);
+
 		// Cross-epoch / wrong-ACL mismatch MUST fail closed.
 		const wrongAclRes = decodeBinaryAclV4(encodeBinaryAclV4(makeV3Snapshot(128, 8, false, 3)));
 		expect(wrongAclRes.ok).toBe(true);
@@ -696,6 +720,63 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		expect(richDecoded.ok).toBe(true);
 		if (richDecoded.ok) {
 			expect(compareBytes(richDecoded.snapshot.canonicalV1PayloadBytes, richV1)).toBe(0);
+		}
+
+		// Codex Pass 4 P1 regression: production snapshot closing epoch E embeds successor ACL for epoch E+1!
+		const successorAcl = makeV3Snapshot(64, 6, false, 3);
+		const successorAclV4 = decodeBinaryAclV4(encodeBinaryAclV4(successorAcl));
+		expect(successorAclV4.ok).toBe(true);
+		if (!successorAclV4.ok) return;
+		const prodSettlementFrontiers = successorAcl.members.map(
+			(m, i) => [m.author, i % 6, i * 10] as const
+		);
+		const prodV1 = encodeCanonical({
+			acl: successorAcl,
+			anchor: detHex32("anchor:prod-ep5"),
+			application: { blocks: blocks.slice(0, 16) },
+			archiveIndexRoot: detHex32("archive:prod-ep5"),
+			blueprintDigest: detHex32("bp:grid"),
+			epoch: 5,
+			kind: "drp-snapshot-payload",
+			objectId: "room:binary-acl-v4-unit",
+			protocolMajor: 3,
+			schemaVersion: 1,
+		});
+		const prodV2 = transcodeV1SnapshotPayloadToColumnarV2(prodV1, { frontiers: prodSettlementFrontiers });
+		const prodDecoded = decodeColumnarSnapshotV2(prodV2.compressedBytes, {
+			expectedPayloadDigest: prodV2.payloadDigest,
+			expectedStateDigest: prodV2.applicationStateDigest,
+		});
+		expect(prodDecoded.ok).toBe(true);
+		if (prodDecoded.ok) {
+			expect(compareBytes(prodDecoded.snapshot.canonicalV1PayloadBytes, prodV1)).toBe(0);
+			expect(prodDecoded.snapshot.epoch).toBe(5);
+			expect(prodDecoded.snapshot.binaryAclV4?.epoch).toBe(6);
+			expect(prodDecoded.snapshot.compactFrontiers?.epoch).toBe(6);
+			expect(prodDecoded.snapshot.compactFrontiers?.settlementFrontiers).toEqual(prodSettlementFrontiers);
+		}
+
+		// Codex Pass 4 P2 regression: explicit maxDecompressedBytes > 16 MiB is honored for Uint8Array values.
+		const largeMax = 18 * 1024 * 1024;
+		const largeBlob = new Uint8Array(16 * 1024 * 1024 + 1024);
+		const largeV2 = encodeColumnarSnapshotV2({
+			acl,
+			anchor: detHex32("anchor:large-blob"),
+			application: { blob: largeBlob },
+			archiveIndexRoot: detHex32("archive:large-blob"),
+			blueprintDigest: detHex32("bp:large"),
+			epoch: 5,
+			maxDecompressedBytes: largeMax,
+			objectId: "room:binary-acl-v4-unit",
+		});
+		const largeDecoded = decodeColumnarSnapshotV2(largeV2.compressedBytes, {
+			expectedPayloadDigest: largeV2.payloadDigest,
+			expectedStateDigest: largeV2.applicationStateDigest,
+			maxDecompressedBytes: largeMax,
+		});
+		expect(largeDecoded.ok).toBe(true);
+		if (largeDecoded.ok) {
+			expect((largeDecoded.snapshot.application as { blob: Uint8Array }).blob.byteLength).toBe(largeBlob.byteLength);
 		}
 	});
 });
