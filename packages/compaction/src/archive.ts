@@ -812,7 +812,9 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		if (!canonicalValuesEqual(projected, expected))
 			throw new TypeError("archive source operation/dependencies differ from the closed fold");
 		sources.set(vertexDigest, { vertexDigest, exactCanonicalPreimageBytes: bytes, detachedSignature: signature });
-		operationByteLengths.set(vertexDigest, canonicalWidth(decoded.operation));
+		if (schemaVersion === ARCHIVE_SCHEMA_VERSION_V2) {
+			operationByteLengths.set(vertexDigest, canonicalWidth(decoded.operation));
+		}
 		sourcePreimages = add(sourcePreimages, bytes.byteLength);
 		sourceSignatures = add(sourceSignatures, signature.byteLength);
 	}

@@ -2116,84 +2116,94 @@ export class NodeRoomNetworkAdapter {
 				return;
 			}
 			const dispatchDiff = async (diff: AuthorSvDiffResult): Promise<void> => {
-				if (registration.closed) return;
-				if (diff.mode === "fallback-exact") {
-					// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
-					// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
-					// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
-					registration.svLastProgressKey.delete(sender);
-					void registration.publisher(sender, undefined).catch(() => undefined);
-					if (sv.kind === "ask" || diff.reason === "equivocation-detected") {
-						await sendExactAskBackInJob();
-					}
-					return;
-				}
-				// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
-				// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
-				// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
-				// escalate automatically to bidirectional exact reconciliation.
-				if (diff.remoteAhead || diff.batches.length > 0) {
-					const localSv = readRoomAuthorSv(registration, "reply");
-					let localKey = "";
-					if (localSv !== undefined) {
-						try {
-							localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
-						} catch {
-							localKey = "";
-						}
-					}
-					const progressKey = `${bytesToHex(sha256(auth.data))}:${localKey}`;
-					if (registration.svLastProgressKey.get(sender) === progressKey) {
+				const releaseDiff = (): void => {
+					if (diff.mode === "delta") diff.release?.();
+				};
+				try {
+					if (registration.closed) return;
+					if (diff.mode === "fallback-exact") {
+						// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
+						// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
+						// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
 						registration.svLastProgressKey.delete(sender);
 						void registration.publisher(sender, undefined).catch(() => undefined);
-						await sendExactAskBackInJob();
+						if (sv.kind === "ask" || diff.reason === "equivocation-detected") {
+							await sendExactAskBackInJob();
+						}
 						return;
 					}
-					if (
-						registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS &&
-						!registration.svLastProgressKey.has(sender)
-					) {
-						const oldest = registration.svLastProgressKey.keys().next().value;
-						if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
-					}
-					registration.svLastProgressKey.set(sender, progressKey);
-				} else {
-					registration.svLastProgressKey.delete(sender);
-				}
-				const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
-				if (diff.batches.length > 0) {
-					// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
-					// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
-					const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
-					if (shouldReserveAskBack) registration.askBacks.add(sender);
-					try {
-						for (const batch of diff.batches) {
-							if (registration.closed) return;
-							const wireMessage = Message.create({
-								data: encodeAuthorSvDeltaBatch(batch),
-								objectId: registration.controlId,
-								sender: this.#networkNode.peerId,
-								type: MessageType.MESSAGE_TYPE_CUSTOM,
-							});
-							await this.#networkNode.sendMessage(sender, wireMessage, {
-								signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-							});
+					// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
+					// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
+					// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
+					// escalate automatically to bidirectional exact reconciliation.
+					if (diff.remoteAhead || diff.batches.length > 0) {
+						const localSv = readRoomAuthorSv(registration, "reply");
+						let localKey = "";
+						if (localSv !== undefined) {
+							try {
+								localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
+							} catch {
+								localKey = "";
+							}
 						}
-						if (shouldReserveAskBack && !registration.closed) {
-							await this.#sendAskBackSvNow(registration, sender);
+						const progressKey = `${bytesToHex(sha256(auth.data))}:${localKey}`;
+						if (registration.svLastProgressKey.get(sender) === progressKey) {
+							registration.svLastProgressKey.delete(sender);
+							releaseDiff();
+							void registration.publisher(sender, undefined).catch(() => undefined);
+							await sendExactAskBackInJob();
+							return;
 						}
-					} finally {
-						if (shouldReserveAskBack) registration.askBacks.delete(sender);
-					}
-				} else if (needsAskBack && !registration.askBacks.has(sender)) {
-					registration.askBacks.add(sender);
-					try {
-						if (!registration.closed) {
-							await this.#sendAskBackSvNow(registration, sender);
+						if (
+							registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS &&
+							!registration.svLastProgressKey.has(sender)
+						) {
+							const oldest = registration.svLastProgressKey.keys().next().value;
+							if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
 						}
-					} finally {
-						registration.askBacks.delete(sender);
+						registration.svLastProgressKey.set(sender, progressKey);
+					} else {
+						registration.svLastProgressKey.delete(sender);
 					}
+					const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
+					if (diff.batches.length > 0) {
+						// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
+						// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
+						const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
+						if (shouldReserveAskBack) registration.askBacks.add(sender);
+						try {
+							for (const batch of diff.batches) {
+								if (registration.closed) return;
+								const wireMessage = Message.create({
+									data: encodeAuthorSvDeltaBatch(batch),
+									objectId: registration.controlId,
+									sender: this.#networkNode.peerId,
+									type: MessageType.MESSAGE_TYPE_CUSTOM,
+								});
+								await this.#networkNode.sendMessage(sender, wireMessage, {
+									signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+								});
+							}
+							releaseDiff();
+							if (shouldReserveAskBack && !registration.closed) {
+								await this.#sendAskBackSvNow(registration, sender);
+							}
+						} finally {
+							if (shouldReserveAskBack) registration.askBacks.delete(sender);
+						}
+					} else if (needsAskBack && !registration.askBacks.has(sender)) {
+						releaseDiff();
+						registration.askBacks.add(sender);
+						try {
+							if (!registration.closed) {
+								await this.#sendAskBackSvNow(registration, sender);
+							}
+						} finally {
+							registration.askBacks.delete(sender);
+						}
+					}
+				} finally {
+					releaseDiff();
 				}
 			};
 			if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) return;

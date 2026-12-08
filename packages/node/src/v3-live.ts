@@ -31504,10 +31504,22 @@ export function readV3AuthorSequenceVector(
 async function readRetainedSvDeltaVertices(
 	registration: V3PlaneRegistration,
 	missingByDigest: ReadonlyMap<string, AuthorSvVertexEntry>
-): Promise<readonly AuthorSvVertexEntry[] | undefined> {
+): Promise<Readonly<{ vertices: readonly AuthorSvVertexEntry[]; release(): void }> | undefined> {
 	if (!currentRegistration(registration)) return undefined;
 	const phase = registration.retainedReplayReadPhase;
 	if (phase?.kind === "closing" || phase?.kind === "unavailable" || phase?.kind === "retired") return undefined;
+	const egressOwner = egressAdmissionOwner(registration);
+	const maxPendingBytes = registration.payload.parameters.maxPendingBytes;
+	let reservedEgressBytes = 0;
+	let released = false;
+	const release = (): void => {
+		if (released) return;
+		released = true;
+		if (reservedEgressBytes > 0) {
+			egressOwner.bufferedBytes = Math.max(0, egressOwner.bufferedBytes - reservedEgressBytes);
+			reservedEgressBytes = 0;
+		}
+	};
 	const index = registration.index;
 	const scope = liveJournalScope(registration.payload);
 	const loadFromJournal = async (): Promise<readonly AuthorSvVertexEntry[] | undefined> => {
@@ -31608,10 +31620,19 @@ async function readRetainedSvDeltaVertices(
 				bytes += size;
 				const authenticated = await authenticateRetainedJournalRow(registration, row);
 				if (authenticated === undefined || authenticated.digest !== row.vertexDigest) return undefined;
+				// Charge the exact encoded envelope against the plane's shared egress byte ceiling BEFORE
+				// retaining it so concurrent SV v2 catch-up requests never exceed `maxPendingBytes`.
+				const encodedBound =
+					authenticated.canonicalPreimageBytes.byteLength + authenticated.signature.byteLength + 12;
+				if (encodedBound > maxPendingBytes - egressOwner.bufferedBytes) return undefined;
 				const envelopeBytes = V3Envelope.encode({
 					canonicalPreimage: authenticated.canonicalPreimageBytes,
 					signature: authenticated.signature,
 				}).finish();
+				const envelopeCharge = envelopeBytes.byteLength;
+				if (envelopeCharge > maxPendingBytes - egressOwner.bufferedBytes) return undefined;
+				egressOwner.bufferedBytes += envelopeCharge;
+				reservedEgressBytes += envelopeCharge;
 				loaded.push(
 					ObjectFreeze({
 						digest: meta.digest,
@@ -31625,7 +31646,7 @@ async function readRetainedSvDeltaVertices(
 		return loaded.length === missingByDigest.size ? ObjectFreeze(loaded) : undefined;
 	};
 	try {
-		return await enqueueRegistrationTask(registration, () => async () => {
+		const vertices = await enqueueRegistrationTask(registration, () => async () => {
 			const entered = registration.retainedReplayReadPhase;
 			if (entered?.kind === "closing" || entered?.kind === "unavailable" || entered?.kind === "retired") {
 				return undefined;
@@ -31638,7 +31659,13 @@ async function readRetainedSvDeltaVertices(
 						return result;
 					});
 		});
+		if (vertices === undefined) {
+			release();
+			return undefined;
+		}
+		return ObjectFreeze({ vertices, release });
 	} catch {
+		release();
 		return undefined;
 	}
 }
@@ -31693,22 +31720,24 @@ export async function diffV3AuthorSequenceVector(
 	for (const vertex of metaDiff.missingVertices) {
 		missingByDigest.set(vertex.digest, vertex);
 	}
-	const loadedVertices = await readRetainedSvDeltaVertices(registration, missingByDigest);
-	if (loadedVertices === undefined) {
+	const loaded = await readRetainedSvDeltaVertices(registration, missingByDigest);
+	if (loaded === undefined) {
 		return svFallbackExactResult("anchor-mismatch");
 	}
 	try {
 		const batches = frameAuthorSvDeltaBatches({
 			epochAnchorDigest: localAnchor,
-			envelopes: loadedVertices.map((vertex) => vertex.envelopeBytes),
+			envelopes: loaded.vertices.map((vertex) => vertex.envelopeBytes),
 		});
 		return ObjectFreeze({
 			mode: "delta" as const,
-			missingVertices: loadedVertices,
+			missingVertices: loaded.vertices,
 			batches,
 			remoteAhead: metaDiff.remoteAhead,
+			release: loaded.release,
 		});
 	} catch {
+		loaded.release();
 		return svFallbackExactResult("anchor-mismatch");
 	}
 }

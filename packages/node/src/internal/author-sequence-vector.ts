@@ -103,6 +103,8 @@ export type AuthorSvDiffResult =
 			missingVertices: readonly AuthorSvVertexEntry[];
 			batches: readonly AuthorSvDeltaBatch[];
 			remoteAhead: boolean;
+			/** Optional idempotent cleanup hook to release egress byte-budget reservations once batches finish sending. */
+			release?: (() => void) | undefined;
 	  }>;
 
 function isSafeNonNegInt(value: unknown): value is number {

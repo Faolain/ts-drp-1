@@ -920,7 +920,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			aclDigest: hex(hashDomain("ts-drp/test-acl/v3", encodeCanonical(author))),
 			archiveIndexRoot: EMPTY_ROOT_HEX,
 			blueprintDigest: "11".repeat(32),
-			closeSetRoot: "22".repeat(32),
+			cryptoSuiteId: "ed25519-sha256-v3",
 			cutDigest: "33".repeat(32),
 			historyRoot: EMPTY_ROOT_HEX,
 			historySize: 0,
