@@ -2039,10 +2039,8 @@ function rebaseInsertOriginPair(
 		const index = getRuntimeIndex(targetState);
 		const runIdx = findRunContainingIndexed(index, id);
 		if (runIdx >= 0) {
-			const run = index.effectiveRuns[runIdx]!;
-			const off = id[1] - run.id[1];
-			if (off + 1 < run.len) return Object.freeze([run.id[0], run.id[1] + off + 1] as const);
-			return run.originRight;
+			// Always return the run's immutable `originRight` (never peek into later coalesced characters in `run`, which depend on delivery order!).
+			return index.effectiveRuns[runIdx]!.originRight;
 		}
 		return fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	};

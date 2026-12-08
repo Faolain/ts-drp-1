@@ -40,6 +40,7 @@ import {
 	buildRemoveMarkOp,
 	buildReplaceRangeOp,
 	compactRichTextEpoch,
+	compareOpId,
 	createRichTextState,
 	getRichTextTombstoneCount,
 	getRichTextVisibleLength,
@@ -357,8 +358,12 @@ export function captureRichTextState(value: unknown): RichTextState {
 		if (attrs !== undefined) {
 			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 		}
+		const opId = captureOpId(moRec.opId);
+		if (i > 0 && compareOpId(markOps[i - 1]!.opId, opId) >= 0) {
+			throw new TypeError("rich-text markOps must be in strictly ascending unique opId order");
+		}
 		markOps[i] = Object.freeze({
-			opId: captureOpId(moRec.opId),
+			opId,
 			kind: moRec.kind,
 			markType,
 			start: captureAnchor(moRec.start),

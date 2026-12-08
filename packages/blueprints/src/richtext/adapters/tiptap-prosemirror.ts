@@ -30,12 +30,13 @@ export interface ProseMirrorMarkLike {
 	readonly attrs?: Readonly<Record<string, unknown>>;
 }
 
-/** Structural ProseMirror inline/block child node inside a `Slice`'s `Fragment`. */
+/** Structural ProseMirror inline/block child node inside a `Slice`'s `Fragment` or JSON `content` array. */
 export interface ProseMirrorNodeLike {
+	readonly type?: string;
 	readonly isText?: boolean;
 	readonly text?: string;
 	readonly marks?: readonly ProseMirrorMarkLike[];
-	readonly content?: ProseMirrorFragmentLike;
+	readonly content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
 }
 
 /** Structural ProseMirror `Fragment` (compatible with `prosemirror-model` `Fragment`). */
@@ -47,14 +48,14 @@ export interface ProseMirrorFragmentLike {
 	forEach?(f: (node: ProseMirrorNodeLike, offset: number, index: number) => void): void;
 }
 
-/** Structural ProseMirror `ReplaceStep` (compatible with native `prosemirror-transform` `ReplaceStep` & JSON). */
+/** Structural ProseMirror `ReplaceStep` (compatible with native `prosemirror-transform` `ReplaceStep` & `step.toJSON()`). */
 export interface ProseMirrorReplaceStepLike {
 	readonly stepType?: "replace";
 	readonly from: number;
 	readonly to: number;
 	readonly text?: string;
 	readonly slice?: Readonly<{
-		content?: ProseMirrorFragmentLike;
+		content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
 	}>;
 	toJSON?(): Readonly<{ stepType?: string }>;
 }
@@ -87,7 +88,7 @@ export interface ProseMirrorGenericStepLike {
 	readonly to?: number;
 	readonly text?: string;
 	readonly slice?: Readonly<{
-		content?: ProseMirrorFragmentLike;
+		content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
 	}>;
 	readonly mark?: ProseMirrorMarkLike;
 	toJSON?(): Readonly<Record<string, unknown>>;
@@ -161,7 +162,7 @@ interface ExtractedSliceSegment {
 }
 
 function collectFragmentTextAndMarks(
-	fragment: ProseMirrorFragmentLike,
+	fragment: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[],
 	out: { text: string; segments: ExtractedSliceSegment[] }
 ): void {
 	const visitNode = (node: ProseMirrorNodeLike): void => {
@@ -193,13 +194,20 @@ function collectFragmentTextAndMarks(
 		}
 	};
 
-	if (typeof fragment.forEach === "function") {
-		fragment.forEach((node) => visitNode(node));
+	if (Array.isArray(fragment)) {
+		for (let i = 0; i < fragment.length; i += 1) {
+			visitNode(fragment[i]!);
+		}
 		return;
 	}
-	if (Array.isArray(fragment.content)) {
-		for (let i = 0; i < fragment.content.length; i += 1) {
-			visitNode(fragment.content[i]!);
+	const frag = fragment as ProseMirrorFragmentLike;
+	if (typeof frag.forEach === "function") {
+		frag.forEach((node) => visitNode(node));
+		return;
+	}
+	if (Array.isArray(frag.content)) {
+		for (let i = 0; i < frag.content.length; i += 1) {
+			visitNode(frag.content[i]!);
 		}
 	}
 }
@@ -212,18 +220,24 @@ function extractReplacePayload(
 	}
 	const content = step.slice?.content;
 	if (content === undefined) return { text: "", segments: [] };
-	if (typeof content.forEach === "function" || Array.isArray(content.content)) {
+	if (Array.isArray(content)) {
 		const collected = { text: "", segments: [] as ExtractedSliceSegment[] };
 		collectFragmentTextAndMarks(content, collected);
+		return collected;
+	}
+	const frag = content as ProseMirrorFragmentLike;
+	if (typeof frag.forEach === "function" || Array.isArray(frag.content)) {
+		const collected = { text: "", segments: [] as ExtractedSliceSegment[] };
+		collectFragmentTextAndMarks(frag, collected);
 		if (collected.text.length > 0 || collected.segments.length > 0) {
 			return collected;
 		}
 	}
-	if (typeof content.textContent === "string") {
-		return { text: content.textContent, segments: [] };
+	if (typeof frag.textContent === "string") {
+		return { text: frag.textContent, segments: [] };
 	}
-	if (typeof content.textBetween === "function" && typeof content.size === "number") {
-		return { text: content.textBetween(0, content.size, "\n"), segments: [] };
+	if (typeof frag.textBetween === "function" && typeof frag.size === "number") {
+		return { text: frag.textBetween(0, frag.size, "\n"), segments: [] };
 	}
 	return { text: "", segments: [] };
 }
@@ -480,6 +494,36 @@ export function richTextDeltaToProseMirrorSteps(
 						}),
 					})
 				);
+			}
+			// Guard against ProseMirror `Transaction.insertText` inheriting marks from the character strictly preceding `from` (`$from.marks()`).
+			if (
+				textDiff !== null &&
+				textDiff.text.length > 0 &&
+				prevSpan.start < textDiff.from &&
+				prevSpan.end >= textDiff.from
+			) {
+				const insStart = textDiff.from;
+				const insEnd = textDiff.from + textDiff.text.length;
+				const coveredInNext = nextMarks.some(
+					(candidate) =>
+						candidate.markType === prevSpan.markType &&
+						markAttrsEqual(candidate.attrs, prevSpan.attrs) &&
+						candidate.start <= insStart &&
+						candidate.end >= insEnd
+				);
+				if (!coveredInNext) {
+					steps.push(
+						Object.freeze({
+							stepType: "removeMark" as const,
+							from: insStart + offset,
+							to: insEnd + offset,
+							mark: Object.freeze({
+								type: prevSpan.markType,
+								...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
+							}),
+						})
+					);
+				}
 			}
 		}
 		// Add every mark span present in nextMarks not already matched verbatim after mapping.

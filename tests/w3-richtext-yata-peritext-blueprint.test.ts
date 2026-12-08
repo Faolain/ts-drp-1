@@ -22,6 +22,7 @@ import {
 	rebaseDisplacedRichTextOp,
 	resolveRelativeCursor,
 	resolveRichTextMarks,
+	richTextDeltaToProseMirrorSteps,
 	richTextBlueprint,
 	richTextSyncBlueprint,
 	RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES,
@@ -1868,5 +1869,61 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(getRichTextVisibleText(shiftMkE1)).toBe("Zabc");
 		const shiftMkMarks = resolveRichTextMarks(applyRichTextOperation(shiftMkE1, shiftMkOff));
 		expect(shiftMkMarks.some((m) => m.start <= 1 && m.end >= 2)).toBe(false);
+
+		// 81 (Pass-21 P1): Concurrent displaced inserts `Y` (same author as `Z`) and `W` (other author) after rebased `Z` converge identically in BOTH delivery orders!
+		const coalE0 = createRichTextState("ab");
+		const coalAXb = applyRichTextOperation(coalE0, buildInsertOp(coalE0, authorA, 0, 1, "X"));
+		const coalOffZ = buildInsertOp(coalAXb, authorB, 0, 1, "Z");
+		const coalAfterZ = applyRichTextOperation(coalAXb, coalOffZ);
+		const coalOffY = buildInsertOp(coalAfterZ, authorB, 1, 2, "Y");
+		const coalOffW = buildInsertOp(coalAfterZ, "c".repeat(64), 0, 2, "W");
+		const coalE1 = compactRichTextEpoch(applyRichTextOperation(coalAXb, buildDeleteOp(coalAXb, authorA, 1, 1, 2)));
+		const coalWithZ = applyRichTextOperation(coalE1, coalOffZ);
+		const coalOrd1 = applyRichTextOperation(applyRichTextOperation(coalWithZ, coalOffY), coalOffW);
+		const coalOrd2 = applyRichTextOperation(applyRichTextOperation(coalWithZ, coalOffW), coalOffY);
+		expect(getRichTextVisibleText(coalOrd1)).toBe(getRichTextVisibleText(coalOrd2));
+		expect(getRichTextVisibleLength(coalOrd1)).toBe(5);
+
+		// 82 (Pass-21 P2): Remote ProseMirror insertion adjacent to a `bold(expand="none")` span emits a corrective `removeMark` so `tr.insertText` never leaks bold!
+		let noLeak0 = createRichTextState("ab");
+		noLeak0 = applyRichTextOperation(noLeak0, buildAddMarkOp(noLeak0, authorA, 0, 0, 2, "bold", undefined, "none"));
+		const noLeak1 = applyRichTextOperation(noLeak0, buildInsertOp(noLeak0, authorB, 0, 2, "X"));
+		const noLeakSteps = richTextDeltaToProseMirrorSteps(noLeak0, noLeak1);
+		expect(noLeakSteps).toContainEqual({ stepType: "replace", from: 2, to: 2, text: "X" });
+		expect(noLeakSteps).toContainEqual({ stepType: "removeMark", from: 2, to: 3, mark: { type: "bold" } });
+
+		// 83 (Pass-21 P2): ProseMirror `step.toJSON()` with `slice.content` as an array of node records typechecks & translates cleanly!
+		const jsonPmBinding = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState(""),
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		jsonPmBinding.handleLocalTransaction({
+			steps: [
+				{
+					stepType: "replace",
+					from: 0,
+					to: 0,
+					slice: {
+						content: [
+							{ type: "text", text: "Hi", marks: [{ type: "bold" }] },
+							{ type: "text", text: "!" },
+						],
+					},
+				},
+			],
+		});
+		expect(getRichTextVisibleText(jsonPmBinding.getState())).toBe("Hi!");
+		expect(resolveRichTextMarks(jsonPmBinding.getState())).toEqual([{ start: 0, end: 2, markType: "bold" }]);
+
+		// 84 (Pass-21 P2): `captureRichTextState` / `restoreState` rejects snapshots with unordered or duplicate `markOps` opIds!
+		let ordMk = createRichTextState("ab");
+		ordMk = applyRichTextOperation(ordMk, buildAddMarkOp(ordMk, authorA, 0, 0, 2, "bold"));
+		ordMk = applyRichTextOperation(ordMk, buildAddMarkOp(ordMk, authorA, 1, 0, 2, "italic"));
+		const swappedMarkState = { ...ordMk, markOps: [ordMk.markOps[1]!, ordMk.markOps[0]!] };
+		const dupMarkState = { ...ordMk, markOps: [ordMk.markOps[0]!, ordMk.markOps[0]!] };
+		expect(() => desc.canonicalStateBytes(swappedMarkState)).toThrow(TypeError);
+		expect(() => desc.canonicalStateBytes(dupMarkState)).toThrow(TypeError);
 	}, 30_000);
 });
