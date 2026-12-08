@@ -356,6 +356,7 @@ interface RoomRegistration {
 	readonly svDeltaOverflowPeers: Set<string>;
 	readonly svDeltaOverflowRetries: Map<string, number>;
 	svDeltaOverflowSweep: boolean;
+	svDeltaOverflowSweepPending: boolean;
 	svDeltaOverflowSweepCursor: string | undefined;
 	svDeltaQueuedBytes: number;
 	svDeltaInflight: number;
@@ -651,6 +652,7 @@ export class NodeRoomNetworkAdapter {
 		registration.svDeltaOverflowPeers.clear();
 		registration.svDeltaOverflowRetries.clear();
 		registration.svDeltaOverflowSweep = false;
+		registration.svDeltaOverflowSweepPending = false;
 		registration.svDeltaOverflowSweepCursor = undefined;
 		registration.svDeltaQueuedBytes = 0;
 		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
@@ -738,6 +740,7 @@ export class NodeRoomNetworkAdapter {
 			svDeltaOverflowPeers: new Set(),
 			svDeltaOverflowRetries: new Map(),
 			svDeltaOverflowSweep: false,
+			svDeltaOverflowSweepPending: false,
 			svDeltaOverflowSweepCursor: undefined,
 			svDeltaQueuedBytes: 0,
 			svDeltaInflight: 0,
@@ -2177,13 +2180,20 @@ export class NodeRoomNetworkAdapter {
 		}
 		if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS || registration.svInflightPeers.has(sender)) {
 			// Coalesce overlapping requests from the same peer (preventing false zero-progress
-			// escalation while an earlier delta response is still in flight) and retain excess
-			// requests at capacity until an in-flight job slot opens.
+			// escalation while an earlier delta response is still in flight, and preserving any
+			// queued reciprocal "ask" obligation) and retain excess requests at capacity until
+			// an in-flight job slot opens.
 			if (
 				registration.svPendingRequests.has(sender) ||
 				registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
 			) {
-				registration.svPendingRequests.set(sender, { sv, rawData: rawData.slice() });
+				const prior = registration.svPendingRequests.get(sender);
+				const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
+				registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: rawData.slice() });
+			} else {
+				// Both in-flight and per-peer pending queues are full: record a bounded sweep
+				// obligation so the missed peer is reconciled once job capacity opens.
+				this.#markSvOverflowSweep(registration);
 			}
 			return;
 		}
@@ -2432,6 +2442,13 @@ export class NodeRoomNetworkAdapter {
 		return true;
 	}
 
+	#markSvOverflowSweep(registration: RoomRegistration): void {
+		if (registration.svDeltaOverflowSweepCursor !== undefined) {
+			registration.svDeltaOverflowSweepPending = true;
+		}
+		registration.svDeltaOverflowSweep = true;
+	}
+
 	#scheduleSvOverflowRetry(registration: RoomRegistration, peerId: string): void {
 		if (registration.closed) return;
 		this.#requestMissing(registration);
@@ -2453,7 +2470,7 @@ export class NodeRoomNetworkAdapter {
 			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
 				registration.svDeltaOverflowPeers.add(peerId);
 			} else {
-				registration.svDeltaOverflowSweep = true;
+				this.#markSvOverflowSweep(registration);
 			}
 			this.#drainSvDeltaOverflowPeers(registration);
 		}, delayMs);
@@ -2501,7 +2518,7 @@ export class NodeRoomNetworkAdapter {
 				registration.svDeltaOverflowPeers.delete(peerId);
 			}
 		}
-		if (registration.svDeltaOverflowSweep && !registration.closed) {
+		for (let pass = 0; pass < 2 && registration.svDeltaOverflowSweep && !registration.closed; pass++) {
 			registration.svDeltaOverflowSweep = false;
 			this.#requestMissing(registration);
 			if (registration.creatorPeerId === this.#networkNode.peerId && registration.svSync !== undefined) {
@@ -2532,9 +2549,14 @@ export class NodeRoomNetworkAdapter {
 				}
 				if (!paused) {
 					registration.svDeltaOverflowSweepCursor = undefined;
+					if (registration.svDeltaOverflowSweepPending) {
+						registration.svDeltaOverflowSweepPending = false;
+						registration.svDeltaOverflowSweep = true;
+					}
 				}
 			} else {
 				registration.svDeltaOverflowSweepCursor = undefined;
+				registration.svDeltaOverflowSweepPending = false;
 			}
 		}
 	}
@@ -2586,7 +2608,7 @@ export class NodeRoomNetworkAdapter {
 			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
 				registration.svDeltaOverflowPeers.add(auth.sender);
 			} else {
-				registration.svDeltaOverflowSweep = true;
+				this.#markSvOverflowSweep(registration);
 			}
 		}
 		this.#pumpSvDeltaQueue(registration);
