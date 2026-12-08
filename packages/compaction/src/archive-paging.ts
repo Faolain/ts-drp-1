@@ -1,9 +1,11 @@
 import {
 	type ArchiveLimits,
 	type ArchiveRecord,
+	readArchiveSegmentContentOnly,
 	readArchiveSegmentWithDescriptor,
 	verifyAndDecodeArchiveIndexEntry,
 } from "./archive.js";
+import type { ArchiveContentRecord, ArchiveSchemaVersion } from "./archive-columnar.js";
 import { EMPTY_MERKLE_ROOT } from "./ct-merkle.js";
 import type { InclusionProof } from "./types.js";
 
@@ -188,6 +190,8 @@ export type UntrustedArchivePageFetchResult =
 	| Readonly<{ status: "unavailable"; reason?: string | undefined }>
 	| Readonly<{ status: "uncommitted"; reason?: string | undefined }>;
 
+export type ArchivePageReadMode = "full" | "content-only";
+
 export interface UntrustedArchivePageSource {
 	fetchLeafPage(
 		input: Readonly<{
@@ -195,6 +199,7 @@ export interface UntrustedArchivePageSource {
 			archiveIndexRoot: string;
 			archiveIndexSize: number;
 			leafIndex: number;
+			readMode?: ArchivePageReadMode | undefined;
 		}>
 	): Promise<UntrustedArchivePageFetchResult>;
 }
@@ -214,10 +219,36 @@ export interface VerifiedArchivePage {
 	readonly transferredBytes: number;
 }
 
+/**
+ * Merkle-verified content-only archive page for scrollback (`schemaVersion: 2` transfers ONLY
+ * `contentChunk` without `signatureChunk` while authenticating `chunks[0].digest` under the
+ * certified RFC 9162 Merkle leaf). Full signature audit still uses `fetchVerifiedArchivePage`.
+ */
+export interface VerifiedArchiveContentPage {
+	readonly objectId: string;
+	readonly leafIndex: number;
+	readonly archiveIndexRoot: string;
+	readonly archiveIndexSize: number;
+	readonly schemaVersion: ArchiveSchemaVersion;
+	readonly segmentDigest: string;
+	readonly payloadDigest: string;
+	readonly startOrdinal: number;
+	readonly endOrdinal: number;
+	readonly recordCount: number;
+	readonly records: readonly ArchiveContentRecord[];
+	readonly contentChunkDigests: readonly string[];
+	readonly signatureChunkDigests: readonly string[];
+	readonly transferredBytes: number;
+}
+
 export type VerifiedArchivePageErrorCode = "CERTIFIED_UNAVAILABLE" | "ARCHIVE_UNCOMMITTED" | "ARCHIVE_PROOF_INVALID";
 
 export type VerifiedArchivePageResult =
 	| Readonly<{ ok: true; page: VerifiedArchivePage }>
+	| Readonly<{ ok: false; code: VerifiedArchivePageErrorCode; detail: string }>;
+
+export type VerifiedArchiveContentPageResult =
+	| Readonly<{ ok: true; page: VerifiedArchiveContentPage }>
 	| Readonly<{ ok: false; code: VerifiedArchivePageErrorCode; detail: string }>;
 
 /**
@@ -369,6 +400,155 @@ export async function fetchVerifiedArchivePage(
 	}
 }
 
+/**
+ * Scrollback fast path: fetches one archived segment leaf requesting `readMode: "content-only"`,
+ * verifies RFC 9162 Merkle inclusion against `pin.archiveIndexRoot`, verifies the segment
+ * descriptor digest & metadata against the Merkle leaf, and authenticates ONLY `contentChunk`
+ * (`chunks[0..K-1]`) for `schemaVersion: 2` segments — avoiding `signatureChunk` transfer during UI
+ * scrollback while guaranteeing full content tamper refusal.
+ */
+export async function fetchVerifiedArchiveContentPage(
+	input: Readonly<{
+		pin: ColdJoinArchivePin;
+		leafIndex: number;
+		source: UntrustedArchivePageSource;
+		limits: ArchiveLimits;
+	}>
+): Promise<VerifiedArchiveContentPageResult> {
+	const pin = capturePin(input.pin);
+	if (pin === null || !isSafeNonNegativeInt(input.leafIndex)) {
+		return Object.freeze({
+			ok: false,
+			code: "ARCHIVE_PROOF_INVALID",
+			detail: "invalid pin or leafIndex for archive content page fetch",
+		});
+	}
+	if (input.leafIndex >= pin.archiveIndexSize) {
+		return Object.freeze({
+			ok: false,
+			code: "ARCHIVE_UNCOMMITTED",
+			detail: `leaf ${input.leafIndex} is beyond certified archiveIndexSize ${pin.archiveIndexSize}`,
+		});
+	}
+
+	let fetched: UntrustedArchivePageFetchResult;
+	try {
+		fetched = await input.source.fetchLeafPage({
+			objectId: pin.objectId,
+			archiveIndexRoot: pin.archiveIndexRoot,
+			archiveIndexSize: pin.archiveIndexSize,
+			leafIndex: input.leafIndex,
+			readMode: "content-only",
+		});
+	} catch (cause) {
+		return Object.freeze({
+			ok: false,
+			code: "CERTIFIED_UNAVAILABLE",
+			detail: cause instanceof Error ? cause.message : "archive content page fetch failed",
+		});
+	}
+
+	if (fetched.status === "unavailable") {
+		return Object.freeze({
+			ok: false,
+			code: "CERTIFIED_UNAVAILABLE",
+			detail: fetched.reason ?? `certified leaf ${input.leafIndex} is unavailable`,
+		});
+	}
+	if (fetched.status === "uncommitted") {
+		return Object.freeze({
+			ok: false,
+			code: "CERTIFIED_UNAVAILABLE",
+			detail: fetched.reason ?? `source claimed uncommitted for certified leaf ${input.leafIndex}`,
+		});
+	}
+
+	try {
+		const candidate = fetched.page;
+		const entry =
+			candidate.proof.leafIndex !== input.leafIndex || candidate.proof.treeSize !== pin.archiveIndexSize
+				? null
+				: verifyAndDecodeArchiveIndexEntry(candidate.exactCanonicalEntryBytes, candidate.proof, pin.archiveIndexRoot);
+		if (entry === null) {
+			return Object.freeze({
+				ok: false,
+				code: "ARCHIVE_PROOF_INVALID",
+				detail: `Merkle inclusion verification failed for leaf ${input.leafIndex}`,
+			});
+		}
+		if (entry.objectId !== pin.objectId) {
+			return Object.freeze({
+				ok: false,
+				code: "ARCHIVE_PROOF_INVALID",
+				detail: "verified index entry metadata disagrees with pinned object",
+			});
+		}
+
+		const contentRead = readArchiveSegmentContentOnly({
+			exactCanonicalDescriptorBytes: candidate.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: entry.segmentDigest,
+			chunks: candidate.chunks,
+			limits: input.limits,
+		});
+		const { descriptor, records, schemaVersion, contentChunkDigests, signatureChunkDigests } = contentRead;
+		const firstRecord = records[0];
+		const lastRecord = records[records.length - 1];
+		if (
+			descriptor.objectId !== pin.objectId ||
+			descriptor.startOrdinal !== entry.startOrdinal ||
+			descriptor.endOrdinal !== entry.endOrdinal ||
+			descriptor.recordCount !== entry.recordCount ||
+			descriptor.payloadDigest !== entry.payloadDigest ||
+			records.length !== entry.recordCount ||
+			firstRecord === undefined ||
+			lastRecord === undefined ||
+			firstRecord.ordinal !== entry.startOrdinal ||
+			lastRecord.ordinal !== entry.endOrdinal
+		) {
+			return Object.freeze({
+				ok: false,
+				code: "ARCHIVE_PROOF_INVALID",
+				detail: "segment descriptor or content records disagree with Merkle-verified index entry",
+			});
+		}
+
+		let chunkTotalBytes = 0;
+		for (const chunkBytes of candidate.chunks.values()) {
+			chunkTotalBytes += chunkBytes.byteLength;
+		}
+		const measuredBytes =
+			candidate.exactCanonicalEntryBytes.byteLength +
+			candidate.proof.auditPath.length * 32 +
+			candidate.exactCanonicalDescriptorBytes.byteLength +
+			chunkTotalBytes;
+		const reportedBytes = isSafeNonNegativeInt(fetched.transferredBytes) ? fetched.transferredBytes : 0;
+
+		const page: VerifiedArchiveContentPage = Object.freeze({
+			objectId: pin.objectId,
+			leafIndex: input.leafIndex,
+			archiveIndexRoot: pin.archiveIndexRoot,
+			archiveIndexSize: pin.archiveIndexSize,
+			schemaVersion,
+			segmentDigest: entry.segmentDigest,
+			payloadDigest: entry.payloadDigest,
+			startOrdinal: entry.startOrdinal,
+			endOrdinal: entry.endOrdinal,
+			recordCount: entry.recordCount,
+			records,
+			contentChunkDigests,
+			signatureChunkDigests,
+			transferredBytes: Math.max(measuredBytes, reportedBytes),
+		});
+		return Object.freeze({ ok: true, page });
+	} catch (cause) {
+		return Object.freeze({
+			ok: false,
+			code: "ARCHIVE_PROOF_INVALID",
+			detail: cause instanceof Error ? cause.message : "archive content segment verification failed",
+		});
+	}
+}
+
 /** Deterministic hot-window overlay entry targeting an archived item (`archive-verified-paging.qnt`). */
 export type ArchiveOverlayEntry<TValue = unknown> =
 	| Readonly<{ kind: "edit"; value: TValue; version: number }>
@@ -441,10 +621,24 @@ export function resolveArchivedPageWithOverlay<TValue>(
 		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
 		extract(record: ArchiveRecord): Readonly<{ key: string; value: TValue }>;
 	}>
+): readonly ResolvedArchivedItem<TValue>[];
+export function resolveArchivedPageWithOverlay<TValue>(
+	input: Readonly<{
+		page: VerifiedArchiveContentPage;
+		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
+		extract(record: ArchiveContentRecord): Readonly<{ key: string; value: TValue }>;
+	}>
+): readonly ResolvedArchivedItem<TValue>[];
+export function resolveArchivedPageWithOverlay<TValue>(
+	input: Readonly<{
+		page: VerifiedArchivePage | VerifiedArchiveContentPage;
+		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
+		extract(record: ArchiveRecord & ArchiveContentRecord): Readonly<{ key: string; value: TValue }>;
+	}>
 ): readonly ResolvedArchivedItem<TValue>[] {
 	return Object.freeze(
 		input.page.records.map((record) => {
-			const extracted = input.extract(record);
+			const extracted = input.extract(record as ArchiveRecord & ArchiveContentRecord);
 			const entry = input.overlay.get(extracted.key);
 			if (entry?.kind === "tombstone") {
 				return Object.freeze({
@@ -523,6 +717,179 @@ export interface VerifiedArchivePager<TValue = unknown> {
  * @param options - Pager configuration including cache bound, segment limits, untrusted source, and extractor.
  * @returns Bounded demand-paging client instance.
  */
+export interface VerifiedArchiveContentPagerOptions<TValue = unknown> {
+	readonly objectId: string;
+	readonly maxCachePages: number;
+	readonly limits: ArchiveLimits;
+	readonly source: UntrustedArchivePageSource;
+	extract(record: ArchiveContentRecord): Readonly<{ key: string; value: TValue }>;
+	readonly initialFloor?: ColdJoinPinFloor | undefined;
+}
+
+export type VerifiedArchiveContentPageViewResult<TValue = unknown> =
+	| Readonly<{
+			ok: true;
+			fromCache: boolean;
+			page: VerifiedArchiveContentPage;
+			items: readonly ResolvedArchivedItem<TValue>[];
+	  }>
+	| Readonly<{
+			ok: false;
+			code: VerifiedArchivePageErrorCode | "ARCHIVE_NOT_BOOTSTRAPPED";
+			detail: string;
+	  }>;
+
+export interface VerifiedArchiveContentPager<TValue = unknown> {
+	bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult;
+	applyOverlay(mutation: ArchiveOverlayMutation<TValue>): void;
+	getPage(leafIndex: number): Promise<VerifiedArchiveContentPageViewResult<TValue>>;
+	inspect(): VerifiedArchivePagerStats;
+}
+
+/**
+ * Bounded LRU Merkle-verified content-only demand-paging client optimized for `schemaVersion: 2`
+ * UI scrollback (transfers ONLY `contentChunk` without `signatureChunk`, verifying every leaf
+ * against the certified `archiveIndexRoot` and resolving edits/tombstones via the hot overlay).
+ */
+export function createVerifiedArchiveContentPager<TValue = unknown>(
+	options: VerifiedArchiveContentPagerOptions<TValue>
+): VerifiedArchiveContentPager<TValue> {
+	if (!isObjectId(options.objectId)) {
+		throw new TypeError("archive pager objectId is invalid");
+	}
+	if (!isSafeNonNegativeInt(options.maxCachePages) || options.maxCachePages < 1) {
+		throw new TypeError("archive pager maxCachePages must be a positive safe integer");
+	}
+	let initialFloor: ColdJoinPinFloor;
+	if (options.initialFloor === undefined) {
+		initialFloor = Object.freeze({
+			objectId: options.objectId,
+			minEpoch: 0,
+			minArchiveIndexSize: 0,
+			lastAcceptedPin: null,
+		});
+	} else {
+		const captured = captureFloor(options.initialFloor);
+		if (captured === null) {
+			throw new TypeError("archive pager initialFloor is invalid");
+		}
+		initialFloor = captured;
+	}
+	if (initialFloor.objectId !== options.objectId) {
+		throw new TypeError("archive pager initialFloor objectId mismatch");
+	}
+
+	let floor: ColdJoinPinFloor = initialFloor;
+	let activePin: ColdJoinArchivePin | null = null;
+	let overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>> = new Map();
+	const cache = new Map<number, VerifiedArchiveContentPage>();
+	let totalRequests = 0;
+	let downloadedPages = 0;
+	let cacheHits = 0;
+	let rejectedBadPages = 0;
+	let transferredBytes = 0;
+
+	return Object.freeze({
+		bootstrap(offeredPin: ColdJoinArchivePin): ColdJoinPinResult {
+			const result = verifyColdJoinPin({ offered: offeredPin, floor });
+			if (!result.ok) return result;
+			if (activePin !== null && activePin.archiveIndexRoot !== result.pin.archiveIndexRoot) {
+				cache.clear();
+			}
+			floor = result.nextFloor;
+			activePin = result.pin;
+			return result;
+		},
+
+		applyOverlay(mutation: ArchiveOverlayMutation<TValue>): void {
+			overlay = applyArchiveOverlayMutation(overlay, mutation);
+		},
+
+		async getPage(leafIndex: number): Promise<VerifiedArchiveContentPageViewResult<TValue>> {
+			if (activePin === null) {
+				return Object.freeze({
+					ok: false,
+					code: "ARCHIVE_NOT_BOOTSTRAPPED",
+					detail: "archive pager has not accepted a certified cold-join pin",
+				});
+			}
+			if (!isSafeNonNegativeInt(leafIndex)) {
+				return Object.freeze({
+					ok: false,
+					code: "ARCHIVE_PROOF_INVALID",
+					detail: "leafIndex must be a non-negative safe integer",
+				});
+			}
+			const pinSnapshot = activePin;
+			const cached = cache.get(leafIndex);
+			if (cached !== undefined && cached.archiveIndexRoot === pinSnapshot.archiveIndexRoot) {
+				cache.delete(leafIndex);
+				cache.set(leafIndex, cached);
+				cacheHits++;
+				return Object.freeze({
+					ok: true,
+					fromCache: true,
+					page: cached,
+					items: resolveArchivedPageWithOverlay({ page: cached, overlay, extract: options.extract }),
+				});
+			}
+
+			totalRequests++;
+			const fetched = await fetchVerifiedArchiveContentPage({
+				pin: pinSnapshot,
+				leafIndex,
+				source: options.source,
+				limits: options.limits,
+			});
+			if (!fetched.ok) {
+				if (fetched.code === "ARCHIVE_PROOF_INVALID") rejectedBadPages++;
+				return fetched;
+			}
+			if (activePin === null || activePin.archiveIndexRoot !== pinSnapshot.archiveIndexRoot) {
+				return Object.freeze({
+					ok: false,
+					code: "ARCHIVE_PROOF_INVALID",
+					detail: "certified archive root changed while fetching page",
+				});
+			}
+			downloadedPages++;
+			transferredBytes += fetched.page.transferredBytes;
+			if (cache.has(leafIndex)) {
+				cache.delete(leafIndex);
+			} else {
+				while (cache.size >= options.maxCachePages) {
+					const oldestKey = cache.keys().next().value;
+					if (oldestKey === undefined) break;
+					cache.delete(oldestKey);
+				}
+			}
+			cache.set(leafIndex, fetched.page);
+			return Object.freeze({
+				ok: true,
+				fromCache: false,
+				page: fetched.page,
+				items: resolveArchivedPageWithOverlay({ page: fetched.page, overlay, extract: options.extract }),
+			});
+		},
+
+		inspect(): VerifiedArchivePagerStats {
+			return Object.freeze({
+				bootstrapped: activePin !== null,
+				pin: activePin,
+				floor,
+				cachedPageCount: cache.size,
+				cachedLeafIndices: Object.freeze([...cache.keys()]),
+				maxCachePages: options.maxCachePages,
+				totalRequests,
+				downloadedPages,
+				cacheHits,
+				rejectedBadPages,
+				transferredBytes,
+			});
+		},
+	});
+}
+
 export function createVerifiedArchivePager<TValue = unknown>(
 	options: VerifiedArchivePagerOptions<TValue>
 ): VerifiedArchivePager<TValue> {
