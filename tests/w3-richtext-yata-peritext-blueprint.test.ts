@@ -836,12 +836,19 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		// 17 (Pass-3 P1): Mark attribute byte budget enforced so disjoint CJK links can never exceed snapshot limits.
 		let attrDoc = createRichTextState("x".repeat(200));
 		const longCjkUrl = `https://example.com/${"漢".repeat(1900)}`;
-		for (let k = 0; k < 68; k += 1) {
-			attrDoc = applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, k, k, k + 1, "link", { href: longCjkUrl }));
+		let attrBudgetHit = false;
+		for (let k = 0; k < 80; k += 1) {
+			try {
+				attrDoc = applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, k, k, k + 1, "link", { href: longCjkUrl }));
+			} catch (err) {
+				if (err instanceof TypeError) {
+					attrBudgetHit = true;
+					break;
+				}
+				throw err;
+			}
 		}
-		expect(() =>
-			applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, 69, 69, 70, "link", { href: longCjkUrl }))
-		).toThrow(TypeError);
+		expect(attrBudgetHit).toBe(true);
 		expect(desc.restoreState(desc.canonicalStateBytes(attrDoc))).toEqual(attrDoc);
 
 		// 18 (Pass-3 P1): Removing current link B after superseding link A leaves NO link (never resurrects link A!).
@@ -1135,5 +1142,68 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		syncPm.applyRemoteState(remoteWithOwnOp);
 		syncPm.handleLocalTransaction({ steps: [{ stepType: "replace", from: 3, to: 3, text: "e" }] });
 		expect(getRichTextVisibleText(syncPm.getState())).toBe("abce");
+
+		// 38 (Pass-7 P1): Displaced mark opId is epoch-namespaced so offline bold & fresh epoch-1 italic never collide!
+		const mkE0 = createRichTextState("hello");
+		const offBoldE0 = buildAddMarkOp(mkE0, authorA, 0, 0, 5, "bold");
+		const mkE1 = compactRichTextEpoch(mkE0);
+		const freshItalicE1 = buildAddMarkOp(mkE1, authorA, 0, 0, 5, "italic");
+		const mkOrd1 = applyRichTextOperation(applyRichTextOperation(mkE1, offBoldE0), freshItalicE1);
+		const mkOrd2 = applyRichTextOperation(applyRichTextOperation(mkE1, freshItalicE1), offBoldE0);
+		expect(resolveRichTextMarks(mkOrd1)).toEqual([
+			{ start: 0, end: 5, markType: "bold" },
+			{ start: 0, end: 5, markType: "italic" },
+		]);
+		expect(resolveRichTextMarks(mkOrd2)).toEqual(resolveRichTextMarks(mkOrd1));
+
+		// 39 (Pass-7 P1): Offline prepend `X` then insert `Y` after `a` preserves base coordinates -> `XaYbc`!
+		const depInsE0 = createRichTextState("abc");
+		const offX = buildInsertOp(depInsE0, authorB, 0, 0, "X");
+		const offAfterX = applyRichTextOperation(depInsE0, offX);
+		const offY = buildInsertOp(offAfterX, authorB, 1, 2, "Y");
+		const depInsE1 = compactRichTextEpoch(depInsE0);
+		const depInsReplayed = applyRichTextOperation(applyRichTextOperation(depInsE1, offX), offY);
+		expect(getRichTextVisibleText(depInsReplayed)).toBe("XaYbc");
+
+		// 40 (Pass-7 P1 + P2): Overlapping short links fragmenting a 2,000-char link AND 65 conditional removals both stay strictly within snapshot/compaction budget!
+		let ovDoc = createRichTextState("a".repeat(200));
+		ovDoc = applyRichTextOperation(
+			ovDoc,
+			buildAddMarkOp(ovDoc, authorA, 0, 0, 200, "link", { href: `https://big.test/${"k".repeat(1980)}` })
+		);
+		let ovBudgetHit = false;
+		for (let pos = 1; pos < 199; pos += 2) {
+			try {
+				ovDoc = applyRichTextOperation(ovDoc, buildAddMarkOp(ovDoc, authorA, pos + 1, pos, pos + 1, "link", { href: "h" }));
+			} catch (err) {
+				if (err instanceof TypeError) {
+					ovBudgetHit = true;
+					break;
+				}
+				throw err;
+			}
+		}
+		expect(ovBudgetHit).toBe(true);
+		const ovCompacted = desc.compactEpoch(ovDoc);
+		expect(desc.restoreState(desc.canonicalStateBytes(ovCompacted))).toEqual(ovCompacted);
+
+		let remAttrDoc = createRichTextState("a".repeat(200));
+		let remAttrHit = false;
+		for (let k = 0; k < 70; k += 1) {
+			try {
+				remAttrDoc = applyRichTextOperation(
+					remAttrDoc,
+					buildRemoveMarkOp(remAttrDoc, authorA, k, k, k + 1, "link", { href: `https://r.test/${"z".repeat(2020)}` })
+				);
+			} catch (err) {
+				if (err instanceof TypeError) {
+					remAttrHit = true;
+					break;
+				}
+				throw err;
+			}
+		}
+		expect(remAttrHit).toBe(true);
+		expect(desc.restoreState(desc.canonicalStateBytes(remAttrDoc))).toEqual(remAttrDoc);
 	});
 });

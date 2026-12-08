@@ -470,35 +470,35 @@ export function deriveNextAuthorSeq(state: RichTextState, author: string): numbe
 }
 
 /**
- * Monotonic, delivery-order-independent upper bound on compacted mark attribute characters.
- * Because `sum(addAttrs)`, `count(paramRemoves)`, and `max(attrLen)` are symmetric & monotone under op union,
- * every prefix in every causal delivery order has bound <= final bound, guaranteeing 100% delivery-order-independent
- * admission AND guaranteeing `compactRichTextEpoch` can never exceed `maxTotalMarkAttrChars`!
+ * Symmetric, monotonic, delivery-order-independent upper bound covering BOTH stored attribute chars
+ * (including conditional `removeMark` attrs) AND worst-case compacted fragmentation from overlapping
+ * additions and removals (`storedAttrSum + paramOpCount * maxAttr`).
+ * Every prefix in every causal delivery order has bound <= final bound, guaranteeing 100% delivery-order-independent
+ * admission AND guaranteeing `captureRichTextState` and `compactRichTextEpoch` never overflow!
  */
 export function getMonotoneMarkAttrBound(state: RichTextState): number {
-	let addSum = 0;
+	let storedAttrSum = 0;
 	let maxAttr = 0;
-	let paramRemoves = 0;
+	let paramOpCount = 0;
 	for (let i = 0; i < state.base.marks.length; i += 1) {
 		const len = markAttrsCharLength(state.base.marks[i]!.attrs);
 		if (len > 0) {
-			addSum += len;
+			storedAttrSum += len;
 			if (len > maxAttr) maxAttr = len;
 		}
 	}
 	for (let i = 0; i < state.markOps.length; i += 1) {
 		const op = state.markOps[i]!;
-		if (op.kind === "addMark") {
-			const len = markAttrsCharLength(op.attrs);
-			if (len > 0) {
-				addSum += len;
-				if (len > maxAttr) maxAttr = len;
-			}
-		} else if (op.markType === "link" || op.markType === "comment") {
-			paramRemoves += 1;
+		const len = markAttrsCharLength(op.attrs);
+		if (len > 0) {
+			storedAttrSum += len;
+			if (op.kind === "addMark" && len > maxAttr) maxAttr = len;
+		}
+		if (op.markType === "link" || op.markType === "comment") {
+			paramOpCount += 1;
 		}
 	}
-	return addSum + paramRemoves * maxAttr;
+	return storedAttrSum + paramOpCount * maxAttr;
 }
 
 /** Total UTF-16 character length of all mark attributes across `base.marks` and `markOps`. */
@@ -1256,6 +1256,72 @@ function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number
 	return Object.freeze([namespaceDisplacedAuthor(id[0], sourceEpoch), id[1]] as const);
 }
 
+function namespaceDisplacedOpId(opId: RichTextOpId, sourceEpoch: number): RichTextOpId {
+	return Object.freeze([opId[0], namespaceDisplacedAuthor(opId[1], sourceEpoch), opId[2]] as const);
+}
+
+/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving live active refs AND exact base coordinates! */
+function rebaseInsertOrigin(
+	targetState: RichTextState,
+	rawOrigin: RichTextItemId | null,
+	srcEpoch: number,
+	fallbackBaseIdx: number | null,
+	side: "left" | "right"
+): RichTextItemId | null {
+	const baseText = targetState.base.text;
+	const baseLen = baseText.length;
+	if (rawOrigin !== null) {
+		if (rawOrigin[0] === "") {
+			// Exact base coordinate from the offline op (unaffected by earlier offline active insertions!).
+			if (baseLen === 0) return null;
+			if (side === "left") {
+				const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawOrigin[1] + 1, baseLen));
+				return alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null;
+			}
+			const alignedPoint = alignOffsetToCodePointBoundary(baseText, rawOrigin[1]);
+			return alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null;
+		}
+		const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
+		if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
+	}
+	if (fallbackBaseIdx === null || baseLen === 0) return null;
+	if (side === "left") {
+		return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
+	}
+	return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
+}
+
+/** Rebase a Peritext mark boundary anchor, preserving live active refs AND exact base coordinates! */
+function rebaseMarkBoundaryAnchor(
+	targetState: RichTextState,
+	rawAnchor: PeritextAnchor,
+	srcEpoch: number,
+	fallbackPos: number,
+	expand: PeritextExpandPolicy,
+	isStart: boolean
+): PeritextAnchor {
+	const baseText = targetState.base.text;
+	const baseLen = baseText.length;
+	if (rawAnchor.itemId !== null) {
+		if (rawAnchor.itemId[0] === "") {
+			const rawIdx = rawAnchor.itemId[1];
+			if (isStart) {
+				const pos = alignOffsetToCodePointBoundary(baseText, rawAnchor.side === "after" ? rawIdx + 1 : rawIdx);
+				return safeBaseStartAnchor(pos, baseLen, expand);
+			}
+			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawAnchor.side === "after" ? rawIdx + 1 : rawIdx);
+			return safeBaseEndAnchor(pos, baseLen, expand);
+		}
+		const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
+		if (hasLiveActiveItem(targetState, nsItem)) {
+			return Object.freeze({ side: rawAnchor.side, itemId: nsItem });
+		}
+	}
+	return isStart
+		? safeBaseStartAnchor(fallbackPos, baseLen, expand)
+		: safeBaseEndAnchor(fallbackPos, baseLen, expand);
+}
+
 /** Check whether a non-base YATA character ID is already live in `targetState.runs` (e.g. from an earlier rebased offline op). */
 function hasLiveActiveItem(state: RichTextState, id: RichTextItemId | null): boolean {
 	if (id === null || id[0] === "") return false;
@@ -1372,22 +1438,20 @@ export function rebaseDisplacedRichTextOp(
 		return op;
 	}
 	const srcEpoch = op.sourceEpoch;
+	const nsOpId = namespaceDisplacedOpId(op.opId, srcEpoch);
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	const clampPoint = (pos: number): number => alignOffsetToCodePointBoundary(baseText, pos);
 	const clampEnd = (start: number, pos: number): number => alignRangeEndToCodePointBoundary(baseText, start, pos);
-	const baseItem = (idx: number): RichTextItemId => Object.freeze(["", idx] as const);
 
 	switch (op.action) {
 		case "insert": {
 			const pos = clampPoint(op.fallbackOffset);
-			const nsLeft = namespaceDisplacedItemId(op.originLeft, srcEpoch);
-			const nsRight = namespaceDisplacedItemId(op.originRight, srcEpoch);
-			const originLeft = hasLiveActiveItem(targetState, nsLeft) ? nsLeft : pos > 0 ? baseItem(pos - 1) : null;
-			const originRight = hasLiveActiveItem(targetState, nsRight) ? nsRight : pos < baseLen ? baseItem(pos) : null;
+			const originLeft = rebaseInsertOrigin(targetState, op.originLeft, srcEpoch, pos > 0 ? pos - 1 : null, "left");
+			const originRight = rebaseInsertOrigin(targetState, op.originRight, srcEpoch, pos < baseLen ? pos : null, "right");
 			return Object.freeze({
 				action: "insert" as const,
-				opId: op.opId,
+				opId: nsOpId,
 				itemId: namespaceDisplacedItemId(op.itemId, srcEpoch)!,
 				originLeft,
 				originRight,
@@ -1403,7 +1467,7 @@ export function rebaseDisplacedRichTextOp(
 			const end = clampEnd(start, op.fallbackEnd);
 			return Object.freeze({
 				action: "delete" as const,
-				opId: op.opId,
+				opId: nsOpId,
 				targets,
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
@@ -1413,21 +1477,19 @@ export function rebaseDisplacedRichTextOp(
 		case "addMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const nsStartItem = namespaceDisplacedItemId(op.start.itemId, srcEpoch);
-			const nsEndItem = namespaceDisplacedItemId(op.end.itemId, srcEpoch);
-			const keepStart = hasLiveActiveItem(targetState, nsStartItem);
-			const keepEnd = hasLiveActiveItem(targetState, nsEndItem);
-			if (!keepStart && !keepEnd && start >= end) return null;
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
-			const startAnchor: PeritextAnchor = keepStart
-				? Object.freeze({ side: op.start.side, itemId: nsStartItem })
-				: safeBaseStartAnchor(start, baseLen, expand);
-			const endAnchor: PeritextAnchor = keepEnd
-				? Object.freeze({ side: op.end.side, itemId: nsEndItem })
-				: safeBaseEndAnchor(end, baseLen, expand);
+			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true);
+			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
+			if (
+				startAnchor.side === endAnchor.side &&
+				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
+				start >= end
+			) {
+				return null;
+			}
 			return Object.freeze({
 				action: "addMark" as const,
-				opId: op.opId,
+				opId: nsOpId,
 				markType: op.markType,
 				start: startAnchor,
 				end: endAnchor,
@@ -1441,21 +1503,21 @@ export function rebaseDisplacedRichTextOp(
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const nsStartItem = namespaceDisplacedItemId(op.start.itemId, srcEpoch);
-			const nsEndItem = namespaceDisplacedItemId(op.end.itemId, srcEpoch);
-			const keepStart = hasLiveActiveItem(targetState, nsStartItem);
-			const keepEnd = hasLiveActiveItem(targetState, nsEndItem);
-			if (!keepStart && !keepEnd && start >= end) return null;
+			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true);
+			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
+			if (
+				startAnchor.side === endAnchor.side &&
+				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
+				start >= end
+			) {
+				return null;
+			}
 			return Object.freeze({
 				action: "removeMark" as const,
-				opId: op.opId,
+				opId: nsOpId,
 				markType: op.markType,
-				start: keepStart
-					? Object.freeze({ side: op.start.side, itemId: nsStartItem })
-					: safeBaseStartAnchor(start, baseLen, "none"),
-				end: keepEnd
-					? Object.freeze({ side: op.end.side, itemId: nsEndItem })
-					: safeBaseEndAnchor(end, baseLen, "none"),
+				start: startAnchor,
+				end: endAnchor,
 				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
@@ -1474,29 +1536,29 @@ export function rebaseDisplacedRichTextOp(
 			);
 			const insertSpec =
 				op.insert !== undefined
-					? (() => {
-							const nsLeft = namespaceDisplacedItemId(op.insert.originLeft, srcEpoch);
-							const nsRight = namespaceDisplacedItemId(op.insert.originRight, srcEpoch);
-							return Object.freeze({
-								itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
-								originLeft: hasLiveActiveItem(targetState, nsLeft)
-									? nsLeft
-									: start > 0
-										? baseItem(start - 1)
-										: null,
-								originRight: hasLiveActiveItem(targetState, nsRight)
-									? nsRight
-									: start < baseLen
-										? baseItem(start)
-										: null,
-								text: op.insert.text,
-							});
-						})()
+					? Object.freeze({
+							itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
+							originLeft: rebaseInsertOrigin(
+								targetState,
+								op.insert.originLeft,
+								srcEpoch,
+								start > 0 ? start - 1 : null,
+								"left"
+							),
+							originRight: rebaseInsertOrigin(
+								targetState,
+								op.insert.originRight,
+								srcEpoch,
+								start < baseLen ? start : null,
+								"right"
+							),
+							text: op.insert.text,
+						})
 					: undefined;
 			if (deleteTargets.length === 0 && insertSpec === undefined) return null;
 			return Object.freeze({
 				action: "replaceRange" as const,
-				opId: op.opId,
+				opId: nsOpId,
 				deleteTargets,
 				...(insertSpec !== undefined ? { insert: insertSpec } : {}),
 				sourceEpoch: targetState.epoch,
