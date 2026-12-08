@@ -31469,7 +31469,14 @@ export function readV3AuthorSequenceVector(
 	kind: AuthorSequenceVectorKind
 ): AuthorSequenceVector | undefined {
 	const registration = v3HandleRegistrations.get(handle);
-	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed") {
+	if (
+		registration === undefined ||
+		!currentRegistration(registration) ||
+		registration.mode === "snapshot-closed" ||
+		registration.operationAdmissionHalted ||
+		(registration.retainedJournalDigests?.index === registration.index &&
+			registration.retainedJournalDigests.unindexed.size > 0)
+	) {
 		return undefined;
 	}
 	if ((registration.historicalIssuance?.retainedSources?.size ?? 0) > 0) return undefined;
@@ -31566,6 +31573,7 @@ async function readRetainedSvDeltaVertices(
 				digests.push(row.vertexDigest);
 			}
 		}
+		if (unindexed.size > 0) return undefined;
 		// Collect needed journal sequences in causal admission order so dependencies precede dependents.
 		const sequences: number[] = [];
 		const seenDigests = new IntrinsicSet<string>();
@@ -31680,7 +31688,14 @@ export async function diffV3AuthorSequenceVector(
 	remoteSv: AuthorSequenceVector
 ): Promise<AuthorSvDiffResult> {
 	const registration = v3HandleRegistrations.get(handle);
-	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed") {
+	if (
+		registration === undefined ||
+		!currentRegistration(registration) ||
+		registration.mode === "snapshot-closed" ||
+		registration.operationAdmissionHalted ||
+		(registration.retainedJournalDigests?.index === registration.index &&
+			registration.retainedJournalDigests.unindexed.size > 0)
+	) {
 		return svFallbackExactResult("anchor-mismatch");
 	}
 	if ((registration.historicalIssuance?.retainedSources?.size ?? 0) > 0) {
@@ -31696,9 +31711,11 @@ export async function diffV3AuthorSequenceVector(
 	}
 	const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
 	const metaVertices: AuthorSvVertexEntry[] = [];
+	let indexedCloseAuthors = 0;
 	for (const [digest, identity] of registration.closeAuthors) {
-		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
 		if (!registration.index.has(digest)) continue;
+		indexedCloseAuthors++;
+		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
 		if (!aclAuthorSet.has(identity.author)) return svFallbackExactResult("unknown-author-index");
 		metaVertices.push({
 			digest,
@@ -31713,7 +31730,29 @@ export async function diffV3AuthorSequenceVector(
 		localVertices: metaVertices,
 		remoteSv,
 	});
-	if (metaDiff.mode === "fallback-exact" || metaDiff.missingVertices.length === 0) {
+	if (metaDiff.mode === "fallback-exact") {
+		return metaDiff;
+	}
+	if (metaDiff.missingVertices.length === 0) {
+		// Verify no durable journal rows are unindexed before claiming the remote peer lacks nothing;
+		// if journal and index completeness cannot be established, fall back to retained exact replay.
+		const scope = liveJournalScope(registration.payload);
+		try {
+			const readiness = await registration.liveJournalStore.readiness({ scope });
+			if (
+				!currentRegistration(registration) ||
+				registration.operationAdmissionHalted ||
+				!readiness.ok ||
+				!readiness.ready ||
+				!sameLiveJournalScope(readiness.scope, scope) ||
+				!NumberIsSafeInteger(readiness.rowCount) ||
+				readiness.rowCount !== indexedCloseAuthors
+			) {
+				return svFallbackExactResult("anchor-mismatch");
+			}
+		} catch {
+			return svFallbackExactResult("anchor-mismatch");
+		}
 		return metaDiff;
 	}
 	const missingByDigest = new IntrinsicMap<string, AuthorSvVertexEntry>();

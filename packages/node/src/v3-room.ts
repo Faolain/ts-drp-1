@@ -9496,7 +9496,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
 		const prior = await issuanceStore.readSettlementPlan(settlementScope);
 		const lineage = await issuanceStore.readLineage(settlementScope);
-		if (prior === null || lineage.exhausted || !Number.isSafeInteger(lineage.next))
+		const issuedHead = await readDurableIssuedHead();
+		if (
+			prior === null ||
+			lineage.exhausted ||
+			!Number.isSafeInteger(lineage.next) ||
+			!Number.isSafeInteger(issuedHead) ||
+			issuedHead < 0
+		)
 			throw new TypeError("v3 room settlement issue custody is unavailable");
 		let signed = false;
 		const localInput = {
@@ -9547,10 +9554,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			const unchangedPlan = await issuanceStore.readSettlementPlan(settlementScope);
 			const unchangedLineage = await issuanceStore.readLineage(settlementScope);
+			const unchangedIssuedHead = await readDurableIssuedHead();
 			if (
 				unchangedPlan === null ||
 				!canonicalValuesEqual(unchangedPlan, prior) ||
-				unchangedLineage.next !== lineage.next
+				unchangedLineage.next !== lineage.next ||
+				unchangedIssuedHead !== issuedHead
 			)
 				break;
 			issued = await attemptIssue();
@@ -9577,7 +9586,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return SETTLEMENT_REPLAY_SETTLED;
 			}
 			const observed = await issuanceStore.readSettlementPlan(settlementScope);
-			const linked = readSettlementEffect(prior, observed, lineage.next, effect, source?.sourceObjectId);
+			const linked = readSettlementEffect(prior, observed, issuedHead, effect, source?.sourceObjectId);
 			const unchanged = observed !== null && canonicalValuesEqual(observed, prior);
 			if (!mayRecover || (!linked && !(signed && unchanged))) {
 				throw new TypeError(

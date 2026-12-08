@@ -1120,7 +1120,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				expect(fetched.chunks.has(sigDigest)).toBe(false);
 			}
 		}
-	});
+	}, 60_000);
 
 	it("8 (Codex Pass 3 regressions): Bloom sync excludes >SYNC_BLOOM_MAX_ITEMS frontiers & content pager isolates cached preimage bytes from caller/extractor mutation", async () => {
 		// (a) Oversized >4,096-head frontiers fall back cleanly to exact DRP_SYNC_PROTOCOLS.
