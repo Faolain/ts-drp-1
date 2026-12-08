@@ -3238,11 +3238,23 @@ function createSnapshotStoreOver(
 					source: Object.freeze({
 						read: (descriptor: SnapshotChunkDescriptor) => {
 							const entry = exactChunks[descriptor.index];
-							return Promise.resolve(entry === undefined ? undefined : new Uint8Array(entry.bytes));
+							if (
+								entry === undefined ||
+								entry.descriptor.index !== descriptor.index ||
+								entry.descriptor.byteLength !== descriptor.byteLength ||
+								entry.descriptor.digest !== descriptor.digest ||
+								entry.bytes.byteLength !== descriptor.byteLength
+							) {
+								return Promise.reject(failure("malformed-input", "small-snapshot descriptor disagrees with manifest"));
+							}
+							return Promise.resolve(new Uint8Array(entry.bytes));
 						},
 					}),
 				});
 				const receipt = await verifiedStream.receipt;
+				if (verifiedMap.size !== exactChunks.length) {
+					throw failure("malformed-input", "small-snapshot chunk count disagrees with manifest");
+				}
 				let conflict = false;
 				const reference = await transact(
 					database,
