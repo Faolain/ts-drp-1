@@ -586,9 +586,10 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const decodedTenK = decodeRleAvailabilityBitmap(encodeRleAvailabilityBitmap(10_000, tenK), { maxSegments: 10_000 });
 		expect(decodedTenK.availableCount).toBe(10_000);
 
-		// 3. 256-head DAG bloom-sync vs raw protobuf head list
+		// 3. 256-head DAG bloom-sync vs raw protobuf head list (deterministic salt for non-flaky assertions)
 		const heads256 = Array.from({ length: 256 }, (_, i) => shaHex(`dag-head-${i}`));
-		const bloomReq = createSaltedHeadBloomFilter(heads256);
+		const deterministicSalt = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+		const bloomReq = createSaltedHeadBloomFilter(heads256, { salt: deterministicSalt });
 		const bloomBytes = encodeBloomSyncRequest(bloomReq).byteLength;
 		const rawHeads256Bytes = Sync.encode(Sync.create({ heads: heads256 })).finish().byteLength;
 		const bloomMsg = Message.create({
@@ -615,5 +616,157 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		expect(probeRleBytes).toBeLessThanOrEqual(20);
 		expect(probeV1Bytes / probeRleBytes).toBeGreaterThanOrEqual(1_500);
 		expect(rawHeads256Bytes / bloomBytes).toBeGreaterThanOrEqual(40);
+	});
+
+	it("detects exact remoteAhead set differences, cross-peer equivocation via coveredDigestFingerprint, and preserves bidirectional exact fallback", async () => {
+		const anchor = shaHex("anchor-codex-remediation");
+		const anchorOther = shaHex("anchor-codex-other");
+		const authors = makeAuthors(2);
+
+		// 1. Exact remoteAhead detection: local [0, 2, 3] vs remote [1, 2, 3] (same count=3 and same max=3!)
+		const localVerts = [0, 2, 3].map((seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor));
+		const remoteSvMissingLocalSeq1 = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [1, 2, 3]]]),
+		});
+		const diffSkewed = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: localVerts,
+			remoteSv: remoteSvMissingLocalSeq1,
+		});
+		expect(diffSkewed.mode).toBe("delta");
+		if (diffSkewed.mode === "delta") {
+			expect(diffSkewed.missingVertices.map((v) => v.authorSequence)).toEqual([0]);
+			// Sequence 1 is held by remote and missing locally -> remoteAhead MUST be true!
+			expect(diffSkewed.remoteAhead).toBe(true);
+		}
+
+		// 2. Cross-peer equivocation detection via 8-byte coveredDigestFingerprint:
+		// Both peers hold sequences [0, 1, 2] for author 0, but peer B holds a conflicting digest at seq 1!
+		const honestVerts = [0, 1, 2].map((seq) => makeSyntheticEnvelope(authors[0]!, seq, anchor));
+		const honestSvWithFp = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
+			coveredDigests: honestVerts.map((v) => v.digest),
+		});
+		const encodedHonestWithFp = encodeAuthorSequenceVector(honestSvWithFp);
+		expect(decodeAuthorSequenceVector(encodedHonestWithFp)).toEqual(honestSvWithFp);
+
+		// Same digests -> clean delta with 0 missing and remoteAhead=false
+		const matchingDiff = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: honestVerts,
+			remoteSv: honestSvWithFp,
+		});
+		expect(matchingDiff).toMatchObject({ mode: "delta", remoteAhead: false });
+
+		// Conflicting digest at seq 1 -> fingerprint mismatch triggers exact fallback!
+		const conflictingRemoteSv = buildAuthorSequenceVector({
+			epochAnchorDigest: anchor,
+			authors,
+			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 2]]]),
+			coveredDigests: [honestVerts[0]!.digest, shaHex("equivocating-seq-1-digest"), honestVerts[2]!.digest],
+		});
+		const crossPeerEquiv = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: honestVerts,
+			remoteSv: conflictingRemoteSv,
+		});
+		expect(crossPeerEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+
+		// 3. Bidirectional exact fallback in NodeRoomNetworkAdapter:
+		// Requester sends SV v2 ask on anchorOther while responder is on anchor -> responder BOTH publishes
+		// its own history AND sends a v1 exact fallback ask-back so requester publishes requester-only ops!
+		const roomId = "peer-resp:00112233445566778899aabbccddeeff";
+		const peers = ["peer-resp", "peer-req"];
+		const adapters = new Map<string, NodeRoomNetworkAdapter>();
+		let responderPublishedToRequester = 0;
+		let requesterPublishedToResponder = 0;
+
+		const wirePeer = (peerId: string) => {
+			const net = fakeNetwork(peerId, false);
+			Object.assign(net, {
+				getAllPeers: () => peers.filter((p) => p !== peerId),
+				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
+				sendMessage: async (to: string, message: Message) => {
+					const target = adapters.get(to);
+					if (target !== undefined) {
+						target.route(
+							Message.create({
+								data: message.data.slice(),
+								objectId: message.objectId,
+								sender: peerId,
+								type: message.type,
+							})
+						);
+					}
+				},
+			});
+			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
+			adapters.set(peerId, adapter);
+			const port = adapter.open(
+				roomId,
+				"peer-resp",
+				() => Promise.resolve(),
+				() => undefined
+			);
+			return { adapter, port };
+		};
+
+		const resp = wirePeer("peer-resp");
+		const req = wirePeer("peer-req");
+		resp.port.setRetainedPublisher(async (target) => {
+			if (target === "peer-req") responderPublishedToRequester++;
+		});
+		req.port.setRetainedPublisher(async (target) => {
+			if (target === "peer-resp") requesterPublishedToResponder++;
+		});
+		resp.port.setAuthorSequenceVectorSync?.({
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					epochAnchorDigest: anchor,
+					authors,
+					heldSequencesByAuthor: new Map([[authors[0]!, [0, 1]]]),
+					kind,
+				}),
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchor,
+					localAuthors: authors,
+					localVertices: honestVerts,
+					remoteSv,
+				}),
+		});
+		req.port.setAuthorSequenceVectorSync?.({
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					epochAnchorDigest: anchorOther,
+					authors,
+					heldSequencesByAuthor: new Map([[authors[1]!, [0]]]),
+					kind,
+				}),
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchorOther,
+					localAuthors: authors,
+					localVertices: [],
+					remoteSv,
+				}),
+		});
+
+		req.port.requestMissingRetainedHistory();
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		// Both directions must have published during exact fallback (with zero ping-pong loop!)
+		expect(responderPublishedToRequester).toBe(1);
+		expect(requesterPublishedToResponder).toBe(1);
+
+		await resp.port.close();
+		await req.port.close();
 	});
 });

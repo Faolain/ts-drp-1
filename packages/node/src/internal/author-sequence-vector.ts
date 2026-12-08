@@ -1,7 +1,10 @@
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
 
 const TEXT_ENCODER = new TextEncoder();
 const LOWER_HEX_DIGEST = /^[0-9a-f]{64}$/u;
+const SV_DIGEST_FP_DOMAIN = TEXT_ENCODER.encode("ts-drp/sv-v2-entry-fp\u0000");
+export const AUTHOR_SV_V2_FINGERPRINT_BYTES = 8 as const;
 
 /** Capability protocol marker for negotiated binary AuthorSequenceVector v2 room-history sync. */
 export const DRP_ROOM_HISTORY_SV_V2_PROTOCOL = "/ts-drp/room-history-sv/2.0.0" as const;
@@ -26,7 +29,8 @@ export const AUTHOR_SV_V2_MAX_BATCH_BYTES = 262_144;
 
 const SV_FLAG_REPLY = 0x10;
 const SV_FLAG_HAS_GAPS = 0x20;
-const SV_RESERVED_MASK = 0xc0;
+const SV_FLAG_HAS_FINGERPRINT = 0x40;
+const SV_RESERVED_MASK = 0x80;
 
 const DELTA_FLAG_HAS_MORE = 0x10;
 const DELTA_RESERVED_MASK = 0xe0;
@@ -50,6 +54,12 @@ export interface AuthorSequenceVector {
 	readonly epochAnchorDigest: string;
 	readonly highSeqs: readonly number[];
 	readonly gaps: readonly AuthorSequenceGapRange[];
+	/**
+	 * Optional 8-byte order-independent XOR fingerprint over covered vertex digests.
+	 * When both peers cover identical `(author, seq)` sets, a fingerprint mismatch triggers
+	 * automatic exact-digest fallback to surface cross-peer equivocation/divergence.
+	 */
+	readonly coveredDigestFingerprint?: Uint8Array | undefined;
 }
 
 /** Local retained vertex metadata used purely for advisory SV v2 delta filtering. */
@@ -166,6 +176,32 @@ function trimTrailingZeros(values: readonly number[]): number[] {
 }
 
 /**
+ * Computes an order-independent 8-byte XOR fingerprint over a deduplicated set of covered vertex digests.
+ * Used as a compact cross-peer equivocation detector when two peers report identical `(author, seq)` coverage.
+ */
+export function computeCoveredDigestFingerprint(digests: Iterable<string>): Uint8Array {
+	const fp = new Uint8Array(AUTHOR_SV_V2_FINGERPRINT_BYTES);
+	const seen = new Set<string>();
+	for (const digest of digests) {
+		if (!isDigest(digest) || seen.has(digest)) continue;
+		seen.add(digest);
+		const hashed = sha256(concatBytes(SV_DIGEST_FP_DOMAIN, hexToBytes(digest)));
+		for (let i = 0; i < AUTHOR_SV_V2_FINGERPRINT_BYTES; i++) {
+			fp[i] = (fp[i] as number) ^ (hashed[i] as number);
+		}
+	}
+	return fp;
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+	if (left.byteLength !== right.byteLength) return false;
+	for (let i = 0; i < left.byteLength; i++) {
+		if (left[i] !== right[i]) return false;
+	}
+	return true;
+}
+
+/**
  * Builds a canonical `AuthorSequenceVector` from an honest peer's admitted sequences per ACL author.
  *
  * Completeness invariant (proved in `packages/node/formal/binary-author-sv-sync.qnt`):
@@ -178,6 +214,8 @@ export function buildAuthorSequenceVector(
 		epochAnchorDigest: string;
 		authors: readonly string[];
 		heldSequencesByAuthor: ReadonlyMap<string, Iterable<number>>;
+		/** Optional digests of the exact covered vertices to attach an 8-byte cross-peer equivocation fingerprint. */
+		coveredDigests?: Iterable<string> | undefined;
 		kind?: AuthorSequenceVectorKind;
 		maxGapRanges?: number;
 	}>
@@ -250,12 +288,15 @@ export function buildAuthorSequenceVector(
 	}
 
 	const highSeqs = trimTrailingZeros(rawHighSeqs);
+	const coveredDigestFingerprint =
+		input.coveredDigests !== undefined ? computeCoveredDigestFingerprint(input.coveredDigests) : undefined;
 	return Object.freeze({
 		version: AUTHOR_SV_V2_VERSION,
 		kind,
 		epochAnchorDigest: input.epochAnchorDigest,
 		highSeqs: Object.freeze(highSeqs),
 		gaps: Object.freeze(gaps),
+		...(coveredDigestFingerprint === undefined ? {} : { coveredDigestFingerprint }),
 	});
 }
 
@@ -304,6 +345,13 @@ function validateAuthorSequenceVector(sv: AuthorSequenceVector): void {
 		prevAuthor = gap.authorIndex;
 		prevEnd = endSeq;
 	}
+	if (
+		sv.coveredDigestFingerprint !== undefined &&
+		(!(sv.coveredDigestFingerprint instanceof Uint8Array) ||
+			sv.coveredDigestFingerprint.byteLength !== AUTHOR_SV_V2_FINGERPRINT_BYTES)
+	) {
+		throw new TypeError(`AuthorSequenceVector coveredDigestFingerprint must be ${AUTHOR_SV_V2_FINGERPRINT_BYTES} bytes`);
+	}
 }
 
 /**
@@ -312,10 +360,12 @@ function validateAuthorSequenceVector(sv: AuthorSequenceVector): void {
 export function encodeAuthorSequenceVector(sv: AuthorSequenceVector): Uint8Array {
 	validateAuthorSequenceVector(sv);
 	const anchorBytes = hexToBytes(sv.epochAnchorDigest);
+	const hasFingerprint = sv.coveredDigestFingerprint !== undefined;
 	const flags =
 		AUTHOR_SV_V2_VERSION |
 		(sv.kind === "reply" ? SV_FLAG_REPLY : 0) |
-		(sv.gaps.length > 0 ? SV_FLAG_HAS_GAPS : 0);
+		(sv.gaps.length > 0 ? SV_FLAG_HAS_GAPS : 0) |
+		(hasFingerprint ? SV_FLAG_HAS_FINGERPRINT : 0);
 
 	const body: number[] = [];
 	pushVarUint(body, sv.highSeqs.length);
@@ -331,7 +381,8 @@ export function encodeAuthorSequenceVector(sv: AuthorSequenceVector): Uint8Array
 		}
 	}
 
-	const totalBytes = AUTHOR_SV_V2_PREFIX.byteLength + 1 + 32 + body.length;
+	const fpBytes = hasFingerprint ? AUTHOR_SV_V2_FINGERPRINT_BYTES : 0;
+	const totalBytes = AUTHOR_SV_V2_PREFIX.byteLength + 1 + 32 + body.length + fpBytes;
 	if (totalBytes > AUTHOR_SV_V2_MAX_FRAME_BYTES) {
 		throw new RangeError(`AuthorSequenceVector frame exceeds ${AUTHOR_SV_V2_MAX_FRAME_BYTES} bytes`);
 	}
@@ -341,6 +392,9 @@ export function encodeAuthorSequenceVector(sv: AuthorSequenceVector): Uint8Array
 	out[AUTHOR_SV_V2_PREFIX.byteLength] = flags;
 	out.set(anchorBytes, AUTHOR_SV_V2_PREFIX.byteLength + 1);
 	out.set(body, AUTHOR_SV_V2_PREFIX.byteLength + 33);
+	if (sv.coveredDigestFingerprint !== undefined) {
+		out.set(sv.coveredDigestFingerprint, AUTHOR_SV_V2_PREFIX.byteLength + 33 + body.length);
+	}
 	return out;
 }
 
@@ -361,6 +415,7 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 
 	const kind: AuthorSequenceVectorKind = (flags & SV_FLAG_REPLY) !== 0 ? "reply" : "ask";
 	const hasGaps = (flags & SV_FLAG_HAS_GAPS) !== 0;
+	const hasFingerprint = (flags & SV_FLAG_HAS_FINGERPRINT) !== 0;
 
 	const anchorStart = AUTHOR_SV_V2_PREFIX.byteLength + 1;
 	const epochAnchorDigest = bytesToHex(data.subarray(anchorStart, anchorStart + 32));
@@ -423,6 +478,13 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 		}
 	}
 
+	let coveredDigestFingerprint: Uint8Array | undefined;
+	if (hasFingerprint) {
+		if (offset + AUTHOR_SV_V2_FINGERPRINT_BYTES > data.byteLength) return null;
+		coveredDigestFingerprint = data.slice(offset, offset + AUTHOR_SV_V2_FINGERPRINT_BYTES);
+		offset += AUTHOR_SV_V2_FINGERPRINT_BYTES;
+	}
+
 	if (offset !== data.byteLength) {
 		// Reject trailing garbage bytes.
 		return null;
@@ -434,6 +496,7 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 		epochAnchorDigest,
 		highSeqs: Object.freeze(highSeqs),
 		gaps: Object.freeze(gaps),
+		...(coveredDigestFingerprint === undefined ? {} : { coveredDigestFingerprint }),
 	});
 }
 
@@ -655,27 +718,52 @@ export function diffAuthorSequenceVector(
 		}
 	}
 
-	// Determine whether the remote peer claims any sequence not held locally (to decide ask-back).
+	// Determine exact set containment: remote is ahead iff remote covers at least one
+	// `(authorIndex, seq)` not present in `localHeld`. Because `remoteCoveredSet` has exact
+	// cardinality `remoteHigh - gapCount`, `remoteCoveredSet ⊆ localHeld` iff
+	// `|localHeld ∩ remoteCoveredSet| === remoteHigh - gapCount` (O(|localHeld| · log |gaps|), DoS-safe).
 	let remoteAhead = false;
 	for (let authorIndex = 0; authorIndex < input.remoteSv.highSeqs.length; authorIndex++) {
 		const remoteHigh = input.remoteSv.highSeqs[authorIndex] as number;
 		if (remoteHigh === 0) continue;
-		const localHeld = localHeldSeqsByAuthor.get(authorIndex);
 		const authorGaps = gapsByAuthor.get(authorIndex);
 		const gapCount = authorGaps === undefined ? 0 : authorGaps.reduce((acc, g) => acc + g.length, 0);
 		const remoteClaimedCount = remoteHigh - gapCount;
+		if (remoteClaimedCount <= 0) continue;
+		const localHeld = localHeldSeqsByAuthor.get(authorIndex);
 		if (localHeld === undefined || localHeld.size < remoteClaimedCount) {
 			remoteAhead = true;
 			break;
 		}
-		// Check exact highest sequence covered by remote.
-		let highestRemoteSeq = remoteHigh - 1;
-		while (highestRemoteSeq >= 0 && authorGaps !== undefined && sequenceInGaps(authorGaps, highestRemoteSeq)) {
-			highestRemoteSeq--;
+		let overlapCount = 0;
+		for (const seq of localHeld) {
+			if (seq < remoteHigh && (authorGaps === undefined || !sequenceInGaps(authorGaps, seq))) {
+				overlapCount++;
+			}
 		}
-		if (highestRemoteSeq >= 0 && !localHeld.has(highestRemoteSeq)) {
+		if (overlapCount < remoteClaimedCount) {
 			remoteAhead = true;
 			break;
+		}
+	}
+
+	// Cross-peer equivocation / digest-divergence detection: when both peers cover identical
+	// `(author, seq)` sets (`missing.length === 0 && !remoteAhead`) and the remote SV carries
+	// `coveredDigestFingerprint`, verify exact digest-set parity; any mismatch triggers exact fallback.
+	if (
+		missing.length === 0 &&
+		!remoteAhead &&
+		input.remoteSv.coveredDigestFingerprint !== undefined
+	) {
+		const localFp = computeCoveredDigestFingerprint(seenDigests);
+		if (!sameBytes(localFp, input.remoteSv.coveredDigestFingerprint)) {
+			return Object.freeze({
+				mode: "fallback-exact" as const,
+				reason: "equivocation-detected" as const,
+				missingVertices: Object.freeze([] as const),
+				batches: Object.freeze([] as const),
+				remoteAhead: true,
+			});
 		}
 	}
 

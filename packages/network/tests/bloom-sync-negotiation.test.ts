@@ -60,7 +60,8 @@ describe("Optional negotiated /drp/message/1.1.0/bloom-sync for >32-head DAGs", 
 			const requesterHeads = [...shared, ...localOnly];
 			const responderHeads = [...shared, ...remoteOnly];
 
-			const filter = createSaltedHeadBloomFilter(requesterHeads);
+			const initialSalt = new Uint8Array(SYNC_BLOOM_SALT_BYTES).fill(1);
+			const filter = createSaltedHeadBloomFilter(requesterHeads, { salt: initialSalt });
 			const encodedBloom = encodeBloomSyncRequest(filter);
 			const bloomMsg = Message.create({
 				objectId: "room:bloom-wide-dag",
@@ -87,12 +88,15 @@ describe("Optional negotiated /drp/message/1.1.0/bloom-sync for >32-head DAGs", 
 				expect(bloomFilterMayContain(decoded, h)).toBe(true);
 			}
 
-			// Multi-round salted convergence: fresh random salt resolves any <1% false positive
+			// Deterministic multi-round salted convergence using controlled distinct salts per round
 			const received = new Set<string>(requesterHeads);
 			let rounds = 0;
 			while (rounds < 4 && remoteOnly.some((h) => !received.has(h))) {
 				rounds++;
-				const roundReq = decodeBloomSyncRequest(encodeBloomSyncRequest(createSaltedHeadBloomFilter(received)));
+				const roundSalt = new Uint8Array(SYNC_BLOOM_SALT_BYTES).fill(rounds + 10);
+				const roundReq = decodeBloomSyncRequest(
+					encodeBloomSyncRequest(createSaltedHeadBloomFilter(received, { salt: roundSalt }))
+				);
 				const plan = planBloomSyncResponse({ localHashes: responderHeads, request: roundReq });
 				expect(plan.mode).toBe("bloom-filtered");
 				expect(plan.estimatedFpr).toBeLessThan(0.02);

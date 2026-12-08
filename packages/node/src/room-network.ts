@@ -2068,21 +2068,27 @@ export class NodeRoomNetworkAdapter {
 		const answer = (): void => {
 			if (registration.closed) return;
 			const provider = registration.svSync;
-			if (provider === undefined) {
-				// Responder does not have SV v2 bound: fall back transparently to v1 full reply.
+			const triggerExactFallback = (): void => {
 				void registration.publisher(sender, undefined).catch(() => undefined);
+				if (sv.kind === "ask") {
+					this.#askBackExactFallback(registration, sender);
+				}
+			};
+			if (provider === undefined) {
+				// Responder does not have SV v2 bound: fall back bidirectionally to v1 exact sync.
+				triggerExactFallback();
 				return;
 			}
 			let diff: AuthorSvDiffResult;
 			try {
 				diff = provider.diff(sv);
 			} catch {
-				void registration.publisher(sender, undefined).catch(() => undefined);
+				triggerExactFallback();
 				return;
 			}
 			if (diff.mode === "fallback-exact") {
-				// Anchor mismatch, unknown author index, or equivocation detected: exact fallback.
-				void registration.publisher(sender, undefined).catch(() => undefined);
+				// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
+				triggerExactFallback();
 				return;
 			}
 			if (diff.batches.length > 0 && registration.svJobs.size < MAX_SV_V2_INFLIGHT_JOBS) {
@@ -2116,6 +2122,40 @@ export class NodeRoomNetworkAdapter {
 			void settledRetained(registration).then(() => {
 				if (!registration.closed) answer();
 			});
+	}
+
+	#askBackExactFallback(registration: RoomRegistration, peerId: string): void {
+		try {
+			if (
+				registration.closed ||
+				registration.askBacks.has(peerId) ||
+				registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS
+			)
+				return;
+			// Send a plain v1 exact HISTORY_REQUEST so the requester publishes all requester-only
+			// operations back during bidirectional exact fallback without triggering an ask-back loop.
+			const wireMessage = Message.create({
+				data: historyRequestData(undefined, "reply"),
+				objectId: registration.controlId,
+				sender: this.#networkNode.peerId,
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			});
+			registration.askBacks.add(peerId);
+			const job = Promise.resolve()
+				.then(() =>
+					this.#networkNode.sendMessage(peerId, wireMessage, {
+						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+					})
+				)
+				.catch(() => undefined)
+				.finally(() => {
+					registration.askBacks.delete(peerId);
+					registration.svJobs.delete(job);
+				});
+			registration.svJobs.add(job);
+		} catch {
+			// Advisory: next sync cycle retries cleanly.
+		}
 	}
 
 	#askBackSv(registration: RoomRegistration, peerId: string): void {
