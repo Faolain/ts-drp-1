@@ -12,15 +12,38 @@ export {
 } from "./ct-merkle.js";
 export { stateDigest } from "./state.js";
 export {
+	ARCHIVE_COLUMNAR_MAGIC,
+	ARCHIVE_COLUMNAR_MAGIC_STRING,
+	ARCHIVE_SCHEMA_VERSION_V1,
+	ARCHIVE_SCHEMA_VERSION_V2,
+	compressDeflateRaw,
+	decodeColumnarArchiveContentChunk,
+	decodeColumnarArchiveSegmentChunks,
+	decompressDeflateRawBounded,
+	deflateRawPure,
+	encodeColumnarArchiveSegmentChunks,
+	inflateRawBoundedPure,
+} from "./archive-columnar.js";
+export type {
+	ArchiveColumnarFullRecord,
+	ArchiveContentRecord,
+	ArchiveSchemaVersion,
+	EncodedColumnarSegmentChunks,
+} from "./archive-columnar.js";
+export {
 	produceClosedEpochArchive,
+	buildArchiveSegmentV2,
+	inspectArchiveSegmentChunkPlan,
 	measureArchiveAppendCapacityForSizing,
 	appendArchiveIndex,
 	deriveClosedEpochArchiveAppend,
 	readArchiveSegment,
+	readArchiveSegmentContentOnly,
 	verifyArchiveIndexEntry,
 } from "./archive.js";
 export type {
 	ArchiveLimits,
+	ArchiveSegmentChunkPlan,
 	ClosedArchiveSourceRecord,
 	ArchiveRecord,
 	ArchiveChunk,
@@ -28,15 +51,19 @@ export type {
 	ClosedEpochArchiveInput,
 	ClosedEpochArchive,
 	ClosedEpochArchiveAppend,
+	ReadArchiveSegmentContentResult,
 } from "./archive.js";
 export {
 	verifyColdJoinPin,
 	fetchVerifiedArchivePage,
+	fetchVerifiedArchiveContentPage,
 	applyArchiveOverlayMutation,
 	resolveArchivedPageWithOverlay,
 	createVerifiedArchivePager,
+	createVerifiedArchiveContentPager,
 } from "./archive-paging.js";
 export type {
+	ArchivePageReadMode,
 	ColdJoinArchivePin,
 	ColdJoinPinFloor,
 	ColdJoinPinErrorCode,
@@ -45,15 +72,20 @@ export type {
 	UntrustedArchivePageFetchResult,
 	UntrustedArchivePageSource,
 	VerifiedArchivePage,
+	VerifiedArchiveContentPage,
 	VerifiedArchivePageErrorCode,
 	VerifiedArchivePageResult,
+	VerifiedArchiveContentPageResult,
 	ArchiveOverlayEntry,
 	ArchiveOverlayMutation,
 	ResolvedArchivedItem,
 	VerifiedArchivePagerOptions,
+	VerifiedArchiveContentPagerOptions,
 	VerifiedArchivePageViewResult,
+	VerifiedArchiveContentPageViewResult,
 	VerifiedArchivePagerStats,
 	VerifiedArchivePager,
+	VerifiedArchiveContentPager,
 } from "./archive-paging.js";
 export {
 	ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN,
@@ -85,24 +117,33 @@ export type {
 	VerifyArchiveAvailabilityReceiptInput,
 } from "./archive-availability.js";
 export {
+	ARCHIVE_CHUNK_AAD_DOMAIN,
+	ARCHIVE_COLUMNAR_CIPHERTEXT_DOMAIN,
+	ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN,
 	ARCHIVE_DEK_WRAP_AAD_DOMAIN,
 	ARCHIVE_SEGMENT_AAD_DOMAIN,
 	ARCHIVE_SEGMENT_CIPHERTEXT_DOMAIN,
 	ARCHIVE_SEGMENT_ENVELOPE_DOMAIN,
 	ARCHIVE_SEGMENT_HKDF_INFO_DOMAIN,
 	ArchiveKeyRing,
+	buildArchiveChunkAad,
 	buildArchiveSegmentAad,
 	buildEncryptedArchiveIndexEntry,
+	buildEncryptedArchiveIndexEntryV2,
 	commitEncryptedArchiveSegments,
+	commitEncryptedArchiveSegmentsV2,
 	decryptArchiveSegment,
+	decryptArchiveSegmentV2,
 	deriveSegmentDekFromMaster,
 	encryptArchiveSegment,
+	encryptArchiveSegmentV2,
 	eraseBeforeEpoch,
 	eraseEpochKeys,
 	eraseSegmentKey,
 	generateSegmentDek,
 	unwrapSegmentDek,
 	verifyEncryptedArchiveSegmentBlind,
+	verifyEncryptedArchiveSegmentV2Blind,
 	wrapSegmentDek,
 } from "./archive-encryption.js";
 export type {
@@ -111,7 +152,10 @@ export type {
 	ArchiveKeyImportResult,
 	CommittedEncryptedArchiveTree,
 	DecryptArchiveSegmentResult,
+	DecryptArchiveSegmentV2Result,
+	EncryptedArchiveChunk,
 	EncryptedArchiveSegmentEnvelope,
+	EncryptedArchiveSegmentV2Envelope,
 	ExportedArchiveKeyRing,
 	WrappedSegmentDek,
 } from "./archive-encryption.js";

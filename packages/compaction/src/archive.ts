@@ -7,6 +7,15 @@ import {
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import type { CreatorArchiveAppendBinding } from "@ts-drp/protocol-v3/creator-close";
 
+import {
+	ARCHIVE_SCHEMA_VERSION_V1,
+	ARCHIVE_SCHEMA_VERSION_V2,
+	type ArchiveContentRecord,
+	type ArchiveSchemaVersion,
+	decodeColumnarArchiveContentChunk,
+	decodeColumnarArchiveSegmentChunks,
+	encodeColumnarArchiveSegmentChunks,
+} from "./archive-columnar.js";
 import { CompactMerkleAccumulator, verifyInclusion } from "./ct-merkle.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "./history-commitment.js";
@@ -275,6 +284,8 @@ export interface ClosedEpochArchiveInput {
 	/** Complete close-set keyset: local-issued AND admitted foreign records, before retirement. */
 	readonly sourceRecords: readonly ClosedArchiveSourceRecord[];
 	readonly limits: ArchiveLimits;
+	/** Optional archive segment schema version (`1` = default legacy v1, `2` = opt-in columnar `drp-columnar-v1`). */
+	readonly schemaVersion?: ArchiveSchemaVersion | undefined;
 }
 
 export interface ClosedEpochArchive {
@@ -562,7 +573,7 @@ function indexEntry(descriptor: Readonly<Record<string, unknown>>, segmentDigest
 	);
 }
 
-function buildSegment(
+function buildSegmentV1(
 	objectId: string,
 	epoch: number,
 	records: readonly ArchiveRecord[],
@@ -585,7 +596,7 @@ function buildSegment(
 		kind: "drp-archive-segment",
 		protocolMajor: 3,
 		encodingVersion: "drp-canonical-profile-1",
-		schemaVersion: 1,
+		schemaVersion: ARCHIVE_SCHEMA_VERSION_V1,
 		objectId,
 		epoch,
 		startOrdinal,
@@ -613,6 +624,108 @@ function buildSegment(
 }
 
 /**
+ * Builds one immutable `schemaVersion: 2` (`drp-columnar-v1`) archive segment with split
+ * `contentChunk` (compressed columnar columns) and `signatureChunk` (raw `N × 64 B` Ed25519
+ * signatures) committed under a single canonical `archiveSegment` descriptor / RFC 9162 Merkle leaf.
+ */
+export function buildArchiveSegmentV2(input: Readonly<{
+	objectId: string;
+	epoch: number;
+	records: readonly ArchiveRecord[];
+	limits: ArchiveLimits;
+}>): ArchiveSegment {
+	const limits = captureLimits(input.limits);
+	const { objectId, epoch, records } = input;
+	if (records.length < 1 || records.length > limits.maxRecordsPerSegment) {
+		throw new RangeError("archive v2 segment record count out of bounds");
+	}
+	const startOrdinal = records[0]!.ordinal;
+	const { contentChunk, signatureChunk } = encodeColumnarArchiveSegmentChunks({
+		objectId,
+		epoch,
+		startOrdinal,
+		records,
+		maxDecompressedBytes: limits.maxSegmentBytes,
+	});
+	const totalBytes = add(contentChunk.byteLength, signatureChunk.byteLength);
+	if (totalBytes > limits.maxSegmentBytes) {
+		throw new RangeError(
+			`archive v2 segment totalBytes (${totalBytes}) exceeds maxSegmentBytes (${limits.maxSegmentBytes})`
+		);
+	}
+	const encodedObjectId = encodeCanonical(objectId);
+	const encodedStartOrdinal = encodeCanonical(startOrdinal);
+	const chunks: ArchiveChunk[] = [];
+	const pushSliced = (buf: Uint8Array): void => {
+		for (let offset = 0; offset < buf.byteLength; offset += limits.chunkBytes) {
+			if (chunks.length >= limits.maxChunks) throw new RangeError("archive chunk capacity exhausted");
+			const slice =
+				offset === 0 && buf.byteLength <= limits.chunkBytes
+					? buf
+					: buf.slice(offset, Math.min(buf.byteLength, offset + limits.chunkBytes));
+			const index = chunks.length;
+			chunks.push(
+				Object.freeze({
+					index,
+					bytes: slice,
+					digest: chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, index, slice),
+				})
+			);
+		}
+	};
+	// Content chunks come first (index 0..K-1); signature chunks come second (index K..M-1), never mixed!
+	pushSliced(contentChunk);
+	pushSliced(signatureChunk);
+
+	const payloadStream = createSinglePartDomainStreamHex("ts-drp/archive-payload/v3", totalBytes);
+	payloadStream.update(contentChunk);
+	payloadStream.update(signatureChunk);
+	const payloadDigest = payloadStream.digestHex();
+
+	const descriptor = {
+		kind: "drp-archive-segment",
+		protocolMajor: 3,
+		encodingVersion: "drp-canonical-profile-1",
+		schemaVersion: ARCHIVE_SCHEMA_VERSION_V2,
+		objectId,
+		epoch,
+		startOrdinal,
+		endOrdinal: records[records.length - 1]!.ordinal,
+		recordCount: records.length,
+		payloadDigest,
+		totalBytes,
+		chunks: chunks.map(({ index, digest, bytes }) => ({ index, digest, byteLength: bytes.byteLength })),
+	};
+	const exactCanonicalDescriptorBytes = encodeCanonical(descriptor, {
+		maxBytes: limits.maxSegmentBytes,
+		maxDepth: 8,
+		maxItems: 1_000_000,
+	});
+	const segmentDigest = hashDomainHex("ts-drp/archive-segment/v3", exactCanonicalDescriptorBytes);
+	return Object.freeze({
+		segmentDigest,
+		exactCanonicalDescriptorBytes,
+		exactCanonicalIndexEntryBytes: indexEntry(descriptor, segmentDigest),
+		chunks: Object.freeze(chunks),
+		startOrdinal,
+		endOrdinal: descriptor.endOrdinal,
+		recordCount: records.length,
+	});
+}
+
+function buildSegment(
+	objectId: string,
+	epoch: number,
+	records: readonly ArchiveRecord[],
+	limits: ArchiveLimits,
+	schemaVersion: ArchiveSchemaVersion
+): ArchiveSegment {
+	return schemaVersion === ARCHIVE_SCHEMA_VERSION_V2
+		? buildArchiveSegmentV2({ objectId, epoch, records, limits })
+		: buildSegmentV1(objectId, epoch, records, limits);
+}
+
+/**
  * Constructs immutable content-addressed artifacts from one COMPLETE closed epoch.
  * Structural/order/digest/byte-census checks are performed here. Signature, ACL,
  * author/sequence and closed-fold authentication remain with the existing source
@@ -621,6 +734,10 @@ function buildSegment(
  */
 export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput): Promise<ClosedEpochArchive> {
 	const limits = captureLimits(input.limits);
+	const schemaVersion: ArchiveSchemaVersion = input.schemaVersion ?? ARCHIVE_SCHEMA_VERSION_V1;
+	if (schemaVersion !== ARCHIVE_SCHEMA_VERSION_V1 && schemaVersion !== ARCHIVE_SCHEMA_VERSION_V2) {
+		throw new TypeError(`unsupported archive schemaVersion: ${String(schemaVersion)}`);
+	}
 	integer(input.close.maxEpochBytes, "maxEpochBytes", 1);
 	integer(input.close.maxEpochVertices, "maxEpochVertices", 1);
 	if (
@@ -724,42 +841,60 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 	const flush = (): void => {
 		if (pending.length === 0) return;
 		if (segments.length >= limits.maxSegments) throw new RangeError("archive segment capacity exhausted");
-		segments.push(buildSegment(objectId, epoch, pending, limits));
+		segments.push(buildSegment(objectId, epoch, pending, limits, schemaVersion));
 		pending = [];
 		recordBytes = 0;
 	};
-	const payloadBaseWidth = (startOrdinal: number): number =>
-		canonicalWidth({
-			kind: "drp-archive-segment-payload",
-			protocolMajor: 3,
-			schemaVersion: 1,
-			objectId,
-			epoch,
-			startOrdinal,
-			records: [],
-		});
-	let currentBase = 0;
-	for (const entry of ordered) {
-		const size = canonicalWidth(entry, {
-			maxBytes: limits.maxSegmentBytes,
-			maxDepth: 128,
-			maxItems: 1_000_000,
-		});
-		if (pending.length === 0) {
-			currentBase = payloadBaseWidth(entry.ordinal);
+	if (schemaVersion === ARCHIVE_SCHEMA_VERSION_V1) {
+		const payloadBaseWidth = (startOrdinal: number): number =>
+			canonicalWidth({
+				kind: "drp-archive-segment-payload",
+				protocolMajor: 3,
+				schemaVersion: 1,
+				objectId,
+				epoch,
+				startOrdinal,
+				records: [],
+			});
+		let currentBase = 0;
+		for (const entry of ordered) {
+			const size = canonicalWidth(entry, {
+				maxBytes: limits.maxSegmentBytes,
+				maxDepth: 128,
+				maxItems: 1_000_000,
+			});
+			if (pending.length === 0) {
+				currentBase = payloadBaseWidth(entry.ordinal);
+			}
+			if (
+				pending.length >= limits.maxRecordsPerSegment ||
+				(pending.length > 0 &&
+					add(add(currentBase, add(recordBytes, size)), countWidth(pending.length + 1) - 1) > limits.maxSegmentBytes)
+			) {
+				flush();
+				currentBase = payloadBaseWidth(entry.ordinal);
+			}
+			pending.push(entry);
+			recordBytes = add(recordBytes, size);
 		}
-		if (
-			pending.length >= limits.maxRecordsPerSegment ||
-			(pending.length > 0 &&
-				add(add(currentBase, add(recordBytes, size)), countWidth(pending.length + 1) - 1) > limits.maxSegmentBytes)
-		) {
-			flush();
-			currentBase = payloadBaseWidth(entry.ordinal);
+		flush();
+	} else {
+		// Schema v2 (`drp-columnar-v1`): pack up to `maxRecordsPerSegment` records while keeping
+		// uncompressed columnar + raw signature headroom strictly within `maxSegmentBytes`.
+		const baseHeaderOverhead = 128 + objectId.length;
+		for (const entry of ordered) {
+			const estRecordBytes = add(entry.exactCanonicalPreimageBytes.byteLength, 96);
+			if (
+				pending.length >= limits.maxRecordsPerSegment ||
+				(pending.length > 0 && add(add(baseHeaderOverhead, recordBytes), estRecordBytes) > limits.maxSegmentBytes)
+			) {
+				flush();
+			}
+			pending.push(entry);
+			recordBytes = add(recordBytes, estRecordBytes);
 		}
-		pending.push(entry);
-		recordBytes = add(recordBytes, size);
+		flush();
 	}
-	flush();
 	return Object.freeze({
 		objectId,
 		epoch,
@@ -803,6 +938,25 @@ export interface ReadArchiveSegmentResult {
 	readonly descriptor: Readonly<Record<string, unknown>>;
 	readonly records: readonly ArchiveRecord[];
 	readonly allAnchorsMatch: boolean;
+}
+
+/** Result of reading a segment in content-only scrollback mode (authenticates contentChunk without signature transfer). */
+export interface ReadArchiveSegmentContentResult {
+	readonly descriptor: Readonly<Record<string, unknown>>;
+	readonly schemaVersion: ArchiveSchemaVersion;
+	readonly records: readonly ArchiveContentRecord[];
+	readonly contentChunkDigests: readonly string[];
+	readonly signatureChunkDigests: readonly string[];
+	readonly allAnchorsMatch: boolean;
+}
+
+/** Parsed chunk split plan for an archive segment descriptor. */
+export interface ArchiveSegmentChunkPlan {
+	readonly schemaVersion: ArchiveSchemaVersion;
+	readonly contentChunkDigests: readonly string[];
+	readonly signatureChunkDigests: readonly string[];
+	readonly contentTotalBytes: number;
+	readonly signatureTotalBytes: number;
 }
 
 async function appendArchiveIndexInternal(
@@ -1048,6 +1202,7 @@ function decodeAndValidateDescriptor(
 	limits: ArchiveLimits
 ): Readonly<{
 	descriptor: Readonly<Record<string, unknown>>;
+	schemaVersion: ArchiveSchemaVersion;
 	objectId: string;
 	epoch: number;
 	start: number;
@@ -1083,11 +1238,12 @@ function decodeAndValidateDescriptor(
 		],
 		"archive descriptor"
 	);
+	const schemaVersion = descriptor.schemaVersion;
 	if (
 		descriptor.kind !== "drp-archive-segment" ||
 		descriptor.protocolMajor !== 3 ||
 		descriptor.encodingVersion !== "drp-canonical-profile-1" ||
-		descriptor.schemaVersion !== 1 ||
+		(schemaVersion !== ARCHIVE_SCHEMA_VERSION_V1 && schemaVersion !== ARCHIVE_SCHEMA_VERSION_V2) ||
 		typeof descriptor.objectId !== "string" ||
 		descriptor.objectId.length < 1 ||
 		descriptor.objectId.length > 1024
@@ -1108,8 +1264,12 @@ function decodeAndValidateDescriptor(
 		descriptor.chunks.length > limits.maxChunks
 	)
 		throw new TypeError("archive descriptor exceeds bounds");
+	if (schemaVersion === ARCHIVE_SCHEMA_VERSION_V2 && (descriptor.chunks.length < 2 || total <= count * 64)) {
+		throw new TypeError("archive v2 descriptor must carry split content and signature chunks");
+	}
 	return {
 		descriptor,
+		schemaVersion,
 		objectId: descriptor.objectId,
 		epoch,
 		start,
@@ -1119,6 +1279,123 @@ function decodeAndValidateDescriptor(
 		payloadDigest: expectedPayloadDigest,
 		chunks: descriptor.chunks,
 	};
+}
+
+interface ParsedChunkMeta {
+	readonly index: number;
+	readonly digest: string;
+	readonly byteLength: number;
+}
+
+function parseV2ChunkSplit(
+	parsed: Readonly<{
+		count: number;
+		total: number;
+		chunks: readonly unknown[];
+	}>,
+	limits: ArchiveLimits
+): Readonly<{
+	allChunks: readonly ParsedChunkMeta[];
+	contentChunkCount: number;
+	contentTotalBytes: number;
+	signatureTotalBytes: number;
+	contentChunkDigests: readonly string[];
+	signatureChunkDigests: readonly string[];
+}> {
+	const signatureTotalBytes = parsed.count * 64;
+	const contentTotalBytes = parsed.total - signatureTotalBytes;
+	if (!Number.isSafeInteger(signatureTotalBytes) || contentTotalBytes < 1) {
+		throw new TypeError("archive v2 chunk byte split is invalid");
+	}
+	const allChunks: ParsedChunkMeta[] = [];
+	const contentChunkDigests: string[] = [];
+	const signatureChunkDigests: string[] = [];
+	let contentChunkCount = -1;
+	let sum = 0;
+	for (const [index, value] of parsed.chunks.entries()) {
+		const chunk = record(value, ["index", "digest", "byteLength"], "archive chunk");
+		const byteLength = integer(chunk.byteLength, "chunk byte length", 1);
+		const chunkId = digest(chunk.digest, "chunk digest");
+		if (chunk.index !== index || byteLength > limits.chunkBytes || byteLength > parsed.total - sum) {
+			throw new TypeError("archive chunk missing or out of bounds");
+		}
+		allChunks.push({ index, digest: chunkId, byteLength });
+		sum += byteLength;
+		if (contentChunkCount === -1) {
+			contentChunkDigests.push(chunkId);
+			if (sum === contentTotalBytes) {
+				contentChunkCount = index + 1;
+			} else if (sum > contentTotalBytes) {
+				throw new TypeError("archive v2 chunk straddles content/signature boundary");
+			}
+		} else {
+			signatureChunkDigests.push(chunkId);
+		}
+	}
+	if (
+		sum !== parsed.total ||
+		contentChunkCount < 1 ||
+		contentChunkCount >= allChunks.length ||
+		signatureChunkDigests.length < 1
+	) {
+		throw new TypeError("archive v2 chunk layout does not cleanly separate content and signature chunks");
+	}
+	return {
+		allChunks,
+		contentChunkCount,
+		contentTotalBytes,
+		signatureTotalBytes,
+		contentChunkDigests: Object.freeze(contentChunkDigests),
+		signatureChunkDigests: Object.freeze(signatureChunkDigests),
+	};
+}
+
+/**
+ * Inspects a digest-verified archive segment descriptor and returns its split chunk plan
+ * (`contentChunkDigests` vs `signatureChunkDigests`) so scrollback fetchers can request only
+ * chunk 0 (`contentChunk`) on `schemaVersion: 2` segments.
+ */
+export function inspectArchiveSegmentChunkPlan(input: Readonly<{
+	exactCanonicalDescriptorBytes: Uint8Array;
+	expectedSegmentDigest: string;
+	limits: ArchiveLimits;
+}>): ArchiveSegmentChunkPlan {
+	const limits = captureLimits(input.limits);
+	const parsed = decodeAndValidateDescriptor(
+		input.exactCanonicalDescriptorBytes,
+		input.expectedSegmentDigest,
+		limits
+	);
+	if (parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION_V2) {
+		const split = parseV2ChunkSplit(parsed, limits);
+		return Object.freeze({
+			schemaVersion: ARCHIVE_SCHEMA_VERSION_V2,
+			contentChunkDigests: split.contentChunkDigests,
+			signatureChunkDigests: split.signatureChunkDigests,
+			contentTotalBytes: split.contentTotalBytes,
+			signatureTotalBytes: split.signatureTotalBytes,
+		});
+	}
+	const allDigests: string[] = [];
+	let sum = 0;
+	for (const [index, value] of parsed.chunks.entries()) {
+		const chunk = record(value, ["index", "digest", "byteLength"], "archive chunk");
+		const byteLength = integer(chunk.byteLength, "chunk byte length", 1);
+		const chunkId = digest(chunk.digest, "chunk digest");
+		if (chunk.index !== index || byteLength > limits.chunkBytes || byteLength > parsed.total - sum) {
+			throw new TypeError("archive chunk missing or out of bounds");
+		}
+		allDigests.push(chunkId);
+		sum += byteLength;
+	}
+	if (sum !== parsed.total) throw new TypeError("archive payload mismatch");
+	return Object.freeze({
+		schemaVersion: ARCHIVE_SCHEMA_VERSION_V1,
+		contentChunkDigests: Object.freeze(allDigests),
+		signatureChunkDigests: Object.freeze([]),
+		contentTotalBytes: parsed.total,
+		signatureTotalBytes: 0,
+	});
 }
 
 /**
@@ -1151,6 +1428,9 @@ export function verifyArchiveSegmentDigestIntegrity(
 		) {
 			throw new TypeError("archive descriptor disagrees with verified index entry");
 		}
+	}
+	if (parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION_V2) {
+		parseV2ChunkSplit(parsed, limits);
 	}
 	const encodedObjectId = encodeCanonical(parsed.objectId);
 	const encodedStartOrdinal = encodeCanonical(parsed.start);
@@ -1195,9 +1475,60 @@ export function readArchiveSegmentWithDescriptor(
 		input.expectedSegmentDigest,
 		limits
 	);
-	const { descriptor, objectId, epoch, start, count, total, payloadDigest } = parsed;
+	const { descriptor, schemaVersion, objectId, epoch, start, count, total, payloadDigest } = parsed;
 	const encodedObjectId = encodeCanonical(objectId);
 	const encodedStartOrdinal = encodeCanonical(start);
+	if (schemaVersion === ARCHIVE_SCHEMA_VERSION_V2) {
+		const split = parseV2ChunkSplit(parsed, limits);
+		const contentChunk = new Uint8Array(split.contentTotalBytes);
+		const signatureChunk = new Uint8Array(split.signatureTotalBytes);
+		const payloadStream = createSinglePartDomainStreamHex("ts-drp/archive-payload/v3", total);
+		let contentOffset = 0;
+		let sigOffset = 0;
+		for (let idx = 0; idx < split.allChunks.length; idx++) {
+			const meta = split.allChunks[idx]!;
+			const carrier = input.chunks.get(meta.digest);
+			if (carrier === undefined) throw new TypeError("archive chunk missing or out of bounds");
+			const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
+				? carrier
+				: copyExactByteCarrier(carrier, "archive chunk bytes", { maxBytes: limits.chunkBytes });
+			if (chunkBytes.byteLength !== meta.byteLength) {
+				throw new TypeError("archive chunk digest/length mismatch");
+			}
+			let targetSlice: Uint8Array;
+			if (idx < split.contentChunkCount) {
+				contentChunk.set(chunkBytes, contentOffset);
+				targetSlice = contentChunk.subarray(contentOffset, contentOffset + meta.byteLength);
+				contentOffset += meta.byteLength;
+			} else {
+				signatureChunk.set(chunkBytes, sigOffset);
+				targetSlice = signatureChunk.subarray(sigOffset, sigOffset + meta.byteLength);
+				sigOffset += meta.byteLength;
+			}
+			if (chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, idx, targetSlice) !== meta.digest) {
+				throw new TypeError("archive chunk digest/length mismatch");
+			}
+			payloadStream.update(targetSlice);
+		}
+		if (
+			contentOffset !== split.contentTotalBytes ||
+			sigOffset !== split.signatureTotalBytes ||
+			payloadStream.digestHex() !== payloadDigest
+		) {
+			throw new TypeError("archive payload mismatch");
+		}
+		const decodedV2 = decodeColumnarArchiveSegmentChunks({
+			contentChunk,
+			signatureChunk,
+			objectId,
+			epoch,
+			startOrdinal: start,
+			recordCount: count,
+			maxDecompressedBytes: limits.maxSegmentBytes,
+			...(options?.expectedAnchor === undefined ? {} : { expectedAnchor: options.expectedAnchor }),
+		});
+		return { descriptor, records: decodedV2.records, allAnchorsMatch: decodedV2.allAnchorsMatch };
+	}
 	const payload = new Uint8Array(total);
 	let offset = 0;
 	for (const [index, value] of parsed.chunks.entries()) {
@@ -1290,6 +1621,95 @@ export function readArchiveSegmentWithDescriptor(
 		});
 	}
 	return { descriptor, records: Object.freeze(records), allAnchorsMatch };
+}
+
+/**
+ * Scrollback fast path: verifies the segment descriptor against `expectedSegmentDigest` and
+ * authenticates ONLY `contentChunk` (chunk 0..K-1) for `schemaVersion: 2` segments without
+ * requiring `signatureChunk` to be transferred. On `schemaVersion: 1` segments, falls back to
+ * reading the legacy segment payload.
+ */
+export function readArchiveSegmentContentOnly(
+	input: Readonly<{
+		exactCanonicalDescriptorBytes: Uint8Array;
+		expectedSegmentDigest: string;
+		chunks: ReadonlyMap<string, Uint8Array>;
+		limits: ArchiveLimits;
+	}>,
+	options?: Readonly<{ expectedAnchor?: string | undefined }>
+): ReadArchiveSegmentContentResult {
+	const limits = captureLimits(input.limits);
+	const parsed = decodeAndValidateDescriptor(
+		input.exactCanonicalDescriptorBytes,
+		input.expectedSegmentDigest,
+		limits
+	);
+	if (parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION_V1) {
+		const full = readArchiveSegmentWithDescriptor(input, options);
+		const plan = inspectArchiveSegmentChunkPlan({
+			exactCanonicalDescriptorBytes: input.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: input.expectedSegmentDigest,
+			limits,
+		});
+		return Object.freeze({
+			descriptor: full.descriptor,
+			schemaVersion: ARCHIVE_SCHEMA_VERSION_V1,
+			records: Object.freeze(
+				full.records.map((rec) =>
+					Object.freeze({
+						ordinal: rec.ordinal,
+						vertexDigest: rec.vertexDigest,
+						exactCanonicalPreimageBytes: rec.exactCanonicalPreimageBytes,
+					})
+				)
+			),
+			contentChunkDigests: plan.contentChunkDigests,
+			signatureChunkDigests: plan.signatureChunkDigests,
+			allAnchorsMatch: full.allAnchorsMatch,
+		});
+	}
+	const split = parseV2ChunkSplit(parsed, limits);
+	const encodedObjectId = encodeCanonical(parsed.objectId);
+	const encodedStartOrdinal = encodeCanonical(parsed.start);
+	const contentChunk = new Uint8Array(split.contentTotalBytes);
+	let contentOffset = 0;
+	for (let idx = 0; idx < split.contentChunkCount; idx++) {
+		const meta = split.allChunks[idx]!;
+		const carrier = input.chunks.get(meta.digest);
+		if (carrier === undefined) throw new TypeError("archive content chunk missing or out of bounds");
+		const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
+			? carrier
+			: copyExactByteCarrier(carrier, "archive content chunk bytes", { maxBytes: limits.chunkBytes });
+		if (chunkBytes.byteLength !== meta.byteLength) {
+			throw new TypeError("archive content chunk digest/length mismatch");
+		}
+		contentChunk.set(chunkBytes, contentOffset);
+		const copiedSlice = contentChunk.subarray(contentOffset, contentOffset + meta.byteLength);
+		if (chunkDigestEncoded(encodedObjectId, encodedStartOrdinal, idx, copiedSlice) !== meta.digest) {
+			throw new TypeError("archive content chunk digest/length mismatch");
+		}
+		contentOffset += meta.byteLength;
+	}
+	if (contentOffset !== split.contentTotalBytes) {
+		throw new TypeError("archive content chunk length mismatch");
+	}
+	const decoded = decodeColumnarArchiveContentChunk({
+		contentChunk,
+		objectId: parsed.objectId,
+		epoch: parsed.epoch,
+		startOrdinal: parsed.start,
+		recordCount: parsed.count,
+		maxDecompressedBytes: limits.maxSegmentBytes,
+		...(options?.expectedAnchor === undefined ? {} : { expectedAnchor: options.expectedAnchor }),
+	});
+	return Object.freeze({
+		descriptor: parsed.descriptor,
+		schemaVersion: ARCHIVE_SCHEMA_VERSION_V2,
+		records: decoded.records,
+		contentChunkDigests: split.contentChunkDigests,
+		signatureChunkDigests: split.signatureChunkDigests,
+		allAnchorsMatch: decoded.allAnchorsMatch,
+	});
 }
 
 /** Content integrity only. Source signature/ACL/certified-root authentication is still required independently. */
