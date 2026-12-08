@@ -8,6 +8,7 @@ import {
 	buildArchiveSegmentV2,
 	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
+	createVerifiedArchiveContentPager,
 	type DecodedRleAvailabilityBitmap,
 	decodeRleAvailabilityBitmap,
 	EMPTY_MERKLE_ROOT,
@@ -27,12 +28,15 @@ import {
 	createSaltedHeadBloomFilter,
 	decodeBloomSyncRequest,
 	DRP_BLOOM_SYNC_PROTOCOL,
+	DRP_BLOOM_SYNC_PROTOCOLS,
 	DRP_HEADS_CHUNK_PROTOCOL,
 	DRP_MESSAGE_PROTOCOL,
 	DRP_SYNC_PROTOCOLS,
 	DRPNetworkNode,
 	encodeBloomSyncRequest,
 	isDirectSyncIngress,
+	selectSyncProtocolsForHeads,
+	SYNC_BLOOM_MAX_ITEMS,
 	SYNC_BLOOM_SALT_BYTES,
 } from "@ts-drp/network";
 import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
@@ -1118,5 +1122,119 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				expect(fetched.chunks.has(sigDigest)).toBe(false);
 			}
 		}
+	});
+
+	it("8 (Codex Pass 3 regressions): Bloom sync excludes >SYNC_BLOOM_MAX_ITEMS frontiers & content pager isolates cached preimage bytes from caller/extractor mutation", async () => {
+		// (a) Oversized >4,096-head frontiers fall back cleanly to exact DRP_SYNC_PROTOCOLS.
+		expect(selectSyncProtocolsForHeads(SYNC_BLOOM_MAX_ITEMS, true)).toEqual(DRP_BLOOM_SYNC_PROTOCOLS);
+		expect(selectSyncProtocolsForHeads(SYNC_BLOOM_MAX_ITEMS + 1, true)).toEqual(DRP_SYNC_PROTOCOLS);
+
+		// (b) Content pager isolates cached preimage bytes against both caller mutation and extractor mutation.
+		const dir = makeTempDir("w2-lw-cache-iso-");
+		const objectId = "room:w2-cache-isolation";
+		const { anchor, segment, limits, records } = buildSignedV2ArchiveFixture(objectId, 8);
+		const storage = createNodeArchiveStorage({
+			filename: join(dir, "cache-iso.sqlite"),
+			initialization: "create",
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			capacity: {
+				maxArtifactBytes: 2 * 1024 * 1024,
+				maxTotalEncodedBytes: 16 * 1024 * 1024,
+				maxArtifacts: 256,
+				maxAppendArtifacts: 64,
+				maxAppendEncodedBytes: 4 * 1024 * 1024,
+				maxControlBytes: 65_536,
+				maxReadPageEntries: 64,
+				maxReadPageBytes: 256 * 1024,
+				maxReadHandles: 8,
+				maxQueuedCalls: 32,
+			},
+		});
+		openArchives.add(storage);
+		const acc = new CompactMerkleAccumulator();
+		acc.append(segment.exactCanonicalIndexEntryBytes);
+		const targetRoot = hex(acc.root());
+		const before = await storage.inspect();
+		const segRef: ArchiveArtifactRef = {
+			kind: "segment",
+			digest: segment.segmentDigest,
+			byteLength: segment.exactCanonicalDescriptorBytes.byteLength,
+		};
+		const idxRef: ArchiveArtifactRef = {
+			kind: "index-entry",
+			digest: blobDigestHex(segment.exactCanonicalIndexEntryBytes),
+			byteLength: segment.exactCanonicalIndexEntryBytes.byteLength,
+		};
+		const artifacts: Array<{ ref: ArchiveArtifactRef; bytes: Uint8Array }> = [
+			{ ref: segRef, bytes: segment.exactCanonicalDescriptorBytes },
+			{ ref: idxRef, bytes: segment.exactCanonicalIndexEntryBytes },
+			...segment.chunks.map((ch) => ({
+				ref: {
+					kind: "chunk" as const,
+					digest: ch.digest,
+					byteLength: ch.bytes.byteLength,
+					startOrdinal: segment.startOrdinal,
+					chunkIndex: ch.index,
+				},
+				bytes: ch.bytes,
+			})),
+		];
+		const began = await storage.beginAppend({
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			sourceEpoch: 0,
+			sourceAnchorDigest: anchor,
+			sourceCloseSetRoot: hex(hashDomain("ts-drp/test-close-root/v3", encodeCanonical(objectId))),
+			expected: before.position,
+			targetRoot,
+			artifacts: artifacts.map((a) => a.ref),
+			indexEntries: [idxRef],
+		});
+		for (const artifact of artifacts) {
+			await storage.writeArtifact({ intentDigest: began.intentDigest, ref: artifact.ref, bytes: artifact.bytes });
+		}
+		await storage.prepareAppend(began.intentDigest);
+		await storage.commitPreparedAppend({ intentDigest: began.intentDigest, expected: before.position });
+
+		const provider = createArchiveStorageSegmentProvider({ store: storage, objectId, readEpoch: () => 0, limits });
+		const pager = createVerifiedArchiveContentPager<number>({
+			objectId,
+			source: createVerifiedArchivePageSource(provider),
+			limits,
+			maxCachePages: 4,
+			extract: (record) => {
+				const firstByte = record.exactCanonicalPreimageBytes[0]!;
+				// Adversarial extractor tries to mutate the passed preimage in-place!
+				record.exactCanonicalPreimageBytes[0] = (firstByte ^ 0xaa) & 0xff;
+				return { key: record.vertexDigest, value: firstByte };
+			},
+		});
+		const pinRes = pager.acceptPin({
+			objectId,
+			epoch: 0,
+			archiveIndexRoot: targetRoot,
+			archiveIndexSize: 1,
+			lastArchivedOrdinal: records.length - 1,
+		});
+		expect(pinRes.ok).toBe(true);
+
+		const originalFirstByte = records[0]!.exactCanonicalPreimageBytes[0]!;
+		const first = await pager.loadPage(0);
+		expect(first.ok).toBe(true);
+		if (!first.ok) return;
+		expect(first.fromCache).toBe(false);
+		expect(first.page.records[0]!.exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
+		expect(first.items[0]!.value).toBe(originalFirstByte);
+
+		// Adversarial caller mutates returned page preimage in-place!
+		first.page.records[0]!.exactCanonicalPreimageBytes[0] = (originalFirstByte ^ 0xff) & 0xff;
+
+		const second = await pager.loadPage(0);
+		expect(second.ok).toBe(true);
+		if (!second.ok) return;
+		expect(second.fromCache).toBe(true);
+		expect(second.page.records[0]!.exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
+		expect(second.items[0]!.value).toBe(originalFirstByte);
 	});
 });

@@ -191,14 +191,19 @@ export function syncModeForProtocol(protocol: string): DRPSyncMode {
 
 /**
  * Selects the ordered sync protocol preference list for a DAG frontier of size `headCount`.
- * Uses optional `/drp/message/1.1.0/bloom-sync` ONLY when `headCount > SYNC_BLOOM_HEAD_THRESHOLD`
+ * Uses optional `/drp/message/1.1.0/bloom-sync` ONLY when `SYNC_BLOOM_HEAD_THRESHOLD < headCount <= SYNC_BLOOM_MAX_ITEMS`
  * and the peer supports bloom-sync; otherwise keeps exact `DRP_SYNC_PROTOCOLS`.
  */
 export function selectSyncProtocolsForHeads(
 	headCount: number,
 	peerSupportsBloomSync: boolean
 ): readonly DRPSyncProtocol[] {
-	if (peerSupportsBloomSync && Number.isSafeInteger(headCount) && headCount > SYNC_BLOOM_HEAD_THRESHOLD) {
+	if (
+		peerSupportsBloomSync &&
+		Number.isSafeInteger(headCount) &&
+		headCount > SYNC_BLOOM_HEAD_THRESHOLD &&
+		headCount <= SYNC_BLOOM_MAX_ITEMS
+	) {
 		return DRP_BLOOM_SYNC_PROTOCOLS;
 	}
 	return DRP_SYNC_PROTOCOLS;

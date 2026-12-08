@@ -3595,6 +3595,21 @@ class NodeIssuanceImplementation {
 			released = true;
 			if (this.#idleFlushPauseDepth > 0) this.#idleFlushPauseDepth -= 1;
 			if (this.#idleFlushPauseDepth === 0) {
+				if (
+					!this.#closed &&
+					this.#poison === undefined &&
+					this.#pendingPublishedMarks.size > 0 &&
+					this.#pendingPublishedFirstBufferedAt > 0 &&
+					Date.now() - this.#pendingPublishedFirstBufferedAt >= 250 &&
+					this.#readReservations.current() === undefined
+				) {
+					void this.flushPendingPublishedMarks().catch(() => {
+						if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
+							this.#schedulePendingPublishedFlush();
+						}
+					});
+					return;
+				}
 				this.#schedulePendingPublishedFlush();
 			}
 		};
@@ -3610,6 +3625,11 @@ class NodeIssuanceImplementation {
 			return;
 		}
 		if (this.#pendingPublishedTimer !== undefined) return;
+		const remainingToMaxAge =
+			this.#pendingPublishedFirstBufferedAt > 0
+				? Math.max(0, 250 - (Date.now() - this.#pendingPublishedFirstBufferedAt))
+				: 50;
+		const delayMs = Math.min(50, remainingToMaxAge);
 		const timer = setTimeout(() => {
 			this.#pendingPublishedTimer = undefined;
 			if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
@@ -3623,7 +3643,7 @@ class NodeIssuanceImplementation {
 					this.#schedulePendingPublishedFlush();
 				}
 			});
-		}, 50);
+		}, delayMs);
 		if (typeof (timer as { unref?: () => void }).unref === "function") {
 			(timer as { unref: () => void }).unref();
 		}

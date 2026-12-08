@@ -826,11 +826,17 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 				cache.delete(leafIndex);
 				cache.set(leafIndex, cached);
 				cacheHits++;
+				const exposed = cloneVerifiedArchiveContentPage(cached);
+				const items = resolveArchivedPageWithOverlay({
+					page: cloneVerifiedArchiveContentPage(cached),
+					overlay,
+					extract: options.extract,
+				});
 				return Object.freeze({
 					ok: true,
 					fromCache: true,
-					page: cached,
-					items: resolveArchivedPageWithOverlay({ page: cached, overlay, extract: options.extract }),
+					page: exposed,
+					items,
 				});
 			}
 
@@ -864,11 +870,17 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 				}
 			}
 			cache.set(leafIndex, fetched.page);
+			const exposed = cloneVerifiedArchiveContentPage(fetched.page);
+			const items = resolveArchivedPageWithOverlay({
+				page: cloneVerifiedArchiveContentPage(fetched.page),
+				overlay,
+				extract: options.extract,
+			});
 			return Object.freeze({
 				ok: true,
 				fromCache: false,
-				page: fetched.page,
-				items: resolveArchivedPageWithOverlay({ page: fetched.page, overlay, extract: options.extract }),
+				page: exposed,
+				items,
 			});
 		},
 
@@ -887,6 +899,22 @@ export function createVerifiedArchiveContentPager<TValue = unknown>(
 				transferredBytes,
 			});
 		},
+	});
+}
+
+function cloneVerifiedArchiveContentPage(page: VerifiedArchiveContentPage): VerifiedArchiveContentPage {
+	return Object.freeze({
+		...page,
+		records: Object.freeze(
+			page.records.map((rec) =>
+				Object.freeze({
+					...rec,
+					exactCanonicalPreimageBytes: rec.exactCanonicalPreimageBytes.slice(),
+				})
+			)
+		),
+		contentChunkDigests: Object.freeze([...page.contentChunkDigests]),
+		signatureChunkDigests: Object.freeze([...page.signatureChunkDigests]),
 	});
 }
 
