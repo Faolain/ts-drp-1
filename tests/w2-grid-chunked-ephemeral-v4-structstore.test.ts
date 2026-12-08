@@ -294,7 +294,8 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const { applyPreparedBlueprintOperationShared } = await import("@ts-drp/protocol-v3/blueprint-application");
 
 		const artifactPath = resolve(import.meta.dirname, "../examples/grid/src/zone-state-v3-artifact.mjs");
-		const artifactText = readFileSync(artifactPath, "utf8");
+		const committedArtifactBytes = readFileSync(artifactPath);
+		const artifactText = committedArtifactBytes.toString("utf8");
 		// Zero comments in artifact output (blueprint-toolchain deterministic lint contract)
 		expect(artifactText).not.toMatch(/\/\*|\/\//u);
 		const exportMarker = "\nexport const blueprint =";
@@ -326,6 +327,8 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			await buildBlueprint(srcDir, outDir);
 			const pkgBytes = readFileSync(join(outDir, "package.bin"));
 			const artBytes = readFileSync(join(outDir, "artifact.mjs"));
+			// Codex Pass-10 P1: committed zone-state-v3-artifact.mjs MUST match buildBlueprint() output byte-for-byte!
+			expect(Buffer.compare(committedArtifactBytes, artBytes)).toBe(0);
 			const blueprintDigest = Buffer.from(hashDomain("ts-drp/blueprint-admission/v3", pkgBytes)).toString("hex");
 			const runtime = await prepareBlueprintRuntime({
 				preparedBlueprintAdmission: prepareBlueprintAdmission({
@@ -334,7 +337,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 				}),
 				canonicalBlueprintPackageBytes: pkgBytes,
 				expectedBlueprintDigest: blueprintDigest,
-				exactArtifactBytes: artBytes,
+				exactArtifactBytes: committedArtifactBytes,
 			});
 			const res = applyPreparedBlueprintOperationShared({
 				executionContext: { author: CREATOR_AUTHOR },
