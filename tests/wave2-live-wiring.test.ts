@@ -891,9 +891,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(encoded.byteLength).toBe(5);
 
 		const probe: ArchiveMirrorProbeResponse = {
-			mirrorId: "mirror-rle-root",
-			archiveIndexRoot: EMPTY_ROOT_HEX,
-			archiveIndexSize: 10_000,
+			availableLeafIndices: [],
 			availabilityBitmapRle: encoded,
 		};
 		const decoded: DecodedRleAvailabilityBitmap = decodeRleAvailabilityBitmap(probe.availabilityBitmapRle!, {
@@ -1210,7 +1208,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				return { key: record.vertexDigest, value: firstByte };
 			},
 		});
-		const pinRes = pager.acceptPin({
+		const pinRes = pager.bootstrap({
 			objectId,
 			epoch: 0,
 			archiveIndexRoot: targetRoot,
@@ -1220,7 +1218,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(pinRes.ok).toBe(true);
 
 		const originalFirstByte = records[0]!.exactCanonicalPreimageBytes[0]!;
-		const first = await pager.loadPage(0);
+		const first = await pager.getPage(0);
 		expect(first.ok).toBe(true);
 		if (!first.ok) return;
 		expect(first.fromCache).toBe(false);
@@ -1230,7 +1228,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		// Adversarial caller mutates returned page preimage in-place!
 		first.page.records[0]!.exactCanonicalPreimageBytes[0] = (originalFirstByte ^ 0xff) & 0xff;
 
-		const second = await pager.loadPage(0);
+		const second = await pager.getPage(0);
 		expect(second.ok).toBe(true);
 		if (!second.ok) return;
 		expect(second.fromCache).toBe(true);

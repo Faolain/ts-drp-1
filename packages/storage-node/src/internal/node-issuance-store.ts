@@ -3605,7 +3605,7 @@ class NodeIssuanceImplementation {
 				) {
 					void this.flushPendingPublishedMarks().catch(() => {
 						if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
-							this.#schedulePendingPublishedFlush();
+							this.#schedulePendingPublishedFlush(50);
 						}
 					});
 					return;
@@ -3615,7 +3615,7 @@ class NodeIssuanceImplementation {
 		};
 	}
 
-	#schedulePendingPublishedFlush(): void {
+	#schedulePendingPublishedFlush(minDelayMs = 0): void {
 		if (
 			this.#idleFlushPauseDepth > 0 ||
 			this.#closed ||
@@ -3629,18 +3629,18 @@ class NodeIssuanceImplementation {
 			this.#pendingPublishedFirstBufferedAt > 0
 				? Math.max(0, 250 - (Date.now() - this.#pendingPublishedFirstBufferedAt))
 				: 50;
-		const delayMs = Math.min(50, remainingToMaxAge);
+		const delayMs = Math.max(minDelayMs, Math.min(50, remainingToMaxAge));
 		const timer = setTimeout(() => {
 			this.#pendingPublishedTimer = undefined;
 			if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 			// Never queue a background mark flush behind an active in-process read reservation or paused local activity.
 			if (this.#idleFlushPauseDepth > 0 || this.#readReservations.current() !== undefined) {
-				this.#schedulePendingPublishedFlush();
+				this.#schedulePendingPublishedFlush(50);
 				return;
 			}
 			void this.flushPendingPublishedMarks().catch(() => {
 				if (!this.#closed && this.#poison === undefined && this.#pendingPublishedMarks.size > 0) {
-					this.#schedulePendingPublishedFlush();
+					this.#schedulePendingPublishedFlush(50);
 				}
 			});
 		}, delayMs);
