@@ -1246,5 +1246,63 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			expect(toctouRes.merkleVerified).toBe(true);
 			expect(compareBytes(toctouRes.contentChunkBytes, maxSeqSeg.chunks[0]!.bytes)).toBe(0);
 		}
+
+		// 5. Round-3 Codex P2s:
+		// 5a: Foreign objectId/epoch vertex is rejected at encode time (never smuggled into raw fallback!)
+		const foreignPreimage = vertexCanonicalBytes({
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId: "room:foreign-object",
+			epoch: 1,
+			anchor,
+			author: "aa".repeat(32),
+			authorSequence: 0,
+			logicalTime: 1,
+			dependencies: [anchor],
+			operation: { action: "message", text: "foreign" },
+		});
+		const foreignDigestBytes = digestReceivedVertexPreimage(foreignPreimage);
+		expect(() =>
+			buildArchiveSegmentV2({
+				objectId,
+				epoch: 1,
+				records: [
+					{
+						ordinal: 0,
+						vertexDigest: hex(foreignDigestBytes),
+						exactCanonicalPreimageBytes: foreignPreimage,
+						detachedSignature: new Uint8Array(64),
+					},
+				],
+				limits,
+			})
+		).toThrow(/valid vertex for this objectId\/epoch/);
+
+		// 5b: Tight maxChunks splits v2 segments cleanly instead of throwing during produceClosedEpochArchive!
+		const fxTight = makeEpochFixture({ objectId, epoch: 2, count: 6 });
+		const tightLimits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: 65_536,
+			maxRecordsPerSegment: 6,
+			chunkBytes: 128,
+			maxChunks: 4, // 2 records need 128B sig (1 chunk) + ~200B content (2 chunks) = 3 <= 4; 6 records would exceed 4!
+			maxSegments: 8,
+		});
+		const tightArchive = await produceClosedEpochArchive({
+			close: fxTight.close,
+			sourceRecords: fxTight.sources,
+			limits: tightLimits,
+			schemaVersion: 2,
+		});
+		expect(tightArchive.segments.length).toBeGreaterThan(1);
+		for (const seg of tightArchive.segments) {
+			expect(seg.chunks.length).toBeLessThanOrEqual(tightLimits.maxChunks);
+			const restored = readArchiveSegment({
+				exactCanonicalDescriptorBytes: seg.exactCanonicalDescriptorBytes,
+				expectedSegmentDigest: seg.segmentDigest,
+				chunks: new Map(seg.chunks.map((c) => [c.digest, c.bytes])),
+				limits: tightLimits,
+			});
+			expect(restored.length).toBe(seg.recordCount);
+		}
 	});
 });

@@ -880,18 +880,27 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		flush();
 	} else {
 		// Schema v2 (`drp-columnar-v1`): pack up to `maxRecordsPerSegment` records while keeping
-		// uncompressed columnar + raw signature headroom strictly within `maxSegmentBytes`.
+		// uncompressed columnar + raw signature headroom within `maxSegmentBytes` AND split-chunk
+		// count (`contentChunks + signatureChunks`) within `maxChunks`.
 		const baseHeaderOverhead = 128 + objectId.length;
+		let contentBytesEst = 0;
 		for (const entry of ordered) {
-			const estRecordBytes = add(entry.exactCanonicalPreimageBytes.byteLength, 96);
+			const nextContentEst = add(contentBytesEst, add(entry.exactCanonicalPreimageBytes.byteLength, 32));
+			const nextCount = pending.length + 1;
+			const nextSigBytes = nextCount * 64;
+			const nextTotalEst = add(add(baseHeaderOverhead, nextContentEst), nextSigBytes);
+			const nextChunkEst =
+				Math.ceil(add(baseHeaderOverhead, nextContentEst) / limits.chunkBytes) +
+				Math.ceil(nextSigBytes / limits.chunkBytes);
 			if (
 				pending.length >= limits.maxRecordsPerSegment ||
-				(pending.length > 0 && add(add(baseHeaderOverhead, recordBytes), estRecordBytes) > limits.maxSegmentBytes)
+				(pending.length > 0 && (nextTotalEst > limits.maxSegmentBytes || nextChunkEst > limits.maxChunks))
 			) {
 				flush();
+				contentBytesEst = 0;
 			}
 			pending.push(entry);
-			recordBytes = add(recordBytes, estRecordBytes);
+			contentBytesEst = add(contentBytesEst, add(entry.exactCanonicalPreimageBytes.byteLength, 32));
 		}
 		flush();
 	}

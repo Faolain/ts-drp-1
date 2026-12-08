@@ -1226,17 +1226,26 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 		}
 		signatureChunk.set(sig, i * 64);
 
-		// Attempt structured columnar decomposition; fall back to raw canonical bytes if non-standard.
+		// Validate canonical vertex identity up front so the builder can NEVER emit an unreadable
+		// segment containing a foreign objectId, foreign epoch, or unregistered vertex shape.
+		const { value: decoded, exact } = decodeCanonicalExactness(preimage, canonicalLimits);
+		if (
+			!isPlainObject(decoded) ||
+			(!exact && compareBytes(encodeCanonical(decoded, canonicalLimits), preimage) !== 0) ||
+			(!(exact && isExactRegisteredVertexShape(decoded)) &&
+				compareBytes(vertexCanonicalBytes(decoded), preimage) !== 0) ||
+			decoded.kind !== "drp-vertex" ||
+			decoded.objectId !== objectId ||
+			decoded.epoch !== epoch
+		) {
+			throw new TypeError("columnar archive record is not a valid vertex for this objectId/epoch");
+		}
+
+		// Attempt structured columnar decomposition; fall back to raw canonical bytes only if a valid
+		// registered vertex ever differs from the fast spliced representation.
 		let usedColumnar = false;
 		try {
-			const { value: decoded, exact } = decodeCanonicalExactness(preimage, canonicalLimits);
-			if (
-				isPlainObject(decoded) &&
-				(exact || compareBytes(encodeCanonical(decoded, canonicalLimits), preimage) === 0) &&
-				isExactRegisteredVertexShape(decoded) &&
-				decoded.objectId === objectId &&
-				decoded.epoch === epoch
-			) {
+			if (isExactRegisteredVertexShape(decoded)) {
 				const anchor = decoded.anchor as string;
 				const author = decoded.author as string;
 				const authorSequence = decoded.authorSequence as number;

@@ -1517,50 +1517,54 @@ export async function commitEncryptedArchiveSegmentsV2(
 }
 
 function verifyCapturedV2EnvelopeInternal(env: EncryptedArchiveSegmentV2Envelope): boolean {
-	for (let i = 0; i < env.encryptedChunks.length; i++) {
-		const ch = env.encryptedChunks[i]!;
-		const computedChunkDigest = computeV2ChunkCiphertextDigest({
-			objectId: env.objectId,
-			epoch: env.epoch,
-			startOrdinal: env.startOrdinal,
-			chunkIndex: i,
-			schemaVersion: 2,
-			iv: ch.iv,
-			ciphertext: ch.ciphertext,
-		});
-		if (computedChunkDigest !== ch.ciphertextDigest) return false;
-	}
-	const computedSegCtDigest = computeV2SegmentCiphertextDigest({
-		roomId: env.roomId,
-		objectId: env.objectId,
-		epoch: env.epoch,
-		segmentIndex: env.segmentIndex,
-		startOrdinal: env.startOrdinal,
-		contentChunkCount: env.contentChunkCount,
-		chunkCiphertextDigests: env.encryptedChunks.map((c) => c.ciphertextDigest),
-	});
-	if (computedSegCtDigest !== env.ciphertextDigest) return false;
-
-	const expectedEnvelopeBytes = encodeCanonical(
-		{
-			kind: "drp-encrypted-archive-segment-v2",
-			schemaVersion: 2,
-			cipher: "aes-256-gcm",
+	try {
+		for (let i = 0; i < env.encryptedChunks.length; i++) {
+			const ch = env.encryptedChunks[i]!;
+			const computedChunkDigest = computeV2ChunkCiphertextDigest({
+				objectId: env.objectId,
+				epoch: env.epoch,
+				startOrdinal: env.startOrdinal,
+				chunkIndex: i,
+				schemaVersion: 2,
+				iv: ch.iv,
+				ciphertext: ch.ciphertext,
+			});
+			if (computedChunkDigest !== ch.ciphertextDigest) return false;
+		}
+		const computedSegCtDigest = computeV2SegmentCiphertextDigest({
 			roomId: env.roomId,
 			objectId: env.objectId,
 			epoch: env.epoch,
 			segmentIndex: env.segmentIndex,
 			startOrdinal: env.startOrdinal,
-			endOrdinal: env.endOrdinal,
-			recordCount: env.recordCount,
 			contentChunkCount: env.contentChunkCount,
-			encryptedChunks: env.encryptedChunks,
-			ciphertextDigest: env.ciphertextDigest,
-		},
-		V2_ENVELOPE_LIMITS
-	);
-	if (compareBytes(expectedEnvelopeBytes, env.exactCanonicalEnvelopeBytes) !== 0) return false;
-	return bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, env.exactCanonicalEnvelopeBytes)) === env.envelopeDigest;
+			chunkCiphertextDigests: env.encryptedChunks.map((c) => c.ciphertextDigest),
+		});
+		if (computedSegCtDigest !== env.ciphertextDigest) return false;
+
+		const expectedEnvelopeBytes = encodeCanonical(
+			{
+				kind: "drp-encrypted-archive-segment-v2",
+				schemaVersion: 2,
+				cipher: "aes-256-gcm",
+				roomId: env.roomId,
+				objectId: env.objectId,
+				epoch: env.epoch,
+				segmentIndex: env.segmentIndex,
+				startOrdinal: env.startOrdinal,
+				endOrdinal: env.endOrdinal,
+				recordCount: env.recordCount,
+				contentChunkCount: env.contentChunkCount,
+				encryptedChunks: env.encryptedChunks,
+				ciphertextDigest: env.ciphertextDigest,
+			},
+			V2_ENVELOPE_LIMITS
+		);
+		if (compareBytes(expectedEnvelopeBytes, env.exactCanonicalEnvelopeBytes) !== 0) return false;
+		return bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, env.exactCanonicalEnvelopeBytes)) === env.envelopeDigest;
+	} catch {
+		return false;
+	}
 }
 
 /**
