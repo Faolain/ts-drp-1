@@ -893,6 +893,7 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		readonly expand: PeritextExpandPolicy;
 		readonly addStart: number;
 		readonly addEnd: number;
+		readonly rank: number;
 	}
 
 	const opsByType = new Map<RichTextMarkType, ResolvedOp[]>();
@@ -906,10 +907,13 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		list.push(op);
 	};
 
-	// 1. Project compacted base marks as virtual opId=[0, "", i] anchored to base characters using their effective expand policy.
+	// 1. Project compacted base marks in their preserved precedence order (`span.order ?? idx`) before active-epoch markOps.
 	const baseLen = state.base.text.length;
-	for (let i = 0; i < state.base.marks.length; i += 1) {
-		const span = state.base.marks[i]!;
+	const orderedBaseMarks = state.base.marks
+		.map((span, idx) => ({ span, idx, order: span.order ?? idx }))
+		.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.idx - b.idx));
+	for (let i = 0; i < orderedBaseMarks.length; i += 1) {
+		const span = orderedBaseMarks[i]!.span;
 		if (span.start >= span.end || span.start >= baseLen) continue;
 		const expand = span.expand ?? PERITEXT_DEFAULT_EXPAND[span.markType];
 		const clampedEnd = Math.min(span.end, baseLen);
@@ -1000,9 +1004,10 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 				heapPop(heap);
 			}
 			if (heap.length === 0) return undefined;
-			const topOp = ops[heap[0]!]!;
+			const topIdx = heap[0]!;
+			const topOp = ops[topIdx]!;
 			if (topOp.kind === "addMark") {
-				return { attrs: topOp.attrs, expand: topOp.expand, addStart: topOp.start, addEnd: topOp.end };
+				return { attrs: topOp.attrs, expand: topOp.expand, addStart: topOp.start, addEnd: topOp.end, rank: topIdx };
 			}
 			if (topOp.attrs === undefined) {
 				return undefined;
@@ -1028,7 +1033,7 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 						op.attrs !== undefined && removedAttrs.some((ra) => markAttrsEqual(ra, op.attrs));
 					winner = matchedRemoval
 						? undefined
-						: { attrs: op.attrs, expand: op.expand, addStart: op.start, addEnd: op.end };
+						: { attrs: op.attrs, expand: op.expand, addStart: op.start, addEnd: op.end, rank: idx };
 					break;
 				}
 			}
@@ -1036,25 +1041,26 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			return winner;
 		};
 
+		interface PendingSpan {
+			readonly start: number;
+			readonly end: number;
+			readonly attrs?: RichTextMarkAttrs;
+			readonly effectiveExpand: PeritextExpandPolicy;
+			readonly rank: number;
+		}
+		const typeSpans: PendingSpan[] = [];
 		const emitMergedSpan = (
 			spanStart: number,
 			spanEnd: number,
 			attrs: RichTextMarkAttrs | undefined,
 			effBefore: boolean,
-			effAfter: boolean
+			effAfter: boolean,
+			rank: number
 		): void => {
 			if (spanStart >= spanEnd) return;
 			const effectiveExpand: PeritextExpandPolicy =
 				effBefore && effAfter ? "both" : effAfter ? "after" : effBefore ? "before" : "none";
-			result.push(
-				Object.freeze({
-					start: spanStart,
-					end: spanEnd,
-					markType,
-					...(attrs !== undefined ? { attrs } : {}),
-					...(effectiveExpand !== defaultExpand ? { expand: effectiveExpand } : {}),
-				})
-			);
+			typeSpans.push({ start: spanStart, end: spanEnd, attrs, effectiveExpand, rank });
 		};
 
 		let openStart = -1;
@@ -1062,6 +1068,7 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		let openActive = false;
 		let openEffBefore = false;
 		let openEffAfter = false;
+		let openRank = -1;
 		let evIdx = 0;
 		while (evIdx < events.length) {
 			const curPos = events[evIdx]!.pos;
@@ -1077,21 +1084,23 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
 			if (nextPos <= curPos) {
 				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
 				}
 				openActive = false;
 				openStart = -1;
 				openAttrs = undefined;
+				openRank = -1;
 				continue;
 			}
 			const cell = resolveTopCell();
 			if (cell === undefined) {
 				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
 				}
 				openActive = false;
 				openStart = -1;
 				openAttrs = undefined;
+				openRank = -1;
 				continue;
 			}
 			const cellEffBefore = curPos > cell.addStart ? true : cell.expand === "before" || cell.expand === "both";
@@ -1100,16 +1109,48 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			// (preserves non-expanding boundaries between two adjacent identical links!).
 			if (openActive && markAttrsEqual(openAttrs, cell.attrs) && (openEffAfter || cellEffBefore)) {
 				openEffAfter = cellEffAfter;
+				if (cell.rank > openRank) openRank = cell.rank;
 			} else {
 				if (openActive && openStart < curPos) {
-					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
 				}
 				openActive = true;
 				openStart = curPos;
 				openAttrs = cell.attrs;
 				openEffBefore = cellEffBefore;
 				openEffAfter = cellEffAfter;
+				openRank = cell.rank;
 			}
+		}
+
+		// Preserve dense precedence `order` ONLY when a span's precedence rank is inverted relative to sorted span order
+		// (e.g. newer expanding-after left link adjacent to older expanding-before right link).
+		let hasRankInversion = false;
+		for (let i = 1; i < typeSpans.length; i += 1) {
+			if (typeSpans[i]!.rank < typeSpans[i - 1]!.rank) {
+				hasRankInversion = true;
+				break;
+			}
+		}
+		let normalizedOrder: Map<number, number> | undefined;
+		if (hasRankInversion) {
+			const uniqueRanks = Array.from(new Set(typeSpans.map((s) => s.rank))).sort((a, b) => a - b);
+			normalizedOrder = new Map<number, number>();
+			for (let i = 0; i < uniqueRanks.length; i += 1) normalizedOrder.set(uniqueRanks[i]!, i);
+		}
+		for (let i = 0; i < typeSpans.length; i += 1) {
+			const sp = typeSpans[i]!;
+			const ord = normalizedOrder !== undefined ? normalizedOrder.get(sp.rank) : undefined;
+			result.push(
+				Object.freeze({
+					start: sp.start,
+					end: sp.end,
+					markType,
+					...(sp.attrs !== undefined ? { attrs: sp.attrs } : {}),
+					...(sp.effectiveExpand !== defaultExpand ? { expand: sp.effectiveExpand } : {}),
+					...(ord !== undefined ? { order: ord } : {}),
+				})
+			);
 		}
 	}
 
@@ -1135,8 +1176,8 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
  */
 export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	const visibleText = getRichTextVisibleText(state);
-	if (visibleText.length > RICHTEXT_LIMITS.maxTextLength) {
-		throw new TypeError("rich text maxTextLength exceeded on epoch compaction");
+	if (visibleText.length > RICHTEXT_LIMITS.maxTotalRunChars) {
+		throw new TypeError("rich text maxTotalRunChars exceeded on epoch compaction");
 	}
 	const compactedMarks = resolveRichTextMarks(state);
 	let compactedAttrChars = 0;
@@ -1162,6 +1203,22 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	});
 }
 
+/** Deterministically namespace a non-base author from an earlier epoch so rebased item IDs can NEVER collide with new-epoch item IDs. */
+function namespaceDisplacedAuthor(author: string, sourceEpoch: number): string {
+	if (author.length === 0) return "";
+	const tag = `@e${sourceEpoch}`;
+	if (author.endsWith(tag)) return author;
+	const combined = `${author}${tag}`;
+	return combined.length <= RICHTEXT_LIMITS.maxAuthorLength
+		? combined
+		: `${author.slice(0, RICHTEXT_LIMITS.maxAuthorLength - tag.length)}${tag}`;
+}
+
+function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number): RichTextItemId | null {
+	if (id === null || id[0].length === 0) return id;
+	return Object.freeze([namespaceDisplacedAuthor(id[0], sourceEpoch), id[1]] as const);
+}
+
 /** Check whether a non-base YATA character ID is already live in `targetState.runs` (e.g. from an earlier rebased offline op). */
 function hasLiveActiveItem(state: RichTextState, id: RichTextItemId | null): boolean {
 	if (id === null || id[0] === "") return false;
@@ -1183,11 +1240,47 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	return false;
 }
 
+/** Rebase delete target list preserving both live rebased active targets AND remaining compacted base range characters. */
+function rebaseDeleteTargets(
+	targetState: RichTextState,
+	rawTargets: readonly RichTextDeleteTarget[],
+	sourceEpoch: number,
+	fallbackStart: number,
+	fallbackEnd: number
+): readonly RichTextDeleteTarget[] {
+	const baseText = targetState.base.text;
+	const preserved: RichTextDeleteTarget[] = [];
+	let coveredActiveLen = 0;
+	for (let i = 0; i < rawTargets.length; i += 1) {
+		const [author, startSeq, len] = rawTargets[i]!;
+		if (author === "") continue;
+		const nsTarget: RichTextDeleteTarget = Object.freeze([
+			namespaceDisplacedAuthor(author, sourceEpoch),
+			startSeq,
+			len,
+		] as const);
+		if (hasLiveActiveTarget(targetState, nsTarget)) {
+			preserved.push(nsTarget);
+			coveredActiveLen += len;
+		}
+	}
+	const totalWanted = Math.max(0, fallbackEnd - fallbackStart);
+	const remainingBase = totalWanted - coveredActiveLen;
+	if (remainingBase > 0 && baseText.length > 0) {
+		const start = alignOffsetToCodePointBoundary(baseText, fallbackStart);
+		const end = alignRangeEndToCodePointBoundary(baseText, start, start + remainingBase);
+		if (start < end) {
+			preserved.push(Object.freeze(["", start, end - start] as const));
+		}
+	}
+	return Object.freeze(preserved);
+}
+
 /**
  * Deterministic Displaced-Edit Rebase (`rebaseDisplacedRichTextOp`):
  * Maps an edit authored against an earlier epoch `op.sourceEpoch < targetState.epoch` cleanly onto
- * `targetState.base`, while preserving live references to previously rebased offline insertions
- * so dependent offline edits (e.g. insert `X` then delete `X`) never corrupt unrelated base text!
+ * `targetState.base`, namespacing displaced item IDs by `sourceEpoch` (preventing cross-epoch ID reuse)
+ * and preserving mixed active + compacted-base dependencies!
  */
 export function rebaseDisplacedRichTextOp(
 	targetState: RichTextState,
@@ -1196,6 +1289,7 @@ export function rebaseDisplacedRichTextOp(
 	if (op.sourceEpoch >= targetState.epoch) {
 		return op;
 	}
+	const srcEpoch = op.sourceEpoch;
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	const clampPoint = (pos: number): number => alignOffsetToCodePointBoundary(baseText, pos);
@@ -1205,20 +1299,14 @@ export function rebaseDisplacedRichTextOp(
 	switch (op.action) {
 		case "insert": {
 			const pos = clampPoint(op.fallbackOffset);
-			const originLeft = hasLiveActiveItem(targetState, op.originLeft)
-				? op.originLeft
-				: pos > 0
-					? baseItem(pos - 1)
-					: null;
-			const originRight = hasLiveActiveItem(targetState, op.originRight)
-				? op.originRight
-				: pos < baseLen
-					? baseItem(pos)
-					: null;
+			const nsLeft = namespaceDisplacedItemId(op.originLeft, srcEpoch);
+			const nsRight = namespaceDisplacedItemId(op.originRight, srcEpoch);
+			const originLeft = hasLiveActiveItem(targetState, nsLeft) ? nsLeft : pos > 0 ? baseItem(pos - 1) : null;
+			const originRight = hasLiveActiveItem(targetState, nsRight) ? nsRight : pos < baseLen ? baseItem(pos) : null;
 			return Object.freeze({
 				action: "insert" as const,
 				opId: op.opId,
-				itemId: op.itemId,
+				itemId: namespaceDisplacedItemId(op.itemId, srcEpoch)!,
 				originLeft,
 				originRight,
 				text: op.text,
@@ -1227,24 +1315,14 @@ export function rebaseDisplacedRichTextOp(
 			});
 		}
 		case "delete": {
-			const preservedTargets = op.targets.filter((t) => hasLiveActiveTarget(targetState, t));
-			if (preservedTargets.length > 0) {
-				return Object.freeze({
-					action: "delete" as const,
-					opId: op.opId,
-					targets: Object.freeze(preservedTargets),
-					sourceEpoch: targetState.epoch,
-					fallbackStart: clampPoint(op.fallbackStart),
-					fallbackEnd: clampEnd(clampPoint(op.fallbackStart), op.fallbackEnd),
-				});
-			}
+			const targets = rebaseDeleteTargets(targetState, op.targets, srcEpoch, op.fallbackStart, op.fallbackEnd);
+			if (targets.length === 0) return null;
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			if (start >= end) return null;
 			return Object.freeze({
 				action: "delete" as const,
 				opId: op.opId,
-				targets: Object.freeze([Object.freeze(["", start, end - start] as const)]),
+				targets,
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
 				fallbackEnd: end,
@@ -1253,19 +1331,21 @@ export function rebaseDisplacedRichTextOp(
 		case "addMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const keepStart = hasLiveActiveItem(targetState, op.start.itemId);
-			const keepEnd = hasLiveActiveItem(targetState, op.end.itemId);
+			const nsStartItem = namespaceDisplacedItemId(op.start.itemId, srcEpoch);
+			const nsEndItem = namespaceDisplacedItemId(op.end.itemId, srcEpoch);
+			const keepStart = hasLiveActiveItem(targetState, nsStartItem);
+			const keepEnd = hasLiveActiveItem(targetState, nsEndItem);
 			if (!keepStart && !keepEnd && start >= end) return null;
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const startAnchor: PeritextAnchor = keepStart
-				? op.start
+				? Object.freeze({ side: op.start.side, itemId: nsStartItem })
 				: expand === "before" || expand === "both"
 					? start === 0
 						? Object.freeze({ side: "start" as const, itemId: null })
 						: Object.freeze({ side: "after" as const, itemId: baseItem(start - 1) })
 					: Object.freeze({ side: "before" as const, itemId: baseItem(start) });
 			const endAnchor: PeritextAnchor = keepEnd
-				? op.end
+				? Object.freeze({ side: op.end.side, itemId: nsEndItem })
 				: expand === "after" || expand === "both"
 					? end >= baseLen
 						? Object.freeze({ side: "end" as const, itemId: null })
@@ -1287,15 +1367,21 @@ export function rebaseDisplacedRichTextOp(
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const keepStart = hasLiveActiveItem(targetState, op.start.itemId);
-			const keepEnd = hasLiveActiveItem(targetState, op.end.itemId);
+			const nsStartItem = namespaceDisplacedItemId(op.start.itemId, srcEpoch);
+			const nsEndItem = namespaceDisplacedItemId(op.end.itemId, srcEpoch);
+			const keepStart = hasLiveActiveItem(targetState, nsStartItem);
+			const keepEnd = hasLiveActiveItem(targetState, nsEndItem);
 			if (!keepStart && !keepEnd && start >= end) return null;
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: op.opId,
 				markType: op.markType,
-				start: keepStart ? op.start : Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
-				end: keepEnd ? op.end : Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
+				start: keepStart
+					? Object.freeze({ side: op.start.side, itemId: nsStartItem })
+					: Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
+				end: keepEnd
+					? Object.freeze({ side: op.end.side, itemId: nsEndItem })
+					: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
 				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
@@ -1305,29 +1391,33 @@ export function rebaseDisplacedRichTextOp(
 		case "replaceRange": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const preservedTargets = op.deleteTargets.filter((t) => hasLiveActiveTarget(targetState, t));
-			const deleteTargets: readonly RichTextDeleteTarget[] =
-				preservedTargets.length > 0
-					? Object.freeze(preservedTargets)
-					: start < end
-						? Object.freeze([Object.freeze(["", start, end - start] as const)])
-						: Object.freeze([]);
+			const deleteTargets = rebaseDeleteTargets(
+				targetState,
+				op.deleteTargets,
+				srcEpoch,
+				op.fallbackStart,
+				op.fallbackEnd
+			);
 			const insertSpec =
 				op.insert !== undefined
-					? Object.freeze({
-							itemId: op.insert.itemId,
-							originLeft: hasLiveActiveItem(targetState, op.insert.originLeft)
-								? op.insert.originLeft
-								: start > 0
-									? baseItem(start - 1)
-									: null,
-							originRight: hasLiveActiveItem(targetState, op.insert.originRight)
-								? op.insert.originRight
-								: start < baseLen
-									? baseItem(start)
-									: null,
-							text: op.insert.text,
-						})
+					? (() => {
+							const nsLeft = namespaceDisplacedItemId(op.insert.originLeft, srcEpoch);
+							const nsRight = namespaceDisplacedItemId(op.insert.originRight, srcEpoch);
+							return Object.freeze({
+								itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
+								originLeft: hasLiveActiveItem(targetState, nsLeft)
+									? nsLeft
+									: start > 0
+										? baseItem(start - 1)
+										: null,
+								originRight: hasLiveActiveItem(targetState, nsRight)
+									? nsRight
+									: start < baseLen
+										? baseItem(start)
+										: null,
+								text: op.insert.text,
+							});
+						})()
 					: undefined;
 			if (deleteTargets.length === 0 && insertSpec === undefined) return null;
 			return Object.freeze({

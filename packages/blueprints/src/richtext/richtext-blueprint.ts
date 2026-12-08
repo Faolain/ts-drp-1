@@ -196,7 +196,7 @@ function captureDeleteTargets(value: unknown): readonly RichTextDeleteTarget[] {
 		}
 		assertValidUnicodeString(author, "delete target author", RICHTEXT_LIMITS.maxAuthorLength);
 		const startSeq = captureInt(tuple[1], 0);
-		const len = captureInt(tuple[2], 1, RICHTEXT_LIMITS.maxTextLength);
+		const len = captureInt(tuple[2], 1, RICHTEXT_LIMITS.maxTotalRunChars);
 		out[i] = Object.freeze([author, startSeq, len] as const);
 	}
 	return Object.freeze(out);
@@ -218,13 +218,13 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const baseText = assertValidUnicodeString(
 		baseRec.text as string,
 		"base text",
-		RICHTEXT_LIMITS.maxTextLength
+		RICHTEXT_LIMITS.maxTotalRunChars
 	);
 	const rawMarks = captureDenseArray(baseRec.marks);
 	const marks: CompactedMarkSpan[] = new Array(rawMarks.length);
 	let totalMarkAttrChars = 0;
 	for (let i = 0; i < rawMarks.length; i += 1) {
-		const mRec = captureRecord(rawMarks[i], ["start", "end", "markType"], ["attrs", "expand"]);
+		const mRec = captureRecord(rawMarks[i], ["start", "end", "markType"], ["attrs", "expand", "order"]);
 		const start = captureInt(mRec.start, 0, baseText.length);
 		const end = captureInt(mRec.end, 0, baseText.length);
 		if (start >= end) throw new TypeError("invalid compacted mark span bounds");
@@ -237,12 +237,14 @@ export function captureRichTextState(value: unknown): RichTextState {
 		if (expand !== undefined && (typeof expand !== "string" || !EXPAND_SET.has(expand))) {
 			throw new TypeError("invalid compacted mark expand policy");
 		}
+		const order = mRec.order === undefined ? undefined : captureInt(mRec.order, 0, rawMarks.length);
 		marks[i] = Object.freeze({
 			start,
 			end,
 			markType,
 			...(attrs !== undefined ? { attrs } : {}),
 			...(expand !== undefined ? { expand: expand as PeritextExpandPolicy } : {}),
+			...(order !== undefined ? { order } : {}),
 		});
 	}
 	const base: RichTextBaseSnapshot = Object.freeze({
@@ -254,12 +256,14 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const rawRuns = captureDenseArray(rec.runs);
 	if (rawRuns.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text runs limit exceeded");
 	const runs: YataRun[] = new Array(rawRuns.length);
+	let totalRunChars = 0;
 	for (let i = 0; i < rawRuns.length; i += 1) {
 		const rRec = captureRecord(rawRuns[i], ["id", "len", "text", "originLeft", "originRight", "deleted"]);
 		const id = captureItemId(rRec.id, true);
-		const text = assertValidUnicodeString(rRec.text as string, "run text", RICHTEXT_LIMITS.maxTextLength);
-		const len = captureInt(rRec.len, 1, RICHTEXT_LIMITS.maxTextLength);
+		const text = assertValidUnicodeString(rRec.text as string, "run text", RICHTEXT_LIMITS.maxTotalRunChars);
+		const len = captureInt(rRec.len, 1, RICHTEXT_LIMITS.maxTotalRunChars);
 		if (len !== text.length) throw new TypeError("rich-text run len mismatch");
+		totalRunChars += len;
 		if (typeof rRec.deleted !== "boolean") throw new TypeError("rich-text run deleted must be boolean");
 		runs[i] = Object.freeze({
 			id,
@@ -269,6 +273,9 @@ export function captureRichTextState(value: unknown): RichTextState {
 			originRight: captureNullableItemId(rRec.originRight),
 			deleted: rRec.deleted,
 		});
+	}
+	if (totalRunChars > RICHTEXT_LIMITS.maxTotalRunChars) {
+		throw new TypeError("rich-text maxTotalRunChars exceeded");
 	}
 
 	const rawMarkOps = captureDenseArray(rec.markOps);
@@ -342,13 +349,13 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				originRight: captureNullableItemId(rec.originRight),
 				text: assertValidUnicodeString(rec.text as string, "insert text", RICHTEXT_LIMITS.maxInsertLength),
 				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackOffset: captureInt(rec.fallbackOffset, 0, RICHTEXT_LIMITS.maxTextLength),
+				fallbackOffset: captureInt(rec.fallbackOffset, 0, RICHTEXT_LIMITS.maxTotalRunChars),
 			}) as RichTextInsertOperation;
 		}
 		case "delete": {
 			const rec = captureRecord(value, ["action", "opId", "targets", "sourceEpoch", "fallbackStart", "fallbackEnd"]);
-			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTextLength);
-			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTextLength);
+			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
+			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			return Object.freeze({
 				action: "delete" as const,
 				opId: captureOpId(rec.opId),
@@ -370,8 +377,8 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			if (expand !== undefined && (typeof expand !== "string" || !EXPAND_SET.has(expand))) {
 				throw new TypeError("invalid Peritext expand policy");
 			}
-			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTextLength);
-			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTextLength);
+			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
+			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			return Object.freeze({
 				action: "addMark" as const,
 				opId: captureOpId(rec.opId),
@@ -393,8 +400,8 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			);
 			const markType = captureMarkType(rec.markType);
 			const attrs = captureAttrs(markType, rec.attrs);
-			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTextLength);
-			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTextLength);
+			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
+			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: captureOpId(rec.opId),
@@ -413,8 +420,8 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				["action", "opId", "deleteTargets", "sourceEpoch", "fallbackStart", "fallbackEnd"],
 				["insert"]
 			);
-			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTextLength);
-			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTextLength);
+			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
+			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			let insertSpec:
 				| Readonly<{
 						itemId: RichTextItemId;

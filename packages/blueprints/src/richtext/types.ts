@@ -78,6 +78,8 @@ export interface CompactedMarkSpan {
 	readonly attrs?: RichTextMarkAttrs;
 	/** Preserved only when explicit boundary expansion differs from `PERITEXT_DEFAULT_EXPAND[markType]`. */
 	readonly expand?: PeritextExpandPolicy;
+	/** Preserved only when compacted spans of this markType have precedence order differing from sorted span order. */
+	readonly order?: number;
 }
 
 /**
@@ -177,7 +179,7 @@ export type RichTextOperation = RichTextEditOperation | RichTextCompactEpochOper
 
 export const RICHTEXT_LIMITS = Object.freeze({
 	maxTextLength: 262_144,
-	maxTotalRunChars: 524_288,
+	maxTotalRunChars: 327_680,
 	maxInsertLength: 65_536,
 	maxRuns: 16_384,
 	maxMarkOps: 4_096,

@@ -1026,5 +1026,50 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		reopenedPm.handleLocalTransaction({ steps: [{ stepType: "replace", from: 2, to: 2, text: "?" }] });
 		expect(getRichTextVisibleText(reopenedPm.getState())).toBe("hi?");
+
+		// 29 (Pass-5 P1): Displaced item IDs are epoch-namespaced so reopened bindings after compaction NEVER collide with earlier-epoch displaced ops!
+		const e0Base = createRichTextState("base");
+		const offInsE0 = buildInsertOp(e0Base, authorA, 0, 0, "X");
+		const offDelE0 = buildDeleteOp(applyRichTextOperation(e0Base, offInsE0), authorA, 1, 0, 1);
+		const e1Compacted = compactRichTextEpoch(e0Base);
+		// Author A reopens at epoch 1 with seq 0 and inserts "Y" at offset 0.
+		const freshInsE1 = buildInsertOp(e1Compacted, authorA, 0, 0, "Y");
+		const order1 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(e1Compacted, offInsE0), offDelE0), freshInsE1);
+		const order2 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(e1Compacted, freshInsE1), offInsE0), offDelE0);
+		expect(getRichTextVisibleText(order1)).toBe("Ybase");
+		expect(getRichTextVisibleText(order2)).toBe("Ybase");
+		expect(Buffer.from(desc.canonicalStateBytes(order1)).equals(Buffer.from(desc.canonicalStateBytes(order2)))).toBe(true);
+
+		// 30 (Pass-5 P1): Mixed displaced deletion (`abc`, offline insert `X` + delete `Xa` -> `bc`, preserving both active and base targets!).
+		const mixE0 = createRichTextState("abc");
+		const mixInsX = buildInsertOp(mixE0, authorB, 0, 0, "X");
+		const mixDelXa = buildDeleteOp(applyRichTextOperation(mixE0, mixInsX), authorB, 1, 0, 2);
+		const mixE1 = compactRichTextEpoch(mixE0);
+		const mixReplayed = applyRichTextOperation(applyRichTextOperation(mixE1, mixInsX), mixDelXa);
+		expect(getRichTextVisibleText(mixReplayed)).toBe("bc");
+
+		// 31 (Pass-5 P1): 5 sequential 65,536-char inserts (327,680 chars) capture, snapshot, restore, and compact cleanly!
+		let fiveIns = createRichTextState();
+		for (let k = 0; k < 5; k += 1) {
+			fiveIns = applyRichTextOperation(fiveIns, buildInsertOp(fiveIns, authorA, k * 65_536, k * 65_536, "q".repeat(65_536)));
+		}
+		expect(getRichTextVisibleLength(fiveIns)).toBe(327_680);
+		expect(desc.restoreState(desc.canonicalStateBytes(fiveIns))).toEqual(fiveIns);
+		const fiveCompacted = desc.compactEpoch(fiveIns);
+		expect(desc.restoreState(desc.canonicalStateBytes(fiveCompacted))).toEqual(fiveCompacted);
+		expect(() => applyRichTextOperation(fiveIns, buildInsertOp(fiveIns, authorA, 327_680, 327_680, "z"))).toThrow(TypeError);
+
+		// 32 (Pass-5 P2): Expanding-boundary precedence between adjacent different links is preserved identically across compaction!
+		let precDoc = createRichTextState("abcdef");
+		// Older right link [3, 6) expands before; newer left link [0, 3) expands after -> newer left link wins at offset 3!
+		precDoc = applyRichTextOperation(precDoc, buildAddMarkOp(precDoc, authorA, 0, 3, 6, "link", { href: "https://old.test" }, "before"));
+		precDoc = applyRichTextOperation(precDoc, buildAddMarkOp(precDoc, authorA, 1, 0, 3, "link", { href: "https://new.test" }, "after"));
+		const precBeforeCompact = applyRichTextOperation(precDoc, buildInsertOp(precDoc, authorB, 0, 3, "X"));
+		const precCompacted = compactRichTextEpoch(precDoc);
+		const precAfterCompact = applyRichTextOperation(precCompacted, buildInsertOp(precCompacted, authorB, 0, 3, "X"));
+		expect(resolveRichTextMarks(precBeforeCompact)).toEqual(resolveRichTextMarks(precAfterCompact));
+		expect(
+			resolveRichTextMarks(precAfterCompact).find((m) => m.markType === "link" && m.start === 0 && m.end === 4)?.attrs?.href
+		).toBe("https://new.test");
 	});
 });
