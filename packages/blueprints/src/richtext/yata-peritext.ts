@@ -1905,12 +1905,15 @@ function getPrevRemapByAuthor(remap: RichTextPrevRemap): ReadonlyMap<string, rea
 	return grouped;
 }
 
-/** Translate an epoch-(E-1) item coordinate `[author, oldIdx]` through `prevBaseRemap` in O(log K) time. */
+/** Translate an epoch-(E-1) item coordinate `[author, oldIdx]` through `prevBaseRemap` in O(log K) time.
+ * For deleted base coordinates, `deletedBias` shrinks inward (`"right"` -> next surviving base start, `"left"` -> previous surviving base end)
+ * so displaced mark ranges never bleed onto unrelated inserted characters! */
 function translatePrevItemPoint(
 	targetState: RichTextState,
 	author: string,
 	oldIdx: number,
-	srcEpoch: number
+	srcEpoch: number,
+	deletedBias: "left" | "right" = "right"
 ): Readonly<{ exact: boolean; newIdx: number }> | null {
 	const baseLen = targetState.base.text.length;
 	const remap = targetState.base.prevBaseRemap;
@@ -1947,6 +1950,13 @@ function translatePrevItemPoint(
 			return { exact: true, newIdx: sp[2] + (oldIdx - sp[1]) };
 		}
 		if (author === "") {
+			if (deletedBias === "left") {
+				if (lo > 0) {
+					const prev = list[lo - 1]!;
+					return { exact: false, newIdx: Math.min(prev[2] + prev[3], baseLen) };
+				}
+				return { exact: false, newIdx: 0 };
+			}
 			return { exact: false, newIdx: Math.min(sp[2], baseLen) };
 		}
 		// Non-base author sequence numbers are NOT in document order; never approximate with another run by the same author!
@@ -2152,7 +2162,13 @@ function rebaseMarkBoundaryAnchor(
 				return { resolved: true, mappedPos: null, anchor: Object.freeze({ side: rawAnchor.side, itemId: nsItem }) };
 			}
 		}
-		const translated = translatePrevItemPoint(targetState, rawAnchor.itemId[0], rawAnchor.itemId[1], srcEpoch);
+		const translated = translatePrevItemPoint(
+			targetState,
+			rawAnchor.itemId[0],
+			rawAnchor.itemId[1],
+			srcEpoch,
+			isStart ? "right" : "left"
+		);
 		if (translated !== null) {
 			const rawPoint = translated.exact && rawAnchor.side === "after" ? translated.newIdx + 1 : translated.newIdx;
 			if (isStart) {
@@ -2334,7 +2350,14 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			if (startUnmapped || endUnmapped || (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)) {
+			const collapsedMappedRange =
+				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos >= resEnd.mappedPos;
+			if (
+				startUnmapped ||
+				endUnmapped ||
+				collapsedMappedRange ||
+				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)
+			) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;
@@ -2370,7 +2393,14 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			if (startUnmapped || endUnmapped || (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)) {
+			const collapsedMappedRange =
+				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos >= resEnd.mappedPos;
+			if (
+				startUnmapped ||
+				endUnmapped ||
+				collapsedMappedRange ||
+				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)
+			) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;

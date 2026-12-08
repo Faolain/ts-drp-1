@@ -32,7 +32,7 @@ export interface ProseMirrorMarkLike {
 
 /** Structural ProseMirror inline/block child node inside a `Slice`'s `Fragment` or JSON `content` array. */
 export interface ProseMirrorNodeLike {
-	readonly type?: string;
+	readonly type?: string | Readonly<{ name: string }>;
 	readonly isText?: boolean;
 	readonly text?: string;
 	readonly marks?: readonly ProseMirrorMarkLike[];

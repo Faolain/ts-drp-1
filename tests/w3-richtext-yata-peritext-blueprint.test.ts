@@ -1985,5 +1985,41 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const scanMs = performance.now() - scanStart;
 		expect(getRichTextVisibleText(scanAfter).endsWith("X")).toBe(true);
 		expect(scanMs).toBeLessThan(200);
+
+		// 90 (Pass-24 P1): Offline link on `ab` in `abc` shrinks inward to ONLY `a` (never formats inserted `X` after deleted `b` in `aXc`)!
+		const sufMkE0 = createRichTextState("abc");
+		const sufMkOff = buildAddMarkOp(sufMkE0, authorB, 0, 0, 2, "link", { href: "https://aonly.test" });
+		let sufMkOnline = applyRichTextOperation(sufMkE0, buildInsertOp(sufMkE0, authorA, 0, 2, "X"));
+		sufMkOnline = applyRichTextOperation(sufMkOnline, buildDeleteOp(sufMkOnline, authorA, 1, 1, 2));
+		const sufMkE1 = compactRichTextEpoch(sufMkOnline);
+		expect(getRichTextVisibleText(sufMkE1)).toBe("aXc");
+		expect(resolveRichTextMarks(applyRichTextOperation(sufMkE1, sufMkOff))).toEqual([
+			{ start: 0, end: 1, markType: "link", attrs: { href: "https://aonly.test" } },
+		]);
+
+		// 91 (Pass-24 P2): Native ProseMirror `Node` with `type: { name: "text" }` inside `Slice`/`Fragment` passes directly to `prosemirrorStepsToRichTextOps` without casts!
+		const nativeNodePm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState(""),
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		nativeNodePm.handleLocalTransaction({
+			steps: [
+				{
+					from: 0,
+					to: 0,
+					slice: {
+						content: {
+							forEach(cb) {
+								cb({ type: { name: "text" }, isText: true, text: "ok", marks: [{ type: { name: "italic" } }] }, 0, 0);
+							},
+						},
+					},
+				},
+			],
+		});
+		expect(getRichTextVisibleText(nativeNodePm.getState())).toBe("ok");
+		expect(resolveRichTextMarks(nativeNodePm.getState())).toEqual([{ start: 0, end: 2, markType: "italic" }]);
 	}, 30_000);
 });
