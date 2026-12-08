@@ -526,7 +526,7 @@ export function decodeAuthorSequenceVector(data: Uint8Array): AuthorSequenceVect
 	let coveredDigestFingerprint: Uint8Array | undefined;
 	if (hasFingerprint) {
 		if (offset + AUTHOR_SV_V2_FINGERPRINT_BYTES > data.byteLength) return null;
-		coveredDigestFingerprint = data.slice(offset, offset + AUTHOR_SV_V2_FINGERPRINT_BYTES);
+		coveredDigestFingerprint = new Uint8Array(data.subarray(offset, offset + AUTHOR_SV_V2_FINGERPRINT_BYTES));
 		offset += AUTHOR_SV_V2_FINGERPRINT_BYTES;
 	}
 
@@ -933,7 +933,7 @@ export function decodeAuthorSvDeltaBatch(data: Uint8Array): AuthorSvDeltaBatch |
 		if (lenRes === null || lenRes.value < 1) return null;
 		offset = lenRes.nextOffset;
 		if (offset + lenRes.value > data.byteLength) return null;
-		envelopes.push(data.slice(offset, offset + lenRes.value));
+		envelopes.push(new Uint8Array(data.subarray(offset, offset + lenRes.value)));
 		offset += lenRes.value;
 	}
 

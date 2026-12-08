@@ -2164,7 +2164,7 @@ export class NodeRoomNetworkAdapter {
 		) {
 			const prior = registration.svPendingRequests.get(sender);
 			const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
-			registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: rawData.slice() });
+			registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: new Uint8Array(rawData) });
 		} else {
 			// Both in-flight and per-peer pending queues are full: record a bounded sweep
 			// obligation so the missed peer is reconciled once job capacity opens.

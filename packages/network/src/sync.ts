@@ -298,7 +298,7 @@ export function createSaltedHeadBloomFilter(
 		if (!(options.salt instanceof Uint8Array) || options.salt.byteLength !== SYNC_BLOOM_SALT_BYTES) {
 			throw new SyncTransportError("SYNC_PROTOCOL_VIOLATION", `Bloom sync salt must be ${SYNC_BLOOM_SALT_BYTES} bytes`);
 		}
-		salt = options.salt.slice();
+		salt = new Uint8Array(options.salt);
 	} else {
 		salt = new Uint8Array(SYNC_BLOOM_SALT_BYTES);
 		globalThis.crypto.getRandomValues(salt);
@@ -401,8 +401,8 @@ export function decodeBloomSyncRequest(bytes: Uint8Array): BloomSyncRequest {
 		version: 1 as const,
 		hashCount,
 		itemCount,
-		salt: bytes.slice(9, BLOOM_SYNC_HEADER_BYTES),
-		bits: bytes.slice(BLOOM_SYNC_HEADER_BYTES),
+		salt: new Uint8Array(bytes.subarray(9, BLOOM_SYNC_HEADER_BYTES)),
+		bits: new Uint8Array(bytes.subarray(BLOOM_SYNC_HEADER_BYTES)),
 	});
 }
 
