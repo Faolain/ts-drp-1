@@ -351,6 +351,7 @@ interface RoomRegistration {
 	readonly svJobs: Set<Promise<void>>;
 	readonly svInflightPeers: Set<string>;
 	readonly svPendingRequests: Map<string, Readonly<{ sv: AuthorSequenceVector; rawData: Uint8Array }>>;
+	svSettledWait: Promise<void> | undefined;
 	readonly svDeltaJobs: Set<Promise<void>>;
 	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
 	readonly svDeltaOverflowPeers: Map<string, AuthorSequenceVectorKind>;
@@ -648,6 +649,7 @@ export class NodeRoomNetworkAdapter {
 		registration.svLastProgressKey.clear();
 		registration.svInflightPeers.clear();
 		registration.svPendingRequests.clear();
+		registration.svSettledWait = undefined;
 		registration.svDeltaQueue.length = 0;
 		registration.svDeltaOverflowPeers.clear();
 		registration.svDeltaOverflowRetries.clear();
@@ -735,6 +737,7 @@ export class NodeRoomNetworkAdapter {
 			svJobs: new Set(),
 			svInflightPeers: new Set(),
 			svPendingRequests: new Map(),
+			svSettledWait: undefined,
 			svDeltaJobs: new Set(),
 			svDeltaQueue: [],
 			svDeltaOverflowPeers: new Map(),
@@ -2131,12 +2134,42 @@ export class NodeRoomNetworkAdapter {
 		}
 		const sender = auth.sender;
 		const rawData = auth.data;
-		const answer = (): void => this.#dispatchSvV2Request(registration, sender, sv, rawData);
-		if (retainedSettled(registration)) answer();
-		else
-			void settledRetained(registration).then(() => {
-				if (!registration.closed) answer();
-			});
+		if (retainedSettled(registration)) {
+			this.#dispatchSvV2Request(registration, sender, sv, rawData);
+			return;
+		}
+		// Bound & coalesce incoming SV requests BEFORE waiting for retained ingress to settle,
+		// sharing at most one per-room settle waiter instead of spawning an unbounded polling task per frame.
+		this.#enqueuePendingSvV2Request(registration, sender, sv, rawData);
+		if (registration.svSettledWait === undefined) {
+			const wait = settledRetained(registration)
+				.catch(() => undefined)
+				.finally(() => {
+					if (registration.svSettledWait === wait) registration.svSettledWait = undefined;
+					if (!registration.closed) this.#drainSvDeltaOverflowPeers(registration);
+				});
+			registration.svSettledWait = wait;
+		}
+	}
+
+	#enqueuePendingSvV2Request(
+		registration: RoomRegistration,
+		sender: string,
+		sv: AuthorSequenceVector,
+		rawData: Uint8Array
+	): void {
+		if (
+			registration.svPendingRequests.has(sender) ||
+			registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
+		) {
+			const prior = registration.svPendingRequests.get(sender);
+			const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
+			registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: rawData.slice() });
+		} else {
+			// Both in-flight and per-peer pending queues are full: record a bounded sweep
+			// obligation so the missed peer is reconciled once job capacity opens.
+			this.#markSvOverflowSweep(registration);
+		}
 	}
 
 	#dispatchSvV2Request(
@@ -2183,18 +2216,7 @@ export class NodeRoomNetworkAdapter {
 			// escalation while an earlier delta response is still in flight, and preserving any
 			// queued reciprocal "ask" obligation) and retain excess requests at capacity until
 			// an in-flight job slot opens.
-			if (
-				registration.svPendingRequests.has(sender) ||
-				registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
-			) {
-				const prior = registration.svPendingRequests.get(sender);
-				const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
-				registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: rawData.slice() });
-			} else {
-				// Both in-flight and per-peer pending queues are full: record a bounded sweep
-				// obligation so the missed peer is reconciled once job capacity opens.
-				this.#markSvOverflowSweep(registration);
-			}
+			this.#enqueuePendingSvV2Request(registration, sender, sv, rawData);
 			return;
 		}
 		const dispatchDiff = async (diff: AuthorSvDiffResult): Promise<void> => {
@@ -2505,15 +2527,16 @@ export class NodeRoomNetworkAdapter {
 
 	#drainSvDeltaOverflowPeers(registration: RoomRegistration): void {
 		if (registration.closed) return;
-		// First resume any queued incoming SV sync/overflow-repair requests that arrived while
-		// all MAX_SV_V2_INFLIGHT_JOBS slots were occupied or while an earlier request for the
-		// same peer was still in flight.
-		for (const [peerId, pending] of [...registration.svPendingRequests.entries()]) {
-			if (registration.closed || registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) break;
-			if (registration.svInflightPeers.has(peerId)) continue;
-			registration.svPendingRequests.delete(peerId);
-			if (!this.#connected(peerId)) continue;
-			this.#dispatchSvV2Request(registration, peerId, pending.sv, pending.rawData);
+		// First resume any queued incoming SV sync/overflow-repair requests once retained ingress
+		// is settled (or no waiter is active) and MAX_SV_V2_INFLIGHT_JOBS slots are available.
+		if (registration.svSettledWait === undefined) {
+			for (const [peerId, pending] of [...registration.svPendingRequests.entries()]) {
+				if (registration.closed || registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) break;
+				if (registration.svInflightPeers.has(peerId)) continue;
+				registration.svPendingRequests.delete(peerId);
+				if (!this.#connected(peerId)) continue;
+				this.#dispatchSvV2Request(registration, peerId, pending.sv, pending.rawData);
+			}
 		}
 		if (
 			registration.closed ||

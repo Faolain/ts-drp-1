@@ -1481,35 +1481,37 @@ function cloneSummaryRows(summary: ObjectRowSummary): IssuanceRetirementRows {
 function coalesceIssuedRuns(
 	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[]
 ): readonly ObjectRowSummarySeqRun[] {
-	const runs: ObjectRowSummarySeqRun[] = [];
+	const runs: Array<{
+		author: string;
+		fromSeq: number;
+		toSeq: number;
+		count: number;
+		nativeBytes: number;
+		canonicalBytes: number;
+		maxRowWidth: number;
+	}> = [];
 	for (const entry of issued) {
 		const { author, authorSequence } = entry.row;
 		const last = runs[runs.length - 1];
 		if (last !== undefined && last.author === author && last.toSeq + 1 === authorSequence) {
-			runs[runs.length - 1] = Object.freeze({
-				author,
-				fromSeq: last.fromSeq,
-				toSeq: authorSequence,
-				count: last.count + 1,
-				nativeBytes: last.nativeBytes + entry.nativeBytes,
-				canonicalBytes: last.canonicalBytes + entry.fact.width,
-				maxRowWidth: Math.max(last.maxRowWidth, entry.fact.width),
-			});
+			last.toSeq = authorSequence;
+			last.count += 1;
+			last.nativeBytes += entry.nativeBytes;
+			last.canonicalBytes += entry.fact.width;
+			if (entry.fact.width > last.maxRowWidth) last.maxRowWidth = entry.fact.width;
 		} else {
-			runs.push(
-				Object.freeze({
-					author,
-					fromSeq: authorSequence,
-					toSeq: authorSequence,
-					count: 1,
-					nativeBytes: entry.nativeBytes,
-					canonicalBytes: entry.fact.width,
-					maxRowWidth: entry.fact.width,
-				})
-			);
+			runs.push({
+				author,
+				fromSeq: authorSequence,
+				toSeq: authorSequence,
+				count: 1,
+				nativeBytes: entry.nativeBytes,
+				canonicalBytes: entry.fact.width,
+				maxRowWidth: entry.fact.width,
+			});
 		}
 	}
-	return runs;
+	return runs.map((run) => Object.freeze(run));
 }
 
 function appendIssuedRunIncremental(
@@ -1567,7 +1569,8 @@ function buildObjectRowSummary(
 	lineages: readonly SummaryRowEntry<IssuanceRetirementRows["lineages"][number]>[],
 	issued: readonly SummaryRowEntry<IssuanceRetirementRows["issued"][number]>[],
 	outbox: readonly SummaryRowEntry<IssuanceRetirementRows["outbox"][number]>[],
-	plans: readonly SummaryRowEntry<SettlementPlan>[]
+	plans: readonly SummaryRowEntry<SettlementPlan>[],
+	existingIssuedRuns?: readonly ObjectRowSummarySeqRun[]
 ): ObjectRowSummary {
 	let nativeBytes = 0;
 	let canonicalBytes = 0;
@@ -1580,7 +1583,7 @@ function buildObjectRowSummary(
 		}
 	};
 	accumulate(lineages);
-	const issuedRuns = coalesceIssuedRuns(issued);
+	const issuedRuns = existingIssuedRuns ?? coalesceIssuedRuns(issued);
 	for (const run of issuedRuns) {
 		nativeBytes += run.nativeBytes;
 		canonicalBytes += run.canonicalBytes;
@@ -1711,7 +1714,8 @@ function summaryUpsertLineage(
 		upsertSortedByAuthor(summary.lineages, entry),
 		summary.issued,
 		summary.outbox,
-		summary.plans
+		summary.plans,
+		summary.issuedRuns
 	);
 }
 
@@ -1850,7 +1854,14 @@ function summaryMarkOutboxPublished(
 	if (entry === undefined) return undefined;
 	const nextOutbox = summary.outbox.slice();
 	nextOutbox[low] = entry;
-	return buildObjectRowSummary(summary.objectId, summary.lineages, summary.issued, nextOutbox, summary.plans);
+	return buildObjectRowSummary(
+		summary.objectId,
+		summary.lineages,
+		summary.issued,
+		nextOutbox,
+		summary.plans,
+		summary.issuedRuns
+	);
 }
 
 function summaryUpsertPlan(
@@ -1865,7 +1876,8 @@ function summaryUpsertPlan(
 		summary.lineages,
 		summary.issued,
 		summary.outbox,
-		upsertSortedPlan(summary.plans, entry)
+		upsertSortedPlan(summary.plans, entry),
+		summary.issuedRuns
 	);
 }
 

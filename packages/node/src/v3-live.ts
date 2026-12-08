@@ -19929,21 +19929,20 @@ async function issueOneVertex(
 		hasPendingWriteBehindWork(registration) &&
 		registration.writeBehindBlockCursor !== undefined &&
 		registration.writeBehindBlockEnd !== undefined;
-	const estimatedStrictPreimageBytes =
-		(typeof canonicalWidth === "function" ? canonicalWidth(operation) : encodeCanonical(operation).byteLength) +
-		dependencies.length * 72 +
-		512;
 	const isStrictSingleCommitInBlock =
 		!isWriteBehindNormal &&
 		!isWriteBehindImportantInBlock &&
 		sequenceBlocksCap !== undefined &&
 		strictCoordinator !== undefined &&
 		settlementProfileFor(registration.payload.trust.trust.profileId) === "v1" &&
-		estimatedStrictPreimageBytes <= WRITE_BEHIND_MAX_ROW_BYTES &&
 		!controlOperation &&
 		!requireTerminalAuthorization &&
 		planEffect === undefined &&
-		input.settlementSource === undefined;
+		input.settlementSource === undefined &&
+		(typeof canonicalWidth === "function" ? canonicalWidth(operation) : encodeCanonical(operation).byteLength) +
+			dependencies.length * 72 +
+			512 <=
+			WRITE_BEHIND_MAX_ROW_BYTES;
 	if (isWriteBehindNormal || isWriteBehindImportantInBlock) {
 		try {
 			const maxUnsavedBeforeSign = isWriteBehindNormal
@@ -31581,7 +31580,6 @@ async function readRetainedSvDeltaVertices(
 	if (initialPhase?.kind === "unavailable") return undefined;
 	const egressOwner = egressAdmissionOwner(registration);
 	if (egressOwner.jobs >= MAX_ADMITTED_EGRESS_CONTROL_JOBS) return undefined;
-	registration.admittedEgressControlJobs++;
 	reserveEgressAdmission(egressOwner);
 	const maxPendingBytes = registration.payload.parameters.maxPendingBytes;
 	const controller = new AbortController();
@@ -31604,7 +31602,6 @@ async function readRetainedSvDeltaVertices(
 			egressOwner.bufferedBytes = Math.max(0, egressOwner.bufferedBytes - reservedEgressBytes);
 			reservedEgressBytes = 0;
 		}
-		registration.admittedEgressControlJobs--;
 		releaseEgressAdmission(registration, egressOwner);
 		finishJoined();
 	};
