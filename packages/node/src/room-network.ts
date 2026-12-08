@@ -2214,11 +2214,12 @@ export class NodeRoomNetworkAdapter {
 			});
 			registration.askBacks.add(peerId);
 			const job = Promise.resolve()
-				.then(() =>
-					this.#networkNode.sendMessage(peerId, wireMessage, {
+				.then(() => {
+					if (registration.closed) return;
+					return this.#networkNode.sendMessage(peerId, wireMessage, {
 						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-					})
-				)
+					});
+				})
 				.catch(() => undefined)
 				.finally(() => {
 					registration.askBacks.delete(peerId);
@@ -2259,11 +2260,12 @@ export class NodeRoomNetworkAdapter {
 		});
 		registration.askBacks.add(peerId);
 		const job = Promise.resolve()
-			.then(() =>
-				this.#networkNode.sendMessage(peerId, wireMessage, {
+			.then(() => {
+				if (registration.closed) return;
+				return this.#networkNode.sendMessage(peerId, wireMessage, {
 					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-				})
-			)
+				});
+			})
 			.catch(() => undefined)
 			.finally(() => {
 				registration.askBacks.delete(peerId);
