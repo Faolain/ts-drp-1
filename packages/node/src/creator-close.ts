@@ -7,6 +7,39 @@ const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEp
 const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
 const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
 const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
+const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
+	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
+);
+
+interface CreatorRoomMaintenanceSnapshot {
+	readonly aheGenerationCount: number;
+	readonly aheRetirementControlBytes: Uint8Array | null;
+	readonly snapshotOwner: Readonly<{
+		readonly maxRecoveryScopes: number;
+		readonly maxRecoveryContentBytes: number;
+		readonly recoveryScopes: number;
+		readonly recoveryContentBytes: number;
+		readonly legacyUnclassifiedScopes: number;
+		readonly legacyUnclassifiedContentBytes: number;
+		readonly classificationIntent: string | null;
+	}> | null;
+	readonly journalScopeCount: number;
+	readonly journalRetirementControlBytes: Uint8Array | null;
+	readonly pendingOutboxCount: number;
+}
+
+async function readCreatorRoomMaintenanceSnapshot(
+	liveJournalStore: unknown,
+	objectId: string
+): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{
+				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
+		  }>
+		| undefined;
+	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
+	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
+}
 import { type AccumulatorSnapshot, type ArchiveLimits, type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend, deriveCloseSetHistoryCommitment, measureArchiveAppendCapacityForSizing, type EpochVertex } from "@ts-drp/compaction";
 import {
@@ -111,6 +144,7 @@ import {
 import { mintSealVoterEnrollment, nativeSigningAdmissionFactory } from "@ts-drp/seal/internal/storage-port";
 import {
 	AHE_BOUNDED_READ_LIMITS,
+	type AheRetirementControl,
 	type ArchiveAppendDeclaration,
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
@@ -120,6 +154,7 @@ import {
 	type ArchiveStorage,
 	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
+	decodeAheRetirementControl,
 	digestBlob,
 	digestClosure,
 	type GenerationId,
@@ -3997,17 +4032,28 @@ export async function bindCreatorLiveClose(
 							report({kind: "ordinary-incremental-source-prime", ok: ordinaryProofSource !== undefined});
 						}
 						if (ordinaryProofSource !== undefined) {
+							const priorReadinessPrepared = creatorOrdinaryIssuanceSourceReadinessPrepared(
+								ordinaryProofSource,
+								input.readOrdinaryApplicationResourceBound
+							);
 							let sourceUnavailable = false;
 							quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
 								() => { sourceUnavailable = true; ordinaryProofSource = undefined; ordinaryTemplateReady = false; }, suffix);
 							// A genuine joined source mismatch (for example the first
-							// native issuer-control birth) needs fresh authenticated
-							// custody, not hypothetical future scenario construction.
-							// Re-prime and retry ONCE. Both attempts own distinct books;
-							// no old allowance or authority survives. Numerical misses
-							// and any second source miss retain the original exact path.
+							// native issuer-control birth or a sequence-block reservation)
+							// needs fresh authenticated custody, not hypothetical future
+							// scenario construction. Re-prime and retry ONCE, preserving
+							// explicit readiness preparedness when the prior source had it.
+							// Both attempts own distinct books; no old allowance or authority
+							// survives. Numerical misses and any second source miss retain
+							// the original exact path.
 							if (quote === undefined && sourceUnavailable) {
-								ordinaryProofSource = await captureCreatorOrdinarySourceWithoutForecast(registration, input, receivedReceipt);
+								ordinaryProofSource = await captureCreatorOrdinarySourceWithoutForecast(
+									registration,
+									input,
+									receivedReceipt,
+									priorReadinessPrepared
+								);
 								report({kind: "ordinary-incremental-source-prime", reason: "joined-source-refresh", ok: ordinaryProofSource !== undefined});
 								if (ordinaryProofSource !== undefined) {
 									quote = await prepareCreatorIncrementalIssuanceMaintenanceQuote(registration, input, unsignedBytes, ordinaryProofSource, receivedReceipt,
@@ -5569,6 +5615,35 @@ export async function bindCreatorLiveClose(
 						// it): a close admitted now would turn nothing over. Never authority.
 						const closeClean = async (): Promise<boolean> => {
 							if (retirementReconciliationPending || registration.retirementReconstruction !== undefined) return false;
+							if (
+								v3RoomRetentionOpener(registration.store) !== undefined &&
+								typeof readCreatorRoomMaintenanceSnapshot === "function"
+							) {
+								const snap = await readCreatorRoomMaintenanceSnapshot(
+									registration.liveJournalStore,
+									registration.objectId
+								);
+								if (snap !== undefined && snap.snapshotOwner !== null) {
+									if (snap.aheGenerationCount > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2) return false;
+									const owner = snap.snapshotOwner;
+									const ready = owner.legacyUnclassifiedScopes === 0 && owner.classificationIntent === null;
+									if (!ready || owner.recoveryScopes >= owner.maxRecoveryScopes) return false;
+									let controlValue: AheRetirementControl | null = null;
+									if (snap.aheRetirementControlBytes !== null) {
+										const decoded = decodeAheRetirementControl(snap.aheRetirementControlBytes);
+										if (!decoded.ok || decoded.value.objectId !== registration.objectId) return false;
+										controlValue = decoded.value;
+									}
+									const token = captureCreatorEarlyTurnoverToken(currentEpoch, controlValue);
+									return !creatorCloseRetirementResumeRequired({
+										reconciliationPending: false,
+										reconstructionPresent: false,
+										intent: controlValue,
+										currentEpoch,
+										...(token === undefined ? {} : { earlyTurnover: token }),
+									});
+								}
+							}
 							const page = await native.readGenerationPage({objectId: registration.objectId,
 								limit: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations});
 							if (!page.ok || page.value.generations.length > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2) return false;

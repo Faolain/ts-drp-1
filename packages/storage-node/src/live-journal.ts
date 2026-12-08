@@ -120,9 +120,13 @@ import type { NodeNativeReadPort } from "./index.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	isNodeRoomConnection,
+	type NodeRoomJournalCoordinatorParticipant,
+	type NodeRoomSingleCommitJournalInput,
 	NodeRoomOwnerReadReservation,
 	type NodeRoomRetirementSession,
 	openNodeRoomOwnerDatabase,
+	registerNodeRoomJournalParticipant,
+	unregisterNodeRoomJournalParticipant,
 } from "./internal/room-database.js";
 import {
 	chargeRetentionRow,
@@ -3215,11 +3219,22 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			),
 		};
 	};
+	let registeredJournalParticipant: NodeRoomJournalCoordinatorParticipant | undefined;
+	const coordRetirementCodec = createJournalRetirementControlCodec();
+	const coordVerifiedScopes = new Map<string, VerifiedScopeWatermark>();
+	let coordDeletingScope: LiveJournalScope | undefined;
+
 	const close = (): Promise<void> => {
 		if (closePromise !== undefined) return closePromise;
 		closed = true;
+		if (registeredJournalParticipant !== undefined) {
+			unregisterNodeRoomJournalParticipant(store, registeredJournalParticipant);
+			registeredJournalParticipant = undefined;
+		}
 		snapshotValidation.release();
 		retirementCodec.clear();
+		coordRetirementCodec.clear();
+		coordVerifiedScopes.clear();
 		heldRetirementImage = undefined;
 		retirementLeaseToken = undefined;
 		verifiedReplay = undefined;
@@ -3232,7 +3247,12 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					// Close is idempotent and never rejects.
 				}
 			})
-			.then(() => readJoined).finally(() => retirementCodec.release()).then(() => session?.closedOwner(store));
+			.then(() => readJoined)
+			.finally(() => {
+				retirementCodec.release();
+				coordRetirementCodec.release();
+			})
+			.then(() => session?.closedOwner(store));
 		return closePromise;
 	};
 
@@ -3286,7 +3306,282 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		readPage,
 	});
 	if (roomMode) {
-		roomJournalStores.set(store, Object.freeze({ roomFilename: resolve(filename) }));
+		const resolvedRoomFilename = resolve(filename);
+		roomJournalStores.set(store, Object.freeze({ roomFilename: resolvedRoomFilename }));
+		const advanceCoordMutation = (coordDb: DatabaseSync, control: LiveJournalRetirementControl | null): void =>
+			advanceJournalMutation(coordDb, control, (clearedScope) => {
+				coordDeletingScope = clearedScope;
+				try {
+					configuredStatement(
+						coordDb,
+						"UPDATE scopes SET closed_membership_bytes=NULL WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS NOT NULL"
+					).run(...scopeParameters(clearedScope));
+				} finally {
+					coordDeletingScope = undefined;
+				}
+			});
+		const coordMatchesWatermark = (scope: StoredScope, version: number): boolean => {
+			const watermark = coordVerifiedScopes.get(watermarkKey(scope.scope));
+			return (
+				watermark !== undefined &&
+				watermark.dataVersion === version &&
+				watermark.nextJournalSequence === scope.nextJournalSequence &&
+				watermark.scope.objectId === scope.scope.objectId &&
+				watermark.scope.epoch === scope.scope.epoch &&
+				watermark.scope.anchorDigest === scope.scope.anchorDigest
+			);
+		};
+		const participant: NodeRoomJournalCoordinatorParticipant = Object.freeze({
+			roomFilename: resolvedRoomFilename,
+			originalAppendAccepted: store.appendAccepted,
+			originalAppendAcceptedLocalBatch: store.appendAcceptedLocalBatch,
+			isClosed: () => closed || poisoned,
+			configureTriggers: (coordDb: DatabaseSync) => {
+				coordDb.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
+					if (
+						typeof objectId !== "string" ||
+						typeof epoch !== "number" ||
+						!Number.isSafeInteger(epoch) ||
+						epoch < 0 ||
+						typeof anchorDigest !== "string"
+					)
+						return 0;
+					if (
+						coordDeletingScope?.objectId === objectId &&
+						coordDeletingScope.epoch === epoch &&
+						coordDeletingScope.anchorDigest === anchorDigest
+					)
+						return 1;
+					return journalRetirementMutationAllows(readRetirementControl(coordDb, objectId, coordRetirementCodec), {
+						objectId,
+						epoch,
+						anchorDigest,
+					})
+						? 1
+						: 0;
+				});
+			},
+			prepareInTx: (coordDb: DatabaseSync, input: NodeRoomSingleCommitJournalInput) => {
+				const blocked = unavailable();
+				if (blocked !== undefined) throw new Error(blocked.kind);
+				const captured = captureLocalBatchJournalAppendInput(input as AppendAcceptedLocalBatchInput);
+				if (!captured.ok) throw new Error(captured.kind);
+				const { scope: selected, rows: candidates, expectedNativeImage } = captured.value;
+				const opened = journalConnectionCurrency(coordDb);
+				let verifiedPre: Readonly<JournalImageEntry> | undefined;
+				if (expectedNativeImage !== undefined) {
+					const image = retirementImage(coordDb, selected.objectId);
+					const control = readRetirementControl(coordDb, selected.objectId, coordRetirementCodec);
+					if (
+						image.imageDigest !== expectedNativeImage.imageDigest ||
+						!sameNativeControl(
+							control === null ? null : encodeJournalRetirementControl(control),
+							expectedNativeImage.controlBytes
+						)
+					) {
+						throw new Error("retirement-stale");
+					}
+					verifiedPre = verifiedImageEntry(coordDb, selected.objectId, image);
+				} else {
+					const unchanged = journalRetirementImageMemo(coordDb).unchanged(selected.objectId, false, opened);
+					if (unchanged !== undefined && unchanged.frames !== undefined) {
+						verifiedPre = unchanged;
+					}
+				}
+				admitJournalMutation(coordDb, selected);
+				const scope = readScopeWriter(coordDb, selected);
+				const writeVersion = dataVersion(coordDb);
+				const addressed = scope !== null && coordMatchesWatermark(scope, writeVersion);
+				const storedRows = scope === null || !addressed ? readRows(coordDb, selected) : undefined;
+				if (scope === null) {
+					coordVerifiedScopes.delete(watermarkKey(selected));
+					if (storedRows?.length !== 0) {
+						poison();
+						throw new Error("store-poisoned");
+					}
+					const present = configuredStatement(
+						coordDb,
+						"SELECT 1 AS present FROM main.scopes WHERE object_id=? AND epoch=? LIMIT 1"
+					).get(selected.objectId, selected.epoch);
+					throw new Error(present === undefined ? "not-installed" : "wrong-scope");
+				}
+				if (!addressed && captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined) {
+					coordVerifiedScopes.delete(watermarkKey(selected));
+					poison();
+					throw new Error("store-poisoned");
+				}
+				for (const candidate of candidates) {
+					const digestRow = addressed
+						? readRowByDigest(coordDb, selected, candidate.vertexDigest)
+						: storedRows?.find(({ vertexDigest }) => vertexDigest === candidate.vertexDigest);
+					const referenceRow = addressed
+						? readRowByLocalReference(coordDb, selected, candidate.author, candidate.authorSequence)
+						: storedRows?.find(
+								(item) =>
+									item.sourceKind === "local-issued" &&
+									item.author === candidate.author &&
+									item.authorSequence === candidate.authorSequence
+							);
+					const decision = decideLiveJournalDuplicate({
+						candidate,
+						digestRow: existingProbe(digestRow),
+						referenceRow: existingProbe(referenceRow),
+					} as never) as Readonly<Record<string, unknown>>;
+					if (decision.action !== "append") {
+						throw new Error("evidence-conflict");
+					}
+				}
+				return Object.freeze({
+					selected,
+					candidates,
+					scope,
+					opened,
+					verifiedPre,
+					writeVersion,
+				});
+			},
+			applyInTx: (coordDb: DatabaseSync, preparedRaw: unknown) => {
+				const prepared = preparedRaw as Readonly<{
+					readonly selected: LiveJournalScope;
+					readonly candidates: readonly Readonly<{
+						readonly author: string;
+						readonly authorSequence: number;
+						readonly vertexDigest: string;
+					}>[];
+					readonly scope: StoredScope;
+					readonly opened: JournalImageCurrency;
+					readonly verifiedPre: Readonly<JournalImageEntry> | undefined;
+					readonly writeVersion: number;
+				}>;
+				const { selected, candidates, scope, opened, verifiedPre } = prepared;
+				const beforeWrites = journalConnectionCurrency(coordDb);
+				const appended: StoredRow[] = [];
+				let expectedWriteChanges = 0;
+				const shedScopes: LiveJournalScope[] = [];
+				const shedSeen = new Set<string>();
+				for (let index = 0; index < candidates.length; index++) {
+					const candidate = candidates[index]!;
+					const retirement = admitJournalMutation(coordDb, selected);
+					const journalSequence = scope.nextJournalSequence + index;
+					coordDb.exec(
+						journalSql(
+							coordDb,
+							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
+						)
+					);
+					const update = configuredStatement(
+						coordDb,
+						"UPDATE scopes SET next_journal_sequence=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND next_journal_sequence=?"
+					).run(journalSequence + 1, ...scopeParameters(selected), journalSequence);
+					if (update.changes !== 1) throw new Error("internal-invariant");
+					expectedWriteChanges += 2;
+					if (retirement !== null) {
+						expectedWriteChanges += 1;
+						const shed = journalRetirementMutationShedScopes(retirement);
+						for (const cleared of shed) {
+							const key = `${cleared.epoch}:${cleared.anchorDigest}`;
+							if (!shedSeen.has(key)) {
+								shedSeen.add(key);
+								shedScopes.push(cleared);
+								if (verifiedPre !== undefined && scopeRowHasMembership(verifiedPre, cleared) === true) {
+									expectedWriteChanges += 1;
+								}
+							}
+						}
+					}
+					advanceCoordMutation(coordDb, retirement);
+					appended.push({
+						author: candidate.author,
+						authorSequence: candidate.authorSequence,
+						journalSequence,
+						scope: selected,
+						sourceKind: "local-issued",
+						vertexDigest: candidate.vertexDigest,
+					} as StoredRow);
+				}
+				const afterWrites = journalConnectionCurrency(coordDb);
+				let derived: ReturnType<typeof deriveOwnAppendBatchEntry>;
+				if (
+					verifiedPre !== undefined &&
+					beforeWrites.dataVersion === opened.dataVersion &&
+					afterWrites.schemaVersion === opened.schemaVersion &&
+					afterWrites.totalChanges - beforeWrites.totalChanges === expectedWriteChanges
+				) {
+					derived = deriveOwnAppendBatchEntry(
+						coordDb,
+						verifiedPre,
+						selected,
+						appended.map((r) => r.journalSequence),
+						shedScopes
+					);
+				}
+				const postimage = derived?.image ?? retirementImage(coordDb, selected.objectId);
+				const postControl = readRetirementControl(coordDb, selected.objectId, coordRetirementCodec);
+				const nativeImage = Object.freeze({
+					imageDigest: postimage.imageDigest,
+					controlBytes: postControl === null ? null : encodeJournalRetirementControl(postControl),
+				});
+				const written = journalConnectionCurrency(coordDb);
+				return Object.freeze({
+					selected,
+					scope,
+					appended: Object.freeze(appended),
+					nativeImage,
+					derived,
+					opened,
+					written,
+				});
+			},
+			afterCommit: (coordDb: DatabaseSync, appliedRaw: unknown) => {
+				const applied = appliedRaw as Readonly<{
+					readonly selected: LiveJournalScope;
+					readonly scope: StoredScope;
+					readonly appended: readonly StoredRow[];
+					readonly nativeImage: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+					readonly derived: ReturnType<typeof deriveOwnAppendBatchEntry>;
+					readonly opened: JournalImageCurrency;
+					readonly written: JournalImageCurrency;
+				}>;
+				verifiedReplay = undefined;
+				heldRetirementImage = undefined;
+				invalidateWatermark(applied.selected);
+				if (applied.derived !== undefined) {
+					adoptCommittedImage(
+						coordDb,
+						applied.selected.objectId,
+						applied.derived.entry,
+						applied.opened,
+						applied.written,
+						applied.written,
+						0
+					);
+				}
+				try {
+					const committedVersion = dataVersion(coordDb);
+					coordVerifiedScopes.set(watermarkKey(applied.selected), {
+						dataVersion: committedVersion,
+						nextJournalSequence: applied.scope.nextJournalSequence + applied.appended.length,
+						scope: Object.freeze({ ...applied.selected }),
+					});
+				} catch {
+					coordVerifiedScopes.delete(watermarkKey(applied.selected));
+				}
+				return Object.freeze({
+					rows: Object.freeze(
+						applied.appended.map((row) =>
+							Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest })
+						)
+					),
+					nativeImage: applied.nativeImage,
+				});
+			},
+			afterRollback: (_coordDb: DatabaseSync, scope: NodeRoomSingleCommitJournalInput["scope"]) => {
+				coordVerifiedScopes.delete(watermarkKey(scope));
+				invalidateWatermark(scope);
+			},
+		});
+		registeredJournalParticipant = participant;
+		registerNodeRoomJournalParticipant(store, participant);
 	}
 	return store;
 }

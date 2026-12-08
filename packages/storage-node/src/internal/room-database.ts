@@ -543,15 +543,92 @@ function openOwnerLockDatabase(lockFile: string): DatabaseSync {
 	}
 }
 
+const idleOwnerLockConnections = new Map<string, Readonly<{ database: DatabaseSync; dev: number; ino: number }>>();
+
+function takeIdleOwnerLockDatabase(lockFile: string): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
+	const idle = idleOwnerLockConnections.get(lockFile);
+	if (idle === undefined) return undefined;
+	idleOwnerLockConnections.delete(lockFile);
+	try {
+		const now = statSync(lockFile);
+		if (now.dev === idle.dev && now.ino === idle.ino) return idle;
+	} catch {
+		/* fall through to close */
+	}
+	try {
+		idle.database.close();
+	} catch {
+		/* ignore stale close failure */
+	}
+	return undefined;
+}
+
+/**
+ * Evicts and closes any pooled idle lock/coordinator/snapshot connections for `roomFilename`.
+ */
+export function closeNodeRoomPooledConnections(roomFilename: string): void {
+	const resolved = resolve(roomFilename);
+	for (const owner of NODE_ROOM_LOCK_OWNERS) {
+		const lockFile = ownerLockFilename(resolved, owner);
+		const idle = idleOwnerLockConnections.get(lockFile);
+		if (idle !== undefined) {
+			idleOwnerLockConnections.delete(lockFile);
+			try {
+				idle.database.close();
+			} catch {
+				/* best effort */
+			}
+		}
+	}
+	const idleRead = idleDeferredReadConnections.get(resolved);
+	if (idleRead !== undefined) {
+		idleDeferredReadConnections.delete(resolved);
+		try {
+			idleRead.database.close();
+		} catch {
+			/* best effort */
+		}
+	}
+	const idleCoord = idleCoordinatorWriteConnections.get(resolved);
+	if (idleCoord !== undefined) {
+		idleCoordinatorWriteConnections.delete(resolved);
+		try {
+			idleCoord.database.close();
+		} catch {
+			/* best effort */
+		}
+	}
+}
+
 /**
  * Acquires a synchronous native SQLite `BEGIN EXCLUSIVE` lock on `<room>.<owner>.rsv.lock`
  * (zero disk writes, zero fsyncs; genuine OS `fcntl` lock across processes, G12).
- * Returns an idempotent synchronous release callback.
+ * Reuses one `(dev, ino)`-verified idle lock connection per lock file to avoid repeated
+ * file open/close churn on steady-state writes. Returns an idempotent synchronous release callback.
  */
 function acquireNativeOwnerLockSync(lockFile: string): () => void {
-	const db = openOwnerLockDatabase(lockFile);
-	let active = false;
 	const releaseGate = holdNativeWriter(lockFile);
+	const reused = takeIdleOwnerLockDatabase(lockFile);
+	let db: DatabaseSync;
+	let identity: Readonly<{ dev: number; ino: number }> | undefined;
+	try {
+		if (reused !== undefined) {
+			db = reused.database;
+			identity = reused;
+		} else {
+			db = openOwnerLockDatabase(lockFile);
+			try {
+				const st = statSync(lockFile);
+				identity = { dev: st.dev, ino: st.ino };
+			} catch {
+				identity = undefined;
+			}
+		}
+	} catch (cause) {
+		releaseGate();
+		throw cause;
+	}
+	let active = false;
 	try {
 		db.exec("BEGIN EXCLUSIVE");
 		active = true;
@@ -570,10 +647,14 @@ function acquireNativeOwnerLockSync(lockFile: string): () => void {
 					failures.push(cause);
 				}
 			}
-			try {
-				db.close();
-			} catch (cause) {
-				failures.push(cause);
+			if (failures.length === 0 && identity !== undefined && !idleOwnerLockConnections.has(lockFile)) {
+				idleOwnerLockConnections.set(lockFile, Object.freeze({ database: db, dev: identity.dev, ino: identity.ino }));
+			} else {
+				try {
+					db.close();
+				} catch (cause) {
+					failures.push(cause);
+				}
 			}
 			releaseGate();
 			if (failures.length === 1) throw failures[0];
@@ -613,22 +694,30 @@ export async function acquireNodeRoomOwnerWriteLock(
 	owner: NodeRoomLockOwner
 ): Promise<() => void> {
 	const lockFile = ownerLockFilename(roomFilename, owner);
-	if (nativeWriterHeld(lockFile)) {
-		const free = await awaitNativeWriterFree(lockFile, ROOM_BUSY_TIMEOUT_MS);
+	const deadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
+	while (nativeWriterHeld(lockFile)) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw nativeWriterBusyError();
+		const free = await awaitNativeWriterFree(lockFile, remaining);
 		if (!free) throw nativeWriterBusyError();
 	}
 	return acquireNativeOwnerLockSync(lockFile);
 }
 
 /**
- * Acquires native SQLite write locks for ALL room owners in fixed canonical order
- * (`ahe`, `issuance`, `journal`, `signing`) to avoid deadlocks and exclude all concurrent
- * read reservations and owner writes across all processes during Step B retirement (G12).
+ * Acquires native SQLite write locks for a subset of room owners in strict canonical
+ * `NODE_ROOM_LOCK_OWNERS` order (`ahe < issuance < journal < signing`) to guarantee
+ * deadlock freedom against single-owner writers and Step B retirement (G12).
  */
-export async function acquireAllNodeRoomOwnerLocks(roomFilename: string): Promise<() => void> {
+export async function acquireNodeRoomOwnerLocks(
+	roomFilename: string,
+	owners: readonly NodeRoomLockOwner[]
+): Promise<() => void> {
+	const requested = new Set<NodeRoomLockOwner>(owners);
+	const ordered = NODE_ROOM_LOCK_OWNERS.filter((owner) => requested.has(owner));
 	const releases: (() => void)[] = [];
 	try {
-		for (const owner of NODE_ROOM_LOCK_OWNERS) {
+		for (const owner of ordered) {
 			releases.push(await acquireNodeRoomOwnerWriteLock(roomFilename, owner));
 		}
 		let released = false;
@@ -645,7 +734,7 @@ export async function acquireAllNodeRoomOwnerLocks(roomFilename: string): Promis
 			}
 			if (failures.length === 1) throw failures[0];
 			if (failures.length > 1)
-				throw new AggregateError(failures, "all room owner locks release failed", { cause: failures[0] });
+				throw new AggregateError(failures, "room owner locks release failed", { cause: failures[0] });
 		};
 	} catch (cause) {
 		for (const release of releases.reverse()) {
@@ -657,6 +746,15 @@ export async function acquireAllNodeRoomOwnerLocks(roomFilename: string): Promis
 		}
 		throw cause;
 	}
+}
+
+/**
+ * Acquires native SQLite write locks for ALL room owners in fixed canonical order
+ * (`ahe`, `issuance`, `journal`, `signing`) to avoid deadlocks and exclude all concurrent
+ * read reservations and owner writes across all processes during Step B retirement (G12).
+ */
+export async function acquireAllNodeRoomOwnerLocks(roomFilename: string): Promise<() => void> {
+	return acquireNodeRoomOwnerLocks(roomFilename, NODE_ROOM_LOCK_OWNERS);
 }
 
 /**
@@ -912,6 +1010,7 @@ export async function openNodeRoomRetirementSession(
 	const ensureWriteTx = async (): Promise<void> => {
 		assertActive();
 		if (writeTxActive) return;
+		await flushNodeRoomPublishedMarks(filename);
 		releaseOwnerLocks = await acquireAllNodeRoomOwnerLocks(filename);
 		try {
 			if (nativeWriterHeld(filename)) {
@@ -950,6 +1049,7 @@ export async function openNodeRoomRetirementSession(
 					throw cause;
 				}
 			}
+			await flushNodeRoomPublishedMarks(filename);
 			database.exec("BEGIN DEFERRED");
 			try {
 				assertNodeRoomDatabaseReady(database);
@@ -1100,4 +1200,581 @@ export function openNodeRoomOwnerDatabase(
 		database.close();
 		throw cause;
 	}
+}
+
+// ============================================================================
+// Slice 14b Single-Commit Strict Coordinator & Unified BEGIN DEFERRED Snapshot
+// ============================================================================
+
+export const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
+	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
+);
+
+export interface NodeRoomSingleCommitIssuanceInput {
+	readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
+	readonly commits: readonly unknown[];
+	readonly publishState: "pending" | "published";
+	readonly expectedIssuanceImageDigest?: string;
+	readonly expectedIssuanceControlBytes?: Uint8Array | null;
+	readonly settlementReplacementReserve?: Readonly<{ readonly maxDependencies: number }>;
+}
+
+export interface NodeRoomSingleCommitJournalInput {
+	readonly scope: Readonly<{ readonly objectId: string; readonly epoch: number; readonly anchorDigest: string }>;
+	readonly rows: readonly Readonly<{
+		readonly author: string;
+		readonly authorSequence: number;
+		readonly vertexDigest: string;
+	}>[];
+	readonly expectedNativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+}
+
+export interface NodeRoomSingleCommitResult {
+	readonly commits: readonly unknown[];
+	readonly journalRows: readonly Readonly<{
+		readonly journalSequence: number;
+		readonly vertexDigest: string;
+	}>[];
+	readonly journalNativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+	readonly flushedPublishedMarks: number;
+}
+
+export interface NodeRoomIssuanceCoordinatorParticipant {
+	readonly roomFilename: string;
+	readonly originalTransactIssue: unknown;
+	readonly originalCompareAndMarkOutboxPublished: unknown;
+	isClosed(): boolean;
+	configureTriggers(database: DatabaseSync): void;
+	prepareInTx(database: DatabaseSync, input: NodeRoomSingleCommitIssuanceInput): unknown;
+	applyInTx(database: DatabaseSync, prepared: unknown): Readonly<{ flushedPublishedMarks: number }>;
+	afterCommit(prepared: unknown): readonly unknown[];
+	afterRollback(database: DatabaseSync, prepared: unknown): void;
+	bufferOutboxPublishedMark(input: unknown): void;
+	flushPendingPublishedMarks(): Promise<void>;
+	flushPendingPublishedMarksSync(): void;
+	hasPendingPublishedMarks(): boolean;
+	pauseIdlePublishedFlush(): () => void;
+}
+
+export interface NodeRoomJournalCoordinatorParticipant {
+	readonly roomFilename: string;
+	readonly originalAppendAccepted: unknown;
+	readonly originalAppendAcceptedLocalBatch: unknown;
+	isClosed(): boolean;
+	configureTriggers(database: DatabaseSync): void;
+	prepareInTx(database: DatabaseSync, input: NodeRoomSingleCommitJournalInput): unknown;
+	applyInTx(database: DatabaseSync, prepared: unknown): unknown;
+	afterCommit(
+		database: DatabaseSync,
+		applied: unknown
+	): Readonly<{
+		readonly rows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+		readonly nativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+	}>;
+	afterRollback(database: DatabaseSync, scope: NodeRoomSingleCommitJournalInput["scope"]): void;
+}
+
+export interface NodeRoomMaintenanceSnapshot {
+	readonly aheGenerationCount: number;
+	readonly aheRetirementControlBytes: Uint8Array | null;
+	readonly snapshotOwner: Readonly<{
+		readonly maxRecoveryScopes: number;
+		readonly maxRecoveryContentBytes: number;
+		readonly recoveryScopes: number;
+		readonly recoveryContentBytes: number;
+		readonly legacyUnclassifiedScopes: number;
+		readonly legacyUnclassifiedContentBytes: number;
+		readonly classificationIntent: string | null;
+	}> | null;
+	readonly journalScopeCount: number;
+	readonly journalRetirementControlBytes: Uint8Array | null;
+	readonly pendingOutboxCount: number;
+}
+
+export interface NodeRoomSingleCommitCoordinator {
+	readonly roomFilename: string;
+	commitSingleAtomic(
+		input: Readonly<{
+			readonly issuance: NodeRoomSingleCommitIssuanceInput;
+			readonly journal: NodeRoomSingleCommitJournalInput;
+		}>
+	): Promise<NodeRoomSingleCommitResult>;
+	bufferOutboxPublishedMark(input: unknown): void;
+	flushPendingPublishedMarks(): Promise<void>;
+	hasPendingPublishedMarks(): boolean;
+	pauseIdlePublishedFlush(): () => void;
+}
+
+interface GlobalNodeRoomCoordinatorRegistry {
+	readonly issuanceByStore: WeakMap<object, NodeRoomIssuanceCoordinatorParticipant>;
+	readonly journalByStore: WeakMap<object, NodeRoomJournalCoordinatorParticipant>;
+	readonly issuanceByFilename: Map<string, Set<NodeRoomIssuanceCoordinatorParticipant>>;
+	resolveCoordinator(issuanceStore: unknown, liveJournalStore: unknown): NodeRoomSingleCommitCoordinator | undefined;
+	flushStorePublishedMarks(issuanceStore: unknown): Promise<void>;
+	readMaintenanceSnapshot(liveJournalStore: unknown, objectId: string): Promise<NodeRoomMaintenanceSnapshot | undefined>;
+}
+
+const idleDeferredReadConnections = new Map<string, Readonly<{ database: DatabaseSync; dev: number; ino: number }>>();
+const idleCoordinatorWriteConnections = new Map<
+	string,
+	Readonly<{
+		database: DatabaseSync;
+		dev: number;
+		ino: number;
+		issuance: NodeRoomIssuanceCoordinatorParticipant;
+		journal: NodeRoomJournalCoordinatorParticipant;
+	}>
+>();
+
+function takeIdleDeferredReadDatabase(
+	roomFilename: string
+): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
+	const idle = idleDeferredReadConnections.get(roomFilename);
+	if (idle === undefined) return undefined;
+	idleDeferredReadConnections.delete(roomFilename);
+	try {
+		const now = statSync(roomFilename);
+		if (now.dev === idle.dev && now.ino === idle.ino) return idle;
+	} catch {
+		/* fall through to close */
+	}
+	try {
+		idle.database.close();
+	} catch {
+		/* ignore */
+	}
+	return undefined;
+}
+
+/**
+ * Executes a cross-table read across the 5 room owners inside ONE `BEGIN DEFERRED` SQLite
+ * read snapshot without blocking writers (zero torn reads, zero write locks).
+ */
+export async function withNodeRoomDeferredReadSnapshot<T>(
+	roomFilename: string,
+	operation: (database: DatabaseSync) => T | Promise<T>
+): Promise<T> {
+	const resolved = resolve(roomFilename);
+	const reused = takeIdleDeferredReadDatabase(resolved);
+	let database: DatabaseSync;
+	let identity: Readonly<{ dev: number; ino: number }> | undefined;
+	if (reused !== undefined) {
+		database = reused.database;
+		identity = reused;
+	} else {
+		const uri = sqliteFilename(resolved, "reopen");
+		database = new DatabaseSync(uri, {
+			allowExtension: false,
+			enableDoubleQuotedStringLiterals: false,
+			enableForeignKeyConstraints: true,
+		});
+		try {
+			database.exec(`PRAGMA busy_timeout=${ROOM_BUSY_TIMEOUT_MS}`);
+			database.exec("PRAGMA foreign_keys=ON");
+			database.exec("PRAGMA synchronous=FULL");
+			installDefaultRoomTriggerFunctions(database);
+			assertNodeRoomDatabaseReady(database);
+			registerNodeRoomConnection(database, resolved, "all");
+			const st = statSync(resolved);
+			identity = { dev: st.dev, ino: st.ino };
+		} catch (cause) {
+			database.close();
+			throw cause;
+		}
+	}
+	let active = false;
+	let healthy = false;
+	try {
+		database.exec("BEGIN DEFERRED");
+		active = true;
+		assertNodeRoomDatabaseReady(database);
+		const result = await operation(database);
+		database.exec("ROLLBACK");
+		active = false;
+		healthy = true;
+		return result;
+	} catch (cause) {
+		if (active) {
+			try {
+				database.exec("ROLLBACK");
+			} catch {
+				/* preserve primary error */
+			}
+		}
+		throw cause;
+	} finally {
+		if (
+			healthy &&
+			identity !== undefined &&
+			!idleDeferredReadConnections.has(resolved) &&
+			(database as { isTransaction?: boolean }).isTransaction === false
+		) {
+			idleDeferredReadConnections.set(resolved, Object.freeze({ database, dev: identity.dev, ino: identity.ino }));
+		} else {
+			try {
+				database.close();
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+}
+
+function readMaintenanceSnapshotInTx(database: DatabaseSync, objectId: string): NodeRoomMaintenanceSnapshot {
+	const genRow = cachedStatement(database, "SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(
+		objectId
+	) as { n?: unknown } | undefined;
+	const aheControlRow = cachedStatement(
+		database,
+		"SELECT record FROM ahe_retirement_controls WHERE object_id = ?"
+	).get(objectId) as { record?: unknown } | undefined;
+	const snapRow = cachedStatement(
+		database,
+		"SELECT max_recovery_scopes, max_recovery_content_bytes, recovery_scopes, recovery_content_bytes, legacy_unclassified_scopes, legacy_unclassified_content_bytes, classification_intent FROM snapshot_owner_v2 WHERE id = 1"
+	).get() as
+		| {
+				max_recovery_scopes?: unknown;
+				max_recovery_content_bytes?: unknown;
+				recovery_scopes?: unknown;
+				recovery_content_bytes?: unknown;
+				legacy_unclassified_scopes?: unknown;
+				legacy_unclassified_content_bytes?: unknown;
+				classification_intent?: unknown;
+		  }
+		| undefined;
+	const journalScopesRow = cachedStatement(
+		database,
+		"SELECT count(*) AS n FROM journal_scopes WHERE object_id = ?"
+	).get(objectId) as { n?: unknown } | undefined;
+	const journalControlRow = cachedStatement(
+		database,
+		"SELECT record FROM journal_retirement_controls WHERE object_id = ?"
+	).get(objectId) as { record?: unknown } | undefined;
+	const outboxPendingRow = cachedStatement(
+		database,
+		"SELECT count(*) AS n FROM issuance_outbox WHERE object_id = ? AND publish_state = 'pending'"
+	).get(objectId) as { n?: unknown } | undefined;
+
+	return Object.freeze({
+		aheGenerationCount: typeof genRow?.n === "number" ? genRow.n : 0,
+		aheRetirementControlBytes:
+			aheControlRow?.record instanceof Uint8Array ? new Uint8Array(aheControlRow.record) : null,
+		snapshotOwner:
+			snapRow !== undefined &&
+			typeof snapRow.max_recovery_scopes === "number" &&
+			typeof snapRow.max_recovery_content_bytes === "number" &&
+			typeof snapRow.recovery_scopes === "number" &&
+			typeof snapRow.recovery_content_bytes === "number" &&
+			typeof snapRow.legacy_unclassified_scopes === "number" &&
+			typeof snapRow.legacy_unclassified_content_bytes === "number"
+				? Object.freeze({
+						maxRecoveryScopes: snapRow.max_recovery_scopes,
+						maxRecoveryContentBytes: snapRow.max_recovery_content_bytes,
+						recoveryScopes: snapRow.recovery_scopes,
+						recoveryContentBytes: snapRow.recovery_content_bytes,
+						legacyUnclassifiedScopes: snapRow.legacy_unclassified_scopes,
+						legacyUnclassifiedContentBytes: snapRow.legacy_unclassified_content_bytes,
+						classificationIntent:
+							typeof snapRow.classification_intent === "string" ? snapRow.classification_intent : null,
+					})
+				: null,
+		journalScopeCount: typeof journalScopesRow?.n === "number" ? journalScopesRow.n : 0,
+		journalRetirementControlBytes:
+			journalControlRow?.record instanceof Uint8Array ? new Uint8Array(journalControlRow.record) : null,
+		pendingOutboxCount: typeof outboxPendingRow?.n === "number" ? outboxPendingRow.n : 0,
+	});
+}
+
+function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
+	const existing = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| GlobalNodeRoomCoordinatorRegistry
+		| undefined;
+	if (existing !== undefined) return existing;
+
+	const issuanceByStore = new WeakMap<object, NodeRoomIssuanceCoordinatorParticipant>();
+	const journalByStore = new WeakMap<object, NodeRoomJournalCoordinatorParticipant>();
+	const issuanceByFilename = new Map<string, Set<NodeRoomIssuanceCoordinatorParticipant>>();
+
+	const resolveCoordinator = (
+		issuanceStore: unknown,
+		liveJournalStore: unknown
+	): NodeRoomSingleCommitCoordinator | undefined => {
+		if (
+			issuanceStore === null ||
+			typeof issuanceStore !== "object" ||
+			liveJournalStore === null ||
+			typeof liveJournalStore !== "object"
+		) {
+			return undefined;
+		}
+		const issuance = issuanceByStore.get(issuanceStore);
+		const journal = journalByStore.get(liveJournalStore);
+		if (issuance === undefined || journal === undefined) return undefined;
+		if (issuance.roomFilename !== journal.roomFilename) return undefined;
+		if (issuance.isClosed() || journal.isClosed()) return undefined;
+		if (
+			Reflect.get(issuanceStore, "transactIssue") !== issuance.originalTransactIssue ||
+			Reflect.get(issuanceStore, "compareAndMarkOutboxPublished") !== issuance.originalCompareAndMarkOutboxPublished ||
+			Reflect.get(liveJournalStore, "appendAccepted") !== journal.originalAppendAccepted ||
+			Reflect.get(liveJournalStore, "appendAcceptedLocalBatch") !== journal.originalAppendAcceptedLocalBatch
+		) {
+			return undefined;
+		}
+		const roomFilename = issuance.roomFilename;
+		return Object.freeze({
+			roomFilename,
+			commitSingleAtomic: async (
+				input: Readonly<{
+					readonly issuance: NodeRoomSingleCommitIssuanceInput;
+					readonly journal: NodeRoomSingleCommitJournalInput;
+				}>
+			): Promise<NodeRoomSingleCommitResult> => {
+				if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
+				// Canonical NODE_ROOM_LOCK_OWNERS order: issuance (1) -> journal (2).
+				const releaseOwnerLocks = await acquireNodeRoomOwnerLocks(roomFilename, ["issuance", "journal"]);
+				let releaseDbGate: (() => void) | undefined;
+				let database: DatabaseSync | undefined;
+				let identity: Readonly<{ dev: number; ino: number }> | undefined;
+				let began = false;
+				let preparedIssuance: unknown;
+				let healthy = false;
+				try {
+					if (issuance.isClosed() || journal.isClosed()) throw new Error("STORE_CLOSED");
+					const gateDeadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
+					while (nativeWriterHeld(roomFilename)) {
+						const remaining = gateDeadline - Date.now();
+						if (remaining <= 0) throw nativeWriterBusyError();
+						const free = await awaitNativeWriterFree(roomFilename, remaining);
+						if (!free) throw nativeWriterBusyError();
+					}
+					releaseDbGate = holdNativeWriter(roomFilename);
+					const idle = idleCoordinatorWriteConnections.get(roomFilename);
+					if (idle !== undefined && idle.issuance === issuance && idle.journal === journal) {
+						idleCoordinatorWriteConnections.delete(roomFilename);
+						let sameFile = false;
+						try {
+							const st = statSync(roomFilename);
+							sameFile = st.dev === idle.dev && st.ino === idle.ino;
+						} catch {
+							sameFile = false;
+						}
+						if (sameFile) {
+							database = idle.database;
+							identity = { dev: idle.dev, ino: idle.ino };
+						} else {
+							try {
+								idle.database.close();
+							} catch {
+								/* ignore */
+							}
+						}
+					}
+					if (database === undefined) {
+						database = openNodeRoomOwnerDatabase(roomFilename, "issuance", (db) => {
+							issuance.configureTriggers(db);
+							journal.configureTriggers(db);
+						});
+						try {
+							const st = statSync(roomFilename);
+							identity = { dev: st.dev, ino: st.ino };
+						} catch {
+							identity = undefined;
+						}
+					}
+					database.exec("BEGIN IMMEDIATE");
+					began = true;
+					assertNodeRoomDatabaseReady(database);
+
+					// Phase 1: Validate BOTH issuance and journal pre-commit invariants BEFORE any mutation!
+					preparedIssuance = issuance.prepareInTx(database, input.issuance);
+					const preparedJournal = journal.prepareInTx(database, input.journal);
+
+					// Phase 2: Apply BOTH issuance (+ piggybacked markPublished) and journal writes atomically!
+					const { flushedPublishedMarks } = issuance.applyInTx(database, preparedIssuance);
+					const appliedJournal = journal.applyInTx(database, preparedJournal);
+
+					// Phase 3: ONE atomic synchronous=FULL SQLite COMMIT!
+					database.exec("COMMIT");
+					began = false;
+					healthy = true;
+
+					const committedIssuance = issuance.afterCommit(preparedIssuance);
+					const committedJournal = journal.afterCommit(database, appliedJournal);
+					return Object.freeze({
+						commits: committedIssuance,
+						journalRows: committedJournal.rows,
+						...(committedJournal.nativeImage === undefined
+							? {}
+							: { journalNativeImage: committedJournal.nativeImage }),
+						flushedPublishedMarks,
+					});
+				} catch (cause) {
+					if (began && database !== undefined) {
+						try {
+							database.exec("ROLLBACK");
+						} catch {
+							/* preserve primary error */
+						}
+						began = false;
+					}
+					if (database !== undefined) {
+						try {
+							issuance.afterRollback(database, preparedIssuance);
+						} catch {
+							/* best effort */
+						}
+						try {
+							journal.afterRollback(database, input.journal.scope);
+						} catch {
+							/* best effort */
+						}
+					}
+					throw cause;
+				} finally {
+					if (database !== undefined) {
+						if (
+							healthy &&
+							identity !== undefined &&
+							!issuance.isClosed() &&
+							!journal.isClosed() &&
+							!idleCoordinatorWriteConnections.has(roomFilename) &&
+							(database as { isTransaction?: boolean }).isTransaction === false
+						) {
+							idleCoordinatorWriteConnections.set(
+								roomFilename,
+								Object.freeze({ database, dev: identity.dev, ino: identity.ino, issuance, journal })
+							);
+						} else {
+							try {
+								database.close();
+							} catch {
+								/* ignore */
+							}
+						}
+					}
+					releaseDbGate?.();
+					releaseOwnerLocks();
+				}
+			},
+			bufferOutboxPublishedMark: (input: unknown): void => issuance.bufferOutboxPublishedMark(input),
+			flushPendingPublishedMarks: (): Promise<void> => issuance.flushPendingPublishedMarks(),
+			hasPendingPublishedMarks: (): boolean => issuance.hasPendingPublishedMarks(),
+			pauseIdlePublishedFlush: (): (() => void) => issuance.pauseIdlePublishedFlush(),
+		});
+	};
+
+	const flushStorePublishedMarks = async (issuanceStore: unknown): Promise<void> => {
+		if (issuanceStore === null || typeof issuanceStore !== "object") return;
+		const participant = issuanceByStore.get(issuanceStore);
+		if (participant !== undefined && !participant.isClosed() && participant.hasPendingPublishedMarks()) {
+			await participant.flushPendingPublishedMarks();
+		}
+	};
+
+	const readMaintenanceSnapshot = async (
+		liveJournalStore: unknown,
+		objectId: string
+	): Promise<NodeRoomMaintenanceSnapshot | undefined> => {
+		if (liveJournalStore === null || typeof liveJournalStore !== "object") return undefined;
+		const journal = journalByStore.get(liveJournalStore);
+		if (journal === undefined || journal.isClosed()) return undefined;
+		return withNodeRoomDeferredReadSnapshot(journal.roomFilename, (db) => readMaintenanceSnapshotInTx(db, objectId));
+	};
+
+	const registry: GlobalNodeRoomCoordinatorRegistry = Object.freeze({
+		issuanceByStore,
+		journalByStore,
+		issuanceByFilename,
+		resolveCoordinator,
+		flushStorePublishedMarks,
+		readMaintenanceSnapshot,
+	});
+	Object.defineProperty(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL, {
+		configurable: false,
+		enumerable: false,
+		value: registry,
+		writable: false,
+	});
+	return registry;
+}
+
+export function registerNodeRoomIssuanceParticipant(
+	store: object,
+	participant: NodeRoomIssuanceCoordinatorParticipant
+): void {
+	const registry = getOrCreateCoordinatorRegistry();
+	registry.issuanceByStore.set(store, participant);
+	let set = registry.issuanceByFilename.get(participant.roomFilename);
+	if (set === undefined) {
+		set = new Set();
+		registry.issuanceByFilename.set(participant.roomFilename, set);
+	}
+	set.add(participant);
+}
+
+export function unregisterNodeRoomIssuanceParticipant(
+	store: object,
+	participant: NodeRoomIssuanceCoordinatorParticipant
+): void {
+	const registry = getOrCreateCoordinatorRegistry();
+	registry.issuanceByStore.delete(store);
+	const set = registry.issuanceByFilename.get(participant.roomFilename);
+	if (set !== undefined) {
+		set.delete(participant);
+		if (set.size === 0) registry.issuanceByFilename.delete(participant.roomFilename);
+	}
+	closeNodeRoomPooledConnections(participant.roomFilename);
+}
+
+export function registerNodeRoomJournalParticipant(
+	store: object,
+	participant: NodeRoomJournalCoordinatorParticipant
+): void {
+	const registry = getOrCreateCoordinatorRegistry();
+	registry.journalByStore.set(store, participant);
+}
+
+export function unregisterNodeRoomJournalParticipant(
+	store: object,
+	participant: NodeRoomJournalCoordinatorParticipant
+): void {
+	const registry = getOrCreateCoordinatorRegistry();
+	registry.journalByStore.delete(store);
+	closeNodeRoomPooledConnections(participant.roomFilename);
+}
+
+export async function flushNodeRoomPublishedMarks(roomFilename: string): Promise<void> {
+	const registry = getOrCreateCoordinatorRegistry();
+	const participants = registry.issuanceByFilename.get(resolve(roomFilename));
+	if (participants === undefined || participants.size === 0) return;
+	for (const participant of [...participants]) {
+		if (!participant.isClosed() && participant.hasPendingPublishedMarks()) {
+			await participant.flushPendingPublishedMarks();
+		}
+	}
+}
+
+export function flushNodeRoomPublishedMarksSync(roomFilename: string): void {
+	const registry = getOrCreateCoordinatorRegistry();
+	const participants = registry.issuanceByFilename.get(resolve(roomFilename));
+	if (participants === undefined || participants.size === 0) return;
+	for (const participant of [...participants]) {
+		if (!participant.isClosed() && participant.hasPendingPublishedMarks()) {
+			participant.flushPendingPublishedMarksSync();
+		}
+	}
+}
+
+export function resolveNodeRoomSingleCommitCoordinator(
+	issuanceStore: unknown,
+	liveJournalStore: unknown
+): NodeRoomSingleCommitCoordinator | undefined {
+	return getOrCreateCoordinatorRegistry().resolveCoordinator(issuanceStore, liveJournalStore);
+}
+
+export function readNodeRoomMaintenanceSnapshot(
+	liveJournalStore: unknown,
+	objectId: string
+): Promise<NodeRoomMaintenanceSnapshot | undefined> {
+	return getOrCreateCoordinatorRegistry().readMaintenanceSnapshot(liveJournalStore, objectId);
 }

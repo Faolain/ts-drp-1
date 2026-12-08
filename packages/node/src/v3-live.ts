@@ -3371,6 +3371,7 @@ interface V3PlaneRegistration {
 	writeBehindIdleTimer?: ReturnType<typeof setTimeout>;
 	writeBehindMaxAgeTimer?: ReturnType<typeof setTimeout>;
 	writeBehindFlushInFlight?: Promise<void>;
+	writeBehindInFlightCount?: number;
 	/** Track 51 (f): the exact copies (preimage digest and signature) whose authentication this plane
 	 * refused, with the refusal. A pure function of the plane's immutable payload and authorization and
 	 * those exact bytes, so a later copy of the same bytes is refused again without the signature check.
@@ -3852,7 +3853,9 @@ function creatorOrdinaryPreparedNativeCurrent(registration: V3PlaneRegistration,
 	}
 	for (const row of native.lineages) {
 		const key = JSON.stringify([row.objectId, row.author]), prior = lineages.get(key);
-		if (prior === undefined || row.next !== prior.next || row.exhausted !== prior.exhausted ||
+		if (prior === undefined || row.next !== prior.next ||
+			row.sequenceBlockIssuedThrough !== prior.sequenceBlockIssuedThrough ||
+			row.exhausted !== prior.exhausted ||
 			row.prunedThroughAuthorSequence !== prior.prunedThroughAuthorSequence ||
 			row.pendingUnsigned !== undefined || prior.pendingUnsigned !== undefined) return false;
 		lineages.delete(key);
@@ -3905,9 +3908,14 @@ function advanceCreatorOrdinaryPreparedAdmission(registration: V3PlaneRegistrati
 		digest: new Uint8ArrayConstructor(issued.digest), signature: new Uint8ArrayConstructor(issued.signature)})]);
 	const lineages = issued === undefined ? previous.lineages : ObjectFreeze(previous.lineages.map(prior =>
 		prior.objectId === issued.objectId && prior.author === issued.author
-			? ObjectFreeze({...prior, next: issued.authorSequence + 1}) : prior));
+			? prior.sequenceBlockIssuedThrough !== undefined
+				? ObjectFreeze({...prior, sequenceBlockIssuedThrough: issued.authorSequence + 1})
+				: ObjectFreeze({...prior, next: issued.authorSequence + 1})
+			: prior));
 	if (issued !== undefined && !previous.lineages.some(prior => prior.objectId === issued.objectId && prior.author === issued.author &&
-		prior.next === issued.authorSequence && !prior.exhausted && prior.pendingUnsigned === undefined))
+		(prior.sequenceBlockIssuedThrough ?? prior.next) === issued.authorSequence &&
+		(prior.sequenceBlockIssuedThrough === undefined || issued.authorSequence < prior.next) &&
+		!prior.exhausted && prior.pendingUnsigned === undefined))
 		throw new TypeError("ordinary accepted lineage differs");
 	return ObjectFreeze({...previous, rows: ObjectFreeze([...previous.rows, captured]),
 		vertices: ObjectFreeze([...previous.vertices, vertex]), issued: nextIssued,
@@ -9050,7 +9058,7 @@ async function handleV3IngressScoped(
 	if (evidence.authenticated.admitted.settlementSource === undefined) {
 		if (!registration.creatorMaintenanceBound || registration.index.has(evidence.authenticated.digest))
 			return handleV3IngressWithSource(registration, evidence, false, undefined, signedAdmission);
-		if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		if (hasPendingWriteBehindWork(registration)) {
 			await flushWriteBehindPrefix(registration);
 		}
 		const floor = registration.payload.input.settlementFloor;
@@ -9256,6 +9264,14 @@ async function handleV3IngressWithSource(
 		receivedAppendReceipts.set(receipt, {registration, evidence, sourceAuthorized, custody,
 			graphVersion: registration.graphVersion, index: registration.index});
 		let maintenancePhase = "capture";
+		const ingressCoordinator =
+			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
+				: undefined;
+		const resumeIngressIdleFlush =
+			ingressCoordinator !== undefined && typeof ingressCoordinator.pauseIdlePublishedFlush === "function"
+				? ingressCoordinator.pauseIdlePublishedFlush()
+				: undefined;
 		try {
 			const traceMaintenance = activeMoveTrace === undefined ? undefined : moveTraceOpen();
 			maintenanceAdmission = await consumer({kind: "received-append", receipt});
@@ -9280,7 +9296,10 @@ async function handleV3IngressWithSource(
 			// this turn, so a refusal that clears ends in an admission rather than a held row.
 			resumePendingIngress(registration);
 			return false;
-		} finally { receivedAppendReceipts.delete(receipt); }
+		} finally {
+			receivedAppendReceipts.delete(receipt);
+			resumeIngressIdleFlush?.();
+		}
 	}
 	if (!alreadyAccepted && terminalClassification === "terminal-authorized") {
 		// Once authenticated terminal evidence reaches the durable boundary, any
@@ -19076,6 +19095,79 @@ async function localSnapshotAdmissionFailure(
 
 const WRITE_BEHIND_IDLE_FLUSH_MS = 10 as const;
 const WRITE_BEHIND_MAX_AGE_FLUSH_MS = 1_000 as const;
+const WRITE_BEHIND_HALF_FLUSH_THRESHOLD = Math.max(1, Math.floor(SEQUENCE_BLOCK_MAX_UNSAVED_ROWS / 2));
+
+const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
+	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
+);
+
+interface LiveNodeRoomSingleCommitCoordinator {
+	readonly roomFilename: string;
+	commitSingleAtomic(
+		input: Readonly<{
+			readonly issuance: Readonly<{
+				readonly scope: DurableIssueScope;
+				readonly commits: readonly DurableIssueCommit[];
+				readonly publishState: "pending" | "published";
+				readonly expectedIssuanceImageDigest?: string;
+				readonly expectedIssuanceControlBytes?: Uint8Array | null;
+				readonly settlementReplacementReserve?: Readonly<{ readonly maxDependencies: number }>;
+			}>;
+			readonly journal: Readonly<{
+				readonly scope: LiveJournalScope;
+				readonly rows: readonly Readonly<{
+					readonly author: string;
+					readonly authorSequence: number;
+					readonly vertexDigest: string;
+				}>[];
+				readonly expectedNativeImage?: Readonly<{
+					readonly imageDigest: string;
+					readonly controlBytes: Uint8Array | null;
+				}>;
+			}>;
+		}>
+	): Promise<
+		Readonly<{
+			readonly commits: readonly DurableIssueCommit[];
+			readonly journalRows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+			readonly journalNativeImage?: Readonly<{
+				readonly imageDigest: string;
+				readonly controlBytes: Uint8Array | null;
+			}>;
+			readonly flushedPublishedMarks: number;
+		}>
+	>;
+	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
+	flushPendingPublishedMarks(): Promise<void>;
+	hasPendingPublishedMarks(): boolean;
+	pauseIdlePublishedFlush(): () => void;
+}
+
+function resolveLiveNodeRoomSingleCommitCoordinator(
+	issuanceStore: unknown,
+	liveJournalStore: unknown
+): LiveNodeRoomSingleCommitCoordinator | undefined {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{
+				resolveCoordinator?(issuance: unknown, journal: unknown): LiveNodeRoomSingleCommitCoordinator | undefined;
+		  }>
+		| undefined;
+	if (typeof registry?.resolveCoordinator !== "function") return undefined;
+	return registry.resolveCoordinator(issuanceStore, liveJournalStore);
+}
+
+async function flushLiveNodeRoomPublishedMarks(issuanceStore: unknown): Promise<void> {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ flushStorePublishedMarks?(issuance: unknown): Promise<void> }>
+		| undefined;
+	if (typeof registry?.flushStorePublishedMarks === "function") {
+		await registry.flushStorePublishedMarks(issuanceStore);
+	}
+}
+
+function hasPendingWriteBehindWork(registration: V3PlaneRegistration): boolean {
+	return (registration.writeBehindUnsaved?.length ?? 0) > 0 || registration.writeBehindFlushInFlight !== undefined;
+}
 
 function clearWriteBehindTimers(registration: V3PlaneRegistration): void {
 	if (registration.writeBehindIdleTimer !== undefined) {
@@ -19121,6 +19213,80 @@ async function appendWriteBehindJournalRows(
 	return ObjectFreeze({ rows: ObjectFreeze(out) });
 }
 
+function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRows: number): Promise<void> | undefined {
+	if (registration.writeBehindFlushInFlight !== undefined) return registration.writeBehindFlushInFlight;
+	const unsaved = registration.writeBehindUnsaved;
+	if (unsaved === undefined || unsaved.length === 0) {
+		clearWriteBehindTimers(registration);
+		return undefined;
+	}
+	const sequenceBlocks = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
+	if (sequenceBlocks === undefined) return undefined;
+	const coordinator =
+		typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+			? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
+			: undefined;
+	const run = (async (): Promise<void> => {
+		clearWriteBehindTimers(registration);
+		const chunk = unsaved.splice(0, maxChunkRows);
+		if (chunk.length === 0) return;
+		registration.writeBehindInFlightCount = chunk.length;
+		try {
+			const journalRows = chunk.map((entry) =>
+				ObjectFreeze({
+					author: entry.author,
+					authorSequence: entry.authorSequence,
+					vertexDigest: entry.vertexDigest,
+				})
+			);
+			if (coordinator !== undefined) {
+				await coordinator.commitSingleAtomic({
+					issuance: ObjectFreeze({
+						commits: chunk.map((entry) => entry.commit),
+						publishState: "published" as const,
+						scope: registration.issuanceScope,
+					}),
+					journal: ObjectFreeze({
+						rows: journalRows,
+						scope: liveJournalScope(registration.payload),
+					}),
+				});
+			} else {
+				await sequenceBlocks.flushIssued({
+					commits: chunk.map((entry) => entry.commit),
+					publishState: "published",
+					scope: registration.issuanceScope,
+				});
+				await appendWriteBehindJournalRows(registration, journalRows);
+			}
+			ordinaryRuntimeCapacityGeometry.delete(registration);
+		} catch (error) {
+			unsaved.unshift(...chunk);
+			registration.operationAdmissionHalted = true;
+			throw error;
+		} finally {
+			registration.writeBehindInFlightCount = 0;
+		}
+	})();
+	registration.writeBehindFlushInFlight = run;
+	void run.finally(() => {
+		if (registration.writeBehindFlushInFlight === run) {
+			registration.writeBehindFlushInFlight = undefined;
+			if (registration.active && (registration.writeBehindUnsaved?.length ?? 0) > 0) {
+				if (
+					coordinator !== undefined &&
+					registration.writeBehindUnsaved!.length >= WRITE_BEHIND_HALF_FLUSH_THRESHOLD
+				) {
+					scheduleWriteBehindHalfFlush(registration);
+				} else {
+					scheduleWriteBehindFlush(registration);
+				}
+			}
+		}
+	});
+	return run;
+}
+
 async function flushWriteBehindPrefix(registration: V3PlaneRegistration): Promise<void> {
 	for (;;) {
 		if (registration.writeBehindFlushInFlight !== undefined) {
@@ -19128,48 +19294,33 @@ async function flushWriteBehindPrefix(registration: V3PlaneRegistration): Promis
 			if ((registration.writeBehindUnsaved?.length ?? 0) === 0) return;
 			continue;
 		}
-		const unsaved = registration.writeBehindUnsaved;
-		if (unsaved === undefined || unsaved.length === 0) {
-			clearWriteBehindTimers(registration);
+		const run = startWriteBehindFlushRun(registration, SEQUENCE_BLOCK_MAX_UNSAVED_ROWS);
+		if (run === undefined) return;
+		await run;
+		if ((registration.writeBehindUnsaved?.length ?? 0) === 0 && registration.writeBehindFlushInFlight === undefined) {
 			return;
 		}
-		const sequenceBlocks = durableIssuanceSequenceBlocksForStore(registration.issuanceStore);
-		if (sequenceBlocks === undefined) return;
-		const run = (async (): Promise<void> => {
-			clearWriteBehindTimers(registration);
-			while (unsaved.length > 0) {
-				const chunk = unsaved.splice(0, SEQUENCE_BLOCK_MAX_UNSAVED_ROWS);
-				try {
-					await sequenceBlocks.flushIssued({
-						commits: chunk.map((entry) => entry.commit),
-						publishState: "published",
-						scope: registration.issuanceScope,
-					});
-					await appendWriteBehindJournalRows(
-						registration,
-						chunk.map((entry) =>
-							ObjectFreeze({
-								author: entry.author,
-								authorSequence: entry.authorSequence,
-								vertexDigest: entry.vertexDigest,
-							})
-						)
-					);
-					ordinaryRuntimeCapacityGeometry.delete(registration);
-				} catch (error) {
-					unsaved.unshift(...chunk);
-					registration.operationAdmissionHalted = true;
-					throw error;
-				}
-			}
-		})();
-		registration.writeBehindFlushInFlight = run;
-		try {
-			await run;
-		} finally {
-			if (registration.writeBehindFlushInFlight === run) registration.writeBehindFlushInFlight = undefined;
+	}
+}
+
+function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
+	if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
+	if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
+	const trigger = (): void => {
+		if (!registration.active || registration.writeBehindFlushInFlight !== undefined) return;
+		if ((registration.writeBehindUnsaved?.length ?? 0) < WRITE_BEHIND_HALF_FLUSH_THRESHOLD) return;
+		void startWriteBehindFlushRun(registration, WRITE_BEHIND_HALF_FLUSH_THRESHOLD)?.catch(() => undefined);
+	};
+	if (typeof setImmediate === "function") {
+		const handle = setImmediate(trigger);
+		if (typeof (handle as { unref?: () => void }).unref === "function") {
+			(handle as { unref: () => void }).unref();
 		}
-		if ((registration.writeBehindUnsaved?.length ?? 0) === 0) return;
+		return;
+	}
+	const timer = setTimeout(trigger, 0);
+	if (typeof (timer as { unref?: () => void }).unref === "function") {
+		(timer as { unref: () => void }).unref();
 	}
 }
 
@@ -19212,8 +19363,13 @@ async function ensureActiveSequenceBlockCapacity(
 	scope: DurableIssueScope,
 	maxUnsavedBeforeSign: number
 ): Promise<void> {
-	if ((registration.writeBehindUnsaved?.length ?? 0) >= maxUnsavedBeforeSign) {
-		await flushWriteBehindPrefix(registration);
+	if ((registration.writeBehindUnsaved?.length ?? 0) + (registration.writeBehindInFlightCount ?? 0) >= maxUnsavedBeforeSign) {
+		if (registration.writeBehindFlushInFlight !== undefined) {
+			await registration.writeBehindFlushInFlight;
+		}
+		if ((registration.writeBehindUnsaved?.length ?? 0) >= maxUnsavedBeforeSign) {
+			await flushWriteBehindPrefix(registration);
+		}
 	}
 	if (
 		registration.writeBehindBlockCursor === undefined ||
@@ -19555,6 +19711,9 @@ export async function flushV3PlaneWriteBehind(handle: V3PlaneHandle): Promise<vo
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) return;
 	await flushWriteBehindPrefix(registration);
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
+	}
 }
 
 /**
@@ -19671,11 +19830,18 @@ async function issueOneVertex(
 	let signerResolved = false;
 	let terminalTransactionStarted = false;
 	let maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined;
+	const sequenceBlocksCap = planeAuthorSequenceBlocksEnabled(registration)
+		? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
+		: undefined;
 	const sequenceBlocks =
-		planeAuthorSequenceBlocksEnabled(registration) &&
+		sequenceBlocksCap !== undefined &&
 		registration.writeBehindActions !== undefined &&
 		registration.writeBehindActions.size > 0
-			? durableIssuanceSequenceBlocksForStore(registration.issuanceStore)
+			? sequenceBlocksCap
+			: undefined;
+	const strictCoordinator =
+		sequenceBlocksCap !== undefined && typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+			? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 			: undefined;
 	const isWriteBehindNormal =
 		sequenceBlocks !== undefined &&
@@ -19696,6 +19862,15 @@ async function issueOneVertex(
 		input.settlementSource === undefined &&
 		registration.writeBehindBlockCursor !== undefined &&
 		registration.writeBehindBlockEnd !== undefined;
+	const isStrictSingleCommitInBlock =
+		!isWriteBehindNormal &&
+		!isWriteBehindImportantInBlock &&
+		sequenceBlocksCap !== undefined &&
+		strictCoordinator !== undefined &&
+		!controlOperation &&
+		!requireTerminalAuthorization &&
+		planEffect === undefined &&
+		input.settlementSource === undefined;
 	if (isWriteBehindNormal || isWriteBehindImportantInBlock) {
 		try {
 			const maxUnsavedBeforeSign = isWriteBehindNormal
@@ -19844,12 +20019,23 @@ async function issueOneVertex(
 				);
 				registration.writeBehindPublishedDigests ??= new Set();
 				registration.writeBehindPublishedDigests.add(authenticated.digest);
-				scheduleWriteBehindFlush(registration);
+				if (
+					strictCoordinator !== undefined &&
+					registration.writeBehindUnsaved.length >= WRITE_BEHIND_HALF_FLUSH_THRESHOLD &&
+					registration.writeBehindFlushInFlight === undefined
+				) {
+					scheduleWriteBehindHalfFlush(registration);
+				} else {
+					scheduleWriteBehindFlush(registration);
+				}
 				return localIssueSuccess(row.authorSequence, authenticated.digest);
 			}
 			// Important action inside active block (SB4): flush ALL unsaved normal prefix + commit own row
-			// atomically in 1 issuance txn + 1 journal txn BEFORE sending (`importantDurable` + `importantPrefix`).
+			// atomically BEFORE sending (`importantDurable` + `importantPrefix`).
 			clearWriteBehindTimers(registration);
+			if (registration.writeBehindFlushInFlight !== undefined) {
+				await registration.writeBehindFlushInFlight;
+			}
 			const prefixRows = registration.writeBehindUnsaved?.splice(0) ?? [];
 			const allCommits = [...prefixRows.map((entry) => entry.commit), signedCommit];
 			const allJournalRows = [
@@ -19866,12 +20052,34 @@ async function issueOneVertex(
 					vertexDigest: authenticated.digest,
 				}),
 			];
-			await sequenceBlocks!.flushIssued({
-				commits: allCommits,
-				publishState: "pending",
-				scope,
-			});
-			const journaled = await appendWriteBehindJournalRows(registration, allJournalRows);
+			let journaled: Readonly<{
+				readonly rows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+				readonly nativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+			}>;
+			if (strictCoordinator !== undefined && !registration.creatorMaintenanceBound) {
+				const single = await strictCoordinator.commitSingleAtomic({
+					issuance: ObjectFreeze({
+						commits: allCommits,
+						publishState: "pending" as const,
+						scope,
+					}),
+					journal: ObjectFreeze({
+						rows: allJournalRows,
+						scope: liveJournalScope(registration.payload),
+					}),
+				});
+				journaled = ObjectFreeze({
+					...(single.journalNativeImage === undefined ? {} : { nativeImage: single.journalNativeImage }),
+					rows: single.journalRows,
+				});
+			} else {
+				await sequenceBlocks!.flushIssued({
+					commits: allCommits,
+					publishState: "pending",
+					scope,
+				});
+				journaled = await appendWriteBehindJournalRows(registration, allJournalRows);
+			}
 			ordinaryRuntimeCapacityGeometry.delete(registration);
 			const ownJournalRow = journaled.rows[journaled.rows.length - 1]!;
 			return finishCommittedLocalVertex(
@@ -19909,7 +20117,198 @@ async function issueOneVertex(
 						);
 		}
 	}
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+	if (isStrictSingleCommitInBlock) {
+		const resumeIdleFlush =
+			strictCoordinator !== undefined && typeof strictCoordinator.pauseIdlePublishedFlush === "function"
+				? strictCoordinator.pauseIdlePublishedFlush()
+				: undefined;
+		try {
+			if (hasPendingWriteBehindWork(registration)) {
+				await flushWriteBehindPrefix(registration);
+			}
+			await ensureActiveSequenceBlockCapacity(
+				registration,
+				sequenceBlocksCap!,
+				scope,
+				SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
+			);
+			const signStrictViaBlock = async (
+				selectedScope: DurableIssueScope,
+				buildAndSign: DurableBuildAndSign
+			): Promise<DurableIssueCommit> =>
+				sequenceBlocksCap!.signFromBlock({
+					scope: selectedScope,
+					buildAndSign: async (authorSequence) => {
+						if (admittedFrontier !== null && authorSequence <= admittedFrontier) {
+							throw new V3LocalLineageBehindFrontier(selectedScope.author, authorSequence, admittedFrontier);
+						}
+						const admittedSign = async (
+							bytes: Uint8Array,
+							sign: () => Promise<Uint8Array>
+						): Promise<Uint8Array> => {
+							if (!hasGraphCapacity(registration, selectedScope.author, bytes.byteLength)) {
+								capacityRejected = true;
+								throw new TypeError("v3 local issue graph is at capacity");
+							}
+							if (!stateBoundAdmits(bytes, selectedScope.author)) {
+								stateLimitRejected = true;
+								throw new TypeError("v3 local operation would pass the room's application state limit");
+							}
+							if (registration.creatorMaintenanceBound) {
+								const consumer = registration.creatorMaintenanceAdmission;
+								if (consumer === undefined || maintenanceAdmission !== undefined) {
+									throw new TypeError("creator issuance maintenance admission is unavailable");
+								}
+								maintenanceAdmission = await consumer({
+									kind: "local-issuance",
+									exactCanonicalUnsignedVertexBytes: bytes,
+									...(finishingSuffix === undefined ? {} : { finishingSuffix }),
+								});
+								await maintenanceAdmission.beginWrite();
+								const signature = await sign();
+								// Release journal/ahe/floor/signing read reservations BEFORE acquiring
+								// canonical `issuance -> journal` write locks for the single atomic commit.
+								await maintenanceAdmission.endWrite();
+								return signature;
+							}
+							return sign();
+						};
+						const builtCommit = await buildAndSign(authorSequence, admittedSign);
+						const candidateRow = outboxRowSnapshot(
+							ObjectFreeze({ commit: builtCommit, publishState: "pending" as const }),
+							selectedScope
+						);
+						if (
+							candidateRow !== undefined &&
+							!hasGraphCapacity(registration, selectedScope.author, candidateRow.canonicalPreimageBytes.byteLength)
+						) {
+							capacityRejected = true;
+							throw new TypeError("v3 local issue graph is at capacity");
+						}
+						if (
+							candidateRow !== undefined &&
+							!stateBoundAdmits(candidateRow.canonicalPreimageBytes, selectedScope.author)
+						) {
+							stateLimitRejected = true;
+							throw new TypeError("v3 local operation would pass the room's application state limit");
+						}
+						return builtCommit;
+					},
+				});
+			const strictBlockIssuer = createAdmissionBoundTransactionalVertexIssuer({
+				author: scope.author,
+				preparedBlueprintAdmission: registration.payload.admission,
+				publicKey: authorized,
+				signRegisteredVertexDigest: async (digest, request) => {
+					cryptoEntered = true;
+					const signature = await input.signRegisteredVertexDigest(digest, request);
+					signerResolved = true;
+					return signature;
+				},
+				transactIssue: signStrictViaBlock,
+			});
+			const signedCommit = await strictBlockIssuer.issue({
+				anchor: registration.payload.provenance.anchorDigest,
+				dependencies,
+				epoch: registration.payload.provenance.epoch,
+				logicalTime,
+				objectId: registration.payload.provenance.objectId,
+				operation,
+			});
+			registration.writeBehindBlockCursor = (registration.writeBehindBlockCursor ?? signedCommit.authorSequence) + 1;
+			const committedFailure: CommittedLocalFailure = (kind, detail) => {
+				registration.operationAdmissionHalted = true;
+				return localIssueFailure(kind, detail);
+			};
+			const prepared = prepareCommittedLocalVertex(
+				registration,
+				input,
+				scope,
+				signedCommit,
+				controlOperation,
+				false,
+				committedFailure
+			);
+			if ("ok" in prepared) return prepared;
+			const { row, authenticated } = prepared;
+			const maintenanceContext = maintenanceAdmission?.context;
+			const maintenanceJournal = maintenanceAdmission?.journalContext;
+			const single = await strictCoordinator!.commitSingleAtomic({
+				issuance: ObjectFreeze({
+					commits: [signedCommit],
+					publishState: "pending" as const,
+					scope,
+					...(maintenanceContext?.expectedIssuanceImageDigest === undefined
+						? {}
+						: {
+								expectedIssuanceImageDigest: maintenanceContext.expectedIssuanceImageDigest,
+								expectedIssuanceControlBytes: maintenanceContext.expectedIssuanceControlBytes ?? null,
+							}),
+					...(settlementReplacementReserve === undefined ? {} : { settlementReplacementReserve }),
+				}),
+				journal: ObjectFreeze({
+					rows: [
+						ObjectFreeze({
+							author: scope.author,
+							authorSequence: row.authorSequence,
+							vertexDigest: authenticated.digest,
+						}),
+					],
+					scope: liveJournalScope(registration.payload),
+					...(maintenanceJournal === undefined ? {} : { expectedNativeImage: maintenanceJournal }),
+				}),
+			});
+			const ownJournalRow = single.journalRows[0];
+			if (ownJournalRow === undefined) {
+				return committedFailure("journal-rejected", "v3 local issue single-commit journal row missing");
+			}
+			if (maintenanceJournal !== undefined && single.journalNativeImage === undefined) {
+				return committedFailure("journal-rejected", "ordinary local journal postimage is unavailable");
+			}
+			return await finishCommittedLocalVertex(
+				registration,
+				input,
+				scope,
+				prepared,
+				ObjectFreeze({
+					journalSequence: ownJournalRow.journalSequence,
+					...(single.journalNativeImage === undefined ? {} : { nativeImage: single.journalNativeImage }),
+				}),
+				controlOperation,
+				reservation,
+				maintenanceAdmission,
+				committedFailure
+			);
+		} catch (error) {
+			if (capacityRejected || stateLimitRejected) {
+				releaseOperationReservation(reservation);
+			} else if (cryptoEntered) {
+				registration.operationAdmissionHalted = true;
+				registration.writeBehindBlockCursor = undefined;
+				registration.writeBehindBlockEnd = undefined;
+			} else {
+				releaseOperationReservation(reservation);
+			}
+			return capacityRejected
+				? localIssueFailure("graph-rejected", "v3 local issue graph is at capacity")
+				: stateLimitRejected
+					? localIssueFailure(
+							"application-state-limit",
+							`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
+						)
+					: signerResolved
+						? localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
+						: localIssueFailure(
+								"issuance-rejected",
+								`v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??
+									(error instanceof Error ? error.message : String(error))}`
+							);
+		} finally {
+			await maintenanceAdmission?.release();
+			resumeIdleFlush?.();
+		}
+	}
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
 	try {
@@ -20561,8 +20960,11 @@ async function issueReplacementBatch(
 	expectedPlanRevision: number,
 	stopBefore?: () => boolean
 ): Promise<V3ReplacementBatchResult> {
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
+	}
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
 	}
 	const unavailable = (detail: string): V3ReplacementBatchResult =>
 		ObjectFreeze({ ok: false as const, kind: "batch-unavailable" as const, detail });
@@ -21001,7 +21403,7 @@ async function issueAuthorFence(
 	registration: V3PlaneRegistration,
 	input: CapturedLocalIssueInput
 ): Promise<V3LocalIssueResult> {
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
 	if (settlementProfileFor(registration.payload.trust.trust.profileId) !== "v1") {
@@ -22479,8 +22881,11 @@ async function readRebaseOutbox(
 	openProgressSources?: ReadonlySet<number>,
 	openExternalSources?: ReadonlySet<number>
 ): Promise<V3RebaseOutboxResult> {
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
+	}
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
 	}
 	const checkpoint = createWorkCheckpoint();
 	if (!currentRegistration(registration)) {
@@ -23350,11 +23755,28 @@ async function publishPending(
 	if (traceSend !== undefined && traceMoves !== undefined)
 		moveTraceClose(traceSend, traceLocalPeer(registration), traceMoves, "live.publish.send", "cpu", undefined, { skipped: skipPublication });
 	try {
-		await registration.issuanceStore.compareAndMarkOutboxPublished({
-			authorSequence: row.authorSequence,
-			digest: new Uint8ArrayConstructor(row.digest),
-			scope: ObjectFreeze({ ...row.scope }),
-		});
+		const coordinator =
+			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
+				: undefined;
+		if (
+			coordinator !== undefined &&
+			completionRow === undefined &&
+			registration.terminalState !== "terminal" &&
+			planeAuthorSequenceBlocksEnabled(registration)
+		) {
+			coordinator.bufferOutboxPublishedMark({
+				authorSequence: row.authorSequence,
+				digest: new Uint8ArrayConstructor(row.digest),
+				scope: ObjectFreeze({ ...row.scope }),
+			});
+		} else {
+			await registration.issuanceStore.compareAndMarkOutboxPublished({
+				authorSequence: row.authorSequence,
+				digest: new Uint8ArrayConstructor(row.digest),
+				scope: ObjectFreeze({ ...row.scope }),
+			});
+		}
 		v3SettlementWorkCounts.publicationMarks += 1;
 	} catch {
 		return egressFailure("publication-state-unknown", "v3 publication state is unknown");
@@ -24600,8 +25022,11 @@ function beginTerminalTransition(registration: V3PlaneRegistration): Promise<V3T
 	};
 	// eslint-disable-next-line @typescript-eslint/require-await -- queue tasks share one async result contract.
 	return enqueueRegistrationTask(registration, () => async () => {
-		if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+		if (hasPendingWriteBehindWork(registration)) {
 			await flushWriteBehindPrefix(registration);
+		}
+		if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+			await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
 		}
 		if (!currentRegistration(registration) || registration.blueprintClosing || registration.blueprintFolded) {
 			releaseBarrier();
@@ -31358,8 +31783,11 @@ export function requestV3RetainedRepair(
 export async function deactivateV3LivePlaneJoined(handle: V3PlaneHandle): Promise<void> {
 	const registration = v3HandleRegistrations.get(handle);
 	if (registration === undefined) throw new TypeError("v3 plane deactivation owner is unavailable");
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0 || registration.writeBehindFlushInFlight !== undefined) {
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration).catch(() => undefined);
+	}
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore).catch(() => undefined);
 	}
 	const revoked = !registration.active || deactivateRegistration(registration);
 	// Room shutdown joins retained/completion sends from every retired epoch on
@@ -31391,8 +31819,11 @@ async function readSettlementSources(
 	registration: V3PlaneRegistration,
 	settlementFrontier?: SettlementFrontierContext
 ): Promise<V3RebaseOutboxResult> {
-	if ((registration.writeBehindUnsaved?.length ?? 0) > 0) {
+	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
+	}
+	if (typeof flushLiveNodeRoomPublishedMarks === "function") {
+		await flushLiveNodeRoomPublishedMarks(registration.issuanceStore);
 	}
 	let plan;
 	try {
