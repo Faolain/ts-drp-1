@@ -31287,7 +31287,11 @@ export function v3PlaneIngressSettled(handle: V3PlaneHandle): boolean {
  * @param message Direct retained envelope.
  * @returns Whether the active v3 plane accepted the envelope for processing.
  */
-export function routeV3RetainedIngress(handle: V3PlaneHandle, message: Message): boolean {
+export function routeV3RetainedIngress(
+	handle: V3PlaneHandle,
+	message: Message,
+	onSettled?: (settled: Promise<void>) => void
+): boolean {
 	const registration = v3HandleRegistrations.get(handle);
 	if (
 		registration === undefined ||
@@ -31301,7 +31305,11 @@ export function routeV3RetainedIngress(handle: V3PlaneHandle, message: Message):
 	}
 	// Track AA: so the input pool can name this copy's sender if it refuses it.
 	attachDeliveryRepair(registration);
-	void enqueueV3Ingress(registration, message, "retained");
+	if (onSettled === undefined) {
+		void enqueueV3Ingress(registration, message, "retained");
+		return true;
+	}
+	onSettled(enqueueV3Ingress(registration, message, "retained"));
 	return true;
 }
 
@@ -31313,19 +31321,12 @@ export function routeV3RetainedIngress(handle: V3PlaneHandle, message: Message):
  * @returns Whether the active v3 plane accepted the envelope for processing.
  */
 export function routeV3RetainedIngressSettled(handle: V3PlaneHandle, message: Message): Promise<boolean> {
-	const registration = v3HandleRegistrations.get(handle);
-	if (
-		registration === undefined ||
-		!currentRegistration(registration) ||
-		registration.mode === "snapshot-closed" ||
-		message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE ||
-		message.objectId !== registration.topic ||
-		registration.networkNode.gossipTopicFor(message) !== undefined
-	) {
-		return Promise.resolve(false);
-	}
-	attachDeliveryRepair(registration);
-	return enqueueV3Ingress(registration, message, "retained").then(() => true);
+	let settled: Promise<void> | undefined;
+	const accepted = routeV3RetainedIngress(handle, message, (promise) => {
+		settled = promise;
+	});
+	if (!accepted || settled === undefined) return Promise.resolve(false);
+	return settled.then(() => true);
 }
 
 /**

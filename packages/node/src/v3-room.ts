@@ -6738,6 +6738,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	bindV3IngressCopyRefusalObserver(admittedSink, () => {
 		ingressRefusedSinceLullRepair = true;
 	});
+	const writeBehindConfigured =
+		input.application.writeBehindOperationActions !== undefined &&
+		input.application.writeBehindOperationActions.length > 0;
 	const readDurableIssuedLineage = async (
 		scope: Readonly<{ author: string; objectId: string }>
 	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
@@ -6750,13 +6753,21 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			next: sbState.issuedThrough,
 		});
 	};
+	// Under strict issuance (no write-behind), no sequence >= issuedThrough can legally have been
+	// published before a crash, so restore currency gates compare against durable issuedThrough even
+	// inside an open sequence block. Under write-behind (SB6/SB7), moves in [issuedThrough, lineage.next)
+	// may legitimately have been published before SIGKILL and must be allowed to re-adopt byte-for-byte.
+	const readRestoreCurrencyLineage = async (
+		scope: Readonly<{ author: string; objectId: string }>
+	): Promise<Readonly<{ exhausted: boolean; next: number }>> =>
+		writeBehindConfigured ? issuanceStore.readLineage(scope) : readDurableIssuedLineage(scope);
 	try {
 		// Creator restore currency: armed once the local head and lineage are known and before anything
 		// of this open can sign (the startup plane, its drains and the creator close binding follow).
 		// A room this open created (fresh lineage) has nothing signed elsewhere: it starts current.
 		if (creatorRestoreEligible && !freshLocalLineage && input.creatorMemberView !== undefined) {
 			const head = openedRoomHeadState?.pending?.next ?? openedRoomHeadState?.stable ?? genesisRoomHead;
-			const lineage = await readDurableIssuedLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
+			const lineage = await readRestoreCurrencyLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
 			creatorRestoreGate = startCreatorRestoreCurrencyGate({
 				view: input.creatorMemberView,
 				boundMs: input.creatorRestoreCurrencyBoundMs ?? V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS,
@@ -7353,7 +7364,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 		const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 		if (admitted === undefined) return;
-		const lineage = await readDurableIssuedLineage(settlementScope);
+		const lineage = await readRestoreCurrencyLineage(settlementScope);
 		if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 			localIssueRefusal = new V3RoomNotYetCurrent(
 				"behind-frontier",
@@ -12615,7 +12626,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return "other-epoch";
 			const admitted = statement.frontiers.find(([author]) => author === input.author)?.[1];
 			if (admitted !== undefined) {
-				const lineage = await readDurableIssuedLineage(settlementScope);
+				const lineage = await readRestoreCurrencyLineage(settlementScope);
 				if (localIssueCurrent) return "current";
 				if (lineage.exhausted || !Number.isSafeInteger(lineage.next) || lineage.next <= admitted) {
 					localIssueRefusal = new V3RoomNotYetCurrent(
