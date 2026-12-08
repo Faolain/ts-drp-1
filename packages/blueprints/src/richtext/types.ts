@@ -76,6 +76,8 @@ export interface CompactedMarkSpan {
 	readonly end: number;
 	readonly markType: RichTextMarkType;
 	readonly attrs?: RichTextMarkAttrs;
+	/** Preserved only when explicit boundary expansion differs from `PERITEXT_DEFAULT_EXPAND[markType]`. */
+	readonly expand?: PeritextExpandPolicy;
 }
 
 /**

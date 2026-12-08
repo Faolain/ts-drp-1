@@ -29,36 +29,51 @@ export interface ProseMirrorMarkLike {
 	readonly attrs?: Readonly<Record<string, unknown>>;
 }
 
-/** Structural ProseMirror `ReplaceStep` (compatible with `prosemirror-transform` `ReplaceStep`). */
+/** Structural ProseMirror inline/block child node inside a `Slice`'s `Fragment`. */
+export interface ProseMirrorNodeLike {
+	readonly isText?: boolean;
+	readonly text?: string;
+	readonly marks?: readonly ProseMirrorMarkLike[];
+	readonly content?: ProseMirrorFragmentLike;
+}
+
+/** Structural ProseMirror `Fragment` (compatible with `prosemirror-model` `Fragment`). */
+export interface ProseMirrorFragmentLike {
+	readonly size?: number;
+	readonly textContent?: string;
+	readonly content?: readonly ProseMirrorNodeLike[];
+	textBetween?(from: number, to: number, blockSeparator?: string): string;
+	forEach?(f: (node: ProseMirrorNodeLike, offset: number, index: number) => void): void;
+}
+
+/** Structural ProseMirror `ReplaceStep` (compatible with native `prosemirror-transform` `ReplaceStep` & JSON). */
 export interface ProseMirrorReplaceStepLike {
 	readonly stepType?: "replace";
 	readonly from: number;
 	readonly to: number;
-	/** Inserted text (or ProseMirror `Slice`-like with `content.textBetween` / `textContent`). */
 	readonly text?: string;
 	readonly slice?: Readonly<{
-		content?: Readonly<{
-			size?: number;
-			textBetween?(from: number, to: number, blockSeparator?: string): string;
-			textContent?: string;
-		}>;
+		content?: ProseMirrorFragmentLike;
 	}>;
+	toJSON?(): Readonly<{ stepType?: string }>;
 }
 
-/** Structural ProseMirror `AddMarkStep` (compatible with `prosemirror-transform` `AddMarkStep`). */
+/** Structural ProseMirror `AddMarkStep` (compatible with native `prosemirror-transform` `AddMarkStep` & JSON). */
 export interface ProseMirrorAddMarkStepLike {
-	readonly stepType: "addMark";
+	readonly stepType?: "addMark";
 	readonly from: number;
 	readonly to: number;
 	readonly mark: ProseMirrorMarkLike;
+	toJSON?(): Readonly<{ stepType?: string }>;
 }
 
-/** Structural ProseMirror `RemoveMarkStep` (compatible with `prosemirror-transform` `RemoveMarkStep`). */
+/** Structural ProseMirror `RemoveMarkStep` (compatible with native `prosemirror-transform` `RemoveMarkStep` & JSON). */
 export interface ProseMirrorRemoveMarkStepLike {
-	readonly stepType: "removeMark";
+	readonly stepType?: "removeMark";
 	readonly from: number;
 	readonly to: number;
 	readonly mark: ProseMirrorMarkLike;
+	toJSON?(): Readonly<{ stepType?: string }>;
 }
 
 export type ProseMirrorStepLike =
@@ -86,6 +101,18 @@ export interface ProseMirrorAdapterOptions {
 	readonly docOffset?: number;
 }
 
+/** Normalize both JSON-style steps and native ProseMirror `Step` instances (`toJSON().stepType` / constructor name). */
+function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "removeMark" | "replace" {
+	const explicit = step.stepType ?? step.toJSON?.()?.stepType;
+	if (explicit === "addMark" || explicit === "removeMark" || explicit === "replace") {
+		return explicit;
+	}
+	const ctorName = (step as { constructor?: { name?: string } }).constructor?.name;
+	if (ctorName === "AddMarkStep") return "addMark";
+	if (ctorName === "RemoveMarkStep") return "removeMark";
+	return "replace";
+}
+
 function extractMarkType(mark: ProseMirrorMarkLike): RichTextMarkType | null {
 	const name = typeof mark.type === "string" ? mark.type : mark.type.name;
 	return MARK_TYPE_SET.has(name) ? (name as RichTextMarkType) : null;
@@ -102,20 +129,83 @@ function extractMarkAttrs(markType: RichTextMarkType, mark: ProseMirrorMarkLike)
 	return undefined;
 }
 
-function extractReplaceText(step: ProseMirrorReplaceStepLike): string {
-	if (typeof step.text === "string") return step.text;
-	const content = step.slice?.content;
-	if (content === undefined) return "";
-	if (typeof content.textContent === "string") return content.textContent;
-	if (typeof content.textBetween === "function" && typeof content.size === "number") {
-		return content.textBetween(0, content.size, "\n");
+interface ExtractedSliceSegment {
+	readonly start: number;
+	readonly end: number;
+	readonly hasExplicitMarks: boolean;
+	readonly marks: readonly Readonly<{ markType: RichTextMarkType; attrs?: RichTextMarkAttrs }>[];
+}
+
+function collectFragmentTextAndMarks(
+	fragment: ProseMirrorFragmentLike,
+	out: { text: string; segments: ExtractedSliceSegment[] }
+): void {
+	const visitNode = (node: ProseMirrorNodeLike): void => {
+		if (typeof node.text === "string") {
+			const start = out.text.length;
+			out.text += node.text;
+			const end = out.text.length;
+			if (end > start) {
+				const marks: Array<Readonly<{ markType: RichTextMarkType; attrs?: RichTextMarkAttrs }>> = [];
+				if (node.marks !== undefined) {
+					for (let m = 0; m < node.marks.length; m += 1) {
+						const rawMark = node.marks[m]!;
+						const markType = extractMarkType(rawMark);
+						if (markType === null) continue;
+						const attrs = extractMarkAttrs(markType, rawMark);
+						marks.push(Object.freeze({ markType, ...(attrs !== undefined ? { attrs } : {}) }));
+					}
+				}
+				out.segments.push({
+					start,
+					end,
+					hasExplicitMarks: node.marks !== undefined,
+					marks,
+				});
+			}
+		} else if (node.content !== undefined) {
+			collectFragmentTextAndMarks(node.content, out);
+		}
+	};
+
+	if (typeof fragment.forEach === "function") {
+		fragment.forEach((node) => visitNode(node));
+		return;
 	}
-	return "";
+	if (Array.isArray(fragment.content)) {
+		for (let i = 0; i < fragment.content.length; i += 1) {
+			visitNode(fragment.content[i]!);
+		}
+	}
+}
+
+function extractReplacePayload(
+	step: ProseMirrorReplaceStepLike
+): Readonly<{ text: string; segments: readonly ExtractedSliceSegment[] }> {
+	if (typeof step.text === "string") {
+		return { text: step.text, segments: [] };
+	}
+	const content = step.slice?.content;
+	if (content === undefined) return { text: "", segments: [] };
+	if (typeof content.forEach === "function" || Array.isArray(content.content)) {
+		const collected = { text: "", segments: [] as ExtractedSliceSegment[] };
+		collectFragmentTextAndMarks(content, collected);
+		if (collected.text.length > 0 || collected.segments.length > 0) {
+			return collected;
+		}
+	}
+	if (typeof content.textContent === "string") {
+		return { text: content.textContent, segments: [] };
+	}
+	if (typeof content.textBetween === "function" && typeof content.size === "number") {
+		return { text: content.textBetween(0, content.size, "\n"), segments: [] };
+	}
+	return { text: "", segments: [] };
 }
 
 /**
- * Convert local ProseMirror/TipTap steps into deterministic `v3-richtext.v1` operations,
- * advancing a local shadow state and sequence counter as each step is translated.
+ * Convert local ProseMirror/TipTap steps (both native `prosemirror-transform` instances and JSON records)
+ * into deterministic `v3-richtext.v1` operations, preserving marks carried on inserted slices.
  */
 export function prosemirrorStepsToRichTextOps(
 	initialState: RichTextState,
@@ -131,13 +221,15 @@ export function prosemirrorStepsToRichTextOps(
 
 	for (let i = 0; i < steps.length; i += 1) {
 		const step = steps[i]!;
+		const kind = classifyProseMirrorStep(step);
 		const from = Math.max(0, step.from - offset);
 		const to = Math.max(from, step.to - offset);
 
-		if (step.stepType === "addMark") {
-			const markType = extractMarkType(step.mark);
+		if (kind === "addMark") {
+			const markStep = step as ProseMirrorAddMarkStepLike;
+			const markType = extractMarkType(markStep.mark);
 			if (markType === null || from >= to) continue;
-			const attrs = extractMarkAttrs(markType, step.mark);
+			const attrs = extractMarkAttrs(markType, markStep.mark);
 			const op = buildAddMarkOp(state, author, seq, from, to, markType, attrs);
 			seq += 1;
 			state = applyRichTextOperation(state, op);
@@ -145,10 +237,11 @@ export function prosemirrorStepsToRichTextOps(
 			continue;
 		}
 
-		if (step.stepType === "removeMark") {
-			const markType = extractMarkType(step.mark);
+		if (kind === "removeMark") {
+			const markStep = step as ProseMirrorRemoveMarkStepLike;
+			const markType = extractMarkType(markStep.mark);
 			if (markType === null || from >= to) continue;
-			const attrs = extractMarkAttrs(markType, step.mark);
+			const attrs = extractMarkAttrs(markType, markStep.mark);
 			const op = buildRemoveMarkOp(state, author, seq, from, to, markType, attrs);
 			seq += 1;
 			state = applyRichTextOperation(state, op);
@@ -156,8 +249,9 @@ export function prosemirrorStepsToRichTextOps(
 			continue;
 		}
 
-		// ReplaceStep (insert, delete, or replaceRange).
-		const insertText = extractReplaceText(step);
+		// ReplaceStep (insert, delete, or replaceRange) + any marks carried on the inserted slice!
+		const payload = extractReplacePayload(step as ProseMirrorReplaceStepLike);
+		const insertText = payload.text;
 		if (from === to && insertText.length === 0) continue;
 		if (from === to && insertText.length > 0) {
 			const op = buildInsertOp(state, author, seq, from, insertText);
@@ -174,6 +268,41 @@ export function prosemirrorStepsToRichTextOps(
 			seq += insertText.length;
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
+		}
+
+		// Reconcile explicit marks carried by inserted slice text nodes (removing any expanded marks not on the slice node, and adding slice marks).
+		if (payload.segments.some((seg) => seg.hasExplicitMarks)) {
+			const activeAfterInsert = resolveRichTextMarks(state);
+			for (let s = 0; s < payload.segments.length; s += 1) {
+				const seg = payload.segments[s]!;
+				if (!seg.hasExplicitMarks) continue;
+				const segFrom = from + seg.start;
+				const segTo = from + seg.end;
+				for (let a = 0; a < activeAfterInsert.length; a += 1) {
+					const activeSpan = activeAfterInsert[a]!;
+					if (activeSpan.end <= segFrom || activeSpan.start >= segTo) continue;
+					const wanted = seg.marks.some(
+						(m) => m.markType === activeSpan.markType && markAttrsEqual(m.attrs, activeSpan.attrs)
+					);
+					if (!wanted) {
+						const remFrom = Math.max(segFrom, activeSpan.start);
+						const remTo = Math.min(segTo, activeSpan.end);
+						if (remFrom < remTo) {
+							const remOp = buildRemoveMarkOp(state, author, seq, remFrom, remTo, activeSpan.markType, activeSpan.attrs);
+							seq += 1;
+							state = applyRichTextOperation(state, remOp);
+							ops.push(remOp);
+						}
+					}
+				}
+				for (let m = 0; m < seg.marks.length; m += 1) {
+					const sliceMark = seg.marks[m]!;
+					const markOp = buildAddMarkOp(state, author, seq, segFrom, segTo, sliceMark.markType, sliceMark.attrs);
+					seq += 1;
+					state = applyRichTextOperation(state, markOp);
+					ops.push(markOp);
+				}
+			}
 		}
 	}
 
@@ -204,12 +333,30 @@ function diffPlainText(prevText: string, nextText: string): Readonly<{ from: num
 	};
 }
 
+/** Map a position from pre-replace coordinates to post-replace coordinates (`assoc`: -1 keeps left, +1 shifts right on insert at boundary). */
+function mapPositionThroughReplace(
+	pos: number,
+	diffFrom: number,
+	diffTo: number,
+	insertedLen: number,
+	assoc: -1 | 1
+): number {
+	const delta = insertedLen - (diffTo - diffFrom);
+	if (pos < diffFrom) return pos;
+	if (pos > diffTo) return pos + delta;
+	if (diffFrom === diffTo && pos === diffFrom) {
+		return assoc > 0 ? pos + insertedLen : pos;
+	}
+	return assoc > 0 ? diffFrom + insertedLen : diffFrom;
+}
+
 function sameMarkSpan(a: CompactedMarkSpan, b: CompactedMarkSpan): boolean {
 	return a.start === b.start && a.end === b.end && a.markType === b.markType && markAttrsEqual(a.attrs, b.attrs);
 }
 
 /**
- * Compute minimal remote ProseMirror/TipTap steps to transition an editor from `prevState` to `nextState`.
+ * Compute minimal remote ProseMirror/TipTap steps to transition an editor from `prevState` to `nextState`,
+ * mapping stale mark ranges accurately into post-replacement coordinates before removal.
  */
 export function richTextDeltaToProseMirrorSteps(
 	prevState: RichTextState,
@@ -243,32 +390,55 @@ export function richTextDeltaToProseMirrorSteps(
 
 	if (marksChanged) {
 		const nextLen = nextText.length;
-		// Remove stale marks that are not present identically in nextMarks (clamped to post-replace length).
+		// Map previous mark ranges through any text replacement so removals target their EXACT post-replace positions!
 		for (let i = 0; i < prevMarks.length; i += 1) {
 			const prevSpan = prevMarks[i]!;
-			const stillExact = nextMarks.some((candidate) => sameMarkSpan(prevSpan, candidate));
-			if (!stillExact) {
-				const from = Math.min(prevSpan.start, nextLen);
-				const to = Math.min(prevSpan.end, nextLen);
-				if (from < to) {
-					steps.push(
-						Object.freeze({
-							stepType: "removeMark" as const,
-							from: from + offset,
-							to: to + offset,
-							mark: Object.freeze({
-								type: prevSpan.markType,
-								...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
-							}),
-						})
-					);
-				}
+			const mappedStart =
+				textDiff === null
+					? prevSpan.start
+					: Math.max(
+							0,
+							Math.min(
+								mapPositionThroughReplace(prevSpan.start, textDiff.from, textDiff.to, textDiff.text.length, 1),
+								nextLen
+							)
+						);
+			const mappedEnd =
+				textDiff === null
+					? prevSpan.end
+					: Math.max(
+							mappedStart,
+							Math.min(
+								mapPositionThroughReplace(prevSpan.end, textDiff.from, textDiff.to, textDiff.text.length, -1),
+								nextLen
+							)
+						);
+			const mappedSpan: CompactedMarkSpan = {
+				start: mappedStart,
+				end: mappedEnd,
+				markType: prevSpan.markType,
+				...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
+			};
+			const stillExact = nextMarks.some((candidate) => sameMarkSpan(mappedSpan, candidate));
+			if (!stillExact && mappedStart < mappedEnd) {
+				steps.push(
+					Object.freeze({
+						stepType: "removeMark" as const,
+						from: mappedStart + offset,
+						to: mappedEnd + offset,
+						mark: Object.freeze({
+							type: prevSpan.markType,
+							...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
+						}),
+					})
+				);
 			}
 		}
-		// Add every mark span present in nextMarks not already identical.
+		// Add every mark span present in nextMarks not already matched verbatim after mapping.
 		for (let i = 0; i < nextMarks.length; i += 1) {
 			const nextSpan = nextMarks[i]!;
-			const alreadyExact = textDiff === null && prevMarks.some((candidate) => sameMarkSpan(nextSpan, candidate));
+			const alreadyExact =
+				textDiff === null && prevMarks.some((candidate) => sameMarkSpan(nextSpan, candidate));
 			if (!alreadyExact && nextSpan.start < nextSpan.end) {
 				steps.push(
 					Object.freeze({
@@ -294,18 +464,14 @@ export interface TipTapProseMirrorBindingConfig {
 	readonly initialState: RichTextState;
 	readonly initialSeq?: number;
 	readonly docOffset?: number;
-	/** Called when local editor transactions produce `v3-richtext.v1` operations to submit to the room. */
 	readonly emitOps: (ops: readonly RichTextEditOperation[]) => void;
-	/** Called when remote `v3-richtext.v1` state changes must be applied to the TipTap/ProseMirror editor. */
 	readonly applyRemoteSteps: (steps: readonly RemoteProseMirrorStep[], metaKey: typeof PROSEMIRROR_REMOTE_META_KEY) => void;
 }
 
 export interface TipTapProseMirrorBinding {
 	getState(): RichTextState;
 	getNextSeq(): number;
-	/** Feed a ProseMirror/TipTap transaction; transactions tagged with `PROSEMIRROR_REMOTE_META_KEY` are ignored cleanly. */
 	handleLocalTransaction(tr: ProseMirrorTransactionLike): readonly RichTextEditOperation[];
-	/** Apply a remote state update to the editor without echoing local ops back. */
 	applyRemoteState(nextState: RichTextState): readonly RemoteProseMirrorStep[];
 }
 

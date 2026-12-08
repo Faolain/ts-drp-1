@@ -125,6 +125,7 @@ function createEphemeralV4Pair(authorityRef: { current: EphemeralAuthorityContex
 
 	const makePort = (
 		senderPeer: string,
+		remotePeer: string,
 		ownListeners: Set<(ingress: EphemeralIngress) => void>,
 		peerListeners: Set<(ingress: EphemeralIngress) => void>
 	): EphemeralTransportPort & {
@@ -133,6 +134,9 @@ function createEphemeralV4Pair(authorityRef: { current: EphemeralAuthorityContex
 		isCurrentWriter(author: string): boolean;
 		onPeerDisconnect(listener: (peerId: string) => void): () => void;
 	} => ({
+		localPeerId: senderPeer,
+		authorizedPeers: () => [remotePeer],
+		isAuthorized: (sender: string) => sender === remotePeer,
 		authorForPeer: (peerId: string) => peerToAuthor.get(peerId),
 		currentAuthority: () => authorityRef.current,
 		isCurrentWriter: (author: string) => author === authorA || author === authorB,
@@ -145,19 +149,19 @@ function createEphemeralV4Pair(authorityRef: { current: EphemeralAuthorityContex
 		send: async (input: EphemeralTransportSendInput) => {
 			capturedWireFrames.push(input.bytes.slice());
 			for (const cb of peerListeners) {
-				cb({ bytes: input.bytes.slice(), deliveryClass: input.class, sender: senderPeer });
+				cb({ bytes: input.bytes.slice(), sender: senderPeer });
 			}
 			return true;
 		},
 	});
 
-	const chA = createEphemeralChannel(makePort("peer-a", listenersA, listenersB), {
+	const chA = createEphemeralChannel(makePort("peer-a", "peer-b", listenersA, listenersB), {
 		maxMessageBytes: 1200,
 		maxSequencedKeys: 16,
 		maxSequencedSenders: 16,
 		wireVersion: 4,
 	});
-	const chB = createEphemeralChannel(makePort("peer-b", listenersB, listenersA), {
+	const chB = createEphemeralChannel(makePort("peer-b", "peer-a", listenersB, listenersA), {
 		maxMessageBytes: 1200,
 		maxSequencedKeys: 16,
 		maxSequencedSenders: 16,
@@ -506,49 +510,54 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			expect(decodedLong.anchor).toBe(120);
 			expect(decodedLong.head).toBe(145);
 			expect(decodedLong.color).toBe("#10b981");
-			expect(new TextEncoder().encode(decodedLong.name).byteLength).toBeLessThanOrEqual(20);
+			expect(new TextEncoder().encode(decodedLong.name).byteLength).toBeLessThanOrEqual(16);
 
-			// 2. Publish Alice's selection [6, 19] ("collaborative") over real @ts-drp/ephemeral wireVersion: 4!
+			// 2. Concurrent receiver edit BEFORE sender's cursor arrives: Bob prepends ">>> " BEFORE receiving Alice's cursor [6, 19]!
+			// Because Alice transmits sender-side compact YATA anchor tags, Bob STILL resolves Alice's cursor to [10, 23] ("collaborative")!
+			const prefixOp = buildInsertOp(stateB, "b".repeat(64), 0, 0, ">>> ");
+			stateB = applyRichTextOperation(stateB, prefixOp);
+
 			const sent = await cursorsA.publishCursor(stateA, 6, 19);
 			expect(sent).toBe(true);
 			expect(capturedWireFrames).toHaveLength(1);
 			const wireFrameBytes = capturedWireFrames[0]!.byteLength;
-			// Strictly <= 73 B total wire frame on @ts-drp/ephemeral v4!
+			// Strictly <= 73 B total wire frame on @ts-drp/ephemeral v4 EVEN WITH sender-side YATA anchor tags!
 			expect(wireFrameBytes).toBeLessThanOrEqual(73);
 			expect(receivedOnB).toHaveLength(1);
 			expect(receivedOnB[0]!.name).toBe("Alice");
 			expect(receivedOnB[0]!.color).toBe("#3b82f6");
-			expect(receivedOnB[0]!.resolvedAnchor).toBe(6);
-			expect(receivedOnB[0]!.resolvedHead).toBe(19);
+			expect(receivedOnB[0]!.resolvedAnchor).toBe(10);
+			expect(receivedOnB[0]!.resolvedHead).toBe(23);
 
-			// 3. Relative-position tracking: Bob inserts ">>> " at offset 0 -> Alice's cursor shifts automatically by +4 to [10, 23]!
-			const prefixOp = buildInsertOp(stateB, "b".repeat(64), 0, 0, ">>> ");
-			stateB = applyRichTextOperation(stateB, prefixOp);
+			// 3. Subsequent local edits on Bob keep tracking Alice's cursor cleanly too (+2 -> [12, 25]).
+			stateB = applyRichTextOperation(stateB, buildInsertOp(stateB, "b".repeat(64), 10, 0, "!!"));
 			const mappedPeers = cursorsB.getPeerCursors(stateB);
 			const aliceCursor = mappedPeers.get("peer-a")!;
-			expect(aliceCursor.resolvedAnchor).toBe(10);
-			expect(aliceCursor.resolvedHead).toBe(23);
+			expect(aliceCursor.resolvedAnchor).toBe(12);
+			expect(aliceCursor.resolvedHead).toBe(25);
 
 			// 4. Relative cursor across hard epoch rollover (epoch 0 -> epoch 1): clamps deterministically!
-			const relCursor = captureRelativeCursor(stateB, 10, 23);
+			const relCursor = captureRelativeCursor(stateB, 12, 25);
 			stateB = compactRichTextEpoch(stateB);
 			expect(stateB.epoch).toBe(1);
 			const afterRollover = resolveRelativeCursor(stateB, relCursor);
-			expect(afterRollover).toEqual({ anchor: 10, head: 23 });
+			expect(afterRollover).toEqual({ anchor: 12, head: 25 });
 
-			// Publish collapsed cursor on epoch 1 -> even smaller frame!
+			// Publish collapsed cursor across real adjacent-authority rollover (epoch 0 -> 1 carries 32B previous contextTag),
+			// then steady-state epoch 1 after both peers share epoch 1.
 			authorityRef.current = {
 				...authorityRef.current,
 				epoch: 1,
 				anchorDigest: "33".repeat(32),
 			};
 			stateA = stateB;
-			await cursorsA.publishCursor(stateA, 10, 10);
-			const collapsedFrameBytes = capturedWireFrames[1]!.byteLength;
-			expect(collapsedFrameBytes).toBeLessThanOrEqual(73);
+			await cursorsA.publishCursor(stateA, 12, 12);
+			const rolloverFrameBytes = capturedWireFrames[1]!.byteLength;
+			// Adjacent-authority rollover adds 32B prevContextTag (+32B over steady-state ~52B = ~84B, still far smaller than v3's 137B+!).
+			expect(rolloverFrameBytes).toBeLessThanOrEqual(105);
 
 			console.info(
-				`[RICHTEXT-EPHEMERAL-V4] selectionFrameBytes=${wireFrameBytes}B collapsedFrameBytes=${collapsedFrameBytes}B (limit <=73B)`
+				`[RICHTEXT-EPHEMERAL-V4] steadySelectionFrameBytes=${wireFrameBytes}B (limit <=73B) rolloverCollapsedFrameBytes=${rolloverFrameBytes}B`
 			);
 		} finally {
 			cursorsA.close();
@@ -648,5 +657,132 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(insertP50).toBeLessThan(100);
 		expect(deleteP50).toBeLessThan(150);
 		expect(markP50).toBeLessThan(100);
+	});
+
+	it("regression suite for Codex Pass-1 P1/P2 findings (coalesce delete, canonical run partitioning, surrogate rebase, native PM steps/slices/mark mapping, CM6 disjoint selection, explicit mark expand, replaceRange cap, compactEpoch boundary)", () => {
+		const desc = createV3RichTextDescriptor();
+		const authorA = "a".repeat(64);
+		const authorB = "b".repeat(64);
+
+		// 1 & 2 (P1): Deleting across coalesced runs never skips runs AND 40k+40k append vs 20k delete converges byte-identically!
+		const s0 = createRichTextState();
+		const ins1 = buildInsertOp(s0, authorA, 0, 0, "a".repeat(40_000));
+		const s1 = applyRichTextOperation(s0, ins1);
+		const ins2 = buildInsertOp(s1, authorA, 40_000, 40_000, "b".repeat(40_000));
+		const delFirst20k = buildDeleteOp(s1, authorB, 0, 0, 20_000);
+		// Order A: append first, then delete first 20k.
+		const orderA = applyRichTextOperation(applyRichTextOperation(s1, ins2), delFirst20k);
+		// Order B: delete first 20k, then append.
+		const orderB = applyRichTextOperation(applyRichTextOperation(s1, delFirst20k), ins2);
+		expect(getRichTextVisibleLength(orderA)).toBe(60_000);
+		expect(getRichTextVisibleLength(orderB)).toBe(60_000);
+		expect(Buffer.from(desc.canonicalStateBytes(orderA)).equals(Buffer.from(desc.canonicalStateBytes(orderB)))).toBe(true);
+		// Deleting a contiguous 60k range across previously split/coalesced deleted runs removes ALL 60k chars!
+		const delAll60k = buildDeleteOp(orderA, authorB, 1, 0, 60_000);
+		const emptied = applyRichTextOperation(orderA, delAll60k);
+		expect(getRichTextVisibleLength(emptied)).toBe(0);
+
+		// 3 (P1): Surrogate-pair-safe displaced rebase ("ab" -> "😀" compacted -> offline insert at offset 1 aligns cleanly!)
+		const ep0 = createRichTextState("ab");
+		const offlineAt1 = buildInsertOp(ep0, authorB, 0, 1, "X");
+		const ep1 = compactRichTextEpoch(applyRichTextOperation(ep0, buildReplaceRangeOp(ep0, authorA, 0, 0, 2, "😀")));
+		const afterRebase = applyRichTextOperation(ep1, offlineAt1);
+		// Must align to valid codepoint boundary and serialize canonically with zero unpaired surrogates!
+		expect(getRichTextVisibleText(afterRebase)).toBe("X😀");
+		expect(desc.restoreState(desc.canonicalStateBytes(afterRebase))).toEqual(afterRebase);
+
+		// 4, 6, 7 (P1 + P2): Native ProseMirror AddMarkStep/RemoveMarkStep (via toJSON()), formatted slices, and mapped mark removals!
+		const pmStart = createRichTextState("hello");
+		const emittedOps: RichTextEditOperation[] = [];
+		const pm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: pmStart,
+			emitOps: (ops) => emittedOps.push(...ops),
+			applyRemoteSteps: () => undefined,
+		});
+		// Native-shaped AddMarkStep (no .stepType property, only toJSON().stepType) + formatted ReplaceStep slice!
+		pm.handleLocalTransaction({
+			steps: [
+				{
+					from: 0,
+					to: 5,
+					mark: { type: { name: "bold" } },
+					toJSON: () => ({ stepType: "addMark" }),
+				},
+				{
+					from: 5,
+					to: 5,
+					slice: {
+						content: {
+							forEach: (fn) => {
+								fn({ isText: true, text: " world", marks: [{ type: { name: "italic" } }] }, 0, 0);
+							},
+						},
+					},
+					toJSON: () => ({ stepType: "replace" }),
+				},
+			],
+		});
+		expect(getRichTextVisibleText(pm.getState())).toBe("hello world");
+		expect(resolveRichTextMarks(pm.getState())).toEqual([
+			{ start: 0, end: 5, markType: "bold" },
+			{ start: 5, end: 11, markType: "italic" },
+		]);
+
+		// Remote update prepends ">>>>" AND removes bold on "hello" (now at [4, 9)!): emitted removeMark MUST target [4, 9), not [0, 5)!
+		let remoteNext = applyRichTextOperation(pm.getState(), buildInsertOp(pm.getState(), authorB, 0, 0, ">>>>"));
+		remoteNext = applyRichTextOperation(remoteNext, buildRemoveMarkOp(remoteNext, authorB, 1, 4, 9, "bold"));
+		const remoteSteps = pm.applyRemoteState(remoteNext);
+		const boldRemovals = remoteSteps.filter((s) => s.stepType === "removeMark" && s.mark.type === "bold");
+		expect(boldRemovals).toEqual([{ stepType: "removeMark", from: 4, to: 9, mark: { type: "bold" } }]);
+
+		// 9 (P2): CodeMirror 6 selection preserved across disjoint remote edits ("abcdef" -> "XabcdefY", selection [2, 4) -> [3, 5)!)
+		const cmInit = createRichTextState("abcdef");
+		let cmSel: CodeMirrorSelectionRange = { anchor: 2, head: 4 }; // "cd"
+		const cm = createCodeMirror6Binding({
+			author: authorA,
+			initialState: cmInit,
+			emitOps: () => undefined,
+			getSelection: () => cmSel,
+			dispatchRemote: (_changes, mappedSelection) => {
+				if (mappedSelection !== undefined) cmSel = mappedSelection;
+			},
+		});
+		let cmRemote = applyRichTextOperation(cmInit, buildInsertOp(cmInit, authorB, 0, 0, "X"));
+		cmRemote = applyRichTextOperation(cmRemote, buildInsertOp(cmRemote, authorB, 1, 7, "Y"));
+		cm.applyRemoteState(cmRemote);
+		expect(getRichTextVisibleText(cm.getState())).toBe("XabcdefY");
+		expect(cmSel).toEqual({ anchor: 3, head: 5 });
+
+		// 10 (P2): Explicit expand: "none" on bold survives hard epoch compaction!
+		let expState = createRichTextState("bold");
+		expState = applyRichTextOperation(expState, buildAddMarkOp(expState, authorA, 0, 0, 4, "bold", undefined, "none"));
+		const expCompacted = compactRichTextEpoch(expState);
+		expect(expCompacted.base.marks).toEqual([{ start: 0, end: 4, markType: "bold", expand: "none" }]);
+		const afterAppend = applyRichTextOperation(expCompacted, buildInsertOp(expCompacted, authorA, 1, 4, "!"));
+		expect(resolveRichTextMarks(afterAppend)).toEqual([{ start: 0, end: 4, markType: "bold", expand: "none" }]);
+
+		// 11 (P2): replaceRange at maxTextLength checks post-deletion length (does not spuriously fail when replacing 1 char with 1 char!)
+		const maxed = createRichTextState("z".repeat(1_048_576));
+		const repAtMax = buildReplaceRangeOp(maxed, authorA, 0, 0, 1, "A");
+		const afterRepMax = applyRichTextOperation(maxed, repAtMax);
+		expect(getRichTextVisibleLength(afterRepMax)).toBe(1_048_576);
+		expect(getRichTextVisibleText(afterRepMax).startsWith("Az")).toBe(true);
+
+		// 12 (P2): projectAcceptedOperations rejects compactEpoch as an ordinary active-epoch operation.
+		expect(() =>
+			desc.projectAcceptedOperations({
+				epoch: 0,
+				operations: [
+					{
+						vertexDigest: "9".repeat(64),
+						author: authorA,
+						epoch: 0,
+						operationIndex: 0,
+						operation: { action: "compactEpoch" },
+					},
+				],
+			})
+		).toThrow(TypeError);
 	});
 });

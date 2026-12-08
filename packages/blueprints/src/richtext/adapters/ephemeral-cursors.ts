@@ -9,12 +9,22 @@ import {
 export const RICHTEXT_CURSOR_EPHEMERAL_KEY = "c" as const;
 
 /** Maximum UTF-8 bytes encoded for a compact binary cursor display name so total v4 wire frames stay <= 73 B. */
-export const RICHTEXT_CURSOR_MAX_NAME_BYTES = 20 as const;
+export const RICHTEXT_CURSOR_MAX_NAME_BYTES = 16 as const;
 
 const CURSOR_WIRE_VERSION_MASK = 0x0f;
 const CURSOR_WIRE_VERSION = 0x01;
 const FLAG_HAS_SELECTION = 0x10;
 const FLAG_HAS_NAME = 0x20;
+const FLAG_HAS_ANCHORS = 0x40;
+
+/** Compact wire tag identifying a YATA character on the sender's state (`kind`: 0=docStart, 1=baseChar, 2=activeChar). */
+export interface CompactCursorAnchorTag {
+	readonly kind: "start" | "base" | "item";
+	/** 32-bit FNV-1a author tag (only when `kind === "item"`). */
+	readonly authorHash32?: number;
+	/** Character sequence number (when `kind === "base"` or `"item"`). */
+	readonly seq?: number;
+}
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -26,8 +36,12 @@ export interface RichTextCursorPresence {
 	readonly head: number;
 	/** Hex RGB string `#rrggbb`. */
 	readonly color: string;
-	/** Optional short display name (encoded up to 20 UTF-8 bytes). */
+	/** Optional short display name (encoded up to 16 UTF-8 bytes). */
 	readonly name: string;
+	/** Optional sender-side compact YATA anchor tag for `anchor` (survives concurrent receiver inserts before cursor!). */
+	readonly anchorTag?: CompactCursorAnchorTag;
+	/** Optional sender-side compact YATA anchor tag for `head`. */
+	readonly headTag?: CompactCursorAnchorTag;
 }
 
 /** Relative cursor anchored to YATA character IDs with deterministic epoch-rollover fallback offsets. */
@@ -55,6 +69,15 @@ export interface RichTextEphemeralChannelLike {
 			sequence?: number;
 		}>) => void
 	): () => void;
+}
+
+function fnv1a32(text: string): number {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i += 1) {
+		hash ^= text.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash;
 }
 
 function varUintLen(value: number): number {
@@ -98,6 +121,56 @@ function readVarUint(buf: Uint8Array, offset: number): Readonly<{ value: number;
 	throw new TypeError("cursor varuint exceeds maximum length");
 }
 
+function anchorTagByteLength(tag: CompactCursorAnchorTag): number {
+	if (tag.kind === "start") return 1;
+	if (tag.kind === "base") return 1 + varUintLen(tag.seq ?? 0);
+	return 1 + 4 + varUintLen(tag.seq ?? 0);
+}
+
+function writeAnchorTag(buf: Uint8Array, offset: number, tag: CompactCursorAnchorTag): number {
+	let pos = offset;
+	if (tag.kind === "start") {
+		buf[pos++] = 0;
+		return pos;
+	}
+	if (tag.kind === "base") {
+		buf[pos++] = 1;
+		return writeVarUint(buf, pos, tag.seq ?? 0);
+	}
+	buf[pos++] = 2;
+	const h = (tag.authorHash32 ?? 0) >>> 0;
+	buf[pos++] = (h >>> 24) & 0xff;
+	buf[pos++] = (h >>> 16) & 0xff;
+	buf[pos++] = (h >>> 8) & 0xff;
+	buf[pos++] = h & 0xff;
+	return writeVarUint(buf, pos, tag.seq ?? 0);
+}
+
+function readAnchorTag(buf: Uint8Array, offset: number): Readonly<{ tag: CompactCursorAnchorTag; nextOffset: number }> {
+	if (offset >= buf.byteLength) throw new TypeError("truncated cursor anchor tag");
+	const kindByte = buf[offset]!;
+	let pos = offset + 1;
+	if (kindByte === 0) {
+		return { tag: Object.freeze({ kind: "start" as const }), nextOffset: pos };
+	}
+	if (kindByte === 1) {
+		const seqRes = readVarUint(buf, pos);
+		return { tag: Object.freeze({ kind: "base" as const, seq: seqRes.value }), nextOffset: seqRes.nextOffset };
+	}
+	if (kindByte === 2) {
+		if (pos + 4 > buf.byteLength) throw new TypeError("truncated cursor authorHash32");
+		const authorHash32 =
+			(((buf[pos]! << 24) | (buf[pos + 1]! << 16) | (buf[pos + 2]! << 8) | buf[pos + 3]!) >>> 0);
+		pos += 4;
+		const seqRes = readVarUint(buf, pos);
+		return {
+			tag: Object.freeze({ kind: "item" as const, authorHash32, seq: seqRes.value }),
+			nextOffset: seqRes.nextOffset,
+		};
+	}
+	throw new TypeError("invalid cursor anchor tag kind");
+}
+
 function parseHexRgb(color: string): readonly [number, number, number] {
 	if (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/u.test(color)) {
 		throw new TypeError("cursor color must be #rrggbb");
@@ -118,15 +191,52 @@ function encodeBoundedUtf8Name(name: string, maxBytes: number): Uint8Array {
 	const raw = textEncoder.encode(name);
 	if (raw.byteLength <= maxBytes) return raw;
 	let cut = maxBytes;
-	// Walk back past UTF-8 continuation bytes (10xxxxxx).
 	while (cut > 0 && (raw[cut]! & 0xc0) === 0x80) {
 		cut -= 1;
 	}
 	return raw.subarray(0, cut);
 }
 
+/** Build a compact sender-side anchor tag for visible offset `offset` on `state`. */
+export function buildCompactCursorAnchorTag(state: RichTextState, offset: number): CompactCursorAnchorTag {
+	const visLen = getRichTextVisibleLength(state);
+	const clamped = Math.max(0, Math.min(offset, visLen));
+	if (clamped === 0) return Object.freeze({ kind: "start" as const });
+	const itemId = getItemIdAtVisibleOffset(state, clamped - 1);
+	if (itemId === null) return Object.freeze({ kind: "start" as const });
+	if (itemId[0] === "") {
+		return Object.freeze({ kind: "base" as const, seq: itemId[1] });
+	}
+	return Object.freeze({ kind: "item" as const, authorHash32: fnv1a32(itemId[0]), seq: itemId[1] });
+}
+
+/** Resolve a sender-side `CompactCursorAnchorTag` against a receiver's `RichTextState`. */
+export function resolveCompactAnchorTagToPeritextAnchor(
+	state: RichTextState,
+	tag: CompactCursorAnchorTag
+): PeritextAnchor | null {
+	if (tag.kind === "start") {
+		return Object.freeze({ side: "start" as const, itemId: null });
+	}
+	const seq = tag.seq ?? 0;
+	if (tag.kind === "base") {
+		if (seq >= state.base.text.length) return null;
+		return Object.freeze({ side: "after" as const, itemId: Object.freeze(["", seq] as const) });
+	}
+	const targetHash = tag.authorHash32 ?? 0;
+	// Match against active runs in `state` by 32-bit FNV-1a author hash and seq range.
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (run.id[0] === "") continue;
+		if (seq >= run.id[1] && seq < run.id[1] + run.len && fnv1a32(run.id[0]) === targetHash) {
+			return Object.freeze({ side: "after" as const, itemId: Object.freeze([run.id[0], seq] as const) });
+		}
+	}
+	return null;
+}
+
 /**
- * Encode a compact binary cursor/selection payload (typically 10-25 B, keeping full `@ts-drp/ephemeral` `wireVersion: 4` frames <= 73 B!).
+ * Encode a compact binary cursor/selection payload (typically 10-28 B, keeping full `@ts-drp/ephemeral` `wireVersion: 4` frames <= 73 B!).
  */
 export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uint8Array {
 	if (!Number.isSafeInteger(cursor.epoch) || cursor.epoch < 0) throw new TypeError("invalid cursor epoch");
@@ -134,12 +244,16 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	if (!Number.isSafeInteger(cursor.head) || cursor.head < 0) throw new TypeError("invalid cursor head");
 	const [r, g, b] = parseHexRgb(cursor.color);
 	const hasSelection = cursor.head !== cursor.anchor;
-	const nameBytes = cursor.name.length > 0 ? encodeBoundedUtf8Name(cursor.name, RICHTEXT_CURSOR_MAX_NAME_BYTES) : new Uint8Array(0);
+	const nameBytes =
+		cursor.name.length > 0 ? encodeBoundedUtf8Name(cursor.name, RICHTEXT_CURSOR_MAX_NAME_BYTES) : new Uint8Array(0);
 	const hasName = nameBytes.byteLength > 0;
+	const hasAnchors = cursor.anchorTag !== undefined;
+	const headTag = cursor.headTag ?? cursor.anchorTag;
 
 	let flags = CURSOR_WIRE_VERSION;
 	if (hasSelection) flags |= FLAG_HAS_SELECTION;
 	if (hasName) flags |= FLAG_HAS_NAME;
+	if (hasAnchors) flags |= FLAG_HAS_ANCHORS;
 
 	const totalLen =
 		1 +
@@ -147,7 +261,8 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 		varUintLen(cursor.anchor) +
 		(hasSelection ? varUintLen(cursor.head) : 0) +
 		3 +
-		(hasName ? 1 + nameBytes.byteLength : 0);
+		(hasName ? 1 + nameBytes.byteLength : 0) +
+		(hasAnchors ? anchorTagByteLength(cursor.anchorTag!) + (hasSelection ? anchorTagByteLength(headTag!) : 0) : 0);
 
 	const out = new Uint8Array(totalLen);
 	let pos = 0;
@@ -163,6 +278,13 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	if (hasName) {
 		out[pos++] = nameBytes.byteLength;
 		out.set(nameBytes, pos);
+		pos += nameBytes.byteLength;
+	}
+	if (hasAnchors) {
+		pos = writeAnchorTag(out, pos, cursor.anchorTag!);
+		if (hasSelection) {
+			pos = writeAnchorTag(out, pos, headTag!);
+		}
 	}
 	return out;
 }
@@ -178,6 +300,7 @@ export function decodeRichTextCursorPayload(bytes: Uint8Array): RichTextCursorPr
 	}
 	const hasSelection = (flags & FLAG_HAS_SELECTION) !== 0;
 	const hasName = (flags & FLAG_HAS_NAME) !== 0;
+	const hasAnchors = (flags & FLAG_HAS_ANCHORS) !== 0;
 
 	let pos = 1;
 	const epochRes = readVarUint(bytes, pos);
@@ -198,11 +321,29 @@ export function decodeRichTextCursorPayload(bytes: Uint8Array): RichTextCursorPr
 	if (hasName) {
 		if (pos >= bytes.byteLength) throw new TypeError("truncated cursor name length");
 		const nameLen = bytes[pos++]!;
-		if (nameLen > RICHTEXT_CURSOR_MAX_NAME_BYTES || pos + nameLen !== bytes.byteLength) {
+		if (nameLen > RICHTEXT_CURSOR_MAX_NAME_BYTES || pos + nameLen > bytes.byteLength) {
 			throw new TypeError("invalid cursor name bounds");
 		}
 		name = textDecoder.decode(bytes.subarray(pos, pos + nameLen));
-	} else if (pos !== bytes.byteLength) {
+		pos += nameLen;
+	}
+
+	let anchorTag: CompactCursorAnchorTag | undefined;
+	let headTag: CompactCursorAnchorTag | undefined;
+	if (hasAnchors) {
+		const aRes = readAnchorTag(bytes, pos);
+		anchorTag = aRes.tag;
+		pos = aRes.nextOffset;
+		if (hasSelection) {
+			const hRes = readAnchorTag(bytes, pos);
+			headTag = hRes.tag;
+			pos = hRes.nextOffset;
+		} else {
+			headTag = anchorTag;
+		}
+	}
+
+	if (pos !== bytes.byteLength) {
 		throw new TypeError("trailing bytes in cursor payload");
 	}
 
@@ -212,6 +353,8 @@ export function decodeRichTextCursorPayload(bytes: Uint8Array): RichTextCursorPr
 		head,
 		color,
 		name,
+		...(anchorTag !== undefined ? { anchorTag } : {}),
+		...(headTag !== undefined ? { headTag } : {}),
 	});
 }
 
@@ -268,24 +411,48 @@ export function resolveRelativeCursor(
 
 export interface RemotePeerCursor extends RichTextCursorPresence {
 	readonly sender: string;
-	/** Resolved visible cursor offsets mapped onto the local document state (even across edits / epoch cuts). */
 	readonly resolvedAnchor: number;
 	readonly resolvedHead: number;
 }
 
 export interface RichTextEphemeralCursorSync {
-	/** Broadcast the local cursor/selection over `@ts-drp/ephemeral` `wireVersion: 4` (unreliable-sequenced). */
 	publishCursor(state: RichTextState, anchor: number, head: number): Promise<boolean>;
-	/** Re-project all tracked peer cursors onto a new `RichTextState` (e.g. after remote edits or epoch rollover). */
 	getPeerCursors(state: RichTextState): ReadonlyMap<string, RemotePeerCursor>;
-	/** Remove a disconnected peer's cursor. */
 	removePeer(sender: string): void;
-	/** Unsubscribe from the underlying ephemeral channel. */
 	close(): void;
+}
+
+function resolveIncomingPresence(
+	state: RichTextState,
+	presence: RichTextCursorPresence
+): Readonly<{ anchor: number; head: number }> {
+	const visLen = getRichTextVisibleLength(state);
+	if (presence.epoch !== state.epoch) {
+		return Object.freeze({
+			anchor: Math.max(0, Math.min(presence.anchor, visLen)),
+			head: Math.max(0, Math.min(presence.head, visLen)),
+		});
+	}
+	const anchorItem =
+		presence.anchorTag !== undefined ? resolveCompactAnchorTagToPeritextAnchor(state, presence.anchorTag) : null;
+	const headTag = presence.headTag ?? presence.anchorTag;
+	const headItem = headTag !== undefined ? resolveCompactAnchorTagToPeritextAnchor(state, headTag) : null;
+	return Object.freeze({
+		anchor:
+			anchorItem !== null
+				? Math.max(0, Math.min(resolveAnchorToVisibleOffset(state, anchorItem), visLen))
+				: Math.max(0, Math.min(presence.anchor, visLen)),
+		head:
+			headItem !== null
+				? Math.max(0, Math.min(resolveAnchorToVisibleOffset(state, headItem), visLen))
+				: Math.max(0, Math.min(presence.head, visLen)),
+	});
 }
 
 /**
  * Create a live cursor/selection sync binding over `@ts-drp/ephemeral` `wireVersion: 4`.
+ * Encodes sender-side compact YATA anchor tags so remote cursors resolve against the exact sender character
+ * even when the receiver has already inserted text before the sender's selection!
  */
 export function createRichTextEphemeralCursorSync(
 	channel: RichTextEphemeralChannelLike,
@@ -298,10 +465,7 @@ export function createRichTextEphemeralCursorSync(
 	}>
 ): RichTextEphemeralCursorSync {
 	const key = options.key ?? RICHTEXT_CURSOR_EPHEMERAL_KEY;
-	const peerCursors = new Map<
-		string,
-		{ readonly presence: RichTextCursorPresence; readonly relative: RichTextRelativeCursor }
-	>();
+	const peerCursors = new Map<string, RichTextCursorPresence>();
 
 	const unsubscribe = channel.subscribe((frame) => {
 		if (frame.key !== key) return;
@@ -311,18 +475,9 @@ export function createRichTextEphemeralCursorSync(
 		} catch {
 			return;
 		}
+		peerCursors.set(frame.sender, decoded);
 		const currentState = options.getState();
-		const relative = captureRelativeCursor(currentState, decoded.anchor, decoded.head);
-		// If the remote peer's cursor is from an earlier epoch, preserve its epoch tag for rollover clamping.
-		const storedRelative: RichTextRelativeCursor =
-			decoded.epoch === currentState.epoch
-				? relative
-				: Object.freeze({
-						...relative,
-						epoch: decoded.epoch,
-					});
-		peerCursors.set(frame.sender, { presence: decoded, relative: storedRelative });
-		const resolved = resolveRelativeCursor(currentState, storedRelative);
+		const resolved = resolveIncomingPresence(currentState, decoded);
 		options.onRemoteCursor?.(
 			Object.freeze({
 				...decoded,
@@ -336,12 +491,16 @@ export function createRichTextEphemeralCursorSync(
 	return {
 		async publishCursor(state: RichTextState, anchor: number, head: number): Promise<boolean> {
 			const visLen = getRichTextVisibleLength(state);
+			const clampedAnchor = Math.max(0, Math.min(anchor, visLen));
+			const clampedHead = Math.max(0, Math.min(head, visLen));
 			const payload = encodeRichTextCursorPayload({
 				epoch: state.epoch,
-				anchor: Math.max(0, Math.min(anchor, visLen)),
-				head: Math.max(0, Math.min(head, visLen)),
+				anchor: clampedAnchor,
+				head: clampedHead,
 				color: options.color,
 				name: options.name,
+				anchorTag: buildCompactCursorAnchorTag(state, clampedAnchor),
+				headTag: buildCompactCursorAnchorTag(state, clampedHead),
 			});
 			return channel.publish({
 				class: "unreliable-sequenced",
@@ -351,12 +510,12 @@ export function createRichTextEphemeralCursorSync(
 		},
 		getPeerCursors(state: RichTextState): ReadonlyMap<string, RemotePeerCursor> {
 			const result = new Map<string, RemotePeerCursor>();
-			for (const [sender, entry] of peerCursors.entries()) {
-				const resolved = resolveRelativeCursor(state, entry.relative);
+			for (const [sender, presence] of peerCursors.entries()) {
+				const resolved = resolveIncomingPresence(state, presence);
 				result.set(
 					sender,
 					Object.freeze({
-						...entry.presence,
+						...presence,
 						sender,
 						resolvedAnchor: resolved.anchor,
 						resolvedHead: resolved.head,

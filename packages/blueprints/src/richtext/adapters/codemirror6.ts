@@ -6,6 +6,7 @@ import {
 	buildReplaceRangeOp,
 	getRichTextVisibleText,
 } from "../yata-peritext.js";
+import { captureRelativeCursor, resolveRelativeCursor } from "./ephemeral-cursors.js";
 
 /** Annotation identifier tagging remote CodeMirror 6 transactions (prevents feedback loops). */
 export const CODEMIRROR_REMOTE_ANNOTATION = "ts-drp-richtext-remote" as const;
@@ -98,7 +99,8 @@ export function mapOffsetAcrossChange(offset: number, from: number, to: number, 
 }
 
 /**
- * Compute minimal CodeMirror 6 `ChangeSpec[]` and mapped selection for transitioning `prevState -> nextState`.
+ * Compute minimal CodeMirror 6 `ChangeSpec[]` and exact YATA-anchored mapped selection for transitioning `prevState -> nextState`.
+ * Using YATA relative anchors preserves selections cleanly even across disjoint remote edits (e.g., `abcdef` -> `XabcdefY`).
  */
 export function richTextDeltaToCodeMirrorChanges(
 	prevState: RichTextState,
@@ -132,13 +134,20 @@ export function richTextDeltaToCodeMirrorChanges(
 	const insert = nextText.slice(prefix, nextLen - suffix);
 	const spec: CodeMirrorChangeSpec = Object.freeze({ from, to, insert });
 
-	const mappedSelection: CodeMirrorSelectionRange | undefined =
-		selection === undefined
-			? undefined
-			: Object.freeze({
-					anchor: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen)),
-					head: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen)),
-				});
+	let mappedSelection: CodeMirrorSelectionRange | undefined;
+	if (selection !== undefined) {
+		if (prevState.epoch === nextState.epoch) {
+			// Same epoch: exact YATA relative-position resolution preserves selection across disjoint edits!
+			const rel = captureRelativeCursor(prevState, selection.anchor, selection.head);
+			mappedSelection = resolveRelativeCursor(nextState, rel);
+		} else {
+			// Cross-epoch rollover: fallback to change-offset mapping clamped to new document bounds.
+			mappedSelection = Object.freeze({
+				anchor: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen)),
+				head: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen)),
+			});
+		}
+	}
 
 	return Object.freeze({
 		changes: Object.freeze([spec]),

@@ -214,16 +214,23 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const rawMarks = captureDenseArray(baseRec.marks);
 	const marks: CompactedMarkSpan[] = new Array(rawMarks.length);
 	for (let i = 0; i < rawMarks.length; i += 1) {
-		const mRec = captureRecord(rawMarks[i], ["start", "end", "markType"], ["attrs"]);
+		const mRec = captureRecord(rawMarks[i], ["start", "end", "markType"], ["attrs", "expand"]);
 		const start = captureInt(mRec.start, 0, baseText.length);
 		const end = captureInt(mRec.end, 0, baseText.length);
 		if (start >= end) throw new TypeError("invalid compacted mark span bounds");
 		const markType = captureMarkType(mRec.markType);
 		const attrs = captureAttrs(markType, mRec.attrs);
-		marks[i] =
-			attrs === undefined
-				? Object.freeze({ start, end, markType })
-				: Object.freeze({ start, end, markType, attrs });
+		const expand = mRec.expand;
+		if (expand !== undefined && (typeof expand !== "string" || !EXPAND_SET.has(expand))) {
+			throw new TypeError("invalid compacted mark expand policy");
+		}
+		marks[i] = Object.freeze({
+			start,
+			end,
+			markType,
+			...(attrs !== undefined ? { attrs } : {}),
+			...(expand !== undefined ? { expand: expand as PeritextExpandPolicy } : {}),
+		});
 	}
 	const base: RichTextBaseSnapshot = Object.freeze({
 		epoch: baseEpoch,
@@ -617,6 +624,9 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 				throw new TypeError("invalid authenticated rich-text operation identity");
 			}
 			const operation = captureRichTextOperation(row.operation);
+			if (operation.action === "compactEpoch") {
+				throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch operations");
+			}
 			const key = `${row.vertexDigest}:${row.operationIndex}`;
 			const bytes = encodeCanonical({ author: row.author, operation }, RETRY_LIMITS);
 			const prior = seen.get(key);
