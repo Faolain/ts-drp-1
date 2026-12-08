@@ -409,8 +409,7 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 		bfinal = readBits(1);
 		const btype = readBits(2);
 		if (btype === 0) {
-			// Stored uncompressed block: discard padding bits (must be zero for canonical safety).
-			if (bitBuf !== 0) throw new TypeError("non-zero padding bits before stored deflate block");
+			// RFC 1951 §3.2.4: skip any remaining bits in current partially-processed byte before stored block.
 			bitBuf = 0;
 			bitCount = 0;
 			if (bytePos + 4 > input.byteLength) throw new TypeError("truncated stored deflate block header");
@@ -491,7 +490,8 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 			throw new TypeError("reserved RFC 1951 deflate block type 3");
 		}
 	}
-	if (bitBuf !== 0 || bytePos !== input.byteLength) {
+	// RFC 1951 permits ignored alignment padding bits in the final byte; only extra trailing bytes are invalid.
+	if (bytePos !== input.byteLength) {
 		throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
 	}
 	return out.slice(0, outPos);
@@ -1508,7 +1508,9 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	}
 
 	const anchorDictLen = r.readVaruint();
-	if (anchorDictLen > recordCount) throw new TypeError("columnar archive anchorDict exceeds recordCount");
+	if (anchorDictLen > recordCount || anchorDictLen > Math.floor(r.remaining / 32)) {
+		throw new TypeError("columnar archive anchorDict exceeds bounds");
+	}
 	const anchorDict = new Array<string>(anchorDictLen);
 	const encAnchorDict = new Array<Uint8Array>(anchorDictLen);
 	for (let i = 0; i < anchorDictLen; i++) {
@@ -1519,7 +1521,9 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	}
 
 	const authorDictLen = r.readVaruint();
-	if (authorDictLen > recordCount) throw new TypeError("columnar archive authorDict exceeds recordCount");
+	if (authorDictLen > recordCount || authorDictLen > Math.floor(r.remaining / 2)) {
+		throw new TypeError("columnar archive authorDict exceeds bounds");
+	}
 	const authorDict = new Array<string>(authorDictLen);
 	const encAuthorDict = new Array<Uint8Array>(authorDictLen);
 	for (let i = 0; i < authorDictLen; i++) {
@@ -1546,6 +1550,9 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	}
 
 	const extDepDictLen = r.readVaruint();
+	if (extDepDictLen > Math.floor(r.remaining / 32)) {
+		throw new TypeError("columnar archive extDepDict exceeds remaining body bytes");
+	}
 	const extDepDict = new Array<string>(extDepDictLen);
 	for (let i = 0; i < extDepDictLen; i++) {
 		extDepDict[i] = bytes32ToHex(r.readBytes(32), 0);
@@ -1798,7 +1805,8 @@ export function decodeColumnarArchiveSegmentChunks(input: Readonly<{
 	const fullRecords = new Array<ArchiveColumnarFullRecord>(contentRecords.length);
 	for (let i = 0; i < contentRecords.length; i++) {
 		const rec = contentRecords[i]!;
-		const sig = input.signatureChunk.slice(i * 64, (i + 1) * 64);
+		// Explicitly copy into an owned plain Uint8Array (Node Buffer.slice() shares underlying memory).
+		const sig = copyIsolated(input.signatureChunk.subarray(i * 64, (i + 1) * 64));
 		fullRecords[i] = Object.freeze({
 			ordinal: rec.ordinal,
 			vertexDigest: rec.vertexDigest,

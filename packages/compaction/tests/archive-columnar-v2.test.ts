@@ -1304,5 +1304,55 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			});
 			expect(restored.length).toBe(seg.recordCount);
 		}
+
+		// 6. Round-4 Codex hardening:
+		// 6a: RFC 1951 unused padding bits in the final byte accepted consistently by BOTH native and pure inflaters!
+		// Empty fixed-Huffman stream is BFINAL=1, BTYPE=01, EOB(256)=0000000 (10 bits -> 2 bytes, top 6 bits unused).
+		const streamWithNonZeroPadding = Uint8Array.of(0x03, 0xfc); // top 6 padding bits set to 1
+		expect(decompressDeflateRawBounded(streamWithNonZeroPadding, 16)).toEqual(new Uint8Array(0));
+		expect(inflateRawBoundedPure(streamWithNonZeroPadding, 16)).toEqual(new Uint8Array(0));
+
+		// 6b: Node Buffer input to decodeColumnarArchiveSegmentChunks returns isolated owned Uint8Array signatures!
+		const bufSig = Buffer.from(maxSeqSeg.chunks[1]!.bytes);
+		const decodedFromBuffer = decodeColumnarArchiveSegmentChunks({
+			contentChunk: maxSeqSeg.chunks[0]!.bytes,
+			signatureChunk: bufSig,
+			objectId,
+			epoch: 1,
+			startOrdinal: 0,
+			recordCount: 1,
+			maxDecompressedBytes: limits.maxSegmentBytes,
+		});
+		const expectedSigCopy = maxSeqSeg.chunks[1]!.bytes.slice();
+		bufSig.fill(0x00);
+		expect(compareBytes(decodedFromBuffer.records[0]!.detachedSignature, expectedSigCopy)).toBe(0);
+
+		// 6c: Exact columnar packing fits compressed epoch into maxSegments: 1 even when raw v1 preimages exceed maxSegmentBytes!
+		const fxCompact = makeEpochFixture({ objectId, epoch: 3, count: 10 });
+		const rawPreimagesBytes = fxCompact.sources.reduce((s, r) => s + r.exactCanonicalPreimageBytes.byteLength, 0);
+		// Pick a tight maxSegmentBytes smaller than rawPreimagesBytes + 640 so naive raw estimator would split to 2+ segments,
+		// while actual compressed columnar v2 fits comfortably in 1 segment!
+		const compactLimits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: Math.max(2048, Math.floor(rawPreimagesBytes * 0.7)),
+			maxRecordsPerSegment: 10,
+			chunkBytes: Math.max(2048, Math.floor(rawPreimagesBytes * 0.7)),
+			maxChunks: 4,
+			maxSegments: 1,
+		});
+		const singleSegV2 = await produceClosedEpochArchive({
+			close: fxCompact.close,
+			sourceRecords: fxCompact.sources,
+			limits: compactLimits,
+			schemaVersion: 2,
+		});
+		expect(singleSegV2.segments).toHaveLength(1);
+		expect(
+			readArchiveSegment({
+				exactCanonicalDescriptorBytes: singleSegV2.segments[0]!.exactCanonicalDescriptorBytes,
+				expectedSegmentDigest: singleSegV2.segments[0]!.segmentDigest,
+				chunks: new Map(singleSegV2.segments[0]!.chunks.map((c) => [c.digest, c.bytes])),
+				limits: compactLimits,
+			})
+		).toHaveLength(10);
 	});
 });

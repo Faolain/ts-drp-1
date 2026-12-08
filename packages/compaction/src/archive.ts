@@ -879,30 +879,58 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		}
 		flush();
 	} else {
-		// Schema v2 (`drp-columnar-v1`): pack up to `maxRecordsPerSegment` records while keeping
-		// uncompressed columnar + raw signature headroom within `maxSegmentBytes` AND split-chunk
-		// count (`contentChunks + signatureChunks`) within `maxChunks`.
-		const baseHeaderOverhead = 128 + objectId.length;
-		let contentBytesEst = 0;
-		for (const entry of ordered) {
-			const nextContentEst = add(contentBytesEst, add(entry.exactCanonicalPreimageBytes.byteLength, 32));
-			const nextCount = pending.length + 1;
-			const nextSigBytes = nextCount * 64;
-			const nextTotalEst = add(add(baseHeaderOverhead, nextContentEst), nextSigBytes);
-			const nextChunkEst =
-				Math.ceil(add(baseHeaderOverhead, nextContentEst) / limits.chunkBytes) +
-				Math.ceil(nextSigBytes / limits.chunkBytes);
-			if (
-				pending.length >= limits.maxRecordsPerSegment ||
-				(pending.length > 0 && (nextTotalEst > limits.maxSegmentBytes || nextChunkEst > limits.maxChunks))
-			) {
-				flush();
-				contentBytesEst = 0;
+		// Schema v2 (`drp-columnar-v1`): pack using exact encoded columnar + split-chunk capacity so
+		// compressed epochs fit into minimal segments without false `maxSegments` rejections.
+		const tryBuildV2 = (slice: readonly ArchiveRecord[]): ArchiveSegment | null => {
+			try {
+				return buildArchiveSegmentV2({ objectId, epoch, records: slice, limits });
+			} catch (cause) {
+				if (cause instanceof RangeError) return null;
+				throw cause;
 			}
-			pending.push(entry);
-			contentBytesEst = add(contentBytesEst, add(entry.exactCanonicalPreimageBytes.byteLength, 32));
+		};
+		let cursor = 0;
+		while (cursor < ordered.length) {
+			if (segments.length >= limits.maxSegments) throw new RangeError("archive segment capacity exhausted");
+			// Upper bound on records that can fit into signature chunks alone (`ceil(n * 64 / chunkBytes) <= maxChunks - 1` and `n * 64 < maxSegmentBytes`).
+			const maxBySigBytes = Math.max(1, Math.floor((limits.maxSegmentBytes - 1) / 64));
+			const maxBySigChunks = Math.max(1, Math.floor(((limits.maxChunks - 1) * limits.chunkBytes) / 64));
+			const maxCandidate = Math.min(
+				ordered.length - cursor,
+				limits.maxRecordsPerSegment,
+				maxBySigBytes,
+				maxBySigChunks
+			);
+			const fullSlice = ordered.slice(cursor, cursor + maxCandidate);
+			const fullBuilt = tryBuildV2(fullSlice);
+			if (fullBuilt !== null) {
+				segments.push(fullBuilt);
+				cursor += maxCandidate;
+				continue;
+			}
+			// Binary search the largest prefix `1..maxCandidate-1` that fits actual columnar + chunk limits.
+			let lo = 1;
+			let hi = maxCandidate - 1;
+			let bestSeg: ArchiveSegment | null = null;
+			let bestLen = 0;
+			while (lo <= hi) {
+				const mid = lo + Math.floor((hi - lo) / 2);
+				const built = tryBuildV2(ordered.slice(cursor, cursor + mid));
+				if (built !== null) {
+					bestSeg = built;
+					bestLen = mid;
+					lo = mid + 1;
+				} else {
+					hi = mid - 1;
+				}
+			}
+			if (bestSeg === null) {
+				// Re-throw the exact RangeError from a single-record segment that exceeds configured limits.
+				buildArchiveSegmentV2({ objectId, epoch, records: ordered.slice(cursor, cursor + 1), limits });
+			}
+			segments.push(bestSeg!);
+			cursor += bestLen;
 		}
-		flush();
 	}
 	return Object.freeze({
 		objectId,

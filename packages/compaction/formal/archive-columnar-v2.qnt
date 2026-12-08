@@ -174,11 +174,13 @@ module archiveColumnarV2 {
 
   // Scrollback fast path: fetch & authenticate ONLY chunk 0 (`contentChunk`) against the
   // Merkle-verified segment descriptor without transferring `signatureChunk` (chunk 1).
+  // Plaintext reads apply only to unencrypted segments (encrypted segments require `decryptChunk7c`).
   action readContentOnlyScrollback(mode: str, s: int, offerContent: int, offerDecompSize: int): bool = all {
     s.in(SEGS),
     offerContent.in(CONTENT_VALS),
     offerDecompSize.in(ALL_DECOMP_SIZES),
     segCommitted.get(s),
+    not(segEncrypted.get(s)),
     val ver = segSchema.get(s)
     val merkleOk = (merkleRootOf(segLeaf, segCommitted) == pinnedArchiveRoot)
     val offerCDig = contentChunkDigestOf(s, ver, offerContent, offerDecompSize)
@@ -222,12 +224,14 @@ module archiveColumnarV2 {
 
   // Full cryptographic audit: fetch BOTH chunk 0 (`contentChunk`) and chunk 1 (`signatureChunk`)
   // and verify both against the single committed RFC 9162 Merkle leaf.
+  // Plaintext reads apply only to unencrypted segments (encrypted segments require `decryptChunk7c`).
   action readFullAudit(mode: str, s: int, offerContent: int, offerSig: int, offerDecompSize: int): bool = all {
     s.in(SEGS),
     offerContent.in(CONTENT_VALS),
     offerSig.in(SIG_VALS),
     offerDecompSize.in(VALID_DECOMP_SIZES),
     segCommitted.get(s),
+    not(segEncrypted.get(s)),
     val ver = segSchema.get(s)
     val merkleOk = (merkleRootOf(segLeaf, segCommitted) == pinnedArchiveRoot)
     val offerCDig = contentChunkDigestOf(s, ver, offerContent, offerDecompSize)
