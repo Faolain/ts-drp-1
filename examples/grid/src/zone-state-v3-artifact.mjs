@@ -210,33 +210,26 @@ function upsertBlockChunked(chunks, block) {
 	}
 	const nextLen = chunk.length + 1;
 	if (nextLen <= CHUNK_MAX) {
-		const nextChunk = [];
-		for (let i = 0; i < lo; i += 1) nextChunk.push(chunk[i]);
-		nextChunk.push(block);
-		for (let i = lo; i < chunk.length; i += 1) nextChunk.push(chunk[i]);
+		const nextChunk = [...chunk.slice(0, lo), block, ...chunk.slice(lo)];
 		const nextChunks = chunks.slice();
 		nextChunks[chunkIdx] = canonicalValue(nextChunk);
 		return canonicalValue(nextChunks);
 	}
-	const leftChunk = [];
-	const rightChunk = [];
-	for (let i = 0; i < nextLen; i += 1) {
-		const item = i < lo ? chunk[i] : i === lo ? block : chunk[i - 1];
-		if (i < CHUNK_SPLIT) leftChunk.push(item);
-		else rightChunk.push(item);
-	}
-	const nextChunks = [];
-	for (let i = 0; i < chunkIdx; i += 1) nextChunks.push(chunks[i]);
-	nextChunks.push(canonicalValue(leftChunk));
-	nextChunks.push(canonicalValue(rightChunk));
-	for (let i = chunkIdx + 1; i < chunks.length; i += 1) nextChunks.push(chunks[i]);
+	const combined = [...chunk.slice(0, lo), block, ...chunk.slice(lo)];
+	const leftChunk = combined.slice(0, CHUNK_SPLIT);
+	const rightChunk = combined.slice(CHUNK_SPLIT);
+	const nextChunks = [
+		...chunks.slice(0, chunkIdx),
+		canonicalValue(leftChunk),
+		canonicalValue(rightChunk),
+		...chunks.slice(chunkIdx + 1),
+	];
 	return canonicalValue(nextChunks);
 }
 function flattenChunks(chunks) {
 	const out = [];
-	for (let c = 0; c < chunks.length; c += 1) {
-		const chunk = chunks[c];
-		for (let i = 0; i < chunk.length; i += 1) out.push(chunk[i]);
+	for (const chunk of chunks) {
+		for (const item of chunk) out.push(item);
 	}
 	return out;
 }
@@ -481,7 +474,35 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				)
 					reject("invalid inherited migration state");
 				const currentBlocks = flattenChunks(state.blockChunks);
-				const transferredBlocks = isV2Transferred ? transferred.blocks : flattenChunks(transferred.blockChunks);
+				let transferredBlocks;
+				let inheritedBlockChunks = state.blockChunks;
+				if (isV2Transferred) {
+					transferredBlocks = transferred.blocks;
+				} else {
+					const validatedChunks = [];
+					const flattened = [];
+					let prevId = void 0;
+					for (const candidateChunk of transferred.blockChunks) {
+						if (
+							!isCanonicalArray(candidateChunk) ||
+							candidateChunk.length === 0 ||
+							candidateChunk.length > CHUNK_MAX
+						)
+							reject("invalid inherited migration state");
+						const cleanChunk = [];
+						for (const candidateBlock of candidateChunk) {
+							const cleanBlock = blockValue(candidateBlock, false);
+							if (cleanBlock === void 0 || (prevId !== void 0 && compareText(prevId, cleanBlock.id) >= 0))
+								reject("invalid inherited migration state");
+							prevId = cleanBlock.id;
+							cleanChunk.push(cleanBlock);
+							flattened.push(cleanBlock);
+						}
+						validatedChunks.push(canonicalValue(cleanChunk));
+					}
+					transferredBlocks = flattened;
+					inheritedBlockChunks = canonicalValue(validatedChunks);
+				}
 				if (
 					currentBlocks.length !== transferredBlocks.length ||
 					currentBlocks.some(
@@ -507,7 +528,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 						version: 3,
 						creatorAuthor: state.creatorAuthor,
 						creatorPeerId: state.creatorPeerId,
-						blockChunks: state.blockChunks,
+						blockChunks: inheritedBlockChunks,
 						outcomes: canonicalValue(outcomes),
 						roster: state.roster,
 					}),

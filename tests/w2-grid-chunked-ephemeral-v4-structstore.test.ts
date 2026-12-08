@@ -302,33 +302,26 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		expect(markerIndex).toBeGreaterThan(0);
 		const authoringSource = `${artifactText.slice(0, markerIndex)}\n`;
 
-		const v2Manifest = JSON.parse(
-			readFileSync(resolve(import.meta.dirname, "../examples/grid/blueprint/blueprint.json"), "utf8")
-		) as Record<string, unknown>;
-		const v3Manifest = {
-			...v2Manifest,
-			artifactId: "v3-zone.v3",
-			runtimeProfile: "ecmascript-2024-sync-shared-state-v1",
-			conformance: {
-				...(v2Manifest.conformance as Record<string, unknown>),
-				corpusVersion: "v3-zone-chunked-shared-v3",
-				initialState: {
-					version: 3,
-					creatorAuthor: "1111111111111111111111111111111111111111111111111111111111111111",
-					creatorPeerId: "peer:creator",
-					blockChunks: [],
-					outcomes: [],
-					roster: [],
-				},
-			},
-		};
+		const v2ManifestText = readFileSync(
+			resolve(import.meta.dirname, "../examples/grid/blueprint/blueprint.json"),
+			"utf8"
+		);
+		// Preserve exact raw JSON tokens (including `-0` witness and trailing LF) while switching to v3-zone.v3 shared-state.
+		const v3ManifestText = v2ManifestText
+			.replace('"artifactId": "v3-zone.v2"', '"artifactId": "v3-zone.v3"')
+			.replace('"runtimeProfile": "ecmascript-2024-sync-v1"', '"runtimeProfile": "ecmascript-2024-sync-shared-state-v1"')
+			.replace('"corpusVersion": "v3-zone-signed-creator-v2"', '"corpusVersion": "v3-zone-chunked-shared-v3"')
+			.replace(
+				'"initialState": {\n\t\t\t"version": 2,\n\t\t\t"creatorAuthor": "1111111111111111111111111111111111111111111111111111111111111111",\n\t\t\t"creatorPeerId": "peer:creator",\n\t\t\t"blocks": [],',
+				'"initialState": {\n\t\t\t"version": 3,\n\t\t\t"creatorAuthor": "1111111111111111111111111111111111111111111111111111111111111111",\n\t\t\t"creatorPeerId": "peer:creator",\n\t\t\t"blockChunks": [],'
+			);
 		const dir = mkdtempSync(join(tmpdir(), "v3-zone-v3-toolchain-"));
 		const srcDir = join(dir, "src");
 		const outDir = join(dir, "out");
 		try {
 			const { mkdirSync } = await import("node:fs");
 			mkdirSync(srcDir);
-			writeFileSync(join(srcDir, "blueprint.json"), `${JSON.stringify(v3Manifest, null, 2)}\n`);
+			writeFileSync(join(srcDir, "blueprint.json"), v3ManifestText);
 			writeFileSync(join(srcDir, "blueprint.ts"), authoringSource);
 			await buildBlueprint(srcDir, outDir);
 			const pkgBytes = readFileSync(join(outDir, "package.bin"));
@@ -356,6 +349,90 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		} finally {
 			rmSync(dir, { force: true, recursive: true });
 		}
+	});
+
+	it("preserves exact source chunk boundaries during v3 inherited migration and rejects malformed hex on v3->v2 conversion (Codex Pass-5 P1 & P2)", () => {
+		const v3Kernel = createChunkedZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+		// Build source state by inserting 18 blocks in DESCENDING ID order -> chunk sizes [9, 9]
+		let source = v3Kernel.emptyState();
+		for (let i = 17; i >= 0; i -= 1) {
+			source = v3Kernel.apply(
+				source,
+				{ action: "placeBlock", id: `b:${String(i).padStart(2, "0")}`, kind: "stone", x: i, y: 0 },
+				CREATOR_AUTHOR
+			).state;
+		}
+		// Build target state by importing the exact same 18 blocks in ASCENDING ID order -> chunk sizes [8, 10]
+		let target = v3Kernel.emptyState();
+		for (let i = 0; i < 18; i += 1) {
+			target = v3Kernel.apply(
+				target,
+				{ action: "placeBlock", id: `b:${String(i).padStart(2, "0")}`, kind: "stone", x: i, y: 0 },
+				CREATOR_AUTHOR
+			).state;
+		}
+		expect(source.blockChunks.map((c) => c.length)).toEqual([9, 9]);
+		expect(target.blockChunks.map((c) => c.length)).toEqual([8, 10]);
+
+		// Apply inherited migrationRecord (version 2) carrying source v3 state: resulting state MUST match source byte-for-byte!
+		const migrated = v3Kernel.apply(
+			target,
+			{
+				action: "migrationRecord",
+				record: {
+					applicationState: source,
+					applicationStateDigest: "test",
+					archivePolicy: "retain-source",
+					authorityKind: "creator-ed25519-registered-vertex-v1",
+					kind: "ts-drp-v3-room-migration-record",
+					rehearsalNonce: "n1",
+					sourceAcceptedOperationCount: 18,
+					sourceAcceptedOperationsDigest: "test",
+					sourceAnchorDigest: "test",
+					sourceBlueprintDigest: "test",
+					sourceCreatorAuthor: CREATOR_AUTHOR,
+					sourceObjectId: "src",
+					targetAclDigest: "test",
+					targetAnchorDigest: "test",
+					targetBlueprintDigest: "test",
+					targetCreatorAuthor: CREATOR_AUTHOR,
+					targetEpoch: 0,
+					targetImportOperationCount: 18,
+					targetImportOperationsDigest: "test",
+					targetObjectId: "dst",
+					version: 2,
+				},
+			},
+			CREATOR_AUTHOR
+		).state;
+		expect(migrated.blockChunks.map((c) => c.length)).toEqual([9, 9]);
+		expect(encodeZoneStateV3Canonical(migrated)).toEqual(encodeZoneStateV3Canonical(source));
+
+		// Codex Pass-5 P2: zoneStateV3ToV2 must reject odd-length or non-hex outcome fields instead of silently truncating/zeroing!
+		expect(() =>
+			zoneStateV3ToV2({
+				version: 3,
+				creatorAuthor: CREATOR_AUTHOR,
+				creatorPeerId: CREATOR_PEER,
+				blockChunks: [],
+				outcomes: [
+					{
+						action: "commit-outcome-v1",
+						proof: {
+							action: "commit-outcome-v1",
+							approvals: [
+								{ signer: CREATOR_AUTHOR, signature: "a".repeat(128) },
+								{ signer: WRITER_AUTHOR, signature: "z".repeat(128) },
+							],
+							clientOperationId: "bad-hex",
+							exactCanonicalIntentBytes: "abc",
+							exactCanonicalPayloadBytes: "00",
+						},
+					},
+				],
+				roster: [],
+			})
+		).toThrow(TypeError);
 	});
 });
 

@@ -723,6 +723,9 @@ function bytesToHexV3(bytes) {
 }
 
 function hexToBytesV3(hex) {
+	if (typeof hex !== "string" || (hex.length & 1) !== 0 || !/^[0-9a-f]*$/u.test(hex)) {
+		throw new TypeError("v3 zone hex encoding is invalid");
+	}
 	const out = new Uint8Array(hex.length >>> 1);
 	for (let i = 0; i < out.length; i += 1) {
 		out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -935,32 +938,102 @@ function zoneStateV2ToV3(v2State) {
 
 function zoneStateV3ToV2(v3State) {
 	if (
+		!isPlainCanonicalObject(v3State) ||
 		!exactKeys(v3State, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
 		v3State.version !== 3 ||
+		typeof v3State.creatorAuthor !== "string" ||
+		!/^[0-9a-f]{64}$/u.test(v3State.creatorAuthor) ||
+		typeof v3State.creatorPeerId !== "string" ||
+		v3State.creatorPeerId.length === 0 ||
 		!Array.isArray(v3State.blockChunks) ||
 		!Array.isArray(v3State.outcomes) ||
 		!Array.isArray(v3State.roster)
 	) {
 		throw new TypeError("v3 zone v3 state is invalid");
 	}
-	const blocks = materializeZoneBlocks(v3State).map((b) =>
-		Object.freeze({ id: b.id, kind: b.kind, x: b.x === 0 ? 0 : b.x, y: b.y === 0 ? 0 : b.y })
-	);
-	const outcomes = v3State.outcomes.map((o) =>
-		Object.freeze({
-			action: "commit-outcome-v1",
-			proof: Object.freeze({
+	const blocks = [];
+	let prevId = undefined;
+	for (const candidateChunk of v3State.blockChunks) {
+		if (!Array.isArray(candidateChunk) || candidateChunk.length === 0 || candidateChunk.length > ZONE_STATE_V3_CHUNK_MAX) {
+			throw new TypeError("v3 zone v3 state is invalid");
+		}
+		for (const candidateBlock of candidateChunk) {
+			const block = blockValue(candidateBlock, false);
+			if (block === undefined || (prevId !== undefined && compareText(prevId, block.id) >= 0)) {
+				throw new TypeError("v3 zone v3 state is invalid");
+			}
+			prevId = block.id;
+			blocks.push(
+				Object.freeze({
+					id: block.id,
+					kind: block.kind,
+					x: block.x === 0 ? 0 : block.x,
+					y: block.y === 0 ? 0 : block.y,
+				})
+			);
+		}
+	}
+	const outcomeIds = new Set();
+	const outcomes = [];
+	for (const candidate of v3State.outcomes) {
+		const o = outcomePlainValueV3(candidate);
+		if (o === undefined || outcomeIds.has(o.proof.clientOperationId)) {
+			throw new TypeError("v3 zone v3 state is invalid");
+		}
+		outcomeIds.add(o.proof.clientOperationId);
+		outcomes.push(
+			Object.freeze({
 				action: "commit-outcome-v1",
-				approvals: Object.freeze(
-					o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: hexToBytesV3(a.signature) }))
-				),
-				clientOperationId: o.proof.clientOperationId,
-				exactCanonicalIntentBytes: hexToBytesV3(o.proof.exactCanonicalIntentBytes),
-				exactCanonicalPayloadBytes: hexToBytesV3(o.proof.exactCanonicalPayloadBytes),
-			}),
-		})
-	);
-	const roster = v3State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }));
+				proof: Object.freeze({
+					action: "commit-outcome-v1",
+					approvals: Object.freeze(
+						o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: hexToBytesV3(a.signature) }))
+					),
+					clientOperationId: o.proof.clientOperationId,
+					exactCanonicalIntentBytes: hexToBytesV3(o.proof.exactCanonicalIntentBytes),
+					exactCanonicalPayloadBytes: hexToBytesV3(o.proof.exactCanonicalPayloadBytes),
+				}),
+			})
+		);
+	}
+	const rosterAuthors = new Set();
+	const rosterPeers = new Set();
+	const rosterOrders = new Set();
+	const roster = [];
+	for (const member of v3State.roster) {
+		if (
+			!isPlainCanonicalObject(member) ||
+			!exactKeys(member, ["author", "peerId", "order"]) ||
+			typeof member.author !== "string" ||
+			!/^[0-9a-f]{64}$/u.test(member.author) ||
+			typeof member.peerId !== "string" ||
+			member.peerId.length === 0 ||
+			!Number.isSafeInteger(member.order) ||
+			member.order < 0 ||
+			rosterAuthors.has(member.author) ||
+			rosterPeers.has(member.peerId) ||
+			rosterOrders.has(member.order)
+		) {
+			throw new TypeError("v3 zone v3 state is invalid");
+		}
+		rosterAuthors.add(member.author);
+		rosterPeers.add(member.peerId);
+		rosterOrders.add(member.order);
+		roster.push(
+			Object.freeze({
+				author: member.author,
+				peerId: member.peerId,
+				order: member.order === 0 ? 0 : member.order,
+			})
+		);
+	}
+	roster.sort((left, right) => left.order - right.order);
+	if (
+		roster.length > 0 &&
+		(roster[0].order !== 0 || roster[0].author !== v3State.creatorAuthor || roster[0].peerId !== v3State.creatorPeerId)
+	) {
+		throw new TypeError("v3 zone v3 state is invalid");
+	}
 	return Object.freeze({
 		version: 2,
 		creatorAuthor: v3State.creatorAuthor,
