@@ -4,6 +4,10 @@ import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	archiveAppendMatchesCut,
+	captureCreatorArchiveAppendBinding,
+} from "@ts-drp/protocol-v3/creator-close";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -1039,4 +1043,161 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		);
 		expect(v2CiphertextBytes).toBeLessThan(envV1Sample.ciphertext.byteLength / 5);
 	}, 60_000);
+
+	it("covers Codex review hardening: creator Cut v2 certification, MAX_SAFE_INTEGER authorSequence, 600-char UTF-16 author, bounded v2 decrypt sizing, and async TOCTOU isolation", async () => {
+		const objectId = "room:codex-hardening-v2";
+		const limits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: 131_072,
+			maxRecordsPerSegment: 16,
+			chunkBytes: 65_536,
+			maxChunks: 8,
+			maxSegments: 8,
+		});
+
+		// 1. Creator Cut certification (`captureCreatorArchiveAppendBinding` + `archiveAppendMatchesCut`) accepts v2 bindings!
+		const fx = makeEpochFixture({ objectId, epoch: 0, count: 4 });
+		const archiveV2 = await produceClosedEpochArchive({
+			close: fx.close,
+			sourceRecords: fx.sources,
+			limits,
+			schemaVersion: 2,
+		});
+		const appendPlan = await deriveClosedEpochArchiveAppend({
+			archive: archiveV2,
+			expectedPreviousRoot: EMPTY_ROOT_HEX,
+			previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+			previousEndOrdinal: -1,
+			limits,
+		});
+		const capturedBinding = captureCreatorArchiveAppendBinding(appendPlan.binding);
+		expect(capturedBinding).toBeDefined();
+		expect(
+			archiveAppendMatchesCut(
+				appendPlan.binding,
+				{
+					objectId,
+					epoch: 0,
+					previousAnchor: archiveV2.sourceAnchorDigest,
+					closeSetRoot: archiveV2.closeSetRoot,
+					historyRoot: archiveV2.historyRoot,
+					previousHistorySize: 0,
+					historySize: archiveV2.historySize,
+					closeSetCount: archiveV2.historySize,
+					archiveIndexRoot: appendPlan.binding.targetArchiveIndexRoot,
+				},
+				EMPTY_ROOT_HEX
+			)
+		).toBe(true);
+
+		// 2. MAX_SAFE_INTEGER authorSequence & logicalTime + 600-char two-byte Unicode author (1,200 UTF-8 bytes, 600 UTF-16 units)
+		const kp = generateKeyPairSync("ed25519");
+		const unicodeAuthor = "é".repeat(600); // 600 UTF-16 code units, 1200 UTF-8 bytes (> 1024 bytes, <= 3072 bytes)
+		expect(unicodeAuthor.length).toBe(600);
+		expect(new TextEncoder().encode(unicodeAuthor).byteLength).toBe(1200);
+		const anchor = "33".repeat(32);
+		const maxSeqPreimage = vertexCanonicalBytes({
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId,
+			epoch: 1,
+			anchor,
+			author: unicodeAuthor,
+			authorSequence: Number.MAX_SAFE_INTEGER,
+			logicalTime: Number.MAX_SAFE_INTEGER,
+			dependencies: [anchor],
+			operation: { action: "message", text: "max-safe-seq + 1200B utf8 author" },
+		});
+		const maxSeqDigestBytes = digestReceivedVertexPreimage(maxSeqPreimage);
+		const maxSeqDigest = hex(maxSeqDigestBytes);
+		const maxSeqSig = new Uint8Array(sign(null, maxSeqDigestBytes, kp.privateKey));
+		const maxSeqSeg = buildArchiveSegmentV2({
+			objectId,
+			epoch: 1,
+			records: [
+				{
+					ordinal: 0,
+					vertexDigest: maxSeqDigest,
+					exactCanonicalPreimageBytes: maxSeqPreimage,
+					detachedSignature: maxSeqSig,
+				},
+			],
+			limits,
+		});
+		const restoredMaxSeq = readArchiveSegment({
+			exactCanonicalDescriptorBytes: maxSeqSeg.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: maxSeqSeg.segmentDigest,
+			chunks: new Map(maxSeqSeg.chunks.map((c) => [c.digest, c.bytes])),
+			limits,
+		});
+		expect(restoredMaxSeq).toHaveLength(1);
+		expect(compareBytes(restoredMaxSeq[0]!.exactCanonicalPreimageBytes, maxSeqPreimage)).toBe(0);
+		expect(
+			verify(
+				null,
+				digestReceivedVertexPreimage(restoredMaxSeq[0]!.exactCanonicalPreimageBytes),
+				kp.publicKey,
+				restoredMaxSeq[0]!.detachedSignature
+			)
+		).toBe(true);
+
+		// 3. Forged huge `plaintextByteLength` rejected BEFORE allocation (both Merkle and non-Merkle paths)!
+		const dek = generateSegmentDek();
+		const keyRing = new ArchiveKeyRing();
+		keyRing.importSegmentKey({ roomId: objectId, epoch: 1, segmentIndex: 0, dek });
+		const encEnv = await encryptArchiveSegmentV2({
+			roomId: objectId,
+			objectId,
+			epoch: 1,
+			segmentIndex: 0,
+			segment: maxSeqSeg,
+			dek,
+		});
+		const committed = await commitEncryptedArchiveSegmentsV2([encEnv]);
+
+		const forgedLenEnv = {
+			...encEnv,
+			encryptedChunks: [
+				{ ...encEnv.encryptedChunks[0]!, plaintextByteLength: 1_000_000_000 },
+				encEnv.encryptedChunks[1]!,
+			],
+		};
+		expect(
+			await decryptArchiveSegmentV2({
+				envelope: forgedLenEnv,
+				keyRing,
+				mode: "content-only",
+			})
+		).toMatchObject({ status: "error", code: "ENVELOPE_INVALID", merkleVerified: false });
+
+		// 4. Async TOCTOU isolation: mutating caller-owned chunk buffers while WebCrypto decrypt is pending
+		// MUST NOT corrupt or subvert a `merkleVerified: true` decrypt result!
+		const mutableChunk0Ct = new Uint8Array(encEnv.encryptedChunks[0]!.ciphertext);
+		const mutableChunk0Iv = new Uint8Array(encEnv.encryptedChunks[0]!.iv);
+		const mutableEnv = {
+			...encEnv,
+			encryptedChunks: [
+				{ ...encEnv.encryptedChunks[0]!, ciphertext: mutableChunk0Ct, iv: mutableChunk0Iv },
+				encEnv.encryptedChunks[1]!,
+			],
+		};
+		const decryptPromise = decryptArchiveSegmentV2({
+			envelope: mutableEnv,
+			keyRing,
+			mode: "full",
+			merkleVerification: {
+				exactCanonicalEntryBytes: committed.entries[0]!,
+				proof: committed.proofs[0]!,
+				expectedArchiveRootDigest: committed.archiveRootDigest,
+			},
+		});
+		// Immediately corrupt caller's buffers synchronously before WebCrypto microtask resolves!
+		mutableChunk0Ct.fill(0xff);
+		mutableChunk0Iv.fill(0xaa);
+		const toctouRes = await decryptPromise;
+		expect(toctouRes.status).toBe("ok");
+		if (toctouRes.status === "ok") {
+			expect(toctouRes.merkleVerified).toBe(true);
+			expect(compareBytes(toctouRes.contentChunkBytes, maxSeqSeg.chunks[0]!.bytes)).toBe(0);
+		}
+	});
 });

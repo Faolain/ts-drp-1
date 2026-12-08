@@ -80,19 +80,34 @@ export function captureCreatorArchiveAppendBinding(value: unknown): CreatorArchi
 				"objectId", "epoch", "startOrdinal", "endOrdinal", "recordCount", "payloadDigest", "totalBytes", "chunks"]) ||
 				!plainRecord(entry) || !exactKeys(entry, ["objectId", "startOrdinal", "endOrdinal", "recordCount", "segmentDigest", "payloadDigest"]) ||
 				descriptor.kind !== "drp-archive-segment" || descriptor.protocolMajor !== 3 ||
-				descriptor.encodingVersion !== "drp-canonical-profile-1" || descriptor.schemaVersion !== 1 ||
+				descriptor.encodingVersion !== "drp-canonical-profile-1" ||
+				(descriptor.schemaVersion !== 1 && descriptor.schemaVersion !== 2) ||
 				descriptor.objectId !== captured.objectId || descriptor.epoch !== captured.sourceEpoch ||
 				descriptor.startOrdinal !== nextOrdinal || !safeInteger(descriptor.recordCount, 1) ||
 				!safeInteger(descriptor.endOrdinal) || descriptor.endOrdinal !== nextOrdinal + descriptor.recordCount - 1 ||
 				!safeInteger(descriptor.totalBytes, 1) || !Array.isArray(descriptor.chunks) || descriptor.chunks.length < 1 ||
 				typeof descriptor.payloadDigest !== "string" || !digestHex.test(descriptor.payloadDigest)) return undefined;
+			const isV2 = descriptor.schemaVersion === 2;
+			const v2SigBytes = isV2 ? descriptor.recordCount * 64 : 0;
+			const v2ContentBytes = isV2 ? descriptor.totalBytes - v2SigBytes : 0;
+			if (isV2 && (!safeInteger(v2SigBytes, 64) || v2ContentBytes < 1 || descriptor.chunks.length < 2)) return undefined;
 			let chunkBytes = 0;
+			let v2SplitFound = false;
 			for (const [index, chunk] of descriptor.chunks.entries()) {
 				if (!plainRecord(chunk) || !exactKeys(chunk, ["index", "digest", "byteLength"]) || chunk.index !== index ||
 					typeof chunk.digest !== "string" || !digestHex.test(chunk.digest) || !safeInteger(chunk.byteLength, 1)) return undefined;
 				chunkBytes += chunk.byteLength;
 				if (!safeInteger(chunkBytes)) return undefined;
+				if (isV2 && !v2SplitFound) {
+					if (chunkBytes === v2ContentBytes) {
+						if (index + 1 >= descriptor.chunks.length) return undefined;
+						v2SplitFound = true;
+					} else if (chunkBytes > v2ContentBytes) {
+						return undefined;
+					}
+				}
 			}
+			if (isV2 && !v2SplitFound) return undefined;
 			const segmentDigest = hex(hashDomain("ts-drp/archive-segment/v3", descriptorBytes));
 			if (identities.has(segmentDigest) || chunkBytes !== descriptor.totalBytes || entry.segmentDigest !== segmentDigest ||
 				["objectId", "startOrdinal", "endOrdinal", "recordCount", "payloadDigest"].some(field => entry[field] !== descriptor[field]))

@@ -617,7 +617,7 @@ export function applyArchiveOverlayMutation<TValue>(
  */
 export function resolveArchivedPageWithOverlay<TValue>(
 	input: Readonly<{
-		page: VerifiedArchivePage | VerifiedArchiveContentPage;
+		page: VerifiedArchivePage;
 		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
 		extract(record: ArchiveRecord): Readonly<{ key: string; value: TValue }>;
 	}>

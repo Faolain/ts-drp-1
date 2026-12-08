@@ -1234,7 +1234,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 					anchorIndices.push(anchorIdx);
 					authorIndices.push(authorIdx);
 
-					const prevSeq = lastAuthorSeq.get(authorIdx) ?? -1;
+					const prevSeq = lastAuthorSeq.get(authorIdx) ?? 0;
 					authorSeqDeltas.push(authorSequence - prevSeq);
 					lastAuthorSeq.set(authorIdx, authorSequence);
 
@@ -1442,6 +1442,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	const headerStartOrdinal = r.readVaruint();
 	const headerEpoch = r.readVaruint();
 	const objectIdLen = r.readVaruint();
+	if (objectIdLen < 1 || objectIdLen > 3072) throw new TypeError("columnar archive objectId byte length out of bounds");
 	const headerObjectId = TEXT_DECODER.decode(r.readBytes(objectIdLen));
 
 	if (
@@ -1475,8 +1476,12 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 			author = bytes32ToHex(r.readBytes(32), 0);
 		} else if (tag === AUTHOR_TAG_UTF8) {
 			const aLen = r.readVaruint();
-			if (aLen < 1 || aLen > 1024) throw new TypeError("columnar archive author length out of bounds");
+			// Registry caps author at 1,024 UTF-16 code units (at most 3,072 UTF-8 bytes).
+			if (aLen < 1 || aLen > 3072) throw new TypeError("columnar archive author byte length out of bounds");
 			author = TEXT_DECODER.decode(r.readBytes(aLen));
+			if (author.length < 1 || author.length > 1024) {
+				throw new TypeError("columnar archive author UTF-16 length out of bounds");
+			}
 			if (DIGEST_RE.test(author)) {
 				throw new TypeError("non-canonical UTF-8 author encoding for 64-char hex pubkey");
 			}
@@ -1631,17 +1636,19 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 			allAnchorsMatch = false;
 		}
 
-		const prevSeq = lastAuthorSeq.get(authorIdx) ?? -1;
-		const authorSequence = prevSeq + authorSeqDeltas[c]!;
-		if (!Number.isSafeInteger(authorSequence) || authorSequence < 0) {
+		const prevSeq = lastAuthorSeq.get(authorIdx) ?? 0;
+		const nextSeqBi = BigInt(prevSeq) + BigInt(authorSeqDeltas[c]!);
+		if (nextSeqBi < BI_ZERO || nextSeqBi > MAX_SAFE_BIGINT) {
 			throw new TypeError("columnar authorSequence out of valid safe integer range");
 		}
+		const authorSequence = Number(nextSeqBi);
 		lastAuthorSeq.set(authorIdx, authorSequence);
 
-		const logicalTime = prevLogicalTime + logicalTimeDeltas[c]!;
-		if (!Number.isSafeInteger(logicalTime) || logicalTime < 1) {
+		const nextLogicalTimeBi = BigInt(prevLogicalTime) + BigInt(logicalTimeDeltas[c]!);
+		if (nextLogicalTimeBi < BI_ONE || nextLogicalTimeBi > MAX_SAFE_BIGINT) {
 			throw new TypeError("columnar logicalTime out of valid safe integer range");
 		}
+		const logicalTime = Number(nextLogicalTimeBi);
 		prevLogicalTime = logicalTime;
 
 		const dc = depCounts[c]!;

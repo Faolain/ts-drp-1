@@ -1725,52 +1725,76 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		// Target: ~67–85 MiB for 1,000,000 messages (8–10× smaller than 663.6 MiB v1!)
 		expect(totalArchiveMiB).toBeLessThan(90);
 
-		// 1) Content-Only Scrollback Fast Path (transfers ONLY chunk 0 `contentChunk`, ZERO signatureChunk bytes!)
+		// 1) Content-Only Scrollback Fast Path: reads ONLY `contentChunk` (chunk 0) directly from
+		// SQLite ArchiveStorage — ZERO `signatureChunk` bytes are ever read from disk or transferred!
 		const storageProvider = createArchiveStorageSegmentProvider({
 			store,
 			objectId: OBJECT_ID,
 			readEpoch: () => EPOCH_COUNT,
 		});
+		let signatureChunksReadFromStore = 0;
 		const contentOnlySource: UntrustedArchivePageSource = {
 			async fetchLeafPage(req): Promise<UntrustedArchivePageFetchResult> {
-				const full = await storageProvider.getSegment({
-					objectId: req.objectId,
-					archiveRootDigest: req.archiveIndexRoot,
-					archiveIndexSize: req.archiveIndexSize,
-					leafIndex: req.leafIndex,
-				});
-				if (full.status !== "ok") return full;
-				const plan = inspectArchiveSegmentChunkPlan({
-					exactCanonicalDescriptorBytes: full.exactCanonicalDescriptorBytes,
-					expectedSegmentDigest: full.segmentDigest,
-					limits,
-				});
-				const selectedChunks = new Map<string, Uint8Array>();
-				const want =
-					req.readMode === "content-only" && plan.schemaVersion === 2
-						? new Set(plan.contentChunkDigests)
-						: new Set(full.chunks.keys());
-				let chunkBytes = 0;
-				for (const [k, v] of full.chunks) {
-					if (want.has(k)) {
-						selectedChunks.set(k, v);
-						chunkBytes += v.byteLength;
-					}
+				const st = await store.inspect();
+				if (req.leafIndex >= req.archiveIndexSize) return { status: "uncommitted" };
+				if (st.position.root !== req.archiveIndexRoot || st.position.size !== req.archiveIndexSize) {
+					return { status: "unavailable", reason: "root mismatch" };
 				}
-				return {
-					status: "ok",
-					page: {
-						exactCanonicalEntryBytes: full.exactCanonicalEntryBytes,
-						proof: full.merkleProof,
-						exactCanonicalDescriptorBytes: full.exactCanonicalDescriptorBytes,
-						chunks: selectedChunks,
-					},
-					transferredBytes:
-						full.exactCanonicalEntryBytes.byteLength +
-						full.merkleProof.auditPath.length * 32 +
-						full.exactCanonicalDescriptorBytes.byteLength +
-						chunkBytes,
-				};
+				const reader = await store.acquireRead(st.position);
+				try {
+					const page = await reader.readIndexPage({
+						afterLeafIndex: req.leafIndex === 0 ? null : req.leafIndex - 1,
+						limit: 1,
+					});
+					const entry = page[0];
+					if (entry === undefined || entry.leafIndex !== req.leafIndex) {
+						return { status: "unavailable", reason: "missing index leaf" };
+					}
+					const decodedEntry = decodeCanonical(entry.exactCanonicalEntryBytes) as Record<string, unknown>;
+					const segmentDigest = String(decodedEntry.segmentDigest);
+					const descriptorRef = await reader.lookupArtifact(segmentDigest);
+					const exactCanonicalDescriptorBytes = await reader.readArtifact(descriptorRef);
+					const plan = inspectArchiveSegmentChunkPlan({
+						exactCanonicalDescriptorBytes,
+						expectedSegmentDigest: segmentDigest,
+						limits,
+					});
+					const wantDigests =
+						req.readMode === "content-only" && plan.schemaVersion === 2
+							? plan.contentChunkDigests
+							: [...plan.contentChunkDigests, ...plan.signatureChunkDigests];
+					const sigDigestSet = new Set(plan.signatureChunkDigests);
+					const selectedChunks = new Map<string, Uint8Array>();
+					let chunkBytes = 0;
+					for (const chunkDigest of wantDigests) {
+						if (sigDigestSet.has(chunkDigest)) signatureChunksReadFromStore++;
+						const chunkRef = await reader.lookupArtifact(chunkDigest);
+						const bytes = await reader.readArtifact(chunkRef);
+						selectedChunks.set(chunkDigest, bytes);
+						chunkBytes += bytes.byteLength;
+					}
+					await reader.check();
+					return {
+						status: "ok",
+						page: {
+							exactCanonicalEntryBytes: entry.exactCanonicalEntryBytes,
+							proof: {
+								leafIndex: entry.proof.leafIndex,
+								treeSize: entry.proof.treeSize,
+								auditPath: entry.proof.auditPath.map((node) => new Uint8Array(node)),
+							},
+							exactCanonicalDescriptorBytes,
+							chunks: selectedChunks,
+						},
+						transferredBytes:
+							entry.exactCanonicalEntryBytes.byteLength +
+							entry.proof.auditPath.length * 32 +
+							exactCanonicalDescriptorBytes.byteLength +
+							chunkBytes,
+					};
+				} finally {
+					await reader.release();
+				}
 			},
 		};
 
@@ -1825,6 +1849,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		expect(scrollback3PageKiB).toBeLessThan(75);
 		expect(scrollbackBytesPerMsg).toBeLessThan(30);
 		expect(scrollbackStats.cachedPageCount).toBe(2);
+		expect(signatureChunksReadFromStore).toBe(0);
 
 		// 2) Full Cryptographic Audit over live NodeRoomNetworkAdapter + createChatArchiveHistoryClient (fetches BOTH chunks + verifies Ed25519!)
 		const linked = createLinkedRoomNetworkPair("creator-1m-v2-peer", "cold-joiner-1m-v2-peer");

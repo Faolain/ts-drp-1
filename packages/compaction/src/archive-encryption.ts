@@ -1149,6 +1149,110 @@ export interface EncryptedArchiveSegmentV2Envelope {
 }
 
 const V2_ENVELOPE_LIMITS = Object.freeze({ maxBytes: 16 * 1024 * 1024, maxDepth: 8, maxItems: 4096 });
+const AES_GCM_TAG_BYTES = 16;
+
+/**
+ * Captures an isolated, immutable owned copy of a `schemaVersion: 2` encrypted envelope BEFORE
+ * verification or asynchronous WebCrypto decryption, enforcing AES-GCM tag length invariants and
+ * cumulative plaintext byte ceilings so caller mutations across `await` or forged plaintext lengths
+ * cannot cause OOM or TOCTOU integrity drift.
+ */
+function captureV2Envelope(raw: unknown): EncryptedArchiveSegmentV2Envelope | null {
+	try {
+		if (
+			!isPlainRecord(raw) ||
+			raw.kind !== "drp-encrypted-archive-segment-v2" ||
+			raw.schemaVersion !== 2 ||
+			raw.cipher !== "aes-256-gcm" ||
+			!isRoomId(raw.roomId) ||
+			!isRoomId(raw.objectId) ||
+			!isSafeInt(raw.epoch, 0) ||
+			!isSafeInt(raw.segmentIndex, 0) ||
+			!isSafeInt(raw.startOrdinal, 0) ||
+			!isSafeInt(raw.recordCount, 1) ||
+			raw.endOrdinal !== raw.startOrdinal + raw.recordCount - 1 ||
+			!Array.isArray(raw.encryptedChunks) ||
+			raw.encryptedChunks.length < 2 ||
+			raw.encryptedChunks.length > V2_ENVELOPE_LIMITS.maxItems ||
+			!isSafeInt(raw.contentChunkCount, 1) ||
+			raw.contentChunkCount >= raw.encryptedChunks.length ||
+			typeof raw.ciphertextDigest !== "string" ||
+			!DIGEST_RE.test(raw.ciphertextDigest) ||
+			typeof raw.envelopeDigest !== "string" ||
+			!DIGEST_RE.test(raw.envelopeDigest)
+		) {
+			return null;
+		}
+		const exactCanonicalEnvelopeBytes = copyExactByteCarrier(
+			raw.exactCanonicalEnvelopeBytes as Uint8Array,
+			"v2 envelope bytes",
+			{ maxBytes: V2_ENVELOPE_LIMITS.maxBytes }
+		);
+		const normalizedChunks: EncryptedArchiveChunk[] = [];
+		const seenIvs = new Set<string>();
+		let cumulativePlaintextBytes = 0;
+		let sigPlaintextBytes = 0;
+		for (let i = 0; i < raw.encryptedChunks.length; i++) {
+			const ch = raw.encryptedChunks[i];
+			if (
+				!isPlainRecord(ch) ||
+				ch.index !== i ||
+				!isSafeInt(ch.plaintextByteLength, 1) ||
+				typeof ch.ciphertextDigest !== "string" ||
+				!DIGEST_RE.test(ch.ciphertextDigest)
+			) {
+				return null;
+			}
+			const iv = copyExactByteCarrier(ch.iv as Uint8Array, "v2 iv", { maxBytes: IV_BYTES });
+			if (iv.byteLength !== IV_BYTES) return null;
+			const ivHex = bytesToHex(iv);
+			if (seenIvs.has(ivHex)) return null;
+			seenIvs.add(ivHex);
+			const ciphertext = copyExactByteCarrier(ch.ciphertext as Uint8Array, "v2 ciphertext", {
+				maxBytes: V2_ENVELOPE_LIMITS.maxBytes,
+			});
+			// AES-256-GCM ciphertext is always plaintext + 16-byte authentication tag.
+			if (
+				ciphertext.byteLength < AES_GCM_TAG_BYTES + 1 ||
+				ch.plaintextByteLength !== ciphertext.byteLength - AES_GCM_TAG_BYTES
+			) {
+				return null;
+			}
+			cumulativePlaintextBytes += ch.plaintextByteLength;
+			if (cumulativePlaintextBytes > V2_ENVELOPE_LIMITS.maxBytes) return null;
+			if (i >= raw.contentChunkCount) sigPlaintextBytes += ch.plaintextByteLength;
+			normalizedChunks.push(
+				Object.freeze({
+					index: i,
+					iv,
+					ciphertext,
+					plaintextByteLength: ch.plaintextByteLength,
+					ciphertextDigest: ch.ciphertextDigest,
+				})
+			);
+		}
+		if (sigPlaintextBytes !== raw.recordCount * 64) return null;
+		return Object.freeze({
+			kind: "drp-encrypted-archive-segment-v2" as const,
+			schemaVersion: 2 as const,
+			cipher: "aes-256-gcm" as const,
+			roomId: raw.roomId,
+			objectId: raw.objectId,
+			epoch: raw.epoch,
+			segmentIndex: raw.segmentIndex,
+			startOrdinal: raw.startOrdinal,
+			endOrdinal: raw.endOrdinal,
+			recordCount: raw.recordCount,
+			contentChunkCount: raw.contentChunkCount,
+			encryptedChunks: Object.freeze(normalizedChunks),
+			ciphertextDigest: raw.ciphertextDigest,
+			exactCanonicalEnvelopeBytes,
+			envelopeDigest: raw.envelopeDigest,
+		});
+	} catch {
+		return null;
+	}
+}
 
 function computeV2ChunkCiphertextDigest(input: Readonly<{
 	objectId: string;
@@ -1392,6 +1496,53 @@ export async function commitEncryptedArchiveSegmentsV2(
 	});
 }
 
+function verifyCapturedV2EnvelopeInternal(env: EncryptedArchiveSegmentV2Envelope): boolean {
+	for (let i = 0; i < env.encryptedChunks.length; i++) {
+		const ch = env.encryptedChunks[i]!;
+		const computedChunkDigest = computeV2ChunkCiphertextDigest({
+			objectId: env.objectId,
+			epoch: env.epoch,
+			startOrdinal: env.startOrdinal,
+			chunkIndex: i,
+			schemaVersion: 2,
+			iv: ch.iv,
+			ciphertext: ch.ciphertext,
+		});
+		if (computedChunkDigest !== ch.ciphertextDigest) return false;
+	}
+	const computedSegCtDigest = computeV2SegmentCiphertextDigest({
+		roomId: env.roomId,
+		objectId: env.objectId,
+		epoch: env.epoch,
+		segmentIndex: env.segmentIndex,
+		startOrdinal: env.startOrdinal,
+		contentChunkCount: env.contentChunkCount,
+		chunkCiphertextDigests: env.encryptedChunks.map((c) => c.ciphertextDigest),
+	});
+	if (computedSegCtDigest !== env.ciphertextDigest) return false;
+
+	const expectedEnvelopeBytes = encodeCanonical(
+		{
+			kind: "drp-encrypted-archive-segment-v2",
+			schemaVersion: 2,
+			cipher: "aes-256-gcm",
+			roomId: env.roomId,
+			objectId: env.objectId,
+			epoch: env.epoch,
+			segmentIndex: env.segmentIndex,
+			startOrdinal: env.startOrdinal,
+			endOrdinal: env.endOrdinal,
+			recordCount: env.recordCount,
+			contentChunkCount: env.contentChunkCount,
+			encryptedChunks: env.encryptedChunks,
+			ciphertextDigest: env.ciphertextDigest,
+		},
+		V2_ENVELOPE_LIMITS
+	);
+	if (compareBytes(expectedEnvelopeBytes, env.exactCanonicalEnvelopeBytes) !== 0) return false;
+	return bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, env.exactCanonicalEnvelopeBytes)) === env.envelopeDigest;
+}
+
 /**
  * Verifies a `schemaVersion: 2` encrypted columnar segment envelope's per-chunk ciphertext digests,
  * canonical envelope digest, and RFC 9162 Merkle inclusion WITHOUT possessing decryption keys.
@@ -1403,104 +1554,9 @@ export function verifyEncryptedArchiveSegmentV2Blind(input: Readonly<{
 	expectedArchiveRootDigest: string;
 }>): boolean {
 	try {
-		const env = input.envelope;
-		if (
-			!isPlainRecord(env) ||
-			env.kind !== "drp-encrypted-archive-segment-v2" ||
-			env.schemaVersion !== 2 ||
-			env.cipher !== "aes-256-gcm" ||
-			!isRoomId(env.roomId) ||
-			!isRoomId(env.objectId) ||
-			!isSafeInt(env.epoch, 0) ||
-			!isSafeInt(env.segmentIndex, 0) ||
-			!isSafeInt(env.startOrdinal, 0) ||
-			!isSafeInt(env.recordCount, 1) ||
-			env.endOrdinal !== env.startOrdinal + env.recordCount - 1 ||
-			!Array.isArray(env.encryptedChunks) ||
-			env.encryptedChunks.length < 2 ||
-			!isSafeInt(env.contentChunkCount, 1) ||
-			env.contentChunkCount >= env.encryptedChunks.length ||
-			!DIGEST_RE.test(env.ciphertextDigest) ||
-			!DIGEST_RE.test(env.envelopeDigest) ||
-			!DIGEST_RE.test(input.expectedArchiveRootDigest)
-		) {
-			return false;
-		}
-		const exactEnvelopeBytes = copyExactByteCarrier(env.exactCanonicalEnvelopeBytes, "v2 envelope bytes", {
-			maxBytes: V2_ENVELOPE_LIMITS.maxBytes,
-		});
-		const normalizedChunks: EncryptedArchiveChunk[] = [];
-		const seenIvs = new Set<string>();
-		for (let i = 0; i < env.encryptedChunks.length; i++) {
-			const ch = env.encryptedChunks[i];
-			if (
-				!isPlainRecord(ch) ||
-				ch.index !== i ||
-				!isSafeInt(ch.plaintextByteLength, 1) ||
-				typeof ch.ciphertextDigest !== "string" ||
-				!DIGEST_RE.test(ch.ciphertextDigest)
-			) {
-				return false;
-			}
-			const iv = copyExactByteCarrier(ch.iv as Uint8Array, "v2 iv", { maxBytes: IV_BYTES });
-			if (iv.byteLength !== IV_BYTES) return false;
-			const ivHex = bytesToHex(iv);
-			if (seenIvs.has(ivHex)) return false;
-			seenIvs.add(ivHex);
-			const ciphertext = copyExactByteCarrier(ch.ciphertext as Uint8Array, "v2 ciphertext", {
-				maxBytes: V2_ENVELOPE_LIMITS.maxBytes,
-			});
-			const computedChunkDigest = computeV2ChunkCiphertextDigest({
-				objectId: env.objectId,
-				epoch: env.epoch,
-				startOrdinal: env.startOrdinal,
-				chunkIndex: i,
-				schemaVersion: 2,
-				iv,
-				ciphertext,
-			});
-			if (computedChunkDigest !== ch.ciphertextDigest) return false;
-			normalizedChunks.push({
-				index: i,
-				iv,
-				ciphertext,
-				plaintextByteLength: ch.plaintextByteLength,
-				ciphertextDigest: ch.ciphertextDigest,
-			});
-		}
-		const computedSegCtDigest = computeV2SegmentCiphertextDigest({
-			roomId: env.roomId,
-			objectId: env.objectId,
-			epoch: env.epoch,
-			segmentIndex: env.segmentIndex,
-			startOrdinal: env.startOrdinal,
-			contentChunkCount: env.contentChunkCount,
-			chunkCiphertextDigests: normalizedChunks.map((c) => c.ciphertextDigest),
-		});
-		if (computedSegCtDigest !== env.ciphertextDigest) return false;
-
-		const expectedEnvelopeBytes = encodeCanonical(
-			{
-				kind: "drp-encrypted-archive-segment-v2",
-				schemaVersion: 2,
-				cipher: "aes-256-gcm",
-				roomId: env.roomId,
-				objectId: env.objectId,
-				epoch: env.epoch,
-				segmentIndex: env.segmentIndex,
-				startOrdinal: env.startOrdinal,
-				endOrdinal: env.endOrdinal,
-				recordCount: env.recordCount,
-				contentChunkCount: env.contentChunkCount,
-				encryptedChunks: normalizedChunks,
-				ciphertextDigest: env.ciphertextDigest,
-			},
-			V2_ENVELOPE_LIMITS
-		);
-		if (compareBytes(expectedEnvelopeBytes, exactEnvelopeBytes) !== 0) return false;
-		if (bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, exactEnvelopeBytes)) !== env.envelopeDigest) {
-			return false;
-		}
+		if (!DIGEST_RE.test(input.expectedArchiveRootDigest)) return false;
+		const env = captureV2Envelope(input.envelope);
+		if (env === null || !verifyCapturedV2EnvelopeInternal(env)) return false;
 		const entryBytes = copyExactByteCarrier(input.exactCanonicalEntryBytes, "v2 entry bytes", {
 			maxBytes: ENTRY_LIMITS.maxBytes,
 		});
@@ -1557,17 +1613,21 @@ export async function decryptArchiveSegmentV2(input: Readonly<{
 		expectedArchiveRootDigest: string;
 	}> | undefined;
 }>): Promise<DecryptArchiveSegmentV2Result> {
-	const env = input.envelope;
+	// Capture an isolated, immutable owned copy BEFORE verification & async WebCrypto decryption
+	// so caller mutations during await cannot cause TOCTOU drift or OOM allocations.
+	const env = captureV2Envelope(input.envelope);
 	const mode = input.mode ?? "full";
 	let merkleVerified = false;
 	if (input.merkleVerification !== undefined) {
-		merkleVerified = verifyEncryptedArchiveSegmentV2Blind({
-			envelope: env,
-			exactCanonicalEntryBytes: input.merkleVerification.exactCanonicalEntryBytes,
-			proof: input.merkleVerification.proof,
-			expectedArchiveRootDigest: input.merkleVerification.expectedArchiveRootDigest,
-		});
-		if (!merkleVerified) {
+		if (env !== null) {
+			merkleVerified = verifyEncryptedArchiveSegmentV2Blind({
+				envelope: env,
+				exactCanonicalEntryBytes: input.merkleVerification.exactCanonicalEntryBytes,
+				proof: input.merkleVerification.proof,
+				expectedArchiveRootDigest: input.merkleVerification.expectedArchiveRootDigest,
+			});
+		}
+		if (!merkleVerified || env === null) {
 			return Object.freeze({
 				status: "error",
 				code: "MERKLE_VERIFICATION_FAILED",
@@ -1576,75 +1636,11 @@ export async function decryptArchiveSegmentV2(input: Readonly<{
 			});
 		}
 	} else {
-		try {
-			if (
-				!isPlainRecord(env) ||
-				env.kind !== "drp-encrypted-archive-segment-v2" ||
-				env.schemaVersion !== 2 ||
-				!Array.isArray(env.encryptedChunks) ||
-				env.encryptedChunks.length < 2 ||
-				!isSafeInt(env.contentChunkCount, 1) ||
-				env.contentChunkCount >= env.encryptedChunks.length
-			) {
-				return Object.freeze({
-					status: "error",
-					code: "ENVELOPE_INVALID",
-					detail: "encrypted v2 segment envelope is malformed",
-					merkleVerified: false,
-				});
-			}
-			const chunkDigests: string[] = [];
-			for (let i = 0; i < env.encryptedChunks.length; i++) {
-				const ch = env.encryptedChunks[i]!;
-				if (ch.index !== i) {
-					return Object.freeze({
-						status: "error",
-						code: "ENVELOPE_INVALID",
-						detail: "encrypted v2 chunk index mismatch",
-						merkleVerified: false,
-					});
-				}
-				const d = computeV2ChunkCiphertextDigest({
-					objectId: env.objectId,
-					epoch: env.epoch,
-					startOrdinal: env.startOrdinal,
-					chunkIndex: i,
-					schemaVersion: 2,
-					iv: ch.iv,
-					ciphertext: ch.ciphertext,
-				});
-				if (d !== ch.ciphertextDigest) {
-					return Object.freeze({
-						status: "error",
-						code: "ENVELOPE_INVALID",
-						detail: "encrypted v2 chunk ciphertext digest mismatch",
-						merkleVerified: false,
-					});
-				}
-				chunkDigests.push(d);
-			}
-			const segCtDigest = computeV2SegmentCiphertextDigest({
-				roomId: env.roomId,
-				objectId: env.objectId,
-				epoch: env.epoch,
-				segmentIndex: env.segmentIndex,
-				startOrdinal: env.startOrdinal,
-				contentChunkCount: env.contentChunkCount,
-				chunkCiphertextDigests: chunkDigests,
-			});
-			if (segCtDigest !== env.ciphertextDigest) {
-				return Object.freeze({
-					status: "error",
-					code: "ENVELOPE_INVALID",
-					detail: "encrypted v2 segment ciphertext digest mismatch",
-					merkleVerified: false,
-				});
-			}
-		} catch {
+		if (env === null || !verifyCapturedV2EnvelopeInternal(env)) {
 			return Object.freeze({
 				status: "error",
 				code: "ENVELOPE_INVALID",
-				detail: "encrypted v2 segment envelope is malformed",
+				detail: "encrypted v2 segment envelope is malformed or failed integrity validation",
 				merkleVerified: false,
 			});
 		}
