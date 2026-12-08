@@ -33,6 +33,12 @@ import {
 	verifyArchiveSegmentBlobAgainstRoot,
 	verifyArchiveSegmentIntegrityFast,
 } from "../src/index.js";
+import {
+	decodeRleAvailabilityBitmap,
+	encodeRleAvailabilityBitmap,
+	MAX_RLE_AVAILABILITY_BITMAP_BYTES,
+	MAX_RLE_AVAILABILITY_SEGMENTS,
+} from "../src/archive-availability.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -1019,5 +1025,169 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		} finally {
 			importSpy.mockRestore();
 		}
+	});
+
+	it("encodes and decodes Phase 7b RLE availability bitmaps (10,000 segments in <= 20 B, >= 1,500x smaller) with DoS caps", async () => {
+		const totalSegments = 10_000;
+		const allTenThousand = Array.from({ length: totalSegments }, (_, i) => i);
+		const v1CanonicalBytes = encodeCanonical(allTenThousand, {
+			maxBytes: 128 * 1024,
+			maxDepth: 2,
+			maxItems: totalSegments + 1,
+		}).byteLength;
+		const v2Rle = encodeRleAvailabilityBitmap(totalSegments, allTenThousand);
+
+		expect(v2Rle.byteLength).toBeLessThanOrEqual(20);
+		expect(v1CanonicalBytes / v2Rle.byteLength).toBeGreaterThanOrEqual(1_500);
+
+		const decodedAll = decodeRleAvailabilityBitmap(v2Rle, { maxSegments: totalSegments });
+		expect(decodedAll.totalSegments).toBe(totalSegments);
+		expect(decodedAll.availableCount).toBe(totalSegments);
+		expect(decodedAll.presentRanges).toEqual([{ start: 0, end: totalSegments }]);
+		expect(decodedAll.has(0)).toBe(true);
+		expect(decodedAll.has(5_000)).toBe(true);
+		expect(decodedAll.has(9_999)).toBe(true);
+		expect(decodedAll.has(10_000)).toBe(false);
+		expect(decodedAll.toLeafIndices()).toEqual(allTenThousand);
+
+		// Sparse / fragmented round-trip fuzzing
+		const patterns: Array<{ total: number; present: number[] }> = [
+			{ total: 0, present: [] },
+			{ total: 1, present: [] },
+			{ total: 1, present: [0] },
+			{ total: 100, present: [0, 1, 2, 50, 51, 99] },
+			{ total: 257, present: Array.from({ length: 128 }, (_, i) => i * 2 + 1) },
+			{ total: 10_000, present: allTenThousand.filter((i) => i !== 100 && i !== 5_000 && i !== 9_999) },
+		];
+		for (const { total, present } of patterns) {
+			const encoded = encodeRleAvailabilityBitmap(total, present);
+			const decoded = decodeRleAvailabilityBitmap(encoded, { maxSegments: total });
+			expect(decoded.totalSegments).toBe(total);
+			expect(decoded.availableCount).toBe(present.length);
+			expect(decoded.toLeafIndices()).toEqual(present);
+			const presentSet = new Set(present);
+			for (let probe = 0; probe < Math.min(total, 64); probe++) {
+				expect(decoded.has(probe)).toBe(presentSet.has(probe));
+			}
+		}
+
+		// Strict DoS cap enforcement: malicious totalSegments > maxSegments rejected before expansion
+		const overCap = encodeRleAvailabilityBitmap(1_000, [0, 500, 999]);
+		expect(() => decodeRleAvailabilityBitmap(overCap, { maxSegments: 999 })).toThrow(RangeError);
+		// Crafted DoS bomb claiming MAX_RLE_AVAILABILITY_SEGMENTS + 1 segments in tiny payload
+		const dosBomb = Uint8Array.of(0x11, 0x81, 0x84, 0xbd, 0x00); // > 1,000,000 or non-minimal
+		expect(() => decodeRleAvailabilityBitmap(dosBomb, { maxSegments: 10_000 })).toThrow();
+		// Zero-length run rejected
+		expect(() => decodeRleAvailabilityBitmap(Uint8Array.of(0x11, 0x05, 0x00, 0x05), { maxSegments: 10 })).toThrow();
+		// Trailing garbage rejected
+		expect(() => decodeRleAvailabilityBitmap(Uint8Array.of(0x11, 0x04, 0x04, 0x00), { maxSegments: 10 })).toThrow();
+		// Reserved header bits rejected
+		expect(() => decodeRleAvailabilityBitmap(Uint8Array.of(0x31, 0x04, 0x04), { maxSegments: 10 })).toThrow();
+		// Overlong varint rejected
+		expect(() => decodeRleAvailabilityBitmap(Uint8Array.of(0x11, 0x84, 0x00, 0x04), { maxSegments: 10 })).toThrow();
+		// Bounds sanity
+		expect(MAX_RLE_AVAILABILITY_SEGMENTS).toBe(1_000_000);
+		expect(MAX_RLE_AVAILABILITY_BITMAP_BYTES).toBe(65_536);
+
+		// Mixed v1 + v2 RLE mirrors and fail-closed on malformed RLE probe inside ArchiveMirrorRepairController
+		const fixture = await buildArchiveFixture(2, 4);
+		const localStore = createInMemoryLocalStore(fixture.blobs);
+		const m1 = await generateArchiveMirrorKeyPair();
+		const m2 = await generateArchiveMirrorKeyPair();
+		const m3 = await generateArchiveMirrorKeyPair();
+		const nowMs = 1_700_010_000_000;
+		const makeReceipt = async (peerId: string, kp: { privateKeySeed: Uint8Array; publicKey: Uint8Array }) =>
+			signArchiveAvailabilityReceipt({
+				payload: {
+					version: 1,
+					kind: "drp-archive-availability-receipt",
+					roomId: ROOM_ID,
+					archiveRootDigest: fixture.archiveRootDigest,
+					fromEpoch: fixture.fromEpoch,
+					toEpoch: fixture.toEpoch,
+					segmentCount: fixture.archiveIndexSize,
+					totalBytes: fixture.totalBytes,
+					mirrorPeerId: peerId,
+					issuedAtMs: nowMs - 1_000,
+					expiresAtMs: nowMs + 60_000,
+				},
+				privateKey: kp.privateKeySeed,
+				publicKey: kp.publicKey,
+			});
+
+		const m1Receipt = await makeReceipt("mirror-v2-rle", m1);
+		const m2Receipt = await makeReceipt("mirror-v1-list", m2);
+		const m3Receipt = await makeReceipt("mirror-bad-rle", m3);
+		const allLeaves = Array.from({ length: fixture.archiveIndexSize }, (_, i) => i);
+
+		const mirrors: ArchiveMirrorRemotePeer[] = [
+			{
+				mirrorPeerId: "mirror-v2-rle",
+				publicKey: m1.publicKey,
+				async probeManifest() {
+					return {
+						availabilityBitmapRle: encodeRleAvailabilityBitmap(fixture.archiveIndexSize, allLeaves),
+						receipt: m1Receipt,
+					};
+				},
+				async fetchSegment() {
+					return undefined;
+				},
+			},
+			{
+				mirrorPeerId: "mirror-v1-list",
+				publicKey: m2.publicKey,
+				async probeManifest() {
+					return {
+						availableLeafIndices: [0, 2],
+						receipt: m2Receipt,
+					};
+				},
+				async fetchSegment() {
+					return undefined;
+				},
+			},
+			{
+				mirrorPeerId: "mirror-bad-rle",
+				publicKey: m3.publicKey,
+				async probeManifest() {
+					// Oversized DoS RLE bitmap claiming archiveIndexSize + 100 leaves: must fail closed (0 leaves credited)
+					return {
+						availabilityBitmapRle: encodeRleAvailabilityBitmap(fixture.archiveIndexSize + 100, [0, 1, 2, 3]),
+						receipt: m3Receipt,
+					};
+				},
+				async fetchSegment() {
+					return undefined;
+				},
+			},
+		];
+
+		const controller = new ArchiveMirrorRepairController({
+			minReplicas: 2,
+			targetReplicas: 3,
+			receiptTtlMs: 120_000,
+			maxRepairConcurrency: 2,
+			maxRepairBytesPerPass: 64 * 1024,
+			maxPinBudgetBytes: 512 * 1024,
+		});
+		const audit = await controller.auditAvailability({
+			roomId: ROOM_ID,
+			archiveRootDigest: fixture.archiveRootDigest,
+			archiveIndexSize: fixture.archiveIndexSize,
+			fromEpoch: fixture.fromEpoch,
+			toEpoch: fixture.toEpoch,
+			limits: LIMITS,
+			localStore,
+			mirrors,
+			nowMs,
+		});
+
+		// Leaf 0 & 2: local (1) + mirror-v2-rle (1) + mirror-v1-list (1) = 3 replicas (target met; mirror-bad-rle credited 0!)
+		// Leaf 1 & 3: local (1) + mirror-v2-rle (1) = 2 replicas (deficit 1)
+		expect(audit.underReplicatedLeaves.map((u) => [u.leafIndex, u.replicaCount])).toEqual([
+			[1, 2],
+			[3, 2],
+		]);
 	});
 });
