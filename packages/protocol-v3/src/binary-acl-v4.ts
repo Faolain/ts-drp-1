@@ -12,7 +12,8 @@ export const BINARY_ACL_V4_MAGIC_0 = 0x41 as const;
 export const BINARY_ACL_V4_MAGIC_1 = 0x04 as const;
 export const BINARY_ACL_V4_DOMAIN = "ts-drp/latched-acl/v4" as const;
 export const BINARY_ACL_V4_MAX_MEMBERS = 1024 as const;
-export const BINARY_ACL_V4_DEFAULT_MAX_BYTES = 65_536 as const;
+/** Covers worst-case 1,024 members × 65 B (distinct explicit finality keys) + 271 B max header = 66,831 B. */
+export const BINARY_ACL_V4_DEFAULT_MAX_BYTES = 73_728 as const;
 
 export const BINARY_ACL_V4_ROLE_ADMIN = 0x01 as const;
 export const BINARY_ACL_V4_ROLE_FINALITY = 0x02 as const;

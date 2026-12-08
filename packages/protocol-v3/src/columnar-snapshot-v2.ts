@@ -83,56 +83,9 @@ const TypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(TypedArrayPro
 
 // ============================================================================
 // Pure-TypeScript Deterministic RFC 1951 Deflate-Raw & Bounded Inflate-Raw
-// (Cross-runtime bit-identical compression between Node, browsers, and workers;
-// strict `maxDecompressedBytes` zip-bomb ceiling enforced BEFORE allocation.)
+// (Zero ambient globals / 100% runtime-independent across Node, browsers, and
+// workers; strict `maxDecompressedBytes` zip-bomb ceiling BEFORE allocation.)
 // ============================================================================
-
-interface NativeZlibModule {
-	inflateRawSync(
-		input: Uint8Array,
-		options?: { maxOutputLength?: number; info?: boolean }
-	): Uint8Array | { buffer: Uint8Array; engine?: { bytesWritten?: number } };
-	deflateRawSync(input: Uint8Array, options?: { level?: number }): Uint8Array;
-}
-
-type HostProcess = {
-	getBuiltinModule?(id: string): unknown;
-};
-
-let resolvedNativeZlib: NativeZlibModule | null | undefined;
-
-function resolveNativeZlib(): NativeZlibModule | null {
-	if (resolvedNativeZlib !== undefined) return resolvedNativeZlib;
-	try {
-		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
-		if (typeof host?.getBuiltinModule === "function") {
-			const mod = host.getBuiltinModule("node:zlib") as NativeZlibModule | undefined;
-			if (
-				mod !== undefined &&
-				typeof mod.deflateRawSync === "function" &&
-				typeof mod.inflateRawSync === "function"
-			) {
-				const probe = TEXT_ENCODER.encode("ts-drp-snap-col-v2-probe:".repeat(16));
-				const deflated = mod.deflateRawSync(probe, { level: 6 });
-				const inflated = mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength }) as Uint8Array;
-				let capEnforced = false;
-				try {
-					mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength - 1 });
-				} catch {
-					capEnforced = true;
-				}
-				if (capEnforced && compareBytes(inflated, probe) === 0) {
-					resolvedNativeZlib = mod;
-					return resolvedNativeZlib;
-				}
-			}
-		}
-	} catch {
-		// Fall back to pure-TS bounded inflate.
-	}
-	resolvedNativeZlib = null;
-	return null;
-}
 
 const LENGTH_BASE = [
 	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
@@ -520,39 +473,22 @@ export function inflateSnapshotRawBoundedPure(input: Uint8Array, maxDecompressed
 }
 
 /**
- * Bounded RFC 1951 inflate-raw using Node native `zlib` when available (with `maxOutputLength` +
- * trailing-byte check) and pure-TS `inflateSnapshotRawBoundedPure` in browsers/workers.
+ * Bounded RFC 1951 inflate-raw with strict `maxDecompressedBytes` zip-bomb ceiling.
+ * Pure, runtime-independent implementation (zero ambient host/global accesses).
  */
 export function inflateSnapshotRawBounded(input: Uint8Array, maxDecompressedBytes: number): Uint8Array {
-	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
-		throw new RangeError("maxDecompressedBytes must be a non-negative safe integer");
-	}
-	const zlib = resolveNativeZlib();
-	if (zlib !== null) {
-		const res = zlib.inflateRawSync(input, { maxOutputLength: Math.max(1, maxDecompressedBytes), info: true });
-		if (res instanceof Uint8Array) {
-			if (res.byteLength > maxDecompressedBytes) {
-				throw new RangeError(
-					`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-				);
-			}
-			const copy = new Uint8Array(res.byteLength);
-			copy.set(res);
-			return copy;
-		}
-		if (res.buffer.byteLength > maxDecompressedBytes) {
-			throw new RangeError(
-				`snapshot deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-			);
-		}
-		if (typeof res.engine?.bytesWritten === "number" && res.engine.bytesWritten !== input.byteLength) {
-			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
-		}
-		const copy = new Uint8Array(res.buffer.byteLength);
-		copy.set(res.buffer);
-		return copy;
-	}
 	return inflateSnapshotRawBoundedPure(input, maxDecompressedBytes);
+}
+
+/**
+ * Maximum worst-case encoded Columnar Snapshot Payload v2 byte length for a given
+ * `maxDecompressedBytes` ceiling (accounting for DEFLATE stored-block framing + 32 B outer envelope).
+ */
+export function maxColumnarSnapshotV2CompressedBytes(maxDecompressedBytes: number): number {
+	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 1) {
+		throw new RangeError("maxDecompressedBytes must be a positive safe integer");
+	}
+	return maxDecompressedBytes + Math.max(1, Math.ceil(maxDecompressedBytes / 65_535)) * 5 + 32;
 }
 
 // ============================================================================
@@ -1405,7 +1341,11 @@ export function decodeColumnarSnapshotV2(
 	}>
 ): DecodeColumnarSnapshotV2Result {
 	const maxDecompressedBytes = options?.maxDecompressedBytes ?? COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES;
-	const maxCompressedBytes = options?.maxCompressedBytes ?? maxDecompressedBytes;
+	const maxCompressedBytes =
+		options?.maxCompressedBytes ??
+		(Number.isSafeInteger(maxDecompressedBytes) && maxDecompressedBytes >= 1
+			? maxColumnarSnapshotV2CompressedBytes(maxDecompressedBytes)
+			: 0);
 	const maxDepth = options?.maxDepth ?? COLUMNAR_SNAPSHOT_V2_MAX_DEPTH;
 	const maxItems = options?.maxItems ?? COLUMNAR_SNAPSHOT_V2_MAX_ITEMS;
 
@@ -1550,7 +1490,7 @@ export function decodeColumnarSnapshotV2(
 		const keyCount = reader.readVarUint();
 		if (keyCount > maxItems) return Object.freeze({ ok: false, reason: "corrupted-stream" });
 		const keys: string[] = new Array(keyCount);
-		for (let i = 0; i < keyCount; i++) keys[i] = reader.readString(1024);
+		for (let i = 0; i < keyCount; i++) keys[i] = reader.readString();
 
 		const hex32Count = reader.readVarUint();
 		if (hex32Count > maxItems) return Object.freeze({ ok: false, reason: "corrupted-stream" });

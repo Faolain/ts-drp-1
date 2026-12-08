@@ -602,6 +602,17 @@ export function createV3SnapshotTransferOwner(
 			let exactReceivedBytes = 0;
 			const missingBefore = await quarantine.missingIndices({ signal: total.controller.signal });
 			const pendingMissing = new Set<number>(missingBefore);
+			if (manifestSchemaVersion === 2 && !pendingMissing.has(0) && decoded.chunks[0] !== undefined) {
+				const precheckPort = quarantine.verificationQuarantine.open(total.controller.signal);
+				try {
+					const retainedChunk0 = await precheckPort.read(decoded.chunks[0]);
+					if (retainedChunk0 !== undefined) {
+						validateColumnarV2Chunk0Header(retainedChunk0, columnarV2MaxDecompressedBytes);
+					}
+				} finally {
+					await precheckPort.discard();
+				}
+			}
 			let singleChunkPayload: Uint8Array | undefined;
 			const ensureManifest = async (peerId: string): Promise<void> => {
 				if (validatedPeers.has(peerId)) return;

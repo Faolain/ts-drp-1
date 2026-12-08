@@ -5778,6 +5778,7 @@ export {
 	inflateSnapshotRawBoundedPure,
 	inspectColumnarSnapshotV2Header,
 	isColumnarSnapshotV2Bytes,
+	maxColumnarSnapshotV2CompressedBytes,
 	transcodeV1SnapshotPayloadToColumnarV2,
 } from "./columnar-snapshot-v2.js";
 export type {

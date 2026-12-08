@@ -286,6 +286,28 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 			expect(acl512.acl.memberCount).toBe(512);
 			expect(acl512Bytes.byteLength).toBeLessThan(17_200);
 		}
+
+		// Codex Pass 1 regression: worst-case 1,024-member ACL with 1,024 distinct explicit finality keys
+		// and max-length 256-byte objectId decodes cleanly under default BINARY_ACL_V4_DEFAULT_MAX_BYTES.
+		const members1024 = Array.from({ length: 1024 }, (_, i) => ({
+			author: detHex32(`w1024-a:${i}`),
+			finalityKey: detHex32(`w1024-fk:${i}`),
+			roleMask: BINARY_ACL_V4_ROLE_ADMIN | BINARY_ACL_V4_ROLE_FINALITY | BINARY_ACL_V4_ROLE_WRITER,
+		}));
+		const maxObjId = "r".repeat(256);
+		const acl1024Bytes = encodeBinaryAclV4({
+			compatVersion: 0,
+			epoch: 12,
+			members: members1024,
+			objectId: maxObjId,
+			permissionless: false,
+		});
+		expect(acl1024Bytes.byteLength).toBeGreaterThan(65_536);
+		const acl1024 = decodeBinaryAclV4(acl1024Bytes, { expectedEpoch: 12, expectedObjectId: maxObjId });
+		expect(acl1024.ok).toBe(true);
+		if (acl1024.ok) {
+			expect(acl1024.acl.memberCount).toBe(1024);
+		}
 	});
 });
 
@@ -499,5 +521,66 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 			objectId: "room:binary-acl-v4-unit",
 		});
 		expect(compareBytes(direct.compressedBytes, encoded.compressedBytes)).toBe(0);
+
+		// Codex Pass 1 regression 1: application object keys > 1,024 UTF-8 bytes round-trip bit-identically.
+		const longKey = `long_key_${"k".repeat(2048)}`;
+		const longKeyApp = { [longKey]: { nested: 42 } };
+		const longKeyV1 = encodeCanonical({
+			acl,
+			anchor: detHex32("anchor:long-key"),
+			application: longKeyApp,
+			archiveIndexRoot: detHex32("archive:long-key"),
+			blueprintDigest: detHex32("bp:long-key"),
+			epoch: 5,
+			kind: "drp-snapshot-payload",
+			objectId: "room:binary-acl-v4-unit",
+			protocolMajor: 3,
+			schemaVersion: 1,
+		});
+		const longKeyV2 = transcodeV1SnapshotPayloadToColumnarV2(longKeyV1);
+		const longKeyDecoded = decodeColumnarSnapshotV2(longKeyV2.compressedBytes, {
+			expectedPayloadDigest: longKeyV2.payloadDigest,
+			expectedStateDigest: longKeyV2.applicationStateDigest,
+		});
+		expect(longKeyDecoded.ok).toBe(true);
+		if (longKeyDecoded.ok) {
+			expect(compareBytes(longKeyDecoded.snapshot.canonicalV1PayloadBytes, longKeyV1)).toBe(0);
+		}
+
+		// Codex Pass 1 regression 2: incompressible payload right at maxDecompressedBytes (where DEFLATE
+		// stored-block framing + outer header make compressedBytes > maxDecompressedBytes) still decodes
+		// cleanly under matching maxDecompressedBytes.
+		const pseudoRandom = new Uint8Array(4096);
+		let x = 0x1234_5678;
+		for (let i = 0; i < pseudoRandom.byteLength; i++) {
+			x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+			pseudoRandom[i] = (x >>> 24) & 0xff;
+		}
+		const incompProbe = encodeColumnarSnapshotV2({
+			acl,
+			anchor: detHex32("anchor:incomp"),
+			application: { entropy: pseudoRandom },
+			archiveIndexRoot: detHex32("archive:incomp"),
+			blueprintDigest: detHex32("bp:incomp"),
+			epoch: 5,
+			objectId: "room:binary-acl-v4-unit",
+		});
+		const tightCap = incompProbe.uncompressedBytes;
+		const incompEncoded = encodeColumnarSnapshotV2({
+			acl,
+			anchor: detHex32("anchor:incomp"),
+			application: { entropy: pseudoRandom },
+			archiveIndexRoot: detHex32("archive:incomp"),
+			blueprintDigest: detHex32("bp:incomp"),
+			epoch: 5,
+			maxDecompressedBytes: tightCap,
+			objectId: "room:binary-acl-v4-unit",
+		});
+		expect(incompEncoded.compressedBytes.byteLength).toBeGreaterThan(tightCap);
+		const incompDecoded = decodeColumnarSnapshotV2(incompEncoded.compressedBytes, {
+			expectedPayloadDigest: incompEncoded.payloadDigest,
+			maxDecompressedBytes: tightCap,
+		});
+		expect(incompDecoded.ok).toBe(true);
 	});
 });

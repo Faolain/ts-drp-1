@@ -539,6 +539,21 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 					await ownerBomb.close();
 					await scopeBomb.release();
 				}
+
+				// 6. Codex Pass 1 regression: resumed/reused chunk 0 already in quarantine STILL enforces
+				//    a tighter caller maxDecompressedBytes cap fail-closed before completing receiveBytes!
+				await expect(
+					ownerV2.receiveBytes({
+						acceptedSchemaVersions: [2],
+						authorization: snapshotPeerAuthorization(["peer:creator"]),
+						columnarV2: { maxDecompressedBytes: v2Encoded.uncompressedBytes - 1 },
+						descriptors: fixV2.declaration.chunks,
+						exactCanonicalManifestBytes: fixV2.declaration.exactCanonicalManifestBytes,
+						expectedManifestDigest: fixV2.manifestDigest,
+						peers: ["peer:creator"],
+						quarantine: scopeV2,
+					})
+				).rejects.toMatchObject({ code: "chunk-invalid" });
 			} finally {
 				await ownerV1.close();
 				await ownerV2.close();
