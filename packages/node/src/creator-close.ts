@@ -470,6 +470,9 @@ export interface CreatorIssuanceMaintenanceAdmission {
 		nativeJournal?: Readonly<{imageDigest: string; controlBytes: Uint8Array | null}>}> | undefined): void;
 	beginWrite(): Promise<void>;
 	endWrite(): Promise<void>;
+	/** Captures floor state before endWrite(), then reacquires and verifies floor reservation across single-commit. */
+	captureFloorBeforeEndWrite?(): Promise<Uint8Array>;
+	reacquireAndVerifyFloor?(expectedFloorBytes: Uint8Array): Promise<Readonly<{ release(): Promise<void> }>>;
 	release(): Promise<void>;
 }
 export type CreatorIssuanceMaintenanceConsumer = (
@@ -4139,6 +4142,14 @@ export async function bindCreatorLiveClose(
 					if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 					const proof = quote.proof;
 					const accepted = captureCreatorOrdinaryAcceptedResourceUpdateForSizing(quote.proof, unsignedBytes);
+					const floorAuthority = input.promotionContext?.roomHeadAuthority;
+					const floorScope =
+						input.promotionContext === undefined
+							? undefined
+							: Object.freeze({
+									objectId: registration.objectId,
+									pinnedGenesisAnchorDigest: input.promotionContext.pinnedGenesisAnchorDigest,
+								});
 					let releaseTask: Promise<void> | undefined;
 					return Object.freeze({
 						context: quote.context,
@@ -4152,6 +4163,41 @@ export async function bindCreatorLiveClose(
 							if (stopping) throw new TypeError("creator issuance maintenance admission was revoked");
 						},
 						endWrite: (): Promise<void> => proof.endWrite(),
+						...(floorAuthority === undefined ||
+						floorScope === undefined ||
+						typeof floorAuthority.acquireNativeReadReservation !== "function"
+							? {}
+							: {
+									captureFloorBeforeEndWrite: async (): Promise<Uint8Array> => {
+										if (stopping || releaseTask !== undefined)
+											throw new TypeError("creator issuance maintenance admission was revoked");
+										const read = await floorAuthority.read({ scope: floorScope });
+										if (!read.ok) throw new TypeError("creator floor state is unavailable before endWrite");
+										return encodeCanonical(read.state);
+									},
+									reacquireAndVerifyFloor: async (
+										expectedFloorBytes: Uint8Array
+									): Promise<Readonly<{ release(): Promise<void> }>> => {
+										if (stopping || releaseTask !== undefined)
+											throw new TypeError("creator issuance maintenance admission was revoked");
+										const reservation = await floorAuthority.acquireNativeReadReservation!({ scope: floorScope });
+										try {
+											const fresh = await floorAuthority.read({ scope: floorScope });
+											if (!fresh.ok || compareBytes(encodeCanonical(fresh.state), expectedFloorBytes) !== 0) {
+												throw new TypeError("creator floor currency changed before commit");
+											}
+											await reservation.check();
+											return Object.freeze({ release: () => reservation.release() });
+										} catch (error) {
+											try {
+												await reservation.release();
+											} catch {
+												/* preserve primary currency refusal */
+											}
+											throw error;
+										}
+									},
+								}),
 						release: (): Promise<void> => {
 							if (releaseTask !== undefined) return releaseTask;
 							releaseTask = Promise.resolve()

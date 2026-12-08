@@ -19874,6 +19874,9 @@ async function issueOneVertex(
 		!requireTerminalAuthorization &&
 		planEffect === undefined &&
 		input.settlementSource === undefined &&
+		!registration.creatorMaintenanceBound &&
+		settlementReplacementReserve === undefined &&
+		hasPendingWriteBehindWork(registration) &&
 		registration.writeBehindBlockCursor !== undefined &&
 		registration.writeBehindBlockEnd !== undefined;
 	const estimatedStrictPreimageBytes =
@@ -20146,6 +20149,7 @@ async function issueOneVertex(
 	if (isStrictSingleCommitInBlock) {
 		let fallbackToOrdinaryTransact = false;
 		let creatorRoomCurrencyDigest: string | undefined;
+		let creatorFloorHold: Readonly<{ release(): Promise<void> }> | undefined;
 		const resumeIdleFlush =
 			strictCoordinator !== undefined && typeof strictCoordinator.pauseIdlePublishedFlush === "function"
 				? strictCoordinator.pauseIdlePublishedFlush()
@@ -20224,8 +20228,9 @@ async function issueOneVertex(
 									...(finishingSuffix === undefined ? {} : { finishingSuffix }),
 								});
 								await maintenanceAdmission.beginWrite();
-								// Capture exact AHE/snapshot/signing room currency WHILE read reservations are still held,
-								// so commitSingleAtomic re-verifies all 5 room owners atomically before mutating.
+								// Capture exact AHE/snapshot/signing room currency AND floor state WHILE read reservations
+								// are still held, then release proof reservations, immediately reacquire & verify the
+								// floor reservation before signing/committing, so all 5 room owners + floor stay protected.
 								if (
 									strictCoordinator !== undefined &&
 									typeof strictCoordinator.captureCreatorRoomCurrencyDigest === "function"
@@ -20234,10 +20239,20 @@ async function issueOneVertex(
 										selectedScope.objectId
 									);
 								}
+								const expectedFloorBytes =
+									typeof maintenanceAdmission.captureFloorBeforeEndWrite === "function"
+										? await maintenanceAdmission.captureFloorBeforeEndWrite()
+										: undefined;
 								const signature = await sign();
 								// Release journal/ahe/floor/signing read reservations BEFORE acquiring
 								// canonical `issuance -> journal` write locks for the single atomic commit.
 								await maintenanceAdmission.endWrite();
+								if (
+									expectedFloorBytes !== undefined &&
+									typeof maintenanceAdmission.reacquireAndVerifyFloor === "function"
+								) {
+									creatorFloorHold = await maintenanceAdmission.reacquireAndVerifyFloor(expectedFloorBytes);
+								}
 								return signature;
 							}
 							return sign();
@@ -20383,9 +20398,14 @@ async function issueOneVertex(
 								);
 			}
 		} finally {
-			await maintenanceAdmission?.release();
-			maintenanceAdmission = undefined;
-			resumeIdleFlush?.();
+			try {
+				await creatorFloorHold?.release();
+			} finally {
+				creatorFloorHold = undefined;
+				await maintenanceAdmission?.release();
+				maintenanceAdmission = undefined;
+				resumeIdleFlush?.();
+			}
 		}
 	}
 	if (hasPendingWriteBehindWork(registration)) {

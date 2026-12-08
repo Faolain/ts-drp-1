@@ -1462,9 +1462,20 @@ export async function withNodeRoomDeferredReadSnapshot<T>(
 		if (
 			healthy &&
 			identity !== undefined &&
+			hasActiveRoomParticipants(resolved) &&
 			!idleDeferredReadConnections.has(resolved) &&
 			(database as { isTransaction?: boolean }).isTransaction === false
 		) {
+			while (idleDeferredReadConnections.size >= MAX_IDLE_OWNER_LOCK_CONNECTIONS) {
+				const oldest = idleDeferredReadConnections.entries().next();
+				if (oldest.done) break;
+				idleDeferredReadConnections.delete(oldest.value[0]);
+				try {
+					oldest.value[1].database.close();
+				} catch {
+					/* ignore */
+				}
+			}
 			idleDeferredReadConnections.set(resolved, Object.freeze({ database, dev: identity.dev, ino: identity.ino }));
 		} else {
 			try {
@@ -1804,11 +1815,22 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 						if (
 							healthy &&
 							identity !== undefined &&
+							hasActiveRoomParticipants(roomFilename) &&
 							!issuance.isClosed() &&
 							!journal.isClosed() &&
 							!idleCoordinatorWriteConnections.has(roomFilename) &&
 							(database as { isTransaction?: boolean }).isTransaction === false
 						) {
+							while (idleCoordinatorWriteConnections.size >= MAX_IDLE_OWNER_LOCK_CONNECTIONS) {
+								const oldest = idleCoordinatorWriteConnections.entries().next();
+								if (oldest.done) break;
+								idleCoordinatorWriteConnections.delete(oldest.value[0]);
+								try {
+									oldest.value[1].database.close();
+								} catch {
+									/* ignore */
+								}
+							}
 							idleCoordinatorWriteConnections.set(
 								roomFilename,
 								Object.freeze({ database, dev: identity.dev, ino: identity.ino, issuance, journal })

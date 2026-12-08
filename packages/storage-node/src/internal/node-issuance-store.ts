@@ -2702,6 +2702,7 @@ class NodeIssuanceImplementation {
 	>();
 	#pendingPublishedTimer?: ReturnType<typeof setTimeout>;
 	#pendingPublishedFlushInFlight?: Promise<void>;
+	#pendingPublishedFirstBufferedAt = 0;
 	#idleFlushPauseDepth = 0;
 	#registeredStore?: object;
 	#registeredParticipant?: NodeRoomIssuanceCoordinatorParticipant;
@@ -3564,7 +3565,11 @@ class NodeIssuanceImplementation {
 	}
 
 	#postponePendingPublishedTimer(): void {
-		if (this.#pendingPublishedTimer !== undefined) {
+		if (
+			this.#pendingPublishedTimer !== undefined &&
+			this.#pendingPublishedFirstBufferedAt > 0 &&
+			Date.now() - this.#pendingPublishedFirstBufferedAt < 250
+		) {
 			this.#clearPendingPublishedTimer();
 			this.#schedulePendingPublishedFlush();
 		}
@@ -3618,6 +3623,9 @@ class NodeIssuanceImplementation {
 		this.#assertAvailable();
 		const captured = this.#capturePublicationInput(input);
 		const key = `${captured.scope.objectId}\0${captured.scope.author}\0${captured.authorSequence}`;
+		if (this.#pendingPublishedMarks.size === 0) {
+			this.#pendingPublishedFirstBufferedAt = Date.now();
+		}
 		this.#pendingPublishedMarks.set(
 			key,
 			Object.freeze({
@@ -3685,13 +3693,14 @@ class NodeIssuanceImplementation {
 		return applied;
 	}
 
-	flushPendingPublishedMarksSync(): void {
+	flushPendingPublishedMarksSync(allowDuringClose = false): void {
 		this.#clearPendingPublishedTimer();
-		if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+		if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 		const entries = Array.from(this.#pendingPublishedMarks.entries());
 		if (entries.length === 0) return;
 		const marks = entries.map(([, mark]) => mark);
 		for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
+		if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
 		let releaseLock: (() => void) | undefined;
 		let began = false;
 		try {
@@ -3755,6 +3764,7 @@ class NodeIssuanceImplementation {
 					entries = Array.from(this.#pendingPublishedMarks.entries());
 					const marks = entries.map(([, mark]) => mark);
 					for (const [key] of entries) this.#pendingPublishedMarks.delete(key);
+					if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
 					beginWriteTransaction(this.#database);
 					began = true;
 					verifyAuthority(this.#database);
@@ -3930,6 +3940,7 @@ class NodeIssuanceImplementation {
 		this.#clearPendingPublishedTimer();
 		const drainedMarks = Array.from(this.#pendingPublishedMarks.entries());
 		for (const [markKey] of drainedMarks) this.#pendingPublishedMarks.delete(markKey);
+		if (this.#pendingPublishedMarks.size === 0) this.#pendingPublishedFirstBufferedAt = 0;
 		return Object.freeze({
 			detached,
 			key,
@@ -4051,7 +4062,7 @@ class NodeIssuanceImplementation {
 		const finalizeClose = (): void => {
 			if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
 				try {
-					this.flushPendingPublishedMarksSync();
+					this.flushPendingPublishedMarksSync(true);
 				} catch {
 					// Best-effort final drain after in-flight async flush settles.
 				}
@@ -5173,6 +5184,22 @@ class NodeIssuanceImplementation {
 					);
 				}
 				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
+				if (captured.bytes.byteLength > sbLineage.reservedMaxRowBytes) {
+					const remainingSlots = Math.max(0, current.next - (targetSequence + 1));
+					const remainingReservedBytes =
+						remainingSlots > 0 ? sequenceBlockCapacityChargeBytes(remainingSlots, sbLineage.reservedMaxRowBytes, true) : 0;
+					const usage = computeSequenceBlockObjectUsage(database, detached.objectId);
+					if (
+						usage.totalBytes - sbLineage.reservedCapacityBytes + captured.bytes.byteLength + remainingReservedBytes >
+						ISSUANCE_RETIREMENT_LIMITS.maxBytes
+					) {
+						throw createDurableIssuanceFailure(
+							"ISSUANCE_RETRY_REQUIRED",
+							"oversized fallback row exceeds remaining sequence block capacity",
+							"resource-exhausted"
+						);
+					}
+				}
 				signing = Promise.resolve()
 					.then(() => {
 						this.#assertAvailable();

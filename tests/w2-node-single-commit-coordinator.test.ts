@@ -124,7 +124,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		await new Promise((r) => setTimeout(r, 90));
 
 		let creatorSingleCommitCalls = 0;
-		let creatorOtherBeginImmediate = 0;
+		let creatorOtherRoomDbBeginImmediate = 0;
 		let creatorIncrementalHits = 0;
 		(globalThis as Record<string, unknown>).__warmProofEvent = (e: unknown) => {
 			if (e !== null && typeof e === "object" && (e as { kind?: unknown }).kind === "ordinary-incremental-hit") {
@@ -135,7 +135,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			if (/^\s*BEGIN\s+IMMEDIATE\b/iu.test(sql)) {
 				const stack = new Error().stack ?? "";
 				if (stack.includes("commitSingleAtomic")) creatorSingleCommitCalls += 1;
-				else creatorOtherBeginImmediate += 1;
+				else if (!stack.includes("room-head.ts")) creatorOtherRoomDbBeginImmediate += 1;
 			}
 			return origExec.call(this, sql);
 		};
@@ -150,8 +150,8 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		// Every Creator steady move uses 1 single atomic room.sqlite commit + stays on incremental proof!
 		expect(creatorSingleCommitCalls).toBe(8);
 		expect(creatorIncrementalHits).toBe(8);
-		// Only the separate room-head read reservation (1 per move), zero extra room.sqlite writes.
-		expect(creatorOtherBeginImmediate).toBeLessThanOrEqual(8);
+		// Zero extra room.sqlite BEGIN IMMEDIATE transactions outside commitSingleAtomic!
+		expect(creatorOtherRoomDbBeginImmediate).toBe(0);
 
 		// Deliver all rows both ways and verify 100% state convergence.
 		const writerRows = await fixture.publishedAfter(1, null);
