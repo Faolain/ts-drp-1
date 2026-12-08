@@ -722,6 +722,14 @@ function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string): () 
 }
 
 /**
+ * Returns true if an in-process connection currently holds `owner`'s lock file or the room DB writer gate.
+ * Used by synchronous fences to avoid self-deadlocking the single-threaded JS event loop.
+ */
+export function isNodeRoomOwnerLockHeldInProcess(roomFilename: string, owner: NodeRoomLockOwner): boolean {
+	return nativeWriterHeld(ownerLockFilename(roomFilename, owner)) || nativeWriterHeld(resolve(roomFilename));
+}
+
+/**
  * Acquires the native SQLite `BEGIN EXCLUSIVE` lock on `<room>.<owner>.rsv.lock` synchronously
  * (for synchronous `transact()` callers such as `SqliteSigningDatabase`).
  */
@@ -1507,20 +1515,72 @@ function computeCreatorRoomCurrencyDigestInTx(database: DatabaseSync, objectId: 
 		feed("ahe_gen", row.generation_id);
 		feed("ahe_gen_rec", row.record);
 	}
+	for (const row of cachedStatement(
+		database,
+		"SELECT generation_id, digest FROM ahe_promotions WHERE object_id=? ORDER BY generation_id, digest"
+	).all(objectId) as { generation_id: string; digest: string }[]) {
+		feed("ahe_promo", `${row.generation_id}:${row.digest}`);
+	}
+	for (const row of cachedStatement(database, "SELECT digest, length(bytes) AS len FROM ahe_blobs ORDER BY digest").all() as {
+		digest: string;
+		len: number;
+	}[]) {
+		feed("ahe_blob", `${row.digest}:${row.len}`);
+	}
 	const aheCtrl = cachedStatement(database, "SELECT record FROM ahe_retirement_controls WHERE object_id=?").get(
 		objectId
 	) as { record?: Uint8Array | null } | undefined;
 	feed("ahe_ctrl", aheCtrl?.record ?? null);
 	const snapOwner = cachedStatement(
 		database,
-		"SELECT recovery_scopes, recovery_content_bytes, legacy_unclassified_scopes, legacy_unclassified_content_bytes, classification_intent FROM snapshot_owner_v2 WHERE id=1"
+		"SELECT max_recovery_scopes, max_recovery_content_bytes, recovery_scopes, recovery_content_bytes, legacy_unclassified_scopes, legacy_unclassified_content_bytes, classification_intent FROM snapshot_owner_v2 WHERE id=1"
 	).get() as Record<string, unknown> | undefined;
 	feed("snap_owner", snapOwner ? JSON.stringify(snapOwner) : null);
 	for (const row of cachedStatement(
 		database,
-		"SELECT epoch, anchor, manifest_digest, state, retention, incarnation FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch, anchor, manifest_digest"
-	).all(objectId) as Record<string, unknown>[]) {
-		feed("snap_scope", JSON.stringify(row));
+		"SELECT epoch, anchor, manifest_digest, exact_manifest_bytes, total_bytes, chunk_count, expires_at, state, retention, incarnation, descriptors, received_certificate_bytes FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch, anchor, manifest_digest"
+	).all(objectId) as {
+		epoch: number;
+		anchor: string;
+		manifest_digest: string;
+		exact_manifest_bytes: Uint8Array;
+		total_bytes: number;
+		chunk_count: number;
+		expires_at: number;
+		state: string;
+		retention: string;
+		incarnation: string;
+		descriptors: string | null;
+		received_certificate_bytes: Uint8Array | null;
+	}[]) {
+		feed(
+			"snap_scope",
+			`${row.epoch}:${row.anchor}:${row.manifest_digest}:${row.total_bytes}:${row.chunk_count}:${row.expires_at}:${row.state}:${row.retention}:${row.incarnation}:${row.descriptors ?? ""}`
+		);
+		feed("snap_scope_manifest", row.exact_manifest_bytes);
+		feed("snap_scope_cert", row.received_certificate_bytes);
+	}
+	for (const row of cachedStatement(
+		database,
+		"SELECT epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length FROM snapshot_chunks_v2 WHERE object_id=? ORDER BY epoch, anchor, manifest_digest, chunk_index"
+	).all(objectId) as {
+		epoch: number;
+		anchor: string;
+		manifest_digest: string;
+		chunk_index: number;
+		chunk_digest: string;
+		byte_length: number;
+	}[]) {
+		feed(
+			"snap_chunk",
+			`${row.epoch}:${row.anchor}:${row.manifest_digest}:${row.chunk_index}:${row.chunk_digest}:${row.byte_length}`
+		);
+	}
+	for (const row of cachedStatement(
+		database,
+		"SELECT slot, object_id, epoch, anchor, manifest_digest, incarnation FROM snapshot_dependency_slots ORDER BY slot"
+	).all() as Record<string, unknown>[]) {
+		feed("snap_dep", JSON.stringify(row));
 	}
 	const snapCtrl = cachedStatement(database, "SELECT record FROM snapshot_retirement_controls WHERE object_id=?").get(
 		objectId

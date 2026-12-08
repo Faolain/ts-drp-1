@@ -165,6 +165,7 @@ import {
 	acquireNodeRoomOwnerWriteLockSync,
 	flushNodeRoomPublishedMarksSync,
 	isNodeRoomConnection,
+	isNodeRoomOwnerLockHeldInProcess,
 	type NodeRoomIssuanceCoordinatorParticipant,
 	type NodeRoomSingleCommitIssuanceInput,
 	NodeRoomOwnerReadReservation,
@@ -3694,8 +3695,18 @@ class NodeIssuanceImplementation {
 	}
 
 	flushPendingPublishedMarksSync(allowDuringClose = false): void {
-		this.#clearPendingPublishedTimer();
 		if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+		// Never block the single-threaded JS event loop synchronously waiting on a lock held by an
+		// in-process read reservation or async writer/flush; preserve retry scheduling instead.
+		if (
+			this.#readReservations.current() !== undefined ||
+			this.#pendingPublishedFlushInFlight !== undefined ||
+			(this.#roomMode && isNodeRoomOwnerLockHeldInProcess(this.#filename, "issuance"))
+		) {
+			if (!allowDuringClose) this.#schedulePendingPublishedFlush();
+			return;
+		}
+		this.#clearPendingPublishedTimer();
 		const entries = Array.from(this.#pendingPublishedMarks.entries());
 		if (entries.length === 0) return;
 		const marks = entries.map(([, mark]) => mark);
@@ -3716,6 +3727,9 @@ class NodeIssuanceImplementation {
 		} catch (error) {
 			for (const [key, mark] of entries) {
 				if (!this.#pendingPublishedMarks.has(key)) this.#pendingPublishedMarks.set(key, mark);
+			}
+			if (!allowDuringClose && this.#pendingPublishedMarks.size > 0) {
+				this.#schedulePendingPublishedFlush();
 			}
 			if (began) {
 				dropConnectionSummary(this.#database);

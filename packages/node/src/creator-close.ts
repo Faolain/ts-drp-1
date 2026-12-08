@@ -4171,6 +4171,19 @@ export async function bindCreatorLiveClose(
 									captureFloorBeforeEndWrite: async (): Promise<Uint8Array> => {
 										if (stopping || releaseTask !== undefined)
 											throw new TypeError("creator issuance maintenance admission was revoked");
+										const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
+											| ((arg: Readonly<{ scope: typeof floorScope }>) => Promise<
+													Readonly<{ control: unknown; imageDigest: string; state: unknown }>
+												>)
+											| undefined;
+										if (typeof readFloorRetirementImage === "function") {
+											const image = await readFloorRetirementImage.call(floorAuthority, { scope: floorScope });
+											return encodeCanonical({
+												control: image.control,
+												imageDigest: image.imageDigest,
+												state: image.state,
+											});
+										}
 										const read = await floorAuthority.read({ scope: floorScope });
 										if (!read.ok) throw new TypeError("creator floor state is unavailable before endWrite");
 										return encodeCanonical(read.state);
@@ -4182,8 +4195,25 @@ export async function bindCreatorLiveClose(
 											throw new TypeError("creator issuance maintenance admission was revoked");
 										const reservation = await floorAuthority.acquireNativeReadReservation!({ scope: floorScope });
 										try {
-											const fresh = await floorAuthority.read({ scope: floorScope });
-											if (!fresh.ok || compareBytes(encodeCanonical(fresh.state), expectedFloorBytes) !== 0) {
+											let actualBytes: Uint8Array;
+											const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
+												| ((arg: Readonly<{ scope: typeof floorScope }>) => Promise<
+														Readonly<{ control: unknown; imageDigest: string; state: unknown }>
+													>)
+												| undefined;
+											if (typeof readFloorRetirementImage === "function") {
+												const freshImage = await readFloorRetirementImage.call(floorAuthority, { scope: floorScope });
+												actualBytes = encodeCanonical({
+													control: freshImage.control,
+													imageDigest: freshImage.imageDigest,
+													state: freshImage.state,
+												});
+											} else {
+												const fresh = await floorAuthority.read({ scope: floorScope });
+												if (!fresh.ok) throw new TypeError("creator floor state is unavailable after endWrite");
+												actualBytes = encodeCanonical(fresh.state);
+											}
+											if (compareBytes(actualBytes, expectedFloorBytes) !== 0) {
 												throw new TypeError("creator floor currency changed before commit");
 											}
 											await reservation.check();
