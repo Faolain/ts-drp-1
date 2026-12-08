@@ -49,6 +49,7 @@ const TAG_BYTES = 0x07;
 const TAG_ARRAY = 0x08;
 const TAG_OBJECT = 0x09;
 const TAG_COLUMNAR_OBJECT_ARRAY = 0x0a;
+const TAG_CANONICAL_FALLBACK = 0x0b;
 
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
@@ -782,7 +783,11 @@ function collectTables(value: unknown, tables: ColumnarInternTables, depth: numb
 		for (let i = 0; i < value.length; i++) collectTables(value[i], tables, depth + 1);
 		return;
 	}
-	if (!isPlainRecord(value)) throw new TypeError("unsupported non-plain object in snapshot application state");
+	if (!isPlainRecord(value)) {
+		// Map, Set, and numeric typed arrays (Int32Array, Float64Array, etc.) are preserved
+		// losslessly via TAG_CANONICAL_FALLBACK; canonical encoding validates them upfront.
+		return;
+	}
 	const keys = sortedOwnKeys(value);
 	for (const k of keys) {
 		internKey(tables, k);
@@ -861,7 +866,11 @@ function encodeColumnarValue(value: unknown, writer: BinaryWriter, tables: Colum
 		}
 		return;
 	}
-	throw new TypeError("unsupported value type in snapshot application state");
+	// Lossless canonical fallback for Map, Set, BigInt, and numeric typed arrays supported by @ts-drp/canonical.
+	const canonicalFallbackBytes = encodeCanonical(value);
+	writer.writeU8(TAG_CANONICAL_FALLBACK);
+	writer.writeVarUint(canonicalFallbackBytes.byteLength);
+	writer.writeBytes(canonicalFallbackBytes);
 }
 
 interface DecodeBudget {
@@ -961,6 +970,26 @@ function decodeColumnarValue(
 				}
 			}
 			return rows;
+		}
+		case TAG_CANONICAL_FALLBACK: {
+			const len = reader.readVarUint();
+			const canonicalBytes = reader.readBytes(len);
+			const remainingItems = Math.max(1, budget.maxItems - budget.items + 1);
+			const remainingDepth = Math.max(1, budget.maxDepth - depth + 1);
+			const decoded = decodeCanonical(canonicalBytes, {
+				maxBytes: len,
+				maxDepth: remainingDepth,
+				maxItems: remainingItems,
+			});
+			if (
+				compareBytes(
+					encodeCanonical(decoded, { maxBytes: len, maxDepth: remainingDepth, maxItems: remainingItems }),
+					canonicalBytes
+				) !== 0
+			) {
+				throw new TypeError("non-canonical fallback value in columnar snapshot");
+			}
+			return decoded;
 		}
 		default:
 			throw new TypeError(`unknown columnar value tag 0x${tag.toString(16)}`);

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { compareBytes, encodeCanonical, hashDomain } from "../../canonical/src/index.js";
 import {
@@ -440,13 +441,30 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		expect(isColumnarSnapshotV2Bytes(encoded.compressedBytes)).toBe(true);
 		expect(encoded.compressedBytes.byteLength).toBeLessThan(v1PayloadBytes.byteLength / 5);
 
-		// Native & pure-TS inflate parity
+		// Independent RFC 1951 oracle parity against Node's native node:zlib (both directions):
+		// 1) Node zlib inflateRawSync decodes our deterministic deflate-raw stream identically to pure-TS inflate.
+		const outerHeader = inspectColumnarSnapshotV2Header(encoded.compressedBytes);
+		expect(outerHeader.ok).toBe(true);
+		if (!outerHeader.ok) return;
+		const compressedBody = encoded.compressedBytes.subarray(outerHeader.header.headerByteLength);
+		const zlibInflated = new Uint8Array(inflateRawSync(compressedBody));
+		const pureInflated = inflateSnapshotRawBoundedPure(compressedBody, encoded.uncompressedBytes);
+		expect(compareBytes(zlibInflated, pureInflated)).toBe(0);
+
+		// 2) Our pure-TS inflateSnapshotRawBoundedPure decodes Node zlib dynamic-Huffman deflate streams identically.
+		const zlibDeflated = new Uint8Array(deflateRawSync(zlibInflated, { level: 6 }));
+		const pureFromZlib = inflateSnapshotRawBoundedPure(zlibDeflated, encoded.uncompressedBytes);
+		expect(compareBytes(pureFromZlib, zlibInflated)).toBe(0);
+
+		// 3) Zip-bomb produced by Node native zlib is strictly rejected by pure-TS bounded inflate.
+		const zlibBomb = new Uint8Array(deflateRawSync(new Uint8Array(64 * 1024).fill(0x5a), { level: 9 }));
+		expect(() => inflateSnapshotRawBoundedPure(zlibBomb, 1024)).toThrow(RangeError);
+
 		const decodedNative = decodeColumnarSnapshotV2(encoded.compressedBytes, {
 			expectedAclDigest: encoded.canonicalAclV3Digest,
 			expectedPayloadDigest: encoded.payloadDigest,
 			expectedSchemaVersion: 2,
 			expectedStateDigest: encoded.applicationStateDigest,
-			usePureInflate: false,
 		});
 		const decodedPure = decodeColumnarSnapshotV2(encoded.compressedBytes, {
 			expectedAclDigest: encoded.canonicalAclV3Digest,
@@ -645,5 +663,39 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 			maxDecompressedBytes: encoded.uncompressedBytes + 64,
 		});
 		expect(decodeColumnarSnapshotV2(transcodedTight.compressedBytes, { maxDecompressedBytes: encoded.uncompressedBytes + 64 }).ok).toBe(true);
+
+		// Codex Pass 3 regression: Map, Set, and numeric typed arrays supported by @ts-drp/canonical
+		// transcode and round-trip bit-identically through columnar snapshot v2.
+		const richCanonicalApp = {
+			float32: new Float32Array([1.5, -2.25, 0]),
+			float64: new Float64Array([Math.PI, -0.125]),
+			int32: new Int32Array([-100, 0, 42, 2147483647]),
+			lookup: new Map<string, unknown>([
+				["alpha", 1],
+				["beta", [detHex32("map-val"), true]],
+			]),
+			tags: new Set(["a", "b", "c"]),
+		};
+		const richV1 = encodeCanonical({
+			acl,
+			anchor: detHex32("anchor:rich"),
+			application: richCanonicalApp,
+			archiveIndexRoot: detHex32("archive:rich"),
+			blueprintDigest: detHex32("bp:rich"),
+			epoch: 5,
+			kind: "drp-snapshot-payload",
+			objectId: "room:binary-acl-v4-unit",
+			protocolMajor: 3,
+			schemaVersion: 1,
+		});
+		const richV2 = transcodeV1SnapshotPayloadToColumnarV2(richV1);
+		const richDecoded = decodeColumnarSnapshotV2(richV2.compressedBytes, {
+			expectedPayloadDigest: richV2.payloadDigest,
+			expectedStateDigest: richV2.applicationStateDigest,
+		});
+		expect(richDecoded.ok).toBe(true);
+		if (richDecoded.ok) {
+			expect(compareBytes(richDecoded.snapshot.canonicalV1PayloadBytes, richV1)).toBe(0);
+		}
 	});
 });

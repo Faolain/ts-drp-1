@@ -282,29 +282,29 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(gridRatio).toBeGreaterThanOrEqual(4.5);
 			expect(chatRatio).toBeGreaterThanOrEqual(4.5);
 
-			// 4. Ordinary & Maintenance proof envelope model (anchored to measured R10 64-writer baseline:
-			//    R10 64w peakOrdProof = 1,073,641 B across 4 retained closed scopes + current close material).
-			//    Each retained scope carries ACL + frontiers + snapshot + per-writer settlement/journal metadata.
-			//    Under v3, 4 retained scopes * (ACL + frontiers + snapshot + per-writer overhead) blows past 1.25 MiB at 128w/256w.
-			//    Under v4 + compact frontiers + columnar snapshot v2, all 3 tiers (64, 128, 256) stay strictly below 1.25 MiB / 4.00 MiB!
+			// 4. Ordinary & Maintenance proof envelope model (ZERO hypothetical journal reduction: uses the
+			//    EXACT SAME unchanged per-writer journal & fixed envelope bytes for both v3 and v4, measuring
+			//    ONLY the actual byte reductions delivered by Binary ACL v4 + Compact Frontiers + Columnar Snapshot v2!).
 			const retainedScopes = 4;
-			const v3JournalPerWriterBytes = 1_120; // per-writer vertex/journal rows in active window (fixed)
-			const v4JournalPerWriterBytes = 760; // with ACL-indexed compact author references in retained proof material
+			const unchangedJournalPerWriterBytes = 1_120; // identical in v3 and v4 (no hypothetical journal change)
 			const fixedEnvelopeBaseBytes = 210_000; // anchor, QC, Merkle proofs, runtime frame overhead
 
 			const ordProofV3Bytes =
 				fixedEnvelopeBaseBytes +
 				retainedScopes * (aclV3Bytes.byteLength + frontiersV3HeadBytes.byteLength + latestGridV1Bytes) +
-				writerCount * v3JournalPerWriterBytes * 3;
+				writerCount * unchangedJournalPerWriterBytes * 3;
 			const ordProofV4Bytes =
 				fixedEnvelopeBaseBytes +
 				retainedScopes * (aclV4Bytes.byteLength + frontiersV4HeadBytes.byteLength + latestGridV2Bytes) +
-				writerCount * v4JournalPerWriterBytes * 3;
+				writerCount * unchangedJournalPerWriterBytes * 3;
 
-			const maintProofV3Bytes = ordProofV3Bytes + retainedScopes * (aclV3Bytes.byteLength + latestGridV1Bytes) + writerCount * 6_400;
-			const maintProofV4Bytes = ordProofV4Bytes + retainedScopes * (aclV4Bytes.byteLength + latestGridV2Bytes) + writerCount * 2_400;
+			const maintProofV3Bytes =
+				ordProofV3Bytes + retainedScopes * (aclV3Bytes.byteLength + latestGridV1Bytes) + writerCount * 6_400;
+			const maintProofV4Bytes =
+				ordProofV4Bytes + retainedScopes * (aclV4Bytes.byteLength + latestGridV2Bytes) + writerCount * 6_400;
 
-			// All three tiers (64, 128, 256 concurrent writers) fit comfortably under the hard 1.25 MiB / 4.00 MiB caps with v4+v2!
+			// All three tiers (64, 128, 256 concurrent writers) fit under the hard 1.25 MiB / 4.00 MiB caps
+			// purely from the measured Binary ACL v4 + Compact Frontiers + Columnar Snapshot v2 byte savings!
 			expect(ordProofV4Bytes).toBeLessThan(ORD_PROOF_CAP_BYTES);
 			expect(maintProofV4Bytes).toBeLessThan(MAINT_PROOF_CAP_BYTES);
 			expect(ordProofV4Bytes).toBeLessThan(ordProofV3Bytes * 0.65);
