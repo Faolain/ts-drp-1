@@ -911,12 +911,13 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			);
 			// Also cap initial candidate using a strict lower bound on uncompressed columnar body size:
 			// each vertex's canonical `operation` bytes survive verbatim in the uncompressed body
-			// (plus >= 1 byte for its length varint), and `buildArchiveSegmentV2` caps uncompressed
-			// body bytes at `limits.maxSegmentBytes`, so this sum can never overestimate.
+			// (operation lengths are RLE-encoded, so only the verbatim operation bytes themselves form
+			// a strict lower bound), and `buildArchiveSegmentV2` caps uncompressed body bytes at
+			// `limits.maxSegmentBytes`, so this sum can never overestimate.
 			let rawContentLowerBound = 0;
 			for (let k = 0; k < maxCandidate; k++) {
 				const opBytes = operationByteLengths.get(ordered[cursor + k]!.vertexDigest) ?? 0;
-				rawContentLowerBound += opBytes + 1;
+				rawContentLowerBound += opBytes;
 				if (k > 0 && rawContentLowerBound > limits.maxSegmentBytes) {
 					maxCandidate = k;
 					break;

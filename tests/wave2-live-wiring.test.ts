@@ -915,25 +915,46 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			protocolMajor: 3,
 			objectId: longObjectId,
 			epoch: 0,
-			previousAnchor: "0".repeat(64),
 			aclDigest: hex(hashDomain("ts-drp/test-acl/v3", encodeCanonical(author))),
-			snapshotDigest: hex(hashDomain("ts-drp/test-snap/v3", encodeCanonical(longObjectId))),
-			closeSetRoot: EMPTY_ROOT_HEX,
+			archiveIndexRoot: EMPTY_ROOT_HEX,
+			blueprintDigest: "11".repeat(32),
+			closeSetRoot: "22".repeat(32),
+			cutDigest: "33".repeat(32),
 			historyRoot: EMPTY_ROOT_HEX,
 			historySize: 0,
+			parametersDigest: "44".repeat(32),
+			previousAnchor: "55".repeat(32),
+			profileDigest: "66".repeat(32),
+			signerSetDigest: "77".repeat(32),
+			stateDigest: "88".repeat(32),
 		});
 		const anchorDigest = hex(hashDomain("ts-drp/epoch-anchor/v3", anchorPreimage));
-		const vertices = new Map<string, EpochVertex>();
+		const vertices = new Map<string, EpochVertex>([
+			[
+				anchorDigest,
+				{
+					kind: "drp-epoch-anchor",
+					objectId: longObjectId,
+					epoch: 0,
+					hash: anchorDigest,
+					dependencies: [],
+				},
+			],
+		]);
 		const sourceRecords: ClosedArchiveSourceRecord[] = [];
 		const preimageLengths = new Map<string, number>();
-		const priorDigests: string[] = [anchorDigest];
+		// Build valid strict-antichain multi-parent DAG: 12 concurrent siblings off anchor, then 12-parent merge, then 7 more siblings/merges.
+		let joinTip = anchorDigest;
+		let siblings: string[] = [];
 		let totalRawMinus320 = 0;
 
 		for (let i = 0; i < 20; i++) {
-			const deps = priorDigests.slice(-12).sort();
-			const unsigned = Object.freeze({
-				kind: "drp-vertex" as const,
-				protocolMajor: 3 as const,
+			const isMerge = i === 12 || i === 19;
+			const deps = isMerge ? [...siblings].sort() : [joinTip];
+			const operation = { action: "t", n: i };
+			const exactCanonicalPreimageBytes = vertexCanonicalBytes({
+				kind: "drp-vertex",
+				protocolMajor: 3,
 				objectId: longObjectId,
 				epoch: 0,
 				anchor: anchorDigest,
@@ -941,19 +962,31 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				authorSequence: i,
 				logicalTime: i + 1,
 				dependencies: deps,
-				operation: { action: "t", n: i },
+				operation,
 			});
-			const exactCanonicalPreimageBytes = vertexCanonicalBytes(unsigned);
 			const vertexDigest = hex(hashDomain("ts-drp/vertex/v3", exactCanonicalPreimageBytes));
 			const detachedSignature = new Uint8Array(sign(null, exactCanonicalPreimageBytes, privateKey));
 			totalRawMinus320 += Math.max(1, exactCanonicalPreimageBytes.byteLength - 320);
-			vertices.set(vertexDigest, unsigned as unknown as EpochVertex);
+			vertices.set(vertexDigest, {
+				kind: "drp-vertex",
+				objectId: longObjectId,
+				epoch: 0,
+				anchor: anchorDigest,
+				dependencies: deps,
+				hash: vertexDigest,
+				operation,
+			});
 			sourceRecords.push(Object.freeze({ vertexDigest, exactCanonicalPreimageBytes, detachedSignature }));
 			preimageLengths.set(vertexDigest, exactCanonicalPreimageBytes.byteLength);
-			priorDigests.push(vertexDigest);
+			if (isMerge) {
+				joinTip = vertexDigest;
+				siblings = [];
+			} else {
+				siblings.push(vertexDigest);
+			}
 		}
-		// Raw (preimage - 320) sum is >20 KiB, while actual columnar+sig size is ~2 KiB!
-		expect(totalRawMinus320).toBeGreaterThan(15_000);
+		// Raw (preimage - 320) sum is >11 KiB, while actual columnar+sig size is ~2 KiB!
+		expect(totalRawMinus320).toBeGreaterThan(10_000);
 		const tightLimits: ArchiveLimits = Object.freeze({
 			maxSegmentBytes: 6_000,
 			maxRecordsPerSegment: 100,
@@ -965,7 +998,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			close: {
 				exactCanonicalEpochAnchorPreimageBytes: anchorPreimage,
 				vertices,
-				frontier: [priorDigests[priorDigests.length - 1]!],
+				frontier: [joinTip],
 				authenticatedCanonicalPreimageByteLengths: preimageLengths,
 				maxEpochBytes: 256 * 1024,
 				maxEpochVertices: 100,
@@ -1007,7 +1040,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				maxArtifacts: 4_096,
 				maxAppendArtifacts: 4_096,
 				maxAppendEncodedBytes: 4 * 1024 * 1024,
-				maxControlBytes: 65_536,
+				maxControlBytes: 512 * 1024,
 				maxReadPageEntries: 64,
 				maxReadPageBytes: 256 * 1024,
 				maxReadHandles: 8,
