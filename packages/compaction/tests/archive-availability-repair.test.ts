@@ -4,7 +4,7 @@ import {
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
 	ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN,
@@ -30,6 +30,8 @@ import {
 	signArchiveAvailabilityReceipt,
 	validateArchiveAvailabilityPolicy,
 	verifyArchiveAvailabilityReceipt,
+	verifyArchiveSegmentBlobAgainstRoot,
+	verifyArchiveSegmentIntegrityFast,
 } from "../src/index.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
 
@@ -715,5 +717,307 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		});
 		expect(pass2.repairedLeaves).toEqual([]);
 		expect(pass2.skippedBudgetLeaves.length).toBe(2);
+	});
+
+	it("verifyArchiveSegmentIntegrityFast fails closed on every single-bit flip in proof, entry, descriptor, chunk, or payload", async () => {
+		const fixture = await buildArchiveFixture(2, 4);
+		const validBlob = fixture.blobs[1]!;
+		const baseInput = {
+			roomId: ROOM_ID,
+			archiveRootDigest: fixture.archiveRootDigest,
+			archiveIndexSize: fixture.archiveIndexSize,
+			leafIndex: 1,
+			blob: validBlob,
+			limits: LIMITS,
+		};
+		expect(verifyArchiveSegmentIntegrityFast(baseInput)).toBe(true);
+		expect(verifyArchiveSegmentBlobAgainstRoot(baseInput)).toBe(true);
+
+		const flipByte = (bytes: Uint8Array, idx: number): Uint8Array => {
+			const copy = new Uint8Array(bytes);
+			copy[idx] = (copy[idx] ?? 0) ^ 0x01;
+			return copy;
+		};
+
+		// 1. Single-bit flip in Merkle inclusion auditPath
+		const badProofPath = validBlob.proof.auditPath.map((node, i) => (i === 0 ? flipByte(node, 0) : node));
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, proof: { ...validBlob.proof, auditPath: badProofPath } },
+			})
+		).toBe(false);
+
+		// 2. Wrong pinned archiveRootDigest (1 nibble flipped)
+		const badRoot =
+			(fixture.archiveRootDigest[0] === "0" ? "1" : "0") + fixture.archiveRootDigest.slice(1);
+		expect(verifyArchiveSegmentIntegrityFast({ ...baseInput, archiveRootDigest: badRoot })).toBe(false);
+
+		// 3. Wrong roomId or wrong leafIndex / treeSize
+		expect(verifyArchiveSegmentIntegrityFast({ ...baseInput, roomId: "room:other" })).toBe(false);
+		expect(verifyArchiveSegmentIntegrityFast({ ...baseInput, leafIndex: 2 })).toBe(false);
+		expect(verifyArchiveSegmentIntegrityFast({ ...baseInput, archiveIndexSize: fixture.archiveIndexSize + 1 })).toBe(
+			false
+		);
+
+		// 4. Single-bit flip in exactCanonicalEntryBytes
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: {
+					...validBlob,
+					exactCanonicalEntryBytes: flipByte(validBlob.exactCanonicalEntryBytes, 5),
+				},
+			})
+		).toBe(false);
+
+		// 5. Single-bit flip in exactCanonicalDescriptorBytes (first, middle, last byte)
+		for (const pos of [
+			0,
+			Math.floor(validBlob.exactCanonicalDescriptorBytes.byteLength / 2),
+			validBlob.exactCanonicalDescriptorBytes.byteLength - 1,
+		]) {
+			expect(
+				verifyArchiveSegmentIntegrityFast({
+					...baseInput,
+					blob: {
+						...validBlob,
+						exactCanonicalDescriptorBytes: flipByte(validBlob.exactCanonicalDescriptorBytes, pos),
+					},
+				})
+			).toBe(false);
+		}
+
+		// 6. Single-bit flip in any chunk (first and last chunk, first and last byte)
+		const chunkKeys = [...validBlob.chunks.keys()];
+		expect(chunkKeys.length).toBeGreaterThanOrEqual(2);
+		for (const targetKey of [chunkKeys[0]!, chunkKeys[chunkKeys.length - 1]!]) {
+			const originalChunk = validBlob.chunks.get(targetKey)!;
+			for (const pos of [0, originalChunk.byteLength - 1]) {
+				const tamperedChunks = new Map(validBlob.chunks);
+				tamperedChunks.set(targetKey, flipByte(originalChunk, pos));
+				expect(
+					verifyArchiveSegmentIntegrityFast({
+						...baseInput,
+						blob: { ...validBlob, chunks: tamperedChunks },
+					})
+				).toBe(false);
+			}
+		}
+
+		// 7. Missing chunk and truncated / extended chunk
+		const missingChunkMap = new Map(validBlob.chunks);
+		missingChunkMap.delete(chunkKeys[0]!);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: missingChunkMap },
+			})
+		).toBe(false);
+
+		const truncatedChunkMap = new Map(validBlob.chunks);
+		truncatedChunkMap.set(chunkKeys[0]!, validBlob.chunks.get(chunkKeys[0]!)!.slice(0, -1));
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: truncatedChunkMap },
+			})
+		).toBe(false);
+
+		const extendedChunkMap = new Map(validBlob.chunks);
+		const origFirst = validBlob.chunks.get(chunkKeys[0]!)!;
+		const extended = new Uint8Array(origFirst.byteLength + 1);
+		extended.set(origFirst, 0);
+		extendedChunkMap.set(chunkKeys[0]!, extended);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: extendedChunkMap },
+			})
+		).toBe(false);
+
+		// 7b. Exact byte-carrier contract: partial-buffer view or resizable ArrayBuffer chunk must be rejected!
+		const partialBacking = new Uint8Array(origFirst.byteLength + 8);
+		partialBacking.set(origFirst, 4);
+		const partialViewChunks = new Map(validBlob.chunks);
+		partialViewChunks.set(chunkKeys[0]!, partialBacking.subarray(4, 4 + origFirst.byteLength));
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: partialViewChunks },
+			})
+		).toBe(false);
+
+		const ResizableArrayBuffer = ArrayBuffer as unknown as new (
+			byteLength: number,
+			options?: { maxByteLength?: number }
+		) => ArrayBuffer;
+		const resizableBuffer = new ResizableArrayBuffer(origFirst.byteLength, {
+			maxByteLength: origFirst.byteLength + 64,
+		});
+		const resizableView = new Uint8Array(resizableBuffer);
+		resizableView.set(origFirst);
+		const resizableChunks = new Map(validBlob.chunks);
+		resizableChunks.set(chunkKeys[0]!, resizableView);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				...baseInput,
+				blob: { ...validBlob, chunks: resizableChunks },
+			})
+		).toBe(false);
+
+		// 8. Tampered payloadDigest (chunks match chunkDigests & descriptor matches Merkle leaf, ONLY payloadDigest is wrong!)
+		const rawChunk = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+		const fakeChunkDigest = hex(
+			hashDomain(
+				"ts-drp/archive-chunk/v3",
+				encodeCanonical(ROOM_ID),
+				encodeCanonical(0),
+				encodeCanonical(0),
+				rawChunk
+			)
+		);
+		const wrongPayloadDigest = "ff".repeat(32);
+		const badPayloadDescriptorBytes = encodeCanonical({
+			kind: "drp-archive-segment",
+			protocolMajor: 3,
+			encodingVersion: "drp-canonical-profile-1",
+			schemaVersion: 1,
+			objectId: ROOM_ID,
+			epoch: 0,
+			startOrdinal: 0,
+			endOrdinal: 0,
+			recordCount: 1,
+			payloadDigest: wrongPayloadDigest,
+			totalBytes: rawChunk.byteLength,
+			chunks: [{ index: 0, digest: fakeChunkDigest, byteLength: rawChunk.byteLength }],
+		});
+		const badPayloadSegDigest = hex(hashDomain("ts-drp/archive-segment/v3", badPayloadDescriptorBytes));
+		const badPayloadEntryBytes = encodeCanonical({
+			objectId: ROOM_ID,
+			startOrdinal: 0,
+			endOrdinal: 0,
+			recordCount: 1,
+			segmentDigest: badPayloadSegDigest,
+			payloadDigest: wrongPayloadDigest,
+		});
+		const badPayloadTree = await buildMerkleTree([badPayloadEntryBytes]);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				roomId: ROOM_ID,
+				archiveRootDigest: hex(badPayloadTree.root),
+				archiveIndexSize: 1,
+				leafIndex: 0,
+				blob: {
+					leafIndex: 0,
+					segmentDigest: badPayloadSegDigest,
+					exactCanonicalEntryBytes: badPayloadEntryBytes,
+					proof: inclusionProof(badPayloadTree, 0),
+					exactCanonicalDescriptorBytes: badPayloadDescriptorBytes,
+					chunks: new Map([[fakeChunkDigest, rawChunk]]),
+					byteLength: badPayloadDescriptorBytes.byteLength + badPayloadEntryBytes.byteLength + rawChunk.byteLength,
+				},
+				limits: LIMITS,
+			})
+		).toBe(false);
+
+		// 9. Entry vs descriptor metadata mismatch (entry commits a different payloadDigest than descriptor)
+		const realPayloadDigest = hex(hashDomain("ts-drp/archive-payload/v3", rawChunk));
+		const goodDescBytes = encodeCanonical({
+			kind: "drp-archive-segment",
+			protocolMajor: 3,
+			encodingVersion: "drp-canonical-profile-1",
+			schemaVersion: 1,
+			objectId: ROOM_ID,
+			epoch: 0,
+			startOrdinal: 0,
+			endOrdinal: 0,
+			recordCount: 1,
+			payloadDigest: realPayloadDigest,
+			totalBytes: rawChunk.byteLength,
+			chunks: [{ index: 0, digest: fakeChunkDigest, byteLength: rawChunk.byteLength }],
+		});
+		const goodSegDigest = hex(hashDomain("ts-drp/archive-segment/v3", goodDescBytes));
+		const mismatchedEntryBytes = encodeCanonical({
+			objectId: ROOM_ID,
+			startOrdinal: 0,
+			endOrdinal: 0,
+			recordCount: 1,
+			segmentDigest: goodSegDigest,
+			payloadDigest: "ee".repeat(32),
+		});
+		const mismatchedTree = await buildMerkleTree([mismatchedEntryBytes]);
+		expect(
+			verifyArchiveSegmentIntegrityFast({
+				roomId: ROOM_ID,
+				archiveRootDigest: hex(mismatchedTree.root),
+				archiveIndexSize: 1,
+				leafIndex: 0,
+				blob: {
+					leafIndex: 0,
+					segmentDigest: goodSegDigest,
+					exactCanonicalEntryBytes: mismatchedEntryBytes,
+					proof: inclusionProof(mismatchedTree, 0),
+					exactCanonicalDescriptorBytes: goodDescBytes,
+					chunks: new Map([[fakeChunkDigest, rawChunk]]),
+					byteLength: goodDescBytes.byteLength + mismatchedEntryBytes.byteLength + rawChunk.byteLength,
+				},
+				limits: LIMITS,
+			})
+		).toBe(false);
+	});
+
+	it("caches imported WebCrypto Ed25519 verify keys per public key without weakening signature refusal", async () => {
+		const mirrorKp = await generateArchiveMirrorKeyPair();
+		const root = "dd".repeat(32);
+		const nowMs = 1_700_005_000_000;
+		const receipt = await signArchiveAvailabilityReceipt({
+			payload: {
+				version: 1,
+				kind: "drp-archive-availability-receipt",
+				roomId: ROOM_ID,
+				archiveRootDigest: root,
+				fromEpoch: 0,
+				toEpoch: 1,
+				segmentCount: 2,
+				totalBytes: 2048,
+				mirrorPeerId: "mirror-cache-test",
+				issuedAtMs: nowMs - 1000,
+				expiresAtMs: nowMs + 60_000,
+			},
+			privateKey: mirrorKp.privateKeySeed,
+			publicKey: mirrorKp.publicKey,
+		});
+		const authorizedMirrors = new Map([["mirror-cache-test", mirrorKp.publicKey]]);
+		const importSpy = vi.spyOn(globalThis.crypto.subtle, "importKey");
+		try {
+			for (let i = 0; i < 10; i++) {
+				const res = await verifyArchiveAvailabilityReceipt({
+					receipt,
+					expectedRoomId: ROOM_ID,
+					expectedArchiveRootDigest: root,
+					authorizedMirrors,
+					nowMs,
+				});
+				expect(res.ok).toBe(true);
+			}
+			// Raw Ed25519 verify key imported once, cached for all subsequent verifications!
+			expect(importSpy).toHaveBeenCalledTimes(1);
+
+			// Tampered signature must still fail closed even when public key is cached!
+			const badSig = new Uint8Array(receipt.signature);
+			badSig[63] = (badSig[63] ?? 0) ^ 0x01;
+			const badRes = await verifyArchiveAvailabilityReceipt({
+				receipt: { ...receipt, signature: badSig },
+				expectedRoomId: ROOM_ID,
+				expectedArchiveRootDigest: root,
+				authorizedMirrors,
+				nowMs,
+			});
+			expect(badRes).toMatchObject({ ok: false, code: "RECEIPT_INVALID_SIGNATURE" });
+			expect(importSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			importSpy.mockRestore();
+		}
 	});
 });

@@ -101,20 +101,44 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 			throw new Error("strict IndexedDB durability is unavailable");
 		}
 		const completion = transactionComplete(transaction);
-		const floor = await readSigningFrontier(transaction, identity, incarnation);
-		const refusal = await signingMutationRefusal(transaction, identity.objectId, identity.epoch, incarnation);
-		if (refusal !== undefined || identity.round < floor) {
-			transaction.abort();
+		const abortAndSettle = async (): Promise<void> => {
+			try {
+				transaction.abort();
+			} catch {
+				/* Transaction may already have been aborted by readSigningFrontier. */
+			}
 			try {
 				await completion;
 			} catch {
-				/* Typed refusal only after native abort. */
+				/* Preserve the primary failure or typed refusal after native abort. */
 			}
-			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
-		}
+		};
 		const store = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
 		const key: [string, number, string] = [identity.objectId, identity.epoch, identity.signerId];
-		const raw = await requestResult(store.get(key));
+		const [floorResult, refusalResult, rawResult] = await Promise.allSettled([
+			readSigningFrontier(transaction, identity, incarnation),
+			signingMutationRefusal(transaction, identity.objectId, identity.epoch, incarnation),
+			requestResult(store.get(key)),
+		]);
+		if (floorResult.status === "rejected") {
+			await abortAndSettle();
+			throw floorResult.reason;
+		}
+		if (refusalResult.status === "rejected") {
+			await abortAndSettle();
+			throw refusalResult.reason;
+		}
+		const floor = floorResult.value;
+		const refusal = refusalResult.value;
+		if (refusal !== undefined || identity.round < floor) {
+			await abortAndSettle();
+			return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+		}
+		if (rawResult.status === "rejected") {
+			await abortAndSettle();
+			throw rawResult.reason;
+		}
+		const raw = rawResult.value;
 		const existing = copiedRecord(raw);
 		const existingPeer = peerEvidenceFromRow(raw);
 		if (existingPeer !== undefined && samePeerEvidence(existingPeer, evidence)) {
@@ -177,24 +201,48 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 				throw new Error("strict IndexedDB durability is unavailable");
 			}
 			const completion = transactionComplete(transaction);
-			const floor = await readSigningFrontier(transaction, copied, incarnation);
-			const round = recordQcRound(copied);
-			const refusal = await signingMutationRefusal(transaction, copied.objectId, copied.epoch, incarnation);
-			if (refusal !== undefined || (floor > 0 && (round === undefined || round < floor))) {
-				transaction.abort();
+			const abortAndSettle = async (): Promise<void> => {
+				try {
+					transaction.abort();
+				} catch {
+					/* Transaction may already have been aborted by readSigningFrontier. */
+				}
 				try {
 					await completion;
 				} catch {
-					/* Typed refusal only after native abort. */
+					/* Preserve the primary failure or typed refusal after native abort. */
 				}
+			};
+			const round = recordQcRound(copied);
+			const store = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
+			const key: [string, number, string] = [copied.objectId, copied.epoch, copied.signerId];
+			const [floorResult, refusalResult, rawResult] = await Promise.allSettled([
+				readSigningFrontier(transaction, copied, incarnation),
+				signingMutationRefusal(transaction, copied.objectId, copied.epoch, incarnation),
+				requestResult(store.get(key)),
+			]);
+			if (floorResult.status === "rejected") {
+				await abortAndSettle();
+				throw floorResult.reason;
+			}
+			if (refusalResult.status === "rejected") {
+				await abortAndSettle();
+				throw refusalResult.reason;
+			}
+			const floor = floorResult.value;
+			const refusal = refusalResult.value;
+			if (refusal !== undefined || (floor > 0 && (round === undefined || round < floor))) {
+				await abortAndSettle();
 				return Object.freeze({
 					ok: false as const,
 					reason: refusal ?? (round === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
 				});
 			}
-			const store = transaction.objectStore(PHASE_5E_SEAL_EVIDENCE_STORE);
-			const key: [string, number, string] = [copied.objectId, copied.epoch, copied.signerId];
-			const existing = copiedRecord(await requestResult(store.get(key)));
+			if (rawResult.status === "rejected") {
+				await abortAndSettle();
+				throw rawResult.reason;
+			}
+			const existing = copiedRecord(rawResult.value);
 			if (existing !== undefined && sameRecord(existing, copied)) {
 				await completion;
 				return Object.freeze({ duplicate: true, ok: true as const });

@@ -66,6 +66,7 @@ export {
 	validateArchiveAvailabilityPolicy,
 	verifyArchiveAvailabilityReceipt,
 	verifyArchiveSegmentBlobAgainstRoot,
+	verifyArchiveSegmentIntegrityFast,
 } from "./archive-availability.js";
 export type {
 	ArchiveAvailabilityAuditResult,

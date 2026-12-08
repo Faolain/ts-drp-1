@@ -1,4 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
@@ -256,11 +257,12 @@ export function settlementReplacementLastLogicalTime(commit: DurableIssueCommit)
  * Original replacement clock derivation, usable before irreversible signing.
  * @param exactUnsignedBytes
  */
+const SETTLEMENT_REPLACEMENT_TIME_KEYS = Object.freeze(["logicalTime", "operation"] as const);
+
 export function settlementReplacementLastLogicalTimeFromPreimage(exactUnsignedBytes: Uint8Array): number | undefined {
 	try {
-		const decoded: unknown = decodeCanonical(exactUnsignedBytes);
-		if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return undefined;
-		const record = decoded as Record<string, unknown>;
+		const record = scanCanonicalFields(exactUnsignedBytes, SETTLEMENT_REPLACEMENT_TIME_KEYS);
+		if (record === undefined) return undefined;
 		let logicalTime = record.logicalTime;
 		const operation = record.operation;
 		if (
@@ -286,7 +288,8 @@ export function settlementReplacementLastLogicalTimeFromPreimage(exactUnsignedBy
 			}
 			const limits = { maxBytes: 65_536, maxDepth: 8, maxItems: 1_024 };
 			const bytes = encodeCanonical(operation, limits);
-			if (!durableIssuanceBytesEqual(bytes, encodeCanonical(decodeCanonical(bytes, limits), limits))) return undefined;
+			const checked = decodeCanonicalExactness(bytes, limits);
+			if (!checked.exact && !durableIssuanceBytesEqual(bytes, encodeCanonical(checked.value, limits))) return undefined;
 			logicalTime = previous;
 		}
 		return Number.isSafeInteger(logicalTime) && (logicalTime as number) > 0 ? (logicalTime as number) : undefined;

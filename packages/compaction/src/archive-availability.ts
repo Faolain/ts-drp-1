@@ -1,12 +1,20 @@
-import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 
-import { type ArchiveLimits, readArchiveSegment, verifyArchiveIndexEntry } from "./archive.js";
+import {
+	type ArchiveLimits,
+	readArchiveSegmentWithDescriptor,
+	verifyAndDecodeArchiveIndexEntry,
+	verifyArchiveSegmentDigestIntegrity,
+} from "./archive.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import type { InclusionProof } from "./types.js";
 
 const DIGEST_RE = /^[0-9a-f]{64}$/u;
-const INDEX_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
 const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
+const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+const MAX_ED25519_VERIFY_KEY_CACHE = 256;
+const ed25519VerifyKeyCaches = new WeakMap<SubtleCrypto, Map<string, CryptoKey>>();
 
 /** Domain separation tag for Phase 7b-r Ed25519-signed availability receipts. */
 export const ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN = "ts-drp/archive-availability-receipt/v1" as const;
@@ -57,13 +65,43 @@ function getSubtleCrypto(): SubtleCrypto {
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+	if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+		return bytes.buffer;
+	}
 	const copy = new Uint8Array(bytes.byteLength);
 	copy.set(bytes);
 	return copy.buffer;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
-	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+	let out = "";
+	for (let i = 0; i < bytes.byteLength; i++) out += HEX_TABLE[bytes[i] as number] as string;
+	return out;
+}
+
+async function getCachedEd25519VerifyKey(subtle: SubtleCrypto, publicKey: Uint8Array): Promise<CryptoKey> {
+	const cacheKey = bytesToHex(publicKey);
+	let cache = ed25519VerifyKeyCaches.get(subtle);
+	if (cache !== undefined) {
+		const hit = cache.get(cacheKey);
+		if (hit !== undefined) {
+			cache.delete(cacheKey);
+			cache.set(cacheKey, hit);
+			return hit;
+		}
+	} else {
+		cache = new Map<string, CryptoKey>();
+		ed25519VerifyKeyCaches.set(subtle, cache);
+	}
+	const imported = await subtle.importKey("raw", toArrayBuffer(publicKey), { name: "Ed25519" }, false, ["verify"]);
+	if (cache.has(cacheKey)) {
+		cache.delete(cacheKey);
+	} else if (cache.size >= MAX_ED25519_VERIFY_KEY_CACHE) {
+		const oldest = cache.keys().next().value;
+		if (oldest !== undefined) cache.delete(oldest);
+	}
+	cache.set(cacheKey, imported);
+	return imported;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -459,8 +497,8 @@ export async function verifyArchiveAvailabilityReceipt(
 
 	let decodedPayload: ArchiveAvailabilityReceiptPayload | null;
 	try {
-		const decoded = decodeCanonical(exactCanonicalPayloadBytes, RECEIPT_LIMITS);
-		if (compareBytes(encodeCanonical(decoded, RECEIPT_LIMITS), exactCanonicalPayloadBytes) !== 0) {
+		const { value: decoded, exact } = decodeCanonicalExactness(exactCanonicalPayloadBytes, RECEIPT_LIMITS);
+		if (!exact && compareBytes(encodeCanonical(decoded, RECEIPT_LIMITS), exactCanonicalPayloadBytes) !== 0) {
 			return Object.freeze({
 				ok: false,
 				code: "RECEIPT_NON_CANONICAL",
@@ -560,9 +598,7 @@ export async function verifyArchiveAvailabilityReceipt(
 	try {
 		const digest = hashDomain(ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN, exactCanonicalPayloadBytes);
 		const subtle = getSubtleCrypto();
-		const cryptoPub = await subtle.importKey("raw", toArrayBuffer(mirrorPublicKey), { name: "Ed25519" }, false, [
-			"verify",
-		]);
+		const cryptoPub = await getCachedEd25519VerifyKey(subtle, mirrorPublicKey);
 		const verified = await subtle.verify("Ed25519", cryptoPub, toArrayBuffer(signature), toArrayBuffer(digest));
 		if (!verified) {
 			return Object.freeze({
@@ -686,7 +722,7 @@ export interface ArchiveMirrorRepairInput {
 	readonly settlementProfile?: ArchiveSettlementProfile | undefined;
 	/**
 	 * Optional custom payload verifier (for example blind encrypted-segment verification).
-	 * Defaults to full RFC 9162 Merkle inclusion + `readArchiveSegment` verification.
+	 * Defaults to `verifyArchiveSegmentIntegrityFast` (RFC 9162 Merkle inclusion + descriptor/chunk/payload digests).
 	 */
 	readonly verifySegmentBlob?: ((input: Readonly<{
 		roomId: string;
@@ -699,9 +735,60 @@ export interface ArchiveMirrorRepairInput {
 }
 
 /**
- * Verifies a candidate `ArchiveSegmentBlob` against the pinned `archiveRootDigest` (Merkle inclusion + full segment integrity).
+ * Digest-only segment integrity verifier for local mirror availability audits and repair:
+ * checks RFC 9162 Merkle inclusion against `archiveRootDigest`, exact `descriptorDigest`,
+ * canonical descriptor-vs-entry consistency, every `chunkDigest` and `byteLength`, and streaming
+ * `payloadDigest` with zero inner vertex decodes. Fails closed on any single-bit flip in proof,
+ * index entry, descriptor, chunk, or payload.
  * @param input - Room identity, pinned archive root, leaf index, candidate blob, and archive limits.
- * @returns True if and only if Merkle inclusion and descriptor/chunk/payload digests all match.
+ * @returns True if and only if Merkle inclusion and every descriptor/chunk/payload digest match.
+ */
+export function verifyArchiveSegmentIntegrityFast(
+	input: Readonly<{
+		roomId: string;
+		archiveRootDigest: string;
+		archiveIndexSize: number;
+		leafIndex: number;
+		blob: ArchiveSegmentBlob;
+		limits: ArchiveLimits;
+	}>
+): boolean {
+	try {
+		const { blob } = input;
+		if (
+			blob.leafIndex !== input.leafIndex ||
+			blob.proof.leafIndex !== input.leafIndex ||
+			blob.proof.treeSize !== input.archiveIndexSize ||
+			!isSafeInt(blob.byteLength, 1) ||
+			!isDigest(blob.segmentDigest)
+		) {
+			return false;
+		}
+		const entry = verifyAndDecodeArchiveIndexEntry(
+			blob.exactCanonicalEntryBytes,
+			blob.proof,
+			input.archiveRootDigest
+		);
+		if (entry === null || entry.objectId !== input.roomId || entry.segmentDigest !== blob.segmentDigest) {
+			return false;
+		}
+		verifyArchiveSegmentDigestIntegrity({
+			exactCanonicalDescriptorBytes: blob.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: blob.segmentDigest,
+			expectedEntry: entry,
+			chunks: blob.chunks,
+			limits: input.limits,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Verifies a candidate `ArchiveSegmentBlob` against the pinned `archiveRootDigest` (Merkle inclusion + full segment decode).
+ * @param input - Room identity, pinned archive root, leaf index, candidate blob, and archive limits.
+ * @returns True if and only if Merkle inclusion, descriptor/chunk/payload digests, and inner vertex preimages all match.
  */
 export function verifyArchiveSegmentBlobAgainstRoot(
 	input: Readonly<{
@@ -724,25 +811,30 @@ export function verifyArchiveSegmentBlobAgainstRoot(
 		) {
 			return false;
 		}
-		if (!verifyArchiveIndexEntry(blob.exactCanonicalEntryBytes, blob.proof, input.archiveRootDigest)) {
+		const entry = verifyAndDecodeArchiveIndexEntry(
+			blob.exactCanonicalEntryBytes,
+			blob.proof,
+			input.archiveRootDigest
+		);
+		if (entry === null || entry.objectId !== input.roomId || entry.segmentDigest !== blob.segmentDigest) {
 			return false;
 		}
-		const decodedEntry = decodeCanonical(blob.exactCanonicalEntryBytes, INDEX_LIMITS);
-		if (
-			!isPlainRecord(decodedEntry) ||
-			compareBytes(encodeCanonical(decodedEntry, INDEX_LIMITS), blob.exactCanonicalEntryBytes) !== 0 ||
-			decodedEntry.objectId !== input.roomId ||
-			decodedEntry.segmentDigest !== blob.segmentDigest
-		) {
-			return false;
-		}
-		const records = readArchiveSegment({
+		const { descriptor, records } = readArchiveSegmentWithDescriptor({
 			exactCanonicalDescriptorBytes: blob.exactCanonicalDescriptorBytes,
 			expectedSegmentDigest: blob.segmentDigest,
 			chunks: blob.chunks,
 			limits: input.limits,
 		});
-		if (records.length !== decodedEntry.recordCount) return false;
+		if (
+			descriptor.objectId !== entry.objectId ||
+			descriptor.startOrdinal !== entry.startOrdinal ||
+			descriptor.endOrdinal !== entry.endOrdinal ||
+			descriptor.recordCount !== entry.recordCount ||
+			descriptor.payloadDigest !== entry.payloadDigest ||
+			records.length !== entry.recordCount
+		) {
+			return false;
+		}
 		return true;
 	} catch {
 		return false;
@@ -769,7 +861,7 @@ export class ArchiveMirrorRepairController {
 	 * @returns Structured availability audit report.
 	 */
 	async auditAvailability(input: ArchiveMirrorRepairInput): Promise<ArchiveAvailabilityAuditResult> {
-		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentBlobAgainstRoot;
+		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentIntegrityFast;
 		const authorizedMirrors = new Map<string, Uint8Array>();
 		for (const mirror of input.mirrors) {
 			authorizedMirrors.set(mirror.mirrorPeerId, new Uint8Array(mirror.publicKey));
@@ -909,7 +1001,7 @@ export class ArchiveMirrorRepairController {
 	 * @returns Detailed repair pass summary.
 	 */
 	async runRepairPass(input: ArchiveMirrorRepairInput): Promise<ArchiveRepairPassResult> {
-		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentBlobAgainstRoot;
+		const verifier = input.verifySegmentBlob ?? verifyArchiveSegmentIntegrityFast;
 		const audit = await this.auditAvailability(input);
 		const authorizedMirrors = new Map<string, Uint8Array>();
 		for (const mirror of input.mirrors) {

@@ -15,15 +15,19 @@ import {
 import {
 	mintSealDetailRetirementIntent,
 	mintSealRoundChangeIntent,
+	mintSealSoloBatchIntent,
 	mintSealVoteIntent,
 	mintSealVoterEnrollment,
 	mintSealVoterPort,
 	nativeSigningAdmissionFactory,
+	registerVoterSoloSealRunner,
 	resolveSealStorePort,
 	type SealDetailRetirementIntentData,
 	type SealDetailRetirementResult,
 	type SealStorePort,
 	type SigningDependencyObservation,
+	type VoterSoloSealBatchRequest,
+	type VoterSoloSealBatchResult,
 } from "./internal/seal-vote-intent.js";
 
 export type { SealStorePort } from "./internal/seal-vote-intent.js";
@@ -688,7 +692,201 @@ export async function createSealVoter(
 				}
 			},
 		});
-		return Object.freeze({ ok: true as const, voter: mintSealVoterPort(voter) });
+		const minted = mintSealVoterPort(voter);
+		registerVoterSoloSealRunner(minted, {
+			canRun: (evidenceStore: unknown): boolean =>
+				!terminal &&
+				!active &&
+				revision === 0 &&
+				enteredRound === 0 &&
+				highestPrepareQcBytes === null &&
+				finalizedValueDigest === null &&
+				lockedValueDigest === null &&
+				store.commitSoloSealBatch !== undefined &&
+				store.isPairedEvidenceStore?.(evidenceStore) === true,
+			run: async (request: VoterSoloSealBatchRequest): Promise<VoterSoloSealBatchResult> => {
+				if (terminal) return failure("TERMINAL");
+				if (active) return failure("BUSY");
+				if (
+					revision !== 0 ||
+					enteredRound !== 0 ||
+					highestPrepareQcBytes !== null ||
+					finalizedValueDigest !== null ||
+					lockedValueDigest !== null
+				) {
+					return failure("REVALIDATION_REQUIRED");
+				}
+				if (store.commitSoloSealBatch === undefined || store.isPairedEvidenceStore?.(request.evidenceStore) !== true) {
+					return failure("UNSUPPORTED");
+				}
+				active = true;
+				try {
+					const cutBytes = exactBytes(request.exactCanonicalCutValueBytes);
+					const preparedPrepare = prepareSealVote({
+						authority,
+						exactCanonicalCutValueBytes: cutBytes,
+						phase: "prepare",
+						round: 0,
+					});
+					if (!preparedPrepare.ok) return failure(preparedPrepare.reason);
+					if (preparedPrepare.valueDigest !== request.valueDigest) return failure("DURABLE_QC_INVALID");
+					bindSealSigningRequest(
+						preparedPrepare.signingRequest,
+						nativeSigningAdmissionFactory(input.store, enrollment)
+					);
+					const prepareSignature = await signSealRegisteredDigest({
+						request: preparedPrepare.signingRequest,
+						signer,
+					});
+					if (!(await verifyEd25519Async(prepareSignature, preparedPrepare.registeredDigest, preparedPrepare.publicKey))) {
+						return failure("invalid-signature");
+					}
+					const prepareCarrier = Object.freeze({
+						exactCanonicalPreimageBytes: exactBytes(preparedPrepare.exactCanonicalPreimageBytes),
+						signature: exactBytes(prepareSignature, 64, 64),
+					});
+					const prepareQcBytes = exactBytes(request.buildQcBytes(prepareCarrier));
+					const verifiedPrepareQc = verifySealQC({ authority, exactCanonicalQcBytes: prepareQcBytes });
+					if (
+						!verifiedPrepareQc.ok ||
+						verifiedPrepareQc.phase !== "prepare" ||
+						verifiedPrepareQc.round !== 0 ||
+						verifiedPrepareQc.valueDigest !== request.valueDigest
+					) {
+						return failure(!verifiedPrepareQc.ok ? verifiedPrepareQc.reason : "DURABLE_QC_INVALID");
+					}
+					if (request.isStopped()) return failure("STOPPED");
+
+					const preparedCommit = prepareSealVote({
+						authority,
+						exactCanonicalCutValueBytes: cutBytes,
+						phase: "commit",
+						round: 0,
+					});
+					if (!preparedCommit.ok) return failure(preparedCommit.reason);
+					if (preparedCommit.valueDigest !== request.valueDigest) return failure("DURABLE_QC_INVALID");
+					bindSealSigningRequest(
+						preparedCommit.signingRequest,
+						nativeSigningAdmissionFactory(input.store, enrollment)
+					);
+					const commitSignature = await signSealRegisteredDigest({
+						request: preparedCommit.signingRequest,
+						signer,
+					});
+					if (!(await verifyEd25519Async(commitSignature, preparedCommit.registeredDigest, preparedCommit.publicKey))) {
+						return failure("invalid-signature");
+					}
+					const commitCarrier = Object.freeze({
+						exactCanonicalPreimageBytes: exactBytes(preparedCommit.exactCanonicalPreimageBytes),
+						signature: exactBytes(commitSignature, 64, 64),
+					});
+					const commitQcBytes = exactBytes(request.buildQcBytes(commitCarrier));
+					const verifiedCommitQc = verifySealQC({ authority, exactCanonicalQcBytes: commitQcBytes });
+					if (
+						!verifiedCommitQc.ok ||
+						verifiedCommitQc.phase !== "commit" ||
+						verifiedCommitQc.round !== 0 ||
+						verifiedCommitQc.valueDigest !== request.valueDigest
+					) {
+						return failure(!verifiedCommitQc.ok ? verifiedCommitQc.reason : "DURABLE_QC_INVALID");
+					}
+					if (request.isStopped()) return failure("STOPPED");
+
+					const successor = await request.finalizeSuccessor({
+						commitQcBytes: Uint8Array.from(commitQcBytes),
+						prepareQcBytes: Uint8Array.from(prepareQcBytes),
+					});
+					if (!successor.ok) return failure(successor.reason);
+					const trustBytes = exactBytes(successor.trustBytes);
+					if (request.isStopped()) return failure("STOPPED");
+
+					const evidenceRecord = Object.freeze({
+						anchor: authorityIdentity.anchor,
+						epoch: authorityIdentity.epoch,
+						exactCanonicalCommitQcBytes: Uint8Array.from(commitQcBytes),
+						exactCanonicalCutValueBytes: Uint8Array.from(cutBytes),
+						exactCanonicalPrepareQcBytes: Uint8Array.from(prepareQcBytes),
+						exactCanonicalTrustStateRecordBytes: Uint8Array.from(trustBytes),
+						objectId: authorityIdentity.objectId,
+						phase: "finalized" as const,
+						revision: 4,
+						signerId: authorityIdentity.signerId,
+						signerPublicKey: exactBytes(request.signerPublicKey, 32, 32),
+						storageIncarnation: expectedStorageIncarnation,
+						valueDigest: request.valueDigest,
+					});
+					let committed: unknown;
+					try {
+						committed = await store.commitSoloSealBatch(
+							mintSealSoloBatchIntent({
+								anchor: authorityIdentity.anchor,
+								epoch: authorityIdentity.epoch,
+								expectedIncarnation: expectedStorageIncarnation,
+								expectedRevision: revision,
+								objectId: authorityIdentity.objectId,
+								proposalHash: verifiedCommitQc.proposalHash,
+								quorum: 1,
+								round: 0,
+								signerId: authorityIdentity.signerId,
+								signers: Object.freeze([authorityIdentity.signerId] as const),
+								valueDigest: request.valueDigest,
+								prepareVoteCarrier: prepareCarrier,
+								prepareQcDigest: verifiedPrepareQc.qcDigest,
+								prepareQcBytes,
+								commitVoteCarrier: commitCarrier,
+								commitQcDigest: verifiedCommitQc.qcDigest,
+								commitQcBytes,
+								evidenceRecord,
+								expectedEvidencePhase: null,
+							})
+						);
+					} catch {
+						terminal = true;
+						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					}
+					if (!plainRecord(committed) || typeof committed.ok !== "boolean") {
+						terminal = true;
+						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					}
+					if (!committed.ok) {
+						const reason = typeof committed.reason === "string" ? committed.reason : "COMMIT_REJECTED";
+						if (reason === "REVALIDATION_REQUIRED") {
+							const refreshFailure = await refreshSnapshot();
+							return failure(refreshFailure ?? reason);
+						}
+						if (reason === "STORAGE_LOSS") terminal = true;
+						return failure(reason);
+					}
+					if (!safeNonnegative(committed.revision)) {
+						terminal = true;
+						return failure("AMBIGUOUS_STORAGE_OUTCOME");
+					}
+					revision = committed.revision;
+					enteredRound = 0;
+					durablePrepareQcCount += 1;
+					durableCommitQcCount += 1;
+					highestPrepareQcBytes = Uint8Array.from(prepareQcBytes);
+					highestPrepareQcDigest = verifiedPrepareQc.qcDigest;
+					lockedValueDigest = request.valueDigest;
+					finalizedValueDigest = request.valueDigest;
+					return Object.freeze({
+						commitQcBytes: Uint8Array.from(commitQcBytes),
+						evidenceRecord,
+						ok: true as const,
+						prepareQcBytes: Uint8Array.from(prepareQcBytes),
+						revision: committed.revision,
+						trustBytes: Uint8Array.from(trustBytes),
+					});
+				} catch (cause) {
+					if (cause instanceof SigningAdmissionRefusal) return failure(cause.reason);
+					terminal = true;
+					return failure("AMBIGUOUS_STORAGE_OUTCOME");
+				} finally {
+					active = false;
+				}
+			},
+		});
+		return Object.freeze({ ok: true as const, voter: minted });
 	} catch {
 		return failure("malformed-input");
 	}

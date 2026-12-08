@@ -337,4 +337,98 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 			produceClosedEpochArchive({ close, sourceRecords: sources, limits: { ...LIMITS, maxChunks: 1 } })
 		).rejects.toThrow(/chunk capacity/);
 	});
+
+	it("deriveClosedEpochArchiveAppend rejects foreign anchor and unregistered vertex fields in single-pass verification", async () => {
+		const first = fixture(0);
+		const produced = await produceClosedEpochArchive({
+			close: first.close,
+			sourceRecords: first.sources,
+			limits: LIMITS,
+		});
+		const valid = await deriveClosedEpochArchiveAppend({
+			archive: produced,
+			expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+			previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+			previousEndOrdinal: -1,
+			limits: LIMITS,
+		});
+		expect(valid.binding.targetArchiveIndexRoot).toMatch(/^[0-9a-f]{64}$/u);
+
+		// Foreign sourceAnchorDigest must still be strictly rejected in the single-pass reader!
+		const wrongAnchor =
+			(produced.sourceAnchorDigest[0] === "0" ? "1" : "0") + produced.sourceAnchorDigest.slice(1);
+		await expect(
+			deriveClosedEpochArchiveAppend({
+				archive: { ...produced, sourceAnchorDigest: wrongAnchor },
+				expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+				previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+				previousEndOrdinal: -1,
+				limits: LIMITS,
+			})
+		).rejects.toThrow(/foreign or duplicate original source bytes/);
+
+		// Unregistered extra field inside an archived vertex preimage must fail closed via fallback!
+		const badVertexBytes = encodeCanonical({
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId: produced.objectId,
+			epoch: 0,
+			anchor: produced.sourceAnchorDigest,
+			author: "writer-0",
+			authorSequence: 0,
+			logicalTime: 1,
+			dependencies: [produced.sourceAnchorDigest],
+			operation: { kind: "archive-fixture-message", text: "extra-field" },
+			unregisteredExtraField: 123,
+		});
+		const badVertexDigest = hex(digestReceivedVertexPreimage(badVertexBytes));
+		const badPayload = encodeCanonical({
+			kind: "drp-archive-segment-payload",
+			protocolMajor: 3,
+			schemaVersion: 1,
+			objectId: produced.objectId,
+			epoch: 0,
+			startOrdinal: 0,
+			records: [
+				{
+					ordinal: 0,
+					vertexDigest: badVertexDigest,
+					exactCanonicalPreimageBytes: badVertexBytes,
+					detachedSignature: new Uint8Array(64),
+				},
+			],
+		});
+		const badChunkDigest = hex(
+			hashDomain(
+				"ts-drp/archive-chunk/v3",
+				encodeCanonical(produced.objectId),
+				encodeCanonical(0),
+				encodeCanonical(0),
+				badPayload
+			)
+		);
+		const badDescriptor = encodeCanonical({
+			kind: "drp-archive-segment",
+			protocolMajor: 3,
+			encodingVersion: "drp-canonical-profile-1",
+			schemaVersion: 1,
+			objectId: produced.objectId,
+			epoch: 0,
+			startOrdinal: 0,
+			endOrdinal: 0,
+			recordCount: 1,
+			payloadDigest: hex(hashDomain("ts-drp/archive-payload/v3", badPayload)),
+			totalBytes: badPayload.byteLength,
+			chunks: [{ index: 0, digest: badChunkDigest, byteLength: badPayload.byteLength }],
+		});
+		const badSegDigest = hex(hashDomain("ts-drp/archive-segment/v3", badDescriptor));
+		expect(() =>
+			readArchiveSegment({
+				exactCanonicalDescriptorBytes: badDescriptor,
+				expectedSegmentDigest: badSegDigest,
+				chunks: new Map([[badChunkDigest, badPayload]]),
+				limits: { ...LIMITS, chunkBytes: 4096 },
+			})
+		).toThrow(/archived original source identity mismatch/);
+	});
 });

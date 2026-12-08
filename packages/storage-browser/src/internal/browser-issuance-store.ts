@@ -140,6 +140,7 @@ import {
 } from "@ts-drp/storage/room-head";
 
 import {
+	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
@@ -434,6 +435,7 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 	stop(): void;
 } {
 	let running = true;
+	let inTurn = false;
 	const queued: Array<{ start(): void; reject(cause: unknown): void }> = [];
 	const reject = (cause: unknown): void => {
 		running = false;
@@ -452,8 +454,14 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 			request.addEventListener(
 				"success",
 				() => {
-					pump();
-					for (const job of queued.splice(0)) job.start();
+					inTurn = true;
+					try {
+						for (const job of queued.splice(0)) job.start();
+					} finally {
+						inTurn = false;
+					}
+					// Queue the next sentinel behind real work admitted on this turn, never in front of it.
+					if (running) pump();
 				},
 				{ once: true }
 			);
@@ -465,11 +473,15 @@ function issuanceWriteTurn(transaction: IDBTransaction): {
 	pump();
 	return {
 		run<T>(operation: () => Promise<T>): Promise<T> {
-			return new Promise<T>((resolve, rejectJob) => {
-				if (!running) {
-					rejectJob(new Error("issuance job is no longer admitted"));
-					return;
+			if (!running) return Promise.reject(new Error("issuance job is no longer admitted"));
+			if (inTurn) {
+				try {
+					return operation();
+				} catch (cause) {
+					return Promise.reject(cause);
 				}
+			}
+			return new Promise<T>((resolve, rejectJob) => {
 				queued.push({
 					reject: rejectJob,
 					start: () => {
@@ -1121,6 +1133,31 @@ class BrowserIssuanceImplementation {
 			try { await held.release(); }
 			finally { if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined; }
 		})()});
+	}
+
+	validateSharedReadReservation(objectId: string): void {
+		this.#assertAvailable();
+		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
+	}
+
+	wrapSharedReadReservation(handle: import("@ts-drp/storage").NativeReadReservation): import("@ts-drp/storage").NativeReadReservation {
+		const transaction = this.#readReservations.view();
+		let releaseTask: Promise<void> | undefined;
+		return Object.freeze({
+			check: async () => {
+				this.#assertAvailable();
+				await handle.check();
+				this.#assertAvailable();
+			},
+			release: () =>
+				(releaseTask ??= (async () => {
+					try {
+						await handle.release();
+					} finally {
+						if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined;
+					}
+				})()),
+		});
 	}
 
 	readBoundedRecoveryCensus(input: unknown): Promise<DurableIssuanceRecoveryCensus> {
@@ -4616,9 +4653,10 @@ async function createIssuanceStoreOver(
 	database.onversionchange = (): void => implementation.versionchange();
 	try {
 		await admit(database);
-		const store = Object.freeze(Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
-			acquireNativeReadReservation: (input: { readonly objectId: string }) =>
-				implementation.acquireNativeReadReservation(input),
+		const acquireNativeReadReservation = (input: { readonly objectId: string }) =>
+			implementation.acquireNativeReadReservation(input);
+		const rawStore = Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
+			acquireNativeReadReservation,
 			close: (): Promise<void> => implementation.close(),
 			compareAndMarkOutboxPublished: (input: DurableOutboxPublicationTransitionInput) =>
 				implementation.compareAndMarkOutboxPublished(input),
@@ -4632,7 +4670,13 @@ async function createIssuanceStoreOver(
 			transactIssueBatch: (input: DurableIssueBatchInput, buildAndSign: DurableBuildAndSignBatch) =>
 				implementation.transactIssueBatch(input, buildAndSign),
 			transactWriteSettlementPlan: (input: unknown) => implementation.transactWriteSettlementPlan(input),
-		}));
+		});
+		attachSharedRoomReadParticipant(rawStore, database, "issuance", {
+			originalAcquire: acquireNativeReadReservation,
+			validateAndPrepare: (objectId: string) => implementation.validateSharedReadReservation(objectId),
+			wrapHandle: (handle) => implementation.wrapSharedReadReservation(handle),
+		});
+		const store = Object.freeze(rawStore);
 		implementationByStore.set(store, implementation);
 		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = input => implementation.readBoundedRecoveryCensus(input);
 		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {value: function (this: DurableIssuanceRecoveryCensusReader,

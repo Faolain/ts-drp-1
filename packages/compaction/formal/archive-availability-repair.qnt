@@ -8,15 +8,17 @@
 //     accepted ONLY if validly signed by an authorized mirror over exact
 //     `(roomId, archiveRootDigest, epochRange, expiry)` and strictly unexpired (`expiresAt > now`);
 //     forged, unauthorized, expired, wrong-room, wrong-root, or wrong-range receipts fail closed;
-//   - `ArchiveMirrorRepairController`: detects missing or corrupted local segments, fetches
-//     replacements from mirrors within per-pass repair budget, verifies exact RFC 9162 Merkle
-//     inclusion against the pinned `archiveRootDigest` before installing, and rejects corrupt
-//     repair payloads without overwriting local state.
+//   - `ArchiveMirrorRepairController`: detects missing or corrupted local segments via digest-only
+//     integrity verification (`verifyArchiveSegmentIntegrityFast`: RFC 9162 Merkle inclusion against
+//     the pinned `archiveRootDigest`, exact `descriptorDigest`, every `chunkDigest`, and `payloadDigest`,
+//     without decoding inner vertices), fetches replacements from mirrors within per-pass repair
+//     budget, verifies exact Merkle/digest integrity before installing, and rejects any tampered
+//     proof, descriptor, chunk, or payload without overwriting local state.
 //
 // Apalache-friendly encoding:
 //   - Flat fixed-domain maps with constant-index lookups (zero symbolic-index mapBy, zero nonlinear ops);
 //   - Proved unboundedly for all depths via Apalache `--inductive-invariant` (`inductiveSafety`),
-//     plus 4 `expect: "violation"` mutants in both PR simulation and Nightly Apalache verify.
+//     plus 5 `expect: "violation"` mutants in both PR simulation and Nightly Apalache verify.
 //
 // Invariants:
 //   onlyValidReceiptsAccepted - no forged, unauthorized, wrong-room, wrong-root, or wrong-range
@@ -24,13 +26,17 @@
 //   activeQuorumStrictlyFresh - every receipt counted toward k-of-n availability quorum is validly
 //                               signed, exact-bound, and strictly unexpired (`expiresAt > now`);
 //   repairOnlyMerkleVerified  - repair never installs unverified or corrupt bytes into local storage;
-//   repairPassBounded         - repairs executed in one repair pass never exceed `MAX_REPAIR_BUDGET`.
+//   repairPassBounded         - repairs executed in one repair pass never exceed `MAX_REPAIR_BUDGET`;
+//   digestAuditDetectsAllTamper - digest-only local mirror audit strictly rejects tampered proof,
+//                                 descriptor, chunk, or payload bytes without inner vertex decode.
 //
 // Mutants (each must violate its target invariant in both PR simulation and Apalache verify):
-//   forgedReceipt             - accepts a receipt whose Ed25519 signature or mirror authorization failed;
-//   wrongRootOrExpiredReceipt - accepts a receipt with a mismatched archiveRootDigest or expired timestamp;
-//   skipMerkleVerifyOnRepair  - installs a mirror repair payload without verifying Merkle inclusion;
-//   unboundedRepair           - ignores per-pass repair budget ceiling during a repair pass.
+//   forgedReceipt                   - accepts a receipt whose Ed25519 signature or mirror authorization failed;
+//   wrongRootOrExpiredReceipt       - accepts a receipt with a mismatched archiveRootDigest or expired timestamp;
+//   skipMerkleVerifyOnRepair        - installs a mirror repair payload without verifying Merkle inclusion;
+//   unboundedRepair                 - ignores per-pass repair budget ceiling during a repair pass;
+//   skipChunkOrPayloadDigestOnAudit - checks only Merkle proof + descriptor digest while skipping chunk/payload
+//                                     digests during fast digest-only audit/repair.
 module archiveAvailabilityRepair {
   pure val PINNED_ROOM = 1
   pure val OTHER_ROOM = 2
@@ -54,8 +60,14 @@ module archiveAvailabilityRepair {
 
   pure val SEG_MISSING = 0
   pure val SEG_VALID = 1
-  pure val SEG_CORRUPT = 2
-  pure val SEG_STATES = Set(SEG_MISSING, SEG_VALID, SEG_CORRUPT)
+  pure val SEG_CORRUPT_PROOF = 2
+  pure val SEG_CORRUPT_DESC = 3
+  pure val SEG_CORRUPT_CHUNK = 4
+  pure val SEG_CORRUPT_PAYLOAD = 5
+  pure val SEG_CORRUPT = SEG_CORRUPT_CHUNK
+  pure val SEG_CORRUPT_STATES = Set(SEG_CORRUPT_PROOF, SEG_CORRUPT_DESC, SEG_CORRUPT_CHUNK, SEG_CORRUPT_PAYLOAD)
+  pure val SEG_DEGRADED_STATES = Set(SEG_MISSING, SEG_CORRUPT_PROOF, SEG_CORRUPT_DESC, SEG_CORRUPT_CHUNK, SEG_CORRUPT_PAYLOAD)
+  pure val SEG_STATES = Set(SEG_MISSING, SEG_VALID, SEG_CORRUPT_PROOF, SEG_CORRUPT_DESC, SEG_CORRUPT_CHUNK, SEG_CORRUPT_PAYLOAD)
 
   var now: int
   var localSeg: int -> int
@@ -74,9 +86,18 @@ module archiveAvailabilityRepair {
   var repairsThisPass: int
   var acceptedInvalidReceipt: bool
   var acceptedCorruptRepair: bool
+  var missedTamperOnAudit: bool
   var rejectedInvalidReceipts: int
   var rejectedCorruptRepairs: int
+  var detectedCorruptAudits: int
   var completedRepairs: int
+
+  // Digest-only verification checks Merkle proof + descriptorDigest + every chunkDigest + payloadDigest.
+  pure def digestOnlyVerify(mode: str, segState: int): bool =
+    if (mode == "skipChunkOrPayloadDigestOnAudit")
+      (segState == SEG_VALID or segState == SEG_CORRUPT_CHUNK or segState == SEG_CORRUPT_PAYLOAD)
+    else
+      segState == SEG_VALID
 
   pure def receiptRecordValid(
     present: int -> bool,
@@ -126,8 +147,10 @@ module archiveAvailabilityRepair {
     repairsThisPass' = 0,
     acceptedInvalidReceipt' = false,
     acceptedCorruptRepair' = false,
+    missedTamperOnAudit' = false,
     rejectedInvalidReceipts' = 0,
     rejectedCorruptRepairs' = 0,
+    detectedCorruptAudits' = 0,
     completedRepairs' = 0,
   }
 
@@ -147,8 +170,10 @@ module archiveAvailabilityRepair {
     repairsThisPass' = repairsThisPass,
     acceptedInvalidReceipt' = acceptedInvalidReceipt,
     acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedInvalidReceipts' = rejectedInvalidReceipts,
     rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
     completedRepairs' = completedRepairs,
   }
 
@@ -168,18 +193,53 @@ module archiveAvailabilityRepair {
     receiptExpiry' = receiptExpiry,
     acceptedInvalidReceipt' = acceptedInvalidReceipt,
     acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedInvalidReceipts' = rejectedInvalidReceipts,
     rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
     completedRepairs' = completedRepairs,
   }
 
-  // Degrade a local segment (missing or bit-rot corruption) so repair must heal it.
+  // Degrade a local segment (missing or tampered proof/descriptor/chunk/payload) so audit/repair must detect & heal it.
   action degradeLocalSegment(s: int, newState: int): bool = all {
     s.in(SEGS),
-    newState.in(Set(SEG_MISSING, SEG_CORRUPT)),
+    newState.in(SEG_DEGRADED_STATES),
     localSeg.get(s) != newState,
     localSeg' = localSeg.set(s, newState),
     now' = now,
+    mirrorSeg' = mirrorSeg,
+    receiptPresent' = receiptPresent,
+    receiptSigOk' = receiptSigOk,
+    receiptAuthOk' = receiptAuthOk,
+    receiptRoom' = receiptRoom,
+    receiptRoot' = receiptRoot,
+    receiptRangeOk' = receiptRangeOk,
+    receiptExpiry' = receiptExpiry,
+    repairsThisPass' = repairsThisPass,
+    acceptedInvalidReceipt' = acceptedInvalidReceipt,
+    acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
+    rejectedInvalidReceipts' = rejectedInvalidReceipts,
+    rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
+    completedRepairs' = completedRepairs,
+  }
+
+  // Digest-only local mirror integrity audit (`verifyArchiveSegmentIntegrityFast`).
+  action auditLocalSegment(mode: str, s: int): bool = all {
+    s.in(SEGS),
+    localSeg.get(s) != SEG_MISSING,
+    val st = localSeg.get(s)
+    val passed = digestOnlyVerify(mode, st)
+    if (passed) all {
+      missedTamperOnAudit' = (missedTamperOnAudit or st != SEG_VALID),
+      detectedCorruptAudits' = detectedCorruptAudits,
+    } else all {
+      missedTamperOnAudit' = missedTamperOnAudit,
+      detectedCorruptAudits' = if (detectedCorruptAudits < 3) detectedCorruptAudits + 1 else detectedCorruptAudits,
+    },
+    now' = now,
+    localSeg' = localSeg,
     mirrorSeg' = mirrorSeg,
     receiptPresent' = receiptPresent,
     receiptSigOk' = receiptSigOk,
@@ -218,8 +278,10 @@ module archiveAvailabilityRepair {
     repairsThisPass' = repairsThisPass,
     acceptedInvalidReceipt' = acceptedInvalidReceipt,
     acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedInvalidReceipts' = rejectedInvalidReceipts,
     rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
     completedRepairs' = completedRepairs,
   }
 
@@ -272,11 +334,13 @@ module archiveAvailabilityRepair {
     mirrorSeg' = mirrorSeg,
     repairsThisPass' = repairsThisPass,
     acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
     completedRepairs' = completedRepairs,
   }
 
-  // Repair a missing or corrupted local segment s by fetching from mirror m and verifying Merkle proof.
+  // Repair a missing or corrupted local segment s by fetching from mirror m and verifying Merkle + digest chain.
   action repairSegmentFromMirror(mode: str, s: int, m: int): bool = all {
     s.in(SEGS),
     m.in(MIRRORS),
@@ -292,8 +356,8 @@ module archiveAvailabilityRepair {
         completedRepairs' = if (completedRepairs < 3) completedRepairs + 1 else completedRepairs,
         acceptedCorruptRepair' = acceptedCorruptRepair,
         rejectedCorruptRepairs' = rejectedCorruptRepairs,
-      } else if (mode == "skipMerkleVerifyOnRepair") all {
-        localSeg' = localSeg.set(s, SEG_CORRUPT),
+      } else if (mode == "skipMerkleVerifyOnRepair" or digestOnlyVerify(mode, candidate)) all {
+        localSeg' = localSeg.set(s, candidate),
         repairsThisPass' = repairsThisPass + 1,
         completedRepairs' = completedRepairs,
         acceptedCorruptRepair' = true,
@@ -316,7 +380,9 @@ module archiveAvailabilityRepair {
     receiptRangeOk' = receiptRangeOk,
     receiptExpiry' = receiptExpiry,
     acceptedInvalidReceipt' = acceptedInvalidReceipt,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedInvalidReceipts' = rejectedInvalidReceipts,
+    detectedCorruptAudits' = detectedCorruptAudits,
   }
 
   action stay = all {
@@ -333,8 +399,10 @@ module archiveAvailabilityRepair {
     repairsThisPass' = repairsThisPass,
     acceptedInvalidReceipt' = acceptedInvalidReceipt,
     acceptedCorruptRepair' = acceptedCorruptRepair,
+    missedTamperOnAudit' = missedTamperOnAudit,
     rejectedInvalidReceipts' = rejectedInvalidReceipts,
     rejectedCorruptRepairs' = rejectedCorruptRepairs,
+    detectedCorruptAudits' = detectedCorruptAudits,
     completedRepairs' = completedRepairs,
   }
 
@@ -342,8 +410,10 @@ module archiveAvailabilityRepair {
     advanceClock,
     startNewRepairPass,
     { nondet s = SEGS.oneOf()
-      nondet st = Set(SEG_MISSING, SEG_CORRUPT).oneOf()
+      nondet st = SEG_DEGRADED_STATES.oneOf()
       degradeLocalSegment(s, st) },
+    { nondet s = SEGS.oneOf()
+      auditLocalSegment(mode, s) },
     { nondet m = MIRRORS.oneOf()
       nondet s = SEGS.oneOf()
       nondet st = SEG_STATES.oneOf()
@@ -369,6 +439,7 @@ module archiveAvailabilityRepair {
   action stepWrongRootOrExpiredReceipt = stepWith("wrongRootOrExpiredReceipt")
   action stepSkipMerkleVerifyOnRepair = stepWith("skipMerkleVerifyOnRepair")
   action stepUnboundedRepair = stepWith("unboundedRepair")
+  action stepSkipChunkOrPayloadDigestOnAudit = stepWith("skipChunkOrPayloadDigestOnAudit")
 
   // ---- Safety invariants ----
   // 1. Every accepted receipt is validly signed by an authorized mirror over exact pinned room, root, and epoch range.
@@ -405,11 +476,15 @@ module archiveAvailabilityRepair {
   // 4. Repairs per pass never exceed configured budget ceiling.
   val repairPassBounded: bool = repairsThisPass <= MAX_REPAIR_BUDGET
 
+  // 5. Digest-only local mirror audit strictly detects any tampered proof, descriptor, chunk, or payload.
+  val digestAuditDetectsAllTamper: bool = not(missedTamperOnAudit)
+
   val safety: bool = all {
     onlyValidReceiptsAccepted,
     activeQuorumStrictlyFresh,
     repairOnlyMerkleVerified,
     repairPassBounded,
+    digestAuditDetectsAllTamper,
   }
 
   // Unbounded inductive invariant proved by Apalache (`maxSteps: 1`) for all depths 0..infinity.
@@ -427,8 +502,10 @@ module archiveAvailabilityRepair {
     repairsThisPass.in(0.to(MAX_REPAIR_BUDGET + 2)),
     acceptedInvalidReceipt.in(Bool),
     acceptedCorruptRepair.in(Bool),
+    missedTamperOnAudit.in(Bool),
     rejectedInvalidReceipts.in(0.to(3)),
     rejectedCorruptRepairs.in(0.to(3)),
+    detectedCorruptAudits.in(0.to(3)),
     completedRepairs.in(0.to(3)),
     safety,
   }
@@ -444,17 +521,31 @@ module archiveAvailabilityRepair {
 
   val reachedRejectedCorruptRepair: bool = rejectedCorruptRepairs >= 1
   val reachedRejectedInvalidReceipt: bool = rejectedInvalidReceipts >= 1
+  val reachedDigestAuditTamperDetection: bool = detectedCorruptAudits >= 1
 
   // ---- Deterministic unit runs ----
   run soundQuorumAndMerkleRepairTest =
     init
       .then(submitReceipt("sound", 0, PINNED_ROOM, ROOT_PINNED, true, true, true, 2))
       .then(submitReceipt("sound", 1, PINNED_ROOM, ROOT_PINNED, true, true, true, 2))
-      .then(degradeLocalSegment(0, SEG_CORRUPT))
-      .then(churnMirrorSegment(0, 0, SEG_CORRUPT))
+      .then(degradeLocalSegment(0, SEG_CORRUPT_CHUNK))
+      .then(auditLocalSegment("sound", 0))
+      .then(churnMirrorSegment(0, 0, SEG_CORRUPT_PAYLOAD))
       .then(repairSegmentFromMirror("sound", 0, 0))
       .then(repairSegmentFromMirror("sound", 0, 1))
-      .expect(safety and reachedQuorumAvailability and reachedCompletedRepair and reachedRejectedCorruptRepair)
+      .expect(safety and reachedQuorumAvailability and reachedCompletedRepair and reachedRejectedCorruptRepair and reachedDigestAuditTamperDetection)
+
+  run soundDigestOnlyAuditDetectsAllTamperVectorsTest =
+    init
+      .then(degradeLocalSegment(0, SEG_CORRUPT_PROOF))
+      .then(auditLocalSegment("sound", 0))
+      .then(degradeLocalSegment(0, SEG_CORRUPT_DESC))
+      .then(auditLocalSegment("sound", 0))
+      .then(degradeLocalSegment(0, SEG_CORRUPT_CHUNK))
+      .then(auditLocalSegment("sound", 0))
+      .then(degradeLocalSegment(1, SEG_CORRUPT_PAYLOAD))
+      .then(auditLocalSegment("sound", 1))
+      .expect(safety and detectedCorruptAudits == 3 and not(missedTamperOnAudit))
 
   run soundRejectsForgedAndExpiredReceiptsTest =
     init
@@ -476,7 +567,7 @@ module archiveAvailabilityRepair {
   run skipMerkleVerifyOnRepairMutantTest =
     init
       .then(degradeLocalSegment(0, SEG_MISSING))
-      .then(churnMirrorSegment(0, 0, SEG_CORRUPT))
+      .then(churnMirrorSegment(0, 0, SEG_CORRUPT_DESC))
       .then(repairSegmentFromMirror("skipMerkleVerifyOnRepair", 0, 0))
       .expect(not(repairOnlyMerkleVerified))
 
@@ -487,4 +578,10 @@ module archiveAvailabilityRepair {
       .then(repairSegmentFromMirror("unboundedRepair", 0, 0))
       .then(repairSegmentFromMirror("unboundedRepair", 1, 0))
       .expect(not(repairPassBounded))
+
+  run skipChunkOrPayloadDigestOnAuditMutantTest =
+    init
+      .then(degradeLocalSegment(0, SEG_CORRUPT_CHUNK))
+      .then(auditLocalSegment("skipChunkOrPayloadDigestOnAudit", 0))
+      .expect(not(digestAuditDetectsAllTamper))
 }

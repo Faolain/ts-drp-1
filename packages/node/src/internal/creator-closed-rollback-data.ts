@@ -1,8 +1,27 @@
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE, creatorSourceCustodyGeometryForSizing } from "./creator-source-custody.js";
+import {
+	acquireCoalescedNativeReadReservations,
+	readIssuanceSharedRoomHook,
+} from "./shared-room-read-reservation.js";
 import type { CreatorAcquisitionAuthentication, CreatorCloseAuthenticationReplay } from "./creator-close-authentication-replay.js";
 import type { TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, canonicalWidth, scanCanonicalFieldSlices } from "@ts-drp/canonical/exact";
+
+const SNAPSHOT_PAYLOAD_BASE_META_KEYS = Object.freeze(["kind", "blueprintDigest"] as const);
+const SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS = Object.freeze(["application"] as const);
+const PREIMAGE_CAPACITY_META_KEYS = Object.freeze([
+	"kind",
+	"protocolMajor",
+	"objectId",
+	"epoch",
+	"anchor",
+	"author",
+	"authorSequence",
+	"logicalTime",
+	"dependencies",
+] as const);
+const PREIMAGE_CAPACITY_OP_SLICE_KEYS = Object.freeze(["operation"] as const);
 import { canonicalRecordResourceForSizing,
 	canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing, canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing, canonicalCarrierResourceForSizing, canonicalValueResourceForSizing,
@@ -1627,6 +1646,50 @@ async function acquireJournalHeaderHold(owner: DurableLiveJournalStore, objectId
 	return ownJournalHeaderHold(owner, await bindMethod<(input: Readonly<{objectId: string}>) => Promise<NativeReadReservation>>(
 		owner, "acquireNativeReadReservation")({objectId}));
 }
+async function acquireSharedAheJournalIssuance(input: Readonly<{
+	objectId: string;
+	aheOwner?: object;
+	journalOwner?: object;
+	issuanceLifetime?: object;
+}>): Promise<Readonly<{
+	ahe?: NativeReadReservation;
+	journal?: NativeReadReservation;
+	issuance?: NativeReadReservation;
+}> | undefined> {
+	const issuanceHook = readIssuanceSharedRoomHook(input.issuanceLifetime);
+	const includeIssuance =
+		issuanceHook !== undefined && issuanceHook.objectId === input.objectId && issuanceHook.canEnroll();
+	const entries: Array<Readonly<{ key: "ahe" | "journal" | "issuance"; owner: object }>> = [];
+	if (input.aheOwner !== undefined) entries.push({ key: "ahe", owner: input.aheOwner });
+	if (input.journalOwner !== undefined) entries.push({ key: "journal", owner: input.journalOwner });
+	if (includeIssuance) entries.push({ key: "issuance", owner: issuanceHook.issuanceStore });
+	if (entries.length < 2) return undefined;
+	const coalesced = await acquireCoalescedNativeReadReservations(entries, input.objectId);
+	if (coalesced === undefined) return undefined;
+	const ahe = coalesced.get("ahe");
+	const journal = coalesced.get("journal");
+	const rawIssuance = coalesced.get("issuance");
+	if (rawIssuance === undefined) return { ahe, journal };
+	try {
+		const issuance = await issuanceHook!.enroll(rawIssuance);
+		return { ahe, journal, issuance };
+	} catch (primary) {
+		const extraReleases = [
+			...(ahe === undefined ? [] : [() => ahe.release()]),
+			...(journal === undefined ? [] : [() => journal.release()]),
+		];
+		if (extraReleases.length !== 0) {
+			try {
+				await joinSourceReleases(extraReleases);
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "shared room read reservation issuance enroll failed", {
+					cause: primary,
+				});
+			}
+		}
+		throw primary;
+	}
+}
 function sourceJournalHeaderHold(observation: VerifiedCreatorClosedRollbackData): NativeReadReservation | undefined {
 	const reader = observations.get(observation)?.forward?.reader;
 	return reader === undefined ? undefined : frames.get(reader)?.headerHold;
@@ -1921,6 +1984,7 @@ function resolveOwnedRecoveryRoles(transfer: VerifiedCreatorSnapshotRecoveryRole
 interface SnapshotRetirementInventoryState {
 	readonly retired: ReadonlySet<string>;
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly factBytes?: Uint8Array;
 	readonly factCarriers: readonly Uint8Array[];
 }
@@ -4616,6 +4680,7 @@ interface CreatorOrdinaryIssuanceSourceFacts {
 	readonly ahe: CreatorIssuanceMaintenanceProof["ahe"];
 	readonly snapshot: CreatorIssuanceMaintenanceProof["snapshot"];
 	readonly inventoryBytes: Uint8Array;
+	readonly inventoryValue?: unknown;
 	readonly snapshotScopes: readonly SnapshotQuarantineScopeKey[];
 	readonly headerScopes: readonly LiveJournalScope[];
 	readonly anchorPreimages: readonly Readonly<{scope: LiveJournalScope; bytes: Uint8Array}>[];
@@ -5407,6 +5472,31 @@ function creatorOrdinaryApplicationResourceMaterialForSizing(input: Readonly<{
 		const applicationSources = creatorOrdinaryIssuanceApplicationSources(sourceFacts);
 		if (applicationSources === undefined) return undefined;
 		for (const source of applicationSources) {
+			const scanned =
+				typeof scanCanonicalFieldSlices === "function" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_META_KEYS !== "undefined" &&
+				typeof SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS !== "undefined"
+					? scanCanonicalFieldSlices(
+							source.exactCanonicalPayloadBytes,
+							SNAPSHOT_PAYLOAD_BASE_META_KEYS,
+							SNAPSHOT_PAYLOAD_BASE_SLICE_KEYS
+						)
+					: undefined;
+			const appSlice = scanned?.slices.application;
+			if (
+				scanned !== undefined &&
+				scanned.exact &&
+				scanned.fields.kind === "drp-snapshot-payload" &&
+				scanned.fields.blueprintDigest === expected.blueprintDigest &&
+				appSlice !== undefined &&
+				appSlice.exact &&
+				appSlice.bytes.byteLength <= current.blueprint.maxApplicationStateBytes &&
+				appSlice.maxDepth <= current.blueprint.maxDepth &&
+				appSlice.items <= current.blueprint.maxItems
+			) {
+				exactCanonicalBaseStateBytes.push(appSlice.bytes);
+				continue;
+			}
 			const payload = record(source.exactCanonicalPayloadBytes);
 			if (payload.kind !== "drp-snapshot-payload" || payload.blueprintDigest !== expected.blueprintDigest ||
 				!Object.hasOwn(payload, "application")) return undefined;
@@ -6295,6 +6385,7 @@ export async function captureCreatorOrdinaryIssuanceProofSource(proof: CreatorIs
 		head: detach(forward.reader.head), floor: detach(forward.wholeFloor!), floorImage: detach(capture.floorImage),
 		ahe: detach(capture.ahe), snapshot: detach(capture.snapshot),
 		inventoryBytes: closedRetirementBytes({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
+		inventoryValue: detach({scopes: custody.snapshotInventory.scopes, owner: custody.snapshotInventory.owner}),
 		snapshotScopes: Object.freeze(custody.snapshotInventory.scopes.map(row => Object.freeze({...row.scope}))),
 		headerScopes: Object.freeze(capture.protectedJournalHeaderScopes.map(scope => Object.freeze({...scope}))),
 		anchorPreimages: Object.freeze(anchorPreimages), snapshotMaterials, retiredClassifiedSnapshotScopes, material, maintenanceResourceFacts,
@@ -7143,18 +7234,37 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 			if (candidate.head.kind !== "present" || !closedRetirementEqual(candidate.head, seed.head) ||
 				!closedRetirementEqual(candidate.generations, seed.generations) || candidate.blobs.length !== seed.blobs.length) return false;
 			// The original predicate (every blob equals SOME prior in canonical ref
-			// AND exact bytes), encoding each ref once rather than both refs per pair.
+			// AND exact bytes): index by ref digest when present and confirm with closedRetirementEqual
+			// (zero per-move ref encodes), falling back to encoded ref keys otherwise.
 			const priors = new Map<string, number[]>();
+			const useDigestKey = seed.blobs.every(
+				(prior) => typeof prior.ref.digest === "string" && typeof prior.ref.byteLength === "number"
+			) && candidate.blobs.every(
+				(blob) => typeof blob.ref.digest === "string" && typeof blob.ref.byteLength === "number"
+			);
 			for (const [index, prior] of seed.blobs.entries()) {
-				const key = String.fromCharCode(...closedRetirementBytes(prior.ref)), same = priors.get(key);
+				const key = useDigestKey
+					? `${prior.ref.digest}:${prior.ref.byteLength}`
+					: String.fromCharCode(...closedRetirementBytes(prior.ref));
+				const same = priors.get(key);
 				if (same === undefined) priors.set(key, [index]); else same.push(index);
 			}
 			// Each reader blob's exactly equal source blob, for the carried known-material charge (delta Q3).
 			const matched: number[] = [];
 			const blobs = candidate.blobs;
 			const proven = blobs.every(blob => {
-				const index = priors.get(String.fromCharCode(...closedRetirementBytes(blob.ref)))
-					?.find(prior => { const other = seed.blobs[prior]; return other !== undefined && compareBytes(blob.bytes, other.bytes) === 0; });
+				const key = useDigestKey
+					? `${blob.ref.digest}:${blob.ref.byteLength}`
+					: String.fromCharCode(...closedRetirementBytes(blob.ref));
+				const index = priors.get(key)
+					?.find(prior => {
+						const other = seed.blobs[prior];
+						return (
+							other !== undefined &&
+							compareBytes(blob.bytes, other.bytes) === 0 &&
+							(!useDigestKey || closedRetirementEqual(blob.ref, other.ref))
+						);
+					});
 				if (index !== undefined) matched.push(index);
 				return index !== undefined;
 			});
@@ -7218,7 +7328,9 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 		const inventory = await inventorySource;
 		if (!closedRetirementEqual(snapshot, seed.snapshot) || !closedRetirementEqual(ahe.value, seed.ahe) ||
 			!closedRetirementEqual(floorImage, seed.floorImage) ||
-			compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0) throw unavailable;
+			(seed.inventoryValue !== undefined
+				? !closedRetirementEqual({scopes: inventory.scopes, owner: inventory.owner}, seed.inventoryValue)
+				: compareBytes(closedRetirementBytes({scopes: inventory.scopes, owner: inventory.owner}), seed.inventoryBytes) !== 0)) throw unavailable;
 		const nativeIssuance = await nativeIssuanceSource;
 		issuanceProbe = runtime.captureNativeIssuanceCurrentProbe?.(nativeIssuance);
 		const sameOrdinaryControl = (present: Readonly<{revision: number}> | null | undefined,
@@ -7582,7 +7694,12 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 					async () => {
 						const freshInventory = await snapshotCall(() => bindMethod<NonNullable<SnapshotRecoveryStore<SnapshotVerificationReceipt>["captureRecoveryRoleInventory"]>>(
 							input.snapshotStore, "captureRecoveryRoleInventory")({objectId: input.objectId}, {signal: input.signal}));
-						requireLaw(compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0, "snapshot-not-ready");
+						requireLaw(
+							seed.inventoryValue !== undefined
+								? closedRetirementEqual({scopes: freshInventory.scopes, owner: freshInventory.owner}, seed.inventoryValue)
+								: compareBytes(closedRetirementBytes({scopes: freshInventory.scopes, owner: freshInventory.owner}), seed.inventoryBytes) === 0,
+							"snapshot-not-ready"
+						);
 					},
 				]);
 			}, signing!);
@@ -7844,7 +7961,7 @@ function closedJournalNativeControlCarriers(
 ): readonly Uint8Array[] {
 	if (value.control === null) {
 		requireLaw(value.exactCanonicalControlCarriers.length === 0, "chain-invalid");
-		return [closedRetirementBytes(null)];
+		return [Uint8Array.of(0)];
 	}
 	requireLaw(value.exactCanonicalControlCarriers.length >= 1 &&
 		value.exactCanonicalControlCarriers.length <= 2, "chain-invalid");
@@ -7944,14 +8061,43 @@ export async function acquireCreatorIssuanceMaintenanceProof(
 		});
 		return releaseTask;
 	};
+	// Coalesce ONLY `ahe + journal` on adoption-fence / terminal-withdrawal / archive-close
+	// maintenance proofs (which never call `beginReceivedAppend`). `issuance` MUST remain
+	// independent because `beginWrite()` releases ONLY `issuer` and then writes `issuance:*`
+	// while `ahe` and `journal` stay held; ordinary/received-append proofs also keep
+	// `ahe` and `journal` separate because `beginReceivedAppend()` releases ONLY `journal`.
+	const coalesceMaintenanceOwners =
+		mandatoryAdoptionFence || terminalWithdrawal || maintenancePurpose === "archive-close";
 	const acquireReservations = async (): Promise<void> => {
-		for (const [role, owner] of [["ahe", input.store], ["journal", input.liveJournalStore]] as const) {
-			const original = (await lifetime.borrowCurrentNativeReservation?.(role)) ??
+		const borrowedAhe = await lifetime.borrowCurrentNativeReservation?.("ahe");
+		if (borrowedAhe !== undefined) reservations.push(borrowedAhe);
+		const borrowedJournal = await lifetime.borrowCurrentNativeReservation?.("journal");
+		if (borrowedJournal !== undefined) {
+			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, borrowedJournal);
+			reservations.push(journalHeaderHold);
+		}
+		const coalesced =
+			coalesceMaintenanceOwners && typeof acquireSharedAheJournalIssuance === "function"
+				? await acquireSharedAheJournalIssuance({
+						objectId: input.objectId,
+						aheOwner: borrowedAhe === undefined ? input.store : undefined,
+						journalOwner: borrowedJournal === undefined ? input.liveJournalStore : undefined,
+					})
+				: undefined;
+		if (borrowedAhe === undefined) {
+			const aheReservation =
+				coalesced?.ahe ??
 				(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
-					owner, "acquireNativeReadReservation")({ objectId: input.objectId }));
-			const reservation = role === "journal" ? ownJournalHeaderHold(input.liveJournalStore, original) : original;
-			if (role === "journal") journalHeaderHold = reservation;
-			reservations.push(reservation);
+					input.store, "acquireNativeReadReservation")({ objectId: input.objectId }));
+			reservations.push(aheReservation);
+		}
+		if (borrowedJournal === undefined) {
+			const rawJournalReservation =
+				coalesced?.journal ??
+				(await bindMethod<(arg: { objectId: string }) => Promise<NativeReadReservation>>(
+					input.liveJournalStore, "acquireNativeReadReservation")({ objectId: input.objectId }));
+			journalHeaderHold = ownJournalHeaderHold(input.liveJournalStore, rawJournalReservation);
+			reservations.push(journalHeaderHold);
 		}
 		issuer = await lifetime.acquireNativeIssuanceReservation();
 		reservations.push(issuer);
@@ -17094,6 +17240,54 @@ export function readCreatorOrdinaryPreimageCapacityForSizing(
 ): Readonly<{ canonicalPreimageByteLength: number; canonicalEpochVertexByteLength: number;
 	canonicalAuthorByteLength: number }> | undefined {
 	try {
+		const scanned =
+			typeof scanCanonicalFieldSlices === "function" &&
+			typeof PREIMAGE_CAPACITY_META_KEYS !== "undefined" &&
+			typeof PREIMAGE_CAPACITY_OP_SLICE_KEYS !== "undefined"
+				? scanCanonicalFieldSlices(
+						exactCanonicalUnsignedVertexBytes,
+						PREIMAGE_CAPACITY_META_KEYS,
+						PREIMAGE_CAPACITY_OP_SLICE_KEYS
+					)
+				: undefined;
+		const opSlice = scanned?.slices.operation;
+		if (
+			scanned !== undefined &&
+			scanned.exact &&
+			opSlice !== undefined &&
+			opSlice.exact &&
+			opSlice.bytes.byteLength >= 2 &&
+			opSlice.bytes[0] === 0x08 && // TAG.OBJECT (non-array plain object)
+			opSlice.bytes.byteLength <= 65_536 &&
+			opSlice.maxDepth <= 8 &&
+			opSlice.items <= 1_024 &&
+			Object.keys(scanned.fields).length === PREIMAGE_CAPACITY_META_KEYS.length &&
+			scanned.fields.kind === "drp-vertex" &&
+			scanned.fields.protocolMajor === 3 &&
+			typeof scanned.fields.objectId === "string" &&
+			/^[A-Za-z0-9._:-]{1,256}$/u.test(scanned.fields.objectId) &&
+			typeof scanned.fields.author === "string" &&
+			/^[0-9a-f]{64}$/u.test(scanned.fields.author) &&
+			typeof scanned.fields.anchor === "string" &&
+			/^[0-9a-f]{64}$/u.test(scanned.fields.anchor) &&
+			[scanned.fields.epoch, scanned.fields.authorSequence, scanned.fields.logicalTime].every(
+				(value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+			) &&
+			(scanned.fields.logicalTime as number) >= 1 &&
+			Array.isArray(scanned.fields.dependencies) &&
+			scanned.fields.dependencies.length <= 16 &&
+			scanned.fields.dependencies.every((value) => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value))
+		) {
+			// Ensure no unexpected top-level keys beyond the exact 10 schema fields (9 meta + operation).
+			if (exactCanonicalUnsignedVertexBytes[0] === 0x08 && exactCanonicalUnsignedVertexBytes[1] === 10) {
+				return creatorOrdinaryPreimageResourceGeometryForSizing({
+					objectId: scanned.fields.objectId,
+					author: scanned.fields.author,
+					anchor: scanned.fields.anchor,
+					canonicalOperationByteLength: opSlice.bytes.byteLength,
+				});
+			}
+		}
 		const vertex = canonicalCreatorDataRecord(exactCanonicalUnsignedVertexBytes);
 		const keys = ["kind", "protocolMajor", "objectId", "epoch", "anchor", "author",
 			"authorSequence", "logicalTime", "dependencies", "operation"];
@@ -23353,9 +23547,23 @@ async function reconcileInheritedSnapshotRecoveryRoles(value: CreatorClosedRollb
 		let source: ClosedRetirementSource | undefined, primary: unknown;
 		let journalHeaderHold: NativeReadReservation | undefined;
 		try {
-			reservations.push(await bindMethod<(input: Readonly<{objectId: string}>) => Promise<NativeReadReservation>>(input.store,
-				"acquireNativeReadReservation")({objectId: input.objectId}));
-			journalHeaderHold = await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
+			const coalescedReconcile =
+				typeof acquireSharedAheJournalIssuance === "function"
+					? await acquireSharedAheJournalIssuance({
+							objectId: input.objectId,
+							aheOwner: input.store,
+							journalOwner: input.liveJournalStore,
+						})
+					: undefined;
+			reservations.push(
+				coalescedReconcile?.ahe ??
+					(await bindMethod<(input: Readonly<{objectId: string}>) => Promise<NativeReadReservation>>(input.store,
+						"acquireNativeReadReservation")({objectId: input.objectId}))
+			);
+			journalHeaderHold =
+				coalescedReconcile?.journal !== undefined
+					? ownJournalHeaderHold(input.liveJournalStore, coalescedReconcile.journal)
+					: await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
 			reservations.push(journalHeaderHold);
 			reservations.push(await bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(
 				input.roomHeadAuthority, "acquireNativeReadReservation")({scope: {objectId: input.objectId,
@@ -25572,12 +25780,25 @@ async function reconcileSnapshotRecoveryRoles(
 		): ((input: Readonly<{ objectId: string }>) => Promise<NativeReadReservation>) =>
 			bindMethod(owner, "acquireNativeReadReservation");
 		const acquireReservations = async (): Promise<void> => { try {
-			if (originalHeaderHold === undefined)
-				originalHeaderHold = ownedHeaderHold = await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
-			nativeReservations.push(await acquireNative(input.store)({ objectId: input.objectId }));
+			const coalesced =
+				typeof acquireSharedAheJournalIssuance === "function"
+					? await acquireSharedAheJournalIssuance({
+							objectId: input.objectId,
+							aheOwner: input.store,
+							journalOwner: originalHeaderHold === undefined ? input.liveJournalStore : undefined,
+							issuanceLifetime: lifetime,
+						})
+					: undefined;
+			if (originalHeaderHold === undefined) {
+				originalHeaderHold = ownedHeaderHold =
+					coalesced?.journal !== undefined
+						? ownJournalHeaderHold(input.liveJournalStore, coalesced.journal)
+						: await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
+			}
+			nativeReservations.push(coalesced?.ahe ?? (await acquireNative(input.store)({ objectId: input.objectId })));
 			journalHeaderHold = borrowJournalHeaderHold(originalHeaderHold, input.liveJournalStore);
 			nativeReservations.push(journalHeaderHold);
-			nativeReservations.push(await lifetime.acquireNativeIssuanceReservation());
+			nativeReservations.push(coalesced?.issuance ?? (await lifetime.acquireNativeIssuanceReservation()));
 			const acquireFloor = bindMethod<NonNullable<CreatorRollbackFloorReader["acquireNativeReadReservation"]>>(
 				input.roomHeadAuthority,
 				"acquireNativeReadReservation"
@@ -27902,10 +28123,22 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 			objectId: input.objectId,
 			pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
 		});
-		ownedHeaderHold = await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
-		nativeReservations.push(await acquireNative(input.store)({ objectId: input.objectId }));
+		const coalescedLull =
+			typeof acquireSharedAheJournalIssuance === "function"
+				? await acquireSharedAheJournalIssuance({
+						objectId: input.objectId,
+						aheOwner: input.store,
+						journalOwner: input.liveJournalStore,
+						issuanceLifetime: lifetime,
+					})
+				: undefined;
+		ownedHeaderHold =
+			coalescedLull?.journal !== undefined
+				? ownJournalHeaderHold(input.liveJournalStore, coalescedLull.journal)
+				: await acquireJournalHeaderHold(input.liveJournalStore, input.objectId);
+		nativeReservations.push(coalescedLull?.ahe ?? (await acquireNative(input.store)({ objectId: input.objectId })));
 		nativeReservations.push(borrowJournalHeaderHold(ownedHeaderHold, input.liveJournalStore));
-		nativeReservations.push(await lifetime.acquireNativeIssuanceReservation());
+		nativeReservations.push(coalescedLull?.issuance ?? (await lifetime.acquireNativeIssuanceReservation()));
 		nativeReservations.push(await acquireFloorReservation({ scope: floorScope }));
 		await checkNativeReservations();
 		await lifetime.check();

@@ -16,6 +16,7 @@ import { init as initializeModuleLexer, parse as parseModule } from "es-module-l
 import {
 	adoptSharedState,
 	assertPlainDataState,
+	clonePlainCanonicalOutput,
 	deepFreezePlainData,
 	isAdoptedSharedState,
 } from "./internal/shared-state.js";
@@ -3768,7 +3769,8 @@ function applyPreparedBlueprintOperationWith(
 	try {
 		assertClosedRecord(result, ["state", "output"], "blueprint reducer result");
 		if (stateField === "shared") {
-			const output = deepCloneCanonical(ownDataProperty(result, "output", "blueprint reducer result"));
+			const rawOutput: unknown = ownDataProperty(result, "output", "blueprint reducer result");
+			const output = clonePlainCanonicalOutput(rawOutput, deepCloneCanonical);
 			const returned: unknown = ownDataProperty(result, "state", "blueprint reducer result");
 			const adoptedResult = adoptSharedState(returned);
 			if (adoptedResult !== undefined) return Object.freeze({ output, state: adoptedResult.state });

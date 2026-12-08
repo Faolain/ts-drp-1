@@ -59,6 +59,7 @@ import {
 
 import { applyBrowserBoundedAheReclamation, registerBrowserAheReclamationMaintenance } from "./ahe-reclamation.js";
 import {
+	attachSharedRoomReadParticipant,
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
@@ -75,8 +76,11 @@ import {
 	advanceBrowserRetirementControl,
 	BrowserBoundedReadPrefetch,
 	browserRetirementControlBirth,
+	disableSameTransactionBlobCache,
+	enableSameTransactionBlobCache,
 	loadBrowserBoundedReadRequest,
 	readBrowserRetirementControl,
+	recordSameTransactionBlob,
 	writeBrowserRetirementControl,
 } from "./retirement-control.js";
 import {
@@ -94,6 +98,33 @@ import {
 export interface BrowserAheDurableStoreOptions {
 	readonly databaseName: string;
 }
+
+const AHE_STAGED_GENERATION_BATCH_SYMBOL = Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch");
+
+interface BrowserAheStagedGenerationBatchInput {
+	readonly objectId: StorageObjectId;
+	readonly generationId: GenerationId;
+	readonly baseExpectedHead?: ExpectedHead;
+	readonly closure?: readonly GenerationRef[];
+	readonly blobs: readonly Readonly<{
+		readonly digest: BlobDigest;
+		readonly bytes: Uint8Array;
+	}>[];
+	readonly promotedDigests: readonly BlobDigest[];
+}
+
+interface BrowserAheStagedGenerationBatchSuccess {
+	readonly generation: GenerationRecord;
+	readonly stepResults: readonly StoreResult<unknown>[];
+}
+
+type BrowserAheStagedGenerationBatchResult =
+	| Readonly<{ ok: true; value: BrowserAheStagedGenerationBatchSuccess }>
+	| (Extract<StoreResult<never>, { ok: false }> &
+			Readonly<{
+				failedStepKind?: "beginGeneration" | "putCachedBlob" | "promoteReference" | "completeGeneration";
+				failedStepIndex?: number;
+			}>);
 
 export type BrowserAheDurableStore = AheBoundedRecoveryRoleStore & BlobExistencePort & NativeReadReservationPort;
 
@@ -197,6 +228,11 @@ class IdbAdapterLifecycle {
 		return this.readReservations.acquire(input);
 	}
 
+	public assertAvailableForSharedRead(): void {
+		if (this.connection === undefined || this.readReservations === undefined) throw new Error("STORE_CLOSED");
+		if (this.poisoned) throw new Error("STORE_POISONED");
+	}
+
 	public startOperation(): IDBDatabase | undefined {
 		const database = this.connection;
 		if (database === undefined) return undefined;
@@ -278,6 +314,12 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 	#heldBoundedReadFacts?: BoundedReadNativeFacts;
 
 	public constructor(private readonly lifecycle: IdbAdapterLifecycle) {
+		Object.defineProperty(this, AHE_STAGED_GENERATION_BATCH_SYMBOL, {
+			value: (input: BrowserAheStagedGenerationBatchInput) => this.commitStagedGenerationBatch(input),
+			enumerable: false,
+			configurable: false,
+			writable: false,
+		});
 		lifecycle.onInvalidation(() => {
 			this.recoveryCertificates.clear();
 			this.#heldRetirementImage = undefined;
@@ -336,6 +378,31 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			this.#heldBoundedReadFacts = undefined;
 			return original.release();
 		}});
+	}
+
+	public attachRoomSharedReadParticipant(database: IDBDatabase): void {
+		attachSharedRoomReadParticipant(this, database, "ahe", {
+			originalAcquire: this.acquireNativeReadReservation,
+			validateAndPrepare: (objectId: string): void => {
+				if (!parseStorageObjectId(objectId).ok) throw new TypeError("INVALID_ARGUMENT");
+				this.lifecycle.assertAvailableForSharedRead();
+				this.#heldRetirementImage = undefined;
+				this.#heldBoundedReadFacts = undefined;
+			},
+			wrapHandle: (handle) =>
+				Object.freeze({
+					check: async () => {
+						this.lifecycle.assertAvailableForSharedRead();
+						await handle.check();
+						this.lifecycle.assertAvailableForSharedRead();
+					},
+					release: () => {
+						this.#heldRetirementImage = undefined;
+						this.#heldBoundedReadFacts = undefined;
+						return handle.release();
+					},
+				}),
+		});
 	}
 
 	private detachedHeldRetirementImage(image: HeldAheRetirementAdmissionImage): StoreResult<AheRetirementAdmissionImage> {
@@ -459,7 +526,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		// This RO has completed/joined. The original birth path independently
 		// rereads absence, admits the whole current image and writes strict RW;
 		// concurrent birth is therefore observed, never overwritten from this RO.
-		if (control === null) return this.runControl(objectId);
+		if (control === null) return this.runControl(objectId, undefined, true);
 		if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
 		if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
 		const bytes = encodeAheRetirementControl(control);
@@ -468,14 +535,19 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				...(mutation ? {mutation} : {})}), this)};
 	}
 
-	private runControl(objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>>;
+	private runControl(
+		objectId: StorageObjectId,
+		compare?: undefined,
+		skipReadonlyProbe?: boolean
+	): Promise<StoreResult<AheRetirementControlRead>>;
 	private runControl(
 		objectId: StorageObjectId,
 		compare: AheRetirementControlCompare
 	): Promise<StoreResult<AheRetirementControl>>;
 	private async runControl(
 		objectId: StorageObjectId,
-		compare?: AheRetirementControlCompare
+		compare?: AheRetirementControlCompare,
+		skipReadonlyProbe = false
 	): Promise<StoreResult<AheRetirementControlRead | AheRetirementControl>> {
 		const database = this.lifecycle.startOperation();
 		if (database === undefined) return { ok: false, reason: "STORE_CLOSED" };
@@ -487,7 +559,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		try {
 			if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 			if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
-			if (compare === undefined) {
+			if (compare === undefined && !skipReadonlyProbe) {
 				// Pure observation of an already-born control writes nothing; avoid taking a
 				// strict readwrite transaction/lock unless pristine control birth is required.
 				transaction = database.transaction(browserAheControlStores(database), "readonly");
@@ -619,6 +691,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		}
 		const control = compare?.next ?? current ?? browserRetirementControlBirth(objectId);
 		const bytes = encodeAheRetirementControl(control);
+		enableSameTransactionBlobCache(transaction);
 		const admitted = await admitBrowserRetirementControl(transaction, objectId, bytes);
 		if (!admitted.ok) {
 			return { ok: false, refusal: admitted, latch: true };
@@ -650,6 +723,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				) {
 					return { ok: false, refusal: { ok: false, reason: "READ_STALE_ROLE_VIEW" }, latch: false };
 				}
+				disableSameTransactionBlobCache(transaction);
 				await applyBrowserBoundedAheReclamation(transaction, this, mutation.source.reclamation, true);
 			} else if (mutation) {
 				const candidate = admitted.value.generations.find((g) => g.generationId === mutation.material.generationId);
@@ -1107,6 +1181,201 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		return this.run(commandWithKind("discardGeneration", input)) as Promise<StoreResult<GenerationRecord>>;
 	}
 
+	/**
+	 * Executes `beginGeneration` (optional) + all `putCachedBlob`s + all `promoteReference`s +
+	 * `completeGeneration` + a single `advanceBrowserRetirementControl` atomically inside ONE
+	 * `durability: "strict"` IndexedDB transaction. Any validation error, semantic refusal, or
+	 * mid-transaction crash aborts the entire transaction leaving zero half-staged orphans.
+	 * @param input - Exact generation scope, optional begin metadata, blobs, and promoted digests.
+	 * @returns Completed generation and per-step results, or the failing step's typed refusal.
+	 */
+	private async commitStagedGenerationBatch(
+		input: BrowserAheStagedGenerationBatchInput
+	): Promise<BrowserAheStagedGenerationBatchResult> {
+		const commands: Array<{
+			readonly kind: "beginGeneration" | "putCachedBlob" | "promoteReference" | "completeGeneration";
+			readonly stepIndex: number;
+			readonly prepared: PreparedStorageAdapterCommand;
+		}> = [];
+		const pushStep = (
+			kind: "beginGeneration" | "putCachedBlob" | "promoteReference" | "completeGeneration",
+			stepIndex: number,
+			raw: unknown
+		): BrowserAheStagedGenerationBatchResult | undefined => {
+			const prepared = prepareStorageAdapterCommand(commandWithKind(kind, raw));
+			if (!prepared.ok) return { ...prepared, failedStepKind: kind, failedStepIndex: stepIndex };
+			commands.push({ kind, stepIndex, prepared: prepared.value });
+			return undefined;
+		};
+		if (input.baseExpectedHead !== undefined || input.closure !== undefined) {
+			const failed = pushStep("beginGeneration", 0, {
+				objectId: input.objectId,
+				generationId: input.generationId,
+				baseExpectedHead: input.baseExpectedHead,
+				closure: input.closure,
+			});
+			if (failed !== undefined) return failed;
+		}
+		for (let index = 0; index < input.blobs.length; index++) {
+			const blob = input.blobs[index]!;
+			const failed = pushStep("putCachedBlob", index, {
+				objectId: input.objectId,
+				generationId: input.generationId,
+				digest: blob.digest,
+				bytes: blob.bytes,
+			});
+			if (failed !== undefined) return failed;
+		}
+		for (let index = 0; index < input.promotedDigests.length; index++) {
+			const digest = input.promotedDigests[index]!;
+			const failed = pushStep("promoteReference", index, {
+				objectId: input.objectId,
+				generationId: input.generationId,
+				digest,
+			});
+			if (failed !== undefined) return failed;
+		}
+		{
+			const failed = pushStep("completeGeneration", 0, {
+				objectId: input.objectId,
+				generationId: input.generationId,
+			});
+			if (failed !== undefined) return failed;
+		}
+		const database = this.lifecycle.startOperation();
+		if (database === undefined) {
+			const first = commands[0]!;
+			const closed = evaluateStorageAdapterCommand(first.prepared, [{ kind: "store-closed" }]).result;
+			return closed.ok
+				? { ok: false, reason: "STORE_CLOSED", failedStepKind: first.kind, failedStepIndex: first.stepIndex }
+				: { ...closed, failedStepKind: first.kind, failedStepIndex: first.stepIndex };
+		}
+		let transaction: IDBTransaction | undefined;
+		let completion: Promise<TransactionOutcome> | undefined;
+		try {
+			if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+			transaction = database.transaction(browserAheControlStores(database), "readwrite", {
+				durability: "strict",
+			});
+			completion = transactionOutcome(transaction);
+			if (transaction.durability !== "strict") throw new StrictDurabilityCapabilityError();
+			const control = await readBrowserRetirementControl(transaction, input.objectId);
+			if (control !== null && (control.active !== null || control.completed !== null)) {
+				abortIfActive(transaction);
+				await joinTransactionOutcome(transaction, completion);
+				return { ok: false, reason: "RETIREMENT_FENCED" };
+			}
+			if (control?.revision === Number.MAX_SAFE_INTEGER) {
+				abortIfActive(transaction);
+				await joinTransactionOutcome(transaction, completion);
+				return { ok: false, reason: "REVISION_EXHAUSTED" };
+			}
+			enableSameTransactionBlobCache(transaction);
+			if (control !== null) {
+				const admitted = await admitBrowserRetirementControl(
+					transaction,
+					control.objectId,
+					encodeAheRetirementControl(control)
+				);
+				if (!admitted.ok) {
+					abortIfActive(transaction);
+					await joinTransactionOutcome(transaction, completion);
+					this.latchControlFailure(admitted);
+					return admitted;
+				}
+			}
+			const observed = await this.observeHead(transaction, input.objectId);
+			if (!observed.ok) {
+				abortIfActive(transaction);
+				await joinTransactionOutcome(transaction, completion);
+				return this.lifecycle.latchPoison(observed.reason);
+			}
+			const headObservation = observed.value;
+			const recovered = await this.ensureCertificate(transaction, headObservation, true);
+			if (!recovered.ok) {
+				abortIfActive(transaction);
+				await joinTransactionOutcome(transaction, completion);
+				return this.lifecycle.latchPoison(recovered.reason as PersistedStorageError["reason"]);
+			}
+			const stepResults: StoreResult<unknown>[] = [];
+			let completedGeneration: GenerationRecord | undefined;
+			for (const step of commands) {
+				const facts = await this.loadFacts(transaction, step.prepared, headObservation);
+				let evaluation = evaluateStorageAdapterCommand(step.prepared, facts);
+				if (step.kind === "completeGeneration") {
+					if (!evaluation.result.ok && evaluation.result.reason !== "INVALID_ARGUMENT") {
+						abortIfActive(transaction);
+						await joinTransactionOutcome(transaction, completion);
+						return { ...evaluation.result, failedStepKind: step.kind, failedStepIndex: step.stepIndex };
+					}
+					const authorization = await this.verifyCandidate(
+						transaction,
+						input.objectId,
+						input.generationId,
+						facts
+					);
+					if (authorization === undefined || !authorization.ok) {
+						abortIfActive(transaction);
+						await joinTransactionOutcome(transaction, completion);
+						const failure = authorization ?? ({ ok: false, reason: "INVALID_ARGUMENT" } as const);
+						return { ...failure, failedStepKind: step.kind, failedStepIndex: step.stepIndex };
+					}
+					evaluation = evaluateStorageAdapterCommand(step.prepared, facts, authorization.value);
+				}
+				if (!evaluation.result.ok) {
+					abortIfActive(transaction);
+					await joinTransactionOutcome(transaction, completion);
+					return { ...evaluation.result, failedStepKind: step.kind, failedStepIndex: step.stepIndex };
+				}
+				await this.applyWrites(transaction, evaluation);
+				stepResults.push(evaluation.result);
+				if (step.kind === "completeGeneration") {
+					completedGeneration = evaluation.result.value as GenerationRecord;
+				}
+			}
+			const advanced = await advanceBrowserRetirementControl(transaction, control);
+			if (!advanced.ok) {
+				abortIfActive(transaction);
+				await joinTransactionOutcome(transaction, completion);
+				this.latchControlFailure(advanced);
+				return advanced;
+			}
+			const outcome = await joinTransactionOutcome(transaction, completion);
+			if (!outcome.ok) {
+				this.recoveryCertificates.clear();
+				return substrateFailure(outcome.cause);
+			}
+			if (completedGeneration === undefined) {
+				return { ok: false, reason: "INVALID_ARGUMENT", failedStepKind: "completeGeneration", failedStepIndex: 0 };
+			}
+			return {
+				ok: true,
+				value: Object.freeze({
+					generation: completedGeneration,
+					stepResults: Object.freeze(stepResults),
+				}),
+			};
+		} catch (cause) {
+			this.recoveryCertificates.clear();
+			if (cause instanceof BoundedReadBudgetError) {
+				if (transaction !== undefined) abortIfActive(transaction);
+				if (completion !== undefined) await joinTransactionOutcome(transaction, completion);
+				return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+			}
+			const semanticResult =
+				cause instanceof PersistedStorageError
+					? this.lifecycle.latchPoison(cause.reason)
+					: cause instanceof PoisonedOperationError
+						? ({ ok: false, reason: "STORE_POISONED" } as const)
+						: undefined;
+			if (transaction !== undefined) abortIfActive(transaction);
+			if (completion !== undefined) await joinTransactionOutcome(transaction, completion);
+			return semanticResult ?? substrateFailure(cause);
+		} finally {
+			this.lifecycle.finishOperation();
+		}
+	}
+
 	public close(): Promise<void> {
 		this.recoveryCertificates.clear();
 		return this.lifecycle.close();
@@ -1149,6 +1418,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			completion = transactionOutcome(transaction);
 			if (mutation && transaction.durability !== "strict") throw new StrictDurabilityCapabilityError();
 			if (mutation) {
+				enableSameTransactionBlobCache(transaction);
 				if (!("objectId" in prepared.command)) throw new Error("mutation command lacks object scope");
 				control = await readBrowserRetirementControl(transaction, prepared.command.objectId);
 				if (control !== null && (control.active !== null || control.completed !== null)) {
@@ -1263,45 +1533,89 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		prepared: PreparedStorageAdapterCommand,
 		headObservation?: TransactionHeadObservation
 	): Promise<readonly StorageAdapterFact[]> {
-		const facts: StorageAdapterFact[] = [];
 		const loadedBlobs = new Set<BlobDigest>();
 		const loadedPromotions = new Set<string>();
+		const tasks: Array<Promise<StorageAdapterFact | undefined>> = [];
 		for (const requirement of prepared.requirements) {
 			switch (requirement.kind) {
 				case "head": {
-					const observed = headObservation ?? (await this.requiredHeadObservation(transaction, requirement.objectId));
-					if (observed.fact.objectId !== requirement.objectId)
-						throw new Error("transaction head observation has the wrong object scope");
-					facts.push(observed.fact);
+					tasks.push(
+						(async (): Promise<StorageAdapterFact> => {
+							const observed = headObservation ?? (await this.requiredHeadObservation(transaction, requirement.objectId));
+							if (observed.fact.objectId !== requirement.objectId)
+								throw new Error("transaction head observation has the wrong object scope");
+							return observed.fact;
+						})()
+					);
 					break;
 				}
 				case "generation-page": {
-					const rows = await this.request(
-						transaction
-							.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
-							.getAll(
-								generationPageRange(requirement.objectId, requirement.afterGenerationId),
-								requirement.limitPlusOne
-							)
+					tasks.push(
+						this.request(
+							transaction
+								.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
+								.getAll(
+									generationPageRange(requirement.objectId, requirement.afterGenerationId),
+									requirement.limitPlusOne
+								)
+						).then((rows) => ({
+							afterGenerationId: requirement.afterGenerationId,
+							generationRecords: rows.map((row) => boundGenerationRecord(row, requirement.objectId)),
+							kind: "generation-page" as const,
+							objectId: requirement.objectId,
+						}))
 					);
-					facts.push({
-						afterGenerationId: requirement.afterGenerationId,
-						generationRecords: rows.map((row) => boundGenerationRecord(row, requirement.objectId)),
-						kind: "generation-page",
-						objectId: requirement.objectId,
-					});
 					break;
 				}
-				case "generation":
-					await this.loadGeneration(transaction, requirement.objectId, requirement.generationId, facts);
+				case "generation": {
+					const local: StorageAdapterFact[] = [];
+					tasks.push(
+						this.loadGeneration(transaction, requirement.objectId, requirement.generationId, local).then(() => local[0])
+					);
 					break;
-				case "blob":
-					await this.loadBlob(transaction, requirement.digest, facts, loadedBlobs);
+				}
+				case "blob": {
+					if (loadedBlobs.has(requirement.digest)) break;
+					loadedBlobs.add(requirement.digest);
+					tasks.push(
+						this.request(
+							transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(requirement.digest)
+						).then((row) => ({
+							kind: "blob" as const,
+							digest: requirement.digest,
+							bytes: row === undefined ? null : (rowProperty(row, "bytes") as Uint8Array),
+						}))
+					);
 					break;
-				case "promotion":
-					await this.loadPromotion(transaction, requirement, facts, loadedPromotions);
+				}
+				case "promotion": {
+					const key = promotionKey(requirement);
+					if (loadedPromotions.has(key)) break;
+					loadedPromotions.add(key);
+					tasks.push(
+						this.request(
+							transaction
+								.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE))
+								.get([requirement.objectId, requirement.generationId, requirement.digest])
+						).then((row) =>
+							row !== undefined
+								? ({
+										kind: "promotion" as const,
+										objectId: requirement.objectId,
+										generationId: requirement.generationId,
+										digest: requirement.digest,
+									})
+								: undefined
+						)
+					);
 					break;
+				}
 			}
+		}
+		const resolved = await Promise.all(tasks);
+		const facts: StorageAdapterFact[] = [];
+		for (const fact of resolved) {
+			if (fact !== undefined) facts.push(fact);
 		}
 		if (prepared.command.kind === "swapHead") {
 			const headFact = facts.find(
@@ -1545,85 +1859,94 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		return this.verifyClosure(transaction, objectId, decoded.value, "candidate");
 	}
 
-	private verifyClosure(
+	private async verifyClosure(
 		transaction: IDBTransaction,
 		objectId: StorageObjectId,
 		generation: GenerationRecord,
 		mode: "adopted" | "candidate"
 	): Promise<StoreResult<unknown>> {
+		const VERIFY_CLOSURE_PREFETCH_MAX_ITEMS = 8;
+		const VERIFY_CLOSURE_PREFETCH_MAX_BYTES = 1024 * 1024;
 		const session = storageAdapterClosureVerifier.start(generation, mode);
-		return new Promise((resolve, reject) => {
-			const advance = (): void => {
-				if (this.lifecycle.isPoisoned()) {
-					reject(new PoisonedOperationError());
-					return;
-				}
-				const verificationRequest = storageAdapterClosureVerifier.next(session);
-				if (verificationRequest === null) {
-					resolve(storageAdapterClosureVerifier.finish(session));
-					return;
-				}
-				const request =
-					verificationRequest.kind === "promotion"
-						? transaction
-								.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE))
-								.get([objectId, generation.generationId, verificationRequest.reference.digest])
-						: transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(verificationRequest.reference.digest);
-				request.addEventListener(
-					"success",
-					() => {
-						if (verificationRequest.kind === "promotion")
-							storageAdapterClosureVerifier.acceptPromotion(session, request.result !== undefined);
-						else
-							storageAdapterClosureVerifier.acceptBlob(
-								session,
-								request.result === undefined ? null : rowProperty(request.result, "bytes")
-							);
-						advance();
-					},
-					{ once: true }
-				);
-				request.addEventListener("error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
-					once: true,
+		const promotionsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE));
+		const blobsStore = transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE));
+		const closure = generation.closure;
+		const prefetched = new Map<
+			number,
+			{
+				digest: string;
+				byteLength: number;
+				promotion: Promise<unknown> | undefined;
+				blob: Promise<unknown> | undefined;
+			}
+		>();
+		let currentIndex = 0;
+		let nextPrefetchIndex = 0;
+		let prefetchedBytes = 0;
+		const enqueueWindow = (): void => {
+			while (nextPrefetchIndex < closure.length && prefetched.size < VERIFY_CLOSURE_PREFETCH_MAX_ITEMS) {
+				const ref = closure[nextPrefetchIndex];
+				if (ref === undefined) break;
+				const refBytes = Math.max(0, ref.byteLength);
+				if (prefetched.size > 0 && prefetchedBytes + refBytes > VERIFY_CLOSURE_PREFETCH_MAX_BYTES) break;
+				const promotion = requestValue(promotionsStore.getKey([objectId, generation.generationId, ref.digest]));
+				silenceUnhandledRejection(promotion);
+				const blob = requestValue(blobsStore.get(ref.digest));
+				silenceUnhandledRejection(blob);
+				prefetched.set(nextPrefetchIndex, {
+					digest: ref.digest,
+					byteLength: refBytes,
+					promotion,
+					blob,
 				});
-			};
-			advance();
-		});
-	}
-
-	private async loadBlob(
-		transaction: IDBTransaction,
-		digest: BlobDigest,
-		facts: StorageAdapterFact[],
-		loaded: Set<BlobDigest>
-	): Promise<void> {
-		if (loaded.has(digest)) return;
-		const row = await this.request(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(digest));
-		facts.push({
-			kind: "blob",
-			digest,
-			bytes: row === undefined ? null : (rowProperty(row, "bytes") as Uint8Array),
-		});
-		loaded.add(digest);
-	}
-
-	private async loadPromotion(
-		transaction: IDBTransaction,
-		scope: Readonly<{ objectId: StorageObjectId; generationId: GenerationId; digest: BlobDigest }>,
-		facts: StorageAdapterFact[],
-		loaded: Set<string>
-	): Promise<void> {
-		const key = promotionKey(scope);
-		if (loaded.has(key)) return;
-		const row = await this.request(
-			transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE)).get([scope.objectId, scope.generationId, scope.digest])
-		);
-		if (row !== undefined) facts.push({ kind: "promotion", ...scope });
-		loaded.add(key);
+				prefetchedBytes += refBytes;
+				nextPrefetchIndex += 1;
+			}
+		};
+		try {
+			for (;;) {
+				if (this.lifecycle.isPoisoned()) throw new PoisonedOperationError();
+				const verificationRequest = storageAdapterClosureVerifier.next(session);
+				if (verificationRequest === null) return storageAdapterClosureVerifier.finish(session);
+				enqueueWindow();
+				const entry = prefetched.get(currentIndex);
+				if (verificationRequest.kind === "promotion") {
+					const pending =
+						entry !== undefined && entry.digest === verificationRequest.reference.digest ? entry.promotion : undefined;
+					if (entry !== undefined) entry.promotion = undefined;
+					const result = await (pending ??
+						requestValue(
+							promotionsStore.getKey([objectId, generation.generationId, verificationRequest.reference.digest])
+						));
+					storageAdapterClosureVerifier.acceptPromotion(session, result !== undefined);
+				} else {
+					const pending =
+						entry !== undefined && entry.digest === verificationRequest.reference.digest ? entry.blob : undefined;
+					if (entry !== undefined) {
+						prefetched.delete(currentIndex);
+						prefetchedBytes -= entry.byteLength;
+					}
+					currentIndex += 1;
+					const result = await (pending ?? requestValue(blobsStore.get(verificationRequest.reference.digest)));
+					storageAdapterClosureVerifier.acceptBlob(session, result === undefined ? null : rowProperty(result, "bytes"));
+				}
+			}
+		} finally {
+			prefetched.clear();
+		}
 	}
 
 	private async applyWrites(transaction: IDBTransaction, evaluation: StorageAdapterEvaluation): Promise<void> {
-		for (const write of evaluation.writes) await this.applyWrite(transaction, write);
+		for (const write of evaluation.writes) {
+			if (write.kind === "insert-blob") {
+				recordSameTransactionBlob(transaction, write.digest, new Uint8Array(write.bytes));
+			}
+		}
+		if (evaluation.writes.length <= 1) {
+			for (const write of evaluation.writes) await this.applyWrite(transaction, write);
+			return;
+		}
+		await Promise.all(evaluation.writes.map((write) => this.applyWrite(transaction, write)));
 	}
 
 	private async applyWrite(transaction: IDBTransaction, write: StorageAdapterWrite): Promise<void> {
@@ -1696,6 +2019,13 @@ function rowProperty(value: unknown, key: string): unknown {
 	if (typeof value !== "object" || value === null) return undefined;
 	const descriptor = Object.getOwnPropertyDescriptor(value, key);
 	return descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
+}
+
+function silenceUnhandledRejection(promise: Promise<unknown>): void {
+	void promise.then(
+		() => undefined,
+		() => undefined
+	);
 }
 
 function copyPresenceDigests(value: unknown): readonly BlobDigest[] | undefined {
@@ -1864,6 +2194,7 @@ export async function createBrowserRoomAheDurableStore(
 	});
 	lifecycle.attach(database);
 	const store = new IdbAheDurableStore(lifecycle);
+	store.attachRoomSharedReadParticipant(database);
 	// The dispatch identity of the dedicated `${N}--ahe` database is kept for the room namespace.
 	registerBrowserAheReclamationMaintenance(store, lifecycle, `${databaseName}--ahe`);
 	roomAheStores.set(store, databaseName);

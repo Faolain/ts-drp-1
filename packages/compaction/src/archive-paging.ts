@@ -1,11 +1,13 @@
-import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-
-import { type ArchiveLimits, type ArchiveRecord, readArchiveSegment, verifyArchiveIndexEntry } from "./archive.js";
+import {
+	type ArchiveLimits,
+	type ArchiveRecord,
+	readArchiveSegmentWithDescriptor,
+	verifyAndDecodeArchiveIndexEntry,
+} from "./archive.js";
 import { EMPTY_MERKLE_ROOT } from "./ct-merkle.js";
 import type { InclusionProof } from "./types.js";
 
 const DIGEST = /^[0-9a-f]{64}$/u;
-const INDEX_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const EMPTY_ROOT_HEX = hex(EMPTY_MERKLE_ROOT);
 
@@ -28,15 +30,6 @@ function isDigest(value: unknown): value is string {
 
 function isObjectId(value: unknown): value is string {
 	return typeof value === "string" && value.length >= 1 && value.length <= 1024;
-}
-
-function decodeExactCanonicalRecord(bytes: Uint8Array, maxBytes: number): Record<string, unknown> {
-	const limits = { maxBytes, maxDepth: 16, maxItems: 1_000_000 };
-	const decoded = decodeCanonical(bytes, limits);
-	if (!isPlainRecord(decoded) || compareBytes(encodeCanonical(decoded, limits), bytes) !== 0) {
-		throw new TypeError("archive record is not canonical");
-	}
-	return decoded;
 }
 
 /**
@@ -295,11 +288,11 @@ export async function fetchVerifiedArchivePage(
 
 	try {
 		const candidate = fetched.page;
-		if (
-			candidate.proof.leafIndex !== input.leafIndex ||
-			candidate.proof.treeSize !== pin.archiveIndexSize ||
-			!verifyArchiveIndexEntry(candidate.exactCanonicalEntryBytes, candidate.proof, pin.archiveIndexRoot)
-		) {
+		const entry =
+			candidate.proof.leafIndex !== input.leafIndex || candidate.proof.treeSize !== pin.archiveIndexSize
+				? null
+				: verifyAndDecodeArchiveIndexEntry(candidate.exactCanonicalEntryBytes, candidate.proof, pin.archiveIndexRoot);
+		if (entry === null) {
 			return Object.freeze({
 				ok: false,
 				code: "ARCHIVE_PROOF_INVALID",
@@ -307,16 +300,7 @@ export async function fetchVerifiedArchivePage(
 			});
 		}
 
-		const entry = decodeExactCanonicalRecord(candidate.exactCanonicalEntryBytes, INDEX_LIMITS.maxBytes);
-		if (
-			entry.objectId !== pin.objectId ||
-			!isDigest(entry.segmentDigest) ||
-			!isDigest(entry.payloadDigest) ||
-			!isSafeNonNegativeInt(entry.startOrdinal) ||
-			!isSafeNonNegativeInt(entry.endOrdinal) ||
-			!isSafeNonNegativeInt(entry.recordCount) ||
-			entry.recordCount < 1
-		) {
+		if (entry.objectId !== pin.objectId) {
 			return Object.freeze({
 				ok: false,
 				code: "ARCHIVE_PROOF_INVALID",
@@ -324,17 +308,12 @@ export async function fetchVerifiedArchivePage(
 			});
 		}
 
-		const records = readArchiveSegment({
+		const { descriptor, records } = readArchiveSegmentWithDescriptor({
 			exactCanonicalDescriptorBytes: candidate.exactCanonicalDescriptorBytes,
 			expectedSegmentDigest: entry.segmentDigest,
 			chunks: candidate.chunks,
 			limits: input.limits,
 		});
-
-		const descriptor = decodeExactCanonicalRecord(
-			candidate.exactCanonicalDescriptorBytes,
-			input.limits.maxSegmentBytes
-		);
 		const firstRecord = records[0];
 		const lastRecord = records[records.length - 1];
 		if (
