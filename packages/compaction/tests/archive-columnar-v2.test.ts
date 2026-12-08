@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign, verify, webcrypto } from "node:crypto";
+import { deflateRawSync as nodeDeflateRawSync } from "node:zlib";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	digestReceivedVertexPreimage,
@@ -7,7 +8,7 @@ import {
 import {
 	archiveAppendMatchesCut,
 	captureCreatorArchiveAppendBinding,
-} from "@ts-drp/protocol-v3/creator-close";
+} from "../../protocol-v3/src/internal/creator-archive-append.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -222,42 +223,51 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		];
 
 		for (const sample of samples) {
-			const nativeDeflated = compressDeflateRaw(sample);
+			const deterministicDeflated = compressDeflateRaw(sample);
 			const pureDeflated = deflateRawPure(sample);
+			const nodeZlibDeflated = new Uint8Array(nodeDeflateRawSync(sample, { level: 6 }));
 
-			// Cross-engine parity: pure-TS inflates native dynamic Huffman & native inflates pure-TS fixed/stored blocks.
-			expect(inflateRawBoundedPure(nativeDeflated, sample.byteLength)).toEqual(sample);
-			expect(decompressDeflateRawBounded(pureDeflated, sample.byteLength)).toEqual(sample);
-			expect(decompressDeflateRawBounded(nativeDeflated, sample.byteLength)).toEqual(sample);
-			expect(inflateRawBoundedPure(pureDeflated, sample.byteLength)).toEqual(sample);
+			// Cross-runtime determinism: compressDeflateRaw MUST equal deflateRawPure bit-for-bit!
+			expect(compareBytes(deterministicDeflated, pureDeflated)).toBe(0);
+
+			// Cross-engine parity: pure-TS inflates native dynamic Huffman & native inflates deterministic fixed/stored blocks.
+			expect(inflateRawBoundedPure(nodeZlibDeflated, sample.byteLength)).toEqual(sample);
+			expect(decompressDeflateRawBounded(deterministicDeflated, sample.byteLength)).toEqual(sample);
+			expect(decompressDeflateRawBounded(nodeZlibDeflated, sample.byteLength)).toEqual(sample);
+			expect(inflateRawBoundedPure(deterministicDeflated, sample.byteLength)).toEqual(sample);
 
 			// Exact cap-1 must fail on non-empty payloads!
 			if (sample.byteLength > 0) {
-				expect(() => decompressDeflateRawBounded(nativeDeflated, sample.byteLength - 1)).toThrow();
-				expect(() => inflateRawBoundedPure(nativeDeflated, sample.byteLength - 1)).toThrow();
+				expect(() => decompressDeflateRawBounded(deterministicDeflated, sample.byteLength - 1)).toThrow();
+				expect(() => inflateRawBoundedPure(nodeZlibDeflated, sample.byteLength - 1)).toThrow();
 			}
 
 			// Trailing garbage byte MUST be refused by both engines!
-			const withTrailing = new Uint8Array(nativeDeflated.byteLength + 1);
-			withTrailing.set(nativeDeflated, 0);
-			withTrailing[nativeDeflated.byteLength] = 0xab;
+			const withTrailing = new Uint8Array(deterministicDeflated.byteLength + 1);
+			withTrailing.set(deterministicDeflated, 0);
+			withTrailing[deterministicDeflated.byteLength] = 0xab;
 			expect(() => decompressDeflateRawBounded(withTrailing, sample.byteLength + 16)).toThrow();
 			expect(() => inflateRawBoundedPure(withTrailing, sample.byteLength + 16)).toThrow();
 
 			// Truncated stream MUST fail closed!
-			if (nativeDeflated.byteLength > 1) {
-				const truncated = nativeDeflated.subarray(0, nativeDeflated.byteLength - 1);
+			if (deterministicDeflated.byteLength > 1) {
+				const truncated = deterministicDeflated.subarray(0, deterministicDeflated.byteLength - 1);
 				expect(() => decompressDeflateRawBounded(truncated, sample.byteLength + 16)).toThrow();
 				expect(() => inflateRawBoundedPure(truncated, sample.byteLength + 16)).toThrow();
 			}
 		}
 
-		// Zip-bomb test: 4 MiB of zeros compresses to ~4 KiB; both engines reject under 4 KiB cap without OOM!
+		// Zip-bomb test: 4 MiB of zeros compresses >100× (both dynamic Huffman & deterministic fixed Huffman);
+		// both engines reject under 4 KiB cap without OOM!
 		const bombRaw = new Uint8Array(4 * 1024 * 1024);
-		const bombCompressed = compressDeflateRaw(bombRaw);
+		const bombCompressed = new Uint8Array(nodeDeflateRawSync(bombRaw, { level: 6 }));
+		const bombPureCompressed = compressDeflateRaw(bombRaw);
 		expect(bombCompressed.byteLength).toBeLessThan(8192);
+		expect(bombPureCompressed.byteLength).toBeLessThan(65536);
 		expect(() => decompressDeflateRawBounded(bombCompressed, 4096)).toThrow();
 		expect(() => inflateRawBoundedPure(bombCompressed, 4096)).toThrow();
+		expect(() => decompressDeflateRawBounded(bombPureCompressed, 4096)).toThrow();
+		expect(() => inflateRawBoundedPure(bombPureCompressed, 4096)).toThrow();
 
 		// Crafted drp-columnar-v1 zip-bomb (both honest over-cap header and lying small header!)
 		const makeFramedBomb = (claimedLen: number): Uint8Array => {
@@ -1169,7 +1179,44 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			})
 		).toMatchObject({ status: "error", code: "ENVELOPE_INVALID", merkleVerified: false });
 
-		// 4. Async TOCTOU isolation: mutating caller-owned chunk buffers while WebCrypto decrypt is pending
+		// 4. Async TOCTOU isolation on BOTH encrypt AND decrypt:
+		// 4a: Mutating caller-owned plaintext & IV immediately after invoking encryptArchiveSegmentV2 MUST NOT alter ciphertext!
+		const origChunk0Bytes = maxSeqSeg.chunks[0]!.bytes.slice();
+		const mutableSrcChunk0 = maxSeqSeg.chunks[0]!.bytes.slice();
+		const mutableSrcChunk1 = maxSeqSeg.chunks[1]!.bytes.slice();
+		const mutableEncIv0 = new Uint8Array(12).fill(0x11);
+		const mutableEncIv1 = new Uint8Array(12).fill(0x22);
+		const encryptPromise = encryptArchiveSegmentV2({
+			roomId: objectId,
+			objectId,
+			epoch: 1,
+			segmentIndex: 0,
+			segment: {
+				startOrdinal: maxSeqSeg.startOrdinal,
+				endOrdinal: maxSeqSeg.endOrdinal,
+				recordCount: maxSeqSeg.recordCount,
+				chunks: [
+					{ index: 0, digest: maxSeqSeg.chunks[0]!.digest, bytes: mutableSrcChunk0 },
+					{ index: 1, digest: maxSeqSeg.chunks[1]!.digest, bytes: mutableSrcChunk1 },
+				],
+			},
+			dek,
+			ivs: [mutableEncIv0, mutableEncIv1],
+		});
+		mutableSrcChunk0.fill(0x00);
+		mutableEncIv0.fill(0x99);
+		const isolatedEncEnv = await encryptPromise;
+		const decIsolated = await decryptArchiveSegmentV2({
+			envelope: isolatedEncEnv,
+			keyRing,
+			mode: "content-only",
+		});
+		expect(decIsolated.status).toBe("ok");
+		if (decIsolated.status === "ok") {
+			expect(compareBytes(decIsolated.contentChunkBytes, origChunk0Bytes)).toBe(0);
+		}
+
+		// 4b: Mutating caller-owned chunk buffers while WebCrypto decrypt is pending
 		// MUST NOT corrupt or subvert a `merkleVerified: true` decrypt result!
 		const mutableChunk0Ct = new Uint8Array(encEnv.encryptedChunks[0]!.ciphertext);
 		const mutableChunk0Iv = new Uint8Array(encEnv.encryptedChunks[0]!.iv);

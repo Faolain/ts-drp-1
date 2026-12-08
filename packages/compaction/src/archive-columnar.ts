@@ -554,48 +554,90 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 }
 
 /**
- * Pure-TypeScript RFC 1951 raw-deflate compressor (LZ77 + fixed Huffman, falling back to stored
- * blocks if incompressible). Used seamlessly in browsers/non-Node runtimes without `node:zlib`.
+ * Deterministic pure-TypeScript RFC 1951 raw-deflate compressor (LZ77 with bounded hash-chain +
+ * fixed Huffman, falling back to stored blocks if incompressible).
+ *
+ * Used uniformly across ALL runtimes (Node, browsers, workers) so identical closed-epoch records
+ * ALWAYS produce bit-identical `contentChunk` bytes, `segmentDigest`, and RFC 9162 `archiveIndexRoot`
+ * regardless of host OS or zlib version.
  */
 export function deflateRawPure(input: Uint8Array): Uint8Array {
 	const len = input.byteLength;
 	if (len === 0) return Uint8Array.of(0x03, 0x00); // BFINAL=1, BTYPE=01, EOB(256)
-	const out: number[] = [];
+
+	let out = new Uint8Array(Math.max(64, len + 16));
+	let outPos = 0;
 	let bitBuf = 0;
 	let bitCount = 0;
+
+	const ensureOut = (extra: number): void => {
+		const need = outPos + extra;
+		if (need <= out.byteLength) return;
+		let next = out.byteLength;
+		while (next < need) next *= 2;
+		const grown = new Uint8Array(next);
+		grown.set(out.subarray(0, outPos), 0);
+		out = grown;
+	};
+
 	const writeBits = (val: number, bits: number): void => {
 		bitBuf |= val << bitCount;
 		bitCount += bits;
-		while (bitCount >= 8) {
-			out.push(bitBuf & 0xff);
-			bitBuf >>>= 8;
-			bitCount -= 8;
+		if (bitCount >= 8) {
+			ensureOut(4);
+			while (bitCount >= 8) {
+				out[outPos++] = bitBuf & 0xff;
+				bitBuf >>>= 8;
+				bitCount -= 8;
+			}
 		}
 	};
+
 	writeBits(1, 1); // BFINAL=1
 	writeBits(1, 2); // BTYPE=01 (fixed Huffman)
 
-	const hashSize = 4096;
-	const head = new Int32Array(hashSize).fill(-1);
+	const hashMask = 0x1fff; // 8192 buckets
+	const winMask = 0x7fff; // 32768 window
+	const head = new Int32Array(hashMask + 1).fill(-1);
+	const prev = new Int32Array(winMask + 1).fill(-1);
+	const maxChain = 12;
+
+	const hash3 = (p: number): number =>
+		(((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask);
+
 	let pos = 0;
 	while (pos < len) {
 		let bestLen = 0;
 		let bestDist = 0;
 		if (pos + 2 < len) {
-			const h = ((input[pos]! << 8) ^ (input[pos + 1]! << 4) ^ input[pos + 2]!) & (hashSize - 1);
-			const prev = head[h]!;
+			const h = hash3(pos);
+			let candidate = head[h]!;
+			prev[pos & winMask] = candidate;
 			head[h] = pos;
-			if (prev >= 0) {
-				const dist = pos - prev;
-				if (dist >= 1 && dist <= 32768) {
-					const maxMatch = Math.min(258, len - pos);
-					let m = 0;
-					while (m < maxMatch && input[prev + m] === input[pos + m]) m++;
-					if (m >= 3) {
+			const maxMatch = Math.min(258, len - pos);
+			let chain = 0;
+			while (candidate >= 0 && chain < maxChain) {
+				const dist = pos - candidate;
+				if (dist < 1 || dist > 32768) break;
+				// Fast reject on last byte of current best match before scanning from 0.
+				if (
+					(bestLen === 0 || input[candidate + bestLen] === input[pos + bestLen]) &&
+					input[candidate] === input[pos] &&
+					input[candidate + 1] === input[pos + 1] &&
+					input[candidate + 2] === input[pos + 2]
+				) {
+					let m = 3;
+					while (m < maxMatch && input[candidate + m] === input[pos + m]) m++;
+					if (m > bestLen) {
 						bestLen = m;
 						bestDist = dist;
+						if (bestLen === maxMatch) break;
 					}
 				}
+				const nextCand = prev[candidate & winMask]!;
+				if (nextCand >= candidate) break;
+				candidate = nextCand;
+				chain++;
 			}
 		}
 		if (bestLen >= 3) {
@@ -614,7 +656,8 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 
 			const end = pos + bestLen;
 			for (let k = pos + 1; k < end && k + 2 < len; k++) {
-				const hk = ((input[k]! << 8) ^ (input[k + 1]! << 4) ^ input[k + 2]!) & (hashSize - 1);
+				const hk = hash3(k);
+				prev[k & winMask] = head[hk]!;
 				head[hk] = k;
 			}
 			pos = end;
@@ -624,20 +667,21 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 		}
 	}
 	writeBits(FIXED_LIT_CODES[256]!, FIXED_LIT_BITS[256]!);
-	if (bitCount > 0) out.push(bitBuf & 0xff);
-	const compressed = Uint8Array.from(out);
-	const stored = deflateRawStoredPure(input);
-	return compressed.byteLength <= stored.byteLength ? compressed : stored;
+	if (bitCount > 0) {
+		ensureOut(1);
+		out[outPos++] = bitBuf & 0xff;
+	}
+	const compressed = out.slice(0, outPos);
+	const storedMaxSize = len + Math.max(1, Math.ceil(len / 65535)) * 5;
+	if (compressed.byteLength <= storedMaxSize) return compressed;
+	return deflateRawStoredPure(input);
 }
 
 /**
- * Compresses bytes with RFC 1951 `deflate-raw` using native `node:zlib` in Node or pure-TS fallback in browsers.
+ * Compresses bytes deterministically with RFC 1951 `deflate-raw` so Node and browser runtimes
+ * always produce bit-identical `contentChunk` bytes, `segmentDigest`, and RFC 9162 `archiveIndexRoot`.
  */
 export function compressDeflateRaw(input: Uint8Array): Uint8Array {
-	const zlib = resolveNativeZlib();
-	if (zlib !== null) {
-		return copyIsolated(zlib.deflateRawSync(input, { level: 6 }));
-	}
 	return deflateRawPure(input);
 }
 

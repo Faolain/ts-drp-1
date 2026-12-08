@@ -1364,17 +1364,27 @@ export async function encryptArchiveSegmentV2(input: Readonly<{
 		throw new TypeError("explicit IV count must match chunk count");
 	}
 
-	const cryptoObj = getWebCrypto();
-	const cryptoKey = await cryptoObj.subtle.importKey("raw", toArrayBuffer(dekBytes), { name: "AES-GCM" }, false, [
-		"encrypt",
-	]);
-	dekBytes.fill(0);
+	const roomId = input.roomId;
+	const objectId = input.objectId;
+	const epoch = input.epoch;
+	const segmentIndex = input.segmentIndex;
+	const startOrdinal = input.segment.startOrdinal;
+	const endOrdinal = input.segment.endOrdinal;
+	const recordCount = input.segment.recordCount;
 
-	const encryptedChunks: EncryptedArchiveChunk[] = [];
+	// Synchronously capture ALL chunk plaintexts and IVs BEFORE awaiting WebCrypto so caller
+	// buffer reuse or mutation during `await` cannot alter the encrypted envelope.
+	const cryptoObj = getWebCrypto();
+	const capturedChunks: Array<{ readonly index: number; readonly plaintext: Uint8Array; readonly iv: Uint8Array }> = [];
 	const seenIvs = new Set<string>();
+	let cumulativePlaintextBytes = 0;
 	for (let i = 0; i < chunks.length; i++) {
 		const ch = chunks[i]!;
 		const plaintext = copyExactByteCarrier(ch.bytes, "v2 chunk plaintext", { maxBytes: V2_ENVELOPE_LIMITS.maxBytes });
+		cumulativePlaintextBytes += plaintext.byteLength;
+		if (cumulativePlaintextBytes > V2_ENVELOPE_LIMITS.maxBytes) {
+			throw new RangeError("v2 archive segment plaintext exceeds envelope bound");
+		}
 		const iv =
 			input.ivs === undefined
 				? (() => {
@@ -1387,11 +1397,21 @@ export async function encryptArchiveSegmentV2(input: Readonly<{
 		const ivHex = bytesToHex(iv);
 		if (seenIvs.has(ivHex)) throw new TypeError("duplicate AES-256-GCM IV across chunks in the same segment");
 		seenIvs.add(ivHex);
+		capturedChunks.push({ index: i, plaintext, iv });
+	}
 
+	const cryptoKey = await cryptoObj.subtle.importKey("raw", toArrayBuffer(dekBytes), { name: "AES-GCM" }, false, [
+		"encrypt",
+	]);
+	dekBytes.fill(0);
+
+	const encryptedChunks: EncryptedArchiveChunk[] = [];
+	for (let i = 0; i < capturedChunks.length; i++) {
+		const { plaintext, iv } = capturedChunks[i]!;
 		const aad = buildArchiveChunkAad({
-			objectId: input.objectId,
-			epoch: input.epoch,
-			startOrdinal: input.segment.startOrdinal,
+			objectId,
+			epoch,
+			startOrdinal,
 			chunkIndex: i,
 			schemaVersion: 2,
 		});
@@ -1403,9 +1423,9 @@ export async function encryptArchiveSegmentV2(input: Readonly<{
 			)
 		);
 		const chunkCtDigest = computeV2ChunkCiphertextDigest({
-			objectId: input.objectId,
-			epoch: input.epoch,
-			startOrdinal: input.segment.startOrdinal,
+			objectId,
+			epoch,
+			startOrdinal,
 			chunkIndex: i,
 			schemaVersion: 2,
 			iv,
@@ -1423,11 +1443,11 @@ export async function encryptArchiveSegmentV2(input: Readonly<{
 	}
 
 	const ciphertextDigest = computeV2SegmentCiphertextDigest({
-		roomId: input.roomId,
-		objectId: input.objectId,
-		epoch: input.epoch,
-		segmentIndex: input.segmentIndex,
-		startOrdinal: input.segment.startOrdinal,
+		roomId,
+		objectId,
+		epoch,
+		segmentIndex,
+		startOrdinal,
 		contentChunkCount,
 		chunkCiphertextDigests: encryptedChunks.map((c) => c.ciphertextDigest),
 	});
@@ -1435,13 +1455,13 @@ export async function encryptArchiveSegmentV2(input: Readonly<{
 		kind: "drp-encrypted-archive-segment-v2" as const,
 		schemaVersion: 2 as const,
 		cipher: "aes-256-gcm" as const,
-		roomId: input.roomId,
-		objectId: input.objectId,
-		epoch: input.epoch,
-		segmentIndex: input.segmentIndex,
-		startOrdinal: input.segment.startOrdinal,
-		endOrdinal: input.segment.endOrdinal,
-		recordCount: input.segment.recordCount,
+		roomId,
+		objectId,
+		epoch,
+		segmentIndex,
+		startOrdinal,
+		endOrdinal,
+		recordCount,
 		contentChunkCount,
 		encryptedChunks: Object.freeze(encryptedChunks),
 		ciphertextDigest,
