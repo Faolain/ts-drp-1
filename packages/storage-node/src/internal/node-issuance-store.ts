@@ -4110,7 +4110,9 @@ class NodeIssuanceImplementation {
 		const readJoined = this.session || this.#censusLease === undefined
 			? this.#readReservations.close()
 			: this.#censusLease.release().then(() => this.#readReservations.close());
-		if (inFlightFlush === undefined) {
+		const needsAsyncDrain =
+			inFlightFlush !== undefined || (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined);
+		if (!needsAsyncDrain) {
 			finalizeClose();
 		}
 		// Revoke admission now; exclusion outlives already-entered crypto.
@@ -4118,8 +4120,8 @@ class NodeIssuanceImplementation {
 			...(inFlightFlush === undefined ? [] : [inFlightFlush]),
 			...this.#signOperations,
 		]).then(async () => {
-			if (inFlightFlush !== undefined) finalizeClose();
 			const joined = await Promise.allSettled([readJoined, ...releases.map((release) => release())]);
+			if (needsAsyncDrain) finalizeClose();
 			const failures = joined
 				.filter((r): r is PromiseRejectedResult => r.status === "rejected")
 				.map((r) => r.reason as unknown);

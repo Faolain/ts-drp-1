@@ -767,36 +767,92 @@ export async function acquireNodeRoomOwnerLocks(
 ): Promise<() => void> {
 	const requested = new Set<NodeRoomLockOwner>(owners);
 	const ordered = NODE_ROOM_LOCK_OWNERS.filter((owner) => requested.has(owner));
-	const releases: (() => void)[] = [];
-	try {
-		for (const owner of ordered) {
-			releases.push(await acquireNodeRoomOwnerWriteLock(roomFilename, owner));
-		}
-		let released = false;
-		return (): void => {
-			if (released) return;
-			released = true;
-			const failures: unknown[] = [];
+	if (ordered.length <= 1) {
+		const single = ordered[0];
+		if (single === undefined) return (): void => undefined;
+		return acquireNodeRoomOwnerWriteLock(roomFilename, single);
+	}
+	const deadline = Date.now() + ROOM_BUSY_TIMEOUT_MS;
+	for (;;) {
+		const releases: (() => void)[] = [];
+		let contendedLockFile: string | undefined;
+		try {
+			for (let index = 0; index < ordered.length; index++) {
+				const owner = ordered[index]!;
+				const lockFile = ownerLockFilename(roomFilename, owner);
+				if (index === 0) {
+					const remaining = deadline - Date.now();
+					if (remaining <= 0) throw nativeWriterBusyError();
+					while (nativeWriterHeld(lockFile)) {
+						const rem = deadline - Date.now();
+						if (rem <= 0) throw nativeWriterBusyError();
+						const free = await awaitNativeWriterFree(lockFile, rem);
+						if (!free) throw nativeWriterBusyError();
+					}
+					releases.push(acquireNativeOwnerLockSync(lockFile, roomFilename));
+				} else {
+					// Never block while holding an earlier owner lock: if a later lock is held
+					// (e.g. an out-of-order reader holding journal while awaiting issuance),
+					// release earlier locks, await the contended lock, and retry in canonical order.
+					if (nativeWriterHeld(lockFile)) {
+						contendedLockFile = lockFile;
+						break;
+					}
+					try {
+						releases.push(acquireNativeOwnerLockSync(lockFile, roomFilename));
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						if (/SQLITE_BUSY|database is locked|NATIVE_WRITER_BUSY/i.test(message) && Date.now() < deadline) {
+							contendedLockFile = lockFile;
+							break;
+						}
+						throw error;
+					}
+				}
+			}
+			if (contendedLockFile === undefined) {
+				let released = false;
+				return (): void => {
+					if (released) return;
+					released = true;
+					const failures: unknown[] = [];
+					for (const release of releases.reverse()) {
+						try {
+							release();
+						} catch (cause) {
+							failures.push(cause);
+						}
+					}
+					if (failures.length === 1) throw failures[0];
+					if (failures.length > 1)
+						throw new AggregateError(failures, "room owner locks release failed", { cause: failures[0] });
+				};
+			}
+		} catch (cause) {
 			for (const release of releases.reverse()) {
 				try {
 					release();
-				} catch (cause) {
-					failures.push(cause);
+				} catch {
+					/* primary error owns outcome */
 				}
 			}
-			if (failures.length === 1) throw failures[0];
-			if (failures.length > 1)
-				throw new AggregateError(failures, "room owner locks release failed", { cause: failures[0] });
-		};
-	} catch (cause) {
+			throw cause;
+		}
 		for (const release of releases.reverse()) {
 			try {
 				release();
 			} catch {
-				/* primary error owns outcome */
+				/* retry release */
 			}
 		}
-		throw cause;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw nativeWriterBusyError();
+		if (nativeWriterHeld(contendedLockFile)) {
+			const free = await awaitNativeWriterFree(contendedLockFile, remaining);
+			if (!free) throw nativeWriterBusyError();
+		} else {
+			await new Promise((r) => setTimeout(r, Math.min(5, remaining)));
+		}
 	}
 }
 

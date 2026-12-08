@@ -858,4 +858,82 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			await liveJournalStore.close();
 		}
 	});
+
+	it("15. Multi-lock acquisition avoids deadlock against out-of-order readers and close() drains marks after read reservation release", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-scc-p8-"));
+		directories.add(dir);
+		const roomFile = join(dir, "room.sqlite");
+		prepareNodeRoomDatabase({ filename: roomFile, initialization: "create" });
+		const issuanceStore = createNodeRoomDurableIssuanceStore({ filename: roomFile });
+		const liveJournalStore = createNodeRoomLiveJournalStore({ filename: roomFile });
+		let reopened: ReturnType<typeof createNodeRoomDurableIssuanceStore> | undefined;
+		try {
+			const coordinator = required(resolveNodeRoomSingleCommitCoordinator(issuanceStore, liveJournalStore));
+			const material = anchorMaterial(0);
+			expect((await liveJournalStore.installGenesis(material.install)).ok).toBe(true);
+			const jScope = material.scope;
+			const scope: DurableIssueScope = Object.freeze({ objectId: jScope.objectId, author: "author-p8" });
+			const sb = required(durableIssuanceSequenceBlocksForStore(issuanceStore));
+			await sb.reserveBlock({ scope, blockSize: 8, maxRowBytes: 4096 });
+
+			// Hold journal reservation first (simulating creator-closed-rollback-data order: journal -> issuance),
+			// start coordinated commit (issuance -> journal), then acquire & release issuance + journal reservations.
+			const journalLease = await liveJournalStore.acquireNativeReadReservation({ objectId: scope.objectId });
+			const preimage = encodeCanonical({
+				anchor: jScope.anchorDigest,
+				author: scope.author,
+				authorSequence: 0,
+				dependencies: [],
+				epoch: jScope.epoch,
+				kind: "drp-vertex",
+				logicalTime: 1,
+				objectId: scope.objectId,
+				operation: { action: "noop", seq: 0 },
+				protocolMajor: 3,
+			});
+			const digest = new Uint8Array(32).fill(0x7a);
+			const signature = new Uint8Array(64).fill(0x7b);
+			const env = Object.freeze({ canonicalPreimageBytes: preimage, digest, signature });
+			const rec = Object.freeze({ authorSequence: 0, envelope: env, scope });
+			const commit: DurableIssueCommit = Object.freeze({
+				authorSequence: 0,
+				envelope: env,
+				issuedRecord: rec,
+				outboxEntry: rec,
+			});
+
+			const commitPromise = coordinator.commitSingleAtomic({
+				issuance: { scope, commits: [commit], publishState: "pending" },
+				journal: {
+					scope: jScope,
+					rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(digest) }],
+				},
+			});
+			await new Promise((r) => setTimeout(r, 15));
+			// Even while commitPromise is retrying canonical issuance->journal, out-of-order reader
+			// can acquire issuance without deadlock, then release both leases so commitPromise succeeds!
+			const issuanceLease = await issuanceStore.acquireNativeReadReservation({ objectId: scope.objectId });
+			await issuanceLease.release();
+			await journalLease.release();
+			const committed = await commitPromise;
+			expect(committed.journalRows).toHaveLength(1);
+
+			// Now buffer markPublished while holding an issuance read reservation, then close() cleanly:
+			// close() must join the reservation release and flush buffered marks BEFORE closing SQLite.
+			coordinator.bufferOutboxPublishedMark({ scope, authorSequence: 0, digest });
+			const activeLease = await issuanceStore.acquireNativeReadReservation({ objectId: scope.objectId });
+			const closePromise = issuanceStore.close();
+			await activeLease.release();
+			await closePromise;
+
+			reopened = createNodeRoomDurableIssuanceStore({ filename: roomFile });
+			const rows = await reopened.readOutboxPage({ scope });
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.publishState).toBe("published");
+		} finally {
+			if (reopened !== undefined) await reopened.close();
+			await issuanceStore.close();
+			await liveJournalStore.close();
+		}
+	});
 });
