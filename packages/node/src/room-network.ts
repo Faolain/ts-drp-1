@@ -356,6 +356,7 @@ interface RoomRegistration {
 	readonly svDeltaOverflowPeers: Set<string>;
 	readonly svDeltaOverflowRetries: Map<string, number>;
 	svDeltaOverflowSweep: boolean;
+	svDeltaOverflowSweepCursor: string | undefined;
 	svDeltaQueuedBytes: number;
 	svDeltaInflight: number;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
@@ -650,6 +651,7 @@ export class NodeRoomNetworkAdapter {
 		registration.svDeltaOverflowPeers.clear();
 		registration.svDeltaOverflowRetries.clear();
 		registration.svDeltaOverflowSweep = false;
+		registration.svDeltaOverflowSweepCursor = undefined;
 		registration.svDeltaQueuedBytes = 0;
 		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
@@ -736,6 +738,7 @@ export class NodeRoomNetworkAdapter {
 			svDeltaOverflowPeers: new Set(),
 			svDeltaOverflowRetries: new Map(),
 			svDeltaOverflowSweep: false,
+			svDeltaOverflowSweepCursor: undefined,
 			svDeltaQueuedBytes: 0,
 			svDeltaInflight: 0,
 			askBacks: new Set(),
@@ -2501,21 +2504,37 @@ export class NodeRoomNetworkAdapter {
 		if (registration.svDeltaOverflowSweep && !registration.closed) {
 			registration.svDeltaOverflowSweep = false;
 			this.#requestMissing(registration);
-			if (registration.creatorPeerId === this.#networkNode.peerId) {
-				let deferred = false;
-				for (const peerId of this.#networkNode.getAllPeers()) {
-					if (registration.closed || peerId === this.#networkNode.peerId) continue;
+			if (registration.creatorPeerId === this.#networkNode.peerId && registration.svSync !== undefined) {
+				const cursor = registration.svDeltaOverflowSweepCursor;
+				const peers = this.#networkNode
+					.getAllPeers()
+					.filter((peerId) => peerId !== this.#networkNode.peerId && (cursor === undefined || peerId > cursor))
+					.sort();
+				let paused = false;
+				for (const peerId of peers) {
+					if (registration.closed) {
+						paused = true;
+						break;
+					}
 					if (
-						!this.#askBackSv(registration, peerId, (ok) => {
+						this.#askBackSv(registration, peerId, (ok) => {
 							if (!ok) this.#scheduleSvOverflowRetry(registration, peerId);
 						})
 					) {
-						deferred = true;
+						registration.svDeltaOverflowSweepCursor = peerId;
+					} else {
+						// Stop at the first unscheduled peer so subsequent turns resume from here
+						// without re-serving earlier peers in the same sweep.
+						registration.svDeltaOverflowSweep = true;
+						paused = true;
+						break;
 					}
 				}
-				if (deferred && registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) {
-					registration.svDeltaOverflowSweep = true;
+				if (!paused) {
+					registration.svDeltaOverflowSweepCursor = undefined;
 				}
+			} else {
+				registration.svDeltaOverflowSweepCursor = undefined;
 			}
 		}
 	}
