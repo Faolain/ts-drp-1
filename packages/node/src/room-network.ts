@@ -349,10 +349,13 @@ interface RoomRegistration {
 	readonly svLastProgressKey: Map<string, string>;
 	readonly svControllers: Set<AbortController>;
 	readonly svJobs: Set<Promise<void>>;
+	readonly svInflightPeers: Set<string>;
 	readonly svPendingRequests: Map<string, Readonly<{ sv: AuthorSequenceVector; rawData: Uint8Array }>>;
 	readonly svDeltaJobs: Set<Promise<void>>;
 	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
 	readonly svDeltaOverflowPeers: Set<string>;
+	readonly svDeltaOverflowRetries: Map<string, number>;
+	svDeltaOverflowSweep: boolean;
 	svDeltaQueuedBytes: number;
 	svDeltaInflight: number;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
@@ -472,6 +475,7 @@ export class NodeRoomNetworkAdapter {
 						registration.svV2Peers.delete(peerId);
 						registration.svLastProgressKey.delete(peerId);
 						registration.svPendingRequests.delete(peerId);
+						registration.svDeltaOverflowRetries.delete(peerId);
 					}
 				}) === "function";
 		} catch {
@@ -640,9 +644,12 @@ export class NodeRoomNetworkAdapter {
 		registration.svSync = undefined;
 		registration.svV2Peers.clear();
 		registration.svLastProgressKey.clear();
+		registration.svInflightPeers.clear();
 		registration.svPendingRequests.clear();
 		registration.svDeltaQueue.length = 0;
 		registration.svDeltaOverflowPeers.clear();
+		registration.svDeltaOverflowRetries.clear();
+		registration.svDeltaOverflowSweep = false;
 		registration.svDeltaQueuedBytes = 0;
 		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
@@ -722,10 +729,13 @@ export class NodeRoomNetworkAdapter {
 			svLastProgressKey: new Map(),
 			svControllers: new Set(),
 			svJobs: new Set(),
+			svInflightPeers: new Set(),
 			svPendingRequests: new Map(),
 			svDeltaJobs: new Set(),
 			svDeltaQueue: [],
 			svDeltaOverflowPeers: new Set(),
+			svDeltaOverflowRetries: new Map(),
+			svDeltaOverflowSweep: false,
 			svDeltaQueuedBytes: 0,
 			svDeltaInflight: 0,
 			askBacks: new Set(),
@@ -2162,9 +2172,10 @@ export class NodeRoomNetworkAdapter {
 			triggerExactFallback();
 			return;
 		}
-		if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) {
-			// Retain the latest request per peer (bounded) so busy responders automatically
-			// process queued sync/overflow-repair vectors once an in-flight job slot opens.
+		if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS || registration.svInflightPeers.has(sender)) {
+			// Coalesce overlapping requests from the same peer (preventing false zero-progress
+			// escalation while an earlier delta response is still in flight) and retain excess
+			// requests at capacity until an in-flight job slot opens.
 			if (
 				registration.svPendingRequests.has(sender) ||
 				registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
@@ -2281,6 +2292,7 @@ export class NodeRoomNetworkAdapter {
 			triggerExactFallback();
 			return;
 		}
+		registration.svInflightPeers.add(sender);
 		const job = Promise.resolve(diffOrPromise)
 			.then(
 				(diff) => dispatchDiff(diff),
@@ -2292,6 +2304,7 @@ export class NodeRoomNetworkAdapter {
 			)
 			.catch(() => undefined)
 			.finally(() => {
+				registration.svInflightPeers.delete(sender);
 				registration.svJobs.delete(job);
 				this.#drainSvDeltaOverflowPeers(registration);
 			});
@@ -2321,7 +2334,11 @@ export class NodeRoomNetworkAdapter {
 		});
 	}
 
-	#askBackExactFallback(registration: RoomRegistration, peerId: string): boolean {
+	#askBackExactFallback(
+		registration: RoomRegistration,
+		peerId: string,
+		onSendResult?: (ok: boolean) => void
+	): boolean {
 		try {
 			if (
 				registration.closed ||
@@ -2338,17 +2355,20 @@ export class NodeRoomNetworkAdapter {
 				type: MessageType.MESSAGE_TYPE_CUSTOM,
 			});
 			registration.askBacks.add(peerId);
+			let succeeded = false;
 			const job = Promise.resolve()
-				.then(() => {
+				.then(async () => {
 					if (registration.closed) return;
-					return this.#networkNode.sendMessage(peerId, wireMessage, {
+					await this.#networkNode.sendMessage(peerId, wireMessage, {
 						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 					});
+					succeeded = true;
 				})
 				.catch(() => undefined)
 				.finally(() => {
 					registration.askBacks.delete(peerId);
 					registration.svJobs.delete(job);
+					if (!registration.closed) onSendResult?.(succeeded);
 					this.#drainSvDeltaOverflowPeers(registration);
 				});
 			registration.svJobs.add(job);
@@ -2359,7 +2379,11 @@ export class NodeRoomNetworkAdapter {
 		}
 	}
 
-	#askBackSv(registration: RoomRegistration, peerId: string): boolean {
+	#askBackSv(
+		registration: RoomRegistration,
+		peerId: string,
+		onSendResult?: (ok: boolean) => void
+	): boolean {
 		if (
 			registration.closed ||
 			registration.svSync === undefined ||
@@ -2370,13 +2394,13 @@ export class NodeRoomNetworkAdapter {
 		const replySv = readRoomAuthorSv(registration, "reply");
 		if (replySv === undefined) {
 			// Requester suppressed its blind push; fall back to exact ask-back when reply SV is unavailable.
-			return this.#askBackExactFallback(registration, peerId);
+			return this.#askBackExactFallback(registration, peerId, onSendResult);
 		}
 		let encoded: Uint8Array;
 		try {
 			encoded = encodeAuthorSequenceVector(replySv);
 		} catch {
-			return this.#askBackExactFallback(registration, peerId);
+			return this.#askBackExactFallback(registration, peerId, onSendResult);
 		}
 		const wireMessage = Message.create({
 			data: encoded,
@@ -2385,35 +2409,62 @@ export class NodeRoomNetworkAdapter {
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
 		registration.askBacks.add(peerId);
+		let succeeded = false;
 		const job = Promise.resolve()
-			.then(() => {
+			.then(async () => {
 				if (registration.closed) return;
-				return this.#networkNode.sendMessage(peerId, wireMessage, {
+				await this.#networkNode.sendMessage(peerId, wireMessage, {
 					signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
 				});
+				succeeded = true;
 			})
 			.catch(() => undefined)
 			.finally(() => {
 				registration.askBacks.delete(peerId);
 				registration.svJobs.delete(job);
+				if (!registration.closed) onSendResult?.(succeeded);
 				this.#drainSvDeltaOverflowPeers(registration);
 			});
 		registration.svJobs.add(job);
 		return true;
 	}
 
+	#scheduleSvOverflowRetry(registration: RoomRegistration, peerId: string): void {
+		if (registration.closed) return;
+		this.#requestMissing(registration);
+		const attempt = registration.svDeltaOverflowRetries.get(peerId) ?? 0;
+		if (
+			attempt >= 3 ||
+			!this.#connected(peerId) ||
+			(!registration.svDeltaOverflowRetries.has(peerId) &&
+				registration.svDeltaOverflowRetries.size >= MAX_SV_V2_INFLIGHT_JOBS)
+		) {
+			registration.svDeltaOverflowRetries.delete(peerId);
+			return;
+		}
+		registration.svDeltaOverflowRetries.set(peerId, attempt + 1);
+		const delayMs = MISSING_HISTORY_REQUEST_INTERVAL_MS * (1 << attempt);
+		const timer = setTimeout(() => {
+			registration.timers.delete(timer);
+			if (registration.closed) return;
+			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
+				registration.svDeltaOverflowPeers.add(peerId);
+			} else {
+				registration.svDeltaOverflowSweep = true;
+			}
+			this.#drainSvDeltaOverflowPeers(registration);
+		}, delayMs);
+		registration.timers.add(timer);
+	}
+
 	#drainSvDeltaOverflowPeers(registration: RoomRegistration): void {
 		if (registration.closed) return;
 		// First resume any queued incoming SV sync/overflow-repair requests that arrived while
-		// all MAX_SV_V2_INFLIGHT_JOBS slots were occupied.
-		while (
-			!registration.closed &&
-			registration.svJobs.size < MAX_SV_V2_INFLIGHT_JOBS &&
-			registration.svPendingRequests.size > 0
-		) {
-			const next = registration.svPendingRequests.entries().next().value;
-			if (next === undefined) break;
-			const [peerId, pending] = next;
+		// all MAX_SV_V2_INFLIGHT_JOBS slots were occupied or while an earlier request for the
+		// same peer was still in flight.
+		for (const [peerId, pending] of [...registration.svPendingRequests.entries()]) {
+			if (registration.closed || registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) break;
+			if (registration.svInflightPeers.has(peerId)) continue;
 			registration.svPendingRequests.delete(peerId);
 			if (!this.#connected(peerId)) continue;
 			this.#dispatchSvV2Request(registration, peerId, pending.sv, pending.rawData);
@@ -2422,20 +2473,49 @@ export class NodeRoomNetworkAdapter {
 			registration.closed ||
 			registration.svDeltaQueue.length > 0 ||
 			registration.svDeltaInflight > 0 ||
-			registration.svDeltaOverflowPeers.size === 0
+			(registration.svDeltaOverflowPeers.size === 0 && !registration.svDeltaOverflowSweep)
 		) {
 			return;
 		}
 		// Retain any peer whose repair ask-back could not be scheduled yet (due to an active
-		// ask-back or MAX_SV_V2_INFLIGHT_JOBS); `.finally()` on svJobs/askBacks retries it as
-		// soon as capacity frees up.
+		// ask-back or MAX_SV_V2_INFLIGHT_JOBS), and requeue with bounded backoff on transient
+		// send failure so overflow repair obligations are never silently dropped.
 		for (const peerId of [...registration.svDeltaOverflowPeers]) {
 			if (registration.closed) break;
 			if (!this.#connected(peerId) || registration.svSync === undefined) {
 				registration.svDeltaOverflowPeers.delete(peerId);
+				registration.svDeltaOverflowRetries.delete(peerId);
 				this.#requestMissing(registration);
-			} else if (this.#askBackSv(registration, peerId)) {
+			} else if (
+				this.#askBackSv(registration, peerId, (ok) => {
+					if (ok) {
+						registration.svDeltaOverflowRetries.delete(peerId);
+					} else {
+						this.#scheduleSvOverflowRetry(registration, peerId);
+					}
+				})
+			) {
 				registration.svDeltaOverflowPeers.delete(peerId);
+			}
+		}
+		if (registration.svDeltaOverflowSweep && !registration.closed) {
+			registration.svDeltaOverflowSweep = false;
+			this.#requestMissing(registration);
+			if (registration.creatorPeerId === this.#networkNode.peerId) {
+				let deferred = false;
+				for (const peerId of this.#networkNode.getAllPeers()) {
+					if (registration.closed || peerId === this.#networkNode.peerId) continue;
+					if (
+						!this.#askBackSv(registration, peerId, (ok) => {
+							if (!ok) this.#scheduleSvOverflowRetry(registration, peerId);
+						})
+					) {
+						deferred = true;
+					}
+				}
+				if (deferred && registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) {
+					registration.svDeltaOverflowSweep = true;
+				}
 			}
 		}
 	}
@@ -2483,8 +2563,12 @@ export class NodeRoomNetworkAdapter {
 				}),
 			});
 		}
-		if (overflowed && registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
-			registration.svDeltaOverflowPeers.add(auth.sender);
+		if (overflowed) {
+			if (registration.svDeltaOverflowPeers.size < MAX_SV_V2_INFLIGHT_JOBS) {
+				registration.svDeltaOverflowPeers.add(auth.sender);
+			} else {
+				registration.svDeltaOverflowSweep = true;
+			}
 		}
 		this.#pumpSvDeltaQueue(registration);
 	}
