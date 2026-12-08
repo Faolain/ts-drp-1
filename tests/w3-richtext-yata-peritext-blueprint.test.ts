@@ -1845,5 +1845,28 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		cmSameBinding.applyRemoteState(cmSameRemote);
 		expect(cmDispatches).toBe(1);
 		expect(cmSameSel).toEqual({ anchor: 2, head: 3 });
+
+		// 79 (Pass-20 P1): Dependent offline insert `Y` after rebased `Z` (`aXb` -> offline insert `Z` before `X`, then `Y` after `Z`; online deletes `X` and prepends `QQQ` -> `QQQaZYb`, never `QQYQaZb`)!
+		const dep2E0 = createRichTextState("ab");
+		const dep2AXb = applyRichTextOperation(dep2E0, buildInsertOp(dep2E0, authorA, 0, 1, "X"));
+		const dep2OffZ = buildInsertOp(dep2AXb, authorB, 0, 1, "Z");
+		const dep2AfterZ = applyRichTextOperation(dep2AXb, dep2OffZ);
+		const dep2OffY = buildInsertOp(dep2AfterZ, authorB, 1, 2, "Y");
+		let dep2Online = applyRichTextOperation(dep2AXb, buildDeleteOp(dep2AXb, authorA, 1, 1, 2));
+		dep2Online = applyRichTextOperation(dep2Online, buildInsertOp(dep2Online, authorA, 2, 0, "QQQ"));
+		const dep2E1 = compactRichTextEpoch(dep2Online);
+		const dep2Replayed = applyRichTextOperation(applyRichTextOperation(dep2E1, dep2OffZ), dep2OffY);
+		expect(getRichTextVisibleText(dep2Replayed)).toBe("QQQaZYb");
+
+		// 80 (Pass-20 P2): Offline link on `Xb` in `aXbc` with `X` deleted and `Z` prepended before compaction never attaches link to unrelated `a`!
+		const shiftMkE0 = createRichTextState("abc");
+		const shiftMkAXbc = applyRichTextOperation(shiftMkE0, buildInsertOp(shiftMkE0, authorA, 0, 1, "X"));
+		const shiftMkOff = buildAddMarkOp(shiftMkAXbc, authorB, 0, 1, 3, "link", { href: "https://xb.test" });
+		let shiftMkOnline = applyRichTextOperation(shiftMkAXbc, buildDeleteOp(shiftMkAXbc, authorA, 1, 1, 2));
+		shiftMkOnline = applyRichTextOperation(shiftMkOnline, buildInsertOp(shiftMkOnline, authorA, 2, 0, "Z"));
+		const shiftMkE1 = compactRichTextEpoch(shiftMkOnline);
+		expect(getRichTextVisibleText(shiftMkE1)).toBe("Zabc");
+		const shiftMkMarks = resolveRichTextMarks(applyRichTextOperation(shiftMkE1, shiftMkOff));
+		expect(shiftMkMarks.some((m) => m.start <= 1 && m.end >= 2)).toBe(false);
 	}, 30_000);
 });

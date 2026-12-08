@@ -2023,11 +2023,27 @@ function rebaseInsertOriginPair(
 	const immutableBasePred = (id: RichTextItemId | null): RichTextItemId | null => {
 		if (id === null) return baseLen > 0 ? Object.freeze(["", baseLen - 1] as const) : null;
 		if (id[0] === "") return id[1] > 0 ? Object.freeze(["", id[1] - 1] as const) : null;
+		const index = getRuntimeIndex(targetState);
+		const runIdx = findRunContainingIndexed(index, id);
+		if (runIdx >= 0) {
+			const run = index.effectiveRuns[runIdx]!;
+			const off = id[1] - run.id[1];
+			if (off > 0) return Object.freeze([run.id[0], run.id[1] + off - 1] as const);
+			return run.originLeft;
+		}
 		return fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
 	};
 	const immutableBaseSucc = (id: RichTextItemId | null): RichTextItemId | null => {
 		if (id === null) return baseLen > 0 ? Object.freeze(["", 0] as const) : null;
 		if (id[0] === "") return id[1] + 1 < baseLen ? Object.freeze(["", id[1] + 1] as const) : null;
+		const index = getRuntimeIndex(targetState);
+		const runIdx = findRunContainingIndexed(index, id);
+		if (runIdx >= 0) {
+			const run = index.effectiveRuns[runIdx]!;
+			const off = id[1] - run.id[1];
+			if (off + 1 < run.len) return Object.freeze([run.id[0], run.id[1] + off + 1] as const);
+			return run.originRight;
+		}
 		return fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	};
 
@@ -2274,13 +2290,11 @@ export function rebaseDisplacedRichTextOp(
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// If one anchor was unmapped (deleted active item) while the other is only an exterior expansion anchor (`before`/`after` an adjacent char),
 			// no interior marked character is known to have survived — drop the mark rather than formatting unrelated neighbors!
+			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
+			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			if (
-				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) ||
-				(startUnmapped && op.end.side === "before") ||
-				(endUnmapped && op.start.side === "after")
-			) {
+			if (startUnmapped || endUnmapped || (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;
@@ -2312,13 +2326,11 @@ export function rebaseDisplacedRichTextOp(
 			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
+			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
+			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			if (
-				(!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior) ||
-				(startUnmapped && op.end.side === "before") ||
-				(endUnmapped && op.start.side === "after")
-			) {
+			if (startUnmapped || endUnmapped || (!resStart.resolved && !resEnd.resolved && !hasSurvivingInterior)) {
 				return null;
 			}
 			const startAnchor = resStart.anchor;
