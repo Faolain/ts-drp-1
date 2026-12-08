@@ -1452,8 +1452,9 @@ export function encodeCanonical(value: unknown, limits?: Partial<CanonicalLimits
 			fragment.maxStringBytes <= configured.maxBytes &&
 			fragment.bytes.byteLength <= configured.maxBytes
 		) {
-			if (callObserver !== undefined) callObserver("encode", fragment.bytes.byteLength, fragment.bytes);
-			return fragment.bytes.slice();
+			const out = fragment.bytes.slice();
+			if (callObserver !== undefined) callObserver("encode", out.byteLength, out);
+			return out;
 		}
 	}
 	const writer = WRITER_POOL.pop() ?? new ByteWriter(2048);
@@ -3407,8 +3408,9 @@ export function encodeCanonicalSized(value: unknown, limits?: Partial<CanonicalL
 			fragment.maxStringBytes <= configured.maxBytes &&
 			fragment.bytes.byteLength <= configured.maxBytes
 		) {
-			if (callObserver !== undefined) callObserver("encode", fragment.bytes.byteLength, fragment.bytes);
-			return fragment.bytes.slice();
+			const out = fragment.bytes.slice();
+			if (callObserver !== undefined) callObserver("encode", out.byteLength, out);
+			return out;
 		}
 	}
 	const active = ACTIVE_SET_POOL.pop() ?? new Set<object>();

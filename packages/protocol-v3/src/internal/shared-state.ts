@@ -260,6 +260,9 @@ function adoptValue(
 		if (prototype !== Object.prototype && prototype !== null) {
 			throw new SharedStateRefusal("class instances require an explicit snapshot codec");
 		}
+		if (Object.getOwnPropertySymbols(value).length !== 0) {
+			throw new SharedStateRefusal("symbol keys are outside the canonical domain");
+		}
 		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
 		for (const ownKey of Reflect.ownKeys(value)) {
 			if (typeof ownKey !== "string") {
@@ -621,6 +624,9 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 	}
 	state.active.add(value);
 	try {
+		if (Object.getOwnPropertySymbols(value).length !== 0) {
+			throw new SharedStateRefusal("symbol keys are outside the canonical domain");
+		}
 		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
 		let ordered = true;
 		let named = false;
