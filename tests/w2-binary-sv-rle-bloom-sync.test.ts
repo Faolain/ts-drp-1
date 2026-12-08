@@ -133,6 +133,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			epochAnchorDigest: anchor,
 			authors: authors128,
 			heldSequencesByAuthor: receiverHeld,
+			coveredDigests: senderVertices.filter((v) => v.authorSequence < 3).map((v) => v.digest),
 		});
 		const v2Frame128 = encodeAuthorSequenceVector(sv128);
 		expect(v2Frame128.byteLength).toBeLessThan(260);
@@ -263,6 +264,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		const makeProvider = (
 			heldMap: Map<string, Set<number>>,
+			heldDigests: Iterable<string>,
 			localVertices: readonly AuthorSvVertexEntry[]
 		): NodeRoomAuthorSequenceVectorProvider => ({
 			read: (kind) =>
@@ -270,6 +272,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 					epochAnchorDigest: anchor,
 					authors,
 					heldSequencesByAuthor: heldMap,
+					coveredDigests: heldDigests,
 					kind,
 				}),
 			diff: (remoteSv) =>
@@ -282,8 +285,14 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 				}),
 		});
 
-		creator.port.setAuthorSequenceVectorSync?.(makeProvider(creatorSeqs, creatorVertices));
-		member.port.setAuthorSequenceVectorSync?.(makeProvider(memberSeqs, []));
+		creator.port.setAuthorSequenceVectorSync?.(
+			makeProvider(
+				creatorSeqs,
+				creatorVertices.map((v) => v.digest),
+				creatorVertices
+			)
+		);
+		member.port.setAuthorSequenceVectorSync?.(makeProvider(memberSeqs, memberAdmitted, []));
 
 		// Member asks creator once -> 32 missing ops arrive in 1 delta batch (1 RTT!), 0 duplicates!
 		wireLog.length = 0;
@@ -346,6 +355,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			epochAnchorDigest: anchor1,
 			authors,
 			heldSequencesByAuthor: new Map([[authors[0]!, [0, 1, 5, 6]]]),
+			coveredDigests: [0, 1, 5, 6].map((seq) => senderVerts[seq]!.digest),
 		});
 		expect(svWithGap.highSeqs).toEqual([7]);
 		expect(svWithGap.gaps).toEqual([{ authorIndex: 0, startSeq: 2, length: 3 }]);

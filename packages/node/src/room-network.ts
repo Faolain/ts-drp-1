@@ -2072,9 +2072,9 @@ export class NodeRoomNetworkAdapter {
 		const answer = (): void => {
 			if (registration.closed) return;
 			const provider = registration.svSync;
-			const triggerExactFallback = (): void => {
+			const triggerExactFallback = (alwaysAskBack = false): void => {
 				void registration.publisher(sender, undefined).catch(() => undefined);
-				if (sv.kind === "ask") {
+				if (sv.kind === "ask" || alwaysAskBack) {
 					this.#askBackExactFallback(registration, sender);
 				}
 			};
@@ -2092,7 +2092,9 @@ export class NodeRoomNetworkAdapter {
 			}
 			if (diff.mode === "fallback-exact") {
 				// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
-				triggerExactFallback();
+				// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
+				// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
+				triggerExactFallback(diff.reason === "equivocation-detected");
 				return;
 			}
 			const needsAskBack = sv.kind === "ask" && diff.remoteAhead;

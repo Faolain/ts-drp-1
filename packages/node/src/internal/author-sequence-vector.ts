@@ -764,24 +764,22 @@ export function diffAuthorSequenceVector(
 	}
 
 	// Cross-peer equivocation / digest-divergence detection:
-	// 1. Whenever `!remoteAhead` (every slot covered by remote is held locally, even when local also
-	//    holds newer vertices in `missing`), compare `remoteSv.coveredDigestFingerprint` against the
-	//    exact locally-held subset `localCoveredByRemoteDigests`. Any divergence triggers exact fallback.
-	// 2. When both peers report identical non-empty coverage (`missing.length === 0 && !remoteAhead &&
-	//    seenDigests.size > 0`) without a fingerprint, also fall back to exact reconciliation.
+	// Whenever `!remoteAhead` and at least one locally-held vertex would be suppressed as covered
+	// by `remoteSv` (`localCoveredByRemoteDigests.size > 0`), require exact 64-bit
+	// `coveredDigestFingerprint` parity before suppressing shared vertices. Missing or mismatched
+	// fingerprint triggers exact fallback so shared-prefix equivocation is never hidden.
 	if (!remoteAhead && localCoveredByRemoteDigests.size > 0) {
-		if (input.remoteSv.coveredDigestFingerprint !== undefined) {
-			const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
-			if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
-				return Object.freeze({
-					mode: "fallback-exact" as const,
-					reason: "equivocation-detected" as const,
-					missingVertices: Object.freeze([] as const),
-					batches: Object.freeze([] as const),
-					remoteAhead: true,
-				});
-			}
-		} else if (missing.length === 0) {
+		if (input.remoteSv.coveredDigestFingerprint === undefined) {
+			return Object.freeze({
+				mode: "fallback-exact" as const,
+				reason: "equivocation-detected" as const,
+				missingVertices: Object.freeze([] as const),
+				batches: Object.freeze([] as const),
+				remoteAhead: true,
+			});
+		}
+		const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
+		if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
 			return Object.freeze({
 				mode: "fallback-exact" as const,
 				reason: "equivocation-detected" as const,
