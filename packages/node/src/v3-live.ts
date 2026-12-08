@@ -31580,6 +31580,9 @@ async function readRetainedSvDeltaVertices(
 	}
 	if (initialPhase?.kind === "unavailable") return undefined;
 	const egressOwner = egressAdmissionOwner(registration);
+	if (egressOwner.jobs >= MAX_ADMITTED_EGRESS_CONTROL_JOBS) return undefined;
+	registration.admittedEgressControlJobs++;
+	reserveEgressAdmission(egressOwner);
 	const maxPendingBytes = registration.payload.parameters.maxPendingBytes;
 	const controller = new AbortController();
 	(registration.svDeltaControllers ??= new IntrinsicSet<AbortController>()).add(controller);
@@ -31601,6 +31604,8 @@ async function readRetainedSvDeltaVertices(
 			egressOwner.bufferedBytes = Math.max(0, egressOwner.bufferedBytes - reservedEgressBytes);
 			reservedEgressBytes = 0;
 		}
+		registration.admittedEgressControlJobs--;
+		releaseEgressAdmission(registration, egressOwner);
 		finishJoined();
 	};
 	const index = registration.index;
