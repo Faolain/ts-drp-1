@@ -13,9 +13,11 @@ export const ARCHIVE_SCHEMA_VERSION_V2 = 2 as const;
 
 /** Fixed 16-byte magic header identifying a `drp-columnar-v1` compressed contentChunk (`schemaVersion: 2`). */
 export const ARCHIVE_COLUMNAR_MAGIC_STRING = "drp-columnar-v1\0" as const;
-export const ARCHIVE_COLUMNAR_MAGIC = Uint8Array.from([
+const INTERNAL_COLUMNAR_MAGIC = Uint8Array.from([
 	0x64, 0x72, 0x70, 0x2d, 0x63, 0x6f, 0x6c, 0x75, 0x6d, 0x6e, 0x61, 0x72, 0x2d, 0x76, 0x31, 0x00,
 ]);
+/** Public copy of the 16-byte `drp-columnar-v1` header magic; codec internals use a private immutable copy. */
+export const ARCHIVE_COLUMNAR_MAGIC: Uint8Array = INTERNAL_COLUMNAR_MAGIC.slice();
 const CODEC_DEFLATE_RAW = 0x01;
 const FLAG_HAS_SETTLEMENT_SOURCE = 0x01;
 const FLAG_HAS_RAW_FALLBACK = 0x02;
@@ -1200,6 +1202,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	let prevLogicalTime = 0;
 	let hasAnySettlementSource = false;
 	let hasAnyRawFallback = false;
+	let runningBodyBytesLowerBound = 16 + objectId.length;
 
 	const encObjectId = encodeCanonical(objectId);
 	const encEpoch = encodeCanonical(epoch);
@@ -1318,12 +1321,19 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 
 					opLengths.push(opBytes.byteLength);
 					opBytesList.push(opBytes);
+					runningBodyBytesLowerBound += opBytes.byteLength;
 					if (settlementBytes !== null) {
 						hasAnySettlementSource = true;
 						settlementPresence.push(1);
 						settlementBytesList.push(settlementBytes);
+						runningBodyBytesLowerBound += settlementBytes.byteLength;
 					} else {
 						settlementPresence.push(0);
+					}
+					if (runningBodyBytesLowerBound > maxDecompressedBytes) {
+						throw new RangeError(
+							`columnar archive uncompressed body exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+						);
 					}
 					usedColumnar = true;
 				}
@@ -1336,6 +1346,12 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 			hasAnyRawFallback = true;
 			rawFallbackFlags[i] = 1;
 			rawFallbackBytesList.push(preimage);
+			runningBodyBytesLowerBound += preimage.byteLength;
+			if (runningBodyBytesLowerBound > maxDecompressedBytes) {
+				throw new RangeError(
+					`columnar archive uncompressed body exceeds maxDecompressedBytes (${maxDecompressedBytes})`
+				);
+			}
 		}
 		recordDigestToIndex.set(rec.vertexDigest, i);
 	}
@@ -1421,8 +1437,8 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	}
 
 	const deflated = compressDeflateRaw(uncompressedBody);
-	const framed = new ByteWriter(ARCHIVE_COLUMNAR_MAGIC.byteLength + 1 + 9 + deflated.byteLength);
-	framed.writeBytes(ARCHIVE_COLUMNAR_MAGIC);
+	const framed = new ByteWriter(INTERNAL_COLUMNAR_MAGIC.byteLength + 1 + 9 + deflated.byteLength);
+	framed.writeBytes(INTERNAL_COLUMNAR_MAGIC);
 	framed.writeU8(CODEC_DEFLATE_RAW);
 	framed.writeVaruint(uncompressedBody.byteLength);
 	framed.writeBytes(deflated);
@@ -1457,8 +1473,8 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	}
 
 	const outer = new ByteReader(contentChunk);
-	const magic = outer.readBytes(ARCHIVE_COLUMNAR_MAGIC.byteLength);
-	if (compareBytes(magic, ARCHIVE_COLUMNAR_MAGIC) !== 0) {
+	const magic = outer.readBytes(INTERNAL_COLUMNAR_MAGIC.byteLength);
+	if (compareBytes(magic, INTERNAL_COLUMNAR_MAGIC) !== 0) {
 		throw new TypeError("invalid drp-columnar-v1 magic header");
 	}
 	const codec = outer.readU8();

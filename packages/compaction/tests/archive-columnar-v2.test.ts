@@ -1354,5 +1354,35 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				limits: compactLimits,
 			})
 		).toHaveLength(10);
+
+		// 7. Round-5 Codex hardening: mutating the exported ARCHIVE_COLUMNAR_MAGIC does NOT alter codec wire format!
+		const savedMagicByte0 = ARCHIVE_COLUMNAR_MAGIC[0]!;
+		try {
+			ARCHIVE_COLUMNAR_MAGIC[0] = savedMagicByte0 ^ 0xff;
+			const afterMutSeg = buildArchiveSegmentV2({
+				objectId,
+				epoch: 1,
+				records: [
+					{
+						ordinal: 0,
+						vertexDigest: maxSeqDigest,
+						exactCanonicalPreimageBytes: maxSeqPreimage,
+						detachedSignature: maxSeqSig,
+					},
+				],
+				limits,
+			});
+			expect(afterMutSeg.segmentDigest).toBe(maxSeqSeg.segmentDigest);
+			expect(
+				readArchiveSegment({
+					exactCanonicalDescriptorBytes: maxSeqSeg.exactCanonicalDescriptorBytes,
+					expectedSegmentDigest: maxSeqSeg.segmentDigest,
+					chunks: new Map(maxSeqSeg.chunks.map((c) => [c.digest, c.bytes])),
+					limits,
+				})
+			).toHaveLength(1);
+		} finally {
+			ARCHIVE_COLUMNAR_MAGIC[0] = savedMagicByte0;
+		}
 	});
 });

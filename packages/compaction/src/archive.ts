@@ -880,12 +880,18 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		flush();
 	} else {
 		// Schema v2 (`drp-columnar-v1`): pack using exact encoded columnar + split-chunk capacity so
-		// compressed epochs fit into minimal segments without false `maxSegments` rejections.
+		// compressed epochs fit into minimal segments without false `maxSegments` rejections, while
+		// bounding candidate size so large-operation epochs never do excessive encoding work.
 		const tryBuildV2 = (slice: readonly ArchiveRecord[]): ArchiveSegment | null => {
 			try {
 				return buildArchiveSegmentV2({ objectId, epoch, records: slice, limits });
 			} catch (cause) {
-				if (cause instanceof RangeError) return null;
+				if (
+					cause instanceof RangeError ||
+					(cause instanceof Error && Reflect.get(cause, "code") === "CANONICAL_ENCODING")
+				) {
+					return null;
+				}
 				throw cause;
 			}
 		};
@@ -895,12 +901,25 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			// Upper bound on records that can fit into signature chunks alone (`ceil(n * 64 / chunkBytes) <= maxChunks - 1` and `n * 64 < maxSegmentBytes`).
 			const maxBySigBytes = Math.max(1, Math.floor((limits.maxSegmentBytes - 1) / 64));
 			const maxBySigChunks = Math.max(1, Math.floor(((limits.maxChunks - 1) * limits.chunkBytes) / 64));
-			const maxCandidate = Math.min(
+			let maxCandidate = Math.min(
 				ordered.length - cursor,
 				limits.maxRecordsPerSegment,
 				maxBySigBytes,
 				maxBySigChunks
 			);
+			// Also cap initial candidate using a tight lower bound on raw vertex payload size:
+			// each vertex's `operation` bytes survive verbatim in the uncompressed body (<= maxSegmentBytes),
+			// and non-operation vertex metadata is at most ~300 bytes per record.
+			let rawContentLowerBound = 0;
+			for (let k = 0; k < maxCandidate; k++) {
+				const recLen = ordered[cursor + k]!.exactCanonicalPreimageBytes.byteLength;
+				const opFloor = recLen > 320 ? recLen - 320 : 1;
+				rawContentLowerBound += opFloor;
+				if (k > 0 && rawContentLowerBound > limits.maxSegmentBytes) {
+					maxCandidate = k;
+					break;
+				}
+			}
 			const fullSlice = ordered.slice(cursor, cursor + maxCandidate);
 			const fullBuilt = tryBuildV2(fullSlice);
 			if (fullBuilt !== null) {
