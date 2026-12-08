@@ -3568,6 +3568,8 @@ interface V3PlaneRegistration {
 	/** The native egress pool bounds distinct selectors. Targeted retained replies
 	 * share an entered replay; completion/broadcast callers share only a queued cut. */
 	replayableEgress?: Map<string, V3ReplayableEgressDemand>;
+	/** Wave 2 Rank 8: plane-owned cancellation controllers for in-flight SV v2 delta preparations/sends. */
+	svDeltaControllers?: Set<AbortController>;
 	retainedReplayTelemetry?: V3RetainedReplayTelemetry;
 	/** One immutable row DATA prefix shared by every active replay, never native authority. */
 	retainedReplayPrefix?: RetainedReplayPrefix;
@@ -24230,6 +24232,7 @@ function retireRetainedReplay(registration: V3PlaneRegistration): void {
 	registration.retainedReplayReadPhase = { kind: "retired" };
 	if (previous?.kind === "closing") previous.resume();
 	for (const demand of registration.replayableEgress?.values() ?? []) demand.controller?.abort();
+	for (const controller of registration.svDeltaControllers ?? []) controller.abort();
 	releaseRetainedReplayPrefix(registration);
 }
 
@@ -31285,6 +31288,29 @@ export function routeV3RetainedIngress(handle: V3PlaneHandle, message: Message):
 }
 
 /**
+ * Queues one authenticated point-to-point retained envelope and resolves once its live-plane
+ * ingress job settles, enabling receiver-side paced unpacking of windowed SV v2 delta batches.
+ * @param handle Active v3 plane handle.
+ * @param message Direct retained envelope.
+ * @returns Whether the active v3 plane accepted the envelope for processing.
+ */
+export function routeV3RetainedIngressSettled(handle: V3PlaneHandle, message: Message): Promise<boolean> {
+	const registration = v3HandleRegistrations.get(handle);
+	if (
+		registration === undefined ||
+		!currentRegistration(registration) ||
+		registration.mode === "snapshot-closed" ||
+		message.type !== MessageType.MESSAGE_TYPE_V3_ENVELOPE ||
+		message.objectId !== registration.topic ||
+		registration.networkNode.gossipTopicFor(message) !== undefined
+	) {
+		return Promise.resolve(false);
+	}
+	attachDeliveryRepair(registration);
+	return enqueueV3Ingress(registration, message, "retained").then(() => true);
+}
+
+/**
  * Replays the authenticated retained journal directly to one connected peer.
  * @param handle Active v3 plane handle.
  * @param targetPeerId Connected peer that requested retained history.
@@ -31508,31 +31534,115 @@ export function readV3AuthorSequenceVector(
 	});
 }
 
+/**
+ * Live SV v2 delta batch vertex ceiling: half of MAX_ADMITTED_INPUT_JOBS (32) so a single batch
+ * never saturates the receiver's bounded live-plane ingress pool alongside concurrent gossip.
+ */
+const LIVE_SV_V2_MAX_BATCH_VERTICES = 16;
+
 async function readRetainedSvDeltaVertices(
 	registration: V3PlaneRegistration,
 	missingByDigest: ReadonlyMap<string, AuthorSvVertexEntry>
-): Promise<Readonly<{ vertices: readonly AuthorSvVertexEntry[]; release(): void }> | undefined> {
-	if (!currentRegistration(registration)) return undefined;
-	const phase = registration.retainedReplayReadPhase;
-	if (phase?.kind === "closing" || phase?.kind === "unavailable" || phase?.kind === "retired") return undefined;
+): Promise<
+	| Readonly<{ kind: "ready"; vertices: readonly AuthorSvVertexEntry[]; signal: AbortSignal; release(): void }>
+	| Readonly<{ kind: "aborted"; signal: AbortSignal }>
+	| undefined
+> {
+	if (!currentRegistration(registration)) {
+		const aborted = new AbortController();
+		aborted.abort();
+		return ObjectFreeze({ kind: "aborted" as const, signal: aborted.signal });
+	}
+	const initialPhase = registration.retainedReplayReadPhase;
+	if (initialPhase?.kind === "retired") {
+		const aborted = new AbortController();
+		aborted.abort();
+		return ObjectFreeze({ kind: "aborted" as const, signal: aborted.signal });
+	}
+	if (initialPhase?.kind === "unavailable") return undefined;
 	const egressOwner = egressAdmissionOwner(registration);
 	const maxPendingBytes = registration.payload.parameters.maxPendingBytes;
+	const controller = new AbortController();
+	(registration.svDeltaControllers ??= new IntrinsicSet<AbortController>()).add(controller);
+	let finishJoined!: () => void;
+	void trackRegistrationJoinedWork(
+		registration,
+		() =>
+			new Promise<void>((done) => {
+				finishJoined = done;
+			})
+	);
 	let reservedEgressBytes = 0;
 	let released = false;
 	const release = (): void => {
 		if (released) return;
 		released = true;
+		registration.svDeltaControllers?.delete(controller);
 		if (reservedEgressBytes > 0) {
 			egressOwner.bufferedBytes = Math.max(0, egressOwner.bufferedBytes - reservedEgressBytes);
 			reservedEgressBytes = 0;
 		}
+		finishJoined();
 	};
 	const index = registration.index;
 	const scope = liveJournalScope(registration.payload);
-	const loadFromJournal = async (): Promise<readonly AuthorSvVertexEntry[] | undefined> => {
-		if (!currentRegistration(registration) || registration.index !== index) return undefined;
+	const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
+	const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
+
+	// Mirrors `republishRetained`'s bounded read turns (`v3-live.ts:24705-24760`): each turn holds
+	// its FIFO place for one bounded page/row operation, yields via `yieldToHost()`, and releases
+	// the FIFO between turns so local issuance and incoming operations never starve.
+	const readTurn = async <T>(task: () => Promise<T>): Promise<T | undefined> => {
+		for (;;) {
+			if (!currentRegistration(registration) || registration.index !== index || controller.signal.aborted) {
+				return undefined;
+			}
+			const phase = registration.retainedReplayReadPhase;
+			if (phase?.kind === "unavailable" || phase?.kind === "retired") return undefined;
+			if (phase?.kind === "closing") {
+				await phase.ready;
+				continue;
+			}
+			const turn = await enqueueRegistrationTask(
+				registration,
+				() =>
+					async (): Promise<
+						| Readonly<{ kind: "paused"; ready: Promise<void> }>
+						| Readonly<{ kind: "aborted" }>
+						| Readonly<{ kind: "read"; value: T }>
+					> => {
+						if (retainedReadMayProceed(registration)) await yieldToHost();
+						if (!currentRegistration(registration) || registration.index !== index || controller.signal.aborted) {
+							return { kind: "aborted" as const };
+						}
+						const entered = registration.retainedReplayReadPhase;
+						if (entered?.kind === "closing") return { kind: "paused" as const, ready: entered.ready };
+						if (entered?.kind === "unavailable" || entered?.kind === "retired") {
+							return { kind: "aborted" as const };
+						}
+						const value =
+							registration.payload.input.settlementFloor === undefined
+								? await task()
+								: await withCurrentRetainedRead(registration, async ({ check }) => {
+										const result = await task();
+										await check();
+										return result;
+									});
+						return { kind: "read" as const, value };
+					}
+			);
+			if (turn.kind === "aborted") return undefined;
+			if (turn.kind === "read") return turn.value;
+			await turn.ready;
+		}
+	};
+
+	const readValidatedReadiness = async () => {
 		const readiness = await registration.liveJournalStore.readiness({ scope });
 		if (
+			!currentRegistration(registration) ||
+			registration.index !== index ||
+			controller.signal.aborted ||
 			!readiness.ok ||
 			!readiness.ready ||
 			!sameLiveJournalScope(readiness.scope, scope) ||
@@ -31542,38 +31652,64 @@ async function readRetainedSvDeltaVertices(
 		) {
 			return undefined;
 		}
-		const rowCount = readiness.rowCount;
-		const snapshot = readiness.snapshot;
-		const previous = registration.retainedJournalDigests;
-		const kept = previous?.index === index && previous.digests.length <= rowCount ? previous : undefined;
-		const digests = kept?.digests ?? [];
-		const unindexed = kept?.unindexed ?? new IntrinsicSet<number>();
-		registration.retainedJournalDigests = ObjectFreeze({ index, digests, unindexed });
-		while (digests.length < rowCount) {
-			const page = await registration.liveJournalStore.readPage({
-				afterSequence: digests.length === 0 ? null : digests.length - 1,
-				limit: Math.min(RETAINED_JOURNAL_PAGE, rowCount - digests.length),
-				scope,
-				snapshot,
+		return readiness;
+	};
+
+	try {
+		// Phase 1: scan retained journal digests in bounded 1-page FIFO turns so large journals
+		// never monopolize the live plane.
+		let targetRowCount = -1;
+		let digests: string[] = [];
+		let unindexed = new IntrinsicSet<number>();
+		for (;;) {
+			const step = await readTurn(async () => {
+				const readiness = await readValidatedReadiness();
+				if (readiness === undefined) return undefined;
+				if (targetRowCount < 0) {
+					targetRowCount = readiness.rowCount;
+					const previous = registration.retainedJournalDigests;
+					const kept = previous?.index === index && previous.digests.length <= targetRowCount ? previous : undefined;
+					digests = kept?.digests ?? [];
+					unindexed = kept?.unindexed ?? new IntrinsicSet<number>();
+					registration.retainedJournalDigests = ObjectFreeze({ index, digests, unindexed });
+				}
+				if (digests.length >= targetRowCount) return "done" as const;
+				const page = await registration.liveJournalStore.readPage({
+					afterSequence: digests.length === 0 ? null : digests.length - 1,
+					limit: Math.min(RETAINED_JOURNAL_PAGE, targetRowCount - digests.length),
+					scope,
+					snapshot: readiness.snapshot,
+				});
+				if (
+					!currentRegistration(registration) ||
+					registration.index !== index ||
+					controller.signal.aborted ||
+					!page.ok ||
+					page.snapshot.snapshotDigest !== readiness.snapshot.snapshotDigest ||
+					page.rows.length === 0
+				) {
+					return undefined;
+				}
+				for (const value of page.rows) {
+					if (digests.length >= targetRowCount) break;
+					const row = journalRowSnapshot(value, scope, digests.length);
+					if (row === undefined) return undefined;
+					if (!index.has(row.vertexDigest)) unindexed.add(digests.length);
+					digests.push(row.vertexDigest);
+				}
+				return digests.length >= targetRowCount ? ("done" as const) : ("more" as const);
 			});
-			if (
-				!currentRegistration(registration) ||
-				registration.index !== index ||
-				!page.ok ||
-				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
-				page.rows.length === 0
-			) {
-				return undefined;
+			if (step === undefined) {
+				const aborted = controller.signal.aborted;
+				release();
+				return aborted ? ObjectFreeze({ kind: "aborted" as const, signal: controller.signal }) : undefined;
 			}
-			for (const value of page.rows) {
-				if (digests.length >= rowCount) break;
-				const row = journalRowSnapshot(value, scope, digests.length);
-				if (row === undefined) return undefined;
-				if (!index.has(row.vertexDigest)) unindexed.add(digests.length);
-				digests.push(row.vertexDigest);
-			}
+			if (step === "done") break;
 		}
-		if (unindexed.size > 0) return undefined;
+		if (unindexed.size > 0) {
+			release();
+			return undefined;
+		}
 		// Collect needed journal sequences in causal admission order so dependencies precede dependents.
 		const sequences: number[] = [];
 		const seenDigests = new IntrinsicSet<string>();
@@ -31583,40 +31719,36 @@ async function readRetainedSvDeltaVertices(
 			seenDigests.add(digest);
 			sequences.push(sequence);
 		}
-		if (seenDigests.size !== missingByDigest.size) return undefined;
-		const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
-		const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
+		if (seenDigests.size !== missingByDigest.size) {
+			release();
+			return undefined;
+		}
+
+		// Phase 2: authenticate and encode ONE missing vertex per bounded live-plane FIFO turn,
+		// releasing the FIFO between vertices so local issuance and incoming operations proceed promptly.
 		const loaded: AuthorSvVertexEntry[] = [];
 		let bytes = 0;
-		for (let position = 0; position < sequences.length; ) {
-			const start = sequences[position] as number;
-			let length = 1;
-			while (
-				position + length < sequences.length &&
-				sequences[position + length] === start + length &&
-				length < RETAINED_JOURNAL_PAGE
-			) {
-				length++;
-			}
-			position += length;
-			const page = await registration.liveJournalStore.readPage({
-				afterSequence: start === 0 ? null : start - 1,
-				limit: length,
-				scope,
-				snapshot,
-			});
-			if (
-				!currentRegistration(registration) ||
-				registration.index !== index ||
-				!page.ok ||
-				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
-				page.rows.length !== length
-			) {
-				return undefined;
-			}
-			for (let offset = 0; offset < length; offset++) {
-				const sequence = start + offset;
-				const row = journalRowSnapshot(page.rows[offset], scope, sequence, maxBytes - bytes);
+		for (const sequence of sequences) {
+			const entry = await readTurn(async () => {
+				const readiness = await readValidatedReadiness();
+				if (readiness === undefined || sequence >= readiness.rowCount) return undefined;
+				const page = await registration.liveJournalStore.readPage({
+					afterSequence: sequence === 0 ? null : sequence - 1,
+					limit: 1,
+					scope,
+					snapshot: readiness.snapshot,
+				});
+				if (
+					!currentRegistration(registration) ||
+					registration.index !== index ||
+					controller.signal.aborted ||
+					!page.ok ||
+					page.snapshot.snapshotDigest !== readiness.snapshot.snapshotDigest ||
+					page.rows.length !== 1
+				) {
+					return undefined;
+				}
+				const row = journalRowSnapshot(page.rows[0], scope, sequence, maxBytes - bytes);
 				if (row === undefined || row.vertexDigest !== digests[sequence]) return undefined;
 				if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [row.vertexDigest]) === true) {
 					return undefined;
@@ -31628,6 +31760,7 @@ async function readRetainedSvDeltaVertices(
 				bytes += size;
 				const authenticated = await authenticateRetainedJournalRow(registration, row);
 				if (authenticated === undefined || authenticated.digest !== row.vertexDigest) return undefined;
+				if (!currentRegistration(registration) || controller.signal.aborted) return undefined;
 				// Charge the exact encoded envelope against the plane's shared egress byte ceiling BEFORE
 				// retaining it so concurrent SV v2 catch-up requests never exceed `maxPendingBytes`.
 				const encodedBound =
@@ -31641,40 +31774,35 @@ async function readRetainedSvDeltaVertices(
 				if (envelopeCharge > maxPendingBytes - egressOwner.bufferedBytes) return undefined;
 				egressOwner.bufferedBytes += envelopeCharge;
 				reservedEgressBytes += envelopeCharge;
-				loaded.push(
-					ObjectFreeze({
-						digest: meta.digest,
-						author: meta.author,
-						authorSequence: meta.authorSequence,
-						envelopeBytes,
-					})
-				);
+				return ObjectFreeze({
+					digest: meta.digest,
+					author: meta.author,
+					authorSequence: meta.authorSequence,
+					envelopeBytes,
+				});
+			});
+			if (entry === undefined) {
+				const aborted = controller.signal.aborted;
+				release();
+				return aborted ? ObjectFreeze({ kind: "aborted" as const, signal: controller.signal }) : undefined;
 			}
+			loaded.push(entry);
 		}
-		return loaded.length === missingByDigest.size ? ObjectFreeze(loaded) : undefined;
-	};
-	try {
-		const vertices = await enqueueRegistrationTask(registration, () => async () => {
-			const entered = registration.retainedReplayReadPhase;
-			if (entered?.kind === "closing" || entered?.kind === "unavailable" || entered?.kind === "retired") {
-				return undefined;
-			}
-			return registration.payload.input.settlementFloor === undefined
-				? await loadFromJournal()
-				: await withCurrentRetainedRead(registration, async ({ check }) => {
-						const result = await loadFromJournal();
-						await check();
-						return result;
-					});
-		});
-		if (vertices === undefined) {
+		if (loaded.length !== missingByDigest.size || controller.signal.aborted || !currentRegistration(registration)) {
+			const aborted = controller.signal.aborted;
 			release();
-			return undefined;
+			return aborted ? ObjectFreeze({ kind: "aborted" as const, signal: controller.signal }) : undefined;
 		}
-		return ObjectFreeze({ vertices, release });
+		return ObjectFreeze({
+			kind: "ready" as const,
+			vertices: ObjectFreeze(loaded),
+			signal: controller.signal,
+			release,
+		});
 	} catch {
+		const aborted = controller.signal.aborted;
 		release();
-		return undefined;
+		return aborted ? ObjectFreeze({ kind: "aborted" as const, signal: controller.signal }) : undefined;
 	}
 }
 
@@ -31763,16 +31891,29 @@ export async function diffV3AuthorSequenceVector(
 	if (loaded === undefined) {
 		return svFallbackExactResult("anchor-mismatch");
 	}
+	if (loaded.kind === "aborted") {
+		// Originating epoch rolled over or retired mid-preparation: exit cleanly without issuing
+		// an obsolete exact replay on the retired plane.
+		return ObjectFreeze({
+			mode: "delta" as const,
+			missingVertices: ObjectFreeze([] as const),
+			batches: ObjectFreeze([] as const),
+			remoteAhead: false,
+			signal: loaded.signal,
+		});
+	}
 	try {
 		const batches = frameAuthorSvDeltaBatches({
 			epochAnchorDigest: localAnchor,
 			envelopes: loaded.vertices.map((vertex) => vertex.envelopeBytes),
+			maxVerticesPerBatch: LIVE_SV_V2_MAX_BATCH_VERTICES,
 		});
 		return ObjectFreeze({
 			mode: "delta" as const,
 			missingVertices: loaded.vertices,
 			batches,
 			remoteAhead: metaDiff.remoteAhead,
+			signal: loaded.signal,
 			release: loaded.release,
 		});
 	} catch {

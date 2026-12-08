@@ -125,6 +125,9 @@ const SELECTION_RESPONSE_PREFIX = new TextEncoder().encode("ts-drp-room-settleme
 const ARCHIVE_REQUEST_DEADLINE_MS = 10_000;
 const MAX_ARCHIVE_CONTROL_TASKS = 16;
 const MAX_SV_V2_INFLIGHT_JOBS = 16;
+const MAX_SV_DELTA_UNPACK_INFLIGHT = 8;
+const MAX_SV_DELTA_QUEUED_ENVELOPES = 256;
+const MAX_SV_DELTA_QUEUED_BYTES = 512 * 1024;
 const SELECTION_DOMAIN = "ts-drp/settlement-source-selection/v1";
 const MAX_SELECTION_CONTROL_TASKS = 32;
 const MAX_SELECTION_CONTROL_BYTES = 16 * 1024 * 1024;
@@ -214,6 +217,12 @@ export interface NodeRoomRetainedSummaryProvider {
 export interface NodeRoomAuthorSequenceVectorProvider {
 	read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
 	diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+	/**
+	 * Optional paced ingress admission callback for unpacked SV v2 delta envelopes.
+	 * Resolves once the live plane's ingress job settles so multi-batch catch-up never
+	 * saturates the live plane's bounded 32-job input pool.
+	 */
+	admitEnvelope?(message: Message): Promise<void>;
 }
 
 export interface NodeRoomDeliveryGap {
@@ -338,7 +347,12 @@ interface RoomRegistration {
 	svSync: NodeRoomAuthorSequenceVectorProvider | undefined;
 	readonly svV2Peers: Set<string>;
 	readonly svLastProgressKey: Map<string, string>;
+	readonly svControllers: Set<AbortController>;
 	readonly svJobs: Set<Promise<void>>;
+	readonly svDeltaJobs: Set<Promise<void>>;
+	readonly svDeltaQueue: Array<Readonly<{ message: Message; bytes: number }>>;
+	svDeltaQueuedBytes: number;
+	svDeltaInflight: number;
 	/** Track 51 (f): peers asked back, one request in flight per peer. */
 	readonly askBacks: Set<string>;
 	readonly repair: DeliveryRepair;
@@ -623,6 +637,9 @@ export class NodeRoomNetworkAdapter {
 		registration.svSync = undefined;
 		registration.svV2Peers.clear();
 		registration.svLastProgressKey.clear();
+		registration.svDeltaQueue.length = 0;
+		registration.svDeltaQueuedBytes = 0;
+		for (const controller of registration.svControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.selectionControllers) controller.abort(new Error("room network is closed"));
 		for (const controller of registration.archiveControllers) controller.abort(new Error("room network is closed"));
 		registration.unsubscribePeerConnections();
@@ -654,6 +671,7 @@ export class NodeRoomNetworkAdapter {
 			...registration.selectionJobs,
 			...registration.archiveJobs,
 			...registration.svJobs,
+			...registration.svDeltaJobs,
 			...registration.repair.jobs,
 		]).then(() => {
 			if (this.#byObjectId.get(objectId) === registration) this.#byObjectId.delete(objectId);
@@ -697,7 +715,12 @@ export class NodeRoomNetworkAdapter {
 			svSync: undefined,
 			svV2Peers: new Set(),
 			svLastProgressKey: new Map(),
+			svControllers: new Set(),
 			svJobs: new Set(),
+			svDeltaJobs: new Set(),
+			svDeltaQueue: [],
+			svDeltaQueuedBytes: 0,
+			svDeltaInflight: 0,
 			askBacks: new Set(),
 			repair: {
 				probe: undefined,
@@ -2120,7 +2143,7 @@ export class NodeRoomNetworkAdapter {
 					if (diff.mode === "delta") diff.release?.();
 				};
 				try {
-					if (registration.closed) return;
+					if (registration.closed || (diff.mode === "delta" && diff.signal?.aborted)) return;
 					if (diff.mode === "fallback-exact") {
 						// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
 						// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
@@ -2173,19 +2196,29 @@ export class NodeRoomNetworkAdapter {
 						if (shouldReserveAskBack) registration.askBacks.add(sender);
 						try {
 							for (const batch of diff.batches) {
-								if (registration.closed) return;
+								if (registration.closed || diff.signal?.aborted) return;
 								const wireMessage = Message.create({
 									data: encodeAuthorSvDeltaBatch(batch),
 									objectId: registration.controlId,
 									sender: this.#networkNode.peerId,
 									type: MessageType.MESSAGE_TYPE_CUSTOM,
 								});
-								await this.#networkNode.sendMessage(sender, wireMessage, {
-									signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
-								});
+								const sendController = new AbortController();
+								registration.svControllers.add(sendController);
+								try {
+									const deadline = AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS);
+									const signals: AbortSignal[] = [sendController.signal, deadline];
+									if (diff.signal !== undefined) signals.push(diff.signal);
+									await this.#networkNode.sendMessage(sender, wireMessage, {
+										signal: AbortSignal.any(signals),
+										acknowledged: true,
+									});
+								} finally {
+									registration.svControllers.delete(sendController);
+								}
 							}
 							releaseDiff();
-							if (shouldReserveAskBack && !registration.closed) {
+							if (shouldReserveAskBack && !registration.closed && !diff.signal?.aborted) {
 								await this.#sendAskBackSvNow(registration, sender);
 							}
 						} finally {
@@ -2344,16 +2377,77 @@ export class NodeRoomNetworkAdapter {
 		const batch = decodeAuthorSvDeltaBatch(auth.data);
 		if (batch === null) return;
 		// Purely advisory transport framing: every unpacked vertex runs full authenticated v3 ingress.
+		if (registration.svSync?.admitEnvelope === undefined) {
+			for (const envelope of batch.envelopes) {
+				if (registration.closed) return;
+				registration.ingress(
+					Message.create({
+						data: envelope.slice(),
+						objectId: registration.ingressId,
+						sender: auth.sender,
+						type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+					})
+				);
+			}
+			return;
+		}
 		for (const envelope of batch.envelopes) {
 			if (registration.closed) return;
-			registration.ingress(
-				Message.create({
+			const bytes = envelope.byteLength;
+			if (
+				registration.svDeltaQueue.length >= MAX_SV_DELTA_QUEUED_ENVELOPES ||
+				registration.svDeltaQueuedBytes + bytes > MAX_SV_DELTA_QUEUED_BYTES
+			) {
+				break;
+			}
+			registration.svDeltaQueuedBytes += bytes;
+			registration.svDeltaQueue.push({
+				bytes,
+				message: Message.create({
 					data: envelope.slice(),
 					objectId: registration.ingressId,
 					sender: auth.sender,
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
-				})
-			);
+				}),
+			});
+		}
+		this.#pumpSvDeltaQueue(registration);
+	}
+
+	#pumpSvDeltaQueue(registration: RoomRegistration): void {
+		while (
+			!registration.closed &&
+			registration.svDeltaInflight < MAX_SV_DELTA_UNPACK_INFLIGHT &&
+			registration.svDeltaQueue.length > 0
+		) {
+			const admit = registration.svSync?.admitEnvelope;
+			if (admit === undefined) {
+				const remaining = registration.svDeltaQueue.splice(0);
+				registration.svDeltaQueuedBytes = 0;
+				for (const item of remaining) {
+					if (registration.closed) return;
+					registration.ingress(item.message);
+				}
+				return;
+			}
+			const item = registration.svDeltaQueue.shift();
+			if (item === undefined) break;
+			registration.svDeltaQueuedBytes = Math.max(0, registration.svDeltaQueuedBytes - item.bytes);
+			registration.svDeltaInflight++;
+			let settled: Promise<void>;
+			try {
+				settled = Promise.resolve(admit(item.message));
+			} catch {
+				settled = Promise.resolve();
+			}
+			const job = settled
+				.catch(() => undefined)
+				.finally(() => {
+					registration.svDeltaJobs.delete(job);
+					registration.svDeltaInflight--;
+					if (!registration.closed) this.#pumpSvDeltaQueue(registration);
+				});
+			registration.svDeltaJobs.add(job);
 		}
 	}
 
@@ -2508,6 +2602,7 @@ async function settledRetained(registration: RoomRegistration): Promise<void> {
  * @returns Whether the room's summary includes every row it received.
  */
 function retainedSettled(registration: RoomRegistration): boolean {
+	if (registration.svDeltaQueue.length > 0 || registration.svDeltaInflight > 0) return false;
 	try {
 		return registration.summary?.settled?.() !== false;
 	} catch {

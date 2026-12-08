@@ -103,7 +103,9 @@ export type AuthorSvDiffResult =
 			missingVertices: readonly AuthorSvVertexEntry[];
 			batches: readonly AuthorSvDeltaBatch[];
 			remoteAhead: boolean;
-			/** Optional idempotent cleanup hook to release egress byte-budget reservations once batches finish sending. */
+			/** Optional originating-plane cancellation signal; aborts immediately on epoch rollover or plane retirement. */
+			signal?: AbortSignal | undefined;
+			/** Optional idempotent cleanup hook to release egress byte-budget and joined-work reservations once batches finish sending. */
 			release?: (() => void) | undefined;
 	  }>;
 

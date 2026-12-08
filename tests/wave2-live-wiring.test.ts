@@ -81,6 +81,9 @@ import {
 	AUTHOR_SV_V2_CAPABILITY_PREFIX,
 	AUTHOR_SV_V2_DELTA_PREFIX,
 	AUTHOR_SV_V2_PREFIX,
+	encodeAuthorSequenceVector,
+	encodeAuthorSvDeltaBatch,
+	frameAuthorSvDeltaBatches,
 } from "../packages/node/src/internal/author-sequence-vector.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
 import { createNodeArchiveStorage } from "../packages/storage-node/src/archive.js";
@@ -1234,5 +1237,202 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(second.fromCache).toBe(true);
 		expect(second.page.records[0]!.exactCanonicalPreimageBytes[0]).toBe(originalFirstByte);
 		expect(second.items[0]!.value).toBe(originalFirstByte);
+	});
+
+	it("9 (Codex Pass 7 regressions): SV v2 delta sends enforce acknowledged backpressure, originating-epoch abort + release, and receiver <=8 paced unpacking", async () => {
+		const objectId = "room-w2-codex-pass7-sv-pacing";
+		const anchor = "b".repeat(64);
+		const peerA = "peer-sender-p7";
+		const peerB = "peer-receiver-p7";
+
+		const sentMeta: Array<{ acknowledged?: boolean; abortedDuringSend: boolean }> = [];
+		const epochController = new AbortController();
+		let releaseCount = 0;
+		let firstBatchStarted!: () => void;
+		const firstBatchStartedPromise = new Promise<void>((resolve) => {
+			firstBatchStarted = resolve;
+		});
+
+		let controlId = "";
+		const baseSenderNet = fakeNetwork(peerA, false);
+		const origSenderSubscribe = baseSenderNet.subscribe.bind(baseSenderNet);
+		Reflect.set(baseSenderNet, "getAllPeers", () => [peerB]);
+		Reflect.set(baseSenderNet, "subscribeToPeerDisconnects", () => () => undefined);
+		Reflect.set(baseSenderNet, "subscribe", (topic: string) => {
+			if (controlId.length === 0) controlId = topic;
+			origSenderSubscribe(topic);
+		});
+		const origSenderSend = baseSenderNet.sendMessage.bind(baseSenderNet);
+		Reflect.set(
+			baseSenderNet,
+			"sendMessage",
+			async (
+				peerId: string,
+				msg: Message,
+				options?: { readonly signal?: AbortSignal; readonly acknowledged?: boolean }
+			) => {
+				if (startsWithPrefix(msg.data, AUTHOR_SV_V2_DELTA_PREFIX)) {
+					const entry = { acknowledged: options?.acknowledged, abortedDuringSend: false };
+					sentMeta.push(entry);
+					if (sentMeta.length === 1) {
+						firstBatchStarted();
+						await new Promise<void>((_resolve, reject) => {
+							const sig = options?.signal;
+							if (sig?.aborted) {
+								entry.abortedDuringSend = true;
+								reject(new Error("aborted"));
+								return;
+							}
+							sig?.addEventListener(
+								"abort",
+								() => {
+									entry.abortedDuringSend = true;
+									reject(new Error("aborted"));
+								},
+								{ once: true }
+							);
+						});
+					}
+					return;
+				}
+				await origSenderSend(peerId, msg);
+			}
+		);
+		const senderAdapter = new NodeRoomNetworkAdapter(
+			baseSenderNet as unknown as DRPNetworkNode,
+			new NodeEphemeralAdapter(baseSenderNet as unknown as DRPNetworkNode)
+		);
+		const senderPort = senderAdapter.open(objectId, peerA, async () => undefined, () => undefined);
+		expect(controlId.length).toBeGreaterThan(0);
+		const batches = frameAuthorSvDeltaBatches({
+			epochAnchorDigest: anchor,
+			envelopes: Array.from({ length: 24 }, (_, idx) => new Uint8Array([0x0a, idx + 1, 0x12, 0x01, idx & 0xff])),
+			maxVerticesPerBatch: 8,
+		});
+		expect(batches.length).toBe(3);
+
+		senderPort.setAuthorSequenceVectorSync?.({
+			read: (kind) => ({
+				version: 2,
+				kind,
+				epochAnchorDigest: anchor,
+				highSeqs: [24],
+				gaps: [],
+			}),
+			diff: async () => ({
+				mode: "delta" as const,
+				missingVertices: [],
+				batches,
+				remoteAhead: false,
+				signal: epochController.signal,
+				release: () => {
+					releaseCount++;
+				},
+			}),
+		});
+
+		// Deliver an SV v2 ask from peerB -> triggers delta send loop on senderAdapter.
+		const askWire = encodeAuthorSequenceVector({
+			version: 2,
+			kind: "ask",
+			epochAnchorDigest: anchor,
+			highSeqs: [0],
+			gaps: [],
+		});
+		const routedAsk = senderAdapter.route(
+			Message.create({
+				data: askWire,
+				objectId: controlId,
+				sender: peerB,
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			})
+		);
+		expect(routedAsk).toBe(true);
+		await firstBatchStartedPromise;
+
+		// Simulate originating epoch rollover aborting the plane-owned controller mid-transmission!
+		epochController.abort(new Error("epoch rolled over"));
+		await senderPort.close();
+
+		expect(sentMeta.length).toBe(1);
+		expect(sentMeta[0]!.acknowledged).toBe(true);
+		expect(sentMeta[0]!.abortedDuringSend).toBe(true);
+		expect(releaseCount).toBe(1);
+
+		// Part (b): receiver paces unpacked envelopes through `admitEnvelope` at <= 8 in-flight
+		// (never saturating the live plane's 32-job input pool) in FIFO causal order.
+		let recvControlId = "";
+		const baseRecvNet = fakeNetwork(peerB, false);
+		const origRecvSubscribe = baseRecvNet.subscribe.bind(baseRecvNet);
+		Reflect.set(baseRecvNet, "getAllPeers", () => [peerA]);
+		Reflect.set(baseRecvNet, "subscribeToPeerDisconnects", () => () => undefined);
+		Reflect.set(baseRecvNet, "subscribe", (topic: string) => {
+			if (recvControlId.length === 0) recvControlId = topic;
+			origRecvSubscribe(topic);
+		});
+		const recvAdapter = new NodeRoomNetworkAdapter(
+			baseRecvNet as unknown as DRPNetworkNode,
+			new NodeEphemeralAdapter(baseRecvNet as unknown as DRPNetworkNode)
+		);
+		const recvPort = recvAdapter.open(objectId, peerA, async () => undefined, () => undefined);
+		expect(recvControlId.length).toBeGreaterThan(0);
+		recvPort.setIngressHandler(
+			`v3-ingress-${objectId}`,
+			() => undefined,
+			() => undefined
+		);
+
+		let inflight = 0;
+		let peakInflight = 0;
+		const admittedOrder: number[] = [];
+		const pendingResolvers: Array<() => void> = [];
+		recvPort.setAuthorSequenceVectorSync?.({
+			read: () => undefined,
+			diff: () => ({
+				mode: "fallback-exact" as const,
+				reason: "anchor-mismatch" as const,
+				missingVertices: [],
+				batches: [],
+				remoteAhead: false,
+			}),
+			admitEnvelope: async (msg: Message) => {
+				inflight++;
+				peakInflight = Math.max(peakInflight, inflight);
+				admittedOrder.push(msg.data[1]!);
+				await new Promise<void>((resolve) => {
+					pendingResolvers.push(resolve);
+				});
+				inflight--;
+			},
+		});
+
+		const bigBatch = frameAuthorSvDeltaBatches({
+			epochAnchorDigest: anchor,
+			envelopes: Array.from({ length: 24 }, (_, idx) => new Uint8Array([0x0a, idx + 1, 0x12, 0x01, idx & 0xff])),
+			maxVerticesPerBatch: 24,
+		})[0]!;
+		const routedDelta = recvAdapter.route(
+			Message.create({
+				data: encodeAuthorSvDeltaBatch(bigBatch),
+				objectId: recvControlId,
+				sender: peerA,
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			})
+		);
+		expect(routedDelta).toBe(true);
+
+		// Drain all 24 envelopes step-by-step and verify concurrency never exceeds 8!
+		let steps = 0;
+		while (admittedOrder.length < 24 || pendingResolvers.length > 0) {
+			const next = pendingResolvers.shift();
+			if (next !== undefined) next();
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			if (++steps > 200) break;
+		}
+		await recvPort.close();
+
+		expect(admittedOrder).toEqual(Array.from({ length: 24 }, (_, idx) => idx + 1));
+		expect(peakInflight).toBeLessThanOrEqual(8);
+		expect(peakInflight).toBeGreaterThan(0);
 	});
 });

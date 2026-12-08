@@ -173,6 +173,7 @@ import {
 	v3RetainedSummaryHeld,
 	routeV3Ingress,
 	routeV3RetainedIngress,
+	routeV3RetainedIngressSettled,
 	v3PlaneAuthorSequenceBlocksEnabled,
 	v3PlaneIngressSettled,
 	speculateV3IngressVertex,
@@ -813,6 +814,7 @@ export interface V3RoomTransport {
 			| Readonly<{
 					read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
 					diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+					admitEnvelope?(message: Message): Promise<void>;
 			  }>
 			| undefined
 	): void;
@@ -7066,6 +7068,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							})
 						)
 					: diffV3AuthorSequenceVector(activeHandle, remoteSv),
+			admitEnvelope: async (message) => {
+				if (closed || activeHandle === undefined) return;
+				localOwner?.assertCurrent();
+				const accepted = routeV3RetainedIngressSettled(activeHandle, message);
+				observeCreatorVertex(message);
+				await accepted;
+			},
 		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
