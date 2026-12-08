@@ -159,7 +159,8 @@ function collectFragmentTextAndMarks(
 				out.segments.push({
 					start,
 					end,
-					hasExplicitMarks: node.marks !== undefined,
+					// ProseMirror JSON text nodes omit `marks` when unformatted; treat omitted marks identically to `marks: []`.
+					hasExplicitMarks: true,
 					marks,
 				});
 			}

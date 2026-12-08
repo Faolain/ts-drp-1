@@ -100,12 +100,12 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(byType.get("link")).toEqual({ start: 8, end: 13, markType: "link", attrs: { href: "https://drp.tech" } });
 		expect(byType.get("comment")).toEqual({ start: 8, end: 13, markType: "comment", attrs: { commentId: "c-42" } });
 
-		// Partial removeMark splits bold cleanly into [1, 3) and [5, 7).
+		// Partial removeMark splits bold cleanly into [1, 3) (expand: after) and [5, 7) (expand: both at carved interior boundary).
 		state = applyRichTextOperation(state, buildRemoveMarkOp(state, AUTHOR_B, 0, 3, 5, "bold"));
 		const boldSpans = resolveRichTextMarks(state).filter((m) => m.markType === "bold");
 		expect(boldSpans).toEqual([
 			{ start: 1, end: 3, markType: "bold" },
-			{ start: 5, end: 7, markType: "bold" },
+			{ start: 5, end: 7, markType: "bold", expand: "both" },
 		]);
 
 		// Hard epoch compaction eliminates all active-epoch runs/markOps & tombstones while preserving exact text + marks.

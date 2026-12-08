@@ -47,11 +47,14 @@ import {
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
 const EXPAND_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
 const HEX64 = /^[0-9a-f]{64}$/u;
-// Sized from RICHTEXT_LIMITS.maxInsertLength * 3 UTF-8 bytes + operation envelope overhead so every valid multilingual insert fits.
+// Sized from RICHTEXT_LIMITS for both maximum multilingual inserts AND maximum fragmented range deletions across maxRuns.
 const RETRY_LIMITS = Object.freeze({
-	maxBytes: RICHTEXT_LIMITS.maxInsertLength * 3 + 65_536,
+	maxBytes: Math.max(
+		RICHTEXT_LIMITS.maxInsertLength * 3 + 65_536,
+		RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 32) + 65_536
+	),
 	maxDepth: 10,
-	maxItems: 65_536,
+	maxItems: RICHTEXT_LIMITS.maxRuns * 6 + 65_536,
 });
 
 /** WeakMap of already-captured deep-frozen `RichTextState` objects for O(1) continuation reuse. */
@@ -183,6 +186,7 @@ function captureAnchor(value: unknown): PeritextAnchor {
 
 function captureDeleteTargets(value: unknown): readonly RichTextDeleteTarget[] {
 	const arr = captureDenseArray(value);
+	if (arr.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text deleteTargets limit exceeded");
 	const out: RichTextDeleteTarget[] = new Array(arr.length);
 	for (let i = 0; i < arr.length; i += 1) {
 		const tuple = captureDenseArray(arr[i], 3);
@@ -218,6 +222,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 	);
 	const rawMarks = captureDenseArray(baseRec.marks);
 	const marks: CompactedMarkSpan[] = new Array(rawMarks.length);
+	let totalMarkAttrChars = 0;
 	for (let i = 0; i < rawMarks.length; i += 1) {
 		const mRec = captureRecord(rawMarks[i], ["start", "end", "markType"], ["attrs", "expand"]);
 		const start = captureInt(mRec.start, 0, baseText.length);
@@ -225,6 +230,9 @@ export function captureRichTextState(value: unknown): RichTextState {
 		if (start >= end) throw new TypeError("invalid compacted mark span bounds");
 		const markType = captureMarkType(mRec.markType);
 		const attrs = captureAttrs(markType, mRec.attrs);
+		if (attrs !== undefined) {
+			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
+		}
 		const expand = mRec.expand;
 		if (expand !== undefined && (typeof expand !== "string" || !EXPAND_SET.has(expand))) {
 			throw new TypeError("invalid compacted mark expand policy");
@@ -273,6 +281,9 @@ export function captureRichTextState(value: unknown): RichTextState {
 		}
 		const markType = captureMarkType(moRec.markType);
 		const attrs = captureAttrs(markType, moRec.attrs);
+		if (attrs !== undefined) {
+			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
+		}
 		markOps[i] = Object.freeze({
 			opId: captureOpId(moRec.opId),
 			kind: moRec.kind,
@@ -281,6 +292,9 @@ export function captureRichTextState(value: unknown): RichTextState {
 			end: captureAnchor(moRec.end),
 			...(attrs !== undefined ? { attrs } : {}),
 		});
+	}
+	if (totalMarkAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
+		throw new TypeError("rich-text maxTotalMarkAttrChars exceeded");
 	}
 
 	const captured: RichTextState = Object.freeze({

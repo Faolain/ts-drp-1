@@ -832,5 +832,88 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const sweepMs = performance.now() - tSweep0;
 		expect(resolvedHeavy).toEqual([{ start: 0, end: 2999, markType: "bold" }]);
 		expect(sweepMs).toBeLessThan(100);
+
+		// 17 (Pass-3 P1): Mark attribute byte budget enforced so disjoint CJK links can never exceed snapshot limits.
+		let attrDoc = createRichTextState("x".repeat(200));
+		const longCjkUrl = `https://example.com/${"漢".repeat(1900)}`;
+		for (let k = 0; k < 68; k += 1) {
+			attrDoc = applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, k, k, k + 1, "link", { href: longCjkUrl }));
+		}
+		expect(() =>
+			applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, 69, 69, 70, "link", { href: longCjkUrl }))
+		).toThrow(TypeError);
+		expect(desc.restoreState(desc.canonicalStateBytes(attrDoc))).toEqual(attrDoc);
+
+		// 18 (Pass-3 P1): Removing current link B after superseding link A leaves NO link (never resurrects link A!).
+		let linkDoc = createRichTextState("hello");
+		linkDoc = applyRichTextOperation(linkDoc, buildAddMarkOp(linkDoc, authorA, 0, 0, 5, "link", { href: "https://a.test" }));
+		linkDoc = applyRichTextOperation(linkDoc, buildAddMarkOp(linkDoc, authorA, 1, 0, 5, "link", { href: "https://b.test" }));
+		linkDoc = applyRichTextOperation(linkDoc, buildRemoveMarkOp(linkDoc, authorA, 2, 0, 5, "link", { href: "https://b.test" }));
+		expect(resolveRichTextMarks(linkDoc)).toEqual([]);
+
+		// 19 (Pass-3 P2): Effective carved boundary expansion survives compaction (`bold("abc")`, remove `"b"`, insert `"X"` between `b` and `c` -> `"X"` is bold both before and after compaction!).
+		let carved = createRichTextState("abc");
+		carved = applyRichTextOperation(carved, buildAddMarkOp(carved, authorA, 0, 0, 3, "bold"));
+		carved = applyRichTextOperation(carved, buildRemoveMarkOp(carved, authorA, 1, 1, 2, "bold"));
+		const beforeCompactInsert = applyRichTextOperation(carved, buildInsertOp(carved, authorA, 2, 2, "X"));
+		const afterCompact = compactRichTextEpoch(carved);
+		const afterCompactInsert = applyRichTextOperation(afterCompact, buildInsertOp(afterCompact, authorA, 2, 2, "X"));
+		expect(resolveRichTextMarks(beforeCompactInsert)).toEqual(resolveRichTextMarks(afterCompactInsert));
+		expect(resolveRichTextMarks(afterCompactInsert).some((m) => m.markType === "bold" && m.start === 2 && m.end === 4)).toBe(true);
+
+		// 20 (Pass-3 P2): Local builders align surrogate pairs cleanly (never splitting `😀` into unpaired surrogates!).
+		const emojiDoc = createRichTextState("😀");
+		const emojiIns = buildInsertOp(emojiDoc, authorA, 0, 1, "!");
+		const emojiAfter = applyRichTextOperation(emojiDoc, emojiIns);
+		expect(getRichTextVisibleText(emojiAfter)).toBe("!😀");
+		expect(desc.restoreState(desc.canonicalStateBytes(emojiAfter))).toEqual(emojiAfter);
+
+		// 21 (Pass-3 P2): Fragmented 5,000-run deletion encodes cleanly through projectAcceptedOperations retry ledger!
+		let fragState = createRichTextState();
+		for (let r = 0; r < 5_000; r += 1) {
+			const w = r % 2 === 0 ? authorA : authorB;
+			fragState = applyRichTextOperation(fragState, buildInsertOp(fragState, w, r, r, "a"));
+		}
+		const fragDel = buildDeleteOp(fragState, authorA, 99_999, 0, 5_000);
+		expect(fragDel.targets.length).toBe(5_000);
+		const fragProjected = desc.continueAcceptedOperations({
+			epoch: 0,
+			state: fragState,
+			operations: [
+				{
+					vertexDigest: "7".repeat(64),
+					author: authorA,
+					epoch: 0,
+					operationIndex: 0,
+					operation: fragDel,
+				},
+			],
+			retries: new Map(),
+		});
+		expect(getRichTextVisibleLength(fragProjected)).toBe(0);
+
+		// 22 (Pass-3 P2): Omitted `marks` on ProseMirror JSON text nodes is treated as empty `marks: []` (does NOT inherit bold!).
+		const pmJsonStart = applyRichTextOperation(
+			createRichTextState("bold"),
+			buildAddMarkOp(createRichTextState("bold"), authorA, 0, 0, 4, "bold")
+		);
+		const pmJsonBinding = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: pmJsonStart,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		pmJsonBinding.handleLocalTransaction({
+			steps: [
+				{
+					from: 4,
+					to: 4,
+					slice: { content: { content: [{ isText: true, text: " plain" }] } },
+					toJSON: () => ({ stepType: "replace" }),
+				},
+			],
+		});
+		expect(getRichTextVisibleText(pmJsonBinding.getState())).toBe("bold plain");
+		expect(resolveRichTextMarks(pmJsonBinding.getState())).toEqual([{ start: 0, end: 4, markType: "bold" }]);
 	});
 });

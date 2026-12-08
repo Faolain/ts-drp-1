@@ -391,6 +391,76 @@ export function resolveAnchorToVisibleOffset(state: RichTextState, anchor: Perit
 	return anchor.side === "before" ? beforeRun + offsetInRun : beforeRun + offsetInRun + 1;
 }
 
+/** O(log R) UTF-16 code unit lookup at visible offset `visOffset` (zero full-string allocation!). */
+function getCharCodeAtVisibleOffset(state: RichTextState, visOffset: number): number {
+	if (state.runs.length === 0) {
+		return state.base.text.charCodeAt(visOffset);
+	}
+	const index = getRuntimeIndex(state);
+	const runs = index.effectiveRuns;
+	const prefix = index.prefixVisible;
+	let lo = 0;
+	let hi = runs.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (prefix[mid]! <= visOffset) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visOffset)) {
+		lo += 1;
+	}
+	const run = runs[lo]!;
+	return run.text.charCodeAt(visOffset - prefix[lo]!);
+}
+
+/** O(log R) alignment of a visible UTF-16 offset backward onto a valid Unicode codepoint boundary. */
+function alignVisibleOffset(state: RichTextState, offset: number): number {
+	const visLen = getRichTextVisibleLength(state);
+	let pos = Math.max(0, Math.min(offset, visLen));
+	if (pos > 0 && pos < visLen) {
+		const code = getCharCodeAtVisibleOffset(state, pos);
+		const prev = getCharCodeAtVisibleOffset(state, pos - 1);
+		if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+			pos -= 1;
+		}
+	}
+	return pos;
+}
+
+/** O(log R) alignment of a visible UTF-16 range end forward onto a valid Unicode codepoint boundary. */
+function alignVisibleRangeEnd(state: RichTextState, start: number, rawEnd: number): number {
+	const visLen = getRichTextVisibleLength(state);
+	let end = Math.max(start, Math.min(rawEnd, visLen));
+	if (end > start && end < visLen) {
+		const code = getCharCodeAtVisibleOffset(state, end);
+		const prev = getCharCodeAtVisibleOffset(state, end - 1);
+		if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+			end += 1;
+		}
+	}
+	return end;
+}
+
+function markAttrsCharLength(attrs: RichTextMarkAttrs | undefined): number {
+	if (attrs === undefined) return 0;
+	return (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
+}
+
+/** Total UTF-16 character length of all mark attributes across `base.marks` and `markOps`. */
+export function getTotalMarkAttrChars(state: RichTextState): number {
+	let total = 0;
+	for (let i = 0; i < state.base.marks.length; i += 1) {
+		total += markAttrsCharLength(state.base.marks[i]!.attrs);
+	}
+	for (let i = 0; i < state.markOps.length; i += 1) {
+		total += markAttrsCharLength(state.markOps[i]!.attrs);
+	}
+	return total;
+}
+
 /** Locate the YATA character ID at visible character index `visOffset` (`0 <= visOffset < visibleLength`). */
 export function getItemIdAtVisibleOffset(state: RichTextState, visOffset: number): RichTextItemId | null {
 	const index = getRuntimeIndex(state);
@@ -801,6 +871,8 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 	interface ActiveMarkCell {
 		readonly attrs?: RichTextMarkAttrs;
 		readonly expand: PeritextExpandPolicy;
+		readonly addStart: number;
+		readonly addEnd: number;
 	}
 
 	const opsByType = new Map<RichTextMarkType, ResolvedOp[]>();
@@ -910,12 +982,13 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			if (heap.length === 0) return undefined;
 			const topOp = ops[heap[0]!]!;
 			if (topOp.kind === "addMark") {
-				return { attrs: topOp.attrs, expand: topOp.expand };
+				return { attrs: topOp.attrs, expand: topOp.expand, addStart: topOp.start, addEnd: topOp.end };
 			}
 			if (topOp.attrs === undefined) {
 				return undefined;
 			}
-			// Rare conditional removeMark (attrs specified): inspect beneath topOp and restore popped entries.
+			// Conditional removeMark (attrs specified): resolve ONLY against the single highest-rank preceding addMark
+			// (never resurrecting superseded older addMarks underneath!).
 			const popped: number[] = [];
 			const removedAttrs: RichTextMarkAttrs[] = [];
 			let winner: ActiveMarkCell | undefined;
@@ -933,18 +1006,42 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 				} else {
 					const matchedRemoval =
 						op.attrs !== undefined && removedAttrs.some((ra) => markAttrsEqual(ra, op.attrs));
-					if (!matchedRemoval) {
-						winner = { attrs: op.attrs, expand: op.expand };
-						break;
-					}
+					winner = matchedRemoval
+						? undefined
+						: { attrs: op.attrs, expand: op.expand, addStart: op.start, addEnd: op.end };
+					break;
 				}
 			}
 			for (let p = 0; p < popped.length; p += 1) heapPush(heap, popped[p]!);
 			return winner;
 		};
 
+		const emitMergedSpan = (
+			spanStart: number,
+			spanEnd: number,
+			attrs: RichTextMarkAttrs | undefined,
+			effBefore: boolean,
+			effAfter: boolean
+		): void => {
+			if (spanStart >= spanEnd) return;
+			const effectiveExpand: PeritextExpandPolicy =
+				effBefore && effAfter ? "both" : effAfter ? "after" : effBefore ? "before" : "none";
+			result.push(
+				Object.freeze({
+					start: spanStart,
+					end: spanEnd,
+					markType,
+					...(attrs !== undefined ? { attrs } : {}),
+					...(effectiveExpand !== defaultExpand ? { expand: effectiveExpand } : {}),
+				})
+			);
+		};
+
 		let openStart = -1;
-		let openCell: ActiveMarkCell | undefined;
+		let openAttrs: RichTextMarkAttrs | undefined;
+		let openActive = false;
+		let openEffBefore = false;
+		let openEffAfter = false;
 		let evIdx = 0;
 		while (evIdx < events.length) {
 			const curPos = events[evIdx]!.pos;
@@ -959,46 +1056,38 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			}
 			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
 			if (nextPos <= curPos) {
-				if (openCell !== undefined && openStart < curPos) {
-					result.push(
-						Object.freeze({
-							start: openStart,
-							end: curPos,
-							markType,
-							...(openCell.attrs !== undefined ? { attrs: openCell.attrs } : {}),
-							...(openCell.expand !== defaultExpand ? { expand: openCell.expand } : {}),
-						})
-					);
+				if (openActive && openStart < curPos) {
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
 				}
-				openCell = undefined;
+				openActive = false;
 				openStart = -1;
+				openAttrs = undefined;
 				continue;
 			}
 			const cell = resolveTopCell();
-			const sameAsOpen =
-				openCell !== undefined &&
-				cell !== undefined &&
-				openCell.expand === cell.expand &&
-				markAttrsEqual(openCell.attrs, cell.attrs);
-			if (!sameAsOpen) {
-				if (openCell !== undefined && openStart < curPos) {
-					result.push(
-						Object.freeze({
-							start: openStart,
-							end: curPos,
-							markType,
-							...(openCell.attrs !== undefined ? { attrs: openCell.attrs } : {}),
-							...(openCell.expand !== defaultExpand ? { expand: openCell.expand } : {}),
-						})
-					);
+			if (cell === undefined) {
+				if (openActive && openStart < curPos) {
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
 				}
-				if (cell !== undefined) {
-					openStart = curPos;
-					openCell = cell;
-				} else {
-					openStart = -1;
-					openCell = undefined;
+				openActive = false;
+				openStart = -1;
+				openAttrs = undefined;
+				continue;
+			}
+			const cellEffBefore = curPos > cell.addStart ? true : cell.expand === "before" || cell.expand === "both";
+			const cellEffAfter = nextPos < cell.addEnd ? true : cell.expand === "after" || cell.expand === "both";
+			if (openActive && markAttrsEqual(openAttrs, cell.attrs)) {
+				// Contiguous span with identical mark attrs: extend maximal span and update right-boundary expansion.
+				openEffAfter = cellEffAfter;
+			} else {
+				if (openActive && openStart < curPos) {
+					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter);
 				}
+				openActive = true;
+				openStart = curPos;
+				openAttrs = cell.attrs;
+				openEffBefore = cellEffBefore;
+				openEffAfter = cellEffAfter;
 			}
 		}
 	}
@@ -1217,6 +1306,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 					? state
 					: Object.freeze({ ...state, maxLamport: nextLamport });
 			}
+			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
 			return Object.freeze({
 				version: 1 as const,
 				epoch: state.epoch,
@@ -1241,6 +1331,12 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 			const nextMarkOps = insertMarkOpSorted(state.markOps, markOp);
 			if (nextMarkOps.length > RICHTEXT_LIMITS.maxMarkOps) {
 				throw new TypeError("rich text maxMarkOps exceeded");
+			}
+			if (nextMarkOps !== state.markOps && attrs !== undefined) {
+				const addedChars = markAttrsCharLength(attrs);
+				if (getTotalMarkAttrChars(state) + addedChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
+					throw new TypeError("rich text maxTotalMarkAttrChars exceeded");
+				}
 			}
 			return Object.freeze({
 				version: 1 as const,
@@ -1308,7 +1404,7 @@ export function buildInsertOp(
 	text: string
 ): RichTextInsertOperation {
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
-	const clamped = Math.max(0, Math.min(offset, getRichTextVisibleLength(state)));
+	const clamped = alignVisibleOffset(state, offset);
 	const { originLeft, originRight } = getInsertOriginsAtOffset(state, clamped);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
@@ -1330,9 +1426,8 @@ export function buildDeleteOp(
 	start: number,
 	end: number
 ): RichTextDeleteOperation {
-	const visLen = getRichTextVisibleLength(state);
-	const from = Math.max(0, Math.min(start, visLen));
-	const to = Math.max(from, Math.min(end, visLen));
+	const from = alignVisibleOffset(state, start);
+	const to = alignVisibleRangeEnd(state, from, end);
 	const targets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
@@ -1355,9 +1450,8 @@ export function buildAddMarkOp(
 	attrs?: RichTextMarkAttrs,
 	expand?: PeritextExpandPolicy
 ): RichTextAddMarkOperation {
-	const visLen = getRichTextVisibleLength(state);
-	const from = Math.max(0, Math.min(start, visLen));
-	const to = Math.max(from, Math.min(end, visLen));
+	const from = alignVisibleOffset(state, start);
+	const to = alignVisibleRangeEnd(state, from, end);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
 	const normalizedAttrs = normalizeAttrs(markType, attrs);
@@ -1385,9 +1479,8 @@ export function buildRemoveMarkOp(
 	markType: RichTextMarkType,
 	attrs?: RichTextMarkAttrs
 ): RichTextRemoveMarkOperation {
-	const visLen = getRichTextVisibleLength(state);
-	const from = Math.max(0, Math.min(start, visLen));
-	const to = Math.max(from, Math.min(end, visLen));
+	const from = alignVisibleOffset(state, start);
+	const to = alignVisibleRangeEnd(state, from, end);
 	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
 	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
 	const lamport = state.maxLamport + 1;
@@ -1413,9 +1506,8 @@ export function buildReplaceRangeOp(
 	insertText: string
 ): RichTextReplaceRangeOperation {
 	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
-	const visLen = getRichTextVisibleLength(state);
-	const from = Math.max(0, Math.min(start, visLen));
-	const to = Math.max(from, Math.min(end, visLen));
+	const from = alignVisibleOffset(state, start);
+	const to = alignVisibleRangeEnd(state, from, end);
 	const deleteTargets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	let insertSpec:
