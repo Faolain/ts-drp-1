@@ -2133,47 +2133,123 @@ function rebaseInsertOriginPair(
 	return { originLeft, originRight };
 }
 
-/** Compute the half-open `[minBaseIdx, maxBaseIdx + 1)` span of current-epoch base characters inside visible `[from, to)`. */
-function computeBaseSpanForRange(
-	state: RichTextState,
-	from: number,
-	to: number
-): readonly [number, number] | undefined {
-	if (from >= to || state.base.text.length === 0) return undefined;
-	if (state.runs.length === 0) {
-		const s = Math.max(0, Math.min(from, state.base.text.length));
-		const e = Math.max(s, Math.min(to, state.base.text.length));
-		return s < e ? Object.freeze([s, e] as const) : undefined;
-	}
+interface CoveredTargetSurvival {
+	readonly provided: boolean;
+	readonly minBase: number | null;
+	readonly maxBaseEnd: number | null;
+	readonly firstActive: RichTextItemId | null;
+	readonly lastActive: RichTextItemId | null;
+	readonly hasSurvivor: boolean;
+}
+
+/** Check whether a non-base author has any non-deleted run live in `state.runs`. */
+function hasAnyLiveAuthorRun(state: RichTextState, author: string): boolean {
+	if (author === "") return false;
 	const index = getRuntimeIndex(state);
+	const list = index.byAuthor.get(author);
+	if (list === undefined || list.length === 0) return false;
 	const runs = index.effectiveRuns;
-	const prefix = index.prefixVisible;
-	let lo = 0;
-	let hi = runs.length - 1;
-	while (lo < hi) {
-		const mid = (lo + hi + 1) >>> 1;
-		if (prefix[mid]! <= from) lo = mid;
-		else hi = mid - 1;
+	for (let i = 0; i < list.length; i += 1) {
+		if (!runs[list[i]!]!.deleted) return true;
+	}
+	return false;
+}
+
+/** Compare two live item IDs by their exact YATA sequence order in `state` (< 0 if a precedes b). */
+function compareItemOrderInState(state: RichTextState, a: RichTextItemId, b: RichTextItemId): number {
+	const index = getRuntimeIndex(state);
+	const runA = findRunContainingIndexed(index, a);
+	const runB = findRunContainingIndexed(index, b);
+	if (runA !== runB) return runA - runB;
+	return a[1] - b[1];
+}
+
+/** Inspect `coveredTargets` in O(T log S + T log K) to find surviving base bounds AND surviving rebased active items. */
+function inspectCoveredTargets(
+	targetState: RichTextState,
+	coveredTargets: readonly RichTextDeleteTarget[] | undefined,
+	srcEpoch: number
+): CoveredTargetSurvival {
+	if (coveredTargets === undefined || coveredTargets.length === 0) {
+		return {
+			provided: false,
+			minBase: null,
+			maxBaseEnd: null,
+			firstActive: null,
+			lastActive: null,
+			hasSurvivor: false,
+		};
 	}
 	let minBase = Infinity;
-	let maxBase = -1;
-	for (let i = lo; i < runs.length; i += 1) {
-		const run = runs[i]!;
-		const runVisStart = prefix[i]!;
-		if (runVisStart >= to) break;
-		if (run.deleted) continue;
-		const runVisEnd = runVisStart + run.len;
-		if (runVisEnd <= from) continue;
-		if (run.id[0] === "") {
-			const overlapStart = Math.max(from, runVisStart) - runVisStart;
-			const overlapEnd = Math.min(to, runVisEnd) - runVisStart;
-			const bStart = run.id[1] + overlapStart;
-			const bEnd = run.id[1] + overlapEnd - 1;
+	let maxBaseEnd = -1;
+	let firstActive: RichTextItemId | null = null;
+	let firstActiveRunIdx = Infinity;
+	let firstActiveOffset = Infinity;
+	let lastActive: RichTextItemId | null = null;
+	let lastActiveRunIdx = -1;
+	let lastActiveOffset = -1;
+	let index: RichTextRuntimeIndex | undefined;
+
+	for (let i = 0; i < coveredTargets.length; i += 1) {
+		const [author, startSeq, len] = coveredTargets[i]!;
+		if (len <= 0) continue;
+		const matches = translatePrevItemRange(targetState, author, startSeq, len, srcEpoch);
+		for (let m = 0; m < matches.length; m += 1) {
+			const match = matches[m]!;
+			const bStart = match[1];
+			const bEnd = match[1] + match[2];
 			if (bStart < minBase) minBase = bStart;
-			if (bEnd > maxBase) maxBase = bEnd;
+			if (bEnd > maxBaseEnd) maxBaseEnd = bEnd;
+		}
+		if (author !== "") {
+			const nsAuthor = namespaceDisplacedAuthor(author, srcEpoch);
+			index ??= getRuntimeIndex(targetState);
+			const list = index.byAuthor.get(nsAuthor);
+			if (list !== undefined && list.length > 0) {
+				const endSeq = startSeq + len;
+				const runs = index.effectiveRuns;
+				let lo = 0;
+				let hi = list.length;
+				while (lo < hi) {
+					const mid = (lo + hi) >>> 1;
+					const run = runs[list[mid]!]!;
+					if (run.id[1] + run.len <= startSeq) lo = mid + 1;
+					else hi = mid;
+				}
+				for (let k = lo; k < list.length; k += 1) {
+					const runIdx = list[k]!;
+					const run = runs[runIdx]!;
+					if (run.id[1] >= endSeq) break;
+					if (run.deleted) continue;
+					const ovStart = Math.max(startSeq, run.id[1]);
+					const ovEnd = Math.min(endSeq, run.id[1] + run.len);
+					if (ovStart >= ovEnd) continue;
+					const offFirst = ovStart - run.id[1];
+					const offLast = ovEnd - 1 - run.id[1];
+					if (runIdx < firstActiveRunIdx || (runIdx === firstActiveRunIdx && offFirst < firstActiveOffset)) {
+						firstActiveRunIdx = runIdx;
+						firstActiveOffset = offFirst;
+						firstActive = Object.freeze([nsAuthor, ovStart] as const);
+					}
+					if (runIdx > lastActiveRunIdx || (runIdx === lastActiveRunIdx && offLast > lastActiveOffset)) {
+						lastActiveRunIdx = runIdx;
+						lastActiveOffset = offLast;
+						lastActive = Object.freeze([nsAuthor, ovEnd - 1] as const);
+					}
+				}
+			}
 		}
 	}
-	return minBase <= maxBase ? Object.freeze([minBase, maxBase + 1] as const) : undefined;
+	const resolvedMinBase = minBase <= maxBaseEnd ? minBase : null;
+	const resolvedMaxBaseEnd = minBase <= maxBaseEnd ? maxBaseEnd : null;
+	return {
+		provided: true,
+		minBase: resolvedMinBase,
+		maxBaseEnd: resolvedMaxBaseEnd,
+		firstActive,
+		lastActive,
+		hasSurvivor: resolvedMinBase !== null || firstActive !== null,
+	};
 }
 
 /** Rebase a Peritext mark boundary anchor, tracking survival AND exact mapped base position for non-empty span checks. */
@@ -2184,21 +2260,56 @@ function rebaseMarkBoundaryAnchor(
 	fallbackPos: number,
 	expand: PeritextExpandPolicy,
 	isStart: boolean,
-	fallbackBaseSpan?: readonly [number, number]
+	covered: CoveredTargetSurvival,
+	isRemove: boolean,
+	opAuthor: string
 ): Readonly<{ resolved: boolean; mappedPos: number | null; anchor: PeritextAnchor }> {
-	// Explicit document boundary anchors (`start` / `end`) are ALWAYS preserved!
-	if (rawAnchor.side === "start") {
-		return { resolved: true, mappedPos: 0, anchor: Object.freeze({ side: "start" as const, itemId: null }) };
-	}
-	if (rawAnchor.side === "end") {
+	const baseText = targetState.base.text;
+	const baseLen = baseText.length;
+	if (rawAnchor.side === "start" || rawAnchor.side === "end") {
+		// Document-boundary anchors require positive evidence of surviving target characters (either via `coveredTargets`
+		// or non-retired previous-epoch remap / live author runs) so retired/wiped marks never format unrelated text!
+		if (covered.provided) {
+			if (!covered.hasSurvivor) {
+				return {
+					resolved: false,
+					mappedPos: null,
+					anchor: isStart
+						? safeBaseStartAnchor(fallbackPos, baseLen, expand)
+						: safeBaseEndAnchor(fallbackPos, baseLen, expand),
+				};
+			}
+			if (isRemove && rawAnchor.side === "start" && covered.firstActive === null && covered.minBase !== null && covered.minBase > 0) {
+				const pos = alignOffsetToCodePointBoundary(baseText, covered.minBase);
+				return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+			}
+			if (isRemove && rawAnchor.side === "end" && covered.lastActive === null && covered.maxBaseEnd !== null && covered.maxBaseEnd < baseLen) {
+				const pos = alignRangeEndToCodePointBoundary(baseText, 0, covered.maxBaseEnd);
+				return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+			}
+		} else {
+			const hasPrevRemapEvidence =
+				srcEpoch === targetState.epoch - 1 && (targetState.base.prevBaseRemap?.spans.length ?? 0) > 0;
+			const hasAuthorActiveEvidence = hasAnyLiveAuthorRun(targetState, namespaceDisplacedAuthor(opAuthor, srcEpoch));
+			if (!hasPrevRemapEvidence && !hasAuthorActiveEvidence) {
+				return {
+					resolved: false,
+					mappedPos: null,
+					anchor: isStart
+						? safeBaseStartAnchor(fallbackPos, baseLen, expand)
+						: safeBaseEndAnchor(fallbackPos, baseLen, expand),
+				};
+			}
+		}
+		if (rawAnchor.side === "start") {
+			return { resolved: true, mappedPos: 0, anchor: Object.freeze({ side: "start" as const, itemId: null }) };
+		}
 		return {
 			resolved: true,
-			mappedPos: targetState.base.text.length,
+			mappedPos: baseLen,
 			anchor: Object.freeze({ side: "end" as const, itemId: null }),
 		};
 	}
-	const baseText = targetState.base.text;
-	const baseLen = baseText.length;
 	if (rawAnchor.itemId !== null) {
 		if (rawAnchor.itemId[0] !== "") {
 			const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
@@ -2222,18 +2333,45 @@ function rebaseMarkBoundaryAnchor(
 			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
 			return { resolved: translated.exact, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
 		}
-		// When an active-epoch endpoint was deleted before compaction, recover the surviving base interior via `baseSpan`!
-		if (fallbackBaseSpan !== undefined) {
-			const bsIdx = isStart ? fallbackBaseSpan[0] : fallbackBaseSpan[1] - 1;
-			const bsTrans = translatePrevItemPoint(targetState, "", bsIdx, srcEpoch, isStart ? "right" : "left");
-			if (bsTrans !== null) {
-				const rawPoint = !isStart && bsTrans.exact ? bsTrans.newIdx + 1 : bsTrans.newIdx;
-				if (isStart) {
-					const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);
-					return { resolved: bsTrans.exact, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+		// When an endpoint item (base or non-base) was deleted before compaction, recover the exact surviving interior
+		// from `coveredTargets` (spanning both compacted `prevBaseRemap` items AND live rebased active items)!
+		if (covered.hasSurvivor) {
+			if (isStart) {
+				const baseCandidate = covered.minBase;
+				const activeCandidate = covered.firstActive;
+				const useActive =
+					activeCandidate !== null &&
+					(baseCandidate === null ||
+						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
+				if (useActive && activeCandidate !== null) {
+					return {
+						resolved: true,
+						mappedPos: null,
+						anchor: Object.freeze({ side: "before" as const, itemId: activeCandidate }),
+					};
 				}
-				const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
-				return { resolved: bsTrans.exact, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+				if (baseCandidate !== null) {
+					const pos = alignOffsetToCodePointBoundary(baseText, baseCandidate);
+					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+				}
+			} else {
+				const baseCandidate = covered.maxBaseEnd;
+				const activeCandidate = covered.lastActive;
+				const useActive =
+					activeCandidate !== null &&
+					(baseCandidate === null ||
+						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
+				if (useActive && activeCandidate !== null) {
+					return {
+						resolved: true,
+						mappedPos: null,
+						anchor: Object.freeze({ side: "after" as const, itemId: activeCandidate }),
+					};
+				}
+				if (baseCandidate !== null) {
+					const pos = alignRangeEndToCodePointBoundary(baseText, 0, baseCandidate);
+					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+				}
 			}
 		}
 	}
@@ -2398,12 +2536,12 @@ export function rebaseDisplacedRichTextOp(
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true, op.baseSpan);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false, op.baseSpan);
+			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
+			if (covered.provided && !covered.hasSurvivor) return null;
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true, covered, false, op.opId[1]);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false, covered, false, op.opId[1]);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
-			// If one anchor was unmapped (deleted active item) while the other is only an exterior expansion anchor (`before`/`after` an adjacent char),
-			// no interior marked character is known to have survived — drop the mark rather than formatting unrelated neighbors!
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
@@ -2432,6 +2570,10 @@ export function rebaseDisplacedRichTextOp(
 			) {
 				return null;
 			}
+			const rebasedCovered =
+				op.coveredTargets !== undefined
+					? rebaseDeleteTargets(targetState, op.coveredTargets, srcEpoch, start, end)
+					: undefined;
 			return Object.freeze({
 				action: "addMark" as const,
 				opId: nsOpId,
@@ -2443,13 +2585,16 @@ export function rebaseDisplacedRichTextOp(
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
 				fallbackEnd: end,
+				...(rebasedCovered !== undefined && rebasedCovered.length > 0 ? { coveredTargets: rebasedCovered } : {}),
 			});
 		}
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true, op.baseSpan);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false, op.baseSpan);
+			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
+			if (covered.provided && !covered.hasSurvivor) return null;
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true, covered, true, op.opId[1]);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false, covered, true, op.opId[1]);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
@@ -2480,6 +2625,10 @@ export function rebaseDisplacedRichTextOp(
 			) {
 				return null;
 			}
+			const rebasedCovered =
+				op.coveredTargets !== undefined
+					? rebaseDeleteTargets(targetState, op.coveredTargets, srcEpoch, start, end)
+					: undefined;
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: nsOpId,
@@ -2490,6 +2639,7 @@ export function rebaseDisplacedRichTextOp(
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
 				fallbackEnd: end,
+				...(rebasedCovered !== undefined && rebasedCovered.length > 0 ? { coveredTargets: rebasedCovered } : {}),
 			});
 		}
 		case "replaceRange": {
@@ -2734,7 +2884,7 @@ export function buildAddMarkOp(
 	const to = alignVisibleRangeEnd(state, from, end);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
-	const baseSpan = computeBaseSpanForRange(state, from, to);
+	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
 	const normalizedAttrs = normalizeAttrs(markType, attrs);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
@@ -2748,7 +2898,7 @@ export function buildAddMarkOp(
 		sourceEpoch: state.epoch,
 		fallbackStart: from,
 		fallbackEnd: to,
-		...(baseSpan !== undefined ? { baseSpan } : {}),
+		...(coveredTargets !== undefined && coveredTargets.length > 0 ? { coveredTargets } : {}),
 	});
 }
 
@@ -2773,7 +2923,7 @@ export function buildRemoveMarkOp(
 	const endAnchor: PeritextAnchor =
 		from < to && to === visLen ? Object.freeze({ side: "end" as const, itemId: null }) : anchors.end;
 	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
-	const baseSpan = computeBaseSpanForRange(state, from, to);
+	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
 		action: "removeMark" as const,
@@ -2785,7 +2935,7 @@ export function buildRemoveMarkOp(
 		sourceEpoch: state.epoch,
 		fallbackStart: from,
 		fallbackEnd: to,
-		...(baseSpan !== undefined ? { baseSpan } : {}),
+		...(coveredTargets !== undefined && coveredTargets.length > 0 ? { coveredTargets } : {}),
 	});
 }
 

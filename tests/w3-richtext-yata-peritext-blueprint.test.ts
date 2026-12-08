@@ -2206,5 +2206,50 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(retryCm.applyRemoteState(retryTarget).length).toBeGreaterThan(0);
 		expect(cmAppliedCount).toBe(1);
 		expect(getRichTextVisibleText(retryCm.getState())).toBe("ab");
+
+		// 99 (Pass-28 P1): Stale document-wide removeMark from retired or wiped epoch MUST NOT unformat unrelated replacement text!
+		let docWide0 = createRichTextState("old");
+		docWide0 = applyRichTextOperation(docWide0, buildAddMarkOp(docWide0, authorA, 0, 0, 3, "bold"));
+		// Offline author removes bold from the entire document (`start: "start", end: "end"`).
+		const offlineRemoveAllBold = buildRemoveMarkOp(docWide0, authorB, 0, 0, 3, "bold");
+		// Online replaces "old" with bold "new" and compacts twice (retiring epoch 0!).
+		let onlineDoc = applyRichTextOperation(docWide0, buildDeleteOp(docWide0, authorA, 1, 0, 3));
+		onlineDoc = applyRichTextOperation(onlineDoc, buildInsertOp(onlineDoc, authorA, 2, 0, "new"));
+		onlineDoc = applyRichTextOperation(onlineDoc, buildAddMarkOp(onlineDoc, authorA, 5, 0, 3, "bold"));
+		const onlineEpoch1 = compactRichTextEpoch(onlineDoc);
+		const onlineEpoch2 = compactRichTextEpoch(onlineEpoch1);
+		// Single-epoch wiped doc AND two-epoch retired doc MUST both reject the stale document-wide removeMark!
+		expect(rebaseDisplacedRichTextOp(onlineEpoch1, offlineRemoveAllBold)).toBeNull();
+		expect(rebaseDisplacedRichTextOp(onlineEpoch2, offlineRemoveAllBold)).toBeNull();
+		const afterEpoch2Replay = applyRichTextOperation(onlineEpoch2, offlineRemoveAllBold);
+		expect(getRichTextVisibleText(afterEpoch2Replay)).toBe("new");
+		expect(resolveRichTextMarks(afterEpoch2Replay)).toEqual([{ start: 0, end: 3, markType: "bold" }]);
+		// Even a legacy/hand-crafted document-wide removeMark WITHOUT `coveredTargets` fails closed after epoch retirement!
+		const legacyDocWideRemove = Object.freeze({
+			action: "removeMark" as const,
+			opId: Object.freeze([99, authorB, 9] as const),
+			markType: "bold" as const,
+			start: Object.freeze({ side: "start" as const, itemId: null }),
+			end: Object.freeze({ side: "end" as const, itemId: null }),
+			sourceEpoch: 0,
+			fallbackStart: 0,
+			fallbackEnd: 3,
+		});
+		expect(rebaseDisplacedRichTextOp(onlineEpoch2, legacyDocWideRemove)).toBeNull();
+
+		// 100 (Pass-28 P2): Displaced mark on non-base active characters whose endpoints were deleted preserves surviving interior!
+		let nonBase0 = createRichTextState("");
+		nonBase0 = applyRichTextOperation(nonBase0, buildInsertOp(nonBase0, authorA, 0, 0, "abc"));
+		const offlineCodeAbc = buildAddMarkOp(nonBase0, authorB, 0, 0, 3, "code");
+		// Online deletes `a` and `c` (leaving only non-base interior `b`), wraps with `X` and `Y`, and compacts!
+		let nbOnline = applyRichTextOperation(nonBase0, buildDeleteOp(nonBase0, authorA, 3, 0, 1));
+		nbOnline = applyRichTextOperation(nbOnline, buildDeleteOp(nbOnline, authorA, 4, 1, 2));
+		nbOnline = applyRichTextOperation(nbOnline, buildInsertOp(nbOnline, authorA, 5, 0, "X"));
+		nbOnline = applyRichTextOperation(nbOnline, buildInsertOp(nbOnline, authorA, 6, 2, "Y"));
+		const nbCompacted = compactRichTextEpoch(nbOnline);
+		expect(getRichTextVisibleText(nbCompacted)).toBe("XbY");
+		const nbAfterMark = applyRichTextOperation(nbCompacted, offlineCodeAbc);
+		expect(getRichTextVisibleText(nbAfterMark)).toBe("XbY");
+		expect(resolveRichTextMarks(nbAfterMark)).toEqual([{ start: 1, end: 2, markType: "code" }]);
 	}, 30_000);
 });
