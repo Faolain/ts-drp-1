@@ -82,8 +82,24 @@ export interface CompactedMarkSpan {
 	readonly order?: number;
 }
 
-/** Survivable base character slice mapping `[oldStart, newStart, len]` from epoch `E-1` into compacted epoch `E` (0 tombstones). */
-export type RichTextBaseRemapSpan = readonly [oldStart: number, newStart: number, len: number];
+/**
+ * Zero-width boundary mark preserved ONLY when a shadowed mark (e.g. expanding `old` link beneath a non-expanding `new` link)
+ * remains active for freshly inserted characters at `pos` without covering adjacent visible text.
+ */
+export interface CompactedBoundaryMark {
+	readonly pos: number;
+	readonly markType: RichTextMarkType;
+	readonly attrs?: RichTextMarkAttrs;
+}
+
+/** Surviving visible slice `[authorIdx, oldStart, newStart, len]` referencing `RichTextPrevRemap.authors` (0 tombstones). */
+export type RichTextBaseRemapSpan = readonly [authorIdx: number, oldStart: number, newStart: number, len: number];
+
+/** Compact author-interned run-length map of surviving epoch-(E-1) slices into epoch-E's `base.text` (0 tombstones). */
+export interface RichTextPrevRemap {
+	readonly authors: readonly string[];
+	readonly spans: readonly RichTextBaseRemapSpan[];
+}
 
 /**
  * Hard-epoch compacted canonical snapshot: flat text + normalized marks with strictly 0 tombstones.
@@ -92,8 +108,10 @@ export interface RichTextBaseSnapshot {
 	readonly epoch: number;
 	readonly text: string;
 	readonly marks: readonly CompactedMarkSpan[];
-	/** Compact run-length map from previous epoch's base indices to this epoch's base indices (omitted when identity). */
-	readonly prevBaseRemap?: readonly RichTextBaseRemapSpan[];
+	/** Preserved only when shadowed marks remain active at zero-width insertion boundaries. */
+	readonly boundaryMarks?: readonly CompactedBoundaryMark[];
+	/** Compact run-length map of surviving epoch-(E-1) slices into this epoch's `base.text` (omitted when exact identity). */
+	readonly prevBaseRemap?: RichTextPrevRemap;
 }
 
 /** Complete canonical state of a `v3-richtext.v1` document. */
@@ -191,9 +209,11 @@ export const RICHTEXT_LIMITS = Object.freeze({
 	maxMarkOps: 4_096,
 	maxTotalMarkAttrChars: 131_072,
 	maxAttrLength: 2_048,
-	/** Maximum UTF-8 byte length of an author identifier (covers 64-byte hex pubkeys + `@e<epoch>` namespace). */
+	/** Maximum UTF-8 byte length of a fresh (non-namespaced) author identifier (leaves collision-free headroom for `\u001fe<epoch>`). */
+	maxFreshAuthorBytes: 96,
+	/** Maximum UTF-8 byte length of any author identifier including epoch namespace. */
 	maxAuthorLength: 128,
-	// Strictly exceeds worst-case canonical encoding of maxRuns 1-char runs (327,680 * ~512B) + base + remap + marks (~182 MiB).
+	// Strictly exceeds worst-case canonical encoding of maxRuns 1-char runs (~168 MiB) + prevBaseRemap (~52 MiB) + base + marks (~232 MiB).
 	maxSnapshotBytes: 268_435_456,
 	maxSnapshotDepth: 12,
 	maxSnapshotItems: 8_388_608,

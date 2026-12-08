@@ -649,8 +649,8 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const finalBytes = desc.canonicalStateBytes(doc);
 		expect(doc.epoch).toBe(10);
 		expect(getRichTextTombstoneCount(doc)).toBe(0);
-		// Serialized snapshot is strictly O(visible text + marks + single-epoch prevBaseRemap), zero tombstone bloat across 10 epochs!
-		expect(finalBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) * 2);
+		// Serialized snapshot has 0 tombstones and constant single-epoch author-interned remap (quiescent cut drops remap completely!).
+		expect(finalBytes.byteLength).toBeLessThan(16_384);
 		const quiescentBytes = desc.canonicalStateBytes(desc.compactEpoch(doc));
 		expect(quiescentBytes.byteLength).toBeLessThan(getRichTextVisibleLength(doc) + 512);
 
@@ -1361,5 +1361,86 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const nativeEmitted = nativePmBinding.handleLocalTransaction(nativeTx);
 		expect(nativeEmitted).toHaveLength(1);
 		expect(getRichTextVisibleText(nativePmBinding.getState())).toBe("hi!");
+
+		// 50 (Pass-10 P1): Displaced delete of an active-epoch char already deleted before compaction is a safe no-op (`abc`, never `ac`!),
+		// while deleting a surviving active-epoch char with concurrent prepend (`ZaXbc`) deletes ONLY `X` (`Zabc`)!
+		const dupDelE0 = createRichTextState("abc");
+		const dupWithX = applyRichTextOperation(dupDelE0, buildInsertOp(dupDelE0, authorA, 0, 1, "X"));
+		const r1DelX = buildDeleteOp(dupWithX, authorA, 1, 1, 2);
+		const r2DelX = buildDeleteOp(dupWithX, authorB, 0, 1, 2);
+		const r1Compacted = compactRichTextEpoch(applyRichTextOperation(dupWithX, r1DelX));
+		expect(getRichTextVisibleText(r1Compacted)).toBe("abc");
+		expect(getRichTextVisibleText(applyRichTextOperation(r1Compacted, r2DelX))).toBe("abc");
+
+		const survWithZ = applyRichTextOperation(dupWithX, buildInsertOp(dupWithX, "c".repeat(64), 0, 0, "Z"));
+		const survCompacted = compactRichTextEpoch(survWithZ);
+		expect(getRichTextVisibleText(survCompacted)).toBe("ZaXbc");
+		expect(getRichTextVisibleText(applyRichTextOperation(survCompacted, r2DelX))).toBe("Zabc");
+		expect(desc.restoreState(desc.canonicalStateBytes(survCompacted))).toEqual(survCompacted);
+
+		// 51 (Pass-10 P2): Shadowed expanding mark beneath non-expanding higher-rank mark preserves exact boundary formatting across compaction!
+		let shad = createRichTextState("ab");
+		shad = applyRichTextOperation(shad, buildAddMarkOp(shad, authorA, 0, 0, 2, "link", { href: "https://old.test" }, "after"));
+		shad = applyRichTextOperation(shad, buildAddMarkOp(shad, authorA, 1, 0, 2, "link", { href: "https://new.test" }, "none"));
+		const shadBefore = applyRichTextOperation(shad, buildInsertOp(shad, authorB, 0, 2, "X"));
+		const shadComp1 = compactRichTextEpoch(shad);
+		const shadComp2 = compactRichTextEpoch(shadComp1);
+		const shadAfter1 = applyRichTextOperation(shadComp1, buildInsertOp(shadComp1, authorB, 0, 2, "X"));
+		const shadAfter2 = applyRichTextOperation(shadComp2, buildInsertOp(shadComp2, authorB, 0, 2, "X"));
+		const stripOrder = (spans: readonly { readonly start: number; readonly end: number; readonly markType: string; readonly attrs?: unknown; readonly expand?: string }[]) =>
+			spans.map(({ start, end, markType, attrs, expand }) => ({
+				start,
+				end,
+				markType,
+				...(attrs !== undefined ? { attrs } : {}),
+				...(expand !== undefined ? { expand } : {}),
+			}));
+		expect(stripOrder(resolveRichTextMarks(shadBefore))).toEqual([
+			{ start: 0, end: 2, markType: "link", attrs: { href: "https://new.test" } },
+			{ start: 2, end: 3, markType: "link", attrs: { href: "https://old.test" }, expand: "both" },
+		]);
+		expect(stripOrder(resolveRichTextMarks(shadAfter1))).toEqual(stripOrder(resolveRichTextMarks(shadBefore)));
+		expect(stripOrder(resolveRichTextMarks(shadAfter2))).toEqual(stripOrder(resolveRichTextMarks(shadBefore)));
+		const shadBeforeY = applyRichTextOperation(shadBefore, buildInsertOp(shadBefore, authorB, 1, 2, "Y"));
+		const shadAfter1Y = applyRichTextOperation(shadAfter1, buildInsertOp(shadAfter1, authorB, 1, 2, "Y"));
+		expect(stripOrder(resolveRichTextMarks(shadAfter1Y))).toEqual(stripOrder(resolveRichTextMarks(shadBeforeY)));
+		expect(desc.restoreState(desc.canonicalStateBytes(shadComp1))).toEqual(shadComp1);
+
+		// 52 (Pass-10 P2): Collision-free displaced author IDs (96-byte distinct authors never collide on rebase; >96-byte fresh authors refused)!
+		const longA1 = `${"a".repeat(95)}1`;
+		const longA2 = `${"a".repeat(95)}2`;
+		const colE0 = createRichTextState("z");
+		const colIns1 = buildInsertOp(colE0, longA1, 0, 0, "P");
+		const colIns2 = buildInsertOp(colE0, longA2, 0, 0, "Q");
+		const colE1 = compactRichTextEpoch(colE0);
+		const colOrd1 = applyRichTextOperation(applyRichTextOperation(colE1, colIns1), colIns2);
+		const colOrd2 = applyRichTextOperation(applyRichTextOperation(colE1, colIns2), colIns1);
+		expect(getRichTextVisibleText(colOrd1)).toBe(getRichTextVisibleText(colOrd2));
+		expect(getRichTextVisibleLength(colOrd1)).toBe(3);
+		expect(() => buildInsertOp(colE0, "a".repeat(97), 0, 0, "x")).toThrow(TypeError);
+
+		// 53 (Pass-10 P2): Bulk O(R + T log T) range deletion of 20,000 alternating single-char runs completes in < 200 ms (no quadratic scan)!
+		let bulkFragState = createRichTextState("");
+		const bulkFragRuns = [];
+		for (let i = 0; i < 20_000; i += 1) {
+			bulkFragRuns.push(
+				Object.freeze({
+					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
+					len: 1,
+					text: "x",
+					originLeft: i === 0 ? null : bulkFragRuns[i - 1]!.id,
+					originRight: null,
+					deleted: false,
+				})
+			);
+		}
+		bulkFragState = Object.freeze({ ...bulkFragState, runs: Object.freeze(bulkFragRuns), maxLamport: 20_000 });
+		const bulkDelOp = buildDeleteOp(bulkFragState, "c", 0, 0, 20_000);
+		const bulkStart = performance.now();
+		const bulkAfter = applyRichTextOperation(bulkFragState, bulkDelOp);
+		const bulkMs = performance.now() - bulkStart;
+		expect(getRichTextVisibleLength(bulkAfter)).toBe(0);
+		expect(getRichTextTombstoneCount(bulkAfter)).toBe(20_000);
+		expect(bulkMs).toBeLessThan(200);
 	});
 });

@@ -1,4 +1,5 @@
 import {
+	type CompactedBoundaryMark,
 	type CompactedMarkSpan,
 	PERITEXT_DEFAULT_EXPAND,
 	type PeritextAnchor,
@@ -9,6 +10,7 @@ import {
 	type RichTextAddMarkOperation,
 	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
+	type RichTextPrevRemap,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
 	type RichTextEditOperation,
@@ -83,12 +85,36 @@ export function utf8ByteLength(value: string): number {
 	return bytes;
 }
 
-export function assertValidAuthor(author: string, allowEmpty: boolean): string {
+const DISPLACED_AUTHOR_SEP = "\u001f";
+const DISPLACED_EPOCH_TAG_RE = /^e(?:0|[1-9][0-9]*)$/u;
+
+export function assertValidAuthor(author: string, allowEmpty: boolean, allowNamespaced = true): string {
 	if (typeof author !== "string") throw new TypeError("invalid rich-text author");
 	if (!allowEmpty && author.length === 0) throw new TypeError("rich-text author cannot be empty");
 	assertValidUnicodeString(author, "author", RICHTEXT_LIMITS.maxAuthorLength);
-	if (utf8ByteLength(author) > RICHTEXT_LIMITS.maxAuthorLength) {
+	const totalBytes = utf8ByteLength(author);
+	if (totalBytes > RICHTEXT_LIMITS.maxAuthorLength) {
 		throw new TypeError("rich-text author exceeds max UTF-8 byte length");
+	}
+	const sepIdx = author.indexOf(DISPLACED_AUTHOR_SEP);
+	if (sepIdx < 0) {
+		if (totalBytes > RICHTEXT_LIMITS.maxFreshAuthorBytes) {
+			throw new TypeError("fresh rich-text author exceeds maxFreshAuthorBytes (96 UTF-8 bytes)");
+		}
+		return author;
+	}
+	if (!allowNamespaced) {
+		throw new TypeError("fresh rich-text author cannot contain displaced namespace separator");
+	}
+	const baseAuthor = author.slice(0, sepIdx);
+	const tag = author.slice(sepIdx + 1);
+	if (
+		baseAuthor.length === 0 ||
+		utf8ByteLength(baseAuthor) > RICHTEXT_LIMITS.maxFreshAuthorBytes ||
+		!DISPLACED_EPOCH_TAG_RE.test(tag) ||
+		!Number.isSafeInteger(Number(tag.slice(1)))
+	) {
+		throw new TypeError("invalid displaced rich-text author namespace");
 	}
 	return author;
 }
@@ -512,6 +538,15 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 			if (len > maxAttr) maxAttr = len;
 		}
 	}
+	if (state.base.boundaryMarks !== undefined) {
+		for (let i = 0; i < state.base.boundaryMarks.length; i += 1) {
+			const len = markAttrsCharLength(state.base.boundaryMarks[i]!.attrs);
+			if (len > 0) {
+				storedAttrSum += len;
+				if (len > maxAttr) maxAttr = len;
+			}
+		}
+	}
 	for (let i = 0; i < state.markOps.length; i += 1) {
 		const op = state.markOps[i]!;
 		const len = markAttrsCharLength(op.attrs);
@@ -523,7 +558,7 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 			paramOpCount += 1;
 		}
 	}
-	return storedAttrSum + paramOpCount * maxAttr;
+	return storedAttrSum + paramOpCount * 3 * maxAttr;
 }
 
 /** Total UTF-16 character length of all mark attributes across `base.marks` and `markOps`. */
@@ -836,55 +871,192 @@ function integrateInsertIntoRuns(
 	return true;
 }
 
-/** Tombstone every character covered by `targets` in `runs` (mutates `runs` in-place on working copy). */
+/** Tombstone every character covered by `targets` in `runs` in O(R + T log T) time (mutates `runs` in-place on working copy). */
 function integrateDeleteIntoRuns(runs: YataRun[], targets: readonly RichTextDeleteTarget[]): boolean {
-	let changed = false;
+	if (targets.length === 0 || runs.length === 0) return false;
+	if (targets.length <= 4) {
+		let changed = false;
+		for (let t = 0; t < targets.length; t += 1) {
+			const [author, startSeq, len] = targets[t]!;
+			if (len <= 0) continue;
+			const endSeq = startSeq + len;
+			let i = 0;
+			while (i < runs.length) {
+				const run = runs[i]!;
+				if (run.id[0] !== author) {
+					i += 1;
+					continue;
+				}
+				const runStart = run.id[1];
+				const runEnd = runStart + run.len;
+				if (runEnd <= startSeq || runStart >= endSeq || run.deleted) {
+					i += 1;
+					continue;
+				}
+				if (startSeq > runStart) {
+					splitRunInPlace(runs, i, startSeq - runStart);
+					i += 1;
+					continue;
+				}
+				const current = runs[i]!;
+				if (endSeq < current.id[1] + current.len) {
+					splitRunInPlace(runs, i, endSeq - current.id[1]);
+				}
+				const targetRun = runs[i]!;
+				runs[i] = Object.freeze({
+					id: targetRun.id,
+					len: targetRun.len,
+					text: targetRun.text,
+					originLeft: targetRun.originLeft,
+					originRight: targetRun.originRight,
+					deleted: true,
+				});
+				const survivingIdx = coalesceAround(runs, i);
+				changed = true;
+				i = survivingIdx + 1;
+			}
+		}
+		return changed;
+	}
+
+	// Bulk O(R + T log T) path: group targets by author, merge overlapping/adjacent intervals, then perform one linear pass over `runs`.
+	const rawByAuthor = new Map<string, Array<[number, number]>>();
 	for (let t = 0; t < targets.length; t += 1) {
 		const [author, startSeq, len] = targets[t]!;
 		if (len <= 0) continue;
-		const endSeq = startSeq + len;
-		let i = 0;
-		while (i < runs.length) {
-			const run = runs[i]!;
-			if (run.id[0] !== author) {
-				i += 1;
-				continue;
-			}
-			const runStart = run.id[1];
-			const runEnd = runStart + run.len;
-			if (runEnd <= startSeq || runStart >= endSeq) {
-				i += 1;
-				continue;
-			}
-			if (run.deleted) {
-				i += 1;
-				continue;
-			}
-			// Split left untouched prefix if needed.
-			if (startSeq > runStart) {
-				splitRunInPlace(runs, i, startSeq - runStart);
-				i += 1;
-				continue;
-			}
-			// Split right untouched suffix if needed.
-			const current = runs[i]!;
-			if (endSeq < current.id[1] + current.len) {
-				splitRunInPlace(runs, i, endSeq - current.id[1]);
-			}
-			const targetRun = runs[i]!;
-			runs[i] = Object.freeze({
-				id: targetRun.id,
-				len: targetRun.len,
-				text: targetRun.text,
-				originLeft: targetRun.originLeft,
-				originRight: targetRun.originRight,
-				deleted: true,
-			});
-			// Resume immediately after the surviving (possibly left-merged) run so no subsequent run is skipped!
-			const survivingIdx = coalesceAround(runs, i);
-			changed = true;
-			i = survivingIdx + 1;
+		let list = rawByAuthor.get(author);
+		if (list === undefined) {
+			list = [];
+			rawByAuthor.set(author, list);
 		}
+		list.push([startSeq, startSeq + len]);
+	}
+	if (rawByAuthor.size === 0) return false;
+
+	const mergedByAuthor = new Map<string, readonly (readonly [number, number])[]>();
+	for (const [author, list] of rawByAuthor.entries()) {
+		list.sort((a, b) => a[0] - b[0]);
+		const merged: Array<readonly [number, number]> = [];
+		let curStart = list[0]![0];
+		let curEnd = list[0]![1];
+		for (let k = 1; k < list.length; k += 1) {
+			const [s, e] = list[k]!;
+			if (s <= curEnd) {
+				if (e > curEnd) curEnd = e;
+			} else {
+				merged.push([curStart, curEnd]);
+				curStart = s;
+				curEnd = e;
+			}
+		}
+		merged.push([curStart, curEnd]);
+		mergedByAuthor.set(author, merged);
+	}
+
+	const pushCoalesced = (out: YataRun[], run: YataRun): void => {
+		if (out.length > 0 && canCoalesceRuns(out[out.length - 1]!, run)) {
+			const prev = out[out.length - 1]!;
+			out[out.length - 1] = Object.freeze({
+				id: prev.id,
+				len: prev.len + run.len,
+				text: prev.text + run.text,
+				originLeft: prev.originLeft,
+				originRight: prev.originRight,
+				deleted: prev.deleted,
+			});
+			return;
+		}
+		out.push(run);
+	};
+
+	const nextRuns: YataRun[] = [];
+	let changed = false;
+	for (let i = 0; i < runs.length; i += 1) {
+		const run = runs[i]!;
+		if (run.deleted) {
+			pushCoalesced(nextRuns, run);
+			continue;
+		}
+		const intervals = mergedByAuthor.get(run.id[0]);
+		if (intervals === undefined) {
+			pushCoalesced(nextRuns, run);
+			continue;
+		}
+		const runStart = run.id[1];
+		const runEnd = runStart + run.len;
+		// Binary search for the first interval with `interval[1] > runStart`.
+		let lo = 0;
+		let hi = intervals.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (intervals[mid]![1] <= runStart) lo = mid + 1;
+			else hi = mid;
+		}
+		if (lo >= intervals.length || intervals[lo]![0] >= runEnd) {
+			pushCoalesced(nextRuns, run);
+			continue;
+		}
+		let pos = runStart;
+		let curOriginLeft = run.originLeft;
+		while (lo < intervals.length && intervals[lo]![0] < runEnd && pos < runEnd) {
+			const [ivStart, ivEnd] = intervals[lo]!;
+			if (ivStart > pos) {
+				const liveLen = Math.min(ivStart, runEnd) - pos;
+				const sliceOffset = pos - runStart;
+				pushCoalesced(
+					nextRuns,
+					Object.freeze({
+						id: Object.freeze([run.id[0], pos] as const),
+						len: liveLen,
+						text: run.text.slice(sliceOffset, sliceOffset + liveLen),
+						originLeft: curOriginLeft,
+						originRight: run.originRight,
+						deleted: false,
+					})
+				);
+				pos += liveLen;
+				curOriginLeft = Object.freeze([run.id[0], pos - 1] as const);
+			}
+			const delEnd = Math.min(ivEnd, runEnd);
+			if (delEnd > pos) {
+				const delLen = delEnd - pos;
+				const sliceOffset = pos - runStart;
+				pushCoalesced(
+					nextRuns,
+					Object.freeze({
+						id: Object.freeze([run.id[0], pos] as const),
+						len: delLen,
+						text: run.text.slice(sliceOffset, sliceOffset + delLen),
+						originLeft: curOriginLeft,
+						originRight: run.originRight,
+						deleted: true,
+					})
+				);
+				pos = delEnd;
+				curOriginLeft = Object.freeze([run.id[0], pos - 1] as const);
+				changed = true;
+			}
+			lo += 1;
+		}
+		if (pos < runEnd) {
+			const remLen = runEnd - pos;
+			const sliceOffset = pos - runStart;
+			pushCoalesced(
+				nextRuns,
+				Object.freeze({
+					id: Object.freeze([run.id[0], pos] as const),
+					len: remLen,
+					text: run.text.slice(sliceOffset, sliceOffset + remLen),
+					originLeft: curOriginLeft,
+					originRight: run.originRight,
+					deleted: false,
+				})
+			);
+		}
+	}
+	if (changed) {
+		runs.length = 0;
+		for (let i = 0; i < nextRuns.length; i += 1) runs.push(nextRuns[i]!);
 	}
 	return changed;
 }
@@ -929,12 +1101,34 @@ function inferExpandPolicy(start: PeritextAnchor, end: PeritextAnchor): Peritext
  * Runs in O(M log M) time independent of document text length!
  */
 export function resolveRichTextMarks(state: RichTextState): readonly CompactedMarkSpan[] {
+	return resolveRichTextMarksInternal(state, false).marks;
+}
+
+/**
+ * Resolve all active Peritext marks (compacted `base.marks` + `base.boundaryMarks` + active-epoch `markOps`) into
+ * canonical sorted, merged, non-empty `CompactedMarkSpan[]` strictly within `[0, visibleLength]`.
+ * When `computeBoundaries` is true (during `compactRichTextEpoch`), also computes any zero-width
+ * `CompactedBoundaryMark[]` where shadowed marks remain active for freshly inserted characters.
+ * Runs in O(M log M) time independent of document text length!
+ */
+function resolveRichTextMarksInternal(
+	state: RichTextState,
+	computeBoundaries: boolean
+): Readonly<{
+	marks: readonly CompactedMarkSpan[];
+	boundaryMarks: readonly CompactedBoundaryMark[] | undefined;
+}> {
 	if (state.runs.length === 0 && state.markOps.length === 0) {
-		return state.base.marks;
+		return {
+			marks: state.base.marks,
+			boundaryMarks: computeBoundaries ? state.base.boundaryMarks : undefined,
+		};
 	}
 	const index = getRuntimeIndex(state);
 	const visLen = index.visibleLength;
-	if (visLen === 0) return Object.freeze([]);
+	if (visLen === 0 && !computeBoundaries) {
+		return { marks: Object.freeze([]), boundaryMarks: undefined };
+	}
 
 	interface ResolvedOp {
 		readonly kind: "addMark" | "removeMark";
@@ -954,14 +1148,30 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 	}
 
 	const opsByType = new Map<RichTextMarkType, ResolvedOp[]>();
+	const gapOpsByType = computeBoundaries ? new Map<RichTextMarkType, ResolvedOp[]>() : undefined;
 	const pushOp = (op: ResolvedOp): void => {
-		if (op.start >= op.end) return;
-		let list = opsByType.get(op.markType);
-		if (list === undefined) {
-			list = [];
-			opsByType.set(op.markType, list);
+		if (op.start < op.end) {
+			let list = opsByType.get(op.markType);
+			if (list === undefined) {
+				list = [];
+				opsByType.set(op.markType, list);
+			}
+			list.push(op);
 		}
-		list.push(op);
+		if (gapOpsByType !== undefined) {
+			const expBefore = op.expand === "before" || op.expand === "both";
+			const expAfter = op.expand === "after" || op.expand === "both";
+			const covStart = expBefore ? op.start : op.start + 1;
+			const covEnd = expAfter ? op.end : op.end - 1;
+			if (covStart <= covEnd) {
+				let gList = gapOpsByType.get(op.markType);
+				if (gList === undefined) {
+					gList = [];
+					gapOpsByType.set(op.markType, gList);
+				}
+				gList.push(op);
+			}
+		}
 	};
 
 	// 1. Project compacted base marks in their preserved precedence order (`span.order ?? idx`) before active-epoch markOps.
@@ -988,8 +1198,25 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 				: { side: "after", itemId: ["", clampedEnd - 1] };
 		const s = resolveAnchorToVisibleOffset(state, startAnchor);
 		const e = resolveAnchorToVisibleOffset(state, endAnchor);
-		if (s < e) {
+		if (s <= e) {
 			pushOp({ kind: "addMark", markType: span.markType, start: s, end: e, attrs: span.attrs, expand });
+		}
+	}
+
+	// 1b. Project compacted zero-width boundary marks (preserved when shadowed marks remain active at insertion gaps).
+	if (state.base.boundaryMarks !== undefined) {
+		for (let i = 0; i < state.base.boundaryMarks.length; i += 1) {
+			const bm = state.base.boundaryMarks[i]!;
+			if (bm.pos > baseLen) continue;
+			const startAnchor: PeritextAnchor =
+				bm.pos === 0 ? { side: "start", itemId: null } : { side: "after", itemId: ["", bm.pos - 1] };
+			const endAnchor: PeritextAnchor =
+				bm.pos >= baseLen ? { side: "end", itemId: null } : { side: "before", itemId: ["", bm.pos] };
+			const s = resolveAnchorToVisibleOffset(state, startAnchor);
+			const e = resolveAnchorToVisibleOffset(state, endAnchor);
+			if (s <= e) {
+				pushOp({ kind: "addMark", markType: bm.markType, start: s, end: e, attrs: bm.attrs, expand: "both" });
+			}
 		}
 	}
 
@@ -998,7 +1225,7 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		const op = state.markOps[i]!;
 		const s = resolveAnchorToVisibleOffset(state, op.start);
 		const e = resolveAnchorToVisibleOffset(state, op.end);
-		if (s < e) {
+		if (s <= e) {
 			pushOp({
 				kind: op.kind,
 				markType: op.markType,
@@ -1042,6 +1269,18 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 	};
 
 	const result: CompactedMarkSpan[] = [];
+	const spansByType = computeBoundaries
+		? new Map<
+				RichTextMarkType,
+				readonly Readonly<{
+					start: number;
+					end: number;
+					attrs?: RichTextMarkAttrs;
+					effectiveExpand: PeritextExpandPolicy;
+					rank: number;
+				}>[]
+			>()
+		: undefined;
 	for (const [markType, ops] of opsByType.entries()) {
 		const defaultExpand = PERITEXT_DEFAULT_EXPAND[markType];
 		const m = ops.length;
@@ -1271,6 +1510,132 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 				})
 			);
 		}
+		if (spansByType !== undefined) {
+			spansByType.set(markType, typeSpans);
+		}
+	}
+
+	// Compute shadowed zero-width boundary marks ONLY during hard epoch compaction (O(M log M) sweep per markType).
+	let boundaryMarks: CompactedBoundaryMark[] | undefined;
+	if (gapOpsByType !== undefined && gapOpsByType.size > 0) {
+		const emittedBoundaries: CompactedBoundaryMark[] = [];
+		for (const [markType, gOps] of gapOpsByType.entries()) {
+			const m = gOps.length;
+			const gapEvents: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(m * 2);
+			const candidateSet = new Set<number>();
+			for (let i = 0; i < m; i += 1) {
+				const op = gOps[i]!;
+				const expBefore = op.expand === "before" || op.expand === "both";
+				const expAfter = op.expand === "after" || op.expand === "both";
+				const covStart = expBefore ? op.start : op.start + 1;
+				const covEnd = expAfter ? op.end : op.end - 1;
+				gapEvents[i * 2] = { pos: covStart, opIdx: i, isStart: true };
+				gapEvents[i * 2 + 1] = { pos: covEnd + 1, opIdx: i, isStart: false };
+				candidateSet.add(op.start);
+				candidateSet.add(op.end);
+				candidateSet.add(covStart);
+				candidateSet.add(covEnd);
+			}
+			const visSpans = spansByType?.get(markType) ?? [];
+			const endSpanAt = new Map<number, (typeof visSpans)[number]>();
+			const startSpanAt = new Map<number, (typeof visSpans)[number]>();
+			for (let i = 0; i < visSpans.length; i += 1) {
+				const sp = visSpans[i]!;
+				endSpanAt.set(sp.end, sp);
+				startSpanAt.set(sp.start, sp);
+				candidateSet.add(sp.start);
+				candidateSet.add(sp.end);
+			}
+			gapEvents.sort((a, b) => a.pos - b.pos);
+			const candidates = Array.from(candidateSet).filter((p) => p >= 0 && p <= visLen).sort((a, b) => a - b);
+
+			const gAddHeap: number[] = [];
+			const gUncondRemHeap: number[] = [];
+			const gCondRemByAttr = new Map<string, number[]>();
+			const gEnded = new Uint8Array(m);
+			const gTopLive = (heap: number[]): number => {
+				while (heap.length > 0 && gEnded[heap[0]!] === 1) heapPop(heap);
+				return heap.length > 0 ? heap[0]! : -1;
+			};
+
+			let geIdx = 0;
+			let spScan = 0;
+			for (let c = 0; c < candidates.length; c += 1) {
+				const pos = candidates[c]!;
+				while (geIdx < gapEvents.length && gapEvents[geIdx]!.pos <= pos) {
+					const ev = gapEvents[geIdx]!;
+					if (ev.isStart) {
+						const op = gOps[ev.opIdx]!;
+						if (op.kind === "addMark") {
+							heapPush(gAddHeap, ev.opIdx);
+						} else if (op.attrs === undefined) {
+							heapPush(gUncondRemHeap, ev.opIdx);
+						} else {
+							const k = markAttrsKey(op.attrs);
+							let h = gCondRemByAttr.get(k);
+							if (h === undefined) {
+								h = [];
+								gCondRemByAttr.set(k, h);
+							}
+							heapPush(h, ev.opIdx);
+						}
+					} else {
+						gEnded[ev.opIdx] = 1;
+					}
+					geIdx += 1;
+				}
+				const topAddIdx = gTopLive(gAddHeap);
+				if (topAddIdx < 0) continue;
+				const topUncond = gTopLive(gUncondRemHeap);
+				if (topUncond > topAddIdx) continue;
+				const topAdd = gOps[topAddIdx]!;
+				if (topAdd.attrs !== undefined) {
+					const ch = gCondRemByAttr.get(markAttrsKey(topAdd.attrs));
+					if (ch !== undefined && gTopLive(ch) > topAddIdx) continue;
+				}
+
+				// Determine what compacted visible spans alone produce at insertion gap `pos`.
+				while (spScan < visSpans.length && visSpans[spScan]!.end <= pos) spScan += 1;
+				let spanWinner: (typeof visSpans)[number] | undefined;
+				if (spScan < visSpans.length && visSpans[spScan]!.start < pos && pos < visSpans[spScan]!.end) {
+					spanWinner = visSpans[spScan]!;
+				} else {
+					const leftSp = endSpanAt.get(pos);
+					const rightSp = startSpanAt.get(pos);
+					const leftCovers =
+						leftSp !== undefined && (leftSp.effectiveExpand === "after" || leftSp.effectiveExpand === "both");
+					const rightCovers =
+						rightSp !== undefined && (rightSp.effectiveExpand === "before" || rightSp.effectiveExpand === "both");
+					if (leftCovers && rightCovers) {
+						spanWinner = leftSp!.rank > rightSp!.rank ? leftSp : rightSp;
+					} else if (leftCovers) {
+						spanWinner = leftSp;
+					} else if (rightCovers) {
+						spanWinner = rightSp;
+					}
+				}
+				if (spanWinner === undefined || !markAttrsEqual(spanWinner.attrs, topAdd.attrs)) {
+					emittedBoundaries.push(
+						Object.freeze({
+							pos,
+							markType,
+							...(topAdd.attrs !== undefined ? { attrs: topAdd.attrs } : {}),
+						})
+					);
+				}
+			}
+		}
+		if (emittedBoundaries.length > 0) {
+			emittedBoundaries.sort((a, b) => {
+				if (a.pos !== b.pos) return a.pos - b.pos;
+				if (a.markType < b.markType) return -1;
+				if (a.markType > b.markType) return 1;
+				const ak = markAttrsKey(a.attrs);
+				const bk = markAttrsKey(b.attrs);
+				return ak < bk ? -1 : ak > bk ? 1 : 0;
+			});
+			boundaryMarks = emittedBoundaries;
+		}
 	}
 
 	result.sort((a, b) => {
@@ -1285,41 +1650,60 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 		const be = b.expand ?? "";
 		return ae < be ? -1 : ae > be ? 1 : 0;
 	});
-	return Object.freeze(result);
+	return {
+		marks: Object.freeze(result),
+		boundaryMarks: boundaryMarks !== undefined ? Object.freeze(boundaryMarks) : undefined,
+	};
 }
 
-/** Compute run-length surviving base coordinate remap `[oldStart, newStart, len][]` during hard epoch compaction (0 tombstones). */
-function computePrevBaseRemap(state: RichTextState, newVisibleLen: number): readonly RichTextBaseRemapSpan[] | undefined {
+/** Compute compact author-interned run-length surviving item map during hard epoch compaction (0 tombstones). */
+function computePrevBaseRemap(state: RichTextState, newVisibleLen: number): RichTextPrevRemap | undefined {
 	if (state.runs.length === 0) return undefined;
+	const authorToIdx = new Map<string, number>();
+	const authors: string[] = [];
 	const spans: RichTextBaseRemapSpan[] = [];
 	let visOffset = 0;
 	for (let i = 0; i < state.runs.length; i += 1) {
 		const run = state.runs[i]!;
 		if (run.deleted) continue;
-		if (run.id[0] === "") {
-			const oldStart = run.id[1];
-			const newStart = visOffset;
-			const len = run.len;
-			const prev = spans.length > 0 ? spans[spans.length - 1] : undefined;
-			if (prev !== undefined && prev[0] + prev[2] === oldStart && prev[1] + prev[2] === newStart) {
-				spans[spans.length - 1] = Object.freeze([prev[0], prev[1], prev[2] + len] as const);
-			} else {
-				spans.push(Object.freeze([oldStart, newStart, len] as const));
-			}
+		const author = run.id[0];
+		let authorIdx = authorToIdx.get(author);
+		if (authorIdx === undefined) {
+			authorIdx = authors.length;
+			authors.push(author);
+			authorToIdx.set(author, authorIdx);
+		}
+		const oldStart = run.id[1];
+		const newStart = visOffset;
+		const len = run.len;
+		const prev = spans.length > 0 ? spans[spans.length - 1] : undefined;
+		if (
+			prev !== undefined &&
+			prev[0] === authorIdx &&
+			prev[1] + prev[3] === oldStart &&
+			prev[2] + prev[3] === newStart
+		) {
+			spans[spans.length - 1] = Object.freeze([prev[0], prev[1], prev[2], prev[3] + len] as const);
+		} else {
+			spans.push(Object.freeze([authorIdx, oldStart, newStart, len] as const));
 		}
 		visOffset += run.len;
 	}
-	// Omit remap when it is the exact identity map over the entire base text!
+	// Omit remap when it is the exact identity map over the entire base text (zero surviving non-base runs).
 	if (
 		spans.length === 1 &&
-		spans[0]![0] === 0 &&
+		authors[spans[0]![0]] === "" &&
 		spans[0]![1] === 0 &&
-		spans[0]![2] === state.base.text.length &&
-		spans[0]![2] === newVisibleLen
+		spans[0]![2] === 0 &&
+		spans[0]![3] === state.base.text.length &&
+		spans[0]![3] === newVisibleLen
 	) {
 		return undefined;
 	}
-	return Object.freeze(spans);
+	return Object.freeze({
+		authors: Object.freeze(authors),
+		spans: Object.freeze(spans),
+	});
 }
 
 /**
@@ -1332,10 +1716,15 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	if (visibleText.length > RICHTEXT_LIMITS.maxTotalRunChars) {
 		throw new TypeError("rich text maxTotalRunChars exceeded on epoch compaction");
 	}
-	const compactedMarks = resolveRichTextMarks(state);
+	const { marks: compactedMarks, boundaryMarks } = resolveRichTextMarksInternal(state, true);
 	let compactedAttrChars = 0;
 	for (let i = 0; i < compactedMarks.length; i += 1) {
 		compactedAttrChars += markAttrsCharLength(compactedMarks[i]!.attrs);
+	}
+	if (boundaryMarks !== undefined) {
+		for (let i = 0; i < boundaryMarks.length; i += 1) {
+			compactedAttrChars += markAttrsCharLength(boundaryMarks[i]!.attrs);
+		}
 	}
 	if (compactedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
 		throw new TypeError("rich text maxTotalMarkAttrChars exceeded on epoch compaction");
@@ -1346,6 +1735,7 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 		epoch: nextEpoch,
 		text: visibleText,
 		marks: compactedMarks,
+		...(boundaryMarks !== undefined ? { boundaryMarks } : {}),
 		...(prevBaseRemap !== undefined ? { prevBaseRemap } : {}),
 	});
 	return Object.freeze({
@@ -1358,27 +1748,15 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	});
 }
 
-/** Deterministically namespace a non-base author from an earlier epoch so rebased item IDs can NEVER collide with new-epoch item IDs. */
+/**
+ * Bijectively namespace a non-base author from an earlier epoch (`<baseAuthor>\u001fe<sourceEpoch>`).
+ * Because fresh authors are capped at `maxFreshAuthorBytes` (96 B) with no `\u001f`, this mapping is
+ * strictly collision-free and never truncates any valid author identifier.
+ */
 function namespaceDisplacedAuthor(author: string, sourceEpoch: number): string {
 	if (author.length === 0) return "";
-	const tag = `@e${sourceEpoch}`;
-	if (author.endsWith(tag) && utf8ByteLength(author) <= RICHTEXT_LIMITS.maxAuthorLength) return author;
-	const maxPrefixBytes = RICHTEXT_LIMITS.maxAuthorLength - tag.length;
-	if (maxPrefixBytes <= 0) return tag.slice(0, RICHTEXT_LIMITS.maxAuthorLength);
-	if (utf8ByteLength(author) <= maxPrefixBytes) {
-		return `${author}${tag}`;
-	}
-	let prefixEnd = 0;
-	let usedBytes = 0;
-	while (prefixEnd < author.length) {
-		const code = author.charCodeAt(prefixEnd);
-		const isSurrogatePair = code >= 0xd800 && code <= 0xdbff && prefixEnd + 1 < author.length;
-		const charBytes = code < 0x80 ? 1 : code < 0x800 ? 2 : isSurrogatePair ? 4 : 3;
-		if (usedBytes + charBytes > maxPrefixBytes) break;
-		usedBytes += charBytes;
-		prefixEnd += isSurrogatePair ? 2 : 1;
-	}
-	return `${author.slice(0, prefixEnd)}${tag}`;
+	if (author.includes(DISPLACED_AUTHOR_SEP)) return author;
+	return `${author}${DISPLACED_AUTHOR_SEP}e${sourceEpoch}`;
 }
 
 function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number): RichTextItemId | null {
@@ -1390,20 +1768,37 @@ function namespaceDisplacedOpId(opId: RichTextOpId, sourceEpoch: number): RichTe
 	return Object.freeze([opId[0], namespaceDisplacedAuthor(opId[1], sourceEpoch), opId[2]] as const);
 }
 
-/** Translate an old epoch-(E-1) base coordinate `oldIdx` through `prevBaseRemap` into epoch-E's compacted base offset (returns exact surviving index or nearest gap position). */
-function translatePrevBasePoint(
+/** Translate an epoch-(E-1) item coordinate `[author, oldIdx]` through `prevBaseRemap` into epoch-E's compacted base offset. */
+function translatePrevItemPoint(
 	targetState: RichTextState,
+	author: string,
 	oldIdx: number,
 	srcEpoch: number
-): Readonly<{ exact: boolean; newIdx: number }> {
+): Readonly<{ exact: boolean; newIdx: number }> | null {
 	const baseLen = targetState.base.text.length;
 	const remap = targetState.base.prevBaseRemap;
-	if (remap === undefined || srcEpoch !== targetState.epoch - 1) {
-		return { exact: oldIdx >= 0 && oldIdx < baseLen, newIdx: Math.max(0, Math.min(oldIdx, baseLen)) };
+	if (srcEpoch !== targetState.epoch - 1) {
+		if (author === "") {
+			return { exact: oldIdx >= 0 && oldIdx < baseLen, newIdx: Math.max(0, Math.min(oldIdx, baseLen)) };
+		}
+		return null;
+	}
+	if (remap === undefined) {
+		// Exact base identity map: only `author === ""` survived at identical indices; zero non-base items survived.
+		if (author === "") {
+			return { exact: oldIdx >= 0 && oldIdx < baseLen, newIdx: Math.max(0, Math.min(oldIdx, baseLen)) };
+		}
+		return null;
+	}
+	const targetAuthorIdx = remap.authors.indexOf(author);
+	if (targetAuthorIdx < 0) {
+		return author === "" ? { exact: false, newIdx: 0 } : null;
 	}
 	let nearest = 0;
-	for (let i = 0; i < remap.length; i += 1) {
-		const [oldStart, newStart, len] = remap[i]!;
+	const spans = remap.spans;
+	for (let i = 0; i < spans.length; i += 1) {
+		const [rAuthorIdx, oldStart, newStart, len] = spans[i]!;
+		if (rAuthorIdx !== targetAuthorIdx) continue;
 		if (oldIdx < oldStart) {
 			return { exact: false, newIdx: newStart };
 		}
@@ -1415,30 +1810,43 @@ function translatePrevBasePoint(
 	return { exact: false, newIdx: Math.min(nearest, baseLen) };
 }
 
-/** Translate an old epoch-(E-1) base slice `[oldStart, oldStart + len)` through `prevBaseRemap` into surviving compacted base targets. */
-function translatePrevBaseRange(
+/** Translate an epoch-(E-1) item slice `[author, oldStart, len]` through `prevBaseRemap` into exact surviving compacted base targets. */
+function translatePrevItemRange(
 	targetState: RichTextState,
+	author: string,
 	oldStart: number,
 	len: number,
 	srcEpoch: number
-): readonly RichTextDeleteTarget[] {
+): readonly RichTextDeleteTarget[] | null {
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (baseLen === 0 || len <= 0) return Object.freeze([]);
 	const remap = targetState.base.prevBaseRemap;
-	if (remap === undefined || srcEpoch !== targetState.epoch - 1) {
+	if (srcEpoch !== targetState.epoch - 1) {
+		if (author !== "") return null;
 		if (oldStart >= baseLen) return Object.freeze([]);
 		const start = alignOffsetToCodePointBoundary(baseText, oldStart);
 		const end = alignRangeEndToCodePointBoundary(baseText, start, oldStart + len);
 		return start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
 	}
+	if (remap === undefined) {
+		// Exact identity map over old base only: any non-base item from epoch E-1 was already deleted before compaction!
+		if (author !== "") return Object.freeze([]);
+		if (oldStart >= baseLen) return Object.freeze([]);
+		const start = alignOffsetToCodePointBoundary(baseText, oldStart);
+		const end = alignRangeEndToCodePointBoundary(baseText, start, oldStart + len);
+		return start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
+	}
+	const targetAuthorIdx = remap.authors.indexOf(author);
+	if (targetAuthorIdx < 0) return Object.freeze([]);
 	const oldEnd = oldStart + len;
 	const out: RichTextDeleteTarget[] = [];
-	for (let i = 0; i < remap.length; i += 1) {
-		const [rOldStart, rNewStart, rLen] = remap[i]!;
+	const spans = remap.spans;
+	for (let i = 0; i < spans.length; i += 1) {
+		const [rAuthorIdx, rOldStart, rNewStart, rLen] = spans[i]!;
+		if (rAuthorIdx !== targetAuthorIdx) continue;
 		const rOldEnd = rOldStart + rLen;
-		if (rOldEnd <= oldStart) continue;
-		if (rOldStart >= oldEnd) break;
+		if (rOldEnd <= oldStart || rOldStart >= oldEnd) continue;
 		const overlapStart = Math.max(oldStart, rOldStart);
 		const overlapEnd = Math.min(oldEnd, rOldEnd);
 		const rawNewStart = rNewStart + (overlapStart - rOldStart);
@@ -1452,7 +1860,7 @@ function translatePrevBaseRange(
 	return Object.freeze(out);
 }
 
-/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving document boundaries, live active refs, AND remapped base coordinates! */
+/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving document boundaries, live active refs, AND remapped item coordinates! */
 function rebaseInsertOrigin(
 	targetState: RichTextState,
 	rawOrigin: RichTextItemId | null,
@@ -1464,9 +1872,13 @@ function rebaseInsertOrigin(
 	if (rawOrigin === null) return null;
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
-	if (rawOrigin[0] === "") {
+	if (rawOrigin[0] !== "") {
+		const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
+		if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
+	}
+	const translated = translatePrevItemPoint(targetState, rawOrigin[0], rawOrigin[1], srcEpoch);
+	if (translated !== null) {
 		if (baseLen === 0) return null;
-		const translated = translatePrevBasePoint(targetState, rawOrigin[1], srcEpoch);
 		if (side === "left") {
 			const rawPoint = translated.exact ? translated.newIdx + 1 : translated.newIdx;
 			const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawPoint, baseLen));
@@ -1475,13 +1887,11 @@ function rebaseInsertOrigin(
 		const alignedPoint = alignOffsetToCodePointBoundary(baseText, translated.newIdx);
 		return alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null;
 	}
-	const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
-	if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
 	if (fallbackBaseIdx === null || baseLen === 0) return null;
 	return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
 }
 
-/** Rebase a Peritext mark boundary anchor, preserving document boundaries, live active refs, AND remapped base coordinates! */
+/** Rebase a Peritext mark boundary anchor, preserving document boundaries, live active refs, AND remapped item coordinates! */
 function rebaseMarkBoundaryAnchor(
 	targetState: RichTextState,
 	rawAnchor: PeritextAnchor,
@@ -1496,8 +1906,14 @@ function rebaseMarkBoundaryAnchor(
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (rawAnchor.itemId !== null) {
-		if (rawAnchor.itemId[0] === "") {
-			const translated = translatePrevBasePoint(targetState, rawAnchor.itemId[1], srcEpoch);
+		if (rawAnchor.itemId[0] !== "") {
+			const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
+			if (hasLiveActiveItem(targetState, nsItem)) {
+				return Object.freeze({ side: rawAnchor.side, itemId: nsItem });
+			}
+		}
+		const translated = translatePrevItemPoint(targetState, rawAnchor.itemId[0], rawAnchor.itemId[1], srcEpoch);
+		if (translated !== null) {
 			const rawPoint = translated.exact && rawAnchor.side === "after" ? translated.newIdx + 1 : translated.newIdx;
 			if (isStart) {
 				const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);
@@ -1505,10 +1921,6 @@ function rebaseMarkBoundaryAnchor(
 			}
 			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
 			return safeBaseEndAnchor(pos, baseLen, expand);
-		}
-		const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
-		if (hasLiveActiveItem(targetState, nsItem)) {
-			return Object.freeze({ side: rawAnchor.side, itemId: nsItem });
 		}
 	}
 	return isStart
@@ -1537,7 +1949,7 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	return false;
 }
 
-/** Rebase delete target list preserving live rebased active targets, remapped base targets, and non-overlapping compacted active slices. */
+/** Rebase delete target list preserving live rebased active targets, exact surviving `prevBaseRemap` targets (never deleting already-deleted items!), and multi-epoch fallbacks. */
 function rebaseDeleteTargets(
 	targetState: RichTextState,
 	rawTargets: readonly RichTextDeleteTarget[],
@@ -1550,19 +1962,29 @@ function rebaseDeleteTargets(
 	const translatedPerIdx: Array<readonly RichTextDeleteTarget[] | null> = new Array(rawTargets.length);
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
-		translatedPerIdx[i] =
-			author === "" ? translatePrevBaseRange(targetState, startSeq, len, sourceEpoch) : null;
+		if (author !== "") {
+			const nsTarget: RichTextDeleteTarget = Object.freeze([
+				namespaceDisplacedAuthor(author, sourceEpoch),
+				startSeq,
+				len,
+			] as const);
+			if (hasLiveActiveTarget(targetState, nsTarget)) {
+				translatedPerIdx[i] = Object.freeze([nsTarget]);
+				continue;
+			}
+		}
+		translatedPerIdx[i] = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
 	}
 	const nextMappedBaseStart = new Int32Array(rawTargets.length);
 	let nextBaseStart = baseLen;
 	for (let i = rawTargets.length - 1; i >= 0; i -= 1) {
 		nextMappedBaseStart[i] = nextBaseStart;
 		const mapped = translatedPerIdx[i];
-		if (mapped !== null && mapped.length > 0) {
-			nextBaseStart = mapped[0]![1];
+		if (mapped !== null && mapped.length > 0 && mapped[0]![0] === "") {
+			nextBaseStart = Math.min(nextBaseStart, mapped[0]![1]);
 		} else if (rawTargets[i]![0] === "") {
-			const pt = translatePrevBasePoint(targetState, rawTargets[i]![1], sourceEpoch);
-			nextBaseStart = Math.min(nextBaseStart, pt.newIdx);
+			const pt = translatePrevItemPoint(targetState, "", rawTargets[i]![1], sourceEpoch);
+			if (pt !== null) nextBaseStart = Math.min(nextBaseStart, pt.newIdx);
 		}
 	}
 
@@ -1571,28 +1993,22 @@ function rebaseDeleteTargets(
 	let cursor = alignOffsetToCodePointBoundary(baseText, fallbackStart);
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
-		if (author === "") {
-			const translatedTargets = translatedPerIdx[i]!;
-			for (let t = 0; t < translatedTargets.length; t += 1) {
-				const slice = translatedTargets[t]!;
+		const mapped = translatedPerIdx[i];
+		if (mapped !== null) {
+			for (let t = 0; t < mapped.length; t += 1) {
+				const slice = mapped[t]!;
 				preserved.push(slice);
-				cursor = Math.max(cursor, slice[1] + slice[2]);
+				if (slice[0] === "") {
+					cursor = Math.max(cursor, slice[1] + slice[2]);
+				}
 			}
-			if (translatedTargets.length === 0) {
-				const pt = translatePrevBasePoint(targetState, startSeq + len, sourceEpoch);
-				cursor = Math.max(cursor, pt.newIdx);
+			if (mapped.length === 0 && author === "") {
+				const pt = translatePrevItemPoint(targetState, "", startSeq + len, sourceEpoch);
+				if (pt !== null) cursor = Math.max(cursor, pt.newIdx);
 			}
 			continue;
 		}
-		const nsTarget: RichTextDeleteTarget = Object.freeze([
-			namespaceDisplacedAuthor(author, sourceEpoch),
-			startSeq,
-			len,
-		] as const);
-		if (hasLiveActiveTarget(targetState, nsTarget)) {
-			preserved.push(nsTarget);
-			continue;
-		}
+		// Only reachable for multi-epoch-old non-base targets (`sourceEpoch < targetState.epoch - 1`).
 		if (baseLen === 0 || len <= 0) continue;
 		const maxEnd = Math.min(baseLen, nextMappedBaseStart[i]!);
 		const start = alignOffsetToCodePointBoundary(baseText, Math.min(cursor, maxEnd));
@@ -1924,6 +2340,7 @@ export function buildInsertOp(
 	offset: number,
 	text: string
 ): RichTextInsertOperation {
+	assertValidAuthor(author, false, false);
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
 	const clamped = alignVisibleOffset(state, offset);
 	const { originLeft, originRight } = getInsertOriginsAtOffset(state, clamped);
@@ -1947,6 +2364,7 @@ export function buildDeleteOp(
 	start: number,
 	end: number
 ): RichTextDeleteOperation {
+	assertValidAuthor(author, false, false);
 	const from = alignVisibleOffset(state, start);
 	const to = alignVisibleRangeEnd(state, from, end);
 	const targets = getDeleteTargetsForRange(state, from, to);
@@ -1971,6 +2389,7 @@ export function buildAddMarkOp(
 	attrs?: RichTextMarkAttrs,
 	expand?: PeritextExpandPolicy
 ): RichTextAddMarkOperation {
+	assertValidAuthor(author, false, false);
 	const from = alignVisibleOffset(state, start);
 	const to = alignVisibleRangeEnd(state, from, end);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
@@ -2000,6 +2419,7 @@ export function buildRemoveMarkOp(
 	markType: RichTextMarkType,
 	attrs?: RichTextMarkAttrs
 ): RichTextRemoveMarkOperation {
+	assertValidAuthor(author, false, false);
 	const visLen = getRichTextVisibleLength(state);
 	const from = alignVisibleOffset(state, start);
 	const to = alignVisibleRangeEnd(state, from, end);
@@ -2033,6 +2453,7 @@ export function buildReplaceRangeOp(
 	end: number,
 	insertText: string
 ): RichTextReplaceRangeOperation {
+	assertValidAuthor(author, false, false);
 	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
 	const from = alignVisibleOffset(state, start);
 	const to = alignVisibleRangeEnd(state, from, end);

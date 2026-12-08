@@ -1,6 +1,7 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 
 import {
+	type CompactedBoundaryMark,
 	type CompactedMarkSpan,
 	type PeritextAnchor,
 	type PeritextExpandPolicy,
@@ -14,6 +15,7 @@ import {
 	type RichTextAddMarkOperation,
 	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
+	type RichTextPrevRemap,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
 	type RichTextEditOperation,
@@ -213,7 +215,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const epoch = captureInt(rec.epoch, 0);
 	const maxLamport = captureInt(rec.maxLamport, 0);
 
-	const baseRec = captureRecord(rec.base, ["epoch", "text", "marks"], ["prevBaseRemap"]);
+	const baseRec = captureRecord(rec.base, ["epoch", "text", "marks"], ["boundaryMarks", "prevBaseRemap"]);
 	const baseEpoch = captureInt(baseRec.epoch, 0);
 	if (baseEpoch !== epoch) throw new TypeError("rich-text base epoch mismatch");
 	const baseText = assertValidUnicodeString(
@@ -221,25 +223,36 @@ export function captureRichTextState(value: unknown): RichTextState {
 		"base text",
 		RICHTEXT_LIMITS.maxTotalRunChars
 	);
-	let prevBaseRemap: readonly RichTextBaseRemapSpan[] | undefined;
+	let prevBaseRemap: RichTextPrevRemap | undefined;
 	if (baseRec.prevBaseRemap !== undefined) {
 		if (baseEpoch === 0) throw new TypeError("rich-text prevBaseRemap invalid at epoch 0");
-		const rawRemap = captureDenseArray(baseRec.prevBaseRemap);
-		if (rawRemap.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text prevBaseRemap limit exceeded");
-		const parsedRemap: RichTextBaseRemapSpan[] = new Array(rawRemap.length);
-		let prevOldEnd = 0;
-		let prevNewEnd = 0;
-		for (let i = 0; i < rawRemap.length; i += 1) {
-			const tuple = captureDenseArray(rawRemap[i], 3);
-			const oldStart = captureInt(tuple[0], prevOldEnd, RICHTEXT_LIMITS.maxTotalRunChars);
-			const newStart = captureInt(tuple[1], prevNewEnd, baseText.length);
-			const maxLen = Math.min(RICHTEXT_LIMITS.maxTotalRunChars - oldStart, baseText.length - newStart);
-			const len = captureInt(tuple[2], 1, maxLen);
-			prevOldEnd = oldStart + len;
-			prevNewEnd = newStart + len;
-			parsedRemap[i] = Object.freeze([oldStart, newStart, len] as const);
+		const remapRec = captureRecord(baseRec.prevBaseRemap, ["authors", "spans"]);
+		const rawAuthors = captureDenseArray(remapRec.authors);
+		if (rawAuthors.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text prevBaseRemap authors limit exceeded");
+		const authors: string[] = new Array(rawAuthors.length);
+		for (let i = 0; i < rawAuthors.length; i += 1) {
+			const a = rawAuthors[i];
+			if (typeof a !== "string") throw new TypeError("invalid rich-text prevBaseRemap author");
+			assertValidAuthor(a, true);
+			authors[i] = a;
 		}
-		prevBaseRemap = Object.freeze(parsedRemap);
+		const rawSpans = captureDenseArray(remapRec.spans);
+		if (rawSpans.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text prevBaseRemap spans limit exceeded");
+		const parsedSpans: RichTextBaseRemapSpan[] = new Array(rawSpans.length);
+		let prevNewEnd = 0;
+		for (let i = 0; i < rawSpans.length; i += 1) {
+			const tuple = captureDenseArray(rawSpans[i], 4);
+			const authorIdx = captureInt(tuple[0], 0, authors.length - 1);
+			const oldStart = captureInt(tuple[1], 0);
+			const newStart = captureInt(tuple[2], prevNewEnd, baseText.length);
+			const len = captureInt(tuple[3], 1, baseText.length - newStart);
+			prevNewEnd = newStart + len;
+			parsedSpans[i] = Object.freeze([authorIdx, oldStart, newStart, len] as const);
+		}
+		prevBaseRemap = Object.freeze({
+			authors: Object.freeze(authors),
+			spans: Object.freeze(parsedSpans),
+		});
 	}
 	const rawMarks = captureDenseArray(baseRec.marks);
 	const marks: CompactedMarkSpan[] = new Array(rawMarks.length);
@@ -268,10 +281,32 @@ export function captureRichTextState(value: unknown): RichTextState {
 			...(order !== undefined ? { order } : {}),
 		});
 	}
+	let boundaryMarks: readonly CompactedBoundaryMark[] | undefined;
+	if (baseRec.boundaryMarks !== undefined) {
+		const rawBm = captureDenseArray(baseRec.boundaryMarks);
+		if (rawBm.length > RICHTEXT_LIMITS.maxMarkOps * 2) throw new TypeError("rich-text boundaryMarks limit exceeded");
+		const parsedBm: CompactedBoundaryMark[] = new Array(rawBm.length);
+		for (let i = 0; i < rawBm.length; i += 1) {
+			const bRec = captureRecord(rawBm[i], ["pos", "markType"], ["attrs"]);
+			const pos = captureInt(bRec.pos, 0, baseText.length);
+			const markType = captureMarkType(bRec.markType);
+			const attrs = captureAttrs(markType, bRec.attrs);
+			if (attrs !== undefined) {
+				totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
+			}
+			parsedBm[i] = Object.freeze({
+				pos,
+				markType,
+				...(attrs !== undefined ? { attrs } : {}),
+			});
+		}
+		boundaryMarks = Object.freeze(parsedBm);
+	}
 	const base: RichTextBaseSnapshot = Object.freeze({
 		epoch: baseEpoch,
 		text: baseText,
 		marks: Object.freeze(marks),
+		...(boundaryMarks !== undefined ? { boundaryMarks } : {}),
 		...(prevBaseRemap !== undefined ? { prevBaseRemap } : {}),
 	});
 
