@@ -449,6 +449,26 @@ function markAttrsCharLength(attrs: RichTextMarkAttrs | undefined): number {
 	return (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 }
 
+/** Derive a safe starting per-author sequence strictly above all active-epoch runs and markOps by `author`. */
+export function deriveNextAuthorSeq(state: RichTextState, author: string): number {
+	let next = 0;
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (run.id[0] === author) {
+			const end = run.id[1] + run.len;
+			if (end > next) next = end;
+		}
+	}
+	for (let i = 0; i < state.markOps.length; i += 1) {
+		const op = state.markOps[i]!;
+		if (op.opId[1] === author) {
+			const end = op.opId[2] + 1;
+			if (end > next) next = end;
+		}
+	}
+	return next;
+}
+
 /** Total UTF-16 character length of all mark attributes across `base.marks` and `markOps`. */
 export function getTotalMarkAttrChars(state: RichTextState): number {
 	let total = 0;
@@ -1076,8 +1096,9 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
 			}
 			const cellEffBefore = curPos > cell.addStart ? true : cell.expand === "before" || cell.expand === "both";
 			const cellEffAfter = nextPos < cell.addEnd ? true : cell.expand === "after" || cell.expand === "both";
-			if (openActive && markAttrsEqual(openAttrs, cell.attrs)) {
-				// Contiguous span with identical mark attrs: extend maximal span and update right-boundary expansion.
+			// Only merge contiguous spans when attrs match AND at least one side expands across the seam
+			// (preserves non-expanding boundaries between two adjacent identical links!).
+			if (openActive && markAttrsEqual(openAttrs, cell.attrs) && (openEffAfter || cellEffBefore)) {
 				openEffAfter = cellEffAfter;
 			} else {
 				if (openActive && openStart < curPos) {
@@ -1114,7 +1135,17 @@ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMa
  */
 export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	const visibleText = getRichTextVisibleText(state);
+	if (visibleText.length > RICHTEXT_LIMITS.maxTextLength) {
+		throw new TypeError("rich text maxTextLength exceeded on epoch compaction");
+	}
 	const compactedMarks = resolveRichTextMarks(state);
+	let compactedAttrChars = 0;
+	for (let i = 0; i < compactedMarks.length; i += 1) {
+		compactedAttrChars += markAttrsCharLength(compactedMarks[i]!.attrs);
+	}
+	if (compactedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
+		throw new TypeError("rich text maxTotalMarkAttrChars exceeded on epoch compaction");
+	}
 	const nextEpoch = state.epoch + 1;
 	const base: RichTextBaseSnapshot = Object.freeze({
 		epoch: nextEpoch,
@@ -1131,10 +1162,32 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	});
 }
 
+/** Check whether a non-base YATA character ID is already live in `targetState.runs` (e.g. from an earlier rebased offline op). */
+function hasLiveActiveItem(state: RichTextState, id: RichTextItemId | null): boolean {
+	if (id === null || id[0] === "") return false;
+	return findRunContainingIndexed(getRuntimeIndex(state), id) >= 0;
+}
+
+/** Check whether any character in a non-base delete target `[author, startSeq, len]` is live in `targetState.runs`. */
+function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget): boolean {
+	const [author, startSeq, len] = target;
+	if (author === "") return false;
+	const index = getRuntimeIndex(state);
+	const list = index.byAuthor.get(author);
+	if (list === undefined || list.length === 0) return false;
+	const endSeq = startSeq + len;
+	for (let i = 0; i < list.length; i += 1) {
+		const run = index.effectiveRuns[list[i]!]!;
+		if (run.id[1] < endSeq && run.id[1] + run.len > startSeq) return true;
+	}
+	return false;
+}
+
 /**
  * Deterministic Displaced-Edit Rebase (`rebaseDisplacedRichTextOp`):
  * Maps an edit authored against an earlier epoch `op.sourceEpoch < targetState.epoch` cleanly onto
- * `targetState.base` so all online and offline replicas derive the exact same rebased operation!
+ * `targetState.base`, while preserving live references to previously rebased offline insertions
+ * so dependent offline edits (e.g. insert `X` then delete `X`) never corrupt unrelated base text!
  */
 export function rebaseDisplacedRichTextOp(
 	targetState: RichTextState,
@@ -1152,8 +1205,16 @@ export function rebaseDisplacedRichTextOp(
 	switch (op.action) {
 		case "insert": {
 			const pos = clampPoint(op.fallbackOffset);
-			const originLeft = pos > 0 ? baseItem(pos - 1) : null;
-			const originRight = pos < baseLen ? baseItem(pos) : null;
+			const originLeft = hasLiveActiveItem(targetState, op.originLeft)
+				? op.originLeft
+				: pos > 0
+					? baseItem(pos - 1)
+					: null;
+			const originRight = hasLiveActiveItem(targetState, op.originRight)
+				? op.originRight
+				: pos < baseLen
+					? baseItem(pos)
+					: null;
 			return Object.freeze({
 				action: "insert" as const,
 				opId: op.opId,
@@ -1166,6 +1227,17 @@ export function rebaseDisplacedRichTextOp(
 			});
 		}
 		case "delete": {
+			const preservedTargets = op.targets.filter((t) => hasLiveActiveTarget(targetState, t));
+			if (preservedTargets.length > 0) {
+				return Object.freeze({
+					action: "delete" as const,
+					opId: op.opId,
+					targets: Object.freeze(preservedTargets),
+					sourceEpoch: targetState.epoch,
+					fallbackStart: clampPoint(op.fallbackStart),
+					fallbackEnd: clampEnd(clampPoint(op.fallbackStart), op.fallbackEnd),
+				});
+			}
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
 			if (start >= end) return null;
@@ -1181,16 +1253,20 @@ export function rebaseDisplacedRichTextOp(
 		case "addMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			if (start >= end) return null;
+			const keepStart = hasLiveActiveItem(targetState, op.start.itemId);
+			const keepEnd = hasLiveActiveItem(targetState, op.end.itemId);
+			if (!keepStart && !keepEnd && start >= end) return null;
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
-			const startAnchor: PeritextAnchor =
-				expand === "before" || expand === "both"
+			const startAnchor: PeritextAnchor = keepStart
+				? op.start
+				: expand === "before" || expand === "both"
 					? start === 0
 						? Object.freeze({ side: "start" as const, itemId: null })
 						: Object.freeze({ side: "after" as const, itemId: baseItem(start - 1) })
 					: Object.freeze({ side: "before" as const, itemId: baseItem(start) });
-			const endAnchor: PeritextAnchor =
-				expand === "after" || expand === "both"
+			const endAnchor: PeritextAnchor = keepEnd
+				? op.end
+				: expand === "after" || expand === "both"
 					? end >= baseLen
 						? Object.freeze({ side: "end" as const, itemId: null })
 						: Object.freeze({ side: "before" as const, itemId: baseItem(end) })
@@ -1211,13 +1287,15 @@ export function rebaseDisplacedRichTextOp(
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			if (start >= end) return null;
+			const keepStart = hasLiveActiveItem(targetState, op.start.itemId);
+			const keepEnd = hasLiveActiveItem(targetState, op.end.itemId);
+			if (!keepStart && !keepEnd && start >= end) return null;
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: op.opId,
 				markType: op.markType,
-				start: Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
-				end: Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
+				start: keepStart ? op.start : Object.freeze({ side: "before" as const, itemId: baseItem(start) }),
+				end: keepEnd ? op.end : Object.freeze({ side: "after" as const, itemId: baseItem(end - 1) }),
 				...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
 				sourceEpoch: targetState.epoch,
 				fallbackStart: start,
@@ -1227,15 +1305,27 @@ export function rebaseDisplacedRichTextOp(
 		case "replaceRange": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
+			const preservedTargets = op.deleteTargets.filter((t) => hasLiveActiveTarget(targetState, t));
 			const deleteTargets: readonly RichTextDeleteTarget[] =
-				start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
-			// Upkeep YATA Empty-Origin-Interval Axiom: originRight is immediately adjacent to originLeft (at `start`, never skipping `[start, end)`!).
+				preservedTargets.length > 0
+					? Object.freeze(preservedTargets)
+					: start < end
+						? Object.freeze([Object.freeze(["", start, end - start] as const)])
+						: Object.freeze([]);
 			const insertSpec =
 				op.insert !== undefined
 					? Object.freeze({
 							itemId: op.insert.itemId,
-							originLeft: start > 0 ? baseItem(start - 1) : null,
-							originRight: start < baseLen ? baseItem(start) : null,
+							originLeft: hasLiveActiveItem(targetState, op.insert.originLeft)
+								? op.insert.originLeft
+								: start > 0
+									? baseItem(start - 1)
+									: null,
+							originRight: hasLiveActiveItem(targetState, op.insert.originRight)
+								? op.insert.originRight
+								: start < baseLen
+									? baseItem(start)
+									: null,
 							text: op.insert.text,
 						})
 					: undefined;
@@ -1268,9 +1358,6 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 		case "insert": {
 			assertValidUnicodeString(op.text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
 			if (op.text.length === 0) return state;
-			if (getRichTextVisibleLength(state) + op.text.length > RICHTEXT_LIMITS.maxTextLength) {
-				throw new TypeError("rich text maxTextLength exceeded");
-			}
 			const itemId = freezeItemId(op.itemId)!;
 			if (itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
 			const originLeft = freezeItemId(op.originLeft);
@@ -1283,6 +1370,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 					: Object.freeze({ ...state, maxLamport: nextLamport });
 			}
 			if (runs.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich text maxRuns exceeded");
+			// Enforce delivery-order-independent monotone run-char capacity (`totalRunChars` only grows on inserts!).
 			let totalRunChars = 0;
 			for (let r = 0; r < runs.length; r += 1) totalRunChars += runs[r]!.len;
 			if (totalRunChars > RICHTEXT_LIMITS.maxTotalRunChars) {
@@ -1338,7 +1426,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 					throw new TypeError("rich text maxTotalMarkAttrChars exceeded");
 				}
 			}
-			return Object.freeze({
+			const nextState = Object.freeze({
 				version: 1 as const,
 				epoch: state.epoch,
 				base: state.base,
@@ -1346,6 +1434,18 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 				markOps: nextMarkOps,
 				maxLamport: nextLamport,
 			});
+			// For parameterized marks (link/comment), verify post-fragmentation compacted attribute budget so compaction can never fail!
+			if (nextMarkOps !== state.markOps && (op.markType === "link" || op.markType === "comment")) {
+				const resolved = resolveRichTextMarks(nextState);
+				let resolvedAttrChars = 0;
+				for (let r = 0; r < resolved.length; r += 1) {
+					resolvedAttrChars += markAttrsCharLength(resolved[r]!.attrs);
+				}
+				if (resolvedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
+					throw new TypeError("rich text compacted mark attribute budget exceeded");
+				}
+			}
+			return nextState;
 		}
 		case "replaceRange": {
 			const runs = materializeRuns(state);
@@ -1355,14 +1455,6 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 			}
 			if (op.insert !== undefined && op.insert.text.length > 0) {
 				assertValidUnicodeString(op.insert.text, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
-				// Validate post-deletion resulting visible length so replacing at maxTextLength succeeds!
-				let postDeleteVisible = 0;
-				for (let r = 0; r < runs.length; r += 1) {
-					if (!runs[r]!.deleted) postDeleteVisible += runs[r]!.len;
-				}
-				if (postDeleteVisible + op.insert.text.length > RICHTEXT_LIMITS.maxTextLength) {
-					throw new TypeError("rich text maxTextLength exceeded");
-				}
 				const itemId = freezeItemId(op.insert.itemId)!;
 				if (itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
 				const originLeft = freezeItemId(op.insert.originLeft);

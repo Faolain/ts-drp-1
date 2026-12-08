@@ -4,6 +4,7 @@ import {
 	buildDeleteOp,
 	buildInsertOp,
 	buildReplaceRangeOp,
+	deriveNextAuthorSeq,
 	getRichTextVisibleText,
 } from "../yata-peritext.js";
 import { captureRelativeCursor, resolveRelativeCursor } from "./ephemeral-cursors.js";
@@ -178,7 +179,7 @@ export interface CodeMirror6Binding {
 /** Create a loop-free CodeMirror 6 ↔ `v3-richtext.v1` binding. */
 export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): CodeMirror6Binding {
 	let state = config.initialState;
-	let seq = config.initialSeq ?? 0;
+	let seq = Math.max(config.initialSeq ?? 0, deriveNextAuthorSeq(config.initialState, config.author));
 	let applyingRemote = false;
 
 	return {

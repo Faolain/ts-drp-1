@@ -13,6 +13,7 @@ import {
 	buildInsertOp,
 	buildRemoveMarkOp,
 	buildReplaceRangeOp,
+	deriveNextAuthorSeq,
 	getRichTextVisibleText,
 	markAttrsEqual,
 	resolveRichTextMarks,
@@ -479,7 +480,7 @@ export interface TipTapProseMirrorBinding {
 /** Create a loop-free TipTap/ProseMirror ↔ `v3-richtext.v1` binding. */
 export function createTipTapProseMirrorBinding(config: TipTapProseMirrorBindingConfig): TipTapProseMirrorBinding {
 	let state = config.initialState;
-	let seq = config.initialSeq ?? 0;
+	let seq = Math.max(config.initialSeq ?? 0, deriveNextAuthorSeq(config.initialState, config.author));
 	let applyingRemote = false;
 	const docOffset = config.docOffset ?? 0;
 

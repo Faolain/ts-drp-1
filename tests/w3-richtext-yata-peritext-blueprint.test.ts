@@ -915,5 +915,116 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		expect(getRichTextVisibleText(pmJsonBinding.getState())).toBe("bold plain");
 		expect(resolveRichTextMarks(pmJsonBinding.getState())).toEqual([{ start: 0, end: 4, markType: "bold" }]);
+
+		// 23 (Pass-4 P1): Offline dependent insert `X` + delete `X` rebased after epoch cut leaves `abc` intact (never corrupts `a`!).
+		const depEp0 = createRichTextState("abc");
+		const offInsX = buildInsertOp(depEp0, authorB, 0, 0, "X");
+		const depOffAfterIns = applyRichTextOperation(depEp0, offInsX);
+		const offDelX = buildDeleteOp(depOffAfterIns, authorB, 1, 0, 1);
+		const depEp1 = compactRichTextEpoch(depEp0);
+		const depReplayed = applyRichTextOperation(applyRichTextOperation(depEp1, offInsX), offDelX);
+		expect(getRichTextVisibleText(depReplayed)).toBe("abc");
+
+		// 24 (Pass-4 P1): Fragmenting a single 2,000-char link via alternating removeMark enforces compacted attr budget BEFORE compaction!
+		let fragLink = createRichTextState("a".repeat(200));
+		fragLink = applyRichTextOperation(
+			fragLink,
+			buildAddMarkOp(fragLink, authorA, 0, 0, 200, "link", { href: `https://x.test/${"k".repeat(1980)}` })
+		);
+		let budgetRejected = false;
+		for (let pos = 1; pos < 199; pos += 2) {
+			try {
+				fragLink = applyRichTextOperation(fragLink, buildRemoveMarkOp(fragLink, authorA, pos + 1, pos, pos + 1, "link"));
+			} catch (err) {
+				if (err instanceof TypeError) {
+					budgetRejected = true;
+					break;
+				}
+				throw err;
+			}
+		}
+		expect(budgetRejected).toBe(true);
+		const fragLinkCompacted = desc.compactEpoch(fragLink);
+		expect(desc.restoreState(desc.canonicalStateBytes(fragLinkCompacted))).toEqual(fragLinkCompacted);
+
+		// 25 (Pass-4 P2): Adjacent identical non-expanding links `[0, 3)` and `[3, 6)` stay separated across compaction so insert at 3 is NOT linked!
+		let adjLinks = createRichTextState("abcdef");
+		adjLinks = applyRichTextOperation(adjLinks, buildAddMarkOp(adjLinks, authorA, 0, 0, 3, "link", { href: "https://same.test" }));
+		adjLinks = applyRichTextOperation(adjLinks, buildAddMarkOp(adjLinks, authorA, 1, 3, 6, "link", { href: "https://same.test" }));
+		const adjCompacted = compactRichTextEpoch(adjLinks);
+		expect(adjCompacted.base.marks).toEqual([
+			{ start: 0, end: 3, markType: "link", attrs: { href: "https://same.test" } },
+			{ start: 3, end: 6, markType: "link", attrs: { href: "https://same.test" } },
+		]);
+		const adjAfterIns = applyRichTextOperation(adjCompacted, buildInsertOp(adjCompacted, authorA, 2, 3, "!"));
+		expect(resolveRichTextMarks(adjAfterIns)).toEqual([
+			{ start: 0, end: 3, markType: "link", attrs: { href: "https://same.test" } },
+			{ start: 4, end: 7, markType: "link", attrs: { href: "https://same.test" } },
+		]);
+
+		// 26 (Pass-4 P2): Capacity near maxTextLength is delivery-order-independent across concurrent inserts + delete!
+		const nearMax = createRichTextState("m".repeat(RICHTEXT_LIMITS.maxTextLength - 1));
+		const cIns1 = buildInsertOp(nearMax, authorA, 0, 0, "A");
+		const cIns2 = buildInsertOp(nearMax, authorB, 0, 0, "B");
+		const cDel1 = buildDeleteOp(nearMax, authorA, 1, 0, 1);
+		const seqInsFirst = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cIns2), cDel1);
+		const seqDelMid = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cDel1), cIns2);
+		expect(getRichTextVisibleLength(seqInsFirst)).toBe(RICHTEXT_LIMITS.maxTextLength);
+		expect(Buffer.from(desc.canonicalStateBytes(seqInsFirst)).equals(Buffer.from(desc.canonicalStateBytes(seqDelMid)))).toBe(true);
+		expect(desc.compactEpoch(seqInsFirst).base.text.length).toBe(RICHTEXT_LIMITS.maxTextLength);
+
+		// 27 (Pass-4 P2): Failed continuation leaves retry ledger atomically untouched!
+		const atomicLedger = new Map<string, Uint8Array>();
+		const validRow = {
+			vertexDigest: "a".repeat(64),
+			author: authorA,
+			epoch: 0,
+			operationIndex: 0,
+			operation: buildInsertOp(desc.initialState, authorA, 0, 0, "ok"),
+		};
+		const failingRow = {
+			vertexDigest: "b".repeat(64),
+			author: authorA,
+			epoch: 0,
+			operationIndex: 0,
+			operation: { action: "compactEpoch" as const },
+		};
+		expect(() =>
+			desc.continueAcceptedOperations({
+				epoch: 0,
+				state: desc.initialState,
+				operations: [validRow, failingRow],
+				retries: atomicLedger,
+			})
+		).toThrow(TypeError);
+		expect(atomicLedger.size).toBe(0);
+		// Retrying validRow alone succeeds cleanly (was NOT silently skipped!).
+		const retried = desc.continueAcceptedOperations({
+			epoch: 0,
+			state: desc.initialState,
+			operations: [validRow],
+			retries: atomicLedger,
+		});
+		expect(getRichTextVisibleText(retried)).toBe("ok");
+
+		// 28 (Pass-4 P2): Reopening CM6 / TipTap bindings on a restored active-epoch state derives a safe next seq (never collides with seq 0!).
+		const restoredActive = applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), authorA, 0, 0, "hi"));
+		const reopenedCm = createCodeMirror6Binding({
+			author: authorA,
+			initialState: restoredActive,
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		reopenedCm.handleLocalUpdate({ changes: { iterChanges: (fn) => fn(2, 2, 2, 3, "!") } });
+		expect(getRichTextVisibleText(reopenedCm.getState())).toBe("hi!");
+
+		const reopenedPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: restoredActive,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		reopenedPm.handleLocalTransaction({ steps: [{ stepType: "replace", from: 2, to: 2, text: "?" }] });
+		expect(getRichTextVisibleText(reopenedPm.getState())).toBe("hi?");
 	});
 });

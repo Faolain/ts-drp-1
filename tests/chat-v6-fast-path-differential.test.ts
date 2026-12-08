@@ -483,6 +483,61 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		const restored = restoreShippingChatSharesState(exportedBytes, 6);
 		expect(restored.messages).toEqual(exportedSnapshotProjection.messages);
 
+		// Verify untrusted shallow-frozen mutated lane does NOT retain an obsolete WeakMap proof!
+		const genesisBytes = createShippingChatSharesGenesisStateBytes({
+			exactCanonicalLatchedAclBytes: wideAcl,
+			version: 6,
+		});
+		const genState = restoreShippingChatSharesState(genesisBytes, 6);
+		const mutableRow: [string, number, string, number] = ["m1", 1000, "aaaa", 1];
+		const mutableChunk = [mutableRow];
+		const mutableChunks = [mutableChunk];
+		const laneHash = (() => {
+			let h = 2166136261;
+			for (let idx = 0; idx < 2; idx += 1) {
+				h ^= "m1".charCodeAt(idx);
+				h = Math.imul(h, 16777619) >>> 0;
+			}
+			return h;
+		})();
+		const indexBuckets: number[][] = Array.from({ length: 8 }, () => []);
+		indexBuckets[laneHash & 7]!.push(laneHash);
+		const charge = 119 + 1 + 2 + 2 + 1 + 4; // flatRecordBytes("m1", 1000, "aaaa")
+		const shallowFrozenLane = Object.freeze([writers[0]!, charge, mutableChunks, indexBuckets]);
+		const s1 = continueShippingChatSharesCapture(genState, {
+			version: 6,
+			capacity: genState.capacity,
+			charges: { total: charge },
+			lanes: [shallowFrozenLane],
+			seq: 2,
+		});
+		expect(s1.messages[0]!.text).toBe("aaaa");
+		// Mutate the nested row inside the shallow-frozen lane to same-length "bbbb" and recapture!
+		mutableRow[2] = "bbbb";
+		const s2 = restoreShippingChatSharesState(
+			shippingChatSharesStateBytes(
+				{
+					version: 6,
+					capacity: genState.capacity,
+					charges: { total: charge },
+					lanes: [shallowFrozenLane],
+					seq: 2,
+				},
+				6
+			),
+			6
+		);
+		expect(s2.messages[0]!.text).toBe("bbbb");
+		// Continuing from s2 with the mutated shallowFrozenLane must see "bbbb" (never stale "aaaa"!).
+		const s3 = continueShippingChatSharesCapture(s2, {
+			version: 6,
+			capacity: genState.capacity,
+			charges: { total: charge },
+			lanes: [shallowFrozenLane],
+			seq: 2,
+		});
+		expect(s3.messages[0]!.text).toBe("bbbb");
+
 		const sortedPre = [...preSamplesUs].sort((a, b) => a - b);
 		const sortedPost = [...postSamplesUs].sort((a, b) => a - b);
 		const preP50 = sortedPre[Math.floor(sortedPre.length / 2)] as number;

@@ -629,6 +629,8 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 		seen: RichTextRetryLedger
 	): RichTextState => {
 		let state = initial;
+		// Stage new retry entries atomically; commit into `seen` ONLY if the entire batch succeeds!
+		const staged = new Map<string, Uint8Array>();
 		for (let i = 0; i < operations.length; i += 1) {
 			const row = operations[i]!;
 			if (
@@ -648,16 +650,19 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 			}
 			const key = `${row.vertexDigest}:${row.operationIndex}`;
 			const bytes = encodeCanonical({ author: row.author, operation }, RETRY_LIMITS);
-			const prior = seen.get(key);
+			const prior = staged.get(key) ?? seen.get(key);
 			if (prior !== undefined) {
 				if (prior.byteLength !== bytes.byteLength || !prior.every((b, idx) => b === bytes[idx])) {
 					throw new TypeError("rich-text authenticated retry conflicts");
 				}
 				continue;
 			}
-			seen.set(key, bytes);
 			state = applyRichTextOperation(state, operation);
 			provedRichTextStates.add(state);
+			staged.set(key, bytes);
+		}
+		for (const [key, bytes] of staged.entries()) {
+			seen.set(key, bytes);
 		}
 		return state;
 	};

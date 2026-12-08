@@ -724,7 +724,13 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 		? (raw as ShippingChatLaneRow)
 		: Object.freeze([id, displayTimeMs, text, rowSeq] as const);
 	const proof: LaneRowProof = { row, charge, hash: hashId(id), rawBytes };
-	if (!reuseRaw && raw !== null && typeof raw === "object" && Object.isFrozen(raw) && !laneRowProofs.has(raw))
+	if (
+		!reuseRaw &&
+		raw !== null &&
+		typeof raw === "object" &&
+		Object.isFrozen(raw) &&
+		laneRowProofs.get(raw)?.row !== raw
+	)
 		laneRowProofs.set(raw, proof);
 	laneRowProofs.set(row, proof);
 	return proof;
@@ -835,7 +841,11 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 				rawBytes: chunkBytes,
 				items: chunkItems,
 			};
-			if (chunk !== rawChunk && Object.isFrozen(rawChunk) && !laneChunkProofs.has(rawChunk as object))
+			if (
+				chunk !== rawChunk &&
+				Object.isFrozen(rawChunk) &&
+				laneChunkProofs.get(rawChunk as object)?.chunk !== rawChunk
+			)
 				laneChunkProofs.set(rawChunk as object, chunkProof);
 			laneChunkProofs.set(chunk, chunkProof);
 			chunks.push(chunk);
@@ -889,7 +899,11 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			rawBytes: laneWireOverhead(laneCharge, frozenChunks.length, indexRawBytes) + laneChunksBytes,
 			items: 1 + 4 + 2 + laneChunksItems + indexItems,
 		};
-		if (lane !== rawLane && Object.isFrozen(rawLane) && !laneProofs.has(rawLane as object))
+		if (
+			lane !== rawLane &&
+			Object.isFrozen(rawLane) &&
+			laneProofs.get(rawLane as object)?.lane !== rawLane
+		)
 			laneProofs.set(rawLane as object, laneProof);
 		laneProofs.set(lane, laneProof);
 		lanes.push(lane);
@@ -1435,7 +1449,7 @@ function continueSharedCaptureWire(
 				rawChunk !== null &&
 				typeof rawChunk === "object" &&
 				Object.isFrozen(rawChunk) &&
-				!laneChunkProofs.has(rawChunk)
+				laneChunkProofs.get(rawChunk)?.chunk !== rawChunk
 			)
 				laneChunkProofs.set(rawChunk, newChunkProof);
 			laneChunkProofs.set(chunk, newChunkProof);
@@ -1774,7 +1788,7 @@ function continueSharedCaptureWire(
 			rawLane !== null &&
 			typeof rawLane === "object" &&
 			Object.isFrozen(rawLane) &&
-			!laneProofs.has(rawLane)
+			laneProofs.get(rawLane)?.lane !== rawLane
 		)
 			laneProofs.set(rawLane, newLaneProof);
 		laneProofs.set(lane, newLaneProof);
