@@ -36,6 +36,14 @@ export const SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS = 4 as const;
 const MAX_BODY_BYTES = 131_072;
 const MAX_MANIFEST_BYTES = 212_387;
 const MAX_SNAPSHOT_BYTES = 268_435_456;
+const COLUMNAR_V2_MAGIC = Uint8Array.from([
+	0x64, 0x72, 0x70, 0x2d, 0x73, 0x6e, 0x61, 0x70, 0x2d, 0x63, 0x6f, 0x6c, 0x2d, 0x76, 0x32, 0x00,
+]);
+const COLUMNAR_V2_DEFAULT_MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+const COLUMNAR_V2_CODEC_VERSION = 0x02;
+const COLUMNAR_V2_COMPRESSION_DEFLATE_RAW = 0x01;
+const COLUMNAR_V2_FLAG_COLUMNAR_APP = 0x04;
+const COLUMNAR_V2_FLAG_RESERVED_MASK = 0xf8;
 const PROFILE = Object.freeze({
 	maxManifestBytes: MAX_MANIFEST_BYTES as 212_387,
 	maxSnapshotBytes: MAX_SNAPSHOT_BYTES as 268_435_456,
@@ -100,6 +108,26 @@ export interface SnapshotActivationResult {
 	readonly reference: SnapshotTransferResult["reference"];
 }
 
+export type SnapshotPayloadSchemaVersion = 1 | 2;
+
+export interface SnapshotColumnarV2DecodeResult {
+	readonly aclDigest: string;
+	readonly applicationStateDigest: string;
+	readonly canonicalV1PayloadBytes: Uint8Array;
+	readonly canonicalV1PayloadDigest: string;
+}
+
+export interface SnapshotColumnarV2Options {
+	readonly decodePayload?: (
+		compressedBytes: Uint8Array,
+		options: Readonly<{
+			readonly expectedPayloadDigest: string;
+			readonly maxDecompressedBytes: number;
+		}>
+	) => SnapshotColumnarV2DecodeResult;
+	readonly maxDecompressedBytes?: number;
+}
+
 export interface V3SnapshotTransferOwner {
 	receiveBytes(
 		input: Omit<
@@ -117,8 +145,10 @@ export interface V3SnapshotTransferOwner {
 	close(): Promise<void>;
 	receive(
 		input: Readonly<{
+			readonly acceptedSchemaVersions?: readonly number[];
 			readonly authorization: SnapshotPeerAuthorization;
 			readonly capability: object;
+			readonly columnarV2?: SnapshotColumnarV2Options;
 			readonly descriptors: readonly SnapshotChunkDescriptor[];
 			readonly exactCanonicalManifestBytes: Uint8Array;
 			readonly expectedManifestDigest: string;
@@ -132,6 +162,7 @@ export interface V3SnapshotTransferOwner {
 	): Promise<SnapshotTransferResult>;
 	serve(
 		input: Readonly<{
+			readonly acceptedSchemaVersions?: readonly number[];
 			control?(stream: SnapshotChunkProtocolStream, request: Uint8Array): Promise<boolean>;
 			/** Observation: these chunk indices were written to this peer and its stream closed. */
 			onServed?(peerId: string, indices: readonly number[]): void;
@@ -150,7 +181,9 @@ interface CapturedAuthorization {
 
 interface TransferRecord {
 	readonly claim: RecoveredV3LiveAuthorityClaim;
+	readonly columnarV2: SnapshotColumnarV2Options | undefined;
 	readonly exactCanonicalPayloadBytes: Uint8Array | undefined;
+	readonly manifestSchemaVersion: number;
 	readonly messageQueueManager: MessageQueueManager<Message>;
 	readonly networkNode: DRPNetworkNode;
 	readonly onAdmittedVertex: V3AdmittedVertexSink;
@@ -275,6 +308,57 @@ function capturePeers(value: readonly string[]): readonly string[] {
 
 function sameDescriptor(left: SnapshotChunkDescriptor, right: SnapshotChunkDescriptor): boolean {
 	return left.index === right.index && left.byteLength === right.byteLength && left.digest === right.digest;
+}
+
+function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes: number): void {
+	if (chunk0.byteLength < 20) {
+		throw failure("chunk-invalid", "columnar v2 snapshot chunk 0 header is truncated");
+	}
+	for (let i = 0; i < COLUMNAR_V2_MAGIC.byteLength; i += 1) {
+		if (chunk0[i] !== COLUMNAR_V2_MAGIC[i]) {
+			throw failure("chunk-invalid", "columnar v2 snapshot magic is invalid");
+		}
+	}
+	if (chunk0[16] !== COLUMNAR_V2_CODEC_VERSION) {
+		throw failure("chunk-invalid", "columnar v2 snapshot codec version is unsupported");
+	}
+	if (chunk0[17] !== COLUMNAR_V2_COMPRESSION_DEFLATE_RAW) {
+		throw failure("chunk-invalid", "columnar v2 snapshot compression codec is unsupported");
+	}
+	const flags = chunk0[18]!;
+	if ((flags & COLUMNAR_V2_FLAG_RESERVED_MASK) !== 0 || (flags & COLUMNAR_V2_FLAG_COLUMNAR_APP) === 0) {
+		throw failure("chunk-invalid", "columnar v2 snapshot header flags are invalid");
+	}
+	let declared = 0;
+	let mult = 1;
+	let pos = 19;
+	let finished = false;
+	for (let i = 0; i < 8; i += 1) {
+		if (pos >= chunk0.byteLength) throw failure("chunk-invalid", "columnar v2 snapshot size varint is truncated");
+		const b = chunk0[pos++]!;
+		if (i > 0 && b === 0) throw failure("chunk-invalid", "columnar v2 snapshot size varint is non-minimal");
+		const next = declared + (b & 0x7f) * mult;
+		if (!Number.isSafeInteger(next)) throw failure("chunk-invalid", "columnar v2 snapshot size varint overflowed");
+		declared = next;
+		if ((b & 0x80) === 0) {
+			finished = true;
+			break;
+		}
+		mult *= 128;
+	}
+	if (!finished || declared < 1 || declared > maxDecompressedBytes) {
+		throw failure("chunk-invalid", "columnar v2 snapshot declared decompressed size exceeds cap");
+	}
+}
+
+function validateAcceptedSchemaVersion(
+	schemaVersion: number,
+	acceptedSchemaVersions: readonly number[] | undefined
+): void {
+	if (acceptedSchemaVersions === undefined) return;
+	if (!Array.isArray(acceptedSchemaVersions) || !acceptedSchemaVersions.includes(schemaVersion)) {
+		throw failure("manifest-invalid", `snapshot manifest schemaVersion ${schemaVersion} is not accepted`);
+	}
 }
 
 function nestedFailureCode(error: unknown): SnapshotPullFailureCode | undefined {
@@ -436,6 +520,17 @@ export function createV3SnapshotTransferOwner(
 		) {
 			throw failure("manifest-invalid", "snapshot descriptors do not match the manifest");
 		}
+		const manifestSchemaVersion = decoded.manifest.schemaVersion as number;
+		validateAcceptedSchemaVersion(manifestSchemaVersion, rawInput.acceptedSchemaVersions);
+		const columnarV2MaxDecompressedBytes =
+			rawInput.columnarV2?.maxDecompressedBytes ?? COLUMNAR_V2_DEFAULT_MAX_DECOMPRESSED_BYTES;
+		if (
+			!Number.isSafeInteger(columnarV2MaxDecompressedBytes) ||
+			columnarV2MaxDecompressedBytes < 1 ||
+			columnarV2MaxDecompressedBytes > MAX_SNAPSHOT_BYTES
+		) {
+			throw failure("manifest-invalid", "columnar v2 maxDecompressedBytes is invalid");
+		}
 		const peers = capturePeers(rawInput.peers);
 		const authorization = captureAuthorization(rawInput.authorization);
 		const quarantine = rawInput.quarantine as SnapshotQuarantineScope<SnapshotVerificationReceipt>;
@@ -561,6 +656,9 @@ export function createV3SnapshotTransferOwner(
 					snapshotChunkDigest(expected.index, body) !== expected.digest
 				) {
 					throw failure("chunk-invalid", "snapshot response body is invalid");
+				}
+				if (manifestSchemaVersion === 2 && expected.index === 0) {
+					validateColumnarV2Chunk0Header(body, columnarV2MaxDecompressedBytes);
 				}
 				pendingMissing.delete(expected.index);
 				if (decoded.chunks.length === 1 && expected.index === 0) {
@@ -706,13 +804,46 @@ export function createV3SnapshotTransferOwner(
 						await port.discard();
 					}
 				}
+				if (manifestSchemaVersion === 2 && exactCanonicalPayloadBytes !== undefined) {
+					validateColumnarV2Chunk0Header(exactCanonicalPayloadBytes, columnarV2MaxDecompressedBytes);
+				}
+			} else if (
+				manifestSchemaVersion === 2 &&
+				reference.exactByteLength <= columnarV2MaxDecompressedBytes &&
+				decoded.chunks.length > 1
+			) {
+				const port = quarantine.verificationQuarantine.open(total.controller.signal);
+				try {
+					const assembled = new Uint8Array(reference.exactByteLength);
+					let offset = 0;
+					let complete = true;
+					for (const descriptor of decoded.chunks) {
+						const body = await port.read(descriptor);
+						if (body === undefined || offset + body.byteLength > assembled.byteLength) {
+							complete = false;
+							break;
+						}
+						if (descriptor.index === 0) {
+							validateColumnarV2Chunk0Header(body, columnarV2MaxDecompressedBytes);
+						}
+						assembled.set(body, offset);
+						offset += body.byteLength;
+					}
+					if (complete && offset === reference.exactByteLength) {
+						exactCanonicalPayloadBytes = assembled;
+					}
+				} finally {
+					await port.discard();
+				}
 			}
 			const token: VerifiedSnapshotTransfer = Object.freeze({});
 			transfers.set(
 				token,
 				Object.freeze({
 					claim,
+					columnarV2: rawInput.columnarV2,
 					exactCanonicalPayloadBytes,
+					manifestSchemaVersion,
 					messageQueueManager: runtime.messageQueueManager,
 					networkNode: runtime.networkNode,
 					onAdmittedVertex: runtime.onAdmittedVertex,
@@ -758,6 +889,7 @@ export function createV3SnapshotTransferOwner(
 		) {
 			throw failure("manifest-invalid", "snapshot serving descriptors are invalid");
 		}
+		validateAcceptedSchemaVersion(decoded.manifest.schemaVersion as number, rawInput.acceptedSchemaVersions);
 		const authorization = captureAuthorization(rawInput.authorization);
 		const control = rawInput.control;
 		const onServed = rawInput.onServed;
@@ -895,11 +1027,36 @@ export function createV3SnapshotTransferOwner(
 			if (capability === undefined || record.exactCanonicalPayloadBytes === undefined) {
 				throw failure("quarantine-failed", "verified snapshot payload is not materializable");
 			}
+			let activationPayloadBytes = record.exactCanonicalPayloadBytes;
+			let activationPayloadDigest = input.expectedPayloadDigest;
+			if (record.manifestSchemaVersion === 2) {
+				const maxDecompressedBytes =
+					record.columnarV2?.maxDecompressedBytes ?? COLUMNAR_V2_DEFAULT_MAX_DECOMPRESSED_BYTES;
+				validateColumnarV2Chunk0Header(record.exactCanonicalPayloadBytes, maxDecompressedBytes);
+				const decodePayload = record.columnarV2?.decodePayload;
+				if (typeof decodePayload !== "function") {
+					throw failure("quarantine-failed", "columnar v2 snapshot payload decoder is not configured");
+				}
+				let decodedV2: SnapshotColumnarV2DecodeResult;
+				try {
+					decodedV2 = decodePayload(record.exactCanonicalPayloadBytes, {
+						expectedPayloadDigest: input.expectedPayloadDigest,
+						maxDecompressedBytes,
+					});
+				} catch (error) {
+					throw failure("chunk-invalid", "columnar v2 snapshot payload decoding failed", error);
+				}
+				if (decodedV2.applicationStateDigest !== input.expectedApplicationStateDigest) {
+					throw failure("authorization-rejected", "columnar v2 application state digest mismatch");
+				}
+				activationPayloadBytes = decodedV2.canonicalV1PayloadBytes;
+				activationPayloadDigest = decodedV2.canonicalV1PayloadDigest;
+			}
 			const activation = activateV3LivePlane({
 				capability,
-				exactCanonicalPayloadBytes: record.exactCanonicalPayloadBytes,
+				exactCanonicalPayloadBytes: activationPayloadBytes,
 				expectedApplicationStateDigest: input.expectedApplicationStateDigest,
-				expectedPayloadDigest: input.expectedPayloadDigest,
+				expectedPayloadDigest: activationPayloadDigest,
 				messageQueueManager: record.messageQueueManager,
 				networkNode: record.networkNode,
 				onAdmittedVertex: record.onAdmittedVertex,

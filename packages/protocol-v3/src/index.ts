@@ -5708,3 +5708,83 @@ export function extractAdmittedReceivedVertex(input: AdmitReceivedVertexInput): 
 		return extractFailure("malformed-input");
 	}
 }
+
+export {
+	BINARY_ACL_V4_DEFAULT_MAX_BYTES,
+	BINARY_ACL_V4_DOMAIN,
+	BINARY_ACL_V4_FLAG_EXPLICIT_FINALITY_KEY,
+	BINARY_ACL_V4_FLAG_FINALITY_KEY_EQUALS_AUTHOR,
+	BINARY_ACL_V4_MAGIC_0,
+	BINARY_ACL_V4_MAGIC_1,
+	BINARY_ACL_V4_MAX_MEMBERS,
+	BINARY_ACL_V4_ROLE_ADMIN,
+	BINARY_ACL_V4_ROLE_FINALITY,
+	BINARY_ACL_V4_ROLE_REFEREE,
+	BINARY_ACL_V4_ROLE_WRITER,
+	authorizeBinaryAclV4,
+	authorizeBinaryAclV4Operation,
+	binaryAclV4Digest,
+	binaryAclV4ToLatchedAclV3,
+	decodeBinaryAclV4,
+	deriveBinaryAclV4SignerSet,
+	encodeBinaryAclV4,
+	lookupBinaryAclV4Index,
+	verifyAclV4EpochActivation,
+} from "./binary-acl-v4.js";
+export type {
+	AclFormatVersion,
+	BinaryAclV4,
+	BinaryAclV4Action,
+	BinaryAclV4AuthorityResult,
+	BinaryAclV4CompatVersion,
+	BinaryAclV4DecodeFailureReason,
+	BinaryAclV4Input,
+	BinaryAclV4Member,
+	BinaryAclV4MemberInput,
+	DecodeBinaryAclV4Result,
+	VerifyAclV4ActivationFailureReason,
+	VerifyAclV4ActivationResult,
+} from "./binary-acl-v4.js";
+export {
+	COMPACT_FRONTIERS_V4_DEFAULT_MAX_BYTES,
+	COMPACT_FRONTIERS_V4_DOMAIN,
+	COMPACT_FRONTIERS_V4_MAGIC_0,
+	COMPACT_FRONTIERS_V4_MAGIC_1,
+	compactFrontiersDigest,
+	decodeCompactFrontiers,
+	encodeCompactFrontiers,
+} from "./compact-frontiers.js";
+export type {
+	CompactFrontierEntryInput,
+	CompactFrontiersEncodingMode,
+	DecodeCompactFrontiersFailureReason,
+	DecodeCompactFrontiersResult,
+	DecodedCompactFrontierEntry,
+	DecodedCompactFrontiers,
+} from "./compact-frontiers.js";
+export {
+	COLUMNAR_SNAPSHOT_V2_CODEC_VERSION,
+	COLUMNAR_SNAPSHOT_V2_COMPRESSION_DEFLATE_RAW,
+	COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES,
+	COLUMNAR_SNAPSHOT_V2_MAGIC,
+	COLUMNAR_SNAPSHOT_V2_MAGIC_STRING,
+	COLUMNAR_SNAPSHOT_V2_MAX_DEPTH,
+	COLUMNAR_SNAPSHOT_V2_MAX_ITEMS,
+	COLUMNAR_SNAPSHOT_V2_SCHEMA_VERSION,
+	decodeColumnarSnapshotV2,
+	deflateSnapshotRawDeterministic,
+	encodeColumnarSnapshotV2,
+	inflateSnapshotRawBounded,
+	inflateSnapshotRawBoundedPure,
+	inspectColumnarSnapshotV2Header,
+	isColumnarSnapshotV2Bytes,
+	transcodeV1SnapshotPayloadToColumnarV2,
+} from "./columnar-snapshot-v2.js";
+export type {
+	ColumnarSnapshotV2HeaderInfo,
+	DecodeColumnarSnapshotV2FailureReason,
+	DecodeColumnarSnapshotV2Result,
+	DecodedColumnarSnapshotV2,
+	EncodeColumnarSnapshotV2Input,
+	EncodedColumnarSnapshotV2,
+} from "./columnar-snapshot-v2.js";
