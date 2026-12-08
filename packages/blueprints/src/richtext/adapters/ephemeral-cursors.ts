@@ -247,16 +247,15 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	if (!Number.isSafeInteger(cursor.head) || cursor.head < 0) throw new TypeError("invalid cursor head");
 	const [r, g, b] = parseHexRgb(cursor.color);
 	const hasSelection = cursor.head !== cursor.anchor;
-	const headTag = cursor.headTag ?? cursor.anchorTag;
+	const hasCompleteAnchors = cursor.anchorTag !== undefined && (!hasSelection || cursor.headTag !== undefined);
+	const headTag = cursor.headTag;
 
 	const baseBytes =
 		1 + varUintLen(cursor.epoch) + varUintLen(cursor.anchor) + (hasSelection ? varUintLen(cursor.head) : 0) + 3;
-	const rawAnchorsBytes =
-		cursor.anchorTag !== undefined
-			? anchorTagByteLength(cursor.anchorTag) + (hasSelection ? anchorTagByteLength(headTag!) : 0)
-			: 0;
-	const hasAnchors =
-		cursor.anchorTag !== undefined && baseBytes + rawAnchorsBytes <= RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES;
+	const rawAnchorsBytes = hasCompleteAnchors
+		? anchorTagByteLength(cursor.anchorTag!) + (hasSelection ? anchorTagByteLength(headTag!) : 0)
+		: 0;
+	const hasAnchors = hasCompleteAnchors && baseBytes + rawAnchorsBytes <= RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES;
 	const anchorsBytes = hasAnchors ? rawAnchorsBytes : 0;
 	const remainingForName = RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES - baseBytes - anchorsBytes;
 	const maxNameBytes =

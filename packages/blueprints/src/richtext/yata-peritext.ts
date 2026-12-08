@@ -2074,7 +2074,7 @@ function rebaseInsertOriginPair(
 	return { originLeft, originRight };
 }
 
-/** Rebase a Peritext mark boundary anchor, preserving document boundaries, live active refs, AND remapped item coordinates! */
+/** Rebase a Peritext mark boundary anchor, tracking whether the anchor resolved to a surviving item or explicit document boundary. */
 function rebaseMarkBoundaryAnchor(
 	targetState: RichTextState,
 	rawAnchor: PeritextAnchor,
@@ -2082,17 +2082,21 @@ function rebaseMarkBoundaryAnchor(
 	fallbackPos: number,
 	expand: PeritextExpandPolicy,
 	isStart: boolean
-): PeritextAnchor {
+): Readonly<{ resolved: boolean; anchor: PeritextAnchor }> {
 	// Explicit document boundary anchors (`start` / `end`) are ALWAYS preserved!
-	if (rawAnchor.side === "start") return Object.freeze({ side: "start" as const, itemId: null });
-	if (rawAnchor.side === "end") return Object.freeze({ side: "end" as const, itemId: null });
+	if (rawAnchor.side === "start") {
+		return { resolved: true, anchor: Object.freeze({ side: "start" as const, itemId: null }) };
+	}
+	if (rawAnchor.side === "end") {
+		return { resolved: true, anchor: Object.freeze({ side: "end" as const, itemId: null }) };
+	}
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (rawAnchor.itemId !== null) {
 		if (rawAnchor.itemId[0] !== "") {
 			const nsItem = namespaceDisplacedItemId(rawAnchor.itemId, srcEpoch);
 			if (hasLiveActiveItem(targetState, nsItem)) {
-				return Object.freeze({ side: rawAnchor.side, itemId: nsItem });
+				return { resolved: true, anchor: Object.freeze({ side: rawAnchor.side, itemId: nsItem }) };
 			}
 		}
 		const translated = translatePrevItemPoint(targetState, rawAnchor.itemId[0], rawAnchor.itemId[1], srcEpoch);
@@ -2100,15 +2104,18 @@ function rebaseMarkBoundaryAnchor(
 			const rawPoint = translated.exact && rawAnchor.side === "after" ? translated.newIdx + 1 : translated.newIdx;
 			if (isStart) {
 				const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);
-				return safeBaseStartAnchor(pos, baseLen, expand);
+				return { resolved: translated.exact, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
 			}
 			const pos = alignRangeEndToCodePointBoundary(baseText, 0, rawPoint);
-			return safeBaseEndAnchor(pos, baseLen, expand);
+			return { resolved: translated.exact, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
 		}
 	}
-	return isStart
-		? safeBaseStartAnchor(fallbackPos, baseLen, expand)
-		: safeBaseEndAnchor(fallbackPos, baseLen, expand);
+	return {
+		resolved: false,
+		anchor: isStart
+			? safeBaseStartAnchor(fallbackPos, baseLen, expand)
+			: safeBaseEndAnchor(fallbackPos, baseLen, expand),
+	};
 }
 
 /** Check whether a non-base YATA character ID is already live in `targetState.runs` (e.g. from an earlier rebased offline op). */
@@ -2263,18 +2270,14 @@ export function rebaseDisplacedRichTextOp(
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
-			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true);
-			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
-			// Drop collapsed marks when compacted base is empty and neither anchor survived as a live active item or explicit document boundary!
-			if (
-				baseLen === 0 &&
-				op.start.side !== "start" &&
-				op.end.side !== "end" &&
-				startAnchor.itemId === null &&
-				endAnchor.itemId === null
-			) {
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false);
+			// Drop marks whose targets were completely discarded before compaction (never transfer formatting onto unrelated surviving chars!).
+			if (!resStart.resolved && !resEnd.resolved) {
 				return null;
 			}
+			const startAnchor = resStart.anchor;
+			const endAnchor = resEnd.anchor;
 			if (
 				startAnchor.side === endAnchor.side &&
 				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
@@ -2298,17 +2301,13 @@ export function rebaseDisplacedRichTextOp(
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
 			const end = clampEnd(start, op.fallbackEnd);
-			const startAnchor = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true);
-			const endAnchor = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
-			if (
-				baseLen === 0 &&
-				op.start.side !== "start" &&
-				op.end.side !== "end" &&
-				startAnchor.itemId === null &&
-				endAnchor.itemId === null
-			) {
+			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true);
+			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false);
+			if (!resStart.resolved && !resEnd.resolved) {
 				return null;
 			}
+			const startAnchor = resStart.anchor;
+			const endAnchor = resEnd.anchor;
 			if (
 				startAnchor.side === endAnchor.side &&
 				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
@@ -2376,6 +2375,11 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 		return compactRichTextEpoch(state);
 	}
 	// Automatically rebase displaced ops from earlier epochs deterministically onto the current epoch base.
+	if (rawOp.sourceEpoch > state.epoch) {
+		throw new TypeError(
+			`rich-text operation sourceEpoch ${rawOp.sourceEpoch} exceeds state epoch ${state.epoch}`
+		);
+	}
 	const op = rawOp.sourceEpoch < state.epoch ? rebaseDisplacedRichTextOp(state, rawOp) : rawOp;
 	if (op === null) return state;
 

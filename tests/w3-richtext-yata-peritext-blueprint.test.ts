@@ -1760,5 +1760,34 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const colMkWithB = applyRichTextOperation(colMkReplayed, buildInsertOp(colMkReplayed, "c".repeat(64), 0, 0, "b"));
 		expect(getRichTextVisibleText(colMkWithB)).toBe("b");
 		expect(resolveRichTextMarks(colMkWithB)).toEqual([]);
+
+		// 71 (Pass-17 P1): Offline link on `X` in `aXb` dropped cleanly when `X` was deleted before compaction (never transfers link onto `b`!)
+		const xLinkE0 = createRichTextState("ab");
+		const xLinkAXb = applyRichTextOperation(xLinkE0, buildInsertOp(xLinkE0, authorA, 0, 1, "X"));
+		const xLinkOff = buildAddMarkOp(xLinkAXb, authorB, 0, 1, 2, "link", { href: "https://x.test" });
+		const xLinkE1 = compactRichTextEpoch(applyRichTextOperation(xLinkAXb, buildDeleteOp(xLinkAXb, authorA, 1, 1, 2)));
+		expect(getRichTextVisibleText(xLinkE1)).toBe("ab");
+		const xLinkAfter = applyRichTextOperation(xLinkE1, xLinkOff);
+		expect(resolveRichTextMarks(xLinkAfter)).toEqual([]);
+
+		// 72 (Pass-17 P2): Future-epoch operation (`sourceEpoch > state.epoch`) is rejected cleanly!
+		const futE1 = compactRichTextEpoch(createRichTextState("abc"));
+		const futOp = buildInsertOp(futE1, authorA, 0, 1, "Z");
+		expect(() => applyRichTextOperation(createRichTextState("abc"), futOp)).toThrow(TypeError);
+
+		// 73 (Pass-17 P3): Selection with `anchorTag` but omitted `headTag` preserves numeric `[1, 3]` selection (never collapses to `[1, 1]`)!
+		const partialTagBytes = encodeRichTextCursorPayload({
+			epoch: 0,
+			anchor: 1,
+			head: 3,
+			color: "#22aa88",
+			name: "Alice",
+			anchorTag: { kind: "base", seq: 0 },
+		});
+		const partialTagDecoded = decodeRichTextCursorPayload(partialTagBytes);
+		expect(partialTagDecoded.anchor).toBe(1);
+		expect(partialTagDecoded.head).toBe(3);
+		expect(partialTagDecoded.anchorTag).toBeUndefined();
+		expect(partialTagDecoded.headTag).toBeUndefined();
 	}, 30_000);
 });
