@@ -19148,7 +19148,7 @@ interface LiveNodeRoomSingleCommitCoordinator {
 		input: Readonly<{
 			readonly scope: DurableIssueScope;
 			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-			readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+			readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
 		}>
 	): void;
 }
@@ -20211,14 +20211,15 @@ async function issueOneVertex(
 								throw new TypeError("v3 local operation would pass the room's application state limit");
 							}
 							if (
-								settlementReplacementReserve !== undefined &&
 								strictCoordinator !== undefined &&
 								typeof strictCoordinator.checkSettlementReplacementReserve === "function"
 							) {
 								strictCoordinator.checkSettlementReplacementReserve({
 									scope: selectedScope,
 									exactCanonicalUnsignedVertexBytes: bytes,
-									reserve: settlementReplacementReserve,
+									...(settlementReplacementReserve === undefined
+										? {}
+										: { reserve: settlementReplacementReserve }),
 								});
 							}
 							if (registration.creatorMaintenanceBound) {

@@ -3755,15 +3755,15 @@ class NodeIssuanceImplementation {
 		}
 	}
 
-	async flushPendingPublishedMarks(): Promise<void> {
+	async flushPendingPublishedMarks(allowDuringClose = false): Promise<void> {
 		for (;;) {
 			if (this.#pendingPublishedFlushInFlight !== undefined) {
 				await this.#pendingPublishedFlushInFlight;
-				if (this.#pendingPublishedMarks.size === 0 || this.#closed || this.#poison !== undefined) return;
+				if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
 				continue;
 			}
 			this.#clearPendingPublishedTimer();
-			if (this.#closed || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+			if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
 			const run = (async (): Promise<void> => {
 				let releaseLock: (() => void) | undefined;
 				let began = false;
@@ -3823,7 +3823,7 @@ class NodeIssuanceImplementation {
 			} finally {
 				if (this.#pendingPublishedFlushInFlight === run) this.#pendingPublishedFlushInFlight = undefined;
 			}
-			if (this.#pendingPublishedMarks.size === 0 || this.#closed || this.#poison !== undefined) return;
+			if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
 		}
 	}
 
@@ -3831,7 +3831,7 @@ class NodeIssuanceImplementation {
 		input: Readonly<{
 			readonly scope: DurableIssueScope;
 			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-			readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+			readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
 		}>
 	): void {
 		this.#assertAvailable();
@@ -3839,6 +3839,14 @@ class NodeIssuanceImplementation {
 			scope: input.scope,
 			exactCanonicalUnsignedVertexBytes: input.exactCanonicalUnsignedVertexBytes,
 		});
+		if (input.reserve === undefined) {
+			try {
+				assertRetirementRow(this.#database, captured.scope, captured.sequence, captured.bytes, captured.digest);
+			} catch (error) {
+				throw this.#mapOperationError(error, "issuance retirement admission check failed");
+			}
+			return;
+		}
 		const alreadyInTx = (this.#database as { isTransaction?: boolean }).isTransaction === true;
 		let began = false;
 		try {
@@ -3857,6 +3865,7 @@ class NodeIssuanceImplementation {
 				},
 				input.reserve
 			);
+			assertRetirementRow(this.#database, captured.scope, captured.sequence, captured.bytes, captured.digest);
 			if (began) {
 				this.#database.exec("COMMIT");
 				began = false;
@@ -4125,7 +4134,16 @@ class NodeIssuanceImplementation {
 			...this.#signOperations,
 		]).then(async () => {
 			const joined = await Promise.allSettled([readJoined, ...releases.map((release) => release())]);
-			if (needsAsyncDrain) finalizeClose();
+			if (needsAsyncDrain) {
+				if (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined) {
+					try {
+						await this.flushPendingPublishedMarks(true);
+					} catch {
+						// Best-effort async drain under cross-handle owner-lock contention before closing DB.
+					}
+				}
+				finalizeClose();
+			}
 			const failures = joined
 				.filter((r): r is PromiseRejectedResult => r.status === "rejected")
 				.map((r) => r.reason as unknown);

@@ -1372,7 +1372,7 @@ export interface NodeRoomIssuanceCoordinatorParticipant {
 	checkSettlementReplacementReserve(input: Readonly<{
 		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
 		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-		readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+		readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
 	}>): void;
 }
 
@@ -1428,7 +1428,7 @@ export interface NodeRoomSingleCommitCoordinator {
 	checkSettlementReplacementReserve(input: Readonly<{
 		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
 		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-		readonly reserve: Readonly<{ readonly maxDependencies: number }>;
+		readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
 	}>): void;
 }
 
