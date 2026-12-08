@@ -1942,5 +1942,48 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const leadSteps = richTextDeltaToProseMirrorSteps(lead0, lead1);
 		expect(leadSteps).toContainEqual({ stepType: "replace", from: 0, to: 0, text: "X" });
 		expect(leadSteps).toContainEqual({ stepType: "removeMark", from: 0, to: 1, mark: { type: "bold" } });
+
+		// 87 (Pass-23 P1): Offline link on `ab` in `abc` formats ONLY `b` (never prepended `Z`) when `a` is deleted and `Z` is prepended before compaction!
+		const prefMkE0 = createRichTextState("abc");
+		const prefMkOff = buildAddMarkOp(prefMkE0, authorB, 0, 0, 2, "link", { href: "https://ab.test" });
+		let prefMkOnline = applyRichTextOperation(prefMkE0, buildDeleteOp(prefMkE0, authorA, 0, 0, 1));
+		prefMkOnline = applyRichTextOperation(prefMkOnline, buildInsertOp(prefMkOnline, authorA, 1, 0, "Z"));
+		const prefMkE1 = compactRichTextEpoch(prefMkOnline);
+		expect(getRichTextVisibleText(prefMkE1)).toBe("Zbc");
+		expect(resolveRichTextMarks(applyRichTextOperation(prefMkE1, prefMkOff))).toEqual([
+			{ start: 1, end: 2, markType: "link", attrs: { href: "https://ab.test" } },
+		]);
+
+		// 88 (Pass-23 P2): Remote ProseMirror replacement of exclusively bold `b` in `abc` with unformatted `X` emits corrective `removeMark` on `[1, 2)`!
+		let replMk0 = createRichTextState("abc");
+		replMk0 = applyRichTextOperation(replMk0, buildAddMarkOp(replMk0, authorA, 0, 1, 2, "bold"));
+		const replMk1 = applyRichTextOperation(replMk0, buildReplaceRangeOp(replMk0, authorB, 0, 1, 2, "X"));
+		expect(resolveRichTextMarks(replMk1)).toEqual([]);
+		const replMkSteps = richTextDeltaToProseMirrorSteps(replMk0, replMk1);
+		expect(replMkSteps).toContainEqual({ stepType: "replace", from: 1, to: 2, text: "X" });
+		expect(replMkSteps).toContainEqual({ stepType: "removeMark", from: 1, to: 2, mark: { type: "bold" } });
+
+		// 89 (Pass-23 P2): Concurrent insertion scanning 40,000 alternating-author runs finishes in < 200 ms via O(R log R) origin index (vs 2.2 s quadratic)!
+		let scanState = createRichTextState("");
+		const scanRuns = [];
+		for (let i = 0; i < 40_000; i += 1) {
+			scanRuns.push(
+				Object.freeze({
+					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
+					len: 1,
+					text: "a",
+					originLeft: i === 0 ? null : scanRuns[i - 1]!.id,
+					originRight: null,
+					deleted: false,
+				})
+			);
+		}
+		scanState = Object.freeze({ ...scanState, runs: Object.freeze(scanRuns), maxLamport: 40_000 });
+		const scanOp = buildInsertOp(createRichTextState(""), "z", 0, 0, "X");
+		const scanStart = performance.now();
+		const scanAfter = applyRichTextOperation(scanState, scanOp);
+		const scanMs = performance.now() - scanStart;
+		expect(getRichTextVisibleText(scanAfter).endsWith("X")).toBe(true);
+		expect(scanMs).toBeLessThan(200);
 	}, 30_000);
 });

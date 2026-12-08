@@ -821,10 +821,53 @@ function integrateInsertIntoRuns(
 		rightIdx = leftIdx + 1;
 	}
 
-	// Exact YATA/Yjs conflict scan over `(leftIdx, rightIdx)` with zero Set allocations:
+	// Exact YATA/Yjs conflict scan over `(leftIdx, rightIdx)`:
 	//   itemsBeforeOrigin = runs[leftIdx + 1 .. i - 1]
 	//   conflictingItems  = runs[dest .. i - 1]
 	//   o.originLeft in itemsBeforeOrigin \ conflictingItems  <=>  leftIdx < oLeftIdx && oLeftIdx < dest
+	// For large conflict windows (> 16 runs), build an O(R log R) per-author index once so lookups are O(log K) instead of O(R)!
+	let scanByAuthor: Map<string, number[]> | undefined;
+	if (rightIdx - leftIdx > 16) {
+		scanByAuthor = new Map<string, number[]>();
+		for (let k = 0; k < runs.length; k += 1) {
+			const author = runs[k]!.id[0];
+			let list = scanByAuthor.get(author);
+			if (list === undefined) {
+				list = [];
+				scanByAuthor.set(author, list);
+			}
+			list.push(k);
+		}
+		for (const list of scanByAuthor.values()) {
+			if (list.length > 1) {
+				list.sort((a, b) => runs[a]!.id[1] - runs[b]!.id[1]);
+			}
+		}
+	}
+	const lookupRunIdx = (id: RichTextItemId): number => {
+		if (scanByAuthor === undefined) {
+			return findRunContainingInArray(runs, id);
+		}
+		const list = scanByAuthor.get(id[0]);
+		if (list === undefined) return -1;
+		const seq = id[1];
+		let lo = 0;
+		let hi = list.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const runIdx = list[mid]!;
+			const run = runs[runIdx]!;
+			if (seq < run.id[1]) {
+				hi = mid - 1;
+			} else if (seq >= run.id[1] + run.len) {
+				lo = mid + 1;
+			} else {
+				return runIdx;
+			}
+		}
+		return -1;
+	};
+
 	let dest = leftIdx + 1;
 	for (let i = leftIdx + 1; i < rightIdx; i += 1) {
 		const o = runs[i]!;
@@ -836,7 +879,7 @@ function integrateInsertIntoRuns(
 				break;
 			}
 		} else if (o.originLeft !== null) {
-			const oLeftIdx = findRunContainingInArray(runs, o.originLeft);
+			const oLeftIdx = lookupRunIdx(o.originLeft);
 			if (oLeftIdx > leftIdx) {
 				if (oLeftIdx < dest) {
 					dest = i + 1;
@@ -1904,13 +1947,14 @@ function translatePrevItemPoint(
 			return { exact: true, newIdx: sp[2] + (oldIdx - sp[1]) };
 		}
 		if (author === "") {
-			return { exact: false, newIdx: lo === 0 ? 0 : Math.min(sp[2], baseLen) };
+			return { exact: false, newIdx: Math.min(sp[2], baseLen) };
 		}
 		// Non-base author sequence numbers are NOT in document order; never approximate with another run by the same author!
 		return null;
 	}
 	if (author === "") {
-		return { exact: false, newIdx: baseLen };
+		const last = list[list.length - 1]!;
+		return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
 	}
 	return null;
 }
