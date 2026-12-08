@@ -1477,5 +1477,60 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(stripOrder(resolveRichTextMarks(supAfter2))).toEqual(stripOrder(resolveRichTextMarks(supBefore)));
 		expect(resolveRichTextMarks(supAfter1).some((m) => m.start <= 3 && m.end >= 4)).toBe(false);
 		expect(desc.restoreState(desc.canonicalStateBytes(supComp1))).toEqual(supComp1);
+
+		// 57 (Pass-12 P1): Stale delete arriving after >= 2 epoch cuts never deletes unrelated text (`aXbc` -> both delete `X` -> compact twice -> `abc`, never `ac`)!
+		const staleE0 = createRichTextState("abc");
+		const staleWithX = applyRichTextOperation(staleE0, buildInsertOp(staleE0, authorA, 0, 1, "X"));
+		const staleR1Del = buildDeleteOp(staleWithX, authorA, 1, 1, 2);
+		const staleR2Del = buildDeleteOp(staleWithX, authorB, 0, 1, 2);
+		const staleE2 = compactRichTextEpoch(compactRichTextEpoch(applyRichTextOperation(staleWithX, staleR1Del)));
+		expect(staleE2.epoch).toBe(2);
+		expect(getRichTextVisibleText(applyRichTextOperation(staleE2, staleR2Del))).toBe("abc");
+
+		// 58 (Pass-12 P2): Deleted boundary char (`abc` bold `expand="none"`, delete `c`, append `X`) preserves identical formatting before & after compaction!
+		let delBnd = createRichTextState("abc");
+		delBnd = applyRichTextOperation(delBnd, buildAddMarkOp(delBnd, authorA, 0, 0, 3, "bold", undefined, "none"));
+		delBnd = applyRichTextOperation(delBnd, buildDeleteOp(delBnd, authorA, 1, 2, 3));
+		const delBndBefore = applyRichTextOperation(delBnd, buildInsertOp(delBnd, authorB, 0, 2, "X"));
+		const delBndComp = compactRichTextEpoch(delBnd);
+		const delBndAfter = applyRichTextOperation(delBndComp, buildInsertOp(delBndComp, authorB, 0, 2, "X"));
+		expect(resolveRichTextMarks(delBndBefore)).toEqual([{ start: 0, end: 3, markType: "bold" }]);
+		expect(resolveRichTextMarks(delBndAfter)).toEqual(resolveRichTextMarks(delBndBefore));
+
+		// 59 (Pass-12 P2): Typing 50 keystrokes inside a 2,000-char URL link via TipTap/ProseMirror emits ZERO redundant `addMark` ops (never exhausts `maxTotalMarkAttrChars`)!
+		const bigHref = `https://example.com/${"k".repeat(1_980)}`;
+		let linkPmState = createRichTextState("ab");
+		linkPmState = applyRichTextOperation(linkPmState, buildAddMarkOp(linkPmState, authorA, 0, 0, 2, "link", { href: bigHref }));
+		const linkPmBinding = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: linkPmState,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		let linkAddMarkCount = 0;
+		for (let k = 0; k < 50; k += 1) {
+			const emitted = linkPmBinding.handleLocalTransaction({
+				steps: [
+					{
+						stepType: "replace",
+						from: 1 + k,
+						to: 1 + k,
+						slice: {
+							content: {
+								content: [{ isText: true, text: "x", marks: [{ type: "link", attrs: { href: bigHref } }] }],
+							},
+						},
+					},
+				],
+			});
+			for (const op of emitted) {
+				if (op.action === "addMark") linkAddMarkCount += 1;
+			}
+		}
+		expect(linkAddMarkCount).toBe(0);
+		expect(getRichTextVisibleLength(linkPmBinding.getState())).toBe(52);
+		expect(resolveRichTextMarks(linkPmBinding.getState())).toEqual([
+			{ start: 0, end: 52, markType: "link", attrs: { href: bigHref } },
+		]);
 	});
 });

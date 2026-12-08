@@ -1084,10 +1084,28 @@ function insertMarkOpSorted(markOps: readonly PeritextMarkOp[], op: PeritextMark
 	return Object.freeze(next);
 }
 
-/** Infer effective Peritext boundary expansion policy from a mark op's `(start, end)` anchors. */
-function inferExpandPolicy(start: PeritextAnchor, end: PeritextAnchor): PeritextExpandPolicy {
-	const expBefore = start.side === "start" || start.side === "after";
-	const expAfter = end.side === "end" || end.side === "before";
+/** Check whether a YATA item ID is currently tombstoned (or absent -> treated as non-deleted). */
+function isItemDeletedInIndex(index: RichTextRuntimeIndex, id: RichTextItemId | null): boolean {
+	if (id === null) return false;
+	const runIdx = findRunContainingIndexed(index, id);
+	return runIdx >= 0 && index.effectiveRuns[runIdx]!.deleted;
+}
+
+/**
+ * Derive exact effective Peritext boundary expansion policy for `(start, end)` anchors given live/tombstone positions:
+ * - An insertion at visible offset `s` lands strictly AFTER `start` iff `start` is `"start"` or `after(liveItem)`.
+ * - An insertion at visible offset `e` lands strictly BEFORE `end` iff `end` is `"end"`, `before(item)`, or `after(tombstone)`.
+ */
+function inferEffectiveExpandPolicy(
+	index: RichTextRuntimeIndex,
+	start: PeritextAnchor,
+	end: PeritextAnchor
+): PeritextExpandPolicy {
+	const expBefore =
+		start.side === "start" || (start.side === "after" && start.itemId !== null && !isItemDeletedInIndex(index, start.itemId));
+	const expAfter =
+		end.side === "end" ||
+		(end.itemId !== null && (end.side === "before" || isItemDeletedInIndex(index, end.itemId)));
 	if (expBefore && expAfter) return "both";
 	if (expAfter) return "after";
 	if (expBefore) return "before";
@@ -1199,7 +1217,14 @@ function resolveRichTextMarksInternal(
 		const s = resolveAnchorToVisibleOffset(state, startAnchor);
 		const e = resolveAnchorToVisibleOffset(state, endAnchor);
 		if (s <= e) {
-			pushOp({ kind: "addMark", markType: span.markType, start: s, end: e, attrs: span.attrs, expand });
+			pushOp({
+				kind: "addMark",
+				markType: span.markType,
+				start: s,
+				end: e,
+				attrs: span.attrs,
+				expand: inferEffectiveExpandPolicy(index, startAnchor, endAnchor),
+			});
 		}
 	}
 
@@ -1221,7 +1246,7 @@ function resolveRichTextMarksInternal(
 					start: s,
 					end: e,
 					...(bm.remove === true ? {} : { attrs: bm.attrs }),
-					expand: "both",
+					expand: inferEffectiveExpandPolicy(index, startAnchor, endAnchor),
 				});
 			}
 		}
@@ -1239,7 +1264,7 @@ function resolveRichTextMarksInternal(
 				start: s,
 				end: e,
 				attrs: op.attrs,
-				expand: inferExpandPolicy(op.start, op.end),
+				expand: inferEffectiveExpandPolicy(index, op.start, op.end),
 			});
 		}
 	}
@@ -1857,17 +1882,15 @@ function translatePrevItemRange(
 	oldStart: number,
 	len: number,
 	srcEpoch: number
-): readonly RichTextDeleteTarget[] | null {
+): readonly RichTextDeleteTarget[] {
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (baseLen === 0 || len <= 0) return Object.freeze([]);
 	const remap = targetState.base.prevBaseRemap;
+	// For stale targets from >= 2 epochs ago (`srcEpoch < targetState.epoch - 1`), `prevBaseRemap` for that epoch
+	// has been retired; return empty rather than guessing offsets and deleting unrelated surviving text!
 	if (srcEpoch !== targetState.epoch - 1) {
-		if (author !== "") return null;
-		if (oldStart >= baseLen) return Object.freeze([]);
-		const start = alignOffsetToCodePointBoundary(baseText, oldStart);
-		const end = alignRangeEndToCodePointBoundary(baseText, start, oldStart + len);
-		return start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
+		return Object.freeze([]);
 	}
 	if (remap === undefined) {
 		// Exact identity map over old base only: any non-base item from epoch E-1 was already deleted before compaction!
@@ -1989,20 +2012,25 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	return false;
 }
 
-/** Rebase delete target list preserving live rebased active targets, exact surviving `prevBaseRemap` targets (never deleting already-deleted items!), and multi-epoch fallbacks. */
+/**
+ * Rebase delete target list preserving live rebased active targets AND exact surviving `prevBaseRemap` targets.
+ * Ambiguous stale targets from `>= 2` epochs ago whose remap history has been retired are safely ignored
+ * rather than guessing offsets and deleting unrelated surviving characters.
+ */
 function rebaseDeleteTargets(
 	targetState: RichTextState,
 	rawTargets: readonly RichTextDeleteTarget[],
 	sourceEpoch: number,
-	fallbackStart: number,
-	fallbackEnd: number
+	_fallbackStart: number,
+	_fallbackEnd: number
 ): readonly RichTextDeleteTarget[] {
-	const baseText = targetState.base.text;
-	const baseLen = baseText.length;
-	const translatedPerIdx: Array<readonly RichTextDeleteTarget[] | null> = new Array(rawTargets.length);
+	const preserved: RichTextDeleteTarget[] = [];
 	for (let i = 0; i < rawTargets.length; i += 1) {
 		const [author, startSeq, len] = rawTargets[i]!;
-		const activeMatches: RichTextDeleteTarget[] = [];
+		const compactedMatches = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
+		for (let t = 0; t < compactedMatches.length; t += 1) {
+			preserved.push(compactedMatches[t]!);
+		}
 		if (author !== "") {
 			const nsTarget: RichTextDeleteTarget = Object.freeze([
 				namespaceDisplacedAuthor(author, sourceEpoch),
@@ -2010,70 +2038,8 @@ function rebaseDeleteTargets(
 				len,
 			] as const);
 			if (hasLiveActiveTarget(targetState, nsTarget)) {
-				activeMatches.push(nsTarget);
+				preserved.push(nsTarget);
 			}
-		}
-		const compactedMatches = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
-		if (compactedMatches !== null) {
-			if (activeMatches.length === 0) {
-				translatedPerIdx[i] = compactedMatches;
-			} else if (compactedMatches.length === 0) {
-				translatedPerIdx[i] = Object.freeze(activeMatches);
-			} else {
-				translatedPerIdx[i] = Object.freeze([...compactedMatches, ...activeMatches]);
-			}
-		} else if (activeMatches.length > 0) {
-			translatedPerIdx[i] = Object.freeze(activeMatches);
-		} else {
-			translatedPerIdx[i] = null;
-		}
-	}
-	const nextMappedBaseStart = new Int32Array(rawTargets.length);
-	let nextBaseStart = baseLen;
-	for (let i = rawTargets.length - 1; i >= 0; i -= 1) {
-		nextMappedBaseStart[i] = nextBaseStart;
-		const mapped = translatedPerIdx[i];
-		if (mapped !== null && mapped.length > 0 && mapped[0]![0] === "") {
-			nextBaseStart = Math.min(nextBaseStart, mapped[0]![1]);
-		} else if (rawTargets[i]![0] === "") {
-			const pt = translatePrevItemPoint(targetState, "", rawTargets[i]![1], sourceEpoch);
-			if (pt !== null) nextBaseStart = Math.min(nextBaseStart, pt.newIdx);
-		}
-	}
-
-	const preserved: RichTextDeleteTarget[] = [];
-	const fallbackLimit = alignOffsetToCodePointBoundary(baseText, Math.max(fallbackStart, fallbackEnd));
-	let cursor = alignOffsetToCodePointBoundary(baseText, fallbackStart);
-	for (let i = 0; i < rawTargets.length; i += 1) {
-		const [author, startSeq, len] = rawTargets[i]!;
-		const mapped = translatedPerIdx[i];
-		if (mapped !== null) {
-			for (let t = 0; t < mapped.length; t += 1) {
-				const slice = mapped[t]!;
-				preserved.push(slice);
-				if (slice[0] === "") {
-					cursor = Math.max(cursor, slice[1] + slice[2]);
-				}
-			}
-			if (mapped.length === 0 && author === "") {
-				const pt = translatePrevItemPoint(targetState, "", startSeq + len, sourceEpoch);
-				if (pt !== null) cursor = Math.max(cursor, pt.newIdx);
-			}
-			continue;
-		}
-		// Only reachable for multi-epoch-old non-base targets (`sourceEpoch < targetState.epoch - 1`).
-		if (baseLen === 0 || len <= 0) continue;
-		const maxEnd = Math.min(baseLen, nextMappedBaseStart[i]!);
-		const start = alignOffsetToCodePointBoundary(baseText, Math.min(cursor, maxEnd));
-		let end = alignRangeEndToCodePointBoundary(baseText, start, Math.min(start + len, maxEnd));
-		if (end > maxEnd) {
-			end = alignOffsetToCodePointBoundary(baseText, maxEnd);
-		}
-		if (start < end) {
-			preserved.push(Object.freeze(["", start, end - start] as const));
-			cursor = end;
-		} else if (cursor < fallbackLimit && cursor < maxEnd) {
-			cursor = Math.min(cursor + len, maxEnd);
 		}
 	}
 	return Object.freeze(preserved);

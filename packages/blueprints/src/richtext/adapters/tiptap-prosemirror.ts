@@ -328,6 +328,23 @@ export function prosemirrorStepsToRichTextOps(
 				}
 				for (let m = 0; m < seg.marks.length; m += 1) {
 					const sliceMark = seg.marks[m]!;
+					// Skip emitting a redundant `addMark` when Peritext expansion already covers the entire segment with the identical mark!
+					let alreadyCovered = false;
+					let coveredThrough = segFrom;
+					for (let a = 0; a < activeAfterInsert.length; a += 1) {
+						const activeSpan = activeAfterInsert[a]!;
+						if (activeSpan.markType !== sliceMark.markType || !markAttrsEqual(activeSpan.attrs, sliceMark.attrs)) {
+							continue;
+						}
+						if (activeSpan.start <= coveredThrough && activeSpan.end > coveredThrough) {
+							coveredThrough = activeSpan.end;
+							if (coveredThrough >= segTo) {
+								alreadyCovered = true;
+								break;
+							}
+						}
+					}
+					if (alreadyCovered) continue;
 					const markOp = buildAddMarkOp(state, author, seq, segFrom, segTo, sliceMark.markType, sliceMark.attrs);
 					seq += 1;
 					state = applyRichTextOperation(state, markOp);
