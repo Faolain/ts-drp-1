@@ -37,18 +37,71 @@ export interface ZonePlacementGrowthSeed {
 	finish(): ZonePlacementGrowthProjection | undefined;
 }
 
+export interface ZoneBlock {
+	readonly id: string;
+	readonly kind: string;
+	readonly x: number;
+	readonly y: number;
+}
+
 export interface ZoneState {
 	readonly version: 2;
 	readonly creatorAuthor: string;
 	readonly creatorPeerId: string;
-	readonly blocks: readonly Readonly<{
-		readonly id: string;
-		readonly kind: string;
-		readonly x: number;
-		readonly y: number;
-	}>[];
+	readonly blocks: readonly ZoneBlock[];
 	readonly outcomes: readonly OutcomeCommitAdmissionOperation[];
 	readonly roster: readonly Readonly<{ readonly author: string; readonly peerId: string; readonly order: number }>[];
+}
+
+export interface ZonePlainOutcome {
+	readonly action: "commit-outcome-v1";
+	readonly proof: Readonly<{
+		readonly action: "commit-outcome-v1";
+		readonly approvals: readonly Readonly<{ readonly signer: string; readonly signature: string }>[];
+		readonly clientOperationId: string;
+		readonly exactCanonicalIntentBytes: string;
+		readonly exactCanonicalPayloadBytes: string;
+	}>;
+}
+
+export interface ZoneStateV3 {
+	readonly version: 3;
+	readonly creatorAuthor: string;
+	readonly creatorPeerId: string;
+	readonly blockChunks: readonly (readonly ZoneBlock[])[];
+	readonly outcomes: readonly ZonePlainOutcome[];
+	readonly roster: readonly Readonly<{ readonly author: string; readonly peerId: string; readonly order: number }>[];
+}
+
+export interface ChunkedZoneStateKernel {
+	emptyState(): ZoneStateV3;
+	apply(
+		state: ZoneStateV3,
+		operation: Readonly<Record<string, unknown>>,
+		author?: string
+	): Readonly<{ readonly state: ZoneStateV3; readonly output: unknown }>;
+	captureState(value: unknown, allowUninstalledRoster?: boolean): ZoneStateV3;
+	encodeCanonicalState(state: ZoneStateV3): Uint8Array;
+	materializeBlocks(state: ZoneState | ZoneStateV3): ZoneBlock[];
+	blockForOperation(operation: unknown): ZoneBlock | undefined;
+	readonly blueprint: Readonly<{
+		readonly exportSchemaVersion: 1;
+		readonly artifactId: "v3-zone.v3";
+		readonly runtimeProfile: "ecmascript-2024-sync-shared-state-v1";
+		readonly reducers: Readonly<Record<string, (input: unknown) => unknown>>;
+	}>;
+	readonly reducers: Readonly<
+		Record<
+			string,
+			(
+				input: Readonly<{
+					readonly state: ZoneStateV3;
+					readonly operation: Readonly<Record<string, unknown>>;
+					readonly executionContext?: Readonly<{ readonly author: string }>;
+				}>
+			) => Readonly<{ readonly state: ZoneStateV3; readonly output: unknown }>
+		>
+	>;
 }
 
 export interface ZoneStateKernel {
@@ -81,9 +134,16 @@ export interface ZoneStateKernel {
 	>;
 }
 
+export const ZONE_STATE_V3_CHUNK_MAX: 16;
 export function createZoneStateKernel(
 	creatorAuthor: string,
 	creatorPeerId: string,
 	artifactVersion?: "current" | "predecessor"
 ): ZoneStateKernel;
 export function emptyZoneState(creatorAuthor: string, creatorPeerId: string): ZoneState;
+export function createChunkedZoneStateKernel(creatorAuthor: string, creatorPeerId: string): ChunkedZoneStateKernel;
+export function emptyZoneStateV3(creatorAuthor: string, creatorPeerId: string): ZoneStateV3;
+export function encodeZoneStateV3Canonical(state: ZoneStateV3): Uint8Array;
+export function materializeZoneBlocks(state: ZoneState | ZoneStateV3): ZoneBlock[];
+export function zoneStateV2ToV3(state: ZoneState): ZoneStateV3;
+export function zoneStateV3ToV2(state: ZoneStateV3): ZoneState;

@@ -1,0 +1,786 @@
+import { sha256 } from "@noble/hashes/sha2";
+import { encodeCanonical } from "@ts-drp/canonical";
+import { CausalityIndex, type EpochVertex, linearizeEpoch, topologicalOrder } from "@ts-drp/compaction";
+import {
+	computeEphemeralContextTag,
+	createEphemeralChannel,
+	EPHEMERAL_COMPACT_WIRE_VERSION,
+	inspectEphemeralDeliveryClass,
+	type DeliveredEphemeralFrame,
+	type EphemeralIngress,
+} from "@ts-drp/ephemeral";
+import {
+	coalesceSequenceRanges,
+	findCoveringGapRange,
+	PackedSequenceGapRanges,
+	type DurableIssuanceGapRange,
+} from "@ts-drp/issuance-store/maintenance";
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+
+import {
+	createChunkedZoneStateKernel,
+	createZoneStateKernel,
+	emptyZoneState,
+	emptyZoneStateV3,
+	encodeZoneStateV3Canonical,
+	materializeZoneBlocks,
+	ZONE_STATE_V3_CHUNK_MAX,
+	zoneStateV2ToV3,
+	zoneStateV3ToV2,
+	type ZoneState,
+	type ZoneStateV3,
+} from "../examples/grid/src/zone-state.js";
+import { adoptSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
+
+function prng(seed: number): () => number {
+	let state = seed >>> 0 || 1;
+	return () => {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		return (state >>> 0) / 0x1_0000_0000;
+	};
+}
+
+function sha256Hex(label: string): string {
+	return createHash("sha256").update(label).digest("hex");
+}
+
+// ============================================================================
+// 1. Grid v3-zone.v3 Chunked Shared-State
+// ============================================================================
+describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
+	const CREATOR_AUTHOR = "a".repeat(64);
+	const CREATOR_PEER = "12D3KooWcreatorGridV3";
+	const WRITER_AUTHOR = "b".repeat(64);
+	const WRITER_PEER = "12D3KooWwriterGridV3";
+
+	function assertChunkInvariants(state: ZoneStateV3): void {
+		let prevMaxId: string | undefined;
+		for (const chunk of state.blockChunks) {
+			expect(chunk.length).toBeGreaterThanOrEqual(1);
+			expect(chunk.length).toBeLessThanOrEqual(ZONE_STATE_V3_CHUNK_MAX);
+			for (const block of chunk) {
+				if (prevMaxId !== undefined) {
+					expect(prevMaxId < block.id).toBe(true);
+				}
+				prevMaxId = block.id;
+			}
+		}
+	}
+
+	it("maintains 100% differential parity with v3-zone.v2 across 1,200 randomized ops, batches, roster, and outcomes", () => {
+		const v2Kernel = createZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+		const v3Kernel = createChunkedZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+		expect(v3Kernel.blueprint.artifactId).toBe("v3-zone.v3");
+		expect(v3Kernel.blueprint.runtimeProfile).toBe("ecmascript-2024-sync-shared-state-v1");
+
+		let s2: ZoneState = emptyZoneState(CREATOR_AUTHOR, CREATOR_PEER);
+		let s3: ZoneStateV3 = emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER);
+		expect(encodeZoneStateV3Canonical(s3)).toEqual(encodeCanonical(s3));
+
+		const installRosterOp = {
+			action: "installRoster",
+			roster: {
+				entries: [
+					{ author: CREATOR_AUTHOR, peerId: CREATOR_PEER, order: 0 },
+					{ author: WRITER_AUTHOR, peerId: WRITER_PEER, order: 1 },
+				],
+			},
+		};
+		s2 = v2Kernel.apply(s2, installRosterOp, CREATOR_AUTHOR).state;
+		s3 = v3Kernel.apply(s3, installRosterOp, CREATOR_AUTHOR).state;
+		expect(s3.roster).toEqual(s2.roster);
+
+		const rand = prng(0x20261208);
+		const kinds = ["stone", "gold", "water", "grass", "lava", "obsidian"];
+
+		for (let step = 0; step < 1_200; step += 1) {
+			const pick = rand();
+			let op: Record<string, unknown>;
+			if (pick < 0.82) {
+				const x = Math.floor(rand() * 24);
+				const y = Math.floor(rand() * 24);
+				const id = step % 25 === 0 ? `block:🌱:${x}:${y}` : `cell:${String(x).padStart(2, "0")}:${String(y).padStart(2, "0")}`;
+				op = {
+					action: "placeBlock",
+					id,
+					kind: kinds[Math.floor(rand() * kinds.length)] as string,
+					x: step % 17 === 0 ? -0 : x,
+					y,
+				};
+			} else if (pick < 0.94) {
+				const count = 2 + Math.floor(rand() * 5);
+				op = {
+					action: "applicationBatch",
+					batch: {
+						version: 1,
+						entries: Array.from({ length: count }, (_, idx) => {
+							const x = Math.floor(rand() * 24);
+							const y = Math.floor(rand() * 24);
+							return {
+								logicalTime: idx + 1,
+								operation: {
+									action: "placeBlock",
+									id: `cell:${String(x).padStart(2, "0")}:${String(y).padStart(2, "0")}`,
+									kind: kinds[Math.floor(rand() * kinds.length)] as string,
+									x,
+									y,
+								},
+							};
+						}),
+					},
+				};
+			} else if (pick < 0.98) {
+				op = { action: "causalJoin" };
+			} else {
+				op = {
+					action: "commit-outcome-v1",
+					proof: {
+						action: "commit-outcome-v1",
+						approvals: [
+							{ signer: WRITER_AUTHOR, signature: new Uint8Array(64).fill((step + 1) & 0xff) },
+							{ signer: CREATOR_AUTHOR, signature: new Uint8Array(64).fill((step + 2) & 0xff) },
+						],
+						clientOperationId: `outcome-${step}`,
+						exactCanonicalIntentBytes: Uint8Array.of(1, 2, step & 0xff),
+						exactCanonicalPayloadBytes: Uint8Array.of(9, 8, (step + 3) & 0xff),
+					},
+				};
+			}
+
+			const prevChunks = s3.blockChunks;
+			s2 = v2Kernel.apply(s2, op, CREATOR_AUTHOR).state;
+			s3 = v3Kernel.apply(s3, op, CREATOR_AUTHOR).state;
+
+			// Verify structural sharing on single-block placeBlock when chunk count stays constant
+			if (op.action === "placeBlock" && prevChunks.length > 4 && prevChunks.length === s3.blockChunks.length) {
+				let changedChunks = 0;
+				for (let c = 0; c < prevChunks.length; c += 1) {
+					if (prevChunks[c] !== s3.blockChunks[c]) changedChunks += 1;
+				}
+				expect(changedChunks).toBeLessThanOrEqual(1);
+			}
+
+			if (step % 40 === 0 || step === 1_199) {
+				assertChunkInvariants(s3);
+				expect(materializeZoneBlocks(s3)).toEqual(s2.blocks);
+				expect(zoneStateV3ToV2(s3)).toEqual(s2);
+				expect(encodeZoneStateV3Canonical(s3)).toEqual(encodeCanonical(s3));
+			}
+		}
+
+		// Round-trip v2 -> v3 -> v2 conversion preserves full state
+		const converted = zoneStateV2ToV3(s2);
+		assertChunkInvariants(converted);
+		expect(zoneStateV3ToV2(converted)).toEqual(s2);
+		expect(encodeZoneStateV3Canonical(converted)).toEqual(encodeCanonical(converted));
+	});
+
+	it("adopts cleanly under ecmascript-2024-sync-shared-state-v1 and copies O(1) nodes per placeBlock on a 576-block board", () => {
+		const v3Kernel = createChunkedZoneStateKernel(CREATOR_AUTHOR, CREATOR_PEER);
+		let state = v3Kernel.emptyState();
+		// Fill all 24x24 = 576 cells
+		for (let y = 0; y < 24; y += 1) {
+			for (let x = 0; x < 24; x += 1) {
+				state = v3Kernel.apply(
+					state,
+					{
+						action: "placeBlock",
+						id: `cell:${String(x).padStart(2, "0")}:${String(y).padStart(2, "0")}`,
+						kind: "stone",
+						x,
+						y,
+					},
+					CREATOR_AUTHOR
+				).state;
+			}
+		}
+		expect(materializeZoneBlocks(state)).toHaveLength(576);
+		expect(encodeZoneStateV3Canonical(state)).toEqual(encodeCanonical(state));
+
+		// Initial adoption under shared-state runtime profile
+		const initialAdopted = adoptSharedState(state);
+		expect(initialAdopted).toBeDefined();
+		const adoptedState = initialAdopted!.state as ZoneStateV3;
+
+		// Apply 1 single block update on the adopted 576-block state through the pure blueprint reducer
+		const nextResult = v3Kernel.blueprint.reducers.placeBlock!({
+			state: adoptedState,
+			operation: { action: "placeBlock", id: "cell:12:12", kind: "gold", x: 12, y: 12 },
+			executionContext: { author: CREATOR_AUTHOR },
+		}) as { state: ZoneStateV3 };
+
+		const incrementalAdopted = adoptSharedState(nextResult.state);
+		expect(incrementalAdopted).toBeDefined();
+		// Only root state + outer blockChunks array + 1 dirty chunk + 1 new block = 4 nodes copied (vs 576+!)
+		expect(incrementalAdopted!.copied).toBeLessThanOrEqual(6);
+	});
+});
+
+// ============================================================================
+// 2. Ephemeral Compact Header v4
+// ============================================================================
+describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
+	const ROOM_A = "room-alpha-v4";
+	const ROOM_B = "room-beta-v4";
+
+	function auth(objectId: string, epoch: number, salt = 0) {
+		const hex = (n: number) => ((n + epoch * 17 + salt * 31) & 0xff).toString(16).padStart(2, "0").repeat(32);
+		return Object.freeze({
+			aclDigest: hex(3),
+			anchorDigest: hex(5),
+			epoch,
+			objectId,
+		});
+	}
+
+	it("matches @noble/hashes/sha2 bit-for-bit for computeEphemeralContextTag and isolates room/epoch/anchor/ACL", () => {
+		const encoder = new TextEncoder();
+		const domain = encoder.encode("ts-drp-ephemeral-context-v4\u0000");
+		const hexToBytes = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
+
+		for (const [obj, epoch, salt] of [
+			[ROOM_A, 0, 0],
+			[ROOM_A, 1, 0],
+			[ROOM_A, 128, 2],
+			[ROOM_B, 0, 0],
+			["unicode-room-🚀-日本語", 9007199254740991, 4],
+		] as const) {
+			const ctx = auth(obj, epoch, salt);
+			const got = computeEphemeralContextTag(ctx);
+			const objBytes = encoder.encode(obj);
+			const preimage = new Uint8Array(domain.byteLength + 4 + objBytes.byteLength + 8 + 64);
+			const view = new DataView(preimage.buffer);
+			let off = 0;
+			preimage.set(domain, off);
+			off += domain.byteLength;
+			view.setUint32(off, objBytes.byteLength, false);
+			off += 4;
+			preimage.set(objBytes, off);
+			off += objBytes.byteLength;
+			view.setUint32(off, Math.floor(epoch / 0x1_0000_0000), false);
+			view.setUint32(off + 4, epoch >>> 0, false);
+			off += 8;
+			preimage.set(hexToBytes(ctx.anchorDigest), off);
+			preimage.set(hexToBytes(ctx.aclDigest), off + 32);
+			const expected = sha256(preimage);
+			expect(got).toEqual(expected);
+		}
+
+		// Same epoch/anchor/ACL in Room A vs Room B MUST produce distinct contextTags
+		const a0 = auth(ROOM_A, 0, 0);
+		const b0 = { ...a0, objectId: ROOM_B };
+		expect(computeEphemeralContextTag(a0)).not.toEqual(computeEphemeralContextTag(b0));
+	});
+
+	it("shrinks 32 B pose frame from 125 B (v2) to exact 73 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {
+		expect(EPHEMERAL_COMPACT_WIRE_VERSION).toBe(4);
+		const writers = (epoch: number) => new Set(epoch === 0 ? ["author-c", "author-a", "author-x"] : ["author-c", "author-a"]);
+		const roster = new Map([
+			["peer-c", "author-c"],
+			["peer-a", "author-a"],
+			["peer-x", "author-x"],
+		]);
+
+		const sentFrames: { from: string; to: string; bytes: Uint8Array }[] = [];
+		const listeners = new Map<string, (ingress: EphemeralIngress) => void>();
+		const authorities = new Map<string, ReturnType<typeof auth>>([
+			["peer-c", auth(ROOM_A, 0)],
+			["peer-a", auth(ROOM_A, 0)],
+			["peer-x", auth(ROOM_A, 0)],
+		]);
+		const delivered = new Map<string, DeliveredEphemeralFrame[]>([
+			["peer-c", []],
+			["peer-a", []],
+			["peer-x", []],
+		]);
+
+		function makePeer(peerId: string, wireVersion?: 3 | 4) {
+			const ch = createEphemeralChannel(
+				{
+					authorForPeer: (p: string) => roster.get(p),
+					authorizedPeers: () => {
+						const cur = authorities.get(peerId)!;
+						return [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(roster.get(p)!)).sort();
+					},
+					currentAuthority: () => authorities.get(peerId),
+					isAuthorized: (s: string) => {
+						const cur = authorities.get(peerId)!;
+						const a = roster.get(s);
+						return a !== undefined && writers(cur.epoch).has(a);
+					},
+					isCurrentWriter: (a: string) => writers(authorities.get(peerId)!.epoch).has(a),
+					localPeerId: peerId,
+					maxEnvelopeBytes: () => 1_200,
+					onMessage: (cb: (ingress: EphemeralIngress) => void) => {
+						listeners.set(peerId, cb);
+						return () => listeners.delete(peerId);
+					},
+					onPeerDisconnect: () => () => undefined,
+					send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
+						const cur = authorities.get(peerId)!;
+						const targets =
+							input.recipients === "all"
+								? [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(roster.get(p)!))
+								: [...input.recipients];
+						for (const to of targets) {
+							const copy = input.bytes.slice();
+							sentFrames.push({ from: peerId, to, bytes: copy });
+							listeners.get(to)?.({ bytes: copy.slice(), sender: peerId });
+						}
+						return Promise.resolve(targets.length > 0);
+					},
+				} as Parameters<typeof createEphemeralChannel>[0],
+				{
+					maxMessageBytes: 512,
+					maxSequencedKeys: 8,
+					maxSequencedSenders: 8,
+					...(wireVersion === undefined ? {} : { wireVersion }),
+				}
+			);
+			ch.subscribe((f) => delivered.get(peerId)!.push(f));
+			return ch;
+		}
+
+		// Peer C opts into compact v4; Peer A stays on legacy default v3 -> dual-mode interoperability!
+		const chC = makePeer("peer-c", 4);
+		const chA = makePeer("peer-a"); // default wireVersion: 3
+		const chX = makePeer("peer-x", 4);
+
+		try {
+			const pose32 = new Uint8Array(32).fill(0x5a);
+			// 1. Steady-state v4 sequenced pose frame = EXACTLY 73 bytes!
+			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			const v4PoseFrame = sentFrames.find((f) => f.from === "peer-c" && f.to === "peer-a")!.bytes;
+			expect(v4PoseFrame[0]).toBe(4);
+			expect(v4PoseFrame.byteLength).toBe(73);
+			expect(inspectEphemeralDeliveryClass(v4PoseFrame)).toBe("unreliable-sequenced");
+
+			// Legacy v3 receiver (Peer A) seamlessly decoded Peer C's v4 frame!
+			expect(delivered.get("peer-a")).toHaveLength(1);
+			expect(delivered.get("peer-a")![0]!.key).toBe("pose");
+			expect(delivered.get("peer-a")![0]!.payload).toEqual(pose32);
+
+			// 2. Peer A (default v3) sends same 32 B pose -> 125 B wire frame; Peer C (v4) decodes it seamlessly!
+			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			const v2PoseFrame = sentFrames.find((f) => f.from === "peer-a" && f.to === "peer-c")!.bytes;
+			expect(v2PoseFrame[0]).toBe(2);
+			expect(v2PoseFrame.byteLength).toBe(125);
+			expect(delivered.get("peer-c")!.some((f) => f.sender === "peer-a" && f.key === "pose")).toBe(true);
+
+			// 3. Unordered 32 B v4 frame = 67 bytes (vs 121 B in v2)
+			expect(await chC.publish({ class: "unreliable-unordered", key: null, payload: pose32 })).toBe(true);
+			const v4Unordered = sentFrames[sentFrames.length - 1]!.bytes;
+			expect(v4Unordered.byteLength).toBe(67);
+			expect(inspectEphemeralDeliveryClass(v4Unordered)).toBe("unreliable-unordered");
+
+			// 4. Epoch rollover continuity: Creator C advances to epoch 1 (removing peer-x); Peer A still on epoch 0.
+			authorities.set("peer-c", auth(ROOM_A, 1));
+			const beforeCountA = delivered.get("peer-a")!.length;
+			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			const rolloverV4Frame = sentFrames.filter((f) => f.from === "peer-c" && f.to === "peer-a").pop()!.bytes;
+			// Rollover v4 frame carries 32 B prevContextTag -> 105 B (vs 189 B in v3!)
+			expect(rolloverV4Frame.byteLength).toBe(105);
+			expect(inspectEphemeralDeliveryClass(rolloverV4Frame)).toBe("unreliable-sequenced");
+			expect(delivered.get("peer-a")!.length).toBe(beforeCountA + 1);
+
+			// Removed sender peer-x sends an epoch-0 v4 frame to peer-c (now at epoch 1) -> MUST be refused!
+			const xBefore = chC.stats().unauthorized;
+			expect(await chX.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			expect(chC.stats().unauthorized).toBeGreaterThan(xBefore);
+
+			// 5. Cross-room contextTag isolation: forge a valid Room B v4 frame with same epoch/anchor/ACL and inject into Room A peer!
+			const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-a")!, objectId: ROOM_B });
+			const crossRoomFrame = v4PoseFrame.slice();
+			crossRoomFrame.set(roomBTag, 2);
+			const mismatchBefore = chA.stats().authorityMismatch;
+			listeners.get("peer-a")!({ bytes: crossRoomFrame, sender: "peer-c" });
+			expect(chA.stats().authorityMismatch).toBe(mismatchBefore + 1);
+
+			// 6. Stale replay rejection on v4
+			const staleBefore = chA.stats().stale;
+			listeners.get("peer-a")!({ bytes: v4PoseFrame.slice(), sender: "peer-c" });
+			expect(chA.stats().stale).toBe(staleBefore + 1);
+
+			// 7. Oversized elided payload rejection on v4 (> maxMessageBytes = 512)
+			const overBefore = chA.stats().overLimit;
+			const oversized = new Uint8Array(600);
+			oversized.set(v4PoseFrame, 0);
+			listeners.get("peer-a")!({ bytes: oversized, sender: "peer-c" });
+			expect(chA.stats().overLimit).toBe(overBefore + 1);
+
+			// 8. After Peer A installs epoch 1 and Peer C observes Peer A on epoch 1, Peer C drops prevContextTag back to 73 B!
+			authorities.set("peer-a", auth(ROOM_A, 1));
+			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
+			const steadyAgain = sentFrames.filter((f) => f.from === "peer-c" && f.to === "peer-a").pop()!.bytes;
+			expect(steadyAgain.byteLength).toBe(73);
+		} finally {
+			chC.close();
+			chA.close();
+			chX.close();
+		}
+	});
+
+	it("inspectEphemeralDeliveryClass rejects every malformed compact v4 header without throwing", () => {
+		const tag = computeEphemeralContextTag(auth(ROOM_A, 1));
+		// Build a valid minimal v4 sequenced frame: ver=4, flags=0x02, tag(32), epoch=1, seq=1, keyLen=1, 'a', payload=[9]
+		const valid = new Uint8Array(39);
+		valid[0] = 4;
+		valid[1] = 2;
+		valid.set(tag, 2);
+		valid[34] = 1; // epoch
+		valid[35] = 1; // seq
+		valid[36] = 1; // keyLen
+		valid[37] = 0x61; // 'a'
+		valid[38] = 9;
+		expect(inspectEphemeralDeliveryClass(valid)).toBe("unreliable-sequenced");
+
+		// Reserved flag bit set
+		const badFlags = valid.slice();
+		badFlags[1] = 0x08 | 2;
+		expect(inspectEphemeralDeliveryClass(badFlags)).toBeUndefined();
+
+		// Class code 0
+		const badClass = valid.slice();
+		badClass[1] = 0x00;
+		expect(inspectEphemeralDeliveryClass(badClass)).toBeUndefined();
+
+		// hasPrev=true with epoch=0
+		const prevEpoch0 = new Uint8Array(71);
+		prevEpoch0[0] = 4;
+		prevEpoch0[1] = 0x04 | 1;
+		prevEpoch0.set(tag, 2);
+		prevEpoch0.set(tag, 34);
+		prevEpoch0[66] = 0; // epoch=0 invalid with hasPrev
+		expect(inspectEphemeralDeliveryClass(prevEpoch0)).toBeUndefined();
+
+		// Non-canonical overlong LEB128 epoch: [0x81, 0x00]
+		const overlongEpoch = new Uint8Array(40);
+		overlongEpoch[0] = 4;
+		overlongEpoch[1] = 1;
+		overlongEpoch.set(tag, 2);
+		overlongEpoch[34] = 0x81;
+		overlongEpoch[35] = 0x00;
+		expect(inspectEphemeralDeliveryClass(overlongEpoch)).toBeUndefined();
+
+		// Sequenced with seq=0
+		const seq0 = valid.slice();
+		seq0[35] = 0;
+		expect(inspectEphemeralDeliveryClass(seq0)).toBeUndefined();
+
+		// Sequenced with keyLen=0
+		const keyLen0 = valid.slice();
+		keyLen0[36] = 0;
+		expect(inspectEphemeralDeliveryClass(keyLen0)).toBeUndefined();
+
+		// Sequenced with keyLen=129 (> KEY_BYTES_LIMIT)
+		const keyLen129 = new Uint8Array(37 + 129);
+		keyLen129[0] = 4;
+		keyLen129[1] = 2;
+		keyLen129.set(tag, 2);
+		keyLen129[34] = 1;
+		keyLen129[35] = 1;
+		keyLen129[36] = 129;
+		expect(inspectEphemeralDeliveryClass(keyLen129)).toBeUndefined();
+
+		// Truncated header (< 35 bytes)
+		expect(inspectEphemeralDeliveryClass(valid.subarray(0, 34))).toBeUndefined();
+
+		// Leading U+FEFF BOM key
+		const bomBytes = new TextEncoder().encode("\uFEFFx");
+		const bomFrame = new Uint8Array(37 + bomBytes.byteLength);
+		bomFrame[0] = 4;
+		bomFrame[1] = 2;
+		bomFrame.set(tag, 2);
+		bomFrame[34] = 1;
+		bomFrame[35] = 1;
+		bomFrame[36] = bomBytes.byteLength;
+		bomFrame.set(bomBytes, 37);
+		expect(inspectEphemeralDeliveryClass(bomFrame)).toBeUndefined();
+	});
+});
+
+// ============================================================================
+// 3. StructStore Flat-Slab CausalityIndex & CSR topologicalOrder
+// ============================================================================
+describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder differential fuzzing", () => {
+	function referenceTopologicalOrder(vertices: ReadonlyMap<string, EpochVertex>): string[] {
+		const indegree = new Map<string, number>();
+		const children = new Map<string, string[]>();
+		for (const hash of vertices.keys()) children.set(hash, []);
+		for (const [hash, v] of vertices) {
+			indegree.set(hash, v.dependencies.length);
+			for (const d of v.dependencies) children.get(d)!.push(hash);
+		}
+		const ready = [...indegree.entries()].filter(([, deg]) => deg === 0).map(([h]) => h);
+		const order: string[] = [];
+		while (ready.length > 0) {
+			ready.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+			const hash = ready.shift()!;
+			order.push(hash);
+			for (const c of children.get(hash)!) {
+				const next = indegree.get(c)! - 1;
+				indegree.set(c, next);
+				if (next === 0) ready.push(c);
+			}
+		}
+		return order;
+	}
+
+	function referenceAncestors(vertices: ReadonlyMap<string, EpochVertex>, order: readonly string[]): Map<string, Set<string>> {
+		const anc = new Map<string, Set<string>>();
+		for (const hash of order) {
+			const set = new Set<string>();
+			for (const dep of vertices.get(hash)!.dependencies) {
+				set.add(dep);
+				for (const a of anc.get(dep)!) set.add(a);
+			}
+			anc.set(hash, set);
+		}
+		return anc;
+	}
+
+	function generateRandomAntichainDag(seed: number, writerCount: number, vertexCount: number) {
+		const rand = prng(seed);
+		const anchorHash = sha256Hex(`dag:${seed}:anchor`);
+		const vertices = new Map<string, EpochVertex>();
+		const anchor: EpochVertex = {
+			dependencies: [],
+			epoch: 1,
+			hash: anchorHash,
+			kind: "drp-epoch-anchor",
+			objectId: "fuzz-dag",
+		};
+		vertices.set(anchorHash, anchor);
+		const anc = new Map<string, Set<string>>([[anchorHash, new Set()]]);
+		const tips = new Set<string>([anchorHash]);
+		const allHashes = [anchorHash];
+
+		for (let i = 1; i < vertexCount; i += 1) {
+			const hash = sha256Hex(`dag:${seed}:v:${i}:w:${i % writerCount}`);
+			// Choose 1..min(4, tips.size) pairwise unrelated vertices (subset of current tips is guaranteed antichain!)
+			const tipList = [...tips];
+			const depCount = Math.min(tipList.length, 1 + Math.floor(rand() * Math.min(4, writerCount)));
+			const chosen: string[] = [];
+			const pool = [...tipList];
+			for (let k = 0; k < depCount && pool.length > 0; k += 1) {
+				const idx = Math.floor(rand() * pool.length);
+				chosen.push(pool.splice(idx, 1)[0]!);
+			}
+			// Optionally replace with non-tip unrelated vertices sometimes, still maintaining antichain
+			const v: EpochVertex = {
+				anchor: anchorHash,
+				dependencies: chosen,
+				epoch: 1,
+				hash,
+				kind: "drp-vertex",
+				objectId: "fuzz-dag",
+				operation: { conflictKey: `k:${i % 5}`, value: i },
+			};
+			vertices.set(hash, v);
+			const myAnc = new Set<string>();
+			for (const d of chosen) {
+				tips.delete(d);
+				myAnc.add(d);
+				for (const a of anc.get(d)!) myAnc.add(a);
+			}
+			tips.add(hash);
+			anc.set(hash, myAnc);
+			allHashes.push(hash);
+		}
+		// Shuffle insertion order into Map to stress determinism!
+		const entries = [...vertices.entries()];
+		for (let i = entries.length - 1; i > 0; i -= 1) {
+			const j = Math.floor(rand() * (i + 1));
+			[entries[i], entries[j]] = [entries[j]!, entries[i]!];
+		}
+		return { anchorHash, vertices: new Map(entries), allHashes };
+	}
+
+	it("produces 100% bit-identical topologicalOrder, ancestry matrix, tips, and linearizeEpoch across 500 random multi-author DAGs", () => {
+		for (let seed = 1; seed <= 500; seed += 1) {
+			const writers = 1 + (seed % 64);
+			const size = 4 + (seed % 40);
+			const { anchorHash, vertices } = generateRandomAntichainDag(seed, writers, size);
+
+			const expectedOrder = referenceTopologicalOrder(vertices);
+			const gotOrder = topologicalOrder(vertices, anchorHash);
+			expect(gotOrder).toEqual(expectedOrder);
+
+			const expectedAnc = referenceAncestors(vertices, expectedOrder);
+			const index = new CausalityIndex(vertices, gotOrder);
+			expect(index.size).toBe(vertices.size);
+
+			// Also verify incremental append produces identical ancestry across word boundaries!
+			const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
+			for (let i = 1; i < gotOrder.length; i += 1) {
+				const h = gotOrder[i]!;
+				inc.append(h, vertices.get(h)!);
+			}
+			expect(inc.tips()).toEqual(index.tips());
+
+			for (const desc of gotOrder) {
+				const truth = expectedAnc.get(desc)!;
+				for (const cand of gotOrder) {
+					const expected = truth.has(cand);
+					expect(index.isAncestor(cand, desc)).toBe(expected);
+					expect(inc.isAncestor(cand, desc)).toBe(expected);
+				}
+			}
+
+			// Verify linearizeEpoch in none, pair, and multiple modes
+			if (seed <= 40) {
+				const linNone = linearizeEpoch({ anchorHash, mode: "none", vertices });
+				expect(linNone.map((v) => v.hash)).toEqual(expectedOrder.slice(1));
+
+				const linPair = linearizeEpoch({
+					anchorHash,
+					mode: "pair",
+					resolveConflicts: ([l, r]) => ({ action: l.hash < r.hash ? "Nop" : "Swap" }),
+					vertices,
+				});
+				expect(linPair).toHaveLength(expectedOrder.length - 1);
+
+				const linMulti = linearizeEpoch({
+					anchorHash,
+					mode: "multiple",
+					resolveConflicts: (group) => ({ action: "Drop", vertices: group.slice(1).map((v) => v.hash) }),
+					vertices,
+				});
+				expect(linMulti.length).toBeGreaterThanOrEqual(1);
+			}
+		}
+	});
+
+	it("grows flat-slab CausalityIndex seamlessly across 200+ incremental appends spanning 7 uint32 words", () => {
+		const { anchorHash, vertices } = generateRandomAntichainDag(9999, 64, 210);
+		const order = topologicalOrder(vertices, anchorHash);
+		const bulk = new CausalityIndex(vertices, order);
+		const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
+		for (let i = 1; i < order.length; i += 1) {
+			inc.append(order[i]!, vertices.get(order[i]!)!);
+		}
+		expect(inc.size).toBe(210);
+		expect(inc.tips()).toEqual(bulk.tips());
+		for (let i = 0; i < order.length; i += 7) {
+			for (let j = 0; j < order.length; j += 11) {
+				expect(inc.isAncestor(order[i]!, order[j]!)).toBe(bulk.isAncestor(order[i]!, order[j]!));
+			}
+		}
+	});
+});
+
+// ============================================================================
+// 4. StructStore Packed Run-Coalesced Gap Ranges
+// ============================================================================
+describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCoveringGapRange", () => {
+	function assertRunInvariants(packed: PackedSequenceGapRanges, truth: ReadonlySet<number>): void {
+		const runs = packed.toInclusiveRanges();
+		let counted = 0;
+		for (let i = 0; i < runs.length; i += 1) {
+			const r = runs[i]!;
+			expect(r.startSeq).toBeLessThanOrEqual(r.endSeq);
+			if (i > 0) {
+				// Maximally coalesced: strict gap of at least 1 missing sequence between adjacent runs!
+				expect(runs[i - 1]!.endSeq + 1).toBeLessThan(r.startSeq);
+			}
+			counted += r.endSeq - r.startSeq + 1;
+		}
+		expect(counted).toBe(packed.size);
+		expect(packed.size).toBe(truth.size);
+	}
+
+	it("matches ground-truth Set<number> across 2,500 randomized add/remove/split/merge/coalesce operations", () => {
+		const rand = prng(0x5b10c4);
+		const packed = new PackedSequenceGapRanges(2);
+		const truth = new Set<number>();
+		const DOMAIN = 250;
+
+		for (let op = 0; op < 2_500; op += 1) {
+			const pick = rand();
+			if (pick < 0.3) {
+				const s = 1 + Math.floor(rand() * DOMAIN);
+				const expectedAdded = !truth.has(s);
+				truth.add(s);
+				expect(packed.addSequence(s)).toBe(expectedAdded);
+			} else if (pick < 0.6) {
+				const a = 1 + Math.floor(rand() * DOMAIN);
+				const b = Math.min(DOMAIN, a + Math.floor(rand() * 25));
+				let added = 0;
+				for (let x = a; x <= b; x += 1) {
+					if (!truth.has(x)) {
+						truth.add(x);
+						added += 1;
+					}
+				}
+				expect(packed.addRange(a, b)).toBe(added);
+			} else if (pick < 0.8) {
+				const s = 1 + Math.floor(rand() * DOMAIN);
+				const expectedRemoved = truth.delete(s);
+				expect(packed.removeSequence(s)).toBe(expectedRemoved);
+			} else {
+				const a = 1 + Math.floor(rand() * DOMAIN);
+				const b = Math.min(DOMAIN, a + Math.floor(rand() * 25));
+				let removed = 0;
+				for (let x = a; x <= b; x += 1) {
+					if (truth.delete(x)) removed += 1;
+				}
+				expect(packed.removeRange(a, b)).toBe(removed);
+			}
+
+			if (op % 25 === 0 || op === 2_499) {
+				assertRunInvariants(packed, truth);
+				for (let x = 1; x <= DOMAIN + 2; x += 1) {
+					expect(packed.has(x)).toBe(truth.has(x));
+					const range = packed.findRange(x);
+					if (truth.has(x)) {
+						expect(range).toBeDefined();
+						expect(x).toBeGreaterThanOrEqual(range!.startSeq);
+						expect(x).toBeLessThanOrEqual(range!.endSeq);
+					} else {
+						expect(range).toBeUndefined();
+					}
+				}
+			}
+		}
+
+		// Clone & coalesceSequenceRanges parity
+		const cloned = packed.clone();
+		expect(cloned.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
+		expect(coalesceSequenceRanges(packed.toInclusiveRanges())).toEqual(packed.toInclusiveRanges());
+	});
+
+	it("handles MAX_SAFE_INTEGER boundaries and O(log R) findCoveringGapRange across 500 disjoint gaps", () => {
+		const packed = new PackedSequenceGapRanges();
+		const MAX = Number.MAX_SAFE_INTEGER;
+		expect(packed.addRange(MAX - 5, MAX - 2)).toBe(4);
+		expect(packed.addSequence(MAX)).toBe(1);
+		expect(packed.runCount).toBe(2);
+		expect(packed.addSequence(MAX - 1)).toBe(1);
+		expect(packed.runCount).toBe(1);
+		expect(packed.coversRange(MAX - 5, MAX)).toBe(true);
+		expect(packed.removeSequence(MAX)).toBe(true);
+		expect(packed.has(MAX)).toBe(false);
+		expect(packed.has(MAX - 1)).toBe(true);
+		expect(packed.size).toBe(5);
+
+		// Binary-search findCoveringGapRange vs linear reference across 500 disjoint gap ranges
+		const gaps: DurableIssuanceGapRange[] = [];
+		for (let i = 0; i < 500; i += 1) {
+			const from = i * 20 + 1;
+			const to = from + 10;
+			gaps.push({ from, to, gapSequence: to });
+		}
+		for (let seq = 1; seq <= 10_050; seq += 1) {
+			const got = findCoveringGapRange(gaps, seq);
+			const expected = gaps.find((g) => seq >= g.from && seq < g.to);
+			expect(got).toBe(expected);
+		}
+		expect(findCoveringGapRange(gaps, 0)).toBeUndefined();
+		expect(findCoveringGapRange(gaps, -1)).toBeUndefined();
+		expect(findCoveringGapRange([], 1)).toBeUndefined();
+	});
+});

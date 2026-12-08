@@ -75,51 +75,6 @@ export class LinearizationError extends DRPError {
 	}
 }
 
-class MinHeap {
-	private readonly values: string[] = [];
-
-	get size(): number {
-		return this.values.length;
-	}
-
-	push(value: string): void {
-		const values = this.values;
-		values.push(value);
-		let index = values.length - 1;
-		while (index > 0) {
-			const parent = (index - 1) >> 1;
-			const parentValue = values[parent] as string;
-			if (parentValue <= value) break;
-			values[index] = parentValue;
-			index = parent;
-		}
-		values[index] = value;
-	}
-
-	pop(): string | undefined {
-		if (this.values.length === 0) return undefined;
-		const root = this.values[0] as string;
-		const last = this.values.pop() as string;
-		if (this.values.length !== 0) {
-			let index = 0;
-			while (true) {
-				const left = index * 2 + 1;
-				const right = left + 1;
-				if (left >= this.values.length) break;
-				let child = left;
-				if (right < this.values.length && (this.values[right] as string) < (this.values[left] as string)) {
-					child = right;
-				}
-				if ((this.values[child] as string) >= last) break;
-				this.values[index] = this.values[child] as string;
-				index = child;
-			}
-			this.values[index] = last;
-		}
-		return root;
-	}
-}
-
 function assertDigest(value: unknown, name: string): asserts value is string {
 	if (typeof value !== "string" || !digestPattern.test(value)) {
 		throw new TypeError(`${name} must be a lowercase SHA-256 digest`);
@@ -145,7 +100,10 @@ function captureInitialByteChargeEntries(value: unknown): [unknown, unknown][] {
 	}
 }
 
-function validateGraph(vertices: ReadonlyMap<string, EpochVertex>, anchorHash: string): EpochVertex {
+function validateGraph(
+	vertices: ReadonlyMap<string, EpochVertex>,
+	anchorHash: string
+): { readonly anchor: EpochVertex; readonly orderedEntries: readonly [string, EpochVertex][] } {
 	if (!(vertices instanceof Map)) throw new TypeError("vertices must be a Map keyed by hash");
 	assertDigest(anchorHash, "anchorHash");
 	const orderedEntries = [...vertices].sort(([left], [right]) => {
@@ -202,7 +160,147 @@ function validateGraph(vertices: ReadonlyMap<string, EpochVertex>, anchorHash: s
 			}
 		}
 	}
-	return anchor;
+	return { anchor, orderedEntries };
+}
+
+function topologicalOrderInternal(
+	vertices: ReadonlyMap<string, EpochVertex>,
+	anchorHash: string,
+	enforceDependencyAntichain: boolean,
+	needCausality: boolean
+): { readonly causality: CausalityIndex | undefined; readonly order: string[] } {
+	const { orderedEntries } = validateGraph(vertices, anchorHash);
+	const vertexCount = orderedEntries.length;
+	// orderedEntries is strictly sorted by hash, so integer id u < v iff hashes[u] < hashes[v].
+	const hashes = new Array<string>(vertexCount);
+	const hashToId = new Map<string, number>();
+	let edgeCount = 0;
+	for (let id = 0; id < vertexCount; id++) {
+		const entry = orderedEntries[id] as [string, EpochVertex];
+		hashes[id] = entry[0];
+		hashToId.set(entry[0], id);
+		edgeCount += entry[1].dependencies.length;
+	}
+	// Single contiguous Int32Array slab holding:
+	//   [0 .. N)                    indegree
+	//   [N .. 2N + 1)               CSR head offsets
+	//   [2N + 1 .. 2N + 1 + E)      CSR outgoing child edges
+	//   [2N + 1 + E .. 3N + 1 + E)  CSR write cursors
+	//   [3N + 1 + E .. 4N + 1 + E)  integer min-heap of ready vertex IDs
+	const headBase = vertexCount;
+	const edgeBase = vertexCount * 2 + 1;
+	const cursorBase = edgeBase + edgeCount;
+	const heapBase = cursorBase + vertexCount;
+	const slab = new Int32Array(heapBase + vertexCount);
+
+	for (let id = 0; id < vertexCount; id++) {
+		const deps = (orderedEntries[id] as [string, EpochVertex])[1].dependencies;
+		slab[id] = deps.length;
+		for (let d = 0; d < deps.length; d++) {
+			const depId = hashToId.get(deps[d] as string) as number;
+			slab[headBase + depId + 1] = (slab[headBase + depId + 1] as number) + 1;
+		}
+	}
+	for (let id = 1; id <= vertexCount; id++) {
+		slab[headBase + id] = (slab[headBase + id] as number) + (slab[headBase + id - 1] as number);
+	}
+	for (let id = 0; id < vertexCount; id++) {
+		slab[cursorBase + id] = slab[headBase + id] as number;
+	}
+	for (let id = 0; id < vertexCount; id++) {
+		const deps = (orderedEntries[id] as [string, EpochVertex])[1].dependencies;
+		for (let d = 0; d < deps.length; d++) {
+			const depId = hashToId.get(deps[d] as string) as number;
+			const writePos = slab[cursorBase + depId] as number;
+			slab[edgeBase + writePos] = id;
+			slab[cursorBase + depId] = writePos + 1;
+		}
+	}
+
+	let heapSize = 0;
+	const heapPush = (id: number): void => {
+		let index = heapSize;
+		heapSize += 1;
+		while (index > 0) {
+			const parent = (index - 1) >> 1;
+			const parentVal = slab[heapBase + parent] as number;
+			if (parentVal <= id) break;
+			slab[heapBase + index] = parentVal;
+			index = parent;
+		}
+		slab[heapBase + index] = id;
+	};
+	const heapPop = (): number => {
+		const root = slab[heapBase] as number;
+		heapSize -= 1;
+		if (heapSize !== 0) {
+			const last = slab[heapBase + heapSize] as number;
+			let index = 0;
+			while (true) {
+				const left = (index << 1) + 1;
+				if (left >= heapSize) break;
+				let child = left;
+				const right = left + 1;
+				if (right < heapSize && (slab[heapBase + right] as number) < (slab[heapBase + left] as number)) {
+					child = right;
+				}
+				const childVal = slab[heapBase + child] as number;
+				if (childVal >= last) break;
+				slab[heapBase + index] = childVal;
+				index = child;
+			}
+			slab[heapBase + index] = last;
+		}
+		return root;
+	};
+
+	for (let id = 0; id < vertexCount; id++) {
+		if (slab[id] === 0) heapPush(id);
+	}
+	const order = new Array<string>(vertexCount);
+	let emitted = 0;
+	while (heapSize !== 0) {
+		const id = heapPop();
+		order[emitted] = hashes[id] as string;
+		emitted += 1;
+		const start = slab[headBase + id] as number;
+		const end = slab[headBase + id + 1] as number;
+		for (let edgeIdx = start; edgeIdx < end; edgeIdx++) {
+			const child = slab[edgeBase + edgeIdx] as number;
+			const nextDegree = (slab[child] as number) - 1;
+			slab[child] = nextDegree;
+			if (nextDegree === 0) heapPush(child);
+		}
+	}
+	if (emitted !== vertexCount) {
+		throw new LinearizationError("CYCLE", "active epoch graph contains a cycle or unreachable component");
+	}
+	if (order[0] !== anchorHash) {
+		throw new LinearizationError("MULTIPLE_ROOTS", "epoch anchor is not the unique graph origin");
+	}
+
+	let causality: CausalityIndex | undefined;
+	if (enforceDependencyAntichain || needCausality) {
+		causality = new CausalityIndex(vertices, order);
+		if (enforceDependencyAntichain) {
+			for (let pos = 0; pos < vertexCount; pos++) {
+				const hash = order[pos] as string;
+				if (hash === anchorHash) continue;
+				const dependencies = (vertices.get(hash) as EpochVertex).dependencies;
+				for (let left = 0; left < dependencies.length; left++) {
+					for (let right = left + 1; right < dependencies.length; right++) {
+						if (causality.areRelated(dependencies[left] as string, dependencies[right] as string)) {
+							throw new LinearizationError(
+								"NON_ANTICHAIN_DEPENDENCIES",
+								`vertex ${hash} has causally related dependencies`
+							);
+						}
+					}
+				}
+			}
+		}
+	}
+	return { causality, order };
 }
 
 /**
@@ -218,57 +316,15 @@ export function topologicalOrder(
 	anchorHash: string,
 	{ enforceDependencyAntichain = true }: { enforceDependencyAntichain?: boolean } = {}
 ): string[] {
-	validateGraph(vertices, anchorHash);
-	const indegree = new Map<string, number>();
-	const children = new Map<string, string[]>([...vertices.keys()].map((hash) => [hash, []]));
-	for (const [hash, vertex] of vertices) {
-		indegree.set(hash, vertex.dependencies.length);
-		for (const dependency of vertex.dependencies) (children.get(dependency) as string[]).push(hash);
-	}
-	for (const list of children.values()) list.sort();
-	const ready = new MinHeap();
-	for (const [hash, degree] of indegree) if (degree === 0) ready.push(hash);
-	const order: string[] = [];
-	while (ready.size !== 0) {
-		const hash = ready.pop() as string;
-		order.push(hash);
-		for (const child of children.get(hash) as string[]) {
-			const degree = (indegree.get(child) as number) - 1;
-			indegree.set(child, degree);
-			if (degree === 0) ready.push(child);
-		}
-	}
-	if (order.length !== vertices.size) {
-		throw new LinearizationError("CYCLE", "active epoch graph contains a cycle or unreachable component");
-	}
-	if (order[0] !== anchorHash) {
-		throw new LinearizationError("MULTIPLE_ROOTS", "epoch anchor is not the unique graph origin");
-	}
-
-	if (enforceDependencyAntichain) {
-		const causality = new CausalityIndex(vertices, order);
-		for (const hash of order) {
-			if (hash === anchorHash) continue;
-			const dependencies = (vertices.get(hash) as EpochVertex).dependencies;
-			for (let left = 0; left < dependencies.length; left++) {
-				for (let right = left + 1; right < dependencies.length; right++) {
-					if (causality.areRelated(dependencies[left] as string, dependencies[right] as string)) {
-						throw new LinearizationError(
-							"NON_ANTICHAIN_DEPENDENCIES",
-							`vertex ${hash} has causally related dependencies`
-						);
-					}
-				}
-			}
-		}
-	}
-	return order;
+	return topologicalOrderInternal(vertices, anchorHash, enforceDependencyAntichain, false).order;
 }
 
-/** Exact append-only ancestor bitsets for a validated graph order. */
+/** Exact append-only ancestor bitsets for a validated graph order backed by a single flat Uint32Array slab. */
 export class CausalityIndex {
-	private readonly ancestors: Uint32Array[];
+	// Lightweight length view preserving internal fault-injection observability without per-row Uint32Array heap objects.
+	private readonly ancestors: { readonly length: number };
 	private readonly anchorHash: string;
+	private capacityRows: number;
 	private epochBytes: number | undefined;
 	private readonly epoch: number;
 	private readonly index: Map<string, number>;
@@ -276,10 +332,13 @@ export class CausalityIndex {
 	private readonly maxEpochVertices: number | undefined;
 	private readonly objectId: string;
 	private readonly published: string[];
+	private rowCount: number;
+	private slab: Uint32Array;
+	private strideWords: number;
 	private readonly tipHashes: Set<string>;
 
 	/**
-	 * Builds exact ancestry for a complete topological order.
+	 * Builds exact ancestry for a complete topological order using a single contiguous flat Uint32Array slab.
 	 * @param vertices - Complete graph.
 	 * @param suppliedOrder - Complete dependency-before-child order; inferred deterministically when omitted.
 	 * @param options - Optional anchor-inclusive active-epoch count and byte capacities.
@@ -352,33 +411,78 @@ export class CausalityIndex {
 		this.objectId = anchor.objectId;
 		this.index = new Map(order.map((hash, position) => [hash, position]));
 		this.published = [...order];
-		const wordCount = Math.ceil(order.length / 32);
-		this.ancestors = new Array<Uint32Array>(order.length);
+		const orderLength = order.length;
+		const wordCount = Math.max(1, Math.ceil(orderLength / 32));
+		this.strideWords = wordCount;
+		this.capacityRows = Math.max(1, orderLength);
+		this.rowCount = orderLength;
+		const slab = new Uint32Array(this.capacityRows * wordCount);
+		this.slab = slab;
+		// eslint-disable-next-line @typescript-eslint/no-this-alias -- getter closes over instance rowCount.
+		const self = this;
+		this.ancestors = {
+			get length(): number {
+				return self.rowCount;
+			},
+		};
 		const tipHashes = new Set(order);
-		for (let position = 0; position < order.length; position++) {
+		for (let position = 0; position < orderLength; position++) {
 			const hash = order[position] as string;
 			const vertex = vertices.get(hash);
 			if (vertex === undefined) {
 				throw new LinearizationError("MISSING_VERTEX", `missing ordered vertex ${hash}`);
 			}
-			const bits = new Uint32Array(wordCount);
+			const rowOffset = position * wordCount;
+			const activeWords = (position >>> 5) + 1;
 			for (const dependency of vertex.dependencies) {
 				tipHashes.delete(dependency);
 				const dependencyPosition = this.index.get(dependency);
 				if (dependencyPosition === undefined || dependencyPosition >= position) {
 					throw new LinearizationError("INVALID_ORDER", `dependency ${dependency} does not precede ${hash}`);
 				}
-				const dependencyBits = this.ancestors[dependencyPosition] as Uint32Array;
-				for (let word = 0; word < wordCount; word++) {
-					bits[word] = (bits[word] as number) | (dependencyBits[word] as number);
+				const depOffset = dependencyPosition * wordCount;
+				const depWords = Math.min(activeWords, (dependencyPosition >>> 5) + 1);
+				for (let word = 0; word < depWords; word++) {
+					slab[rowOffset + word] = (slab[rowOffset + word] as number) | (slab[depOffset + word] as number);
 				}
 				const word = dependencyPosition >>> 5;
-				bits[word] = (bits[word] as number) | (1 << (dependencyPosition & 31));
+				slab[rowOffset + word] = (slab[rowOffset + word] as number) | (1 << (dependencyPosition & 31));
 			}
-			this.ancestors[position] = bits;
 		}
 		this.tipHashes = tipHashes;
 		this.epochBytes = initialEpochBytes;
+	}
+
+	/**
+	 * Grows the contiguous flat slab geometrically when `rowIndex` exceeds `capacityRows` or
+	 * requires more uint32 words than `strideWords`. Never alters published state until swapped.
+	 */
+	private ensureSlabCapacity(rowIndex: number): void {
+		const neededRows = rowIndex + 1;
+		const neededWords = Math.max(1, Math.ceil(neededRows / 32));
+		if (neededRows <= this.capacityRows && neededWords <= this.strideWords) return;
+		const nextCapacityRows =
+			neededRows > this.capacityRows ? Math.max(neededRows, this.capacityRows * 2) : this.capacityRows;
+		const nextStrideWords =
+			neededWords > this.strideWords ? Math.max(neededWords, this.strideWords * 2) : this.strideWords;
+		const nextSlab = new Uint32Array(nextCapacityRows * nextStrideWords);
+		const oldSlab = this.slab;
+		const oldStride = this.strideWords;
+		const existingRows = this.rowCount;
+		if (oldStride === nextStrideWords) {
+			nextSlab.set(oldSlab.subarray(0, existingRows * oldStride), 0);
+		} else {
+			for (let r = 0; r < existingRows; r++) {
+				const srcOff = r * oldStride;
+				const dstOff = r * nextStrideWords;
+				for (let w = 0; w < oldStride; w++) {
+					nextSlab[dstOff + w] = oldSlab[srcOff + w] as number;
+				}
+			}
+		}
+		this.slab = nextSlab;
+		this.capacityRows = nextCapacityRows;
+		this.strideWords = nextStrideWords;
 	}
 
 	/**
@@ -473,23 +577,29 @@ export class CausalityIndex {
 		if (this.isAtCapacity()) return epochFullOutcome;
 		if (charge !== undefined && this.isAtByteCapacity(charge)) return epochFullOutcome;
 		const vertexPosition = this.index.size;
-		const bits = new Uint32Array(Math.ceil((vertexPosition + 1) / 32));
+		this.ensureSlabCapacity(vertexPosition);
+		const stride = this.strideWords;
+		const rowOffset = vertexPosition * stride;
+		const slab = this.slab;
+		for (let word = 0; word < stride; word++) slab[rowOffset + word] = 0;
 		for (const dependencyPosition of dependencyPositions) {
-			const dependencyBits = this.ancestors[dependencyPosition] as Uint32Array;
-			for (let word = 0; word < dependencyBits.length; word++) {
-				bits[word] = (bits[word] as number) | (dependencyBits[word] as number);
+			const depOffset = dependencyPosition * stride;
+			const depWords = (dependencyPosition >>> 5) + 1;
+			for (let word = 0; word < depWords; word++) {
+				slab[rowOffset + word] = (slab[rowOffset + word] as number) | (slab[depOffset + word] as number);
 			}
 			const word = dependencyPosition >>> 5;
-			bits[word] = (bits[word] as number) | (1 << (dependencyPosition & 31));
+			slab[rowOffset + word] = (slab[rowOffset + word] as number) | (1 << (dependencyPosition & 31));
 		}
 
-		this.ancestors.push(bits);
+		this.rowCount = vertexPosition + 1;
 		const previousEpochBytes = this.epochBytes;
 		if (charge !== undefined) this.epochBytes = (previousEpochBytes as number) + charge;
 		try {
 			this.index.set(hash, vertexPosition);
 		} catch (error) {
-			this.ancestors.pop();
+			this.rowCount = vertexPosition;
+			for (let word = 0; word < stride; word++) slab[rowOffset + word] = 0;
 			this.index.delete(hash);
 			this.epochBytes = previousEpochBytes;
 			throw error;
@@ -548,7 +658,9 @@ export class CausalityIndex {
 		const ancestor = this.index.get(ancestorHash);
 		const descendant = this.index.get(descendantHash);
 		if (ancestor === undefined || descendant === undefined) return false;
-		return (((this.ancestors[descendant] as Uint32Array)[ancestor >>> 5] as number) & (1 << (ancestor & 31))) !== 0;
+		const word = ancestor >>> 5;
+		if (word >= this.strideWords) return false;
+		return ((this.slab[descendant * this.strideWords + word] as number) & (1 << (ancestor & 31))) !== 0;
 	}
 
 	/**
@@ -660,25 +772,35 @@ function assertRetainedCausality(
 	retainedOrder: readonly string[],
 	vertices: ReadonlyMap<string, EpochVertex>
 ): void {
-	const retainedPositions = new Map(retainedOrder.map((hash, position) => [hash, position]));
-	const latestRetainedAncestor = new Map<string, number>();
-	for (const hash of originalOrder) {
+	const count = originalOrder.length;
+	const origIndex = new Map<string, number>();
+	for (let i = 0; i < count; i++) origIndex.set(originalOrder[i] as string, i);
+	const slab = new Int32Array(count * 2);
+	slab.fill(-1);
+	for (let pos = 0; pos < retainedOrder.length; pos++) {
+		const idx = origIndex.get(retainedOrder[pos] as string);
+		if (idx !== undefined) slab[idx] = pos;
+	}
+	for (let i = 0; i < count; i++) {
+		const hash = originalOrder[i] as string;
 		let latestAncestor = -1;
-		for (const dependency of (vertices.get(hash) as EpochVertex).dependencies) {
-			latestAncestor = Math.max(
-				latestAncestor,
-				latestRetainedAncestor.get(dependency) ?? -1,
-				retainedPositions.get(dependency) ?? -1
-			);
+		const deps = (vertices.get(hash) as EpochVertex).dependencies;
+		for (let d = 0; d < deps.length; d++) {
+			const depIdx = origIndex.get(deps[d] as string);
+			if (depIdx === undefined) continue;
+			const depLatest = slab[count + depIdx] as number;
+			const depRetained = slab[depIdx] as number;
+			if (depLatest > latestAncestor) latestAncestor = depLatest;
+			if (depRetained > latestAncestor) latestAncestor = depRetained;
 		}
-		const position = retainedPositions.get(hash);
-		if (position !== undefined && latestAncestor >= position) {
+		const position = slab[i] as number;
+		if (position !== -1 && latestAncestor >= position) {
 			throw new LinearizationError(
 				"CAUSALITY_VIOLATION",
 				`retained vertex ${hash} precedes one of its retained ancestors`
 			);
 		}
-		latestRetainedAncestor.set(hash, latestAncestor);
+		slab[count + i] = latestAncestor;
 	}
 }
 
@@ -768,17 +890,17 @@ export function linearizeEpoch(options: LinearizeOptions): EpochVertex[] {
 	if (mode !== "none" && mode !== "pair" && mode !== "multiple") {
 		throw new LinearizationError("UNKNOWN_MODE", `unknown linearization mode ${String(mode)}`);
 	}
-	const all = topologicalOrder(vertices, anchorHash);
+	const { causality, order: all } = topologicalOrderInternal(vertices, anchorHash, true, mode !== "none");
 	const base = all.filter((hash) => hash !== anchorHash);
 	if (mode === "none") return base.map((hash) => vertices.get(hash) as EpochVertex);
 	if (typeof resolveConflicts !== "function") {
 		throw new LinearizationError("MISSING_CONFLICT_RESOLVER", `${mode} mode requires a conflict resolver`);
 	}
-	const causality = new CausalityIndex(vertices, all);
+	const resolvedCausality = causality ?? new CausalityIndex(vertices, all);
 	const hashes =
 		mode === "pair"
-			? applyPairSemantics(base, vertices, causality, resolveConflicts, maxPasses)
-			: applyMultipleSemantics(base, vertices, causality, resolveConflicts);
+			? applyPairSemantics(base, vertices, resolvedCausality, resolveConflicts, maxPasses)
+			: applyMultipleSemantics(base, vertices, resolvedCausality, resolveConflicts);
 	assertRetainedCausality(base, hashes, vertices);
 	return hashes.map((hash) => vertices.get(hash) as EpochVertex);
 }

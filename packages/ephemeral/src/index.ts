@@ -68,11 +68,14 @@ export interface EphemeralReceiveRateLimit {
 	readonly messagesPerSecond: number;
 }
 
+export type EphemeralWireVersion = 3 | 4;
+
 export interface EphemeralChannelOptions {
 	readonly maxMessageBytes: number;
 	readonly maxSequencedKeys: number;
 	readonly maxSequencedSenders: number;
 	readonly receiveRateLimit?: EphemeralReceiveRateLimit;
+	readonly wireVersion?: EphemeralWireVersion;
 }
 
 export interface EphemeralIngress {
@@ -121,6 +124,17 @@ const AUTHORITY_FRAME_VERSION = 2;
 // Version 3 is version 2 plus the sender's immediately preceding installed context (epoch - 1),
 // carried only while the sender holds that context and is a writer under its current one.
 const ADJACENT_AUTHORITY_FRAME_VERSION = 3;
+// Version 4 (Wave 2 Rank 9): opt-in compact authority wire format with 1 B flags (class + optional
+// prev-context bit), 32 B pre-computed SHA-256 contextTag binding (domain, objectId, epoch,
+// anchorDigest, aclDigest), optional 32 B prevContextTag during rollover, canonical LEB128 varint
+// epoch/seq, 1 B keyLength (for sequenced frames), and elided payloadLength (frame remainder).
+export const EPHEMERAL_COMPACT_WIRE_VERSION = 4 as const;
+const COMPACT_AUTHORITY_FRAME_VERSION = 4;
+const COMPACT_FLAG_HAS_PREV = 0x04;
+const COMPACT_FLAGS_MASK = 0x07;
+const COMPACT_CONTEXT_TAG_BYTES = 32;
+const COMPACT_FIXED_HEADER_BYTES = 2 + COMPACT_CONTEXT_TAG_BYTES; // version(1) + flags(1) + contextTag(32) = 34
+const COMPACT_CONTEXT_DOMAIN = new TextEncoder().encode("ts-drp-ephemeral-context-v4\u0000");
 const HEADER_BYTES = 16;
 const AUTHORITY_HEADER_BYTES = 73;
 const ADJACENT_AUTHORITY_HEADER_BYTES = AUTHORITY_HEADER_BYTES + 64;
@@ -171,16 +185,22 @@ interface QueueEntry {
 	sequence: number;
 }
 
-interface EphemeralAuthorityContext {
+export interface EphemeralAuthorityContextInput {
 	readonly aclDigest: string;
 	readonly anchorDigest: string;
 	readonly epoch: number;
 	readonly objectId: string;
 }
 
+type EphemeralAuthorityContext = EphemeralAuthorityContextInput;
+
 interface ResolvedAuthorityContext extends EphemeralAuthorityContext {
 	readonly aclDigestBytes: Uint8Array;
 	readonly anchorDigestBytes: Uint8Array;
+	/** Pre-computed 32-byte v4 SHA-256 contextTag binding domain, objectId, epoch, anchorDigest, aclDigest. */
+	readonly contextTag: Uint8Array;
+	/** Pre-encoded v4 steady prefix: [version=4, flags=0, contextTag(32), varUint(epoch)]. */
+	readonly compactHeaderPrefix: Uint8Array;
 	/** Pre-encoded 73-byte v2 authority header: [version=2, epoch_u64be, anchorDigest(32), aclDigest(32)]. */
 	readonly headerPrefix: Uint8Array;
 }
@@ -231,6 +251,230 @@ interface ReceiveBucket {
 }
 
 const EMPTY_KEY_BYTES = new Uint8Array(0);
+
+// Pure synchronous RFC 6234 SHA-256 (zero external dependencies, 100% browser + Node compatible).
+// Invoked only once per epoch change to derive the 32-byte v4 contextTag.
+const SHA256_K = new Uint32Array([
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const sha256W = new Uint32Array(64);
+
+function sha256Bytes(input: Uint8Array): Uint8Array {
+	const len = input.byteLength;
+	const bitLenHi = Math.floor((len * 8) / 0x1_0000_0000) >>> 0;
+	const bitLenLo = (len * 8) >>> 0;
+	const paddedLen = ((len + 9 + 63) & ~63);
+	const buf = new Uint8Array(paddedLen);
+	buf.set(input, 0);
+	buf[len] = 0x80;
+	buf[paddedLen - 8] = (bitLenHi >>> 24) & 0xff;
+	buf[paddedLen - 7] = (bitLenHi >>> 16) & 0xff;
+	buf[paddedLen - 6] = (bitLenHi >>> 8) & 0xff;
+	buf[paddedLen - 5] = bitLenHi & 0xff;
+	buf[paddedLen - 4] = (bitLenLo >>> 24) & 0xff;
+	buf[paddedLen - 3] = (bitLenLo >>> 16) & 0xff;
+	buf[paddedLen - 2] = (bitLenLo >>> 8) & 0xff;
+	buf[paddedLen - 1] = bitLenLo & 0xff;
+
+	let h0 = 0x6a09e667;
+	let h1 = 0xbb67ae85;
+	let h2 = 0x3c6ef372;
+	let h3 = 0xa54ff53a;
+	let h4 = 0x510e527f;
+	let h5 = 0x9b05688c;
+	let h6 = 0x1f83d9ab;
+	let h7 = 0x5be0cd19;
+
+	const w = sha256W;
+	for (let offset = 0; offset < paddedLen; offset += 64) {
+		for (let i = 0; i < 16; i += 1) {
+			const j = offset + (i << 2);
+			w[i] =
+				(((buf[j] as number) << 24) |
+					((buf[j + 1] as number) << 16) |
+					((buf[j + 2] as number) << 8) |
+					(buf[j + 3] as number)) >>>
+				0;
+		}
+		for (let i = 16; i < 64; i += 1) {
+			const w15 = w[i - 15] as number;
+			const w2 = w[i - 2] as number;
+			const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+			const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+			w[i] = ((w[i - 16] as number) + s0 + (w[i - 7] as number) + s1) >>> 0;
+		}
+		let a = h0;
+		let b = h1;
+		let c = h2;
+		let d = h3;
+		let e = h4;
+		let f = h5;
+		let g = h6;
+		let h = h7;
+		for (let i = 0; i < 64; i += 1) {
+			const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+			const ch = (e & f) ^ (~e & g);
+			const temp1 = (h + S1 + ch + (SHA256_K[i] as number) + (w[i] as number)) >>> 0;
+			const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+			const maj = (a & b) ^ (a & c) ^ (b & c);
+			const temp2 = (S0 + maj) >>> 0;
+			h = g;
+			g = f;
+			f = e;
+			e = (d + temp1) >>> 0;
+			d = c;
+			c = b;
+			b = a;
+			a = (temp1 + temp2) >>> 0;
+		}
+		h0 = (h0 + a) >>> 0;
+		h1 = (h1 + b) >>> 0;
+		h2 = (h2 + c) >>> 0;
+		h3 = (h3 + d) >>> 0;
+		h4 = (h4 + e) >>> 0;
+		h5 = (h5 + f) >>> 0;
+		h6 = (h6 + g) >>> 0;
+		h7 = (h7 + h) >>> 0;
+	}
+	const digest = new Uint8Array(32);
+	const words = [h0, h1, h2, h3, h4, h5, h6, h7];
+	for (let i = 0; i < 8; i += 1) {
+		const word = words[i] as number;
+		const p = i << 2;
+		digest[p] = (word >>> 24) & 0xff;
+		digest[p + 1] = (word >>> 16) & 0xff;
+		digest[p + 2] = (word >>> 8) & 0xff;
+		digest[p + 3] = word & 0xff;
+	}
+	return digest;
+}
+
+function varUintByteLength(value: number): number {
+	if (value < 0x80) return 1;
+	if (value < 0x4000) return 2;
+	if (value < 0x20_0000) return 3;
+	if (value < 0x1000_0000) return 4;
+	let width = 5;
+	let rest = Math.floor(value / 0x1000_0000);
+	while (rest >= 0x80) {
+		rest = Math.floor(rest / 0x80);
+		width += 1;
+	}
+	return width;
+}
+
+function writeVarUint(output: Uint8Array, offset: number, value: number): number {
+	if (value < 0x80) {
+		output[offset] = value;
+		return offset + 1;
+	}
+	let rest = value;
+	while (rest >= 0x80) {
+		output[offset] = (rest % 0x80) | 0x80;
+		offset += 1;
+		rest = Math.floor(rest / 0x80);
+	}
+	output[offset] = rest;
+	return offset + 1;
+}
+
+/**
+ * Decodes a canonical unsigned LEB128 safe integer from `bytes` starting at `offset`.
+ * Returns `undefined` if truncated, non-canonical (overlong), or exceeding `Number.MAX_SAFE_INTEGER`.
+ */
+function readCanonicalVarUint(bytes: Uint8Array, offset: number): { readonly nextOffset: number; readonly value: number } | undefined {
+	const len = bytes.byteLength;
+	if (offset >= len) return undefined;
+	const first = bytes[offset] as number;
+	if (first < 0x80) return { nextOffset: offset + 1, value: first };
+	let value = first & 0x7f;
+	let multiplier = 128;
+	let pos = offset + 1;
+	for (let step = 1; step < 8; step += 1) {
+		if (pos >= len) return undefined;
+		const byte = bytes[pos] as number;
+		pos += 1;
+		// Canonical LEB128 forbids a zero high-order terminator byte on multi-byte encodings.
+		if (byte === 0) return undefined;
+		if (step === 7 && byte > 0x0f) return undefined; // exceeds 53-bit MAX_SAFE_INTEGER
+		value += (byte & 0x7f) * multiplier;
+		if (byte < 0x80) {
+			if (!Number.isSafeInteger(value)) return undefined;
+			return { nextOffset: pos, value };
+		}
+		multiplier *= 128;
+	}
+	return undefined;
+}
+
+function deriveContextTagBytes(
+	objectId: string,
+	epoch: number,
+	anchorDigestBytes: Uint8Array,
+	aclDigestBytes: Uint8Array
+): Uint8Array {
+	const objectIdBytes = encoder.encode(objectId);
+	const objectIdLen = objectIdBytes.byteLength;
+	const preimage = new Uint8Array(COMPACT_CONTEXT_DOMAIN.byteLength + 4 + objectIdLen + 8 + 32 + 32);
+	let offset = 0;
+	preimage.set(COMPACT_CONTEXT_DOMAIN, offset);
+	offset += COMPACT_CONTEXT_DOMAIN.byteLength;
+	preimage[offset] = (objectIdLen >>> 24) & 0xff;
+	preimage[offset + 1] = (objectIdLen >>> 16) & 0xff;
+	preimage[offset + 2] = (objectIdLen >>> 8) & 0xff;
+	preimage[offset + 3] = objectIdLen & 0xff;
+	offset += 4;
+	preimage.set(objectIdBytes, offset);
+	offset += objectIdLen;
+	const epochHi = Math.floor(epoch / 0x1_0000_0000);
+	const epochLo = epoch >>> 0;
+	preimage[offset] = (epochHi >>> 24) & 0xff;
+	preimage[offset + 1] = (epochHi >>> 16) & 0xff;
+	preimage[offset + 2] = (epochHi >>> 8) & 0xff;
+	preimage[offset + 3] = epochHi & 0xff;
+	preimage[offset + 4] = (epochLo >>> 24) & 0xff;
+	preimage[offset + 5] = (epochLo >>> 16) & 0xff;
+	preimage[offset + 6] = (epochLo >>> 8) & 0xff;
+	preimage[offset + 7] = epochLo & 0xff;
+	offset += 8;
+	preimage.set(anchorDigestBytes, offset);
+	offset += 32;
+	preimage.set(aclDigestBytes, offset);
+	return sha256Bytes(preimage);
+}
+
+/**
+ * Computes the domain-separated 32-byte Ephemeral Compact Header v4 `contextTag` binding
+ * protocol domain (`ts-drp-ephemeral-context-v4`), `objectId`, `epoch`, `anchorDigest`, and `aclDigest`.
+ * @param authority Validated authority context.
+ * @returns Detached 32-byte SHA-256 contextTag.
+ */
+export function computeEphemeralContextTag(authority: EphemeralAuthorityContextInput): Uint8Array {
+	if (typeof authority !== "object" || authority === null) {
+		throw new TypeError("ephemeral authority differs");
+	}
+	const anchorDigestBytes = hexBytes(authority.anchorDigest);
+	const aclDigestBytes = hexBytes(authority.aclDigest);
+	if (
+		anchorDigestBytes === undefined ||
+		aclDigestBytes === undefined ||
+		typeof authority.objectId !== "string" ||
+		authority.objectId.length === 0 ||
+		typeof authority.epoch !== "number" ||
+		!Number.isSafeInteger(authority.epoch) ||
+		authority.epoch < 0
+	) {
+		throw new TypeError("ephemeral authority differs");
+	}
+	return deriveContextTagBytes(authority.objectId, authority.epoch, anchorDigestBytes, aclDigestBytes);
+}
 
 function hasExactPublishKeys(value: unknown): value is EphemeralPublishInput {
 	if (typeof value !== "object" || value === null) return false;
@@ -504,7 +748,7 @@ export function decodeEphemeralFrame(bytes: Uint8Array): EphemeralFrame {
 }
 
 /**
- * Inspect the delivery class carried by a canonical ephemeral frame or authority envelope.
+ * Inspect the delivery class carried by a canonical ephemeral frame or authority envelope (v1, v2, v3, or compact v4).
  * Malformed inputs remain the channel decoder's responsibility and therefore return undefined.
  * @param bytes Candidate transport bytes.
  * @returns The canonical delivery class, or undefined when the bytes are not a valid frame.
@@ -514,6 +758,45 @@ export function inspectEphemeralDeliveryClass(bytes: Uint8Array): EphemeralDeliv
 	const length = bytes.byteLength;
 	if (length < HEADER_BYTES) return undefined;
 	const version = bytes[0];
+	if (version === COMPACT_AUTHORITY_FRAME_VERSION) {
+		if (length < COMPACT_FIXED_HEADER_BYTES + 1) return undefined;
+		const flags = bytes[1] as number;
+		if ((flags & ~COMPACT_FLAGS_MASK) !== 0) return undefined;
+		const code = flags & 0x03;
+		if (code !== 1 && code !== 2 && code !== 3) return undefined;
+		const hasPrev = (flags & COMPACT_FLAG_HAS_PREV) !== 0;
+		let cursor = COMPACT_FIXED_HEADER_BYTES + (hasPrev ? COMPACT_CONTEXT_TAG_BYTES : 0);
+		if (cursor >= length) return undefined;
+		const epochDecoded = readCanonicalVarUint(bytes, cursor);
+		if (epochDecoded === undefined) return undefined;
+		if (hasPrev && epochDecoded.value < 1) return undefined;
+		cursor = epochDecoded.nextOffset;
+		if (code === 2) {
+			const seqDecoded = readCanonicalVarUint(bytes, cursor);
+			if (seqDecoded === undefined || seqDecoded.value < 1) return undefined;
+			cursor = seqDecoded.nextOffset;
+			if (cursor >= length) return undefined;
+			const keyLength = bytes[cursor] as number;
+			cursor += 1;
+			if (keyLength === 0 || keyLength > KEY_BYTES_LIMIT || cursor + keyLength > length) return undefined;
+			let ascii = true;
+			for (let i = 0; i < keyLength; i += 1) {
+				if ((bytes[cursor + i] as number) >= 0x80) {
+					ascii = false;
+					break;
+				}
+			}
+			if (!ascii) {
+				try {
+					decodeKeyBytes(bytes, cursor, keyLength);
+				} catch {
+					return undefined;
+				}
+			}
+			return "unreliable-sequenced";
+		}
+		return code === 3 ? "reliable-unordered" : "unreliable-unordered";
+	}
 	let offset: number;
 	if (version === FRAME_VERSION) {
 		offset = 0;
@@ -657,11 +940,20 @@ function authoritySnapshot(
 	headerPrefix[8] = epochLo & 0xff;
 	headerPrefix.set(anchorDigestBytes, 9);
 	headerPrefix.set(aclDigestBytes, 41);
+	const contextTag = deriveContextTagBytes(candidate.objectId, candidate.epoch, anchorDigestBytes, aclDigestBytes);
+	const epochVarLen = varUintByteLength(candidate.epoch);
+	const compactHeaderPrefix = new Uint8Array(COMPACT_FIXED_HEADER_BYTES + epochVarLen);
+	compactHeaderPrefix[0] = COMPACT_AUTHORITY_FRAME_VERSION;
+	compactHeaderPrefix[1] = 0;
+	compactHeaderPrefix.set(contextTag, 2);
+	writeVarUint(compactHeaderPrefix, COMPACT_FIXED_HEADER_BYTES, candidate.epoch);
 	return Object.freeze({
 		aclDigest: candidate.aclDigest as string,
 		aclDigestBytes,
 		anchorDigest: candidate.anchorDigest as string,
 		anchorDigestBytes,
+		compactHeaderPrefix,
+		contextTag,
 		epoch: candidate.epoch,
 		headerPrefix,
 		objectId: candidate.objectId,
@@ -678,6 +970,66 @@ function buildAdjacentHeaderPrefix(
 	prefix.set(previous.anchorDigestBytes, AUTHORITY_HEADER_BYTES);
 	prefix.set(previous.aclDigestBytes, AUTHORITY_HEADER_BYTES + 32);
 	return prefix;
+}
+
+function buildAdjacentCompactHeaderPrefix(
+	authority: ResolvedAuthorityContext,
+	previous: ResolvedAuthorityContext
+): Uint8Array {
+	const epochVarLen = varUintByteLength(authority.epoch);
+	const prefix = new Uint8Array(COMPACT_FIXED_HEADER_BYTES + COMPACT_CONTEXT_TAG_BYTES + epochVarLen);
+	prefix[0] = COMPACT_AUTHORITY_FRAME_VERSION;
+	prefix[1] = COMPACT_FLAG_HAS_PREV;
+	prefix.set(authority.contextTag, 2);
+	prefix.set(previous.contextTag, COMPACT_FIXED_HEADER_BYTES);
+	writeVarUint(prefix, COMPACT_FIXED_HEADER_BYTES + COMPACT_CONTEXT_TAG_BYTES, authority.epoch);
+	return prefix;
+}
+
+function encodeCompactAuthorityFrameRaw(
+	deliveryClass: EphemeralDeliveryClass,
+	sequence: number,
+	key: Uint8Array,
+	payload: Uint8Array,
+	prefix: Uint8Array
+): Uint8Array {
+	const code = CLASS_TO_CODE[deliveryClass];
+	const prefixLen = prefix.byteLength;
+	const payloadLen = payload.byteLength;
+	if (code === 2) {
+		const seqVarLen = varUintByteLength(sequence);
+		const keyLen = key.byteLength;
+		const output = new Uint8Array(prefixLen + seqVarLen + 1 + keyLen + payloadLen);
+		output.set(prefix, 0);
+		output[1] = (prefix[1] as number) | 2;
+		let cursor = writeVarUint(output, prefixLen, sequence);
+		output[cursor] = keyLen;
+		cursor += 1;
+		output.set(key, cursor);
+		cursor += keyLen;
+		if (payloadLen > 0) output.set(payload, cursor);
+		return output;
+	}
+	const output = new Uint8Array(prefixLen + payloadLen);
+	output.set(prefix, 0);
+	output[1] = (prefix[1] as number) | code;
+	if (payloadLen > 0) output.set(payload, prefixLen);
+	return output;
+}
+
+/** Compare 32-byte contextTag at bytes[offset..offset+31] against expectedTag[0..31]. */
+function matchesContextTagAt(bytes: Uint8Array, offset: number, expectedTag: Uint8Array): boolean {
+	for (let i = 0; i < 32; i += 4) {
+		if (
+			bytes[offset + i] !== expectedTag[i] ||
+			bytes[offset + i + 1] !== expectedTag[i + 1] ||
+			bytes[offset + i + 2] !== expectedTag[i + 2] ||
+			bytes[offset + i + 3] !== expectedTag[i + 3]
+		) {
+			return false;
+		}
+	}
+	return true;
 }
 
 function sameAuthority(left: ResolvedAuthorityContext, right: ResolvedAuthorityContext): boolean {
@@ -797,9 +1149,13 @@ export function createEphemeralChannel(
 	if (
 		typeof options !== "object" ||
 		options === null ||
-		!allowedKeys(options, ["maxMessageBytes", "maxSequencedKeys", "maxSequencedSenders"], ["receiveRateLimit"])
+		!allowedKeys(options, ["maxMessageBytes", "maxSequencedKeys", "maxSequencedSenders"], ["receiveRateLimit", "wireVersion"])
 	) {
 		throw new TypeError("ephemeral options differ");
+	}
+	const wireVersion: EphemeralWireVersion = options.wireVersion === undefined ? 3 : options.wireVersion;
+	if (wireVersion !== 3 && wireVersion !== 4) {
+		throw new TypeError("ephemeral wireVersion differs");
 	}
 	const writerReceiveLimits = parseReceiveRateLimit(options.receiveRateLimit);
 	const maxMessageBytes = requireSafePositive(options.maxMessageBytes, MESSAGE_BYTES_LIMIT, "maxMessageBytes");
@@ -890,6 +1246,7 @@ export function createEphemeralChannel(
 	// authority, so a sender removed by an installed successor is refused at once.
 	let previousAuthority: ResolvedAuthorityContext | undefined;
 	let adjacentHeaderPrefix: Uint8Array | undefined;
+	let adjacentCompactHeaderPrefix: Uint8Array | undefined;
 	// Per sender: the latest receiver-installed context epoch an accepted frame of it matched. Once a
 	// sender has been accepted under the receiver's current context, its frames that match only the
 	// previous context are outside its window (reordered or replayed) and are refused.
@@ -928,6 +1285,10 @@ export function createEphemeralChannel(
 		previousAuthority = adjacent ? installedAuthority : undefined;
 		adjacentHeaderPrefix =
 			adjacent && installedAuthority !== undefined ? buildAdjacentHeaderPrefix(authority, installedAuthority) : undefined;
+		adjacentCompactHeaderPrefix =
+			adjacent && installedAuthority !== undefined
+				? buildAdjacentCompactHeaderPrefix(authority, installedAuthority)
+				: undefined;
 		installedAuthority = authority;
 		clearWriterBuckets();
 		rejectedBucket = newReceiveBucket(monotonicNow(), DEFAULT_RECEIVE_RATE_LIMITS);
@@ -1043,64 +1404,153 @@ export function createEphemeralChannel(
 		let matchedEpoch: number | undefined;
 		let senderFloor: number | undefined;
 		let keyByteOffset = HEADER_BYTES;
+		let keyByteLength = 0;
 		const cachedKey = senderLastKey.get(sender);
 		try {
 			if (v3Port === undefined) {
 				if (!(bytes instanceof Uint8Array)) throw new TypeError("ephemeral frame bytes differ");
 				frame = decodeEphemeralFrameAt(bytes, 0, cachedKey);
+				keyByteLength = ((bytes[2] as number) << 8) | (bytes[3] as number);
 			} else {
 				if (authority === undefined || !(bytes instanceof Uint8Array)) throw new TypeError("ephemeral authority differs");
 				const version = bytes[0];
-				const headerBytes =
-					version === AUTHORITY_FRAME_VERSION
-						? AUTHORITY_HEADER_BYTES
-						: version === ADJACENT_AUTHORITY_FRAME_VERSION
-							? ADJACENT_AUTHORITY_HEADER_BYTES
-							: undefined;
-				if (headerBytes === undefined || bytes.byteLength <= headerBytes) {
-					throw new TypeError("ephemeral authority frame differs");
+				if (version === COMPACT_AUTHORITY_FRAME_VERSION) {
+					const totalLen = bytes.byteLength;
+					if (totalLen < COMPACT_FIXED_HEADER_BYTES + 1) {
+						throw new TypeError("ephemeral compact authority frame differs");
+					}
+					const flags = bytes[1] as number;
+					if ((flags & ~COMPACT_FLAGS_MASK) !== 0) {
+						throw new TypeError("ephemeral compact flags differ");
+					}
+					const code = flags & 0x03;
+					let deliveryClass: EphemeralDeliveryClass;
+					if (code === 2) deliveryClass = "unreliable-sequenced";
+					else if (code === 1) deliveryClass = "unreliable-unordered";
+					else if (code === 3) deliveryClass = "reliable-unordered";
+					else throw new TypeError("ephemeral delivery class differs");
+					const hasPrev = (flags & COMPACT_FLAG_HAS_PREV) !== 0;
+					let cursor = COMPACT_FIXED_HEADER_BYTES + (hasPrev ? COMPACT_CONTEXT_TAG_BYTES : 0);
+					if (cursor >= totalLen) throw new TypeError("ephemeral compact authority frame differs");
+					const epochDecoded = readCanonicalVarUint(bytes, cursor);
+					if (epochDecoded === undefined) throw new TypeError("ephemeral compact epoch differs");
+					const epoch = epochDecoded.value;
+					if (hasPrev && epoch < 1) throw new TypeError("ephemeral previous authority epoch differs");
+					cursor = epochDecoded.nextOffset;
+					let sequence = 0;
+					let key: string | null = null;
+					if (code === 2) {
+						const seqDecoded = readCanonicalVarUint(bytes, cursor);
+						if (seqDecoded === undefined || seqDecoded.value < 1) {
+							throw new TypeError("sequenced frame differs");
+						}
+						sequence = seqDecoded.value;
+						cursor = seqDecoded.nextOffset;
+						if (cursor >= totalLen) throw new TypeError("sequenced frame differs");
+						const keyLen = bytes[cursor] as number;
+						cursor += 1;
+						if (keyLen === 0 || keyLen > KEY_BYTES_LIMIT || cursor + keyLen > totalLen) {
+							throw new TypeError("sequenced frame differs");
+						}
+						keyByteOffset = cursor;
+						keyByteLength = keyLen;
+						if (
+							cachedKey !== undefined &&
+							cachedKey.bytes.byteLength === keyLen &&
+							bytesMatchAt(bytes, cursor, cachedKey.bytes, keyLen)
+						) {
+							key = cachedKey.key;
+						} else {
+							key = decodeKeyBytes(bytes, cursor, keyLen);
+						}
+						cursor += keyLen;
+					}
+					const exact = epoch === authority.epoch && matchesContextTagAt(bytes, 2, authority.contextTag);
+					const ahead =
+						!exact &&
+						hasPrev &&
+						epoch - 1 === authority.epoch &&
+						matchesContextTagAt(bytes, COMPACT_FIXED_HEADER_BYTES, authority.contextTag);
+					const behind =
+						!exact &&
+						!ahead &&
+						previousAuthority !== undefined &&
+						epoch === previousAuthority.epoch &&
+						matchesContextTagAt(bytes, 2, previousAuthority.contextTag);
+					if (!exact && !ahead && !behind) {
+						counters.authorityMismatch += 1;
+						return;
+					}
+					matchedEpoch = behind ? authority.epoch - 1 : authority.epoch;
+					senderFloor = senderContexts.get(sender);
+					if (senderFloor !== undefined && matchedEpoch < senderFloor) {
+						counters.authorityMismatch += 1;
+						return;
+					}
+					if ((ahead || behind) && senderFloor === undefined && !senderContextRoom()) {
+						counters.authorityMismatch += 1;
+						return;
+					}
+					frame = {
+						class: deliveryClass,
+						key,
+						payload: bytes.slice(cursor),
+						sequence,
+					};
+					tagEpoch = epoch;
+				} else {
+					const headerBytes =
+						version === AUTHORITY_FRAME_VERSION
+							? AUTHORITY_HEADER_BYTES
+							: version === ADJACENT_AUTHORITY_FRAME_VERSION
+								? ADJACENT_AUTHORITY_HEADER_BYTES
+								: undefined;
+					if (headerBytes === undefined || bytes.byteLength <= headerBytes) {
+						throw new TypeError("ephemeral authority frame differs");
+					}
+					const epochHi =
+						(((bytes[1] as number) << 24) |
+							((bytes[2] as number) << 16) |
+							((bytes[3] as number) << 8) |
+							(bytes[4] as number)) >>>
+						0;
+					const epochLo =
+						(((bytes[5] as number) << 24) |
+							((bytes[6] as number) << 16) |
+							((bytes[7] as number) << 8) |
+							(bytes[8] as number)) >>>
+						0;
+					if (epochHi > 0x1fffff) throw new TypeError("ephemeral authority epoch differs");
+					const epoch = epochHi * 0x1_0000_0000 + epochLo;
+					if (version === ADJACENT_AUTHORITY_FRAME_VERSION && epoch < 1) {
+						throw new TypeError("ephemeral previous authority epoch differs");
+					}
+					keyByteOffset = headerBytes + HEADER_BYTES;
+					frame = decodeEphemeralFrameAt(bytes, headerBytes, cachedKey);
+					keyByteLength = ((bytes[headerBytes + 2] as number) << 8) | (bytes[headerBytes + 3] as number);
+					const exact = matchesCurrentTag(bytes, authority);
+					const ahead =
+						!exact && version === ADJACENT_AUTHORITY_FRAME_VERSION && matchesPreviousTag(bytes, epoch, authority);
+					const behind =
+						!exact && !ahead && previousAuthority !== undefined && matchesCurrentTag(bytes, previousAuthority);
+					if (!exact && !ahead && !behind) {
+						counters.authorityMismatch += 1;
+						return;
+					}
+					matchedEpoch = behind ? authority.epoch - 1 : authority.epoch;
+					senderFloor = senderContexts.get(sender);
+					// Only a frame matching the previous context can be below the floor.
+					if (senderFloor !== undefined && matchedEpoch < senderFloor) {
+						counters.authorityMismatch += 1;
+						return;
+					}
+					if ((ahead || behind) && senderFloor === undefined && !senderContextRoom()) {
+						// No floor can be kept for this sender, so it gets no adjacent-epoch window.
+						counters.authorityMismatch += 1;
+						return;
+					}
+					tagEpoch = epoch;
 				}
-				const epochHi =
-					(((bytes[1] as number) << 24) |
-						((bytes[2] as number) << 16) |
-						((bytes[3] as number) << 8) |
-						(bytes[4] as number)) >>>
-					0;
-				const epochLo =
-					(((bytes[5] as number) << 24) |
-						((bytes[6] as number) << 16) |
-						((bytes[7] as number) << 8) |
-						(bytes[8] as number)) >>>
-					0;
-				if (epochHi > 0x1fffff) throw new TypeError("ephemeral authority epoch differs");
-				const epoch = epochHi * 0x1_0000_0000 + epochLo;
-				if (version === ADJACENT_AUTHORITY_FRAME_VERSION && epoch < 1) {
-					throw new TypeError("ephemeral previous authority epoch differs");
-				}
-				keyByteOffset = headerBytes + HEADER_BYTES;
-				frame = decodeEphemeralFrameAt(bytes, headerBytes, cachedKey);
-				const exact = matchesCurrentTag(bytes, authority);
-				const ahead =
-					!exact && version === ADJACENT_AUTHORITY_FRAME_VERSION && matchesPreviousTag(bytes, epoch, authority);
-				const behind =
-					!exact && !ahead && previousAuthority !== undefined && matchesCurrentTag(bytes, previousAuthority);
-				if (!exact && !ahead && !behind) {
-					counters.authorityMismatch += 1;
-					return;
-				}
-				matchedEpoch = behind ? authority.epoch - 1 : authority.epoch;
-				senderFloor = senderContexts.get(sender);
-				// Only a frame matching the previous context can be below the floor.
-				if (senderFloor !== undefined && matchedEpoch < senderFloor) {
-					counters.authorityMismatch += 1;
-					return;
-				}
-				if ((ahead || behind) && senderFloor === undefined && !senderContextRoom()) {
-					// No floor can be kept for this sender, so it gets no adjacent-epoch window.
-					counters.authorityMismatch += 1;
-					return;
-				}
-				tagEpoch = epoch;
 			}
 		} catch {
 			counters.malformed += 1;
@@ -1157,14 +1607,13 @@ export function createEphemeralChannel(
 				senderWatermarks.set(frame.key, { epoch: tagEpoch, sequence: frame.sequence });
 			}
 			if (cachedKey === undefined || cachedKey.key !== frame.key) {
-				const keyLen = ((bytes[keyByteOffset - HEADER_BYTES + 2] as number) << 8) | (bytes[keyByteOffset - HEADER_BYTES + 3] as number);
 				if (cachedKey !== undefined) {
 					cachedKey.key = frame.key;
-					cachedKey.bytes = Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyLen);
+					cachedKey.bytes = Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyByteLength);
 				} else if (senderLastKey.size < SENDER_CONTEXT_CAPACITY) {
 					senderLastKey.set(sender, {
 						key: frame.key,
-						bytes: Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyLen),
+						bytes: Uint8Array.prototype.slice.call(bytes, keyByteOffset, keyByteOffset + keyByteLength),
 					});
 				}
 			}
@@ -1348,23 +1797,43 @@ export function createEphemeralChannel(
 			const authority = authoritySnapshot(v3Port.currentAuthority(), installedAuthority);
 			if (authority === undefined) return Promise.resolve(false);
 			if (authority !== installedAuthority) observeAuthority(authority);
-			// Claim the preceding context only while still a writer under the current one, and only
-			// when the larger frame fits; otherwise send the single-context frame.
-			const useAdjacent =
-				adjacentHeaderPrefix !== undefined &&
-				previousAuthority !== undefined &&
-				claimsPrevious(authority, recipients) &&
-				fitsEnvelope(
-					ADJACENT_AUTHORITY_HEADER_BYTES + HEADER_BYTES + encodedKey.byteLength + payload.byteLength,
-					deliveryClass
+			if (wireVersion === COMPACT_AUTHORITY_FRAME_VERSION) {
+				const sequencedTailBytes =
+					deliveryClass === "unreliable-sequenced" ? varUintByteLength(sequence) + 1 + encodedKey.byteLength : 0;
+				const useAdjacent =
+					adjacentCompactHeaderPrefix !== undefined &&
+					previousAuthority !== undefined &&
+					claimsPrevious(authority, recipients) &&
+					fitsEnvelope(
+						adjacentCompactHeaderPrefix.byteLength + sequencedTailBytes + payload.byteLength,
+						deliveryClass
+					);
+				encoded = encodeCompactAuthorityFrameRaw(
+					deliveryClass,
+					sequence,
+					encodedKey,
+					payload,
+					useAdjacent ? (adjacentCompactHeaderPrefix as Uint8Array) : authority.compactHeaderPrefix
 				);
-			encoded = encodeAuthorityFrameRaw(
-				deliveryClass,
-				sequence,
-				encodedKey,
-				payload,
-				useAdjacent ? (adjacentHeaderPrefix as Uint8Array) : authority.headerPrefix
-			);
+			} else {
+				// Claim the preceding context only while still a writer under the current one, and only
+				// when the larger frame fits; otherwise send the single-context frame.
+				const useAdjacent =
+					adjacentHeaderPrefix !== undefined &&
+					previousAuthority !== undefined &&
+					claimsPrevious(authority, recipients) &&
+					fitsEnvelope(
+						ADJACENT_AUTHORITY_HEADER_BYTES + HEADER_BYTES + encodedKey.byteLength + payload.byteLength,
+						deliveryClass
+					);
+				encoded = encodeAuthorityFrameRaw(
+					deliveryClass,
+					sequence,
+					encodedKey,
+					payload,
+					useAdjacent ? (adjacentHeaderPrefix as Uint8Array) : authority.headerPrefix
+				);
+			}
 		}
 		const encodedSize = encoded.byteLength;
 		if (encodedSize > maxMessageBytes) {
@@ -1526,6 +1995,7 @@ export function createEphemeralChannel(
 			senderContexts.clear();
 			previousAuthority = undefined;
 			adjacentHeaderPrefix = undefined;
+			adjacentCompactHeaderPrefix = undefined;
 			subscribers.clear();
 			try {
 				port.close?.();
@@ -1542,7 +2012,17 @@ export function createEphemeralChannel(
 				return 0;
 			}
 			if (!Number.isSafeInteger(transportBound) || transportBound < 1) return 0;
-			const envelopeOverhead = HEADER_BYTES + (v3Port === undefined ? 0 : AUTHORITY_HEADER_BYTES);
+			let envelopeOverhead: number;
+			if (v3Port === undefined) {
+				envelopeOverhead = HEADER_BYTES;
+			} else if (wireVersion === COMPACT_AUTHORITY_FRAME_VERSION) {
+				const current = authoritySnapshot(v3Port.currentAuthority(), installedAuthority);
+				const prefixLen = current?.compactHeaderPrefix.byteLength ?? COMPACT_FIXED_HEADER_BYTES + 1;
+				envelopeOverhead =
+					deliveryClass === "unreliable-sequenced" ? prefixLen + varUintByteLength(nextSequence) + 1 : prefixLen;
+			} else {
+				envelopeOverhead = HEADER_BYTES + AUTHORITY_HEADER_BYTES;
+			}
 			return Math.max(0, Math.min(maxMessageBytes, transportBound) - envelopeOverhead);
 		},
 		publish,

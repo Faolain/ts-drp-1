@@ -12,6 +12,7 @@ import {createCanonicalWalker} from "@ts-drp/canonical/exact";
 
 import { blueprint } from "./zone-state-artifact.mjs";
 import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mjs";
+import { blueprint as blueprintV3 } from "./zone-state-v3-artifact.mjs";
 
 function exactKeys(value, keys) {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -614,4 +615,612 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 	});
 }
 
-export { createZoneStateKernel, emptyZoneState };
+// ---- Grid v3-zone.v3 Chunked Shared-State (ecmascript-2024-sync-shared-state-v1) ----
+
+const ZONE_STATE_V3_CHUNK_MAX = 16;
+const HEX_CHARS_V3 = "0123456789abcdef";
+
+const V3_KEY_ROSTER = encodeCanonical("roster");
+const V3_KEY_VERSION = encodeCanonical("version");
+const V3_VAL_VERSION = encodeCanonical(3);
+const V3_KEY_OUTCOMES = encodeCanonical("outcomes");
+const V3_KEY_BLOCK_CHUNKS = encodeCanonical("blockChunks");
+const V3_KEY_CREATOR_AUTHOR = encodeCanonical("creatorAuthor");
+const V3_KEY_CREATOR_PEER_ID = encodeCanonical("creatorPeerId");
+
+const v3CanonicalChunkCache = new WeakMap();
+const v3CanonicalAuxCache = new WeakMap();
+
+function writeCanonicalVarUint(out, offset, value) {
+	let rest = value;
+	while (rest >= 0x80) {
+		out[offset++] = (rest % 0x80) | 0x80;
+		rest = Math.floor(rest / 0x80);
+	}
+	out[offset++] = rest;
+	return offset;
+}
+
+function canonicalVarUintLength(value) {
+	let width = 1;
+	let rest = value;
+	while (rest >= 0x80) {
+		rest = Math.floor(rest / 0x80);
+		width += 1;
+	}
+	return width;
+}
+
+function isPlainCanonicalObject(value) {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+function isWellFormedCanonicalString(value) {
+	if (typeof value !== "string") return false;
+	// Leading U+FEFF is stripped by decodeCanonical; defer to canonical round-trip if present.
+	if (value.length > 0 && value.charCodeAt(0) === 0xfeff) return false;
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code >= 0xd800 && code <= 0xdbff) {
+			const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+			if (next < 0xdc00 || next > 0xdfff) return false;
+			i += 1;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function fastValidatePlaceBlockOp(operation) {
+	if (!isPlainCanonicalObject(operation)) return undefined;
+	const ownKeys = Reflect.ownKeys(operation);
+	if (ownKeys.length !== 5) return undefined;
+	for (const key of ["action", "id", "kind", "x", "y"]) {
+		const desc = Object.getOwnPropertyDescriptor(operation, key);
+		if (desc === undefined || !desc.enumerable || !Object.hasOwn(desc, "value")) return undefined;
+	}
+	if (
+		operation.action !== "placeBlock" ||
+		typeof operation.id !== "string" ||
+		operation.id.length === 0 ||
+		typeof operation.kind !== "string" ||
+		operation.kind.length === 0 ||
+		!Number.isSafeInteger(operation.x) ||
+		!Number.isSafeInteger(operation.y) ||
+		!isWellFormedCanonicalString(operation.id) ||
+		!isWellFormedCanonicalString(operation.kind)
+	) {
+		return undefined;
+	}
+	return {
+		action: "placeBlock",
+		id: operation.id,
+		kind: operation.kind,
+		x: operation.x === 0 ? 0 : operation.x,
+		y: operation.y === 0 ? 0 : operation.y,
+	};
+}
+
+function bytesToHexV3(bytes) {
+	let out = "";
+	for (let i = 0; i < bytes.length; i += 1) {
+		const b = bytes[i];
+		out += HEX_CHARS_V3[(b >>> 4) & 0x0f] + HEX_CHARS_V3[b & 0x0f];
+	}
+	return out;
+}
+
+function hexToBytesV3(hex) {
+	const out = new Uint8Array(hex.length >>> 1);
+	for (let i = 0; i < out.length; i += 1) {
+		out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	}
+	return out;
+}
+
+function outcomePlainValueV3(value) {
+	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return undefined;
+	const proof = value.proof;
+	if (
+		!exactKeys(proof, [
+			"action",
+			"approvals",
+			"clientOperationId",
+			"exactCanonicalIntentBytes",
+			"exactCanonicalPayloadBytes",
+		]) ||
+		proof.action !== "commit-outcome-v1" ||
+		typeof proof.clientOperationId !== "string" ||
+		proof.clientOperationId.length === 0 ||
+		!Array.isArray(proof.approvals) ||
+		proof.approvals.length !== 2 ||
+		typeof proof.exactCanonicalIntentBytes !== "string" ||
+		(proof.exactCanonicalIntentBytes.length & 1) !== 0 ||
+		!/^[0-9a-f]*$/u.test(proof.exactCanonicalIntentBytes) ||
+		typeof proof.exactCanonicalPayloadBytes !== "string" ||
+		(proof.exactCanonicalPayloadBytes.length & 1) !== 0 ||
+		!/^[0-9a-f]*$/u.test(proof.exactCanonicalPayloadBytes)
+	) {
+		return undefined;
+	}
+	const approvals = [];
+	for (const approval of proof.approvals) {
+		if (
+			!exactKeys(approval, ["signature", "signer"]) ||
+			typeof approval.signer !== "string" ||
+			!/^[0-9a-f]{64}$/u.test(approval.signer) ||
+			typeof approval.signature !== "string" ||
+			!/^[0-9a-f]{128}$/u.test(approval.signature)
+		) {
+			return undefined;
+		}
+		approvals.push(Object.freeze({ signer: approval.signer, signature: approval.signature }));
+	}
+	approvals.sort((left, right) => compareText(left.signer, right.signer));
+	if (approvals[0].signer === approvals[1].signer) return undefined;
+	return Object.freeze({
+		action: "commit-outcome-v1",
+		proof: Object.freeze({
+			action: "commit-outcome-v1",
+			approvals: Object.freeze(approvals),
+			clientOperationId: proof.clientOperationId,
+			exactCanonicalIntentBytes: proof.exactCanonicalIntentBytes,
+			exactCanonicalPayloadBytes: proof.exactCanonicalPayloadBytes,
+		}),
+	});
+}
+
+function emptyZoneStateV3(creatorAuthor, creatorPeerId) {
+	return Object.freeze({
+		version: 3,
+		creatorAuthor,
+		creatorPeerId,
+		blockChunks: Object.freeze([]),
+		outcomes: Object.freeze([]),
+		roster: Object.freeze([]),
+	});
+}
+
+function materializeZoneBlocks(state) {
+	if (state !== null && typeof state === "object" && state.version === 3 && Array.isArray(state.blockChunks)) {
+		const flat = [];
+		for (let c = 0; c < state.blockChunks.length; c += 1) {
+			const chunk = state.blockChunks[c];
+			for (let i = 0; i < chunk.length; i += 1) flat.push(chunk[i]);
+		}
+		return flat;
+	}
+	if (state !== null && typeof state === "object" && state.version === 2 && Array.isArray(state.blocks)) {
+		return state.blocks.slice();
+	}
+	throw new TypeError("v3 zone state is invalid");
+}
+
+function zoneStateV2ToV3(v2State) {
+	if (
+		!exactKeys(v2State, ["version", "creatorAuthor", "creatorPeerId", "blocks", "outcomes", "roster"]) ||
+		v2State.version !== 2 ||
+		!Array.isArray(v2State.blocks) ||
+		!Array.isArray(v2State.outcomes) ||
+		!Array.isArray(v2State.roster)
+	) {
+		throw new TypeError("v3 zone v2 state is invalid");
+	}
+	const blockChunks = [];
+	for (let i = 0; i < v2State.blocks.length; i += ZONE_STATE_V3_CHUNK_MAX) {
+		const slice = [];
+		const end = Math.min(i + ZONE_STATE_V3_CHUNK_MAX, v2State.blocks.length);
+		for (let j = i; j < end; j += 1) {
+			const b = v2State.blocks[j];
+			slice.push(Object.freeze({ id: b.id, kind: b.kind, x: b.x === 0 ? 0 : b.x, y: b.y === 0 ? 0 : b.y }));
+		}
+		blockChunks.push(Object.freeze(slice));
+	}
+	const outcomes = v2State.outcomes.map((o) =>
+		Object.freeze({
+			action: "commit-outcome-v1",
+			proof: Object.freeze({
+				action: "commit-outcome-v1",
+				approvals: Object.freeze(
+					o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: bytesToHexV3(a.signature) }))
+				),
+				clientOperationId: o.proof.clientOperationId,
+				exactCanonicalIntentBytes: bytesToHexV3(o.proof.exactCanonicalIntentBytes),
+				exactCanonicalPayloadBytes: bytesToHexV3(o.proof.exactCanonicalPayloadBytes),
+			}),
+		})
+	);
+	const roster = v2State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }));
+	return Object.freeze({
+		version: 3,
+		creatorAuthor: v2State.creatorAuthor,
+		creatorPeerId: v2State.creatorPeerId,
+		blockChunks: Object.freeze(blockChunks),
+		outcomes: Object.freeze(outcomes),
+		roster: Object.freeze(roster),
+	});
+}
+
+function zoneStateV3ToV2(v3State) {
+	if (
+		!exactKeys(v3State, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
+		v3State.version !== 3 ||
+		!Array.isArray(v3State.blockChunks) ||
+		!Array.isArray(v3State.outcomes) ||
+		!Array.isArray(v3State.roster)
+	) {
+		throw new TypeError("v3 zone v3 state is invalid");
+	}
+	const blocks = materializeZoneBlocks(v3State).map((b) =>
+		Object.freeze({ id: b.id, kind: b.kind, x: b.x === 0 ? 0 : b.x, y: b.y === 0 ? 0 : b.y })
+	);
+	const outcomes = v3State.outcomes.map((o) =>
+		Object.freeze({
+			action: "commit-outcome-v1",
+			proof: Object.freeze({
+				action: "commit-outcome-v1",
+				approvals: Object.freeze(
+					o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: hexToBytesV3(a.signature) }))
+				),
+				clientOperationId: o.proof.clientOperationId,
+				exactCanonicalIntentBytes: hexToBytesV3(o.proof.exactCanonicalIntentBytes),
+				exactCanonicalPayloadBytes: hexToBytesV3(o.proof.exactCanonicalPayloadBytes),
+			}),
+		})
+	);
+	const roster = v3State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }));
+	return Object.freeze({
+		version: 2,
+		creatorAuthor: v3State.creatorAuthor,
+		creatorPeerId: v3State.creatorPeerId,
+		blocks: Object.freeze(blocks),
+		outcomes: Object.freeze(outcomes),
+		roster: Object.freeze(roster),
+	});
+}
+
+/**
+ * Encodes a `ZoneStateV3` into exact `@ts-drp/canonical` bytes using WeakMap-cached per-chunk
+ * canonical byte slices for frozen chunks. Produces byte-for-byte identical output to
+ * `encodeCanonical(state)` while touching only dirty chunks (~16 blocks) instead of all blocks.
+ */
+function encodeZoneStateV3Canonical(state) {
+	if (
+		!isPlainCanonicalObject(state) ||
+		!exactKeys(state, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
+		state.version !== 3 ||
+		!Array.isArray(state.blockChunks) ||
+		!Array.isArray(state.outcomes) ||
+		!Array.isArray(state.roster) ||
+		typeof state.creatorAuthor !== "string" ||
+		typeof state.creatorPeerId !== "string" ||
+		Reflect.ownKeys(state.blockChunks).length !== state.blockChunks.length + 1
+	) {
+		return encodeCanonical(state);
+	}
+	const chunks = state.blockChunks;
+	const chunkCount = chunks.length;
+	const encodedChunks = new Array(chunkCount);
+	let chunksPayloadBytes = 0;
+	for (let i = 0; i < chunkCount; i += 1) {
+		if (!Object.hasOwn(chunks, i)) return encodeCanonical(state);
+		const chunk = chunks[i];
+		let bytes = Array.isArray(chunk) && Object.isFrozen(chunk) ? v3CanonicalChunkCache.get(chunk) : undefined;
+		if (bytes === undefined) {
+			bytes = encodeCanonical(chunk);
+			if (Array.isArray(chunk) && Object.isFrozen(chunk)) v3CanonicalChunkCache.set(chunk, bytes);
+		}
+		encodedChunks[i] = bytes;
+		chunksPayloadBytes += bytes.byteLength;
+	}
+	let rosterBytes = Object.isFrozen(state.roster) ? v3CanonicalAuxCache.get(state.roster) : undefined;
+	if (rosterBytes === undefined) {
+		rosterBytes = encodeCanonical(state.roster);
+		if (Object.isFrozen(state.roster)) v3CanonicalAuxCache.set(state.roster, rosterBytes);
+	}
+	let outcomesBytes = Object.isFrozen(state.outcomes) ? v3CanonicalAuxCache.get(state.outcomes) : undefined;
+	if (outcomesBytes === undefined) {
+		outcomesBytes = encodeCanonical(state.outcomes);
+		if (Object.isFrozen(state.outcomes)) v3CanonicalAuxCache.set(state.outcomes, outcomesBytes);
+	}
+	const creatorAuthorBytes = encodeCanonical(state.creatorAuthor);
+	const creatorPeerIdBytes = encodeCanonical(state.creatorPeerId);
+	const chunksArrayHeaderLen = 1 + canonicalVarUintLength(chunkCount);
+	const totalBytes =
+		2 +
+		V3_KEY_ROSTER.byteLength +
+		rosterBytes.byteLength +
+		V3_KEY_VERSION.byteLength +
+		V3_VAL_VERSION.byteLength +
+		V3_KEY_OUTCOMES.byteLength +
+		outcomesBytes.byteLength +
+		V3_KEY_BLOCK_CHUNKS.byteLength +
+		chunksArrayHeaderLen +
+		chunksPayloadBytes +
+		V3_KEY_CREATOR_AUTHOR.byteLength +
+		creatorAuthorBytes.byteLength +
+		V3_KEY_CREATOR_PEER_ID.byteLength +
+		creatorPeerIdBytes.byteLength;
+	const out = new Uint8Array(totalBytes);
+	let offset = 0;
+	out[offset++] = 0x07;
+	out[offset++] = 0x06;
+	out.set(V3_KEY_ROSTER, offset);
+	offset += V3_KEY_ROSTER.byteLength;
+	out.set(rosterBytes, offset);
+	offset += rosterBytes.byteLength;
+	out.set(V3_KEY_VERSION, offset);
+	offset += V3_KEY_VERSION.byteLength;
+	out.set(V3_VAL_VERSION, offset);
+	offset += V3_VAL_VERSION.byteLength;
+	out.set(V3_KEY_OUTCOMES, offset);
+	offset += V3_KEY_OUTCOMES.byteLength;
+	out.set(outcomesBytes, offset);
+	offset += outcomesBytes.byteLength;
+	out.set(V3_KEY_BLOCK_CHUNKS, offset);
+	offset += V3_KEY_BLOCK_CHUNKS.byteLength;
+	out[offset++] = 0x06;
+	offset = writeCanonicalVarUint(out, offset, chunkCount);
+	for (let i = 0; i < chunkCount; i += 1) {
+		const cb = encodedChunks[i];
+		out.set(cb, offset);
+		offset += cb.byteLength;
+	}
+	out.set(V3_KEY_CREATOR_AUTHOR, offset);
+	offset += V3_KEY_CREATOR_AUTHOR.byteLength;
+	out.set(creatorAuthorBytes, offset);
+	offset += creatorAuthorBytes.byteLength;
+	out.set(V3_KEY_CREATOR_PEER_ID, offset);
+	offset += V3_KEY_CREATOR_PEER_ID.byteLength;
+	out.set(creatorPeerIdBytes, offset);
+	return out;
+}
+
+/**
+ * Creates the chunked `v3-zone.v3` shared-state kernel backed by `zone-state-v3-artifact.mjs`
+ * under `ecmascript-2024-sync-shared-state-v1`. Untouched 16-block chunks are structurally shared
+ * across transitions and their canonical byte encodings are cached via WeakMap.
+ */
+function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
+	if (
+		typeof creatorAuthor !== "string" ||
+		!/^[0-9a-f]{64}$/u.test(creatorAuthor) ||
+		typeof creatorPeerId !== "string" ||
+		creatorPeerId.length === 0
+	) {
+		throw new TypeError("v3 zone creator identity is invalid");
+	}
+	function rosterValue(value) {
+		if (!Array.isArray(value) || value.length === 0) return undefined;
+		const entries = [];
+		const authors = new Set();
+		const peers = new Set();
+		const orders = new Set();
+		for (const member of value) {
+			if (
+				!exactKeys(member, ["author", "peerId", "order"]) ||
+				typeof member.author !== "string" ||
+				!/^[0-9a-f]{64}$/u.test(member.author) ||
+				typeof member.peerId !== "string" ||
+				member.peerId.length === 0 ||
+				!Number.isSafeInteger(member.order) ||
+				member.order < 0 ||
+				authors.has(member.author) ||
+				peers.has(member.peerId) ||
+				orders.has(member.order)
+			)
+				return undefined;
+			authors.add(member.author);
+			peers.add(member.peerId);
+			orders.add(member.order);
+			entries.push(
+				Object.freeze({
+					author: member.author,
+					peerId: member.peerId,
+					order: member.order === 0 ? 0 : member.order,
+				})
+			);
+		}
+		entries.sort((left, right) => left.order - right.order);
+		return entries[0].order === 0 && entries[0].author === creatorAuthor && entries[0].peerId === creatorPeerId
+			? Object.freeze(entries)
+			: undefined;
+	}
+	const capturedStates = new WeakMap();
+	const capturedChunks = new WeakSet();
+	const capturedBlocks = new WeakSet();
+	const capturedRosters = new WeakSet();
+	const capturedOutcomes = new WeakSet();
+
+	function captureState(value, allowUninstalledRoster = false) {
+		const prior = capturedStates.get(value);
+		if (prior !== undefined && (prior === false || allowUninstalledRoster)) return value;
+		if (
+			!exactKeys(value, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
+			value.version !== 3 ||
+			value.creatorAuthor !== creatorAuthor ||
+			value.creatorPeerId !== creatorPeerId ||
+			!Array.isArray(value.blockChunks) ||
+			!Array.isArray(value.outcomes) ||
+			!Array.isArray(value.roster)
+		) {
+			throw new TypeError("v3 zone authenticated projection state is invalid");
+		}
+		let roster;
+		if (capturedRosters.has(value.roster)) {
+			roster = value.roster;
+		} else if (
+			value.roster.length === 0 &&
+			(allowUninstalledRoster || (value.blockChunks.length === 0 && value.outcomes.length === 0))
+		) {
+			roster = Object.freeze([]);
+		} else {
+			roster = rosterValue(value.roster);
+			if (roster === undefined) throw new TypeError("v3 zone authenticated roster is invalid");
+			capturedRosters.add(roster);
+		}
+		const rawChunks = value.blockChunks;
+		const chunkCount = rawChunks.length;
+		const blockChunks = new Array(chunkCount);
+		let prevMaxId = undefined;
+		for (let c = 0; c < chunkCount; c += 1) {
+			const candidateChunk = rawChunks[c];
+			if (capturedChunks.has(candidateChunk)) {
+				const firstId = candidateChunk[0].id;
+				if (prevMaxId !== undefined && compareText(prevMaxId, firstId) >= 0) {
+					throw new TypeError("v3 zone authenticated projection state is invalid");
+				}
+				prevMaxId = candidateChunk[candidateChunk.length - 1].id;
+				blockChunks[c] = candidateChunk;
+				continue;
+			}
+			if (
+				!Array.isArray(candidateChunk) ||
+				candidateChunk.length === 0 ||
+				candidateChunk.length > ZONE_STATE_V3_CHUNK_MAX
+			) {
+				throw new TypeError("v3 zone authenticated projection state is invalid");
+			}
+			const chunk = new Array(candidateChunk.length);
+			for (let i = 0; i < candidateChunk.length; i += 1) {
+				const candidate = candidateChunk[i];
+				const block = capturedBlocks.has(candidate) ? candidate : blockValue(candidate, false);
+				if (block === undefined) {
+					throw new TypeError("v3 zone authenticated projection state is invalid");
+				}
+				const normalizedBlock =
+					Object.isFrozen(block) && !Object.is(block.x, -0) && !Object.is(block.y, -0)
+						? block
+						: Object.freeze({
+								id: block.id,
+								kind: block.kind,
+								x: block.x === 0 ? 0 : block.x,
+								y: block.y === 0 ? 0 : block.y,
+							});
+				if (prevMaxId !== undefined && compareText(prevMaxId, normalizedBlock.id) >= 0) {
+					throw new TypeError("v3 zone authenticated projection state is invalid");
+				}
+				prevMaxId = normalizedBlock.id;
+				capturedBlocks.add(normalizedBlock);
+				chunk[i] = normalizedBlock;
+			}
+			const frozenChunk = Object.freeze(chunk);
+			capturedChunks.add(frozenChunk);
+			blockChunks[c] = frozenChunk;
+		}
+		let outcomes;
+		if (capturedOutcomes.has(value.outcomes)) {
+			outcomes = value.outcomes;
+		} else if (value.outcomes.length === 0) {
+			outcomes = Object.freeze([]);
+			capturedOutcomes.add(outcomes);
+		} else {
+			const parsed = [];
+			const outcomeIds = new Set();
+			for (const candidate of value.outcomes) {
+				const outcome = outcomePlainValueV3(candidate);
+				if (outcome === undefined || outcomeIds.has(outcome.proof.clientOperationId)) {
+					throw new TypeError("v3 zone authenticated projection state is invalid");
+				}
+				outcomeIds.add(outcome.proof.clientOperationId);
+				parsed.push(outcome);
+			}
+			outcomes = Object.freeze(parsed);
+			capturedOutcomes.add(outcomes);
+		}
+		const captured = Object.freeze({
+			version: 3,
+			creatorAuthor,
+			creatorPeerId,
+			blockChunks: Object.freeze(blockChunks),
+			outcomes,
+			roster,
+		});
+		capturedStates.set(captured, allowUninstalledRoster);
+		return captured;
+	}
+
+	function apply(state, operation, author) {
+		const capturedState = captureState(state, true);
+		const fastPlace = fastValidatePlaceBlockOp(operation);
+		if (fastPlace !== undefined) {
+			let result;
+			try {
+				result = blueprintV3.reducers.placeBlock({
+					state: capturedState,
+					operation: fastPlace,
+					...(author === undefined ? {} : { executionContext: { author } }),
+				});
+			} catch (error) {
+				if (typeof error === "string") throw new TypeError(error);
+				throw error;
+			}
+			return Object.freeze({
+				state: result.state === capturedState ? capturedState : captureState(result.state, true),
+				output: Object.freeze({ ...fastPlace }),
+			});
+		}
+		const capturedOperation = decodeCanonical(encodeCanonical(operation));
+		const action = capturedOperation.action;
+		if (action === "join" || action === "$drp.author-fence.v1") {
+			return Object.freeze({ state: capturedState, output: null });
+		}
+		const reducer = blueprintV3.reducers[action];
+		if (typeof reducer !== "function") throw new TypeError("v3 zone operation is invalid");
+		let result;
+		try {
+			result = reducer({
+				state: capturedState,
+				operation: capturedOperation,
+				...(author === undefined ? {} : { executionContext: { author } }),
+			});
+		} catch (error) {
+			if (typeof error === "string") throw new TypeError(error);
+			throw error;
+		}
+		const freezeOutput = (value) => {
+			if (value === null || typeof value !== "object" || value instanceof Uint8Array) return value;
+			for (const nested of Object.values(value)) freezeOutput(nested);
+			return Object.freeze(value);
+		};
+		return Object.freeze({
+			state: result.state === capturedState ? capturedState : captureState(result.state, true),
+			output: freezeOutput(decodeCanonical(encodeCanonical(result.output))),
+		});
+	}
+
+	const reduce = (input) => apply(input.state, input.operation, input.executionContext?.author);
+	return Object.freeze({
+		emptyState: () => emptyZoneStateV3(creatorAuthor, creatorPeerId),
+		apply,
+		captureState,
+		encodeCanonicalState: encodeZoneStateV3Canonical,
+		materializeBlocks: materializeZoneBlocks,
+		blockForOperation: (operation) => blockValue(operation, true),
+		blueprint: blueprintV3,
+		reducers: Object.freeze({
+			"applicationBatch": reduce,
+			"causalJoin": reduce,
+			"commit-outcome-v1": reduce,
+			"installRoster": reduce,
+			"migrationActivation": reduce,
+			"migrationRecord": reduce,
+			"placeBlock": reduce,
+		}),
+	});
+}
+
+export {
+	createChunkedZoneStateKernel,
+	createZoneStateKernel,
+	emptyZoneState,
+	emptyZoneStateV3,
+	encodeZoneStateV3Canonical,
+	materializeZoneBlocks,
+	ZONE_STATE_V3_CHUNK_MAX,
+	zoneStateV2ToV3,
+	zoneStateV3ToV2,
+};
