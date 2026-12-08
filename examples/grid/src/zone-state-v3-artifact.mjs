@@ -80,7 +80,7 @@ function blockValue(value, operation) {
 		y: normalizeZero(value.y),
 	});
 }
-function outcomeEntries(value, allowHex) {
+function outcomeEntries(value, encodingMode) {
 	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return void 0;
 	const proof = value.proof;
 	if (
@@ -98,24 +98,26 @@ function outcomeEntries(value, allowHex) {
 		proof.approvals.length !== 2
 	)
 		return void 0;
-	const intentBytes = isCanonicalBytes(proof.exactCanonicalIntentBytes) ? proof.exactCanonicalIntentBytes.slice() : void 0;
-	const payloadBytes = isCanonicalBytes(proof.exactCanonicalPayloadBytes) ? proof.exactCanonicalPayloadBytes.slice() : void 0;
-	const intentHex =
-		intentBytes !== void 0
+	const hexOnly = encodingMode === "hex";
+	const intentBytes = !hexOnly && isCanonicalBytes(proof.exactCanonicalIntentBytes) ? proof.exactCanonicalIntentBytes.slice() : void 0;
+	const payloadBytes = !hexOnly && isCanonicalBytes(proof.exactCanonicalPayloadBytes) ? proof.exactCanonicalPayloadBytes.slice() : void 0;
+	const intentHex = hexOnly
+		? isEvenHex(proof.exactCanonicalIntentBytes)
+			? proof.exactCanonicalIntentBytes
+			: void 0
+		: intentBytes !== void 0
 			? bytesToHex(intentBytes)
-			: allowHex && isEvenHex(proof.exactCanonicalIntentBytes)
-				? proof.exactCanonicalIntentBytes
-				: void 0;
-	const payloadHex =
-		payloadBytes !== void 0
+			: void 0;
+	const payloadHex = hexOnly
+		? isEvenHex(proof.exactCanonicalPayloadBytes)
+			? proof.exactCanonicalPayloadBytes
+			: void 0
+		: payloadBytes !== void 0
 			? bytesToHex(payloadBytes)
-			: allowHex && isEvenHex(proof.exactCanonicalPayloadBytes)
-				? proof.exactCanonicalPayloadBytes
-				: void 0;
+			: void 0;
 	if (intentHex === void 0 || payloadHex === void 0) return void 0;
 	const plainApprovals = [];
 	const byteApprovals = [];
-	let allBytes = intentBytes !== void 0 && payloadBytes !== void 0;
 	for (const approval of proof.approvals) {
 		if (
 			!exactKeys(approval, ["signature", "signer"]) ||
@@ -123,26 +125,23 @@ function outcomeEntries(value, allowHex) {
 			!/^[0-9a-f]{64}$/u.test(approval.signer)
 		)
 			return void 0;
-		const sigBytes = isCanonicalBytes(approval.signature)
-			? approval.signature.length === 64
+		const sigBytes =
+			!hexOnly && isCanonicalBytes(approval.signature) && approval.signature.length === 64
 				? approval.signature.slice()
+				: void 0;
+		const sigHex = hexOnly
+			? isEvenHex(approval.signature, 128)
+				? approval.signature
 				: void 0
-			: void 0;
-		const sigHex =
-			sigBytes !== void 0
+			: sigBytes !== void 0
 				? bytesToHex(sigBytes)
-				: allowHex && isEvenHex(approval.signature, 128)
-					? approval.signature
-					: void 0;
+				: void 0;
 		if (sigHex === void 0) return void 0;
 		plainApprovals.push(canonicalValue({ signer: approval.signer, signature: sigHex }));
-		if (sigBytes !== void 0) {
+		if (!hexOnly) {
 			byteApprovals.push(canonicalValue({ signer: approval.signer, signature: sigBytes }));
-		} else {
-			allBytes = false;
 		}
 	}
-	if (!allowHex && !allBytes) return void 0;
 	plainApprovals.sort((left, right) => compareText(left.signer, right.signer));
 	if (plainApprovals[0].signer === plainApprovals[1].signer) return void 0;
 	const stateOutcome = canonicalValue({
@@ -155,7 +154,7 @@ function outcomeEntries(value, allowHex) {
 			exactCanonicalPayloadBytes: payloadHex,
 		}),
 	});
-	if (!allBytes) return { stateOutcome, outputOutcome: stateOutcome };
+	if (hexOnly) return { stateOutcome, outputOutcome: stateOutcome };
 	byteApprovals.sort((left, right) => compareText(left.signer, right.signer));
 	const outputOutcome = canonicalValue({
 		action: "commit-outcome-v1",
@@ -379,7 +378,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 			});
 		}
 		if (action === "commit-outcome-v1") {
-			const parsed = outcomeEntries(operation, false);
+			const parsed = outcomeEntries(operation, "binary");
 			if (parsed === void 0) reject("v3 zone outcome proof is invalid");
 			if (
 				state.outcomes.some(
@@ -518,7 +517,7 @@ function createZoneStateV3Kernel(creatorAuthor, creatorPeerId) {
 				const ids = identitySet();
 				const outcomes = [];
 				for (const candidate of transferred.outcomes) {
-					const parsed = outcomeEntries(candidate, isV3Transferred);
+					const parsed = outcomeEntries(candidate, isV3Transferred ? "hex" : "binary");
 					if (parsed === void 0 || ids.has(parsed.stateOutcome.proof.clientOperationId))
 						reject("invalid inherited outcome identity");
 					ids.add(parsed.stateOutcome.proof.clientOperationId);

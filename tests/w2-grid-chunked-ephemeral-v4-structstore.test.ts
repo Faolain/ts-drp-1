@@ -454,6 +454,57 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 				CREATOR_AUTHOR
 			)
 		).toThrow(TypeError);
+
+		// Codex Pass-8 P2: inherited v3 migration state MUST use hex-only outcome fields (reject binary Uint8Array outcomes in v3 state)
+		expect(() =>
+			v3Kernel.apply(
+				v3Kernel.emptyState(),
+				{
+					action: "migrationRecord",
+					record: {
+						applicationState: {
+							...v3Kernel.emptyState(),
+							outcomes: [
+								{
+									action: "commit-outcome-v1",
+									proof: {
+										action: "commit-outcome-v1",
+										approvals: [
+											{ signer: CREATOR_AUTHOR, signature: new Uint8Array(64).fill(1) },
+											{ signer: WRITER_AUTHOR, signature: new Uint8Array(64).fill(2) },
+										],
+										clientOperationId: "binary-in-v3-state-forbidden",
+										exactCanonicalIntentBytes: Uint8Array.of(1, 2),
+										exactCanonicalPayloadBytes: Uint8Array.of(3, 4),
+									},
+								},
+							],
+						},
+						applicationStateDigest: "test",
+						archivePolicy: "retain-source",
+						authorityKind: "creator-ed25519-registered-vertex-v1",
+						kind: "ts-drp-v3-room-migration-record",
+						rehearsalNonce: "n2",
+						sourceAcceptedOperationCount: 0,
+						sourceAcceptedOperationsDigest: "test",
+						sourceAnchorDigest: "test",
+						sourceBlueprintDigest: "test",
+						sourceCreatorAuthor: CREATOR_AUTHOR,
+						sourceObjectId: "src",
+						targetAclDigest: "test",
+						targetAnchorDigest: "test",
+						targetBlueprintDigest: "test",
+						targetCreatorAuthor: CREATOR_AUTHOR,
+						targetEpoch: 0,
+						targetImportOperationCount: 0,
+						targetImportOperationsDigest: "test",
+						targetObjectId: "dst",
+						version: 2,
+					},
+				},
+				CREATOR_AUTHOR
+			)
+		).toThrow(TypeError);
 	});
 });
 
