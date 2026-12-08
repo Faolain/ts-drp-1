@@ -193,11 +193,12 @@ export function applyRemoteStepsToProseMirrorTransaction(
 		} else {
 			const markType = schema.marks[step.mark.type];
 			if (markType === undefined) continue;
-			const pmMark = markType.create(step.mark.attrs as Record<string, unknown> | undefined);
 			if (step.stepType === "addMark") {
+				const pmMark = markType.create(step.mark.attrs as Record<string, unknown> | undefined);
 				tr.addMark(step.from, step.to, pmMark);
 			} else {
-				tr.removeMark(step.from, step.to, pmMark);
+				// Pass `markType` (MarkType) so ProseMirror removes marks of that type regardless of untracked attributes (e.g. TipTap `target`/`rel`).
+				tr.removeMark(step.from, step.to, markType);
 			}
 		}
 	}

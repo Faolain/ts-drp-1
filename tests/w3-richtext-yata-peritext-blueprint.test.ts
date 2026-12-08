@@ -2352,5 +2352,46 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 				steps: [{ from: 0, to: 7, gapFrom: 1, gapTo: 6 } as unknown as { stepType?: string; from?: number; to?: number }],
 			})
 		).toThrow(TypeError);
+
+		// 106 (Pass-31 P1): Document-wide `removeMark` covering a rebased active item narrows to its surviving targets instead of unformatting unrelated online text!
+		let p31Base = createRichTextState("old");
+		p31Base = applyRichTextOperation(p31Base, buildAddMarkOp(p31Base, authorA, 0, 0, 3, "bold"));
+		// Offline peer replaces `old` with `X` and removes bold across its entire document (`start: "start", end: "end"`).
+		const p31OffReplace = buildReplaceRangeOp(p31Base, authorB, 0, 0, 3, "X");
+		const p31OffWithX = applyRichTextOperation(p31Base, p31OffReplace);
+		const p31OffRemoveBold = buildRemoveMarkOp(p31OffWithX, authorB, 1, 0, 1, "bold");
+		// Online peer replaces `old` with bold `new` and compacts.
+		let p31Online = applyRichTextOperation(p31Base, buildReplaceRangeOp(p31Base, authorA, 1, 0, 3, "new"));
+		p31Online = applyRichTextOperation(p31Online, buildAddMarkOp(p31Online, authorA, 4, 0, 3, "bold"));
+		const p31Compacted = compactRichTextEpoch(p31Online);
+		// Replay offline replacement + bold removal: `new` MUST remain bold while `X` is unbolded!
+		const p31Merged = applyRichTextOperation(
+			applyRichTextOperation(p31Compacted, p31OffReplace),
+			p31OffRemoveBold
+		);
+		const p31Text = getRichTextVisibleText(p31Merged);
+		const newIdx = p31Text.indexOf("new");
+		expect(newIdx).toBeGreaterThanOrEqual(0);
+		expect(resolveRichTextMarks(p31Merged)).toEqual([{ start: newIdx, end: newIdx + 3, markType: "bold" }]);
+
+		// 107 (Pass-31 P2): `applyRemoteStepsToProseMirrorTransaction` passes `markType` (not attribute-specific Mark) to `tr.removeMark` so untracked TipTap attrs (`target`, `rel`) never block removal!
+		const removedMarks: unknown[] = [];
+		const linkMarkType = { name: "link", create: (attrs?: Readonly<Record<string, unknown>>) => ({ type: "link", attrs }) };
+		applyRemoteStepsToProseMirrorTransaction(
+			{
+				storedMarks: null,
+				addMark: () => undefined,
+				removeMark: (from, to, markOrType) => {
+					removedMarks.push({ from, to, markOrType });
+				},
+				setMeta: () => undefined,
+			},
+			[{ stepType: "removeMark", from: 1, to: 5, mark: { type: "link", attrs: { href: "https://a.test" } } }],
+			{
+				marks: { link: linkMarkType },
+				text: (t, marks) => ({ text: t, marks }),
+			}
+		);
+		expect(removedMarks).toEqual([{ from: 1, to: 5, markOrType: linkMarkType }]);
 	}, 30_000);
 });

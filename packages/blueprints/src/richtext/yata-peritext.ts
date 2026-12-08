@@ -2329,13 +2329,43 @@ function rebaseMarkBoundaryAnchor(
 						: safeBaseEndAnchor(fallbackPos, baseLen, expand),
 				};
 			}
-			if (isRemove && rawAnchor.side === "start" && covered.firstActive === null && covered.minBase !== null && covered.minBase > 0) {
-				const pos = alignOffsetToCodePointBoundary(baseText, covered.minBase);
-				return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+			if (isRemove && rawAnchor.side === "start") {
+				const baseCandidate = covered.minBase;
+				const activeCandidate = covered.firstActive;
+				const useActive =
+					activeCandidate !== null &&
+					(baseCandidate === null ||
+						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
+				if (useActive && activeCandidate !== null) {
+					return {
+						resolved: true,
+						mappedPos: null,
+						anchor: Object.freeze({ side: "before" as const, itemId: activeCandidate }),
+					};
+				}
+				if (baseCandidate !== null && baseCandidate > 0) {
+					const pos = alignOffsetToCodePointBoundary(baseText, baseCandidate);
+					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+				}
 			}
-			if (isRemove && rawAnchor.side === "end" && covered.lastActive === null && covered.maxBaseEnd !== null && covered.maxBaseEnd < baseLen) {
-				const pos = alignRangeEndToCodePointBoundary(baseText, 0, covered.maxBaseEnd);
-				return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+			if (isRemove && rawAnchor.side === "end") {
+				const baseCandidate = covered.maxBaseEnd;
+				const activeCandidate = covered.lastActive;
+				const useActive =
+					activeCandidate !== null &&
+					(baseCandidate === null ||
+						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
+				if (useActive && activeCandidate !== null) {
+					return {
+						resolved: true,
+						mappedPos: null,
+						anchor: Object.freeze({ side: "after" as const, itemId: activeCandidate }),
+					};
+				}
+				if (baseCandidate !== null && baseCandidate < baseLen) {
+					const pos = alignRangeEndToCodePointBoundary(baseText, 0, baseCandidate);
+					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+				}
 			}
 		} else {
 			const hasPrevRemapEvidence =
