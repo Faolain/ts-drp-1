@@ -1653,5 +1653,90 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(decodedLargeCursor.head).toBe(20_010);
 		expect(decodedLargeCursor.anchorTag?.seq).toBe(20_000);
 		expect(decodedLargeCursor.headTag?.seq).toBe(20_010);
+
+		// 66 (Pass-15 P1): Rebase insertion origins as a consistent pair (`aXb` -> offline insert `Y` between `X` and `b`, online delete `aX` + compact `b`, concurrent `Z` after `b` -> 100% convergence `YbZ` in BOTH orders)!
+		const pairE0 = createRichTextState("ab");
+		const pairAXb = applyRichTextOperation(pairE0, buildInsertOp(pairE0, authorA, 0, 1, "X"));
+		const pairOffY = buildInsertOp(pairAXb, authorB, 0, 2, "Y");
+		const pairOnlineDel = applyRichTextOperation(pairAXb, buildDeleteOp(pairAXb, authorA, 1, 0, 2));
+		const pairE1 = compactRichTextEpoch(pairOnlineDel);
+		expect(getRichTextVisibleText(pairE1)).toBe("b");
+		const pairZ = buildInsertOp(pairE1, authorA, 0, 1, "Z");
+		const pairOrd1 = applyRichTextOperation(applyRichTextOperation(pairE1, pairOffY), pairZ);
+		const pairOrd2 = applyRichTextOperation(applyRichTextOperation(pairE1, pairZ), pairOffY);
+		expect(getRichTextVisibleText(pairOrd1)).toBe("YbZ");
+		expect(getRichTextVisibleText(pairOrd2)).toBe("YbZ");
+
+		// 67 (Pass-15 P1): Retained parameterized `boundaryMarks` reserve compaction attribute capacity so admitted edits NEVER fail subsequent `compactRichTextEpoch`!
+		let bmBudget = createRichTextState("a".repeat(200));
+		bmBudget = applyRichTextOperation(
+			bmBudget,
+			buildAddMarkOp(bmBudget, authorA, 0, 0, 200, "link", { href: `https://big.test/${"k".repeat(1_980)}` })
+		);
+		let bmBudgetSeq = 1;
+		let bmBudgetHit = false;
+		for (let ep = 0; ep < 80; ep += 1) {
+			try {
+				const p = 1 + ep * 2;
+				bmBudget = applyRichTextOperation(bmBudget, buildAddMarkOp(bmBudget, authorA, bmBudgetSeq++, p, p + 1, "link", { href: "h" }, "both"));
+				bmBudget = applyRichTextOperation(bmBudget, buildDeleteOp(bmBudget, authorA, bmBudgetSeq++, p, p + 1));
+				bmBudget = desc.compactEpoch(bmBudget);
+			} catch (err) {
+				if (err instanceof TypeError) {
+					bmBudgetHit = true;
+					break;
+				}
+				throw err;
+			}
+		}
+		expect(bmBudgetHit).toBe(true);
+		// Inserting into EVERY retained boundary mark and compacting MUST still succeed cleanly!
+		const retainedBms = bmBudget.base.boundaryMarks ?? [];
+		let bmInsertSeq = 10_000;
+		for (let i = retainedBms.length - 1; i >= 0; i -= 1) {
+			bmBudget = applyRichTextOperation(bmBudget, buildInsertOp(bmBudget, authorB, bmInsertSeq++, retainedBms[i]!.pos, "q"));
+		}
+		const bmFinalComp = desc.compactEpoch(bmBudget);
+		expect(desc.restoreState(desc.canonicalStateBytes(bmFinalComp))).toEqual(bmFinalComp);
+
+		// 68 (Pass-15 P2): O(log K) `hasLiveActiveTarget` handles 20,000 rebased fragmented active runs in < 200 ms!
+		let rebFrag = createRichTextState("");
+		const rebRuns = [];
+		for (let i = 0; i < 20_000; i += 1) {
+			rebRuns.push(
+				Object.freeze({
+					id: Object.freeze([i % 2 === 0 ? "a\u001fe0" : "b\u001fe0", Math.floor(i / 2)] as const),
+					len: 1,
+					text: "x",
+					originLeft: i === 0 ? null : rebRuns[i - 1]!.id,
+					originRight: null,
+					deleted: false,
+				})
+			);
+		}
+		rebFrag = Object.freeze({
+			version: 1 as const,
+			epoch: 1,
+			base: Object.freeze({ epoch: 1, text: "", marks: Object.freeze([]) }),
+			runs: Object.freeze(rebRuns),
+			markOps: Object.freeze([]),
+			maxLamport: 20_000,
+		});
+		const rebDelTargets = [];
+		for (let i = 0; i < 20_000; i += 1) {
+			rebDelTargets.push(Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2), 1] as const));
+		}
+		const rebStart = performance.now();
+		const rebAfter = applyRichTextOperation(rebFrag, {
+			action: "delete",
+			opId: Object.freeze([20_001, "c", 0] as const),
+			targets: Object.freeze(rebDelTargets),
+			sourceEpoch: 0,
+			fallbackStart: 0,
+			fallbackEnd: 20_000,
+		});
+		const rebMs = performance.now() - rebStart;
+		expect(getRichTextVisibleLength(rebAfter)).toBe(0);
+		expect(rebMs).toBeLessThan(200);
 	});
 });

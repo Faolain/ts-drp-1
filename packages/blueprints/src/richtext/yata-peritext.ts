@@ -540,10 +540,15 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 	}
 	if (state.base.boundaryMarks !== undefined) {
 		for (let i = 0; i < state.base.boundaryMarks.length; i += 1) {
-			const len = markAttrsCharLength(state.base.boundaryMarks[i]!.attrs);
+			const bm = state.base.boundaryMarks[i]!;
+			const len = markAttrsCharLength(bm.attrs);
 			if (len > 0) {
 				storedAttrSum += len;
 				if (len > maxAttr) maxAttr = len;
+			}
+			// Retained parameterized boundary marks can fragment spanning parameterized marks on subsequent inserts!
+			if (bm.markType === "link" || bm.markType === "comment") {
+				paramOpCount += 1;
 			}
 		}
 	}
@@ -1976,35 +1981,120 @@ function translatePrevItemRange(
 	return Object.freeze(out);
 }
 
-/** Rebase an insert origin anchor (`originLeft` or `originRight`), preserving document boundaries, live active refs, AND remapped item coordinates! */
-function rebaseInsertOrigin(
+/** Attempt to resolve one insert origin without using blind fallback offsets (`resolved: false` means unmapped). */
+function resolveExactInsertOrigin(
 	targetState: RichTextState,
 	rawOrigin: RichTextItemId | null,
 	srcEpoch: number,
-	fallbackBaseIdx: number | null,
 	side: "left" | "right"
-): RichTextItemId | null {
-	// Explicit document boundary (`null`) is ALWAYS preserved as start/end of document!
-	if (rawOrigin === null) return null;
+): Readonly<{ resolved: boolean; id: RichTextItemId | null }> {
+	if (rawOrigin === null) return { resolved: true, id: null };
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	if (rawOrigin[0] !== "") {
 		const nsOrigin = namespaceDisplacedItemId(rawOrigin, srcEpoch);
-		if (hasLiveActiveItem(targetState, nsOrigin)) return nsOrigin;
+		if (hasLiveActiveItem(targetState, nsOrigin)) return { resolved: true, id: nsOrigin };
 	}
 	const translated = translatePrevItemPoint(targetState, rawOrigin[0], rawOrigin[1], srcEpoch);
 	if (translated !== null) {
-		if (baseLen === 0) return null;
+		if (baseLen === 0) return { resolved: true, id: null };
 		if (side === "left") {
 			const rawPoint = translated.exact ? translated.newIdx + 1 : translated.newIdx;
 			const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawPoint, baseLen));
-			return alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null;
+			return { resolved: true, id: alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null };
 		}
 		const alignedPoint = alignOffsetToCodePointBoundary(baseText, translated.newIdx);
-		return alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null;
+		return { resolved: true, id: alignedPoint < baseLen ? Object.freeze(["", alignedPoint] as const) : null };
 	}
-	if (fallbackBaseIdx === null || baseLen === 0) return null;
-	return fallbackBaseIdx >= 0 && fallbackBaseIdx < baseLen ? Object.freeze(["", fallbackBaseIdx] as const) : null;
+	return { resolved: false, id: null };
+}
+
+/** Return the immediate preceding item ID before `id` in `targetState`'s `effectiveRuns`, or `null` at document start. */
+function getImmediatePredecessorItem(targetState: RichTextState, id: RichTextItemId): RichTextItemId | null {
+	const index = getRuntimeIndex(targetState);
+	const runIdx = findRunContainingIndexed(index, id);
+	if (runIdx < 0) return null;
+	const run = index.effectiveRuns[runIdx]!;
+	const off = id[1] - run.id[1];
+	if (off > 0) return Object.freeze([run.id[0], run.id[1] + off - 1] as const);
+	if (runIdx > 0) {
+		const prev = index.effectiveRuns[runIdx - 1]!;
+		return Object.freeze([prev.id[0], prev.id[1] + prev.len - 1] as const);
+	}
+	return null;
+}
+
+/** Return the immediate following item ID after `id` in `targetState`'s `effectiveRuns`, or `null` at document end. */
+function getImmediateSuccessorItem(targetState: RichTextState, id: RichTextItemId): RichTextItemId | null {
+	const index = getRuntimeIndex(targetState);
+	const runIdx = findRunContainingIndexed(index, id);
+	if (runIdx < 0) return null;
+	const run = index.effectiveRuns[runIdx]!;
+	const off = id[1] - run.id[1];
+	if (off + 1 < run.len) return Object.freeze([run.id[0], run.id[1] + off + 1] as const);
+	if (runIdx + 1 < index.effectiveRuns.length) {
+		const next = index.effectiveRuns[runIdx + 1]!;
+		return Object.freeze([next.id[0], next.id[1]] as const);
+	}
+	return null;
+}
+
+/**
+ * Rebase `(originLeft, originRight)` together as a strictly ordered, valid YATA interval (`originLeft < originRight`):
+ * - If one side survives while the other was deleted before compaction, derive the missing side adjacent to the surviving side.
+ * - Always enforce `pos(originLeft) < pos(originRight)` in `effectiveRuns` so concurrent inserts converge in all delivery orders.
+ */
+function rebaseInsertOriginPair(
+	targetState: RichTextState,
+	rawLeft: RichTextItemId | null,
+	rawRight: RichTextItemId | null,
+	srcEpoch: number,
+	fallbackPos: number
+): Readonly<{ originLeft: RichTextItemId | null; originRight: RichTextItemId | null }> {
+	const baseLen = targetState.base.text.length;
+	const resLeft = resolveExactInsertOrigin(targetState, rawLeft, srcEpoch, "left");
+	const resRight = resolveExactInsertOrigin(targetState, rawRight, srcEpoch, "right");
+	let originLeft: RichTextItemId | null;
+	let originRight: RichTextItemId | null;
+
+	if (resLeft.resolved && resRight.resolved) {
+		originLeft = resLeft.id;
+		originRight = resRight.id;
+	} else if (resRight.resolved && !resLeft.resolved) {
+		originRight = resRight.id;
+		originLeft =
+			originRight !== null
+				? getImmediatePredecessorItem(targetState, originRight)
+				: baseLen > 0
+					? Object.freeze(["", baseLen - 1] as const)
+					: null;
+	} else if (resLeft.resolved && !resRight.resolved) {
+		originLeft = resLeft.id;
+		originRight =
+			originLeft !== null
+				? getImmediateSuccessorItem(targetState, originLeft)
+				: baseLen > 0
+					? Object.freeze(["", 0] as const)
+					: null;
+	} else {
+		originLeft = fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
+		originRight = fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
+	}
+
+	// Enforce strict YATA document-order invariant: if both sides are non-null, `originLeft` MUST strictly precede `originRight`.
+	if (originLeft !== null && originRight !== null) {
+		const index = getRuntimeIndex(targetState);
+		const lRun = findRunContainingIndexed(index, originLeft);
+		const rRun = findRunContainingIndexed(index, originRight);
+		if (lRun >= 0 && rRun >= 0) {
+			const lOff = originLeft[1] - index.effectiveRuns[lRun]!.id[1];
+			const rOff = originRight[1] - index.effectiveRuns[rRun]!.id[1];
+			if (lRun > rRun || (lRun === rRun && lOff >= rOff)) {
+				originLeft = getImmediatePredecessorItem(targetState, originRight);
+			}
+		}
+	}
+	return { originLeft, originRight };
 }
 
 /** Rebase a Peritext mark boundary anchor, preserving document boundaries, live active refs, AND remapped item coordinates! */
@@ -2050,19 +2140,30 @@ function hasLiveActiveItem(state: RichTextState, id: RichTextItemId | null): boo
 	return findRunContainingIndexed(getRuntimeIndex(state), id) >= 0;
 }
 
-/** Check whether any character in a non-base delete target `[author, startSeq, len]` is live in `targetState.runs`. */
+/** Check whether any character in a non-base delete target `[author, startSeq, len]` is live in `targetState.runs` (O(log K)). */
 function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget): boolean {
 	const [author, startSeq, len] = target;
-	if (author === "") return false;
+	if (author === "" || len <= 0) return false;
 	const index = getRuntimeIndex(state);
 	const list = index.byAuthor.get(author);
 	if (list === undefined || list.length === 0) return false;
 	const endSeq = startSeq + len;
-	for (let i = 0; i < list.length; i += 1) {
-		const run = index.effectiveRuns[list[i]!]!;
-		if (run.id[1] < endSeq && run.id[1] + run.len > startSeq) return true;
+	const runs = index.effectiveRuns;
+	// Binary search on `list` (sorted by ascending `run.id[1]`) for the first run with `run.id[1] + run.len > startSeq`.
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const run = runs[list[mid]!]!;
+		if (run.id[1] + run.len <= startSeq) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
 	}
-	return false;
+	if (lo >= list.length) return false;
+	const candidate = runs[list[lo]!]!;
+	return candidate.id[1] < endSeq && candidate.id[1] + candidate.len > startSeq;
 }
 
 /**
@@ -2149,8 +2250,13 @@ export function rebaseDisplacedRichTextOp(
 	switch (op.action) {
 		case "insert": {
 			const pos = clampPoint(op.fallbackOffset);
-			const originLeft = rebaseInsertOrigin(targetState, op.originLeft, srcEpoch, pos > 0 ? pos - 1 : null, "left");
-			const originRight = rebaseInsertOrigin(targetState, op.originRight, srcEpoch, pos < baseLen ? pos : null, "right");
+			const { originLeft, originRight } = rebaseInsertOriginPair(
+				targetState,
+				op.originLeft,
+				op.originRight,
+				srcEpoch,
+				pos
+			);
 			return Object.freeze({
 				action: "insert" as const,
 				opId: nsOpId,
@@ -2238,24 +2344,21 @@ export function rebaseDisplacedRichTextOp(
 			);
 			const insertSpec =
 				op.insert !== undefined
-					? Object.freeze({
-							itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
-							originLeft: rebaseInsertOrigin(
+					? (() => {
+							const { originLeft, originRight } = rebaseInsertOriginPair(
 								targetState,
 								op.insert.originLeft,
-								srcEpoch,
-								start > 0 ? start - 1 : null,
-								"left"
-							),
-							originRight: rebaseInsertOrigin(
-								targetState,
 								op.insert.originRight,
 								srcEpoch,
-								start < baseLen ? start : null,
-								"right"
-							),
-							text: op.insert.text,
-						})
+								start
+							);
+							return Object.freeze({
+								itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
+								originLeft,
+								originRight,
+								text: op.insert.text,
+							});
+						})()
 					: undefined;
 			if (deleteTargets.length === 0 && insertSpec === undefined) return null;
 			return Object.freeze({
