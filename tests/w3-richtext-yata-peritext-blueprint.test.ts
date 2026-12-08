@@ -2084,5 +2084,63 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		applyRemoteStepsToProseMirrorTransaction(mockPmTr, plainRemoteSteps, mockPmSchema);
 		expect(storedEvents).toContainEqual(["replaceWith", 0, 0, { text: "hi", marks: [] }]);
 		expect(storedEvents).toContainEqual(["setMeta", PROSEMIRROR_REMOTE_META_KEY, true]);
+
+		// 95 (Pass-26 P1): Displaced `bold('b', expand="both")` admission depends ONLY on immutable remap coordinates (converges identically regardless of whether concurrent `X` arrives before or after mark)!
+		const commMk0 = createRichTextState("abc");
+		const commMkOff = buildAddMarkOp(commMk0, authorB, 0, 1, 2, "bold", undefined, "both");
+		const commMkE1 = compactRichTextEpoch(applyRichTextOperation(commMk0, buildDeleteOp(commMk0, authorA, 0, 0, 2)));
+		expect(getRichTextVisibleText(commMkE1)).toBe("c");
+		const commMkInsX = buildInsertOp(commMkE1, "c".repeat(64), 0, 0, "X");
+		const commMkOrd1 = applyRichTextOperation(applyRichTextOperation(commMkE1, commMkOff), commMkInsX);
+		const commMkOrd2 = applyRichTextOperation(applyRichTextOperation(commMkE1, commMkInsX), commMkOff);
+		expect(getRichTextVisibleText(commMkOrd1)).toBe("Xc");
+		expect(getRichTextVisibleText(commMkOrd2)).toBe("Xc");
+		expect(resolveRichTextMarks(commMkOrd1)).toEqual([]);
+		expect(resolveRichTextMarks(commMkOrd2)).toEqual([]);
+
+		// 96 (Pass-26 P2): Native ProseMirror `hardBreak` leaf carrying an empty `Fragment` in `.content` maps 1:1 to `\n` (and native `isLeaf: true` non-text nodes fail closed)!
+		const nativeLeafPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("abc"),
+			docOffset: 1,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		const nativeHardBreak = {
+			type: { name: "hardBreak" },
+			isLeaf: true,
+			content: { size: 0, content: [], forEach: () => undefined },
+			marks: [],
+		};
+		nativeLeafPm.handleLocalTransaction({
+			steps: [
+				{
+					stepType: "replace",
+					from: 2,
+					to: 3,
+					slice: { content: { size: 1, forEach: (cb) => cb(nativeHardBreak, 0, 0) } },
+				},
+				{ stepType: "replace", from: 3, to: 3, text: "X" },
+			],
+		});
+		expect(getRichTextVisibleText(nativeLeafPm.getState())).toBe("a\nXc");
+		const nativeImageLeaf = {
+			type: { name: "image" },
+			isLeaf: true,
+			content: { size: 0, content: [], forEach: () => undefined },
+			marks: [],
+		};
+		expect(() =>
+			nativeLeafPm.handleLocalTransaction({
+				steps: [
+					{
+						stepType: "replace",
+						from: 1,
+						to: 1,
+						slice: { content: { size: 1, forEach: (cb) => cb(nativeImageLeaf, 0, 0) } },
+					},
+				],
+			})
+		).toThrow(TypeError);
 	}, 30_000);
 });

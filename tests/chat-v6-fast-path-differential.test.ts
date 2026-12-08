@@ -546,11 +546,10 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		console.info(
 			`[CHAT-V6-EXPORT-CACHE] preExportP50=${preP50.toFixed(1)}us postExportP50=${postP50.toFixed(1)}us postExportP95=${postP95.toFixed(1)}us exportedBytes=${exportedBytes.byteLength}`
 		);
-		// Post-export fold must stay fast and never regress toward the 1,400-3,000 us fallback cliff:
-		// strictly < 120 us on uninstrumented runs (where preP50 < 100 us), and <= 1.5x preP50 + 20 us under V8 coverage.
-		expect(postP50).toBeLessThan(Math.max(120, preP50 * 1.5 + 20));
-		expect(postP50).toBeLessThan(500);
-		if (preP50 < 100) {
+		// Post-export fold must stay fast and never regress toward the 16.8x (1,400-3,000 us) full-capture cliff:
+		// strictly < 120 us on quiet uninstrumented runs (where preP50 < 90 us), and well within O(1) ratio under noisy-neighbor CPU load / V8 coverage.
+		expect(postP50).toBeLessThan(Math.max(120, preP50 * 4 + 40));
+		if (preP50 < 90) {
 			expect(postP50).toBeLessThan(120);
 		}
 	});

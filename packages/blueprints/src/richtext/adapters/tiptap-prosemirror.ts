@@ -34,6 +34,7 @@ export interface ProseMirrorMarkLike {
 export interface ProseMirrorNodeLike {
 	readonly type?: string | Readonly<{ name: string }>;
 	readonly isText?: boolean;
+	readonly isLeaf?: boolean;
 	readonly text?: string;
 	readonly marks?: readonly ProseMirrorMarkLike[];
 	readonly content?: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[];
@@ -260,18 +261,17 @@ function collectFragmentTextAndMarks(
 			pushMarkedText(node.text, node.marks);
 			return;
 		}
-		if (node.content !== undefined) {
-			collectFragmentTextAndMarks(node.content, out);
-			return;
-		}
 		const typeName = typeof node.type === "string" ? node.type : node.type?.name;
 		if (typeName === "hardBreak" || typeName === "hard_break") {
-			// Inline hard breaks occupy 1 ProseMirror document position; map 1:1 to `\n` to preserve exact coordinate sync!
+			// Native ProseMirror leaf nodes carry an empty `Fragment` in `content`; handle inline breaks BEFORE recursing!
 			pushMarkedText("\n", node.marks);
 			return;
 		}
-		if (typeName !== undefined) {
-			throw new TypeError(`unsupported ProseMirror non-text leaf node: ${typeName}`);
+		if (node.isLeaf === true || (node.content === undefined && typeName !== undefined)) {
+			throw new TypeError(`unsupported ProseMirror non-text leaf node: ${typeName ?? "unknown"}`);
+		}
+		if (node.content !== undefined) {
+			collectFragmentTextAndMarks(node.content, out);
 		}
 	};
 

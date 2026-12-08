@@ -2350,14 +2350,13 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
+			// Admission depends ONLY on immutable compacted remap coordinates (never current active visible offsets -> 100% delivery-order-independent!).
 			const collapsedMappedRange =
 				op.start.side !== "start" &&
 				op.end.side !== "end" &&
 				resStart.mappedPos !== null &&
 				resEnd.mappedPos !== null &&
-				resStart.mappedPos >= resEnd.mappedPos &&
-				resolveAnchorToVisibleOffset(targetState, resStart.anchor) >=
-					resolveAnchorToVisibleOffset(targetState, resEnd.anchor);
+				resStart.mappedPos >= resEnd.mappedPos;
 			if (
 				startUnmapped ||
 				endUnmapped ||
@@ -2399,14 +2398,13 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
+			// Admission depends ONLY on immutable compacted remap coordinates (never current active visible offsets -> 100% delivery-order-independent!).
 			const collapsedMappedRange =
 				op.start.side !== "start" &&
 				op.end.side !== "end" &&
 				resStart.mappedPos !== null &&
 				resEnd.mappedPos !== null &&
-				resStart.mappedPos >= resEnd.mappedPos &&
-				resolveAnchorToVisibleOffset(targetState, resStart.anchor) >=
-					resolveAnchorToVisibleOffset(targetState, resEnd.anchor);
+				resStart.mappedPos >= resEnd.mappedPos;
 			if (
 				startUnmapped ||
 				endUnmapped ||
