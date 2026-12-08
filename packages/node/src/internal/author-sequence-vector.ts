@@ -734,12 +734,12 @@ export function diffAuthorSequenceVector(
 		}
 	}
 
-	// Determine exact set containment: remote is ahead iff remote truncated holdings above its
-	// clamped highSeq OR remote covers at least one `(authorIndex, seq)` not present in `localHeld`.
+	// Determine exact set containment: remote is ahead iff remote covers at least one
+	// `(authorIndex, seq)` not present in `localHeld`, OR remote truncated holdings above its clamped highSeq.
 	// Because `remoteCoveredSet` has exact cardinality `remoteHigh - gapCount`, `remoteCoveredSet ⊆ localHeld`
 	// iff `|localHeld ∩ remoteCoveredSet| === remoteHigh - gapCount` (O(|localHeld| · log |gaps|), DoS-safe).
-	let remoteAhead = input.remoteSv.truncated === true;
-	for (let authorIndex = 0; !remoteAhead && authorIndex < input.remoteSv.highSeqs.length; authorIndex++) {
+	let sequenceRemoteAhead = false;
+	for (let authorIndex = 0; authorIndex < input.remoteSv.highSeqs.length; authorIndex++) {
 		const remoteHigh = input.remoteSv.highSeqs[authorIndex] as number;
 		if (remoteHigh === 0) continue;
 		const authorGaps = gapsByAuthor.get(authorIndex);
@@ -748,7 +748,7 @@ export function diffAuthorSequenceVector(
 		if (remoteClaimedCount <= 0) continue;
 		const localHeld = localHeldSeqsByAuthor.get(authorIndex);
 		if (localHeld === undefined || localHeld.size < remoteClaimedCount) {
-			remoteAhead = true;
+			sequenceRemoteAhead = true;
 			break;
 		}
 		let overlapCount = 0;
@@ -758,28 +758,32 @@ export function diffAuthorSequenceVector(
 			}
 		}
 		if (overlapCount < remoteClaimedCount) {
-			remoteAhead = true;
+			sequenceRemoteAhead = true;
 			break;
 		}
 	}
+	const remoteAhead = sequenceRemoteAhead || input.remoteSv.truncated === true;
 
 	// Cross-peer equivocation / digest-divergence detection:
-	// Whenever `!remoteAhead` and at least one locally-held vertex would be suppressed as covered
-	// by `remoteSv` (`localCoveredByRemoteDigests.size > 0`), require exact 64-bit
-	// `coveredDigestFingerprint` parity before suppressing shared vertices. Missing or mismatched
-	// fingerprint triggers exact fallback so shared-prefix equivocation is never hidden.
-	if (!remoteAhead && localCoveredByRemoteDigests.size > 0) {
-		if (input.remoteSv.coveredDigestFingerprint === undefined) {
-			return Object.freeze({
-				mode: "fallback-exact" as const,
-				reason: "equivocation-detected" as const,
-				missingVertices: Object.freeze([] as const),
-				batches: Object.freeze([] as const),
-				remoteAhead: true,
-			});
-		}
-		const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
-		if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
+	// Whenever `!sequenceRemoteAhead` and at least one locally-held vertex would be suppressed as
+	// covered by `remoteSv` (`localCoveredByRemoteDigests.size > 0`):
+	// - If a `coveredDigestFingerprint` is present, verify exact 64-bit digest-set parity.
+	// - If no fingerprint is present (and either the vector is not truncated, or `missing.length === 0`
+	//   so delta repair cannot un-truncate it), fall back to exact reconciliation so shared-prefix
+	//   equivocation can never remain hidden across repeated sync rounds.
+	if (!sequenceRemoteAhead && localCoveredByRemoteDigests.size > 0) {
+		if (input.remoteSv.coveredDigestFingerprint !== undefined) {
+			const localSubsetFp = computeCoveredDigestFingerprint(localCoveredByRemoteDigests);
+			if (!sameBytes(localSubsetFp, input.remoteSv.coveredDigestFingerprint)) {
+				return Object.freeze({
+					mode: "fallback-exact" as const,
+					reason: "equivocation-detected" as const,
+					missingVertices: Object.freeze([] as const),
+					batches: Object.freeze([] as const),
+					remoteAhead: true,
+				});
+			}
+		} else if (input.remoteSv.truncated !== true || missing.length === 0) {
 			return Object.freeze({
 				mode: "fallback-exact" as const,
 				reason: "equivocation-detected" as const,

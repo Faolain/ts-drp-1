@@ -804,8 +804,9 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		await resp.port.close();
 		await req.port.close();
 
-		// 4. Truncated SV (gap budget exhausted) MUST signal remoteAhead=true so responder asks back
-		// for holdings above the clamped highSeq!
+		// 4. Truncated SV (gap budget exhausted) MUST signal remoteAhead=true AND when missing===0
+		// with shared unverified vertices, fall back to exact reconciliation (catching both truncated
+		// tails and any shared-prefix digest divergence)!
 		const fragmentedRemote = buildAuthorSequenceVector({
 			epochAnchorDigest: anchor,
 			authors,
@@ -815,7 +816,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		expect(fragmentedRemote.truncated).toBe(true);
 		const decodedFrag = decodeAuthorSequenceVector(encodeAuthorSequenceVector(fragmentedRemote));
 		expect(decodedFrag?.truncated).toBe(true);
-		// Responder already holds [0, 1, 2] (covers everything up to clamped highSeq=3), yet lacks 4 & 6:
+		// Responder holds [0, 1, 2] (has missing seq 1 for requester) -> ships delta + sets remoteAhead=true:
 		const fragDiff = diffAuthorSequenceVector({
 			localAnchorDigest: anchor,
 			localAuthors: authors,
@@ -824,6 +825,14 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		});
 		expect(fragDiff.mode).toBe("delta");
 		expect(fragDiff.remoteAhead).toBe(true);
+		// When responder holds only [0, 2] (missing===0 on clamped prefix) -> falls back to exact sync!
+		const fragEqualPrefix = diffAuthorSequenceVector({
+			localAnchorDigest: anchor,
+			localAuthors: authors,
+			localVertices: [honestVerts[0]!, honestVerts[2]!],
+			remoteSv: decodedFrag!,
+		});
+		expect(fragEqualPrefix).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
 
 		// 5. #askBackSv fallback: when remoteAhead=true but responder's reply SV returns undefined,
 		// responder falls back to exact v1 ask-back so requester-only ops are still published!
