@@ -81,6 +81,7 @@ import {
 	AUTHOR_SV_V2_CAPABILITY_PREFIX,
 	AUTHOR_SV_V2_DELTA_PREFIX,
 	AUTHOR_SV_V2_PREFIX,
+	buildAuthorSequenceVector,
 	decodeAuthorSequenceVector,
 	encodeAuthorSequenceVector,
 	encodeAuthorSvDeltaBatch,
@@ -1529,6 +1530,18 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const retired = await runScenario("epoch-retired");
 		expect(retired.released).toBe(1);
 		expect(retired.sentSvKinds).toEqual([]);
+
+		// (c) Pass 24 boundary regression: buildAuthorSequenceVector with MAX_SAFE_INTEGER clamps
+		//     to a safe exclusive upper bound, marks truncated, and round-trips through encode/decode.
+		const boundarySv = buildAuthorSequenceVector({
+			authors: ["author-max"],
+			epochAnchorDigest: anchor,
+			heldByAuthor: new Map([["author-max", [0, 1, Number.MAX_SAFE_INTEGER]]]),
+			kind: "ask",
+		});
+		expect(boundarySv.truncated).toBe(true);
+		expect(boundarySv.highSeqs).toEqual([2]);
+		expect(decodeAuthorSequenceVector(encodeAuthorSequenceVector(boundarySv))).toEqual(boundarySv);
 	});
 
 	it("11 (Codex Pass 19 regressions): restore currency uses durable issuedThrough inside open sequence blocks & Bloom sync is not advertised when sync traffic is structurally disabled", async () => {

@@ -274,6 +274,14 @@ export function buildAuthorSequenceVector(
 		let clamped = false;
 
 		for (const seq of sorted) {
+			if (seq === Number.MAX_SAFE_INTEGER) {
+				// Exclusive upper bound `seq + 1` is not a safe integer; clamp representable coverage
+				// to `expected` and mark the vector truncated so responders still reconcile it cleanly.
+				highSeq = expected;
+				clamped = true;
+				anyClamped = true;
+				break;
+			}
 			if (seq > expected) {
 				if (gaps.length + authorGaps.length < maxGapRanges) {
 					authorGaps.push(
