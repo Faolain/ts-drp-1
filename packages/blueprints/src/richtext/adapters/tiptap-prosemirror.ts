@@ -106,11 +106,76 @@ export interface ProseMirrorTransactionLike {
 	getMeta?(key: string): unknown;
 }
 
-/** Emitted minimal remote ProseMirror steps produced by `richTextDeltaToProseMirrorSteps`. */
+/**
+ * Emitted minimal remote ProseMirror steps produced by `richTextDeltaToProseMirrorSteps`.
+ * For `replace` steps with non-empty `text`, hosts MUST insert explicitly unmarked text
+ * (e.g. `tr.replaceWith(from, to, schema.text(text))` or `tr.setStoredMarks([]).insertText(text, from, to)`,
+ * or call `applyRemoteStepsToProseMirrorTransaction`) so editor `storedMarks` never leak onto remote text.
+ */
 export type RemoteProseMirrorStep =
-	| Readonly<{ stepType: "replace"; from: number; to: number; text: string }>
+	| Readonly<{ stepType: "replace"; from: number; to: number; text: string; unmarked?: true }>
 	| Readonly<{ stepType: "addMark"; from: number; to: number; mark: Readonly<{ type: RichTextMarkType; attrs?: RichTextMarkAttrs }> }>
 	| Readonly<{ stepType: "removeMark"; from: number; to: number; mark: Readonly<{ type: RichTextMarkType; attrs?: RichTextMarkAttrs }> }>;
+
+/** Minimal structural ProseMirror `Schema` interface for `applyRemoteStepsToProseMirrorTransaction`. */
+export interface ProseMirrorSchemaLike {
+	readonly marks: Readonly<Record<string, Readonly<{ create(attrs?: Readonly<Record<string, unknown>>): unknown }>>>;
+	text(text: string, marks?: readonly unknown[]): unknown;
+}
+
+/** Minimal structural mutable ProseMirror `Transaction` interface for `applyRemoteStepsToProseMirrorTransaction`. */
+export interface ProseMirrorMutableTransactionLike {
+	readonly storedMarks?: readonly unknown[] | null;
+	setStoredMarks?(marks: readonly unknown[] | null): unknown;
+	replaceWith?(from: number, to: number, content: unknown): unknown;
+	delete?(from: number, to: number): unknown;
+	insertText?(text: string, from?: number, to?: number): unknown;
+	addMark(from: number, to: number, mark: unknown): unknown;
+	removeMark(from: number, to: number, mark: unknown): unknown;
+	setMeta(key: string, value: unknown): unknown;
+}
+
+/**
+ * Apply remote `RemoteProseMirrorStep[]` to a native ProseMirror/TipTap `Transaction` without leaking
+ * active `storedMarks` or contextual formatting onto remote insertions, and tag the transaction with `PROSEMIRROR_REMOTE_META_KEY`.
+ */
+export function applyRemoteStepsToProseMirrorTransaction(
+	tr: ProseMirrorMutableTransactionLike,
+	steps: readonly RemoteProseMirrorStep[],
+	schema: ProseMirrorSchemaLike
+): void {
+	const savedStoredMarks = tr.storedMarks;
+	for (let i = 0; i < steps.length; i += 1) {
+		const step = steps[i]!;
+		if (step.stepType === "replace") {
+			if (step.text.length === 0) {
+				if (typeof tr.delete === "function") {
+					tr.delete(step.from, step.to);
+				} else if (typeof tr.insertText === "function") {
+					tr.insertText("", step.from, step.to);
+				}
+			} else if (typeof tr.replaceWith === "function") {
+				tr.replaceWith(step.from, step.to, schema.text(step.text, []));
+			} else if (typeof tr.insertText === "function") {
+				tr.setStoredMarks?.([]);
+				tr.insertText(step.text, step.from, step.to);
+			}
+		} else {
+			const markType = schema.marks[step.mark.type];
+			if (markType === undefined) continue;
+			const pmMark = markType.create(step.mark.attrs as Record<string, unknown> | undefined);
+			if (step.stepType === "addMark") {
+				tr.addMark(step.from, step.to, pmMark);
+			} else {
+				tr.removeMark(step.from, step.to, pmMark);
+			}
+		}
+	}
+	if (savedStoredMarks !== undefined) {
+		tr.setStoredMarks?.(savedStoredMarks);
+	}
+	tr.setMeta(PROSEMIRROR_REMOTE_META_KEY, true);
+}
 
 export interface ProseMirrorAdapterOptions {
 	/**
@@ -165,32 +230,48 @@ function collectFragmentTextAndMarks(
 	fragment: ProseMirrorFragmentLike | readonly ProseMirrorNodeLike[],
 	out: { text: string; segments: ExtractedSliceSegment[] }
 ): void {
+	const pushMarkedText = (rawText: string, rawMarks: readonly ProseMirrorMarkLike[] | undefined): void => {
+		const start = out.text.length;
+		out.text += rawText;
+		const end = out.text.length;
+		if (end > start) {
+			const marks: Array<Readonly<{ markType: RichTextMarkType; attrs?: RichTextMarkAttrs }>> = [];
+			if (rawMarks !== undefined) {
+				for (let m = 0; m < rawMarks.length; m += 1) {
+					const rawMark = rawMarks[m]!;
+					const markType = extractMarkType(rawMark);
+					if (markType === null) continue;
+					const attrs = extractMarkAttrs(markType, rawMark);
+					marks.push(Object.freeze({ markType, ...(attrs !== undefined ? { attrs } : {}) }));
+				}
+			}
+			out.segments.push({
+				start,
+				end,
+				// ProseMirror JSON text nodes omit `marks` when unformatted; treat omitted marks identically to `marks: []`.
+				hasExplicitMarks: true,
+				marks,
+			});
+		}
+	};
+
 	const visitNode = (node: ProseMirrorNodeLike): void => {
 		if (typeof node.text === "string") {
-			const start = out.text.length;
-			out.text += node.text;
-			const end = out.text.length;
-			if (end > start) {
-				const marks: Array<Readonly<{ markType: RichTextMarkType; attrs?: RichTextMarkAttrs }>> = [];
-				if (node.marks !== undefined) {
-					for (let m = 0; m < node.marks.length; m += 1) {
-						const rawMark = node.marks[m]!;
-						const markType = extractMarkType(rawMark);
-						if (markType === null) continue;
-						const attrs = extractMarkAttrs(markType, rawMark);
-						marks.push(Object.freeze({ markType, ...(attrs !== undefined ? { attrs } : {}) }));
-					}
-				}
-				out.segments.push({
-					start,
-					end,
-					// ProseMirror JSON text nodes omit `marks` when unformatted; treat omitted marks identically to `marks: []`.
-					hasExplicitMarks: true,
-					marks,
-				});
-			}
-		} else if (node.content !== undefined) {
+			pushMarkedText(node.text, node.marks);
+			return;
+		}
+		if (node.content !== undefined) {
 			collectFragmentTextAndMarks(node.content, out);
+			return;
+		}
+		const typeName = typeof node.type === "string" ? node.type : node.type?.name;
+		if (typeName === "hardBreak" || typeName === "hard_break") {
+			// Inline hard breaks occupy 1 ProseMirror document position; map 1:1 to `\n` to preserve exact coordinate sync!
+			pushMarkedText("\n", node.marks);
+			return;
+		}
+		if (typeName !== undefined) {
+			throw new TypeError(`unsupported ProseMirror non-text leaf node: ${typeName}`);
 		}
 	};
 
@@ -441,6 +522,7 @@ export function richTextDeltaToProseMirrorSteps(
 				from: textDiff.from + offset,
 				to: textDiff.to + offset,
 				text: textDiff.text,
+				...(textDiff.text.length > 0 ? { unmarked: true as const } : {}),
 			})
 		);
 	}

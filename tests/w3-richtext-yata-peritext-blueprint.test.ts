@@ -1,4 +1,5 @@
 import {
+	applyRemoteStepsToProseMirrorTransaction,
 	applyRichTextOperation,
 	buildAddMarkOp,
 	buildDeleteOp,
@@ -1890,7 +1891,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		noLeak0 = applyRichTextOperation(noLeak0, buildAddMarkOp(noLeak0, authorA, 0, 0, 2, "bold", undefined, "none"));
 		const noLeak1 = applyRichTextOperation(noLeak0, buildInsertOp(noLeak0, authorB, 0, 2, "X"));
 		const noLeakSteps = richTextDeltaToProseMirrorSteps(noLeak0, noLeak1);
-		expect(noLeakSteps).toContainEqual({ stepType: "replace", from: 2, to: 2, text: "X" });
+		expect(noLeakSteps).toContainEqual({ stepType: "replace", from: 2, to: 2, text: "X", unmarked: true });
 		expect(noLeakSteps).toContainEqual({ stepType: "removeMark", from: 2, to: 3, mark: { type: "bold" } });
 
 		// 83 (Pass-21 P2): ProseMirror `step.toJSON()` with `slice.content` as an array of node records typechecks & translates cleanly!
@@ -1940,7 +1941,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		lead0 = applyRichTextOperation(lead0, buildAddMarkOp(lead0, authorA, 0, 0, 2, "bold"));
 		const lead1 = applyRichTextOperation(lead0, buildInsertOp(lead0, authorB, 0, 0, "X"));
 		const leadSteps = richTextDeltaToProseMirrorSteps(lead0, lead1);
-		expect(leadSteps).toContainEqual({ stepType: "replace", from: 0, to: 0, text: "X" });
+		expect(leadSteps).toContainEqual({ stepType: "replace", from: 0, to: 0, text: "X", unmarked: true });
 		expect(leadSteps).toContainEqual({ stepType: "removeMark", from: 0, to: 1, mark: { type: "bold" } });
 
 		// 87 (Pass-23 P1): Offline link on `ab` in `abc` formats ONLY `b` (never prepended `Z`) when `a` is deleted and `Z` is prepended before compaction!
@@ -1960,7 +1961,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const replMk1 = applyRichTextOperation(replMk0, buildReplaceRangeOp(replMk0, authorB, 0, 1, 2, "X"));
 		expect(resolveRichTextMarks(replMk1)).toEqual([]);
 		const replMkSteps = richTextDeltaToProseMirrorSteps(replMk0, replMk1);
-		expect(replMkSteps).toContainEqual({ stepType: "replace", from: 1, to: 2, text: "X" });
+		expect(replMkSteps).toContainEqual({ stepType: "replace", from: 1, to: 2, text: "X", unmarked: true });
 		expect(replMkSteps).toContainEqual({ stepType: "removeMark", from: 1, to: 2, mark: { type: "bold" } });
 
 		// 89 (Pass-23 P2): Concurrent insertion scanning 40,000 alternating-author runs finishes in < 200 ms via O(R log R) origin index (vs 2.2 s quadratic)!
@@ -2021,5 +2022,67 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		expect(getRichTextVisibleText(nativeNodePm.getState())).toBe("ok");
 		expect(resolveRichTextMarks(nativeNodePm.getState())).toEqual([{ start: 0, end: 2, markType: "italic" }]);
+
+		// 92 (Pass-25 P1): Offline insert `abc` + `bold([0, 3), expand="both")` on empty doc survives epoch compaction cleanly (never dropped by baseLen===0)!
+		const emptyBoth0 = createRichTextState("");
+		const ebIns = buildInsertOp(emptyBoth0, authorA, 0, 0, "abc");
+		const ebBold = buildAddMarkOp(applyRichTextOperation(emptyBoth0, ebIns), authorA, 3, 0, 3, "bold", undefined, "both");
+		const emptyBoth1 = compactRichTextEpoch(emptyBoth0);
+		const ebReplayed = applyRichTextOperation(applyRichTextOperation(emptyBoth1, ebIns), ebBold);
+		expect(getRichTextVisibleText(ebReplayed)).toBe("abc");
+		expect(resolveRichTextMarks(ebReplayed)).toEqual([{ start: 0, end: 3, markType: "bold", expand: "both" }]);
+
+		// 93 (Pass-25 P2): ProseMirror inline `hardBreak` maps 1:1 to `\n` preserving exact coordinate sync, while unsupported non-text leaf nodes fail closed!
+		const hbPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("abc"),
+			docOffset: 1,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		hbPm.handleLocalTransaction({
+			steps: [
+				{ stepType: "replace", from: 2, to: 3, slice: { content: [{ type: "hardBreak" }] } },
+				{ stepType: "replace", from: 3, to: 3, text: "X" },
+			],
+		});
+		expect(getRichTextVisibleText(hbPm.getState())).toBe("a\nXc");
+		expect(() =>
+			hbPm.handleLocalTransaction({
+				steps: [{ stepType: "replace", from: 1, to: 1, slice: { content: [{ type: "image" }] } }],
+			})
+		).toThrow(TypeError);
+
+		// 94 (Pass-25 P2): `applyRemoteStepsToProseMirrorTransaction` inserts unmarked text nodes so toggled `storedMarks` (e.g. pending bold caret) never leak onto remote text!
+		const storedEvents: unknown[] = [];
+		const mockPmTr = {
+			storedMarks: [{ type: "bold" }],
+			setStoredMarks(marks: readonly unknown[] | null) {
+				storedEvents.push(["setStoredMarks", marks]);
+			},
+			replaceWith(from: number, to: number, node: unknown) {
+				storedEvents.push(["replaceWith", from, to, node]);
+			},
+			addMark(from: number, to: number, mark: unknown) {
+				storedEvents.push(["addMark", from, to, mark]);
+			},
+			removeMark(from: number, to: number, mark: unknown) {
+				storedEvents.push(["removeMark", from, to, mark]);
+			},
+			setMeta(k: string, v: unknown) {
+				storedEvents.push(["setMeta", k, v]);
+			},
+		};
+		const mockPmSchema = {
+			marks: { bold: { create: () => ({ type: "bold" }) } },
+			text: (text: string, marks?: readonly unknown[]) => ({ text, marks: marks ?? [] }),
+		};
+		const plainRemoteSteps = richTextDeltaToProseMirrorSteps(
+			createRichTextState(""),
+			applyRichTextOperation(createRichTextState(""), buildInsertOp(createRichTextState(""), authorB, 0, 0, "hi"))
+		);
+		applyRemoteStepsToProseMirrorTransaction(mockPmTr, plainRemoteSteps, mockPmSchema);
+		expect(storedEvents).toContainEqual(["replaceWith", 0, 0, { text: "hi", marks: [] }]);
+		expect(storedEvents).toContainEqual(["setMeta", PROSEMIRROR_REMOTE_META_KEY, true]);
 	}, 30_000);
 });

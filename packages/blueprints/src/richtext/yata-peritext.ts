@@ -2351,7 +2351,13 @@ export function rebaseDisplacedRichTextOp(
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
 			const collapsedMappedRange =
-				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos >= resEnd.mappedPos;
+				op.start.side !== "start" &&
+				op.end.side !== "end" &&
+				resStart.mappedPos !== null &&
+				resEnd.mappedPos !== null &&
+				resStart.mappedPos >= resEnd.mappedPos &&
+				resolveAnchorToVisibleOffset(targetState, resStart.anchor) >=
+					resolveAnchorToVisibleOffset(targetState, resEnd.anchor);
 			if (
 				startUnmapped ||
 				endUnmapped ||
@@ -2394,7 +2400,13 @@ export function rebaseDisplacedRichTextOp(
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
 			const collapsedMappedRange =
-				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos >= resEnd.mappedPos;
+				op.start.side !== "start" &&
+				op.end.side !== "end" &&
+				resStart.mappedPos !== null &&
+				resEnd.mappedPos !== null &&
+				resStart.mappedPos >= resEnd.mappedPos &&
+				resolveAnchorToVisibleOffset(targetState, resStart.anchor) >=
+					resolveAnchorToVisibleOffset(targetState, resEnd.anchor);
 			if (
 				startUnmapped ||
 				endUnmapped ||
