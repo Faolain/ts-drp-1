@@ -554,6 +554,21 @@ export function adoptSharedState(value: unknown): { readonly state: unknown; rea
 	return { state: result.value, copied: state.copied };
 }
 
+function parseArrayIndexKey(key: string): number {
+	const len = key.length;
+	if (len === 0 || len > 10) return -1;
+	const first = key.charCodeAt(0);
+	if (first === 48) return len === 1 ? 0 : -1;
+	if (first < 49 || first > 57) return -1;
+	let value = first - 48;
+	for (let i = 1; i < len; i += 1) {
+		const code = key.charCodeAt(i);
+		if (code < 48 || code > 57) return -1;
+		value = value * 10 + (code - 48);
+	}
+	return value < 0xffff_ffff ? value : -1;
+}
+
 interface DetachedCloneCounters {
 	readonly active: Set<object>;
 	bytes: number;
@@ -607,6 +622,9 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 	state.active.add(value);
 	try {
 		const entries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
+		let ordered = true;
+		let named = false;
+		let lastIndex = -1;
 		for (const ownKey of Reflect.ownKeys(value)) {
 			if (typeof ownKey !== "string") {
 				throw new SharedStateRefusal("symbol keys are outside the canonical domain");
@@ -616,6 +634,17 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 			if (!Object.hasOwn(descriptor, "value")) {
 				throw new SharedStateRefusal(`accessor property ${ownKey} is outside the canonical domain`);
 			}
+			if (ordered) {
+				const first = ownKey.length > 0 ? ownKey.charCodeAt(0) : -1;
+				if (first >= 48 && first <= 57) {
+					const idx = parseArrayIndexKey(ownKey);
+					if (idx < 0) named = true;
+					else if (named || idx < lastIndex) ordered = false;
+					else lastIndex = idx;
+				} else {
+					named = true;
+				}
+			}
 			let cachedBytes = KEY_BYTES.get(ownKey);
 			if (cachedBytes === undefined) {
 				if (ownKey.charCodeAt(0) === 0xfeff) state.usedFallback = true;
@@ -623,6 +652,19 @@ function clonePlainCanonicalValue(value: unknown, depth: number, state: Detached
 				cachedBytes = keyBytes(ownKey);
 			}
 			entries.push({ key: ownKey, bytes: cachedBytes, value: descriptor.value as unknown });
+		}
+		if (!ordered && entries.length > 1) {
+			const idxEntries: { idx: number; entry: { key: string; bytes: Uint8Array; value: unknown } }[] = [];
+			const namedEntries: { key: string; bytes: Uint8Array; value: unknown }[] = [];
+			for (const entry of entries) {
+				const idx = parseArrayIndexKey(entry.key);
+				if (idx >= 0) idxEntries.push({ idx, entry });
+				else namedEntries.push(entry);
+			}
+			idxEntries.sort((a, b) => a.idx - b.idx);
+			entries.length = 0;
+			for (const item of idxEntries) entries.push(item.entry);
+			for (const item of namedEntries) entries.push(item);
 		}
 		state.bytes += 1 + varUintWidth(entries.length);
 		state.items += 1 + 2 * entries.length;
