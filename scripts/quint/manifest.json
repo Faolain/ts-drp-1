@@ -17596,7 +17596,8 @@
 						"prevAclMutantViolatesTest",
 						"noSeqMonotoneMutantViolatesTest",
 						"unboundedElidedPayloadMutantViolatesTest",
-						"noFloorMutantViolatesTest"
+						"noFloorMutantViolatesTest",
+						"misdecodeV4FlagsMutantViolatesTest"
 					],
 					"checks": [
 						{
@@ -17667,6 +17668,16 @@
 							"maxSteps": 20
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMisdecodeV4Flags",
+							"invariants": [
+								"invDualModeInteroperability"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"inductiveInvariant": "inductiveSafety",
@@ -17729,6 +17740,17 @@
 								"invMonotoneSeqAndFloor"
 							],
 							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMisdecodeV4Flags",
+							"invariants": [
+								"invDualModeInteroperability"
+							],
+							"maxSteps": 4,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						}

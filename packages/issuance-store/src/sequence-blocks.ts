@@ -642,16 +642,26 @@ export class PackedSequenceGapRanges {
 	}
 
 	/**
-	 * Returns a detached frozen snapshot of all coalesced runs in half-open `{ from, to }` form.
+	 * Returns a detached frozen snapshot of all coalesced runs in half-open `{ from, to }` form
+	 * matching `DurableIssuanceGapRange` (`1 <= from < to <= Number.MAX_SAFE_INTEGER`) so every
+	 * exported range round-trips losslessly through `addHalfOpenGap(from, to)`.
+	 * Throws `DurableIssuanceInvalidArgumentError` if any run includes `Number.MAX_SAFE_INTEGER`
+	 * (which has no safe-integer exclusive upper bound; use `toInclusiveRanges()` for the full domain).
 	 * @returns Frozen sorted disjoint half-open intervals `[from, to)`.
 	 */
 	toHalfOpenRanges(): readonly Readonly<{ readonly from: number; readonly to: number }>[] {
 		const out = new Array<Readonly<{ readonly from: number; readonly to: number }>>(this.#runCount);
 		const data = this.#data;
 		for (let i = 0; i < this.#runCount; i += 1) {
+			const endSeq = data[i * 2 + 1] as number;
+			if (endSeq >= Number.MAX_SAFE_INTEGER) {
+				throw new DurableIssuanceInvalidArgumentError(
+					"cannot represent MAX_SAFE_INTEGER as a safe-integer half-open exclusive upper bound; use toInclusiveRanges()"
+				);
+			}
 			out[i] = Object.freeze({
 				from: data[i * 2] as number,
-				to: (data[i * 2 + 1] as number) + 1,
+				to: endSeq + 1,
 			});
 		}
 		return Object.freeze(out);

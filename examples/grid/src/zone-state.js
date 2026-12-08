@@ -632,6 +632,11 @@ const V3_KEY_CREATOR_PEER_ID = encodeCanonical("creatorPeerId");
 
 const v3CanonicalChunkCache = new WeakMap();
 const v3CanonicalAuxCache = new WeakMap();
+// Brand sets populated ONLY for recursively frozen values created/validated by this module.
+// External shallowly-frozen objects are never branded and always encode via uncached encodeCanonical.
+const v3DeeplyImmutableStates = new WeakSet();
+const v3DeeplyImmutableChunks = new WeakSet();
+const v3DeeplyImmutableAux = new WeakSet();
 
 function writeCanonicalVarUint(out, offset, value) {
 	let rest = value;
@@ -776,14 +781,21 @@ function outcomePlainValueV3(value) {
 }
 
 function emptyZoneStateV3(creatorAuthor, creatorPeerId) {
-	return Object.freeze({
+	const blockChunks = Object.freeze([]);
+	const outcomes = Object.freeze([]);
+	const roster = Object.freeze([]);
+	v3DeeplyImmutableAux.add(outcomes);
+	v3DeeplyImmutableAux.add(roster);
+	const state = Object.freeze({
 		version: 3,
 		creatorAuthor,
 		creatorPeerId,
-		blockChunks: Object.freeze([]),
-		outcomes: Object.freeze([]),
-		roster: Object.freeze([]),
+		blockChunks,
+		outcomes,
+		roster,
 	});
+	v3DeeplyImmutableStates.add(state);
+	return state;
 }
 
 function materializeZoneBlocks(state) {
@@ -819,31 +831,41 @@ function zoneStateV2ToV3(v2State) {
 			const b = v2State.blocks[j];
 			slice.push(Object.freeze({ id: b.id, kind: b.kind, x: b.x === 0 ? 0 : b.x, y: b.y === 0 ? 0 : b.y }));
 		}
-		blockChunks.push(Object.freeze(slice));
+		const frozenChunk = Object.freeze(slice);
+		v3DeeplyImmutableChunks.add(frozenChunk);
+		blockChunks.push(frozenChunk);
 	}
-	const outcomes = v2State.outcomes.map((o) =>
-		Object.freeze({
-			action: "commit-outcome-v1",
-			proof: Object.freeze({
+	const outcomes = Object.freeze(
+		v2State.outcomes.map((o) =>
+			Object.freeze({
 				action: "commit-outcome-v1",
-				approvals: Object.freeze(
-					o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: bytesToHexV3(a.signature) }))
-				),
-				clientOperationId: o.proof.clientOperationId,
-				exactCanonicalIntentBytes: bytesToHexV3(o.proof.exactCanonicalIntentBytes),
-				exactCanonicalPayloadBytes: bytesToHexV3(o.proof.exactCanonicalPayloadBytes),
-			}),
-		})
+				proof: Object.freeze({
+					action: "commit-outcome-v1",
+					approvals: Object.freeze(
+						o.proof.approvals.map((a) => Object.freeze({ signer: a.signer, signature: bytesToHexV3(a.signature) }))
+					),
+					clientOperationId: o.proof.clientOperationId,
+					exactCanonicalIntentBytes: bytesToHexV3(o.proof.exactCanonicalIntentBytes),
+					exactCanonicalPayloadBytes: bytesToHexV3(o.proof.exactCanonicalPayloadBytes),
+				}),
+			})
+		)
 	);
-	const roster = v2State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }));
-	return Object.freeze({
+	const roster = Object.freeze(
+		v2State.roster.map((m) => Object.freeze({ author: m.author, peerId: m.peerId, order: m.order }))
+	);
+	v3DeeplyImmutableAux.add(outcomes);
+	v3DeeplyImmutableAux.add(roster);
+	const converted = Object.freeze({
 		version: 3,
 		creatorAuthor: v2State.creatorAuthor,
 		creatorPeerId: v2State.creatorPeerId,
 		blockChunks: Object.freeze(blockChunks),
-		outcomes: Object.freeze(outcomes),
-		roster: Object.freeze(roster),
+		outcomes,
+		roster,
 	});
+	v3DeeplyImmutableStates.add(converted);
+	return converted;
 }
 
 function zoneStateV3ToV2(v3State) {
@@ -890,16 +912,16 @@ function zoneStateV3ToV2(v3State) {
  * `encodeCanonical(state)` while touching only dirty chunks (~16 blocks) instead of all blocks.
  */
 function encodeZoneStateV3Canonical(state) {
+	// Only use cached chunk/aux canonical encodings for deeply immutable states branded by this module.
+	// Unverified or shallowly-frozen caller objects always fall back to uncached encodeCanonical(state).
 	if (
-		!isPlainCanonicalObject(state) ||
-		!exactKeys(state, ["version", "creatorAuthor", "creatorPeerId", "blockChunks", "outcomes", "roster"]) ||
+		!v3DeeplyImmutableStates.has(state) ||
+		state === null ||
+		typeof state !== "object" ||
 		state.version !== 3 ||
 		!Array.isArray(state.blockChunks) ||
 		!Array.isArray(state.outcomes) ||
-		!Array.isArray(state.roster) ||
-		typeof state.creatorAuthor !== "string" ||
-		typeof state.creatorPeerId !== "string" ||
-		Reflect.ownKeys(state.blockChunks).length !== state.blockChunks.length + 1
+		!Array.isArray(state.roster)
 	) {
 		return encodeCanonical(state);
 	}
@@ -908,25 +930,27 @@ function encodeZoneStateV3Canonical(state) {
 	const encodedChunks = new Array(chunkCount);
 	let chunksPayloadBytes = 0;
 	for (let i = 0; i < chunkCount; i += 1) {
-		if (!Object.hasOwn(chunks, i)) return encodeCanonical(state);
 		const chunk = chunks[i];
-		let bytes = Array.isArray(chunk) && Object.isFrozen(chunk) ? v3CanonicalChunkCache.get(chunk) : undefined;
+		const immutableChunk = v3DeeplyImmutableChunks.has(chunk);
+		let bytes = immutableChunk ? v3CanonicalChunkCache.get(chunk) : undefined;
 		if (bytes === undefined) {
 			bytes = encodeCanonical(chunk);
-			if (Array.isArray(chunk) && Object.isFrozen(chunk)) v3CanonicalChunkCache.set(chunk, bytes);
+			if (immutableChunk) v3CanonicalChunkCache.set(chunk, bytes);
 		}
 		encodedChunks[i] = bytes;
 		chunksPayloadBytes += bytes.byteLength;
 	}
-	let rosterBytes = Object.isFrozen(state.roster) ? v3CanonicalAuxCache.get(state.roster) : undefined;
+	const immutableRoster = v3DeeplyImmutableAux.has(state.roster);
+	let rosterBytes = immutableRoster ? v3CanonicalAuxCache.get(state.roster) : undefined;
 	if (rosterBytes === undefined) {
 		rosterBytes = encodeCanonical(state.roster);
-		if (Object.isFrozen(state.roster)) v3CanonicalAuxCache.set(state.roster, rosterBytes);
+		if (immutableRoster) v3CanonicalAuxCache.set(state.roster, rosterBytes);
 	}
-	let outcomesBytes = Object.isFrozen(state.outcomes) ? v3CanonicalAuxCache.get(state.outcomes) : undefined;
+	const immutableOutcomes = v3DeeplyImmutableAux.has(state.outcomes);
+	let outcomesBytes = immutableOutcomes ? v3CanonicalAuxCache.get(state.outcomes) : undefined;
 	if (outcomesBytes === undefined) {
 		outcomesBytes = encodeCanonical(state.outcomes);
-		if (Object.isFrozen(state.outcomes)) v3CanonicalAuxCache.set(state.outcomes, outcomesBytes);
+		if (immutableOutcomes) v3CanonicalAuxCache.set(state.outcomes, outcomesBytes);
 	}
 	const creatorAuthorBytes = encodeCanonical(state.creatorAuthor);
 	const creatorPeerIdBytes = encodeCanonical(state.creatorPeerId);
@@ -1059,10 +1083,13 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			(allowUninstalledRoster || (value.blockChunks.length === 0 && value.outcomes.length === 0))
 		) {
 			roster = Object.freeze([]);
+			capturedRosters.add(roster);
+			v3DeeplyImmutableAux.add(roster);
 		} else {
 			roster = rosterValue(value.roster);
 			if (roster === undefined) throw new TypeError("v3 zone authenticated roster is invalid");
 			capturedRosters.add(roster);
+			v3DeeplyImmutableAux.add(roster);
 		}
 		const rawChunks = value.blockChunks;
 		const chunkCount = rawChunks.length;
@@ -1111,6 +1138,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			}
 			const frozenChunk = Object.freeze(chunk);
 			capturedChunks.add(frozenChunk);
+			v3DeeplyImmutableChunks.add(frozenChunk);
 			blockChunks[c] = frozenChunk;
 		}
 		let outcomes;
@@ -1119,6 +1147,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 		} else if (value.outcomes.length === 0) {
 			outcomes = Object.freeze([]);
 			capturedOutcomes.add(outcomes);
+			v3DeeplyImmutableAux.add(outcomes);
 		} else {
 			const parsed = [];
 			const outcomeIds = new Set();
@@ -1132,6 +1161,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			}
 			outcomes = Object.freeze(parsed);
 			capturedOutcomes.add(outcomes);
+			v3DeeplyImmutableAux.add(outcomes);
 		}
 		const captured = Object.freeze({
 			version: 3,
@@ -1142,6 +1172,7 @@ function createChunkedZoneStateKernel(creatorAuthor, creatorPeerId) {
 			roster,
 		});
 		capturedStates.set(captured, allowUninstalledRoster);
+		v3DeeplyImmutableStates.add(captured);
 		return captured;
 	}
 

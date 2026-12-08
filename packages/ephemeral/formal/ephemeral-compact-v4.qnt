@@ -30,6 +30,8 @@
 //   stepNoSeqMonotone             - skips monotone sequence watermark check on v4 (violates invMonotoneSeqAndFloor).
 //   stepUnboundedElidedPayload    - skips maxMessageBytes check on elided v4 payload (violates invBoundedPayload).
 //   stepNoFloor                   - drops per-sender context floor check (violates invMonotoneSeqAndFloor).
+//   stepMisdecodeV4Flags          - fails to mask HAS_PREV_CONTEXT_TAG bit when decoding v4 delivery class
+//                                   (violates invDualModeInteroperability).
 module ephemeralCompactV4 {
   // Peers: 0 = creator, 1 = continuing writer, 2 = writer removed at epoch >= 1.
   pure val PEERS = Set(0, 1, 2)
@@ -157,6 +159,18 @@ module ephemeralCompactV4 {
 
   // ---- Receive (dual-mode v3 / compact v4) -------------------------------------------------
 
+  // Wire-level delivery-class encoding and decoding for v3 vs compact v4:
+  //   - v3 carries `dclass` (1..3) directly in inner header byte 1.
+  //   - v4 packs `flags = dclass + (if (hasPrevTag) 4 else 0)` into byte 1 (bits 0..1 = class, bit 2 = HAS_PREV).
+  // In FIXED mode, the decoder masks bits 0..1 (`wireFlags % 4`) for v4 and reads `wireFlags` for v3.
+  // In `misdecodeV4Flags` mutant, the v4 decoder forgets to strip bit 2 (`HAS_PREV_CONTEXT_TAG`),
+  // misclassifying rollover v4 frames (`wireFlags = dclass + 4 != dclass`).
+  pure def encodeWireClassFlags(version: int, dclass: int, hasPrevTag: bool): int =
+    if (version == 4) dclass + (if (hasPrevTag) 4 else 0) else dclass
+
+  pure def decodeWireClassFlags(mode: str, version: int, wireFlags: int): int =
+    if (version == 4) (if (mode == "misdecodeV4Flags") wireFlags else wireFlags % 4) else wireFlags
+
   // Context tag match predicate:
   // In FIXED mode, v4 `contextTag = H(domain || objectId || epoch || anchor || acl)` binds objectId,
   // epoch, and honest branch (0). In `noObjectBinding` mutant, v4 ignores objectId on tag comparison.
@@ -249,8 +263,9 @@ module ephemeralCompactV4 {
       else if (dclass == 2) fEpoch
       else if (wmRetired) -1
       else watermarkEpoch.get(r).get(sender)
-    // Dual-mode delivery class decoded directly from v3 inner header or v4 flags bits 0..1.
-    val decodedClass = dclass
+    // Dual-mode wire encoding & independent decoding of delivery class (v3 byte vs v4 packed flags).
+    val wireFlags = encodeWireClassFlags(version, dclass, hasPrevTag)
+    val decodedClass = decodeWireClassFlags(mode, version, wireFlags)
     all {
       peerObj' = peerObj,
       installedEpoch' = installedEpoch,
@@ -324,6 +339,7 @@ module ephemeralCompactV4 {
   action stepNoSeqMonotone = stepWith("noSeqMonotone")
   action stepUnboundedElidedPayload = stepWith("unboundedElidedPayload")
   action stepNoFloor = stepWith("noFloor")
+  action stepMisdecodeV4Flags = stepWith("misdecodeV4Flags")
 
   // ---- Safety invariants -------------------------------------------------------------------
 
@@ -447,4 +463,11 @@ module ephemeralCompactV4 {
       // Then an old epoch-0 frame from member 1 arrives; without floor check it is wrongly accepted!
       .then(receiveFrame("noFloor", 0, 1, 4, 1, 0, 0, 0, false, 0, 0, 1))
       .expect(not(invMonotoneSeqAndFloor))
+
+  run misdecodeV4FlagsMutantViolatesTest =
+    init
+      .then(installNext(0))
+      // Rollover v4 frame (hasPrevTag = true) packs flags = dclass + 4; omitting bitmask misclassifies delivery class!
+      .then(receiveFrame("misdecodeV4Flags", 1, 0, 4, 2, 0, 1, 0, true, 0, 1, 1))
+      .expect(not(invDualModeInteroperability))
 }

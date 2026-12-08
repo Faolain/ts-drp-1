@@ -216,6 +216,30 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		// Only root state + outer blockChunks array + 1 dirty chunk + 1 new block = 4 nodes copied (vs 576+!)
 		expect(incrementalAdopted!.copied).toBeLessThanOrEqual(6);
 	});
+
+	it("never caches canonical bytes for shallowly-frozen unbranded caller states containing mutable entries (Codex P1)", () => {
+		const mutableBlock = { id: "cell:00:00", kind: "stone", x: 0, y: 0 };
+		const mutableRosterEntry = { author: CREATOR_AUTHOR, peerId: CREATOR_PEER, order: 0 };
+		const shallowChunk = Object.freeze([mutableBlock]);
+		const shallowState = Object.freeze({
+			version: 3 as const,
+			creatorAuthor: CREATOR_AUTHOR,
+			creatorPeerId: CREATOR_PEER,
+			blockChunks: Object.freeze([shallowChunk]),
+			outcomes: Object.freeze([]),
+			roster: Object.freeze([mutableRosterEntry]),
+		});
+		const firstBytes = encodeZoneStateV3Canonical(shallowState);
+		expect(firstBytes).toEqual(encodeCanonical(shallowState));
+
+		// Mutate inner block and roster entry in place — unbranded state must NEVER serve stale cached bytes!
+		mutableBlock.kind = "obsidian";
+		mutableBlock.x = 19;
+		mutableRosterEntry.peerId = "12D3KooWmutated";
+		const secondBytes = encodeZoneStateV3Canonical(shallowState);
+		expect(secondBytes).toEqual(encodeCanonical(shallowState));
+		expect(secondBytes).not.toEqual(firstBytes);
+	});
 });
 
 // ============================================================================
@@ -833,10 +857,21 @@ describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCovering
 		expect(packed.addSequence(MAX - 1)).toBe(true);
 		expect(packed.runCount).toBe(1);
 		expect(packed.coversRange(MAX - 5, MAX)).toBe(true);
+		// Codex P2: MAX_SAFE_INTEGER has no safe-integer exclusive bound -> toHalfOpenRanges fails closed,
+		// while toInclusiveRanges round-trips losslessly across the entire [1, MAX_SAFE_INTEGER] domain!
+		expect(() => packed.toHalfOpenRanges()).toThrow("MAX_SAFE_INTEGER");
+		const inclusiveRoundTrip = new PackedSequenceGapRanges();
+		for (const r of packed.toInclusiveRanges()) inclusiveRoundTrip.addRange(r.startSeq, r.endSeq);
+		expect(inclusiveRoundTrip.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
+
 		expect(packed.removeSequence(MAX)).toBe(true);
 		expect(packed.has(MAX)).toBe(false);
 		expect(packed.has(MAX - 1)).toBe(true);
 		expect(packed.size).toBe(5);
+		// Now every endpoint <= MAX - 1 -> toHalfOpenRanges round-trips 100% losslessly via addHalfOpenGap!
+		const halfOpenRoundTrip = new PackedSequenceGapRanges();
+		for (const r of packed.toHalfOpenRanges()) halfOpenRoundTrip.addHalfOpenGap(r.from, r.to);
+		expect(halfOpenRoundTrip.toInclusiveRanges()).toEqual(packed.toInclusiveRanges());
 
 		// Binary-search findCoveringGapRange vs linear reference across 500 disjoint gap ranges
 		const gaps: DurableIssuanceGapRange[] = [];
