@@ -22,6 +22,9 @@ import {
 	rebaseDisplacedRichTextOp,
 	resolveRelativeCursor,
 	resolveRichTextMarks,
+	richTextBlueprint,
+	richTextSyncBlueprint,
+	RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES,
 	RICHTEXT_LIMITS,
 	RICHTEXT_MARK_TYPES,
 	type CodeMirrorSelectionRange,
@@ -1590,5 +1593,65 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			const aft = applyRichTextOperation(carveComp, buildInsertOp(carveComp, authorB, pos, pos, "X"));
 			expect(stripOrder(resolveRichTextMarks(aft))).toEqual(stripOrder(resolveRichTextMarks(bef)));
 		}
+
+		// 63 (Pass-14 P1): Rebased deletion of 20,000 fragmented active runs after epoch compaction finishes in < 200 ms (O(T log S), no quadratic scan)!
+		let dispFrag = createRichTextState("");
+		const dispRuns = [];
+		for (let i = 0; i < 20_000; i += 1) {
+			dispRuns.push(
+				Object.freeze({
+					id: Object.freeze([i % 2 === 0 ? "a" : "b", Math.floor(i / 2)] as const),
+					len: 1,
+					text: "x",
+					originLeft: i === 0 ? null : dispRuns[i - 1]!.id,
+					originRight: null,
+					deleted: false,
+				})
+			);
+		}
+		dispFrag = Object.freeze({ ...dispFrag, runs: Object.freeze(dispRuns), maxLamport: 20_000 });
+		const dispDelOp = buildDeleteOp(dispFrag, "c", 0, 0, 20_000);
+		const dispComp = compactRichTextEpoch(dispFrag);
+		const dispStart = performance.now();
+		const dispAfter = applyRichTextOperation(dispComp, dispDelOp);
+		const dispMs = performance.now() - dispStart;
+		expect(getRichTextVisibleLength(dispAfter)).toBe(0);
+		expect(dispMs).toBeLessThan(200);
+
+		// 64 (Pass-14 P1): Both exported blueprints and batchReducer reserve `compactEpoch` strictly for authenticated epoch cuts!
+		expect("compactEpoch" in richTextBlueprint.reducers).toBe(false);
+		expect("compactEpoch" in richTextSyncBlueprint.reducers).toBe(false);
+		expect(() =>
+			richTextBlueprint.reducers.applicationBatch({
+				state: desc.initialState,
+				operation: {
+					action: "applicationBatch",
+					batch: {
+						version: 1,
+						entries: [
+							{ logicalTime: 1, operation: buildInsertOp(desc.initialState, authorA, 0, 0, "a") },
+							{ logicalTime: 2, operation: { action: "compactEpoch" } },
+						],
+					},
+				},
+			})
+		).toThrow(TypeError);
+
+		// 65 (Pass-14 P2): Large-offset active-run selection with 16-byte display name fits strictly <= 32 B payload (<= 73 B v4 wire frame)!
+		const largeCursorPayload = encodeRichTextCursorPayload({
+			epoch: 12,
+			anchor: 20_000,
+			head: 20_010,
+			color: "#ff5500",
+			name: "SixteenByteName!",
+			anchorTag: { kind: "item", authorHash32: 0xdeadbeef, seq: 20_000 },
+			headTag: { kind: "item", authorHash32: 0xdeadbeef, seq: 20_010 },
+		});
+		expect(largeCursorPayload.byteLength).toBeLessThanOrEqual(RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES);
+		const decodedLargeCursor = decodeRichTextCursorPayload(largeCursorPayload);
+		expect(decodedLargeCursor.anchor).toBe(20_000);
+		expect(decodedLargeCursor.head).toBe(20_010);
+		expect(decodedLargeCursor.anchorTag?.seq).toBe(20_000);
+		expect(decodedLargeCursor.headTag?.seq).toBe(20_010);
 	});
 });

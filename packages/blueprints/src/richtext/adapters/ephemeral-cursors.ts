@@ -11,6 +11,9 @@ export const RICHTEXT_CURSOR_EPHEMERAL_KEY = "c" as const;
 /** Maximum UTF-8 bytes encoded for a compact binary cursor display name so total v4 wire frames stay <= 73 B. */
 export const RICHTEXT_CURSOR_MAX_NAME_BYTES = 16 as const;
 
+/** Strict payload byte ceiling keeping steady-state `@ts-drp/ephemeral` `wireVersion: 4` frames (38-41 B envelope) <= 73 B. */
+export const RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES = 32 as const;
+
 const CURSOR_WIRE_VERSION_MASK = 0x0f;
 const CURSOR_WIRE_VERSION = 0x01;
 const FLAG_HAS_SELECTION = 0x10;
@@ -236,7 +239,7 @@ export function resolveCompactAnchorTagToPeritextAnchor(
 }
 
 /**
- * Encode a compact binary cursor/selection payload (typically 10-28 B, keeping full `@ts-drp/ephemeral` `wireVersion: 4` frames <= 73 B!).
+ * Encode a compact binary cursor/selection payload strictly <= 32 B so full `@ts-drp/ephemeral` `wireVersion: 4` frames stay <= 73 B!
  */
 export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uint8Array {
 	if (!Number.isSafeInteger(cursor.epoch) || cursor.epoch < 0) throw new TypeError("invalid cursor epoch");
@@ -244,25 +247,32 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	if (!Number.isSafeInteger(cursor.head) || cursor.head < 0) throw new TypeError("invalid cursor head");
 	const [r, g, b] = parseHexRgb(cursor.color);
 	const hasSelection = cursor.head !== cursor.anchor;
-	const nameBytes =
-		cursor.name.length > 0 ? encodeBoundedUtf8Name(cursor.name, RICHTEXT_CURSOR_MAX_NAME_BYTES) : new Uint8Array(0);
-	const hasName = nameBytes.byteLength > 0;
-	const hasAnchors = cursor.anchorTag !== undefined;
 	const headTag = cursor.headTag ?? cursor.anchorTag;
+
+	const baseBytes =
+		1 + varUintLen(cursor.epoch) + varUintLen(cursor.anchor) + (hasSelection ? varUintLen(cursor.head) : 0) + 3;
+	const rawAnchorsBytes =
+		cursor.anchorTag !== undefined
+			? anchorTagByteLength(cursor.anchorTag) + (hasSelection ? anchorTagByteLength(headTag!) : 0)
+			: 0;
+	const hasAnchors =
+		cursor.anchorTag !== undefined && baseBytes + rawAnchorsBytes <= RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES;
+	const anchorsBytes = hasAnchors ? rawAnchorsBytes : 0;
+	const remainingForName = RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES - baseBytes - anchorsBytes;
+	const maxNameBytes =
+		remainingForName >= 2 ? Math.min(RICHTEXT_CURSOR_MAX_NAME_BYTES, remainingForName - 1) : 0;
+	const nameBytes =
+		cursor.name.length > 0 && maxNameBytes > 0
+			? encodeBoundedUtf8Name(cursor.name, maxNameBytes)
+			: new Uint8Array(0);
+	const hasName = nameBytes.byteLength > 0;
 
 	let flags = CURSOR_WIRE_VERSION;
 	if (hasSelection) flags |= FLAG_HAS_SELECTION;
 	if (hasName) flags |= FLAG_HAS_NAME;
 	if (hasAnchors) flags |= FLAG_HAS_ANCHORS;
 
-	const totalLen =
-		1 +
-		varUintLen(cursor.epoch) +
-		varUintLen(cursor.anchor) +
-		(hasSelection ? varUintLen(cursor.head) : 0) +
-		3 +
-		(hasName ? 1 + nameBytes.byteLength : 0) +
-		(hasAnchors ? anchorTagByteLength(cursor.anchorTag!) + (hasSelection ? anchorTagByteLength(headTag!) : 0) : 0);
+	const totalLen = baseBytes + (hasName ? 1 + nameBytes.byteLength : 0) + anchorsBytes;
 
 	const out = new Uint8Array(totalLen);
 	let pos = 0;

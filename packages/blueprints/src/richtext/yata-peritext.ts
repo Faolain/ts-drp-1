@@ -1830,7 +1830,34 @@ function namespaceDisplacedOpId(opId: RichTextOpId, sourceEpoch: number): RichTe
 	return Object.freeze([opId[0], namespaceDisplacedAuthor(opId[1], sourceEpoch), opId[2]] as const);
 }
 
-/** Translate an epoch-(E-1) item coordinate `[author, oldIdx]` through `prevBaseRemap` into epoch-E's compacted base offset. */
+/** Weakly cached index of `RichTextPrevRemap` spans grouped by author and sorted by ascending `oldStart` (O(S log S) build, O(log K) query). */
+const prevRemapIndexCache = new WeakMap<RichTextPrevRemap, ReadonlyMap<string, readonly RichTextBaseRemapSpan[]>>();
+
+function getPrevRemapByAuthor(remap: RichTextPrevRemap): ReadonlyMap<string, readonly RichTextBaseRemapSpan[]> {
+	const cached = prevRemapIndexCache.get(remap);
+	if (cached !== undefined) return cached;
+	const grouped = new Map<string, RichTextBaseRemapSpan[]>();
+	const spans = remap.spans;
+	for (let i = 0; i < spans.length; i += 1) {
+		const sp = spans[i]!;
+		const author = remap.authors[sp[0]]!;
+		let list = grouped.get(author);
+		if (list === undefined) {
+			list = [];
+			grouped.set(author, list);
+		}
+		list.push(sp);
+	}
+	for (const list of grouped.values()) {
+		if (list.length > 1) {
+			list.sort((a, b) => a[1] - b[1]);
+		}
+	}
+	prevRemapIndexCache.set(remap, grouped);
+	return grouped;
+}
+
+/** Translate an epoch-(E-1) item coordinate `[author, oldIdx]` through `prevBaseRemap` in O(log K) time. */
 function translatePrevItemPoint(
 	targetState: RichTextState,
 	author: string,
@@ -1852,42 +1879,46 @@ function translatePrevItemPoint(
 		}
 		return null;
 	}
-	const targetAuthorIdx = remap.authors.indexOf(author);
-	if (targetAuthorIdx < 0) {
+	const list = getPrevRemapByAuthor(remap).get(author);
+	if (list === undefined || list.length === 0) {
 		return author === "" ? { exact: false, newIdx: 0 } : null;
 	}
-	const spans = remap.spans;
-	// Spans are emitted in document order (`newStart`), NOT author sequence order, so search ALL matching spans for an exact hit first!
-	let bestSeqFallbackNewIdx = 0;
-	let bestSeqFallbackDist = Infinity;
-	let baseNearest = 0;
-	let baseFoundAfter = false;
-	for (let i = 0; i < spans.length; i += 1) {
-		const [rAuthorIdx, oldStart, newStart, len] = spans[i]!;
-		if (rAuthorIdx !== targetAuthorIdx) continue;
-		if (oldIdx >= oldStart && oldIdx < oldStart + len) {
-			return { exact: true, newIdx: newStart + (oldIdx - oldStart) };
-		}
-		if (author === "") {
-			if (!baseFoundAfter && oldIdx < oldStart) {
-				baseNearest = newStart;
-				baseFoundAfter = true;
-			} else if (!baseFoundAfter) {
-				baseNearest = newStart + len;
-			}
+	// Binary search on `list` sorted by ascending `oldStart` for the first span with `oldStart + len > oldIdx`.
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const sp = list[mid]!;
+		if (sp[1] + sp[3] <= oldIdx) {
+			lo = mid + 1;
 		} else {
-			const dist = oldIdx < oldStart ? oldStart - oldIdx : oldIdx - (oldStart + len - 1);
-			if (dist < bestSeqFallbackDist) {
-				bestSeqFallbackDist = dist;
-				bestSeqFallbackNewIdx = oldIdx < oldStart ? newStart : newStart + len;
-			}
+			hi = mid;
 		}
 	}
-	const fallbackNewIdx = author === "" ? baseNearest : bestSeqFallbackNewIdx;
-	return { exact: false, newIdx: Math.min(fallbackNewIdx, baseLen) };
+	if (lo < list.length) {
+		const sp = list[lo]!;
+		if (oldIdx >= sp[1] && oldIdx < sp[1] + sp[3]) {
+			return { exact: true, newIdx: sp[2] + (oldIdx - sp[1]) };
+		}
+		if (author === "") {
+			return { exact: false, newIdx: Math.min(sp[2], baseLen) };
+		}
+		// For non-base authors, pick the closer sequence neighbor between `list[lo - 1]` and `list[lo]`.
+		if (lo > 0) {
+			const prev = list[lo - 1]!;
+			const distPrev = oldIdx - (prev[1] + prev[3] - 1);
+			const distNext = sp[1] - oldIdx;
+			if (distPrev <= distNext) {
+				return { exact: false, newIdx: Math.min(prev[2] + prev[3], baseLen) };
+			}
+		}
+		return { exact: false, newIdx: Math.min(sp[2], baseLen) };
+	}
+	const last = list[list.length - 1]!;
+	return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
 }
 
-/** Translate an epoch-(E-1) item slice `[author, oldStart, len]` through `prevBaseRemap` into exact surviving compacted base targets. */
+/** Translate an epoch-(E-1) item slice `[author, oldStart, len]` through `prevBaseRemap` in O(log K + matches) time. */
 function translatePrevItemRange(
 	targetState: RichTextState,
 	author: string,
@@ -1912,16 +1943,26 @@ function translatePrevItemRange(
 		const end = alignRangeEndToCodePointBoundary(baseText, start, oldStart + len);
 		return start < end ? Object.freeze([Object.freeze(["", start, end - start] as const)]) : Object.freeze([]);
 	}
-	const targetAuthorIdx = remap.authors.indexOf(author);
-	if (targetAuthorIdx < 0) return Object.freeze([]);
+	const list = getPrevRemapByAuthor(remap).get(author);
+	if (list === undefined || list.length === 0) return Object.freeze([]);
 	const oldEnd = oldStart + len;
+	// Binary search for the first span with `oldStart + len > targetOldStart`.
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const sp = list[mid]!;
+		if (sp[1] + sp[3] <= oldStart) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
 	const out: RichTextDeleteTarget[] = [];
-	const spans = remap.spans;
-	for (let i = 0; i < spans.length; i += 1) {
-		const [rAuthorIdx, rOldStart, rNewStart, rLen] = spans[i]!;
-		if (rAuthorIdx !== targetAuthorIdx) continue;
+	for (let i = lo; i < list.length; i += 1) {
+		const [, rOldStart, rNewStart, rLen] = list[i]!;
+		if (rOldStart >= oldEnd) break;
 		const rOldEnd = rOldStart + rLen;
-		if (rOldEnd <= oldStart || rOldStart >= oldEnd) continue;
 		const overlapStart = Math.max(oldStart, rOldStart);
 		const overlapEnd = Math.min(oldEnd, rOldEnd);
 		const rawNewStart = rNewStart + (overlapStart - rOldStart);

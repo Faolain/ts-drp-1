@@ -533,6 +533,9 @@ export interface RichTextReducerResult {
 function runRichTextReducer(input: RichTextReducerInput): RichTextReducerResult {
 	const state = captureRichTextState(input.state);
 	const op = captureRichTextOperation(input.operation);
+	if (op.action === "compactEpoch") {
+		throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch operations");
+	}
 	const next = applyRichTextOperation(state, op);
 	provedRichTextStates.add(next);
 	return { state: next, output: op };
@@ -559,6 +562,9 @@ function batchReducer(input: RichTextReducerInput): RichTextReducerResult {
 		if (logicalTime <= priorTime) throw new TypeError("non-increasing batch logicalTime");
 		priorTime = logicalTime;
 		const op = captureRichTextOperation(entry.operation);
+		if (op.action === "compactEpoch") {
+			throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch batches");
+		}
 		state = applyRichTextOperation(state, op);
 		provedRichTextStates.add(state);
 		outputs.push(op);
@@ -571,7 +577,6 @@ const RICHTEXT_REDUCERS = Object.freeze({
 	addMark: runRichTextReducer,
 	applicationBatch: batchReducer,
 	causalJoin: passthroughReducer,
-	compactEpoch: runRichTextReducer,
 	delete: runRichTextReducer,
 	insert: runRichTextReducer,
 	migrationActivation: passthroughReducer,
