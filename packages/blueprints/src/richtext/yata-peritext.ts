@@ -2374,7 +2374,7 @@ function rebaseMarkBoundaryAnchor(
 			srcEpoch,
 			isStart ? "right" : "left"
 		);
-		if (translated !== null) {
+		if (translated !== null && (translated.exact || !covered.hasSurvivor)) {
 			const rawPoint = translated.exact && rawAnchor.side === "after" ? translated.newIdx + 1 : translated.newIdx;
 			if (isStart) {
 				const pos = alignOffsetToCodePointBoundary(baseText, rawPoint);

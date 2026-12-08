@@ -2320,5 +2320,37 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			],
 			{ type: "hardBreak", marks: [] },
 		]);
+
+		// 104 (Pass-30 P1): Deleted base endpoint recovers surviving offline active item from `coveredTargets` instead of snapping to deleted base gap!
+		const abc0 = createRichTextState("abc");
+		const p30InsX = buildInsertOp(abc0, authorB, 0, 1, "X");
+		const abcWithX = applyRichTextOperation(abc0, p30InsX);
+		const p30CodeAx = buildAddMarkOp(abcWithX, authorB, 1, 0, 2, "code");
+		// Online deletes `a` and compacts to `bc`.
+		const bcCompacted = compactRichTextEpoch(applyRichTextOperation(abc0, buildDeleteOp(abc0, authorA, 0, 0, 1)));
+		expect(getRichTextVisibleText(bcCompacted)).toBe("bc");
+		// Replay offline `X` and `code(aX)`: must produce `Xbc` with `code` on `X` (`[0, 1)`)!
+		const xbcState = applyRichTextOperation(applyRichTextOperation(bcCompacted, p30InsX), p30CodeAx);
+		expect(getRichTextVisibleText(xbcState)).toBe("Xbc");
+		expect(resolveRichTextMarks(xbcState)).toEqual([{ start: 0, end: 1, markType: "code" }]);
+
+		// 105 (Pass-30 P2): ProseMirror `ReplaceAroundStep` (e.g. blockquote wrap/lift) fails closed instead of desyncing `docOffset`!
+		const raPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("hello"),
+			docOffset: 1,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		expect(() =>
+			raPm.handleLocalTransaction({
+				steps: [{ stepType: "replaceAround", from: 0, to: 7 }],
+			})
+		).toThrow(TypeError);
+		expect(() =>
+			raPm.handleLocalTransaction({
+				steps: [{ from: 0, to: 7, gapFrom: 1, gapTo: 6 } as unknown as { stepType?: string; from?: number; to?: number }],
+			})
+		).toThrow(TypeError);
 	}, 30_000);
 });

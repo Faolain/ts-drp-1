@@ -222,8 +222,14 @@ function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "remove
 	if (explicit === "addMark" || explicit === "removeMark" || explicit === "replace") {
 		return explicit;
 	}
-	if (explicit !== undefined) return "other";
+	if (explicit === "replaceAround") {
+		throw new TypeError("unsupported ProseMirror structural step in single-textblock adapter: replaceAround");
+	}
 	const ctorName = (step as { constructor?: { name?: string } }).constructor?.name;
+	if (ctorName === "ReplaceAroundStep" || "gapFrom" in step || "gapTo" in step) {
+		throw new TypeError("unsupported ProseMirror structural step in single-textblock adapter: ReplaceAroundStep");
+	}
+	if (explicit !== undefined) return "other";
 	if (ctorName === "AddMarkStep") return "addMark";
 	if (ctorName === "RemoveMarkStep") return "removeMark";
 	if (ctorName === "ReplaceStep") return "replace";
