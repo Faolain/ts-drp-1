@@ -4966,19 +4966,6 @@ class NodeIssuanceImplementation {
 				// The ordinary bound was proved from the complete entry image before
 				// reserve. Fresh version/control and exact own-lineage checks above
 				// establish that only the already-sized phases have occurred.
-				if (capturedContext?.settlementReplacementReserve !== undefined) {
-					const rows = retirementRows(database, detached.objectId, ISSUANCE_RETIREMENT_LIMITS);
-					issuanceSettlementReplacementReserveCharge(
-						rows,
-						detached,
-						{
-							authorSequence: captured.sequence,
-							canonicalPreimageBytes: captured.bytes,
-							digest: captured.digest,
-						},
-						capturedContext.settlementReplacementReserve as Readonly<{ maxDependencies: number }>
-					);
-				}
 				assertRetirementRow(database, detached, captured.sequence, captured.bytes, captured.digest);
 				// Keep this exact writer connection until builder, commit and original
 				// terminal observation join; do not roll back merely when crypto returns.

@@ -3364,11 +3364,15 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			prepareInTx: (coordDb: DatabaseSync, input: NodeRoomSingleCommitJournalInput) => {
 				const blocked = unavailable();
 				if (blocked !== undefined) throw new Error(blocked.kind);
-				const captured = captureLocalBatchJournalAppendInput(input as AppendAcceptedLocalBatchInput);
+				const captured = captureLocalBatchJournalAppendInput({
+					scope: input.scope,
+					rows: input.rows,
+					...(input.expectedNativeImage === undefined ? {} : { expectedNativeImage: input.expectedNativeImage }),
+				} as AppendAcceptedLocalBatchInput);
 				if (!captured.ok) throw new Error(captured.kind);
 				const { scope: selected, rows: candidates, expectedNativeImage } = captured.value;
 				const opened = journalConnectionCurrency(coordDb);
-				const wantNativeImage = expectedNativeImage !== undefined;
+				const wantNativeImage = expectedNativeImage !== undefined || input.enforceBatchRetirementBounds === true;
 				let verifiedPre: Readonly<JournalImageEntry> | undefined;
 				if (expectedNativeImage !== undefined) {
 					const image = retirementImage(coordDb, selected.objectId);
@@ -3383,6 +3387,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						throw new Error("retirement-stale");
 					}
 					verifiedPre = verifiedImageEntry(coordDb, selected.objectId, image);
+				} else if (wantNativeImage) {
+					const unchanged = journalRetirementImageMemo(coordDb).unchanged(selected.objectId, false, opened);
+					if (unchanged !== undefined && unchanged.frames !== undefined) {
+						verifiedPre = unchanged;
+					}
 				}
 				admitJournalMutation(coordDb, selected);
 				const scope = readScopeWriter(coordDb, selected);

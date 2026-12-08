@@ -1337,6 +1337,7 @@ export interface NodeRoomSingleCommitJournalInput {
 		readonly vertexDigest: string;
 	}>[];
 	readonly expectedNativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+	readonly enforceBatchRetirementBounds?: boolean;
 }
 
 export interface NodeRoomSingleCommitResult {

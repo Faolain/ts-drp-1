@@ -19124,6 +19124,7 @@ interface LiveNodeRoomSingleCommitCoordinator {
 					readonly imageDigest: string;
 					readonly controlBytes: Uint8Array | null;
 				}>;
+				readonly enforceBatchRetirementBounds?: boolean;
 			}>;
 			readonly expectedCreatorRoomCurrencyDigest?: string;
 		}>
@@ -19256,6 +19257,7 @@ function startWriteBehindFlushRun(registration: V3PlaneRegistration, maxChunkRow
 						scope: registration.issuanceScope,
 					}),
 					journal: ObjectFreeze({
+						enforceBatchRetirementBounds: true,
 						rows: journalRows,
 						scope: liveJournalScope(registration.payload),
 					}),
@@ -20088,6 +20090,7 @@ async function issueOneVertex(
 							scope,
 						}),
 						journal: ObjectFreeze({
+							enforceBatchRetirementBounds: true,
 							rows: allJournalRows,
 							scope: liveJournalScope(registration.payload),
 						}),
