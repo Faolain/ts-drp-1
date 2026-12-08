@@ -2251,5 +2251,74 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const nbAfterMark = applyRichTextOperation(nbCompacted, offlineCodeAbc);
 		expect(getRichTextVisibleText(nbAfterMark)).toBe("XbY");
 		expect(resolveRichTextMarks(nbAfterMark)).toEqual([{ start: 1, end: 2, markType: "code" }]);
+
+		// 101 (Pass-29 P1): Isolated base-gap invariant preserves 100% insertion convergence across epoch compaction (`dPQ` + concurrent `X` after `P` & `Y` before `Q`)!
+		const d0 = createRichTextState("d");
+		const insP = buildInsertOp(d0, authorA, 0, 1, "P");
+		const insQ = buildInsertOp(d0, authorB, 0, 1, "Q");
+		const withP = applyRichTextOperation(d0, insP);
+		const withQ = applyRichTextOperation(d0, insQ);
+		const insXAfterP = buildInsertOp(withP, "author-x", 0, 2, "X");
+		const insYBeforeQ = buildInsertOp(withQ, "author-y", 0, 1, "Y");
+		const dPQ = compactRichTextEpoch(applyRichTextOperation(withP, insQ));
+		expect(getRichTextVisibleText(dPQ)).toBe("dPQ");
+		const orderXY = applyRichTextOperation(applyRichTextOperation(dPQ, insXAfterP), insYBeforeQ);
+		const orderYX = applyRichTextOperation(applyRichTextOperation(dPQ, insYBeforeQ), insXAfterP);
+		const p29Desc = createV3RichTextDescriptor();
+		expect(getRichTextVisibleText(orderXY)).toBe(getRichTextVisibleText(orderYX));
+		expect(p29Desc.canonicalStateBytes(orderXY)).toEqual(p29Desc.canonicalStateBytes(orderYX));
+
+		// 102 (Pass-29 P1): Displaced mark admission includes active-epoch tombstoned targets so `[mark, del, tail]` and `[del, mark, tail]` converge 100%!
+		const baseA0 = createRichTextState("a");
+		const p29InsX = buildInsertOp(baseA0, authorA, 0, 1, "X");
+		const withP29X = applyRichTextOperation(baseA0, p29InsX);
+		const p29BoldX = buildAddMarkOp(withP29X, authorB, 0, 1, 2, "bold");
+		const p29DelX = buildDeleteOp(withP29X, "author-c", 0, 1, 2);
+		const p29TailZ = buildInsertOp(withP29X, "author-d", 0, 2, "Z");
+		const cutA = applyRichTextOperation(compactRichTextEpoch(baseA0), p29InsX);
+		let orderMarkFirst = applyRichTextOperation(cutA, p29BoldX);
+		orderMarkFirst = applyRichTextOperation(orderMarkFirst, p29DelX);
+		orderMarkFirst = applyRichTextOperation(orderMarkFirst, p29TailZ);
+		let orderDelFirst = applyRichTextOperation(cutA, p29DelX);
+		orderDelFirst = applyRichTextOperation(orderDelFirst, p29BoldX);
+		orderDelFirst = applyRichTextOperation(orderDelFirst, p29TailZ);
+		expect(getRichTextVisibleText(orderMarkFirst)).toBe(getRichTextVisibleText(orderDelFirst));
+		expect(resolveRichTextMarks(orderMarkFirst)).toEqual(resolveRichTextMarks(orderDelFirst));
+		expect(p29Desc.canonicalStateBytes(orderMarkFirst)).toEqual(p29Desc.canonicalStateBytes(orderDelFirst));
+
+		// 103 (Pass-29 P2): `applyRemoteStepsToProseMirrorTransaction` reconstructs `hardBreak` nodes for `\n` when schema supports them!
+		const hbInserted: unknown[] = [];
+		applyRemoteStepsToProseMirrorTransaction(
+			{
+				storedMarks: null,
+				replaceWith: (_from, _to, content) => {
+					hbInserted.push(content);
+				},
+				addMark: () => undefined,
+				removeMark: () => undefined,
+				setMeta: () => undefined,
+			},
+			[
+				{ stepType: "replace", from: 1, to: 1, text: "a\nb", unmarked: true },
+				{ stepType: "replace", from: 4, to: 4, text: "\n", unmarked: true },
+			],
+			{
+				marks: {},
+				nodes: {
+					hardBreak: {
+						create: (_attrs, _content, marks) => ({ type: "hardBreak", marks }),
+					},
+				},
+				text: (t, marks) => ({ type: "text", text: t, marks }),
+			}
+		);
+		expect(hbInserted).toEqual([
+			[
+				{ type: "text", text: "a", marks: [] },
+				{ type: "hardBreak", marks: [] },
+				{ type: "text", text: "b", marks: [] },
+			],
+			{ type: "hardBreak", marks: [] },
+		]);
 	}, 30_000);
 });

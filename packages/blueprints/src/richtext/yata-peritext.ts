@@ -2130,6 +2130,60 @@ function rebaseInsertOriginPair(
 			}
 		}
 	}
+
+	// Enforce the Isolated Base-Gap Invariant: NO rebased insert may straddle any compacted base character `b_k`,
+	// because compaction flattens concurrent prior-epoch items into a linear base chain (`b_k.originLeft = b_{k-1}`).
+	// Keeping every insert confined to a single adjacent base gap `(b_{k-1}, b_k)` guarantees 100% YATA convergence!
+	const isLeftBaseOrNull = originLeft === null || originLeft[0] === "";
+	const isRightBaseOrNull = originRight === null || originRight[0] === "";
+	if (isLeftBaseOrNull && isRightBaseOrNull) {
+		const leftBase = originLeft === null ? -1 : originLeft[1];
+		const rightBase = originRight === null ? baseLen : originRight[1];
+		if (rightBase !== leftBase + 1) {
+			if (originLeft !== null) {
+				originRight = leftBase + 1 < baseLen ? Object.freeze(["", leftBase + 1] as const) : null;
+			} else if (originRight !== null) {
+				originLeft = rightBase > 0 ? Object.freeze(["", rightBase - 1] as const) : null;
+			} else if (baseLen > 0) {
+				originRight = Object.freeze(["", 0] as const);
+			}
+		}
+	} else {
+		const getActiveBaseGap = (id: RichTextItemId): number => {
+			const index = getRuntimeIndex(targetState);
+			const r = findRunContainingIndexed(index, id);
+			if (r < 0) return fallbackPos;
+			const baseRunIndices = index.byAuthor.get("");
+			if (baseRunIndices === undefined || baseRunIndices.length === 0) return baseLen;
+			let lo = 0;
+			let hi = baseRunIndices.length;
+			while (lo < hi) {
+				const mid = (lo + hi) >>> 1;
+				if (baseRunIndices[mid]! <= r) lo = mid + 1;
+				else hi = mid;
+			}
+			return lo < baseRunIndices.length ? index.effectiveRuns[baseRunIndices[lo]!]!.id[1] : baseLen;
+		};
+		if (!isLeftBaseOrNull && isRightBaseOrNull) {
+			const gapK = getActiveBaseGap(originLeft!);
+			const rightBase = originRight === null ? baseLen : originRight[1];
+			if (rightBase !== gapK) {
+				originRight = gapK < baseLen ? Object.freeze(["", gapK] as const) : null;
+			}
+		} else if (isLeftBaseOrNull && !isRightBaseOrNull) {
+			const gapK = getActiveBaseGap(originRight!);
+			const leftBase = originLeft === null ? -1 : originLeft[1];
+			if (leftBase !== gapK - 1) {
+				originLeft = gapK > 0 ? Object.freeze(["", gapK - 1] as const) : null;
+			}
+		} else {
+			const gapL = getActiveBaseGap(originLeft!);
+			const gapR = getActiveBaseGap(originRight!);
+			if (gapL !== gapR) {
+				originRight = gapL < baseLen ? Object.freeze(["", gapL] as const) : null;
+			}
+		}
+	}
 	return { originLeft, originRight };
 }
 
@@ -2142,17 +2196,12 @@ interface CoveredTargetSurvival {
 	readonly hasSurvivor: boolean;
 }
 
-/** Check whether a non-base author has any non-deleted run live in `state.runs`. */
+/** Check whether a non-base author has any active-epoch run (live OR tombstoned, monotone within the epoch) in `state.runs`. */
 function hasAnyLiveAuthorRun(state: RichTextState, author: string): boolean {
 	if (author === "") return false;
 	const index = getRuntimeIndex(state);
 	const list = index.byAuthor.get(author);
-	if (list === undefined || list.length === 0) return false;
-	const runs = index.effectiveRuns;
-	for (let i = 0; i < list.length; i += 1) {
-		if (!runs[list[i]!]!.deleted) return true;
-	}
-	return false;
+	return list !== undefined && list.length > 0;
 }
 
 /** Compare two live item IDs by their exact YATA sequence order in `state` (< 0 if a precedes b). */
@@ -2220,7 +2269,8 @@ function inspectCoveredTargets(
 					const runIdx = list[k]!;
 					const run = runs[runIdx]!;
 					if (run.id[1] >= endSeq) break;
-					if (run.deleted) continue;
+					// Include active-epoch tombstoned runs (monotone within an epoch!) so concurrent deletions
+					// cannot make displaced mark admission depend on delivery order!
 					const ovStart = Math.max(startSeq, run.id[1]);
 					const ovEnd = Math.min(endSeq, run.id[1] + run.len);
 					if (ovStart >= ovEnd) continue;

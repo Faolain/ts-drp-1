@@ -125,6 +125,15 @@ export type RemoteProseMirrorStep =
 /** Minimal structural ProseMirror `Schema` interface for `applyRemoteStepsToProseMirrorTransaction`. */
 export interface ProseMirrorSchemaLike {
 	readonly marks: Readonly<Record<string, Readonly<{ create(attrs?: Readonly<Record<string, unknown>>): unknown }>>>;
+	readonly nodes?: Readonly<
+		Record<
+			string,
+			| Readonly<{
+					create(attrs?: Readonly<Record<string, unknown>> | null, content?: unknown, marks?: readonly unknown[]): unknown;
+			  }>
+			| undefined
+		>
+	>;
 	text(text: string, marks?: readonly unknown[]): unknown;
 }
 
@@ -150,6 +159,7 @@ export function applyRemoteStepsToProseMirrorTransaction(
 	schema: ProseMirrorSchemaLike
 ): void {
 	const savedStoredMarks = tr.storedMarks;
+	const hardBreakNodeType = schema.nodes?.hardBreak ?? schema.nodes?.hard_break;
 	for (let i = 0; i < steps.length; i += 1) {
 		const step = steps[i]!;
 		if (step.stepType === "replace") {
@@ -160,7 +170,22 @@ export function applyRemoteStepsToProseMirrorTransaction(
 					tr.insertText("", step.from, step.to);
 				}
 			} else if (typeof tr.replaceWith === "function") {
-				tr.replaceWith(step.from, step.to, schema.text(step.text, []));
+				if (hardBreakNodeType !== undefined && step.text.includes("\n")) {
+					const parts = step.text.split("\n");
+					const nodes: unknown[] = [];
+					for (let p = 0; p < parts.length; p += 1) {
+						const chunk = parts[p]!;
+						if (chunk.length > 0) {
+							nodes.push(schema.text(chunk, []));
+						}
+						if (p + 1 < parts.length) {
+							nodes.push(hardBreakNodeType.create(null, undefined, []));
+						}
+					}
+					tr.replaceWith(step.from, step.to, nodes.length === 1 ? nodes[0]! : nodes);
+				} else {
+					tr.replaceWith(step.from, step.to, schema.text(step.text, []));
+				}
 			} else if (typeof tr.insertText === "function") {
 				tr.setStoredMarks?.([]);
 				tr.insertText(step.text, step.from, step.to);
