@@ -1,0 +1,901 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Wave-2 live-wiring regression suite. */
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import {
+	type ArchiveLimits,
+	type ArchiveMirrorProbeResponse,
+	type ArchiveRecord,
+	buildArchiveSegmentV2,
+	CompactMerkleAccumulator,
+	type DecodedRleAvailabilityBitmap,
+	decodeRleAvailabilityBitmap,
+	EMPTY_MERKLE_ROOT,
+	encodeRleAvailabilityBitmap,
+	fetchVerifiedArchiveContentPage,
+	fetchVerifiedArchivePage,
+	inspectArchiveSegmentChunkPlan,
+	MAX_RLE_AVAILABILITY_BITMAP_BYTES,
+	MAX_RLE_AVAILABILITY_SEGMENTS,
+	RLE_AVAILABILITY_BITMAP_VERSION,
+	type VerifiedArchiveContentPageResult,
+} from "@ts-drp/compaction";
+import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
+import {
+	createSaltedHeadBloomFilter,
+	decodeBloomSyncRequest,
+	DRP_BLOOM_SYNC_PROTOCOL,
+	DRP_HEADS_CHUNK_PROTOCOL,
+	DRP_MESSAGE_PROTOCOL,
+	DRP_SYNC_PROTOCOLS,
+	DRPNetworkNode,
+	encodeBloomSyncRequest,
+	isDirectSyncIngress,
+	SYNC_BLOOM_SALT_BYTES,
+} from "@ts-drp/network";
+import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	type ArchiveAppendDeclaration,
+	type ArchiveArtifactRef,
+	type ArchiveStorage,
+	digestBlob,
+} from "@ts-drp/storage";
+import { Message, MessageType, Sync } from "@ts-drp/types";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import {
+	closeFixtures,
+	directories as fixtureDirectories,
+	heads,
+	hex,
+	rooms,
+} from "./fixtures/track-m/room-retention-fixture.js";
+import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { createV3RoomSession, waitForV3RoomStartupForDiagnostics } from "../examples/v3-room/src/index.js";
+import { createRecoverableFinalitySigner } from "../packages/keychain/src/finality.js";
+import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
+import {
+	ARCHIVE_WIRE_RESPONSE_PREFIX,
+	type ArchiveSegmentFetchRequest,
+	type ArchiveSegmentTransport,
+	createArchiveStorageSegmentProvider,
+	createCompositeArchiveSegmentTransport,
+	createHttpArchiveMirrorTransport,
+	createVerifiedArchivePageSource,
+	decodeArchiveWireRequest,
+	encodeArchiveWireRequest,
+	encodeArchiveWireResponse,
+} from "../packages/node/src/internal/archive-live-bridge.js";
+import {
+	AUTHOR_SV_V2_CAPABILITY_PREFIX,
+	AUTHOR_SV_V2_DELTA_PREFIX,
+	AUTHOR_SV_V2_PREFIX,
+} from "../packages/node/src/internal/author-sequence-vector.js";
+import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
+import { createNodeArchiveStorage } from "../packages/storage-node/src/archive.js";
+import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
+
+const TEXT_ENCODER = new TextEncoder();
+const HISTORY_REQUEST_V1 = TEXT_ENCODER.encode("ts-drp-room-history-request-v1");
+const EMPTY_ROOT_HEX = hex(EMPTY_MERKLE_ROOT);
+
+const localDirs = new Set<string>();
+const openArchives = new Set<ArchiveStorage>();
+const openPorts = new Set<Readonly<{ close(): Promise<void> }>>();
+const openNodes = new Set<DRPNetworkNode>();
+
+afterEach(async () => {
+	for (const port of [...openPorts]) {
+		openPorts.delete(port);
+		await port.close().catch(() => undefined);
+	}
+	for (const archive of [...openArchives]) {
+		openArchives.delete(archive);
+		await archive.close().catch(() => undefined);
+	}
+	for (const node of [...openNodes]) {
+		openNodes.delete(node);
+		await node.stop().catch(() => undefined);
+	}
+	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
+	for (const dir of [...localDirs]) {
+		localDirs.delete(dir);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function startsWithBytes(bytes: Uint8Array, prefix: Uint8Array): boolean {
+	if (bytes.byteLength < prefix.byteLength) return false;
+	for (let i = 0; i < prefix.byteLength; i++) {
+		if (bytes[i] !== prefix[i]) return false;
+	}
+	return true;
+}
+
+function makeTempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	localDirs.add(dir);
+	return dir;
+}
+
+function blobDigestHex(bytes: Uint8Array): string {
+	const res = digestBlob(bytes);
+	if (!res.ok) throw new TypeError("invalid archive blob");
+	return res.value;
+}
+
+function buildSignedV2ArchiveFixture(objectId: string, recordCount: number) {
+	const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+	const spkiDer = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+	const author = hex(spkiDer.subarray(spkiDer.byteLength - 32));
+	const anchor = hex(hashDomain("ts-drp/test-anchor/v3", encodeCanonical(objectId)));
+	const records: ArchiveRecord[] = [];
+	let prevDep = anchor;
+	for (let i = 0; i < recordCount; i++) {
+		const unsigned = Object.freeze({
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId,
+			epoch: 0,
+			anchor,
+			author,
+			authorSequence: i,
+			logicalTime: i + 1,
+			dependencies: [prevDep],
+			operation: { action: "chatMessage", id: `msg-${i}`, text: `hello columnar world #${i}` },
+		});
+		const exactCanonicalPreimageBytes = vertexCanonicalBytes(unsigned);
+		const vertexDigest = hex(hashDomain("ts-drp/vertex/v3", exactCanonicalPreimageBytes));
+		const detachedSignature = new Uint8Array(sign(null, exactCanonicalPreimageBytes, privateKey));
+		records.push(
+			Object.freeze({
+				ordinal: i,
+				vertexDigest,
+				exactCanonicalPreimageBytes,
+				detachedSignature,
+			})
+		);
+		prevDep = vertexDigest;
+	}
+	const limits: ArchiveLimits = Object.freeze({
+		maxSegmentBytes: 2 * 1024 * 1024,
+		maxRecordsPerSegment: 10_000,
+		chunkBytes: 128 * 1024,
+		maxChunks: 128,
+		maxSegments: 1000,
+	});
+	const segment = buildArchiveSegmentV2({
+		objectId,
+		epoch: 0,
+		records,
+		limits,
+	});
+	return { anchor, segment, limits, records };
+}
+
+function makeLoopbackNetworkPair(peerA: string, peerB: string, options?: Readonly<{ suppressGossip?: boolean }>) {
+	const handlers = new Map<string, Array<(msg: Message) => void>>();
+	const connectHandlers = new Map<string, Set<() => void>>();
+	const disconnectHandlers = new Map<string, Set<(peerId: string) => void>>();
+	const sentFrames: Array<{ from: string; to: string; message: Message }> = [];
+	const connected = new Map<string, Set<string>>([
+		[peerA, new Set([peerB])],
+		[peerB, new Set([peerA])],
+	]);
+	const gossipTopics = new WeakMap<Message, string>();
+	let suppressGossip = options?.suppressGossip === true;
+	let suppressDirect = false;
+
+	const makePeer = (self: string) => {
+		const net = fakeNetwork(self, false);
+		Reflect.set(net, "getAllPeers", () => [...(connected.get(self) ?? [])]);
+		Reflect.set(net, "subscribeToMessageQueue", (handler: (msg: Message) => void) => {
+			const list = handlers.get(self) ?? [];
+			list.push(handler);
+			handlers.set(self, list);
+		});
+		Reflect.set(net, "subscribeToPeerConnections", (handler: () => void) => {
+			let set = connectHandlers.get(self);
+			if (set === undefined) {
+				set = new Set();
+				connectHandlers.set(self, set);
+			}
+			set.add(handler);
+			return () => set?.delete(handler);
+		});
+		Reflect.set(net, "subscribeToPeerDisconnects", (handler: (peerId: string) => void) => {
+			let set = disconnectHandlers.get(self);
+			if (set === undefined) {
+				set = new Set();
+				disconnectHandlers.set(self, set);
+			}
+			set.add(handler);
+			return () => set?.delete(handler);
+		});
+		Reflect.set(net, "subscribeToGroupPeerChanges", () => () => undefined);
+		Reflect.set(net, "gossipTopicFor", (message: Message) => gossipTopics.get(message));
+		Reflect.set(net, "publishMessage", async (topic: string, message: Message) => {
+			if (suppressGossip) return true;
+			for (const peer of connected.get(self) ?? []) {
+				const delivered = Message.create({
+					data: new Uint8Array(message.data),
+					objectId: topic,
+					sender: self,
+					type: message.type,
+				});
+				gossipTopics.set(delivered, topic);
+				queueMicrotask(() => {
+					for (const h of handlers.get(peer) ?? []) h(delivered);
+				});
+			}
+			return true;
+		});
+		Reflect.set(net, "sendMessage", async (targetPeerId: string, message: Message) => {
+			if (suppressDirect) return;
+			sentFrames.push({ from: self, to: targetPeerId, message });
+			const delivered = Message.create({
+				data: new Uint8Array(message.data),
+				objectId: message.objectId,
+				sender: self,
+				type: message.type,
+			});
+			queueMicrotask(() => {
+				for (const h of handlers.get(targetPeerId) ?? []) {
+					h(delivered);
+				}
+			});
+		});
+		return net;
+	};
+
+	return {
+		netA: makePeer(peerA),
+		netB: makePeer(peerB),
+		sentFrames,
+		setSuppressGossip(value: boolean) {
+			suppressGossip = value;
+		},
+		setSuppressDirect(value: boolean) {
+			suppressDirect = value;
+		},
+		fireConnect(peer: string) {
+			for (const h of connectHandlers.get(peer) ?? []) h();
+		},
+	};
+}
+
+describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
+	it("1 & 2 (Track 12a): SB4 issuedThrough cursor & warm finishing-capacity fallback stay active inside open sequence blocks", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-lw-sb4-"));
+		fixtureDirectories.add(dir);
+		const fixture = await readinessHoldRoom({
+			directory: dir,
+			storageLayout: "room-database",
+			writers: 1,
+			parameters: { authorSequenceBlocks: 1 } as never,
+			wrapApplication: (zone) => {
+				const copy = { ...zone } as Record<string, unknown>;
+				delete copy.writeBehindOperationActions;
+				return Object.freeze(copy) as typeof zone;
+			},
+		});
+		const creator = await fixture.open(0);
+		const writer = await fixture.open(1);
+
+		// Issue initial moves to allocate open sequence blocks [0, 64) on both Creator and Writer.
+		for (let i = 0; i < 4; i++) {
+			await creator.room.issue({
+				action: "placeBlock",
+				id: `c-open-${i}`,
+				kind: "stone",
+				x: i,
+				y: 0,
+			});
+			await writer.room.issue({
+				action: "placeBlock",
+				id: `w-open-${i}`,
+				kind: "wood",
+				x: i,
+				y: 1,
+			});
+		}
+
+		// Deliver moves across peers while sequence blocks remain open (issuedThrough < lineage.next).
+		await writer.receive(await fixture.publishedAfter(0, null), 0);
+		await creator.receive(await fixture.publishedAfter(1, null), 1);
+
+		// Confirm open sequence block state on Creator via reopen-read handle.
+		const readHost = createNodeV3RoomStorageHost({
+			directory: dir,
+			storageLayout: "room-database",
+			initialization: () => "reopen",
+		});
+		const inspectStore = await readHost.openIssuance("peer-0");
+		let issuedBefore: number;
+		try {
+			const sb = durableIssuanceSequenceBlocksForStore(inspectStore);
+			expect(sb).toBeDefined();
+			const state = await sb!.inspectSequenceBlockState({
+				objectId: fixture.objectId,
+				author: fixture.identities[0]!.author,
+			});
+			expect(state.issuedThrough).toBeLessThan(state.lineage.next);
+			issuedBefore = state.issuedThrough;
+		} finally {
+			await inspectStore.close();
+		}
+
+		// Issue additional moves inside the SAME open sequence block and deliver to Writer;
+		// verifies warm finishing-capacity fallback (`sequenceBlockIssuedThrough ?? next`) and
+		// SB4 `issuedThrough` cursor advancement without caching unissued slots.
+		await creator.room.issue({
+			action: "placeBlock",
+			id: "c-open-4",
+			kind: "stone",
+			x: 4,
+			y: 0,
+		});
+		await writer.receive(await fixture.publishedAfter(0, null), 0);
+
+		const inspectStore2 = await readHost.openIssuance("peer-0");
+		try {
+			const sb = durableIssuanceSequenceBlocksForStore(inspectStore2);
+			const state2 = await sb!.inspectSequenceBlockState({
+				objectId: fixture.objectId,
+				author: fixture.identities[0]!.author,
+			});
+			expect(state2.issuedThrough).toBeGreaterThan(issuedBefore);
+			expect(state2.issuedThrough).toBeLessThan(state2.lineage.next);
+		} finally {
+			await inspectStore2.close();
+		}
+
+		expect(creator.room.projection().blocks.length).toBe(writer.room.projection().blocks.length);
+		expect(creator.room.projection().blocks.length).toBe(9);
+	});
+
+	it("3 (Track 12b): readMode='content-only' propagates across page source, composite failover, P2P wire, HTTP mirror, and SQLite provider with 0 signature chunks transferred", async () => {
+		const dir = makeTempDir("w2-lw-archive-");
+		const objectId = "room:w2-content-only-live";
+		const { anchor, segment, limits } = buildSignedV2ArchiveFixture(objectId, 40);
+		const plan = inspectArchiveSegmentChunkPlan({
+			exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: segment.segmentDigest,
+			limits,
+		});
+		expect(plan.schemaVersion).toBe(2);
+		expect(plan.contentChunkDigests.length).toBeGreaterThan(0);
+		expect(plan.signatureChunkDigests.length).toBeGreaterThan(0);
+		const sigSet = new Set(plan.signatureChunkDigests);
+
+		// Persist v2 segment into real Node SQLite ArchiveStorage.
+		const storage = createNodeArchiveStorage({
+			filename: join(dir, "archive.sqlite"),
+			initialization: "create",
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			capacity: {
+				maxArtifactBytes: 2 * 1024 * 1024,
+				maxTotalEncodedBytes: 16 * 1024 * 1024,
+				maxArtifacts: 512,
+				maxAppendArtifacts: 64,
+				maxAppendEncodedBytes: 4 * 1024 * 1024,
+				maxControlBytes: 65_536,
+				maxReadPageEntries: 64,
+				maxReadPageBytes: 256 * 1024,
+				maxReadHandles: 8,
+				maxQueuedCalls: 32,
+			},
+		});
+		openArchives.add(storage);
+		const accumulator = new CompactMerkleAccumulator();
+		accumulator.append(segment.exactCanonicalIndexEntryBytes);
+		const targetRoot = hex(accumulator.root());
+		const statusBefore = await storage.inspect();
+		const segmentRef: ArchiveArtifactRef = {
+			kind: "segment",
+			digest: segment.segmentDigest,
+			byteLength: segment.exactCanonicalDescriptorBytes.byteLength,
+		};
+		const indexEntryRef: ArchiveArtifactRef = {
+			kind: "index-entry",
+			digest: blobDigestHex(segment.exactCanonicalIndexEntryBytes),
+			byteLength: segment.exactCanonicalIndexEntryBytes.byteLength,
+		};
+		const allArtifacts: Array<{ ref: ArchiveArtifactRef; bytes: Uint8Array }> = [
+			{ ref: segmentRef, bytes: segment.exactCanonicalDescriptorBytes },
+			{ ref: indexEntryRef, bytes: segment.exactCanonicalIndexEntryBytes },
+			...segment.chunks.map((ch) => ({
+				ref: {
+					kind: "chunk" as const,
+					digest: ch.digest,
+					byteLength: ch.bytes.byteLength,
+					startOrdinal: segment.startOrdinal,
+					chunkIndex: ch.index,
+				},
+				bytes: ch.bytes,
+			})),
+		];
+		const declaration: ArchiveAppendDeclaration = {
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			sourceEpoch: 0,
+			sourceAnchorDigest: anchor,
+			sourceCloseSetRoot: hex(hashDomain("ts-drp/test-close-root/v3", encodeCanonical(objectId))),
+			expected: statusBefore.position,
+			targetRoot,
+			artifacts: allArtifacts.map((a) => a.ref),
+			indexEntries: [indexEntryRef],
+		};
+		const began = await storage.beginAppend(declaration);
+		for (const artifact of allArtifacts) {
+			await storage.writeArtifact({
+				intentDigest: began.intentDigest,
+				ref: artifact.ref,
+				bytes: artifact.bytes,
+			});
+		}
+		await storage.prepareAppend(began.intentDigest);
+		const committed = await storage.commitPreparedAppend({
+			intentDigest: began.intentDigest,
+			expected: statusBefore.position,
+		});
+		expect(committed.root).toBe(targetRoot);
+		const inspected = await storage.inspect();
+
+		// Spy on storage.acquireRead().lookupArtifact() to record every artifact digest read from SQLite.
+		const readDigests: string[] = [];
+		const spiedStore: ArchiveStorage = Object.freeze({
+			...storage,
+			async acquireRead(position) {
+				const reader = await storage.acquireRead(position);
+				return Object.freeze({
+					...reader,
+					async lookupArtifact(digest: string) {
+						const ref = await reader.lookupArtifact(digest);
+						readDigests.push(digest);
+						return ref;
+					},
+				});
+			},
+		});
+
+		const storageProvider = createArchiveStorageSegmentProvider({
+			store: spiedStore,
+			objectId,
+			readEpoch: () => 0,
+			limits,
+		});
+
+		// (a) Composite transport with a tampered content-only source first -> fails over cleanly to honest SQLite provider
+		//     and reads 0 signature chunks!
+		const tamperedSource: ArchiveSegmentTransport = {
+			getManifest: () => storageProvider.getManifest({ objectId }),
+			async getSegment(req: ArchiveSegmentFetchRequest) {
+				const genuine = await storageProvider.getSegment(req);
+				if (genuine.status !== "ok") return genuine;
+				const badChunks = new Map(genuine.chunks);
+				const firstKey = badChunks.keys().next().value as string;
+				const badBytes = new Uint8Array(badChunks.get(firstKey)!);
+				badBytes[0] = (badBytes[0]! ^ 0xff) & 0xff;
+				badChunks.set(firstKey, badBytes);
+				return Object.freeze({ ...genuine, chunks: badChunks });
+			},
+		};
+
+		const composite = createCompositeArchiveSegmentTransport({
+			sources: [tamperedSource, storageProvider],
+			limits,
+		});
+		const pageSource = createVerifiedArchivePageSource(composite);
+		const pin = Object.freeze({
+			objectId,
+			epoch: 0,
+			archiveIndexRoot: inspected.position.root,
+			archiveIndexSize: inspected.position.size,
+			lastArchivedOrdinal: inspected.position.lastOrdinal,
+		});
+
+		readDigests.length = 0;
+		const contentPage: VerifiedArchiveContentPageResult = await fetchVerifiedArchiveContentPage({
+			pin,
+			leafIndex: 0,
+			source: pageSource,
+			limits,
+		});
+		expect(contentPage.ok).toBe(true);
+		if (contentPage.ok) {
+			expect(contentPage.page.schemaVersion).toBe(2);
+			expect(contentPage.page.records.length).toBe(40);
+		}
+		expect(composite.telemetry().rejectedTamperedSources).toBe(1);
+		expect(composite.telemetry().failovers).toBe(1);
+		expect(readDigests.some((d) => sigSet.has(d))).toBe(false);
+
+		// (b) P2P wire propagation through NodeRoomNetworkAdapter (`readMode: "content-only"`).
+		readDigests.length = 0;
+		const wireReqBytes = encodeArchiveWireRequest({
+			kind: "segment",
+			requestId: "0123456789abcdef",
+			objectId,
+			archiveRootDigest: pin.archiveIndexRoot,
+			archiveIndexSize: pin.archiveIndexSize,
+			leafIndex: 0,
+			readMode: "content-only",
+		});
+		const decodedWireReq = decodeArchiveWireRequest(
+			wireReqBytes.subarray("ts-drp-room-archive-request-v1\u0000".length)
+		);
+		expect(decodedWireReq?.kind).toBe("segment");
+		if (decodedWireReq?.kind === "segment") {
+			expect(decodedWireReq.readMode).toBe("content-only");
+		}
+
+		const pair = makeLoopbackNetworkPair("peer-server", "peer-client");
+		const serverAdapter = new NodeRoomNetworkAdapter(pair.netA, new NodeEphemeralAdapter(pair.netA));
+		const clientAdapter = new NodeRoomNetworkAdapter(pair.netB, new NodeEphemeralAdapter(pair.netB));
+		pair.netA.subscribeToMessageQueue((msg) => {
+			if (!isDirectSyncIngress(msg)) serverAdapter.route(msg as Message);
+		});
+		pair.netB.subscribeToMessageQueue((msg) => {
+			if (!isDirectSyncIngress(msg)) clientAdapter.route(msg as Message);
+		});
+		const serverPort = serverAdapter.open(objectId, undefined, () => Promise.resolve(), () => undefined);
+		const clientPort = clientAdapter.open(objectId, "peer-server", () => Promise.resolve(), () => undefined);
+		openPorts.add(serverPort);
+		openPorts.add(clientPort);
+		serverPort.setArchiveSegmentHandler?.(storageProvider);
+
+		const p2pContentRes = await clientPort.requestArchiveSegment!("peer-server", {
+			archiveRootDigest: pin.archiveIndexRoot,
+			archiveIndexSize: pin.archiveIndexSize,
+			leafIndex: 0,
+			readMode: "content-only",
+		});
+		expect(p2pContentRes.status).toBe("ok");
+		if (p2pContentRes.status === "ok") {
+			expect(p2pContentRes.chunks.size).toBe(plan.contentChunkDigests.length);
+			for (const sigDigest of plan.signatureChunkDigests) {
+				expect(p2pContentRes.chunks.has(sigDigest)).toBe(false);
+			}
+		}
+		expect(readDigests.some((d) => sigSet.has(d))).toBe(false);
+
+		// (c) HTTP mirror transport passes `readMode=content-only` query param, while full audit omits it and verifies all signatures!
+		const observedUrls: string[] = [];
+		const httpMirror = createHttpArchiveMirrorTransport({
+			baseUrl: "https://mirror.example.test",
+			fetch: (async (url: string | URL) => {
+				const urlStr = String(url);
+				observedUrls.push(urlStr);
+				const parsed = new URL(urlStr);
+				const readModeParam = parsed.searchParams.get("readMode");
+				const result = await storageProvider.getSegment({
+					objectId: parsed.searchParams.get("objectId")!,
+					archiveRootDigest: parsed.searchParams.get("root")!,
+					archiveIndexSize: Number(parsed.searchParams.get("size")),
+					leafIndex: Number(parsed.searchParams.get("leaf")),
+					...(readModeParam === "content-only" ? { readMode: "content-only" as const } : {}),
+				});
+				const framed = encodeArchiveWireResponse({
+					kind: "segment",
+					requestId: "abcdef0123456789",
+					result,
+				});
+				return new Response(framed.subarray(ARCHIVE_WIRE_RESPONSE_PREFIX.byteLength), { status: 200 });
+			}) as typeof globalThis.fetch,
+		});
+
+		readDigests.length = 0;
+		const httpContentPage = await fetchVerifiedArchiveContentPage({
+			pin,
+			leafIndex: 0,
+			source: createVerifiedArchivePageSource(httpMirror),
+			limits,
+		});
+		expect(httpContentPage.ok).toBe(true);
+		expect(observedUrls[0]).toContain("readMode=content-only");
+		expect(readDigests.some((d) => sigSet.has(d))).toBe(false);
+
+		// Full audit mode fetches signatureChunk and passes full verification!
+		const httpFullPage = await fetchVerifiedArchivePage({
+			pin,
+			leafIndex: 0,
+			source: createVerifiedArchivePageSource(httpMirror),
+			limits,
+		});
+		expect(httpFullPage.ok).toBe(true);
+		expect(observedUrls[1]).not.toContain("readMode=content-only");
+		expect(readDigests.some((d) => sigSet.has(d))).toBe(true);
+	});
+
+	it("4 (Track 12c): live v3-room binds SV v2 automatically with v2 peers over real SQLite live journals and falls back cleanly for v1 peers", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w2-lw-sv2-live-"));
+		fixtureDirectories.add(dir);
+		const fixture = await readinessHoldRoom({
+			directory: dir,
+			storageLayout: "room-database",
+			writers: 1,
+		});
+
+		// Wire two real NodeRoomNetworkAdapters over loopback with disconnect scoping (#summaryPeersScoped === true),
+		// suppressing live gossip so convergence MUST happen via negotiated binary SV v2 + windowed delta batches!
+		const pair = makeLoopbackNetworkPair("peer-creator", "peer-writer", { suppressGossip: true });
+		const creatorAdapter = new NodeRoomNetworkAdapter(pair.netA, new NodeEphemeralAdapter(pair.netA));
+		const writerAdapter = new NodeRoomNetworkAdapter(pair.netB, new NodeEphemeralAdapter(pair.netB));
+		pair.netA.subscribeToMessageQueue((msg) => {
+			if (!isDirectSyncIngress(msg)) creatorAdapter.route(msg as Message);
+		});
+		pair.netB.subscribeToMessageQueue((msg) => {
+			if (!isDirectSyncIngress(msg)) writerAdapter.route(msg as Message);
+		});
+
+		const storageHost = createNodeV3RoomStorageHost({
+			directory: dir,
+			storageLayout: "room-database",
+			initialization: () => "create",
+		});
+		const creatorFloor = createNodeRoomHeadAuthority({
+			filename: join(dir, "live-sv2-creator-floor.sqlite"),
+			initialization: { kind: "create" },
+		});
+		const writerFloor = createNodeRoomHeadAuthority({
+			filename: join(dir, "live-sv2-writer-floor.sqlite"),
+			initialization: { kind: "create" },
+		});
+		heads.add(creatorFloor);
+		heads.add(writerFloor);
+
+		const creatorId = fixture.identities[0]!;
+		const writerId = fixture.identities[1]!;
+		const creatorRoom = await createV3RoomSession({
+			application: fixture.application,
+			storageHost,
+			author: creatorId.author,
+			creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creatorId.seed })).signer,
+			creatorInvite: fixture.invite,
+			databaseName: "sv2-creator",
+			issuanceDatabaseName: "sv2-creator",
+			migrationDatabaseNamespace: "sv2-creator",
+			initialLogicalTime: 3,
+			objectId: fixture.objectId,
+			onAcceptedVertex: () => undefined,
+			onProjection: () => undefined,
+			publicKeyBytes: ed25519.getPublicKey(creatorId.seed),
+			roomHeadAuthority: creatorFloor,
+			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, creatorId.seed)),
+			openTransport: (objectId) => creatorAdapter.open(objectId, undefined, () => Promise.resolve(), () => undefined),
+		});
+		rooms.add(creatorRoom);
+		await waitForV3RoomStartupForDiagnostics(creatorRoom);
+
+		const writerRoom = await createV3RoomSession({
+			application: fixture.application,
+			storageHost,
+			author: writerId.author,
+			creatorInvite: fixture.invite,
+			databaseName: "sv2-writer",
+			issuanceDatabaseName: "sv2-writer",
+			migrationDatabaseNamespace: "sv2-writer",
+			initialLogicalTime: 3,
+			objectId: fixture.objectId,
+			onAcceptedVertex: () => undefined,
+			onProjection: () => undefined,
+			publicKeyBytes: ed25519.getPublicKey(writerId.seed),
+			roomHeadAuthority: writerFloor,
+			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, writerId.seed)),
+			openTransport: (objectId) => writerAdapter.open(objectId, "peer-creator", () => Promise.resolve(), () => undefined),
+		});
+		rooms.add(writerRoom);
+		await waitForV3RoomStartupForDiagnostics(writerRoom);
+
+		// Verify live v3-room automatically exchanged SV v2 capability advertisements!
+		await new Promise((r) => setTimeout(r, 30));
+		expect(pair.sentFrames.some((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_CAPABILITY_PREFIX))).toBe(true);
+
+		// Commit 8 moves on Creator while live gossip & direct sync are paused (simulating offline gap).
+		pair.setSuppressDirect(true);
+		for (let i = 0; i < 8; i++) {
+			await creatorRoom.issue({
+				action: "placeBlock",
+				id: `live-sv2-blk-${i}`,
+				kind: "stone",
+				x: i,
+				y: 2,
+			});
+		}
+		expect(creatorRoom.projection().blocks.length).toBe(8);
+		expect(writerRoom.projection().blocks.length).toBe(0);
+
+		// Re-enable direct delivery and fire peer-reconnect on Writer -> triggers live v3-room SV v2 request + async live-journal delta batch!
+		pair.setSuppressDirect(false);
+		const frameCountBefore = pair.sentFrames.length;
+		pair.fireConnect("peer-writer");
+
+		const deadline = Date.now() + 5_000;
+		while (Date.now() < deadline && writerRoom.projection().blocks.length < 8) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+
+		const syncFrames = pair.sentFrames.slice(frameCountBefore);
+		expect(syncFrames.some((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_PREFIX))).toBe(true);
+		expect(syncFrames.some((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_DELTA_PREFIX))).toBe(true);
+		expect(writerRoom.projection().blocks.length).toBe(8);
+
+		// Verify seamless v1 fallback: a plain v1 HISTORY_REQUEST sent to live Creator still receives exact v1 envelopes!
+		const svFrame = syncFrames.find((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_PREFIX))!;
+		const framesBeforeV1 = pair.sentFrames.length;
+		await pair.netB.sendMessage(
+			"peer-creator",
+			Message.create({
+				data: HISTORY_REQUEST_V1,
+				objectId: svFrame.message.objectId,
+				sender: "peer-writer",
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			})
+		);
+		const v1Deadline = Date.now() + 3_000;
+		while (
+			Date.now() < v1Deadline &&
+			!pair.sentFrames
+				.slice(framesBeforeV1)
+				.some((f) => f.from === "peer-creator" && f.message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE)
+		) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(
+			pair.sentFrames
+				.slice(framesBeforeV1)
+				.some((f) => f.from === "peer-creator" && f.message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE)
+		).toBe(true);
+	});
+
+	it("5 (Track 12c): DRPNetworkNode opt-in bloom_sync negotiates /drp/message/1.1.0/bloom-sync for >32 heads and keeps default v1 unchanged when omitted", async () => {
+		const nodeA = new DRPNetworkNode({
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			bloom_sync: true,
+			log_config: { level: "silent" },
+		});
+		const nodeB = new DRPNetworkNode({
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			bloom_sync: true,
+			log_config: { level: "silent" },
+		});
+		const nodeDefault = new DRPNetworkNode({
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			log_config: { level: "silent" },
+		});
+		openNodes.add(nodeA);
+		openNodes.add(nodeB);
+		openNodes.add(nodeDefault);
+
+		await nodeA.start();
+		await nodeB.start();
+		await nodeDefault.start();
+
+		const receivedB: Array<{ mode: string; protocol: string; data: Uint8Array }> = [];
+		nodeB.subscribeToMessageQueue((item) => {
+			if (isDirectSyncIngress(item)) {
+				receivedB.push({ mode: item.mode, protocol: item.protocol, data: new Uint8Array(item.message.data) });
+				item.completion.claim(Promise.resolve());
+			}
+		});
+		const receivedDefault: Array<{ mode: string; protocol: string }> = [];
+		nodeDefault.subscribeToMessageQueue((item) => {
+			if (isDirectSyncIngress(item)) {
+				receivedDefault.push({ mode: item.mode, protocol: item.protocol });
+				item.completion.claim(Promise.resolve());
+			}
+		});
+
+		const bAddr = nodeB.getMultiaddrs()?.[0]?.toString();
+		const defaultAddr = nodeDefault.getMultiaddrs()?.[0]?.toString();
+		expect(bAddr).toBeDefined();
+		expect(defaultAddr).toBeDefined();
+
+		await nodeA.connect([bAddr!]);
+		await nodeA.connect([defaultAddr!]);
+
+		// Wait for libp2p Identify protocol exchange to record peer protocols.
+		const deadline = Date.now() + 5_000;
+		while (Date.now() < deadline && !nodeA.peerAdvertisesProtocol(nodeB.peerId, DRP_BLOOM_SYNC_PROTOCOL)) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(nodeA.peerAdvertisesProtocol(nodeB.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(true);
+		expect(nodeA.peerAdvertisesProtocol(nodeDefault.peerId, DRP_BLOOM_SYNC_PROTOCOL)).toBe(false);
+
+		// (a) >32 heads to bloom_sync:true peer selects /drp/message/1.1.0/bloom-sync!
+		const heads64 = Array.from({ length: 64 }, (_, i) => hex(hashDomain("ts-drp/head/v1", encodeCanonical(i))));
+		const salt = new Uint8Array(SYNC_BLOOM_SALT_BYTES).fill(7);
+		let selectedWide: string | undefined;
+		await nodeA.sendSyncMessage(
+			nodeB.peerId,
+			(selection) => {
+				selectedWide = selection.protocol;
+				const filter = createSaltedHeadBloomFilter(heads64, { salt });
+				return Message.create({
+					objectId: "room:bloom-node-test",
+					sender: nodeA.peerId,
+					type: MessageType.MESSAGE_TYPE_SYNC,
+					data: encodeBloomSyncRequest(filter),
+				});
+			},
+			{ headCount: heads64.length }
+		);
+		expect(selectedWide).toBe(DRP_BLOOM_SYNC_PROTOCOL);
+		expect(receivedB.length).toBe(1);
+		expect(receivedB[0]?.mode).toBe("bloom-sync");
+		expect(receivedB[0]?.protocol).toBe(DRP_BLOOM_SYNC_PROTOCOL);
+		const decodedFilter = decodeBloomSyncRequest(receivedB[0]!.data);
+		expect(decodedFilter.itemCount).toBe(64);
+
+		// (b) <=32 heads to bloom_sync:true peer stays on heads-chunk!
+		let selectedSmall: string | undefined;
+		await nodeA.sendSyncMessage(
+			nodeB.peerId,
+			(selection) => {
+				selectedSmall = selection.protocol;
+				return Message.create({
+					objectId: "room:bloom-node-test",
+					sender: nodeA.peerId,
+					type: MessageType.MESSAGE_TYPE_SYNC,
+					data: Sync.encode(Sync.create({ heads: heads64.slice(0, 8) })).finish(),
+				});
+			},
+			{ headCount: 8 }
+		);
+		expect(selectedSmall).toBe(DRP_HEADS_CHUNK_PROTOCOL);
+
+		// (c) >32 heads to default (non-bloom-sync) peer keeps default v1 heads-chunk unchanged!
+		let selectedDefault: string | undefined;
+		await nodeA.sendSyncMessage(
+			nodeDefault.peerId,
+			(selection) => {
+				selectedDefault = selection.protocol;
+				return Message.create({
+					objectId: "room:bloom-node-test",
+					sender: nodeA.peerId,
+					type: MessageType.MESSAGE_TYPE_SYNC,
+					data: Sync.encode(Sync.create({ heads: heads64.slice(0, 16) })).finish(),
+				});
+			},
+			{ headCount: heads64.length }
+		);
+		expect(selectedDefault).toBe(DRP_HEADS_CHUNK_PROTOCOL);
+		expect(receivedDefault[0]?.mode).toBe("heads-chunk");
+		expect(DRP_SYNC_PROTOCOLS).toEqual([DRP_HEADS_CHUNK_PROTOCOL, DRP_MESSAGE_PROTOCOL]);
+	});
+
+	it("6 (Track 12c): @ts-drp/compaction root exports RLE availability bitmap codec and constants alongside ArchiveMirrorProbeResponse", () => {
+		expect(RLE_AVAILABILITY_BITMAP_VERSION).toBe(1);
+		expect(MAX_RLE_AVAILABILITY_SEGMENTS).toBe(1_000_000);
+		expect(MAX_RLE_AVAILABILITY_BITMAP_BYTES).toBe(65_536);
+
+		const all10k = Array.from({ length: 10_000 }, (_, i) => i);
+		const encoded = encodeRleAvailabilityBitmap(10_000, all10k);
+		expect(encoded.byteLength).toBe(5);
+
+		const probe: ArchiveMirrorProbeResponse = {
+			mirrorId: "mirror-rle-root",
+			archiveIndexRoot: EMPTY_ROOT_HEX,
+			archiveIndexSize: 10_000,
+			availabilityBitmapRle: encoded,
+		};
+		const decoded: DecodedRleAvailabilityBitmap = decodeRleAvailabilityBitmap(probe.availabilityBitmapRle!, {
+			maxSegments: 10_000,
+		});
+		expect(decoded.availableCount).toBe(10_000);
+		expect(decoded.has(0)).toBe(true);
+		expect(decoded.has(9_999)).toBe(true);
+		expect(decoded.has(10_000)).toBe(false);
+		expect(() => decodeRleAvailabilityBitmap(encoded, { maxSegments: 5_000 })).toThrow();
+	});
+});

@@ -125,12 +125,14 @@ import { readUint8ArrayFrame, streamToUint8Array, uint8ArrayToStream, writeUint8
 import {
 	createDirectSyncIngress,
 	type DirectSyncIngress,
+	DRP_BLOOM_SYNC_PROTOCOL,
 	DRP_HEADS_CHUNK_PROTOCOL,
 	DRP_MESSAGE_PROTOCOL,
 	DRP_SYNC_PROTOCOLS,
 	isDirectSyncIngress,
 	isSyncProtocolMessage,
 	selectedSyncProtocol,
+	selectSyncProtocolsForHeads,
 	type SelectedSyncProtocol,
 	SyncTransportError,
 	validateNegotiatedSync,
@@ -155,16 +157,38 @@ export {
 	isDirectMessageProtocol,
 } from "./direct-message.js";
 export {
+	bloomFilterMayContain,
+	type BloomSyncRequest,
+	type BloomSyncResponsePlan,
+	createSaltedHeadBloomFilter,
+	decodeBloomSyncRequest,
 	directSyncProtocolFor,
+	DRP_BLOOM_SYNC_PROTOCOL,
+	DRP_BLOOM_SYNC_PROTOCOLS,
 	DRP_HEADS_CHUNK_PROTOCOL,
 	DRP_MESSAGE_PROTOCOL,
 	DRP_SYNC_PROTOCOLS,
+	encodeBloomSyncRequest,
+	estimateBloomFalsePositiveRate,
 	isDirectSyncIngress,
 	isSyncProtocolMessage,
+	planBloomSyncResponse,
+	selectSyncProtocolsForHeads,
 	type DRPSyncMode,
 	type DRPSyncProtocol,
 	type NegotiatedSyncSender,
 	type SelectedSyncProtocol,
+	SYNC_BLOOM_BITS_PER_ITEM,
+	SYNC_BLOOM_HASH_COUNT,
+	SYNC_BLOOM_HEAD_THRESHOLD,
+	SYNC_BLOOM_MAX_BYTES,
+	SYNC_BLOOM_MAX_FILL_RATIO,
+	SYNC_BLOOM_MAX_FPR,
+	SYNC_BLOOM_MAX_HASH_COUNT,
+	SYNC_BLOOM_MAX_ITEMS,
+	SYNC_BLOOM_MIN_BYTES,
+	SYNC_BLOOM_MIN_HASH_COUNT,
+	SYNC_BLOOM_SALT_BYTES,
 	SYNC_FALLBACK_HASH_CAP,
 	SYNC_HEADS_FIELD_HASH_CAP,
 	SYNC_HEADS_TOTAL_HASH_CAP,
@@ -3157,10 +3181,14 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	 * @param options
 	 * @param options.signal
 	 */
+	private get bloomSyncEnabled(): boolean {
+		return this._config?.bloom_sync === true;
+	}
+
 	async sendSyncMessage(
 		peerId: string,
 		payloadFactory: (selection: SelectedSyncProtocol) => Message | Promise<Message>,
-		options: { readonly signal?: AbortSignal } = {}
+		options: { readonly signal?: AbortSignal; readonly headCount?: number } = {}
 	): Promise<void> {
 		return this.submitNegotiatedSync(peerId, payloadFactory, MessageType.MESSAGE_TYPE_SYNC, options);
 	}
@@ -3193,7 +3221,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			| MessageType.MESSAGE_TYPE_SYNC
 			| MessageType.MESSAGE_TYPE_SYNC_ACCEPT
 			| MessageType.MESSAGE_TYPE_SYNC_REJECT,
-		options: { readonly signal?: AbortSignal }
+		options: { readonly signal?: AbortSignal; readonly headCount?: number }
 	): Promise<void> {
 		// The selected payload is necessarily this retired family. Apply the
 		// installed law before dialing, queueing or invoking its payload factory.
@@ -3214,7 +3242,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			this._syncAdmissions.set(connection, admission);
 		}
 		return admission.submit(() =>
-			this.sendSelectedSync(connection, payloadFactory, expectedType, signal, deadlineSignal)
+			this.sendSelectedSync(connection, payloadFactory, expectedType, signal, deadlineSignal, options.headCount)
 		);
 	}
 
@@ -3226,14 +3254,22 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			| MessageType.MESSAGE_TYPE_SYNC_ACCEPT
 			| MessageType.MESSAGE_TYPE_SYNC_REJECT,
 		signal: AbortSignal,
-		deadlineSignal: AbortSignal
+		deadlineSignal: AbortSignal,
+		headCount?: number
 	): Promise<void> {
 		if (connection.status !== "open") {
 			throw new SyncTransportError("SYNC_CONNECTION_CLOSED", "Sync connection is closed");
 		}
+		const protocols =
+			expectedType === MessageType.MESSAGE_TYPE_SYNC && this.bloomSyncEnabled && headCount !== undefined
+				? selectSyncProtocolsForHeads(
+						headCount,
+						this.peerAdvertisesProtocol(connection.remotePeer.toString(), DRP_BLOOM_SYNC_PROTOCOL)
+					)
+				: DRP_SYNC_PROTOCOLS;
 		let stream: Stream;
 		try {
-			stream = await connection.newStream([...DRP_SYNC_PROTOCOLS], {
+			stream = await connection.newStream([...protocols], {
 				maxOutboundStreams: 3,
 				signal,
 			});
@@ -3268,7 +3304,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 					})
 				: undefined;
 			await uint8ArrayToStream(stream, messageBuffer, probe);
-			if (selection.mode === "heads-chunk") {
+			if (selection.mode === "heads-chunk" || selection.mode === "bloom-sync") {
 				await this.waitForRemoteSyncAdmission(stream, signal, deadlineSignal);
 			}
 		} catch (error) {
@@ -3438,6 +3474,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			},
 			{ maxInboundStreams: 1, maxOutboundStreams: 1 }
 		);
+		if (this.bloomSyncEnabled) {
+			await this._node?.handle(
+				DRP_BLOOM_SYNC_PROTOCOL,
+				(stream, connection) => this.handleStream(stream, connection.remotePeer.toString()),
+				{ maxInboundStreams: 3, maxOutboundStreams: 3 }
+			);
+		}
 		await this._node?.handle(
 			DRP_HEADS_CHUNK_PROTOCOL,
 			(stream, connection) => this.handleStream(stream, connection.remotePeer.toString()),
@@ -3548,17 +3591,17 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			const { message, structure } = this.decodeAttributedMessage(data, authenticatedSender);
 			if (probe !== undefined) countReceiveClass(probe, MessageType[message.type] ?? String(message.type));
 			const selection = selectedSyncProtocol(stream.protocol);
-			if (selection.mode === "heads-chunk" && !isSyncProtocolMessage(message)) {
+			if ((selection.mode === "heads-chunk" || selection.mode === "bloom-sync") && !isSyncProtocolMessage(message)) {
 				throw new SyncTransportError(
 					"SYNC_PROTOCOL_VIOLATION",
-					"The heads-chunk protocol only accepts sync-family messages"
+					`The ${selection.mode} protocol only accepts sync-family messages`
 				);
 			}
 			if (isSyncProtocolMessage(message)) {
 				validateNegotiatedSync(message, stream.protocol, data.byteLength);
 				const ingress = createDirectSyncIngress(message, authenticatedSender, selection.protocol);
 				await this._messageQueue.enqueue(ingress);
-				if (ingress.mode === "heads-chunk") await ingress.completion.wait();
+				if (ingress.mode === "heads-chunk" || ingress.mode === "bloom-sync") await ingress.completion.wait();
 			} else {
 				validateNegotiatedSync(message, stream.protocol, data.byteLength);
 				this.recordIngressEvidence(

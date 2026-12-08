@@ -219,6 +219,17 @@ import type {
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 
 import {
+	AUTHOR_SV_V2_MAX_AUTHORS,
+	type AuthorSequenceVector,
+	type AuthorSequenceVectorKind,
+	type AuthorSvDiffResult,
+	type AuthorSvFallbackReason,
+	type AuthorSvVertexEntry,
+	buildAuthorSequenceVector,
+	diffAuthorSequenceVector,
+	frameAuthorSvDeltaBatches,
+} from "./internal/author-sequence-vector.js";
+import {
 	acquireCoalescedNativeReadReservations,
 	attachIssuanceSharedRoomHook,
 } from "./internal/shared-room-read-reservation.js";
@@ -11018,8 +11029,14 @@ type V3LiveAuthorization =
 			readonly kind: "author-list";
 			readonly value: CurrentEpochAuthorAuthorization;
 			readonly writerCount: number;
+			readonly aclAuthors?: readonly string[] | undefined;
 	  }>
-	| Readonly<{ readonly kind: "latched-acl"; readonly value: LatchedAclSnapshot; readonly writerCount: number }>;
+	| Readonly<{
+			readonly kind: "latched-acl";
+			readonly value: LatchedAclSnapshot;
+			readonly writerCount: number;
+			readonly aclAuthors?: readonly string[] | undefined;
+	  }>;
 
 interface V3DisplacedSourceAuthority {
 	readonly migrationTarget?: Readonly<{ objectId: string; epoch: 0; anchorDigest: string; blueprintDigest: string }>;
@@ -17171,9 +17188,13 @@ function openRecoveryAuthorization(
 		if (!opened.ok) return undefined;
 		const decoded = decodeCanonical(exactAuthorizationBytes);
 		const authors = isObject(decoded) ? Reflect.get(decoded, "authors") : undefined;
-		return ArrayIsArray(authors) && authors.length > 0
-			? ObjectFreeze({ kind: "author-list" as const, value: opened.authorization, writerCount: authors.length })
-			: undefined;
+		if (!ArrayIsArray(authors) || authors.length === 0) return undefined;
+		const aclAuthors =
+			authors.length <= AUTHOR_SV_V2_MAX_AUTHORS &&
+			authors.every((a): a is string => typeof a === "string" && a.length > 0)
+				? ObjectFreeze([...authors].sort())
+				: undefined;
+		return ObjectFreeze({ kind: "author-list" as const, value: opened.authorization, writerCount: authors.length, aclAuthors });
 	}
 	const anchor = decodeCanonical(payload.input.exactCanonicalAnchorPreimageBytes);
 	const aclDigest = isObject(anchor) ? Reflect.get(anchor, "aclDigest") : undefined;
@@ -17189,7 +17210,17 @@ function openRecoveryAuthorization(
 	for (const member of opened.snapshot.members) {
 		if (opened.snapshot.permissionless || member.groups.includes("writer")) writerCount += 1;
 	}
-	return ObjectFreeze({ kind: "latched-acl" as const, value: opened.snapshot, writerCount });
+	let aclAuthors: readonly string[] | undefined;
+	if (!opened.snapshot.permissionless) {
+		const uniqueAuthors = new IntrinsicSet<string>();
+		for (const member of opened.snapshot.members) {
+			if (typeof member.author === "string" && member.author.length > 0) uniqueAuthors.add(member.author);
+		}
+		if (uniqueAuthors.size > 0 && uniqueAuthors.size <= AUTHOR_SV_V2_MAX_AUTHORS) {
+			aclAuthors = ObjectFreeze([...uniqueAuthors].sort());
+		}
+	}
+	return ObjectFreeze({ kind: "latched-acl" as const, value: opened.snapshot, writerCount, aclAuthors });
 }
 
 /**
@@ -31413,6 +31444,273 @@ export function v3RetainedSummaryHeld(handle: V3PlaneHandle, summary: V3Retained
 	if (registration === undefined || !currentRegistration(registration) || copied === undefined) return true;
 	if (copied.anchor !== registration.payload.provenance.anchorDigest) return true;
 	return copied.heads.every((head) => registration.index.has(head));
+}
+
+const PLACEHOLDER_SV_ENVELOPE_BYTES = Uint8Array.of(0);
+
+function svFallbackExactResult(reason: AuthorSvFallbackReason): AuthorSvDiffResult {
+	return ObjectFreeze({
+		mode: "fallback-exact" as const,
+		reason,
+		missingVertices: ObjectFreeze([] as const),
+		batches: ObjectFreeze([] as const),
+		remoteAhead: false,
+	});
+}
+
+/**
+ * Wave 2 Rank 8: builds this live plane's advisory binary `AuthorSequenceVector` bound to its
+ * current epoch anchor and latched ACL author list. Returns `undefined` when the plane is inactive,
+ * permissionless, has pending displaced retained sources, or holds an author outside the ACL list
+ * (causing `NodeRoomNetworkAdapter` to fall back cleanly to v1 retained summary sync).
+ */
+export function readV3AuthorSequenceVector(
+	handle: V3PlaneHandle,
+	kind: AuthorSequenceVectorKind
+): AuthorSequenceVector | undefined {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed") {
+		return undefined;
+	}
+	if ((registration.historicalIssuance?.retainedSources?.size ?? 0) > 0) return undefined;
+	const aclAuthors = registration.authorization.aclAuthors;
+	if (aclAuthors === undefined || aclAuthors.length === 0 || aclAuthors.length > AUTHOR_SV_V2_MAX_AUTHORS) {
+		return undefined;
+	}
+	const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
+	const heldSequencesByAuthor = new IntrinsicMap<string, number[]>();
+	const heldVertices: Array<Readonly<{ author: string; authorSequence: number; digest: string }>> = [];
+	for (const [digest, identity] of registration.closeAuthors) {
+		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
+		if (!registration.index.has(digest)) continue;
+		if (!aclAuthorSet.has(identity.author)) return undefined;
+		let seqs = heldSequencesByAuthor.get(identity.author);
+		if (seqs === undefined) {
+			seqs = [];
+			heldSequencesByAuthor.set(identity.author, seqs);
+		}
+		seqs.push(identity.authorSequence);
+		heldVertices.push({ author: identity.author, authorSequence: identity.authorSequence, digest });
+	}
+	return buildAuthorSequenceVector({
+		epochAnchorDigest: registration.payload.provenance.anchorDigest,
+		authors: aclAuthors,
+		heldSequencesByAuthor,
+		heldVertices,
+		kind,
+	});
+}
+
+async function readRetainedSvDeltaVertices(
+	registration: V3PlaneRegistration,
+	missingByDigest: ReadonlyMap<string, AuthorSvVertexEntry>
+): Promise<readonly AuthorSvVertexEntry[] | undefined> {
+	if (!currentRegistration(registration)) return undefined;
+	const phase = registration.retainedReplayReadPhase;
+	if (phase?.kind === "closing" || phase?.kind === "unavailable" || phase?.kind === "retired") return undefined;
+	const index = registration.index;
+	const scope = liveJournalScope(registration.payload);
+	const loadFromJournal = async (): Promise<readonly AuthorSvVertexEntry[] | undefined> => {
+		if (!currentRegistration(registration) || registration.index !== index) return undefined;
+		const readiness = await registration.liveJournalStore.readiness({ scope });
+		if (
+			!readiness.ok ||
+			!readiness.ready ||
+			!sameLiveJournalScope(readiness.scope, scope) ||
+			!NumberIsSafeInteger(readiness.rowCount) ||
+			readiness.rowCount < 0 ||
+			readiness.rowCount > registration.payload.parameters.maxEpochVertices
+		) {
+			return undefined;
+		}
+		const rowCount = readiness.rowCount;
+		const snapshot = readiness.snapshot;
+		const previous = registration.retainedJournalDigests;
+		const kept = previous?.index === index && previous.digests.length <= rowCount ? previous : undefined;
+		const digests = kept?.digests ?? [];
+		const unindexed = kept?.unindexed ?? new IntrinsicSet<number>();
+		registration.retainedJournalDigests = ObjectFreeze({ index, digests, unindexed });
+		while (digests.length < rowCount) {
+			const page = await registration.liveJournalStore.readPage({
+				afterSequence: digests.length === 0 ? null : digests.length - 1,
+				limit: Math.min(RETAINED_JOURNAL_PAGE, rowCount - digests.length),
+				scope,
+				snapshot,
+			});
+			if (
+				!currentRegistration(registration) ||
+				registration.index !== index ||
+				!page.ok ||
+				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
+				page.rows.length === 0
+			) {
+				return undefined;
+			}
+			for (const value of page.rows) {
+				if (digests.length >= rowCount) break;
+				const row = journalRowSnapshot(value, scope, digests.length);
+				if (row === undefined) return undefined;
+				if (!index.has(row.vertexDigest)) unindexed.add(digests.length);
+				digests.push(row.vertexDigest);
+			}
+		}
+		// Collect needed journal sequences in causal admission order so dependencies precede dependents.
+		const sequences: number[] = [];
+		const seenDigests = new IntrinsicSet<string>();
+		for (let sequence = 0; sequence < digests.length; sequence++) {
+			const digest = digests[sequence] as string;
+			if (!missingByDigest.has(digest) || seenDigests.has(digest)) continue;
+			seenDigests.add(digest);
+			sequences.push(sequence);
+		}
+		if (seenDigests.size !== missingByDigest.size) return undefined;
+		const maxRows = Math.min(registration.payload.parameters.maxEpochVertices, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows);
+		const maxBytes = 2 * LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes + 32 * maxRows;
+		const loaded: AuthorSvVertexEntry[] = [];
+		let bytes = 0;
+		for (let position = 0; position < sequences.length; ) {
+			const start = sequences[position] as number;
+			let length = 1;
+			while (
+				position + length < sequences.length &&
+				sequences[position + length] === start + length &&
+				length < RETAINED_JOURNAL_PAGE
+			) {
+				length++;
+			}
+			position += length;
+			const page = await registration.liveJournalStore.readPage({
+				afterSequence: start === 0 ? null : start - 1,
+				limit: length,
+				scope,
+				snapshot,
+			});
+			if (
+				!currentRegistration(registration) ||
+				registration.index !== index ||
+				!page.ok ||
+				page.snapshot.snapshotDigest !== snapshot.snapshotDigest ||
+				page.rows.length !== length
+			) {
+				return undefined;
+			}
+			for (let offset = 0; offset < length; offset++) {
+				const sequence = start + offset;
+				const row = journalRowSnapshot(page.rows[offset], scope, sequence, maxBytes - bytes);
+				if (row === undefined || row.vertexDigest !== digests[sequence]) return undefined;
+				if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [row.vertexDigest]) === true) {
+					return undefined;
+				}
+				const meta = missingByDigest.get(row.vertexDigest);
+				if (meta === undefined) return undefined;
+				const size = retainedReplayRowBytes(row);
+				if (size > maxBytes - bytes) return undefined;
+				bytes += size;
+				const authenticated = await authenticateRetainedJournalRow(registration, row);
+				if (authenticated === undefined || authenticated.digest !== row.vertexDigest) return undefined;
+				const envelopeBytes = V3Envelope.encode({
+					canonicalPreimage: authenticated.canonicalPreimageBytes,
+					signature: authenticated.signature,
+				}).finish();
+				loaded.push(
+					ObjectFreeze({
+						digest: meta.digest,
+						author: meta.author,
+						authorSequence: meta.authorSequence,
+						envelopeBytes,
+					})
+				);
+			}
+		}
+		return loaded.length === missingByDigest.size ? ObjectFreeze(loaded) : undefined;
+	};
+	try {
+		return await enqueueRegistrationTask(registration, () => async () => {
+			const entered = registration.retainedReplayReadPhase;
+			if (entered?.kind === "closing" || entered?.kind === "unavailable" || entered?.kind === "retired") {
+				return undefined;
+			}
+			return registration.payload.input.settlementFloor === undefined
+				? await loadFromJournal()
+				: await withCurrentRetainedRead(registration, async ({ check }) => {
+						const result = await loadFromJournal();
+						await check();
+						return result;
+					});
+		});
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Wave 2 Rank 8: computes an advisory SV v2 delta batch plan for `remoteSv` against this live plane.
+ * Performs zero storage I/O when the remote peer is already caught up or requires exact fallback;
+ * loads only the genuinely missing vertices from the live journal in causal admission order.
+ */
+export async function diffV3AuthorSequenceVector(
+	handle: V3PlaneHandle,
+	remoteSv: AuthorSequenceVector
+): Promise<AuthorSvDiffResult> {
+	const registration = v3HandleRegistrations.get(handle);
+	if (registration === undefined || !currentRegistration(registration) || registration.mode === "snapshot-closed") {
+		return svFallbackExactResult("anchor-mismatch");
+	}
+	if ((registration.historicalIssuance?.retainedSources?.size ?? 0) > 0) {
+		return svFallbackExactResult("anchor-mismatch");
+	}
+	const aclAuthors = registration.authorization.aclAuthors;
+	if (aclAuthors === undefined || aclAuthors.length === 0 || aclAuthors.length > AUTHOR_SV_V2_MAX_AUTHORS) {
+		return svFallbackExactResult("invalid-author-order");
+	}
+	const localAnchor = registration.payload.provenance.anchorDigest;
+	if (remoteSv.epochAnchorDigest !== localAnchor) {
+		return svFallbackExactResult("anchor-mismatch");
+	}
+	const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
+	const metaVertices: AuthorSvVertexEntry[] = [];
+	for (const [digest, identity] of registration.closeAuthors) {
+		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
+		if (!registration.index.has(digest)) continue;
+		if (!aclAuthorSet.has(identity.author)) return svFallbackExactResult("unknown-author-index");
+		metaVertices.push({
+			digest,
+			author: identity.author,
+			authorSequence: identity.authorSequence,
+			envelopeBytes: PLACEHOLDER_SV_ENVELOPE_BYTES,
+		});
+	}
+	const metaDiff = diffAuthorSequenceVector({
+		localAnchorDigest: localAnchor,
+		localAuthors: aclAuthors,
+		localVertices: metaVertices,
+		remoteSv,
+	});
+	if (metaDiff.mode === "fallback-exact" || metaDiff.missingVertices.length === 0) {
+		return metaDiff;
+	}
+	const missingByDigest = new IntrinsicMap<string, AuthorSvVertexEntry>();
+	for (const vertex of metaDiff.missingVertices) {
+		missingByDigest.set(vertex.digest, vertex);
+	}
+	const loadedVertices = await readRetainedSvDeltaVertices(registration, missingByDigest);
+	if (loadedVertices === undefined) {
+		return svFallbackExactResult("anchor-mismatch");
+	}
+	try {
+		const batches = frameAuthorSvDeltaBatches({
+			epochAnchorDigest: localAnchor,
+			envelopes: loadedVertices.map((vertex) => vertex.envelopeBytes),
+		});
+		return ObjectFreeze({
+			mode: "delta" as const,
+			missingVertices: loadedVertices,
+			batches,
+			remoteAhead: metaDiff.remoteAhead,
+		});
+	} catch {
+		return svFallbackExactResult("anchor-mismatch");
+	}
 }
 
 /**

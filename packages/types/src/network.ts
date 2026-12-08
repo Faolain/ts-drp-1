@@ -405,6 +405,8 @@ export interface DRPNetworkNodeConfig {
 	bootstrap_peers?: string[];
 	/** Whether to enable browser metrics */
 	browser_metrics?: boolean;
+	/** Opt-in negotiated `/drp/message/1.1.0/bloom-sync` protocol for wide (>32 head) DAG frontiers (default false). */
+	bloom_sync?: boolean;
 	/** List of addresses to listen on */
 	listen_addresses?: string[];
 	/** Logger configuration options */

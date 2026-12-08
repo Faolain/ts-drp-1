@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
+import type { ArchivePageReadMode } from "@ts-drp/compaction";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import { SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "@ts-drp/issuance-store";
 import { DRP_ROOM_HISTORY_SUMMARY_PROTOCOL, isDirectMessageProtocol } from "@ts-drp/network";
@@ -212,7 +213,7 @@ export interface NodeRoomRetainedSummaryProvider {
  */
 export interface NodeRoomAuthorSequenceVectorProvider {
 	read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
-	diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult;
+	diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
 }
 
 export interface NodeRoomDeliveryGap {
@@ -382,6 +383,7 @@ export interface NodeRoomNetworkPort {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		options?: Readonly<{ signal?: AbortSignal }>
 	): Promise<ArchiveSegmentFetchResult>;
@@ -781,6 +783,7 @@ export class NodeRoomNetworkAdapter {
 					archiveIndexSize: number;
 					leafIndex: number;
 					expectedSegmentDigest?: string;
+					readMode?: ArchivePageReadMode;
 				}>,
 				options: Readonly<{ signal?: AbortSignal }> = {}
 			): Promise<ArchiveSegmentFetchResult> =>
@@ -1420,6 +1423,7 @@ export class NodeRoomNetworkAdapter {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		signal?: AbortSignal
 	): Promise<ArchiveSegmentFetchResult> {
@@ -1442,6 +1446,7 @@ export class NodeRoomNetworkAdapter {
 						...(request.expectedSegmentDigest === undefined
 							? {}
 							: { expectedSegmentDigest: request.expectedSegmentDigest }),
+						...(request.readMode === undefined ? {} : { readMode: request.readMode }),
 					}),
 				signal
 			);
@@ -1534,6 +1539,7 @@ export class NodeRoomNetworkAdapter {
 						...(decoded.expectedSegmentDigest === undefined
 							? {}
 							: { expectedSegmentDigest: decoded.expectedSegmentDigest }),
+						...(decoded.readMode === undefined ? {} : { readMode: decoded.readMode }),
 						signal: controller.signal,
 					});
 					wireBytes = encodeArchiveWireResponse({
@@ -2001,7 +2007,7 @@ export class NodeRoomNetworkAdapter {
 	 * @returns The request message.
 	 */
 	#sendSvV2CapabilityAdvertisement(registration: RoomRegistration, targetPeerId?: string): void {
-		if (registration.closed || registration.svSync === undefined) return;
+		if (registration.closed || registration.svSync === undefined || !this.#summaryPeersScoped) return;
 		const payload = concatBytes(AUTHOR_SV_V2_CAPABILITY_PREFIX, Uint8Array.of(AUTHOR_SV_V2_VERSION));
 		const message = Message.create({
 			data: payload,
@@ -2078,6 +2084,26 @@ export class NodeRoomNetworkAdapter {
 		const answer = (): void => {
 			if (registration.closed) return;
 			const provider = registration.svSync;
+			const sendExactAskBackInJob = async (): Promise<void> => {
+				if (registration.closed || registration.askBacks.has(sender)) return;
+				registration.askBacks.add(sender);
+				try {
+					if (registration.closed) return;
+					const wireMessage = Message.create({
+						data: historyRequestData(undefined, "reply"),
+						objectId: registration.controlId,
+						sender: this.#networkNode.peerId,
+						type: MessageType.MESSAGE_TYPE_CUSTOM,
+					});
+					await this.#networkNode.sendMessage(sender, wireMessage, {
+						signal: AbortSignal.timeout(HISTORY_REQUEST_SEND_DEADLINE_MS),
+					});
+				} catch {
+					// Advisory: next sync cycle retries cleanly.
+				} finally {
+					registration.askBacks.delete(sender);
+				}
+			};
 			const triggerExactFallback = (alwaysAskBack = false): void => {
 				void registration.publisher(sender, undefined).catch(() => undefined);
 				if (sv.kind === "ask" || alwaysAskBack) {
@@ -2089,57 +2115,58 @@ export class NodeRoomNetworkAdapter {
 				triggerExactFallback();
 				return;
 			}
-			let diff: AuthorSvDiffResult;
-			try {
-				diff = provider.diff(sv);
-			} catch {
-				triggerExactFallback();
-				return;
-			}
-			if (diff.mode === "fallback-exact") {
-				// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
-				// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
-				// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
-				registration.svLastProgressKey.delete(sender);
-				triggerExactFallback(diff.reason === "equivocation-detected");
-				return;
-			}
-			// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
-			// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
-			// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
-			// escalate automatically to bidirectional exact reconciliation.
-			if (diff.remoteAhead || diff.batches.length > 0) {
-				const localSv = readRoomAuthorSv(registration, "reply");
-				let localKey = "";
-				if (localSv !== undefined) {
-					try {
-						localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
-					} catch {
-						localKey = "";
-					}
-				}
-				const progressKey = `${bytesToHex(sha256(auth.data))}:${localKey}`;
-				if (registration.svLastProgressKey.get(sender) === progressKey) {
+			const dispatchDiff = async (diff: AuthorSvDiffResult): Promise<void> => {
+				if (registration.closed) return;
+				if (diff.mode === "fallback-exact") {
+					// Anchor mismatch, unknown author index, or equivocation detected: bidirectional exact fallback.
+					// On equivocation-detected, request plain v1 exact history even for a "reply" SV (plain v1
+					// HISTORY_REQUEST never triggers an ask-back loop) so both peers receive conflicting vertices.
 					registration.svLastProgressKey.delete(sender);
-					triggerExactFallback(true);
+					void registration.publisher(sender, undefined).catch(() => undefined);
+					if (sv.kind === "ask" || diff.reason === "equivocation-detected") {
+						await sendExactAskBackInJob();
+					}
 					return;
 				}
-				if (registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS && !registration.svLastProgressKey.has(sender)) {
-					const oldest = registration.svLastProgressKey.keys().next().value;
-					if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
+				// Zero-progress escalation for incomparable/divergent shared slots: if the exact same
+				// `(incomingSv, localSv)` pair repeats while `diff.remoteAhead` or `diff.batches.length > 0`
+				// (e.g. incomparable histories with conflicting shared-slot digests whose dependents stay pending),
+				// escalate automatically to bidirectional exact reconciliation.
+				if (diff.remoteAhead || diff.batches.length > 0) {
+					const localSv = readRoomAuthorSv(registration, "reply");
+					let localKey = "";
+					if (localSv !== undefined) {
+						try {
+							localKey = bytesToHex(sha256(encodeAuthorSequenceVector(localSv)));
+						} catch {
+							localKey = "";
+						}
+					}
+					const progressKey = `${bytesToHex(sha256(auth.data))}:${localKey}`;
+					if (registration.svLastProgressKey.get(sender) === progressKey) {
+						registration.svLastProgressKey.delete(sender);
+						void registration.publisher(sender, undefined).catch(() => undefined);
+						await sendExactAskBackInJob();
+						return;
+					}
+					if (
+						registration.svLastProgressKey.size >= MAX_ADVERTISED_CAPABILITY_AUTHORS &&
+						!registration.svLastProgressKey.has(sender)
+					) {
+						const oldest = registration.svLastProgressKey.keys().next().value;
+						if (oldest !== undefined) registration.svLastProgressKey.delete(oldest);
+					}
+					registration.svLastProgressKey.set(sender, progressKey);
+				} else {
+					registration.svLastProgressKey.delete(sender);
 				}
-				registration.svLastProgressKey.set(sender, progressKey);
-			} else {
-				registration.svLastProgressKey.delete(sender);
-			}
-			const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
-			if (diff.batches.length > 0 && registration.svJobs.size < MAX_SV_V2_INFLIGHT_JOBS) {
-				// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
-				// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
-				const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
-				if (shouldReserveAskBack) registration.askBacks.add(sender);
-				const job = Promise.resolve()
-					.then(async () => {
+				const needsAskBack = sv.kind === "ask" && diff.remoteAhead;
+				if (diff.batches.length > 0) {
+					// Combine delta sends and any required reverse ask-back into ONE tracked job slot so
+					// sending deltas near MAX_SV_V2_INFLIGHT_JOBS can never starve the reverse ask-back.
+					const shouldReserveAskBack = needsAskBack && !registration.askBacks.has(sender);
+					if (shouldReserveAskBack) registration.askBacks.add(sender);
+					try {
 						for (const batch of diff.batches) {
 							if (registration.closed) return;
 							const wireMessage = Message.create({
@@ -2155,16 +2182,42 @@ export class NodeRoomNetworkAdapter {
 						if (shouldReserveAskBack && !registration.closed) {
 							await this.#sendAskBackSvNow(registration, sender);
 						}
-					})
-					.catch(() => undefined)
-					.finally(() => {
+					} finally {
 						if (shouldReserveAskBack) registration.askBacks.delete(sender);
-						registration.svJobs.delete(job);
-					});
-				registration.svJobs.add(job);
-			} else if (needsAskBack) {
-				this.#askBackSv(registration, sender);
+					}
+				} else if (needsAskBack && !registration.askBacks.has(sender)) {
+					registration.askBacks.add(sender);
+					try {
+						if (!registration.closed) {
+							await this.#sendAskBackSvNow(registration, sender);
+						}
+					} finally {
+						registration.askBacks.delete(sender);
+					}
+				}
+			};
+			if (registration.svJobs.size >= MAX_SV_V2_INFLIGHT_JOBS) return;
+			let diffOrPromise: AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+			try {
+				diffOrPromise = provider.diff(sv);
+			} catch {
+				triggerExactFallback();
+				return;
 			}
+			const job = Promise.resolve(diffOrPromise)
+				.then(
+					(diff) => dispatchDiff(diff),
+					async () => {
+						if (registration.closed) return;
+						void registration.publisher(sender, undefined).catch(() => undefined);
+						if (sv.kind === "ask") await sendExactAskBackInJob();
+					}
+				)
+				.catch(() => undefined)
+				.finally(() => {
+					registration.svJobs.delete(job);
+				});
+			registration.svJobs.add(job);
 		};
 		if (retainedSettled(registration)) answer();
 		else

@@ -7814,7 +7814,7 @@ export async function acquireCreatorOrdinaryIssuanceMaintenanceProof(value: Crea
 				if (lineage === undefined || lineage.exhausted || lineage.pendingUnsigned !== undefined) return undefined;
 				return Object.freeze({signature: received.signature.slice(), localIssuerBasis: Object.freeze({
 					objectId: current.issuanceScope.objectId, author: current.issuanceScope.author,
-					nextAuthorSequence: lineage.next})});
+					nextAuthorSequence: lineage.sequenceBlockIssuedThrough ?? lineage.next})});
 			},
 			beginReceivedAppend: (bytes: Uint8Array) => begin(bytes), endWrite: (): Promise<void> => {
 				if (endTask !== undefined) return endTask;
@@ -18126,7 +18126,8 @@ export function evaluateCreatorOrdinaryFinishingCapacityTemplate(
 			(received !== undefined && compareBytes(received.signature, input.receivedSignature!) !== 0)) return undefined;
 		const native = facts.capture.nativeIssuance, scope = {objectId: seed.objectId,
 			author: received?.localIssuerBasis.author ?? unsigned.author};
-		if (received === undefined && native.rows.lineages.find(row => row.author === scope.author)?.next !== unsigned.authorSequence)
+		const localLineage = native.rows.lineages.find(row => row.author === scope.author);
+		if (received === undefined && (localLineage?.sequenceBlockIssuedThrough ?? localLineage?.next) !== unsigned.authorSequence)
 			return undefined;
 		const dimensions = input.ordinaryFinishingCapacityDimensions;
 		if (dimensions.successorFenceCount !== readCreatorFinishingSuccessorFenceCountForSizing(seed.currentTrust.profileId, ownedPostAdoption) ||

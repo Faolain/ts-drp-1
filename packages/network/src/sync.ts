@@ -75,7 +75,7 @@ export interface NegotiatedSyncSender {
 	sendSyncMessage(
 		peerId: string,
 		payloadFactory: (selection: SelectedSyncProtocol) => Message | Promise<Message>,
-		options?: { readonly signal?: AbortSignal }
+		options?: { readonly signal?: AbortSignal; readonly headCount?: number }
 	): Promise<void>;
 	sendSyncResponseMessage(peerId: string, message: Message, options?: { readonly signal?: AbortSignal }): Promise<void>;
 }

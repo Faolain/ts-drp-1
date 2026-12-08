@@ -13,6 +13,7 @@ import {
 	type ArchiveLimits,
 	type ArchiveOverlayEntry,
 	type ArchiveOverlayMutation,
+	type ArchivePageReadMode,
 	type ArchiveRecord,
 	type ColdJoinArchivePin,
 	type ColdJoinPinErrorCode,
@@ -36,6 +37,11 @@ import {
 	type VerifiedArchivePageViewResult,
 	verifyColdJoinPin,
 } from "@ts-drp/compaction";
+import type {
+	AuthorSequenceVector,
+	AuthorSequenceVectorKind,
+	AuthorSvDiffResult,
+} from "./internal/author-sequence-vector.js";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import {
@@ -158,6 +164,8 @@ import {
 	recoverV3LiveReplica,
 	recoverV3PlaneSequenceBlockGap,
 	readV3PlaneArchiveIndexRoot,
+	readV3AuthorSequenceVector,
+	diffV3AuthorSequenceVector,
 	readV3RetainedSummary,
 	republishV3RetainedTo,
 	requestV3RetainedRepair,
@@ -761,6 +769,7 @@ export interface V3RoomTransport {
 			archiveIndexSize: number;
 			leafIndex: number;
 			expectedSegmentDigest?: string;
+			readMode?: ArchivePageReadMode;
 		}>,
 		options?: Readonly<{ signal?: AbortSignal }>
 	): Promise<ArchiveSegmentFetchResult>;
@@ -797,6 +806,15 @@ export interface V3RoomTransport {
 			/** Decision row 264: no received row still waits in this room's ingress (its durable admission included). */
 			settled?(): boolean;
 		}>
+	): void;
+	/** Optional (Wave 2 Rank 8): negotiated binary AuthorSequenceVector v2 sync with windowed delta batches. */
+	setAuthorSequenceVectorSync?(
+		provider:
+			| Readonly<{
+					read(kind: AuthorSequenceVectorKind): AuthorSequenceVector | undefined;
+					diff(remoteSv: AuthorSequenceVector): AuthorSvDiffResult | Promise<AuthorSvDiffResult>;
+			  }>
+			| undefined
 	): void;
 	/** Local health observation only; never portable admission or convergence authority. */
 	setControlPlaneObservationProvider?(
@@ -7032,6 +7050,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// includes every row this room received.
 			settled: () => closed || activeHandle === undefined || v3PlaneIngressSettled(activeHandle),
 		});
+		// Wave 2 Rank 8: bind negotiated binary AuthorSequenceVector v2 sync to the active live plane;
+		// falls back seamlessly to v1 summary / exact sync for v1 peers, permissionless rooms, or anchor mismatch.
+		openedTransport.setAuthorSequenceVectorSync?.({
+			read: (kind) => (closed || activeHandle === undefined ? undefined : readV3AuthorSequenceVector(activeHandle, kind)),
+			diff: (remoteSv) =>
+				closed || activeHandle === undefined
+					? Promise.resolve(
+							Object.freeze({
+								mode: "fallback-exact" as const,
+								reason: "anchor-mismatch" as const,
+								missingVertices: Object.freeze([] as const),
+								batches: Object.freeze([] as const),
+								remoteAhead: false,
+							})
+						)
+					: diffV3AuthorSequenceVector(activeHandle, remoteSv),
+		});
 		if (input.creatorFinalitySigner !== undefined) {
 			const creatorFinalitySigner = input.creatorFinalitySigner;
 			const { vote: voteStore, evidence: evidenceStore } = await ownCreatorSigningStores();
@@ -8364,6 +8399,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @param candidates - The moves to judge.
 	 * @returns The lineage head read, and each candidate's superseding move, in order.
 	 */
+	const readDurableIssuedHead = async (): Promise<number> => {
+		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
+		if (sb !== undefined) {
+			const sbState = await sb.inspectSequenceBlockState(settlementScope);
+			return sbState.issuedThrough;
+		}
+		return (await issuanceStore.readLineage(settlementScope)).next;
+	};
 	const newerOwnMovesOf = async (
 		owner: keyof typeof supersessionFloors,
 		plan: RoomSettlementPlan | null,
@@ -8371,7 +8414,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): Promise<Readonly<{ head: number; newer: readonly (HandBackSupersededBy | undefined)[] }>> => {
 		const from = candidates.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...candidates.map(({ origin }) => origin)) + 1;
 		setSupersessionFloor(owner, from);
-		const head = (await issuanceStore.readLineage(settlementScope)).next;
+		const head = await readDurableIssuedHead();
 		if (candidates.length === 0) return Object.freeze({ head, newer: Object.freeze([]) });
 		for (let sequence = from; sequence < head; sequence++) {
 			if (rowIdentities.has(sequence)) continue;
@@ -8432,8 +8475,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			handBackSupersession = Object.freeze({ revision, head: -1, superseded: new Map() });
 			return;
 		}
-		const head = (await issuanceStore.readLineage(settlementScope)).next;
-		// Plan revisions and the lineage head only grow: a refresh never replaces a newer one.
+		const head = await readDurableIssuedHead();
+		// Plan revisions and the durable issued head only grow: a refresh never replaces a newer one.
 		if (
 			handBackSupersession !== undefined &&
 			(handBackSupersession.revision > revision ||
@@ -12662,6 +12705,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 											...(req.expectedSegmentDigest === undefined
 												? {}
 												: { expectedSegmentDigest: req.expectedSegmentDigest }),
+											...(req.readMode === undefined ? {} : { readMode: req.readMode }),
 										},
 										req.signal === undefined ? {} : { signal: req.signal }
 									);
