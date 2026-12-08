@@ -1904,14 +1904,13 @@ function translatePrevItemPoint(
 			return { exact: true, newIdx: sp[2] + (oldIdx - sp[1]) };
 		}
 		if (author === "") {
-			return { exact: false, newIdx: Math.min(sp[2], baseLen) };
+			return { exact: false, newIdx: lo === 0 ? 0 : Math.min(sp[2], baseLen) };
 		}
 		// Non-base author sequence numbers are NOT in document order; never approximate with another run by the same author!
 		return null;
 	}
 	if (author === "") {
-		const last = list[list.length - 1]!;
-		return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
+		return { exact: false, newIdx: baseLen };
 	}
 	return null;
 }
@@ -1989,11 +1988,10 @@ function resolveExactInsertOrigin(
 		if (hasLiveActiveItem(targetState, nsOrigin)) return { resolved: true, id: nsOrigin };
 	}
 	const translated = translatePrevItemPoint(targetState, rawOrigin[0], rawOrigin[1], srcEpoch);
-	if (translated !== null) {
+	if (translated !== null && translated.exact) {
 		if (baseLen === 0) return { resolved: true, id: null };
 		if (side === "left") {
-			const rawPoint = translated.exact ? translated.newIdx + 1 : translated.newIdx;
-			const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(rawPoint, baseLen));
+			const alignedPoint = alignOffsetToCodePointBoundary(baseText, Math.min(translated.newIdx + 1, baseLen));
 			return { resolved: true, id: alignedPoint > 0 ? Object.freeze(["", alignedPoint - 1] as const) : null };
 		}
 		const alignedPoint = alignOffsetToCodePointBoundary(baseText, translated.newIdx);

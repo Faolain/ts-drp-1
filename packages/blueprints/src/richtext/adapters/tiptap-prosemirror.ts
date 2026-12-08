@@ -495,13 +495,14 @@ export function richTextDeltaToProseMirrorSteps(
 					})
 				);
 			}
-			// Guard against ProseMirror `Transaction.insertText` inheriting marks from the character strictly preceding `from` (`$from.marks()`).
-			if (
+			// Guard against ProseMirror `Transaction.insertText` inheriting `$from.marks()`:
+			// when `from > 0`, ProseMirror inherits from the char before `from`; when `from === 0`, it inherits from the char at `0`!
+			const inheritsAtInsert =
 				textDiff !== null &&
 				textDiff.text.length > 0 &&
-				prevSpan.start < textDiff.from &&
-				prevSpan.end >= textDiff.from
-			) {
+				((textDiff.from > 0 && prevSpan.start < textDiff.from && prevSpan.end >= textDiff.from) ||
+					(textDiff.from === 0 && prevSpan.start === 0 && prevSpan.end > 0));
+			if (inheritsAtInsert) {
 				const insStart = textDiff.from;
 				const insEnd = textDiff.from + textDiff.text.length;
 				const coveredInNext = nextMarks.some(

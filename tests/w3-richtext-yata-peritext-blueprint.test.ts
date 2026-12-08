@@ -741,7 +741,8 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		remoteNext = applyRichTextOperation(remoteNext, buildRemoveMarkOp(remoteNext, authorB, 1, 4, 9, "bold"));
 		const remoteSteps = pm.applyRemoteState(remoteNext);
 		const boldRemovals = remoteSteps.filter((s) => s.stepType === "removeMark" && s.mark.type === "bold");
-		expect(boldRemovals).toEqual([{ stepType: "removeMark", from: 4, to: 9, mark: { type: "bold" } }]);
+		expect(boldRemovals).toContainEqual({ stepType: "removeMark", from: 4, to: 9, mark: { type: "bold" } });
+		expect(boldRemovals).toContainEqual({ stepType: "removeMark", from: 0, to: 4, mark: { type: "bold" } });
 
 		// 9 (P2): CodeMirror 6 selection preserved across disjoint remote edits ("abcdef" -> "XabcdefY", selection [2, 4) -> [3, 5)!)
 		const cmInit = createRichTextState("abcdef");
@@ -1925,5 +1926,21 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const dupMarkState = { ...ordMk, markOps: [ordMk.markOps[0]!, ordMk.markOps[0]!] };
 		expect(() => desc.canonicalStateBytes(swappedMarkState)).toThrow(TypeError);
 		expect(() => desc.canonicalStateBytes(dupMarkState)).toThrow(TypeError);
+
+		// 85 (Pass-22 P1): Replacing trailing base `b` with `X` then compacting `aX` preserves append `!` at the end (`aX!`, never `a!X`)!
+		let replEnd = createRichTextState("ab");
+		replEnd = applyRichTextOperation(replEnd, buildReplaceRangeOp(replEnd, authorA, 0, 1, 2, "X"));
+		const appendBang = buildInsertOp(replEnd, authorB, 0, 2, "!");
+		const replEndComp = compactRichTextEpoch(replEnd);
+		expect(getRichTextVisibleText(replEndComp)).toBe("aX");
+		expect(getRichTextVisibleText(applyRichTextOperation(replEndComp, appendBang))).toBe("aX!");
+
+		// 86 (Pass-22 P2): Remotely prepending unformatted `X` to bold `ab` at offset 0 emits a corrective `removeMark` on `[0, 1)` against ProseMirror's leading `$pos.marks()` inheritance!
+		let lead0 = createRichTextState("ab");
+		lead0 = applyRichTextOperation(lead0, buildAddMarkOp(lead0, authorA, 0, 0, 2, "bold"));
+		const lead1 = applyRichTextOperation(lead0, buildInsertOp(lead0, authorB, 0, 0, "X"));
+		const leadSteps = richTextDeltaToProseMirrorSteps(lead0, lead1);
+		expect(leadSteps).toContainEqual({ stepType: "replace", from: 0, to: 0, text: "X" });
+		expect(leadSteps).toContainEqual({ stepType: "removeMark", from: 0, to: 1, mark: { type: "bold" } });
 	}, 30_000);
 });
