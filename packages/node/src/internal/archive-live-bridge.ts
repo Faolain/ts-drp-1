@@ -153,10 +153,10 @@ function isArchivePageReadMode(value: unknown): value is ArchivePageReadMode {
 }
 
 const DEFAULT_CONTENT_PLAN_LIMITS: ArchiveLimits = Object.freeze({
-	maxSegmentBytes: 16 * 1024 * 1024,
+	maxSegmentBytes: 64 * 1024 * 1024,
 	maxRecordsPerSegment: 1_000_000,
-	chunkBytes: 16 * 1024 * 1024,
-	maxChunks: 1_024,
+	chunkBytes: 64 * 1024 * 1024,
+	maxChunks: 100_000,
 	maxSegments: 1_000_000,
 });
 

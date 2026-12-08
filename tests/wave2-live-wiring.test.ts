@@ -6,16 +6,19 @@ import {
 	type ArchiveMirrorProbeResponse,
 	type ArchiveRecord,
 	buildArchiveSegmentV2,
+	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
 	type DecodedRleAvailabilityBitmap,
 	decodeRleAvailabilityBitmap,
 	EMPTY_MERKLE_ROOT,
 	encodeRleAvailabilityBitmap,
+	type EpochVertex,
 	fetchVerifiedArchiveContentPage,
 	fetchVerifiedArchivePage,
 	inspectArchiveSegmentChunkPlan,
 	MAX_RLE_AVAILABILITY_BITMAP_BYTES,
 	MAX_RLE_AVAILABILITY_SEGMENTS,
+	produceClosedEpochArchive,
 	RLE_AVAILABILITY_BITMAP_VERSION,
 	type VerifiedArchiveContentPageResult,
 } from "@ts-drp/compaction";
@@ -897,5 +900,190 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(decoded.has(9_999)).toBe(true);
 		expect(decoded.has(10_000)).toBe(false);
 		expect(() => decodeRleAvailabilityBitmap(encoded, { maxSegments: 5_000 })).toThrow();
+	});
+
+	it("7 (Codex Pass 1 regressions): exact columnar op-width lower bound packs metadata-heavy vertices into 1 segment & content-only honors >1024-chunk limits", async () => {
+		// (a) Metadata-heavy vertices (600-char objectId + 12 dependencies each -> >1.4 KiB raw preimage,
+		//     tiny ~35 B operation) MUST pack into 1 v2 segment when maxSegments === 1 and
+		//     maxSegmentBytes < sum(preimageLen - 320) yet > actual columnar+signature bytes!
+		const longObjectId = `room:${"x".repeat(600)}`;
+		const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+		const spkiDer = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+		const author = hex(spkiDer.subarray(spkiDer.byteLength - 32));
+		const anchorPreimage = encodeCanonical({
+			kind: "drp-epoch-anchor",
+			protocolMajor: 3,
+			objectId: longObjectId,
+			epoch: 0,
+			previousAnchor: "0".repeat(64),
+			aclDigest: hex(hashDomain("ts-drp/test-acl/v3", encodeCanonical(author))),
+			snapshotDigest: hex(hashDomain("ts-drp/test-snap/v3", encodeCanonical(longObjectId))),
+			closeSetRoot: EMPTY_ROOT_HEX,
+			historyRoot: EMPTY_ROOT_HEX,
+			historySize: 0,
+		});
+		const anchorDigest = hex(hashDomain("ts-drp/epoch-anchor/v3", anchorPreimage));
+		const vertices = new Map<string, EpochVertex>();
+		const sourceRecords: ClosedArchiveSourceRecord[] = [];
+		const preimageLengths = new Map<string, number>();
+		const priorDigests: string[] = [anchorDigest];
+		let totalRawMinus320 = 0;
+
+		for (let i = 0; i < 20; i++) {
+			const deps = priorDigests.slice(-12).sort();
+			const unsigned = Object.freeze({
+				kind: "drp-vertex" as const,
+				protocolMajor: 3 as const,
+				objectId: longObjectId,
+				epoch: 0,
+				anchor: anchorDigest,
+				author,
+				authorSequence: i,
+				logicalTime: i + 1,
+				dependencies: deps,
+				operation: { action: "t", n: i },
+			});
+			const exactCanonicalPreimageBytes = vertexCanonicalBytes(unsigned);
+			const vertexDigest = hex(hashDomain("ts-drp/vertex/v3", exactCanonicalPreimageBytes));
+			const detachedSignature = new Uint8Array(sign(null, exactCanonicalPreimageBytes, privateKey));
+			totalRawMinus320 += Math.max(1, exactCanonicalPreimageBytes.byteLength - 320);
+			vertices.set(vertexDigest, unsigned as unknown as EpochVertex);
+			sourceRecords.push(Object.freeze({ vertexDigest, exactCanonicalPreimageBytes, detachedSignature }));
+			preimageLengths.set(vertexDigest, exactCanonicalPreimageBytes.byteLength);
+			priorDigests.push(vertexDigest);
+		}
+		// Raw (preimage - 320) sum is >20 KiB, while actual columnar+sig size is ~2 KiB!
+		expect(totalRawMinus320).toBeGreaterThan(15_000);
+		const tightLimits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: 6_000,
+			maxRecordsPerSegment: 100,
+			chunkBytes: 6_000,
+			maxChunks: 16,
+			maxSegments: 1,
+		});
+		const packed = await produceClosedEpochArchive({
+			close: {
+				exactCanonicalEpochAnchorPreimageBytes: anchorPreimage,
+				vertices,
+				frontier: [priorDigests[priorDigests.length - 1]!],
+				authenticatedCanonicalPreimageByteLengths: preimageLengths,
+				maxEpochBytes: 256 * 1024,
+				maxEpochVertices: 100,
+				previousHistorySnapshot: new CompactMerkleAccumulator().snapshot(),
+			},
+			sourceRecords,
+			limits: tightLimits,
+			schemaVersion: 2,
+		});
+		expect(packed.segments.length).toBe(1);
+
+		// (b) Content-only read honors >1,024 small chunks when provider uses configured limits or default plan limits!
+		const dir = makeTempDir("w2-lw-manychunks-");
+		const objectId = "room:w2-many-chunks";
+		const { anchor, records } = buildSignedV2ArchiveFixture(objectId, 200);
+		const manyChunkLimits: ArchiveLimits = Object.freeze({
+			maxSegmentBytes: 256 * 1024,
+			maxRecordsPerSegment: 1_000,
+			chunkBytes: 12,
+			maxChunks: 2_000,
+			maxSegments: 10,
+		});
+		const manyChunkSeg = buildArchiveSegmentV2({
+			objectId,
+			epoch: 0,
+			records,
+			limits: manyChunkLimits,
+		});
+		expect(manyChunkSeg.chunks.length).toBeGreaterThan(1_024);
+
+		const storage = createNodeArchiveStorage({
+			filename: join(dir, "many-chunks.sqlite"),
+			initialization: "create",
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			capacity: {
+				maxArtifactBytes: 2 * 1024 * 1024,
+				maxTotalEncodedBytes: 16 * 1024 * 1024,
+				maxArtifacts: 4_096,
+				maxAppendArtifacts: 4_096,
+				maxAppendEncodedBytes: 4 * 1024 * 1024,
+				maxControlBytes: 65_536,
+				maxReadPageEntries: 64,
+				maxReadPageBytes: 256 * 1024,
+				maxReadHandles: 8,
+				maxQueuedCalls: 32,
+			},
+		});
+		openArchives.add(storage);
+		const acc = new CompactMerkleAccumulator();
+		acc.append(manyChunkSeg.exactCanonicalIndexEntryBytes);
+		const targetRoot = hex(acc.root());
+		const before = await storage.inspect();
+		const segRef: ArchiveArtifactRef = {
+			kind: "segment",
+			digest: manyChunkSeg.segmentDigest,
+			byteLength: manyChunkSeg.exactCanonicalDescriptorBytes.byteLength,
+		};
+		const idxRef: ArchiveArtifactRef = {
+			kind: "index-entry",
+			digest: blobDigestHex(manyChunkSeg.exactCanonicalIndexEntryBytes),
+			byteLength: manyChunkSeg.exactCanonicalIndexEntryBytes.byteLength,
+		};
+		const artifacts: Array<{ ref: ArchiveArtifactRef; bytes: Uint8Array }> = [
+			{ ref: segRef, bytes: manyChunkSeg.exactCanonicalDescriptorBytes },
+			{ ref: idxRef, bytes: manyChunkSeg.exactCanonicalIndexEntryBytes },
+			...manyChunkSeg.chunks.map((ch) => ({
+				ref: {
+					kind: "chunk" as const,
+					digest: ch.digest,
+					byteLength: ch.bytes.byteLength,
+					startOrdinal: manyChunkSeg.startOrdinal,
+					chunkIndex: ch.index,
+				},
+				bytes: ch.bytes,
+			})),
+		];
+		const began = await storage.beginAppend({
+			objectId,
+			pinnedGenesisAnchorDigest: anchor,
+			sourceEpoch: 0,
+			sourceAnchorDigest: anchor,
+			sourceCloseSetRoot: hex(hashDomain("ts-drp/test-close-root/v3", encodeCanonical(objectId))),
+			expected: before.position,
+			targetRoot,
+			artifacts: artifacts.map((a) => a.ref),
+			indexEntries: [idxRef],
+		});
+		for (const artifact of artifacts) {
+			await storage.writeArtifact({ intentDigest: began.intentDigest, ref: artifact.ref, bytes: artifact.bytes });
+		}
+		await storage.prepareAppend(began.intentDigest);
+		await storage.commitPreparedAppend({ intentDigest: began.intentDigest, expected: before.position });
+
+		const providerWithLimits = createArchiveStorageSegmentProvider({
+			store: storage,
+			objectId,
+			readEpoch: () => 0,
+			limits: manyChunkLimits,
+		});
+		const plan = inspectArchiveSegmentChunkPlan({
+			exactCanonicalDescriptorBytes: manyChunkSeg.exactCanonicalDescriptorBytes,
+			expectedSegmentDigest: manyChunkSeg.segmentDigest,
+			limits: manyChunkLimits,
+		});
+		const fetched = await providerWithLimits.getSegment({
+			objectId,
+			archiveRootDigest: targetRoot,
+			archiveIndexSize: 1,
+			leafIndex: 0,
+			readMode: "content-only",
+		});
+		expect(fetched.status).toBe("ok");
+		if (fetched.status === "ok") {
+			expect(fetched.chunks.size).toBe(plan.contentChunkDigests.length);
+			for (const sigDigest of plan.signatureChunkDigests) {
+				expect(fetched.chunks.has(sigDigest)).toBe(false);
+			}
+		}
 	});
 });

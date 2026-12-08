@@ -7080,6 +7080,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					store: archive.store,
 					objectId: input.objectId,
 					readEpoch: () => currentEpoch(),
+					limits: archive.limits,
 				});
 				openedTransport.setArchiveSegmentHandler?.(localArchiveProvider);
 			}

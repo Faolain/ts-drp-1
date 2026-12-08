@@ -759,6 +759,7 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 	const epoch = integer(anchor.epoch, "archive source epoch");
 	const sourceAnchorDigest = hashDomainHex("ts-drp/epoch-anchor/v3", anchorBytes);
 	const sources = new Map<string, ClosedArchiveSourceRecord>();
+	const operationByteLengths = new Map<string, number>();
 	let sourcePreimages = 0;
 	let sourceSignatures = 0;
 	for (const candidate of input.sourceRecords) {
@@ -811,6 +812,7 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 		if (!canonicalValuesEqual(projected, expected))
 			throw new TypeError("archive source operation/dependencies differ from the closed fold");
 		sources.set(vertexDigest, { vertexDigest, exactCanonicalPreimageBytes: bytes, detachedSignature: signature });
+		operationByteLengths.set(vertexDigest, canonicalWidth(decoded.operation));
 		sourcePreimages = add(sourcePreimages, bytes.byteLength);
 		sourceSignatures = add(sourceSignatures, signature.byteLength);
 	}
@@ -907,14 +909,14 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 				maxBySigBytes,
 				maxBySigChunks
 			);
-			// Also cap initial candidate using a tight lower bound on raw vertex payload size:
-			// each vertex's `operation` bytes survive verbatim in the uncompressed body (<= maxSegmentBytes),
-			// and non-operation vertex metadata is at most ~300 bytes per record.
+			// Also cap initial candidate using a strict lower bound on uncompressed columnar body size:
+			// each vertex's canonical `operation` bytes survive verbatim in the uncompressed body
+			// (plus >= 1 byte for its length varint), and `buildArchiveSegmentV2` caps uncompressed
+			// body bytes at `limits.maxSegmentBytes`, so this sum can never overestimate.
 			let rawContentLowerBound = 0;
 			for (let k = 0; k < maxCandidate; k++) {
-				const recLen = ordered[cursor + k]!.exactCanonicalPreimageBytes.byteLength;
-				const opFloor = recLen > 320 ? recLen - 320 : 1;
-				rawContentLowerBound += opFloor;
+				const opBytes = operationByteLengths.get(ordered[cursor + k]!.vertexDigest) ?? 0;
+				rawContentLowerBound += opBytes + 1;
 				if (k > 0 && rawContentLowerBound > limits.maxSegmentBytes) {
 					maxCandidate = k;
 					break;
