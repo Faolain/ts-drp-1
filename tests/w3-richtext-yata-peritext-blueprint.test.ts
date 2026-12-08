@@ -2393,5 +2393,101 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			}
 		);
 		expect(removedMarks).toEqual([{ from: 1, to: 5, markOrType: linkMarkType }]);
+
+		// 108 (Pass-32 P2): Legacy displaced doc-wide mark without `coveredTargets` survives an identity epoch cut (`prevBaseRemap === undefined`)!
+		const idCut0 = createRichTextState("abc");
+		const idCut1 = compactRichTextEpoch(idCut0);
+		expect(idCut1.base.prevBaseRemap).toBeUndefined();
+		const legacyDocWideBold = Object.freeze({
+			action: "addMark" as const,
+			opId: Object.freeze([10, authorB, 0] as const),
+			markType: "bold" as const,
+			start: Object.freeze({ side: "start" as const, itemId: null }),
+			end: Object.freeze({ side: "end" as const, itemId: null }),
+			expand: "both" as const,
+			sourceEpoch: 0,
+			fallbackStart: 0,
+			fallbackEnd: 3,
+		});
+		const afterIdCut = applyRichTextOperation(idCut1, legacyDocWideBold);
+		expect(resolveRichTextMarks(afterIdCut)).toEqual([{ start: 0, end: 3, markType: "bold", expand: "both" }]);
+
+		// 109 (Pass-32 P2): Standard `prosemirror-schema-basic` mark names (`strong` ↔ `bold`, `em` ↔ `italic`) work bidirectionally!
+		const basicPm = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("hello"),
+			docOffset: 1,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		basicPm.handleLocalTransaction({
+			steps: [
+				{ stepType: "addMark", from: 1, to: 3, mark: { type: { name: "strong" } } },
+				{ stepType: "addMark", from: 3, to: 6, mark: { type: "em" } },
+			],
+		});
+		expect(resolveRichTextMarks(basicPm.getState())).toEqual([
+			{ start: 0, end: 2, markType: "bold" },
+			{ start: 2, end: 5, markType: "italic" },
+		]);
+		const basicRemoteApplied: unknown[] = [];
+		const strongMarkType = { create: () => ({ type: "strong" }) };
+		const emMarkType = { create: () => ({ type: "em" }) };
+		applyRemoteStepsToProseMirrorTransaction(
+			{
+				storedMarks: null,
+				addMark: (f, t, m) => basicRemoteApplied.push(["add", f, t, m]),
+				removeMark: (f, t, m) => basicRemoteApplied.push(["rem", f, t, m]),
+				setMeta: () => undefined,
+			},
+			[
+				{ stepType: "addMark", from: 1, to: 3, mark: { type: "bold" } },
+				{ stepType: "removeMark", from: 3, to: 6, mark: { type: "italic" } },
+			],
+			{
+				marks: { strong: strongMarkType, em: emMarkType },
+				text: (t, marks) => ({ text: t, marks }),
+			}
+		);
+		expect(basicRemoteApplied).toEqual([
+			["add", 1, 3, { type: "strong" }],
+			["rem", 3, 6, emMarkType],
+		]);
+
+		// 110 (Pass-32 P2): CodeMirror 6 adapter translates CRLF line endings cleanly so editor offsets & selections stay 100% synced!
+		let cmCrlfDoc = "";
+		let cmCrlfSel: CodeMirrorSelectionRange = { anchor: 0, head: 0 };
+		const cmCrlf = createCodeMirror6Binding({
+			author: authorA,
+			initialState: createRichTextState(""),
+			emitOps: () => undefined,
+			getSelection: () => cmCrlfSel,
+			dispatchRemote: (changes, mappedSel) => {
+				for (const ch of changes) {
+					cmCrlfDoc = cmCrlfDoc.slice(0, ch.from) + ch.insert + cmCrlfDoc.slice(ch.to);
+				}
+				if (mappedSel !== undefined) cmCrlfSel = mappedSel;
+			},
+		});
+		// Remote peer inserts "a\r\nb" (4 raw UTF-16 chars, 3 CM6 normalized positions: "a\nb").
+		const remoteCrlfState = applyRichTextOperation(
+			createRichTextState(""),
+			buildInsertOp(createRichTextState(""), authorB, 0, 0, "a\r\nb")
+		);
+		const crlfChanges = cmCrlf.applyRemoteState(remoteCrlfState);
+		expect(crlfChanges).toEqual([{ from: 0, to: 0, insert: "a\nb" }]);
+		expect(cmCrlfDoc).toBe("a\nb");
+		// Local CM6 edit appends "!" at CM6 offset 3 (which maps to raw CRDT offset 4, after "b"!).
+		cmCrlf.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(3, 3, 3, 4, "!") },
+		});
+		cmCrlfDoc = "a\nb!";
+		expect(getRichTextVisibleText(cmCrlf.getState())).toBe("a\r\nb!");
+		// Local CM6 delete of the newline [1, 2) removes BOTH \r and \n in the CRDT!
+		cmCrlf.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(1, 2, 1, 1, "") },
+		});
+		cmCrlfDoc = "ab!";
+		expect(getRichTextVisibleText(cmCrlf.getState())).toBe("ab!");
 	}, 30_000);
 });

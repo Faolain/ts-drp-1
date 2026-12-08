@@ -46,9 +46,53 @@ export interface CodeMirrorUpdateLike {
 	annotation?(key: string): unknown;
 }
 
+/** Normalize line endings (`\r\n` and `\r` -> `\n`) to match CodeMirror 6's internal document model. */
+function normalizeCodeMirrorText(text: string): string {
+	return text.includes("\r") ? text.replace(/\r\n|\r/g, "\n") : text;
+}
+
+/** Map a CodeMirror 6 normalized offset (`\r\n` counts as 1) to the exact raw UTF-16 offset in `rawText`. */
+function cmOffsetToRawOffset(rawText: string, cmOffset: number): number {
+	const target = Math.max(0, cmOffset);
+	if (!rawText.includes("\r")) return Math.min(target, rawText.length);
+	let rawIdx = 0;
+	let cmIdx = 0;
+	while (rawIdx < rawText.length && cmIdx < target) {
+		if (rawText.charCodeAt(rawIdx) === 13 && rawIdx + 1 < rawText.length && rawText.charCodeAt(rawIdx + 1) === 10) {
+			rawIdx += 2;
+		} else {
+			rawIdx += 1;
+		}
+		cmIdx += 1;
+	}
+	return rawIdx;
+}
+
+/** Map a raw CRDT UTF-16 offset in `rawText` to the exact CodeMirror 6 normalized offset (`\r\n` counts as 1). */
+function rawOffsetToCmOffset(rawText: string, rawOffset: number): number {
+	const target = Math.max(0, Math.min(rawOffset, rawText.length));
+	if (!rawText.includes("\r")) return target;
+	let rawIdx = 0;
+	let cmIdx = 0;
+	while (rawIdx < target) {
+		if (rawText.charCodeAt(rawIdx) === 13 && rawIdx + 1 < rawText.length && rawText.charCodeAt(rawIdx + 1) === 10) {
+			if (rawIdx + 1 < target) {
+				rawIdx += 2;
+				cmIdx += 1;
+			} else {
+				break;
+			}
+		} else {
+			rawIdx += 1;
+			cmIdx += 1;
+		}
+	}
+	return cmIdx;
+}
+
 /**
  * Convert a local CodeMirror 6 `ChangeSet` into `v3-richtext.v1` operations,
- * adjusting offsets incrementally as each change in the set is applied.
+ * translating normalized CodeMirror line-ending offsets cleanly into raw CRDT UTF-16 offsets.
  */
 export function codeMirrorChangeSetToRichTextOps(
 	initialState: RichTextState,
@@ -59,15 +103,19 @@ export function codeMirrorChangeSetToRichTextOps(
 	if (changeSet.empty === true) {
 		return Object.freeze({ ops: Object.freeze([]), nextState: initialState, nextSeq: startSeq });
 	}
+	const rawInitialText = getRichTextVisibleText(initialState);
 	let state = initialState;
 	let seq = startSeq;
 	let offsetDelta = 0;
 	const ops: RichTextEditOperation[] = [];
 
 	changeSet.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-		const insertText = typeof inserted === "string" ? inserted : inserted.toString();
-		const from = Math.max(0, fromA + offsetDelta);
-		const to = Math.max(from, toA + offsetDelta);
+		const rawInsert = typeof inserted === "string" ? inserted : inserted.toString();
+		const insertText = normalizeCodeMirrorText(rawInsert);
+		const rawFromA = cmOffsetToRawOffset(rawInitialText, fromA);
+		const rawToA = cmOffsetToRawOffset(rawInitialText, toA);
+		const from = Math.max(0, rawFromA + offsetDelta);
+		const to = Math.max(from, rawToA + offsetDelta);
 		if (from === to && insertText.length === 0) return;
 
 		if (from === to && insertText.length > 0) {
@@ -86,7 +134,7 @@ export function codeMirrorChangeSetToRichTextOps(
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
 		}
-		offsetDelta += insertText.length - (toA - fromA);
+		offsetDelta += insertText.length - (rawToA - rawFromA);
 	});
 
 	return Object.freeze({ ops: Object.freeze(ops), nextState: state, nextSeq: seq });
@@ -101,20 +149,30 @@ export function mapOffsetAcrossChange(offset: number, from: number, to: number, 
 
 /**
  * Compute minimal CodeMirror 6 `ChangeSpec[]` and exact YATA-anchored mapped selection for transitioning `prevState -> nextState`.
- * Using YATA relative anchors preserves selections cleanly even across disjoint remote edits (e.g., `abcdef` -> `XabcdefY`).
+ * Translates between raw CRDT UTF-16 offsets and CodeMirror 6's normalized LF coordinate space (`\r\n` / `\r` -> `\n`).
  */
 export function richTextDeltaToCodeMirrorChanges(
 	prevState: RichTextState,
 	nextState: RichTextState,
 	selection?: CodeMirrorSelectionRange
 ): Readonly<{ changes: readonly CodeMirrorChangeSpec[]; selection?: CodeMirrorSelectionRange }> {
-	const prevText = getRichTextVisibleText(prevState);
-	const nextText = getRichTextVisibleText(nextState);
+	const prevRaw = getRichTextVisibleText(prevState);
+	const nextRaw = getRichTextVisibleText(nextState);
+	const prevText = normalizeCodeMirrorText(prevRaw);
+	const nextText = normalizeCodeMirrorText(nextRaw);
 	if (prevText === nextText) {
 		let unchangedMappedSel = selection;
 		if (selection !== undefined && prevState.epoch === nextState.epoch && prevState !== nextState) {
-			const rel = captureRelativeCursor(prevState, selection.anchor, selection.head);
-			unchangedMappedSel = resolveRelativeCursor(nextState, rel);
+			const rel = captureRelativeCursor(
+				prevState,
+				cmOffsetToRawOffset(prevRaw, selection.anchor),
+				cmOffsetToRawOffset(prevRaw, selection.head)
+			);
+			const resolved = resolveRelativeCursor(nextState, rel);
+			unchangedMappedSel = Object.freeze({
+				anchor: rawOffsetToCmOffset(nextRaw, resolved.anchor),
+				head: rawOffsetToCmOffset(nextRaw, resolved.head),
+			});
 		}
 		return Object.freeze({
 			changes: Object.freeze([]),
@@ -143,11 +201,19 @@ export function richTextDeltaToCodeMirrorChanges(
 	let mappedSelection: CodeMirrorSelectionRange | undefined;
 	if (selection !== undefined) {
 		if (prevState.epoch === nextState.epoch) {
-			// Same epoch: exact YATA relative-position resolution preserves selection across disjoint edits!
-			const rel = captureRelativeCursor(prevState, selection.anchor, selection.head);
-			mappedSelection = resolveRelativeCursor(nextState, rel);
+			// Same epoch: exact YATA relative-position resolution preserves selection across disjoint edits & CRLF!
+			const rel = captureRelativeCursor(
+				prevState,
+				cmOffsetToRawOffset(prevRaw, selection.anchor),
+				cmOffsetToRawOffset(prevRaw, selection.head)
+			);
+			const resolved = resolveRelativeCursor(nextState, rel);
+			mappedSelection = Object.freeze({
+				anchor: rawOffsetToCmOffset(nextRaw, resolved.anchor),
+				head: rawOffsetToCmOffset(nextRaw, resolved.head),
+			});
 		} else {
-			// Cross-epoch rollover: fallback to change-offset mapping clamped to new document bounds.
+			// Cross-epoch rollover: fallback to change-offset mapping clamped to new CodeMirror document bounds.
 			mappedSelection = Object.freeze({
 				anchor: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen)),
 				head: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen)),

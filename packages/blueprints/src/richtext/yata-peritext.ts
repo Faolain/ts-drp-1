@@ -2368,8 +2368,11 @@ function rebaseMarkBoundaryAnchor(
 				}
 			}
 		} else {
+			// When `prevBaseRemap === undefined` at `srcEpoch === targetState.epoch - 1`, the epoch cut was an
+			// identity compaction (`base.text` survived 1:1), so `baseLen > 0` proves surviving target text!
 			const hasPrevRemapEvidence =
-				srcEpoch === targetState.epoch - 1 && (targetState.base.prevBaseRemap?.spans.length ?? 0) > 0;
+				srcEpoch === targetState.epoch - 1 &&
+				(targetState.base.prevBaseRemap === undefined ? baseLen > 0 : targetState.base.prevBaseRemap.spans.length > 0);
 			const hasAuthorActiveEvidence = hasAnyLiveAuthorRun(targetState, namespaceDisplacedAuthor(opAuthor, srcEpoch));
 			if (!hasPrevRemapEvidence && !hasAuthorActiveEvidence) {
 				return {

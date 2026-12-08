@@ -191,7 +191,9 @@ export function applyRemoteStepsToProseMirrorTransaction(
 				tr.insertText(step.text, step.from, step.to);
 			}
 		} else {
-			const markType = schema.marks[step.mark.type];
+			const fallbackName = PROSEMIRROR_FALLBACK_SCHEMA_MARK_NAMES[step.mark.type];
+			const markType =
+				schema.marks[step.mark.type] ?? (fallbackName !== undefined ? schema.marks[fallbackName] : undefined);
 			if (markType === undefined) continue;
 			if (step.stepType === "addMark") {
 				const pmMark = markType.create(step.mark.attrs as Record<string, unknown> | undefined);
@@ -240,9 +242,21 @@ function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "remove
 	return "other";
 }
 
+/** Standard `prosemirror-schema-basic` mark name aliases (`strong` ↔ `bold`, `em` ↔ `italic`). */
+const PROSEMIRROR_MARK_ALIASES: Readonly<Record<string, RichTextMarkType>> = Object.freeze({
+	strong: "bold",
+	em: "italic",
+});
+
+const PROSEMIRROR_FALLBACK_SCHEMA_MARK_NAMES: Readonly<Partial<Record<RichTextMarkType, string>>> = Object.freeze({
+	bold: "strong",
+	italic: "em",
+});
+
 function extractMarkType(mark: ProseMirrorMarkLike): RichTextMarkType | null {
 	const name = typeof mark.type === "string" ? mark.type : mark.type.name;
-	return MARK_TYPE_SET.has(name) ? (name as RichTextMarkType) : null;
+	if (MARK_TYPE_SET.has(name)) return name as RichTextMarkType;
+	return PROSEMIRROR_MARK_ALIASES[name] ?? null;
 }
 
 function extractMarkAttrs(markType: RichTextMarkType, mark: ProseMirrorMarkLike): RichTextMarkAttrs | undefined {
