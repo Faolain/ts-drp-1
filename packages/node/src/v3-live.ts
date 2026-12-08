@@ -20178,7 +20178,7 @@ async function issueOneVertex(
 					reserveError !== null && typeof reserveError === "object"
 						? (reserveError as { retryClass?: unknown }).retryClass
 						: undefined;
-				if (code === "ISSUANCE_RETRY_REQUIRED" || retryClass === "resource-exhausted") {
+				if (code === "ISSUANCE_RETRY_REQUIRED" || code === "ISSUANCE_EXHAUSTED" || retryClass === "resource-exhausted") {
 					fallbackToOrdinaryTransact = true;
 					throw reserveError;
 				}

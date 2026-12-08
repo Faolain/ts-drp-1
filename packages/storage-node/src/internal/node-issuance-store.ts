@@ -3662,32 +3662,46 @@ class NodeIssuanceImplementation {
 		for (const mark of marks) {
 			const observation = this.#queryTerminal(mark.scope, mark.authorSequence, database);
 			const status = this.#publicationStatus(observation, mark);
-			if (status === "published" || status === "pruned") {
+			if (
+				status === "published" ||
+				status === "pruned" ||
+				status === "never-issued" ||
+				status === "foreign-digest"
+			) {
+				// Definitively obsolete or non-applicable mark: drop from buffer without blocking
+				// other buffered marks or subsequent coordinated commits.
 				continue;
-			}
-			if (status === "never-issued") {
-				throw invalid("buffered publication address has never been issued");
-			}
-			if (status === "foreign-digest") {
-				throw invalid("buffered publication digest does not identify the issued closure");
 			}
 			if (status === "corrupt") {
 				throw this.#latchCorruption("buffered publication closure is incomplete or malformed");
 			}
-			if (observation.issuedRecord) {
-				assertRetirementRow(
-					database,
-					mark.scope,
-					mark.authorSequence,
-					observation.issuedRecord.envelope.canonicalPreimageBytes,
-					observation.issuedRecord.envelope.digest
-				);
-			}
 			const expiryPlan = readSettlementPlanRow(database, mark.scope);
 			if (expiryPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
-			assertSettlementExpiryPublicationExclusive(expiryPlan, [
-				{ authorSequence: mark.authorSequence, publishState: "published" },
-			]);
+			try {
+				if (observation.issuedRecord) {
+					assertRetirementRow(
+						database,
+						mark.scope,
+						mark.authorSequence,
+						observation.issuedRecord.envelope.canonicalPreimageBytes,
+						observation.issuedRecord.envelope.digest
+					);
+				}
+				assertSettlementExpiryPublicationExclusive(expiryPlan, [
+					{ authorSequence: mark.authorSequence, publishState: "published" },
+				]);
+			} catch (refusal) {
+				const code =
+					refusal !== null && typeof refusal === "object"
+						? (refusal as { code?: unknown }).code
+						: undefined;
+				if (refusal instanceof RoomRetentionRefusal || code === "ISSUANCE_RETRY_REQUIRED") {
+					// Another process durably expired or retired this row after the mark was buffered;
+					// drop this superseded mark instead of wedging future commits/flushes.
+					continue;
+				}
+				throw refusal;
+			}
 			const changes = configuredStatement(
 				database,
 				"UPDATE issuance_outbox SET publish_state = 'published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state = 'pending'"
@@ -3926,6 +3940,9 @@ class NodeIssuanceImplementation {
 		for (let i = 0; i < input.commits.length; i += 1) {
 			const seq = sbLineage.issuedThrough + i;
 			const commit = copyAndValidateDurableIssueCommit(input.commits[i], detached, seq);
+			if (commit.planEffect !== undefined) {
+				throw invalid("coordinated single-commit does not support settlement planEffect");
+			}
 			if (commit.envelope.canonicalPreimageBytes.byteLength > sbLineage.reservedMaxRowBytes) {
 				throw invalid("single-commit row exceeds reserved block maxRowBytes");
 			}
