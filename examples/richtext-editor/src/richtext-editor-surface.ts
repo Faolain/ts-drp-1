@@ -25,7 +25,7 @@ export interface LocalSelectionRange {
 export interface RichTextSurfaceOptions {
 	readonly editorEl: HTMLElement;
 	readonly cursorOverlayEl: HTMLElement;
-	onLocalSteps(steps: readonly ProseMirrorStepLike[]): void;
+	onLocalSteps(steps: readonly ProseMirrorStepLike[], anchorState: RichTextState | null): void;
 	onSelectionChange(selection: LocalSelectionRange): void;
 }
 
@@ -553,6 +553,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		const pendingDeferred = deferredRender;
 		deferredRender = null;
 		if (step !== null) {
+			const anchorState = lastState;
 			lastRenderedText = domText;
 			pendingLocalSelection = {
 				expectedText: domText,
@@ -560,7 +561,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				fallbackSelection: prevSelection,
 			};
 			try {
-				onLocalSteps([step]);
+				onLocalSteps([step], anchorState);
 			} finally {
 				pendingLocalSelection = null;
 			}
@@ -598,9 +599,10 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				selection: nextSelection,
 				fallbackSelection: sel,
 			};
+			const anchorState = lastState;
 			lastSelection = nextSelection;
 			try {
-				onLocalSteps([step]);
+				onLocalSteps([step], anchorState);
 			} finally {
 				pendingLocalSelection = null;
 			}

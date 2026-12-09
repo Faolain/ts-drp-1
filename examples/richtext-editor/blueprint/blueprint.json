@@ -93,7 +93,7 @@
 		{
 			"name": "rtCompact",
 			"reducerBinding": "rtCompact_reducer",
-			"maxCanonicalOperationBytes": 65536,
+			"maxCanonicalOperationBytes": 131072,
 			"argumentSchema": {
 				"kind": "closed-record",
 				"fields": [

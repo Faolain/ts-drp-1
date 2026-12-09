@@ -20,6 +20,7 @@ import {
 	type RichTextEphemeralChannelLike,
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
+	type RichTextState,
 } from "@ts-drp/blueprints";
 import type { HostMigrationState } from "@ts-drp/example-v3-room";
 import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
@@ -361,15 +362,20 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		surface.renderRemoteCursors(cursorSync.getPeerCursors(viewState));
 	};
 
-	const enqueueAnchoredSteps = (steps: readonly ProseMirrorStepLike[]): void => {
+	const enqueueAnchoredSteps = (
+		steps: readonly ProseMirrorStepLike[],
+		displayedState: RichTextState | null = null
+	): void => {
 		if (steps.length === 0) return;
 		if (!currentSnap.ready) {
 			renderEditorView();
 			return;
 		}
+		const anchorState = displayedState ?? optimisticState;
+		const baseSeq = Math.max(optimisticSeq, deriveNextAuthorSeq(anchorState, currentSnap.localAuthor));
 		let converted: ReturnType<typeof prosemirrorStepsToRichTextOps>;
 		try {
-			converted = prosemirrorStepsToRichTextOps(optimisticState, currentSnap.localAuthor, optimisticSeq, steps);
+			converted = prosemirrorStepsToRichTextOps(anchorState, currentSnap.localAuthor, baseSeq, steps);
 		} catch (error) {
 			syncOptimisticState(currentSnap);
 			renderEditorView();
@@ -380,8 +386,19 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			renderEditorView();
 			return;
 		}
-		optimisticState = converted.nextState;
-		optimisticSeq = converted.nextSeq;
+		if (anchorState === optimisticState) {
+			optimisticState = converted.nextState;
+		} else {
+			let merged = optimisticState;
+			for (const op of converted.ops) {
+				const opToApply = op.sourceEpoch === merged.epoch ? op : rebaseDisplacedRichTextOp(merged, op);
+				if (opToApply !== null) {
+					merged = applyRichTextOperation(merged, opToApply);
+				}
+			}
+			optimisticState = merged;
+		}
+		optimisticSeq = Math.max(converted.nextSeq, deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor));
 		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });
 		renderEditorView();
 	};
@@ -397,8 +414,8 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const surface = createRichTextSurface({
 		editorEl,
 		cursorOverlayEl,
-		onLocalSteps: (steps) => {
-			enqueueAnchoredSteps(steps);
+		onLocalSteps: (steps, anchorState) => {
+			enqueueAnchoredSteps(steps, anchorState);
 		},
 		onSelectionChange: (sel) => {
 			publishSelectionCursor(sel);
