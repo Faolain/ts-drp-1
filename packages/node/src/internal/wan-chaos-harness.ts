@@ -581,17 +581,24 @@ export function createWanChaosByteBus(engine: WanChaosEngine): WanChaosByteBus {
 
 	return Object.freeze({
 		engine,
-		peers: () => [...receivers.keys()],
-		register: (peerId, onDeliver) => {
+		peers: (): readonly string[] => [...receivers.keys()],
+		register: (
+			peerId: string,
+			onDeliver: (from: string, bytes: Uint8Array, meta: WanDeliveryMeta) => void
+		): (() => void) => {
 			receivers.set(peerId, onDeliver);
 			return () => {
 				if (receivers.get(peerId) === onDeliver) receivers.delete(peerId);
 			};
 		},
 		send,
-		broadcast: (from, bytes, recipients) => {
+		broadcast: (
+			from: string,
+			bytes: Uint8Array,
+			recipients?: readonly string[]
+		): readonly WanTransmitResult[] => {
 			const targets = recipients ?? [...receivers.keys()].filter((peerId) => peerId !== from);
-			return targets.map((to) => send(from, to, bytes));
+			return targets.map((to: string) => send(from, to, bytes));
 		},
 	});
 }
