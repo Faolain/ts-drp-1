@@ -443,6 +443,11 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	if (input.storageHost !== undefined) return openHostRoom({ ...input, storageHost: input.storageHost });
 
 	const selected = await withRoomBackendSelectionLock(input.databaseName, async () => {
+		const issuanceName =
+			typeof input.issuanceDatabaseName === "string" &&
+			normalizeOpfsRoomDatabaseName(input.issuanceDatabaseName) !== normalizeOpfsRoomDatabaseName(input.databaseName)
+				? input.issuanceDatabaseName
+				: undefined;
 		const ownIdb = await existingRoomLayout({
 			databaseName: input.databaseName,
 			issuanceDatabaseName: input.issuanceDatabaseName,
@@ -451,11 +456,16 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			input.rebaseSourceStorage?.databaseName === undefined
 				? ("new" as const)
 				: await existingRoomLayout({ databaseName: input.rebaseSourceStorage.databaseName });
+		const issuanceIdb =
+			issuanceName === undefined
+				? ("new" as const)
+				: await existingRoomLayout({ databaseName: issuanceName });
 		const ownOpfs = await opfsRoomDirectoryExists(input.databaseName);
 		const sourceOpfs =
 			input.rebaseSourceStorage?.databaseName === undefined
 				? false
 				: await opfsRoomDirectoryExists(input.rebaseSourceStorage.databaseName);
+		const issuanceOpfs = issuanceName === undefined ? false : await opfsRoomDirectoryExists(issuanceName);
 
 		// Split-brain guard: a single room cannot exist in both IndexedDB and OPFS SQLite simultaneously.
 		if (ownIdb !== "new" && ownOpfs) {
@@ -470,11 +480,19 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				`rebase source ${input.rebaseSourceStorage?.databaseName ?? ""} exists in both IndexedDB and OPFS SQLite storage`
 			);
 		}
-		// Split-brain guard: rebasing between an existing OPFS room and an existing IndexedDB room is incompatible.
-		if ((ownOpfs && sourceIdb !== "new") || (ownIdb !== "new" && sourceOpfs)) {
+		if (issuanceIdb !== "new" && issuanceOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`issuance database ${issuanceName ?? ""} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		// Split-brain guard: rebasing or pairing an OPFS room with an IndexedDB room/issuance store is incompatible.
+		const anyOpfs = ownOpfs || sourceOpfs || issuanceOpfs;
+		const anyIdb = ownIdb !== "new" || sourceIdb !== "new" || issuanceIdb !== "new";
+		if (anyOpfs && anyIdb) {
 			throw new OpfsSqliteError(
 				"OPFS_BACKEND_MISMATCH",
-				"cannot rebase between incompatible IndexedDB and OPFS SQLite storage backends"
+				"cannot combine incompatible IndexedDB and OPFS SQLite room, rebase, or issuance backends"
 			);
 		}
 
@@ -482,9 +500,9 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		if (ownIdb === "six-database") {
 			return { kind: "six-database" as const };
 		}
-		if (ownIdb === "new" && !ownOpfs && sourceIdb === "six-database") {
+		if (ownIdb === "new" && !ownOpfs && (sourceIdb === "six-database" || issuanceIdb === "six-database")) {
 			// Persist the inherited six-database layout marker before releasing the selection lock
-			// so a concurrent open without rebaseSourceStorage cannot create a split-brain OPFS room.
+			// so a concurrent open without rebaseSourceStorage/issuanceDatabaseName cannot create a split-brain OPFS room.
 			if (typeof globalThis.indexedDB !== "undefined") {
 				const markerStore = await createBrowserAheDurableStore({
 					databaseName: `${input.databaseName}${ROOM_AHE_SUFFIX}`,
@@ -496,7 +514,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		if (ownIdb === "room") {
 			return { kind: "idb-room" as const };
 		}
-		if (sourceIdb === "room") {
+		if (sourceIdb === "room" || issuanceIdb === "room") {
 			if (typeof globalThis.indexedDB !== "undefined") {
 				await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
 			}
@@ -505,7 +523,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 
 		const opfsSupported = detectOpfsSahpoolSupport();
 		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
-		if (ownOpfs || sourceOpfs) {
+		if (anyOpfs) {
 			if (!opfsSupported) {
 				throw new OpfsSqliteError(
 					"OPFS_UNSUPPORTED",

@@ -634,6 +634,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					rebaseSourceStorage: { databaseName: "legacy-idb-source" },
 				})
 			).rejects.toMatchObject({ code: "OPFS_BACKEND_MISMATCH" });
+
+			// Codex Pass 7 regression: existing OPFS room paired with existing IDB separate issuanceDatabaseName must fail closed!
+			await expect(
+				createV3RoomSession({
+					application: {} as never,
+					databaseName: "room-alpha",
+					issuanceDatabaseName: "legacy-idb-source",
+					networkNode: {} as never,
+					objectId: "room:rebase",
+					peerId: "peer:rebase",
+				})
+			).rejects.toMatchObject({ code: "OPFS_BACKEND_MISMATCH" });
 		} finally {
 			Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: prevIndexedDB });
 			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
@@ -783,6 +795,67 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					expect(lineage.next).toBe(0);
 				} finally {
 					await issB.close();
+				}
+
+				// Codex Pass 7 regression: truncated chunk rejected fail-closed & conflicting manifest for same (objectId, epoch, anchor) rejected!
+				const altPayload = encodeCanonical({
+					acl,
+					anchor: detHex32("beta-anchor"),
+					application: { ok: false },
+					archiveIndexRoot: detHex32("beta-archive"),
+					blueprintDigest: detHex32("beta-bp"),
+					epoch: 0,
+					kind: "drp-snapshot-payload",
+					objectId: "room:beta",
+					protocolMajor: 3,
+					schemaVersion: 1,
+				});
+				const altTx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(acl))).toString("hex"),
+					anchor: detHex32("beta-anchor"),
+					epoch: 0,
+					exactCanonicalPayloadBytes: altPayload,
+					objectId: "room:beta",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: false }))).toString("hex"),
+				});
+				const altFix = makeQuarantineFixtureFromTransfer("room:beta", 0, detHex32("beta-anchor"), altTx);
+				await expect(qStore.openScope(altFix.declaration)).rejects.toMatchObject({ code: "conflict" });
+
+				const freshAnchor = detHex32("beta-anchor-trunc");
+				const truncPayload = encodeCanonical({
+					acl,
+					anchor: freshAnchor,
+					application: { ok: "trunc" },
+					archiveIndexRoot: detHex32("beta-archive"),
+					blueprintDigest: detHex32("beta-bp"),
+					epoch: 1,
+					kind: "drp-snapshot-payload",
+					objectId: "room:beta",
+					protocolMajor: 3,
+					schemaVersion: 1,
+				});
+				const truncTx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(acl))).toString("hex"),
+					anchor: freshAnchor,
+					epoch: 1,
+					exactCanonicalPayloadBytes: truncPayload,
+					objectId: "room:beta",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: "trunc" }))).toString("hex"),
+				});
+				const truncFix = makeQuarantineFixtureFromTransfer("room:beta", 1, freshAnchor, truncTx);
+				const truncScope = await qStore.openScope(truncFix.declaration);
+				const truncPort = truncScope.verificationQuarantine.open(new AbortController().signal);
+				try {
+					await expect(
+						truncPort.write(truncFix.declaration.chunks[0]!, truncFix.chunks[0]!.subarray(0, 1))
+					).rejects.toMatchObject({ code: "malformed-input" });
+				} finally {
+					await truncPort.discard();
+					await truncScope.release();
 				}
 
 				// Codex Pass 6 regression: snapshot retirement control read uses snapshotRetirementContract.createRead()

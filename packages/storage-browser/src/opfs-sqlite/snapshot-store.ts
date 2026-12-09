@@ -679,7 +679,20 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			boundIncarnation = liveInc;
 		};
 
+		const assertSingleManifestIdentityInTx = (db: SqliteSyncDb): void => {
+			const sameIdentity = db
+				.prepare(`SELECT manifest_digest FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? LIMIT 2`)
+				.all(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor);
+			if (
+				sameIdentity.length > 1 ||
+				(sameIdentity.length === 1 && String(sameIdentity[0]!.manifest_digest) !== scopeKey.manifestDigest)
+			) {
+				throw failure("conflict", "snapshot recovery identity is already bound to a different manifest");
+			}
+		};
+
 		const ensureScopeInTx = (db: SqliteSyncDb): SqlRow => {
+			const now = Date.now();
 			const existing = db
 				.prepare(`SELECT * FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
 				.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
@@ -688,6 +701,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				const ctrl = readSnapshotRetirementControlRecord(db, scopeKey.objectId)?.control ?? null;
 				if (!snapshotRetirementContract.allows(ctrl, scopeKey, String(existing.incarnation))) {
 					throw failure("stale-scope", "snapshot scope is retired");
+				}
+				if (String(existing.retention) === "temporary" && Number(existing.expires_at) <= now) {
+					throw failure("expired", "temporary snapshot quarantine has expired");
 				}
 				if (
 					compareBytes(copyBytes(existing.exact_manifest_bytes), declaration.exactCanonicalManifestBytes) !== 0 ||
@@ -705,8 +721,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			if (!snapshotRetirementContract.allows(ctrl, scopeKey, undefined)) {
 				throw failure("stale-scope", "snapshot scope is retired");
 			}
-			const now = Date.now();
 			sweepExpiredInTx(db, now);
+			assertSingleManifestIdentityInTx(db);
 			assertTemporaryAdmissionInTx(db, declaration.totalBytes);
 			const expiresAt = now + SNAPSHOT_QUARANTINE_RETENTION_MS;
 			const incarnation = randomHex(16);
@@ -733,10 +749,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 
 		const existingRow = session.runReadSync((db) =>
 			db
-				.prepare(`SELECT state, incarnation, exact_manifest_bytes, total_bytes, chunk_count FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+				.prepare(
+					`SELECT state, retention, expires_at, incarnation, exact_manifest_bytes, total_bytes, chunk_count FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+				)
 				.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest)
 		);
-		if (existingRow !== undefined) {
+		const isUnexpiredExisting =
+			existingRow !== undefined &&
+			!(String(existingRow.retention) === "temporary" && Number(existingRow.expires_at) <= Date.now());
+		if (isUnexpiredExisting) {
 			if (
 				compareBytes(copyBytes(existingRow.exact_manifest_bytes), declaration.exactCanonicalManifestBytes) !== 0 ||
 				Number(existingRow.total_bytes) !== declaration.totalBytes ||
@@ -746,16 +767,31 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			}
 			boundIncarnation = String(existingRow.incarnation);
 		} else {
-			// Enforce temporary admission cap up-front (sweeping expired temporary rows if needed).
+			// Sweep expired temporary rows (including an expired scope for this key), check single-manifest identity,
+			// and enforce temporary admission cap up-front.
 			await session.runWrite(["snapshot"], (db) => {
-				sweepExpiredInTx(db, Date.now());
+				const now = Date.now();
+				sweepExpiredInTx(db, now);
 				const recheck = db
-					.prepare(`SELECT state, incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+					.prepare(
+						`SELECT state, retention, expires_at, incarnation, exact_manifest_bytes, total_bytes, chunk_count FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+					)
 					.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 				if (recheck !== undefined) {
+					if (String(recheck.retention) === "temporary" && Number(recheck.expires_at) <= now) {
+						throw failure("expired", "temporary snapshot quarantine has expired");
+					}
+					if (
+						compareBytes(copyBytes(recheck.exact_manifest_bytes), declaration.exactCanonicalManifestBytes) !== 0 ||
+						Number(recheck.total_bytes) !== declaration.totalBytes ||
+						Number(recheck.chunk_count) !== chunkCount
+					) {
+						throw failure("conflict", "snapshot scope declaration conflicts with stored row");
+					}
 					boundIncarnation = String(recheck.incarnation);
 					return;
 				}
+				assertSingleManifestIdentityInTx(db);
 				assertTemporaryAdmissionInTx(db, declaration.totalBytes);
 				if (declaration.totalBytes > 1_048_576) {
 					ensureScopeInTx(db);
@@ -780,6 +816,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throw failure("malformed-input", "snapshot chunk descriptor is foreign to this scope");
 			}
 			const bytes = exactBytes(rawBytes, "snapshot chunk bytes", descriptor.byteLength);
+			if (bytes.byteLength !== descriptor.byteLength) {
+				throw failure("malformed-input", "snapshot chunk byteLength does not match descriptor");
+			}
 			if (batchActive) {
 				stagedChunks.set(descriptor.index, Object.freeze({ descriptor, bytes: new Uint8Array(bytes) }));
 				return;

@@ -803,9 +803,11 @@ function encodeColumnarValue(
 	writer: BinaryWriter,
 	tables: ColumnarInternTables,
 	depth: number,
-	maxBytes: number
+	maxBytes: number,
+	budget: DecodeBudget
 ): void {
-	if (depth > COLUMNAR_SNAPSHOT_V2_MAX_DEPTH) throw new RangeError("application state exceeds maximum depth");
+	if (depth > budget.maxDepth) throw new RangeError("application state exceeds maximum depth");
+	if (++budget.items > budget.maxItems) throw new RangeError("columnar snapshot exceeds maximum item count");
 	if (value === null) {
 		writer.writeU8(TAG_NULL);
 		return;
@@ -849,35 +851,55 @@ function encodeColumnarValue(
 	if (Array.isArray(value)) {
 		const homKeys = isHomogeneousPlainObjectArray(value);
 		if (homKeys !== null) {
+			if (homKeys.length > budget.maxItems - budget.items || value.length > budget.maxItems - budget.items) {
+				throw new RangeError("columnar object array dimensions exceed maximum item count");
+			}
+			budget.items += value.length;
 			writer.writeU8(TAG_COLUMNAR_OBJECT_ARRAY);
 			writer.writeVarUint(value.length);
 			writer.writeVarUint(homKeys.length);
 			for (const k of homKeys) writer.writeVarUint(internKey(tables, k));
 			for (const k of homKeys) {
 				for (let r = 0; r < value.length; r++) {
-					encodeColumnarValue((value[r] as Record<string, unknown>)[k], writer, tables, depth + 2, maxBytes);
+					encodeColumnarValue((value[r] as Record<string, unknown>)[k], writer, tables, depth + 2, maxBytes, budget);
 				}
 			}
 			return;
 		}
+		if (value.length > budget.maxItems - budget.items) {
+			throw new RangeError("array length exceeds maximum item count");
+		}
 		writer.writeU8(TAG_ARRAY);
 		writer.writeVarUint(value.length);
-		for (let i = 0; i < value.length; i++) encodeColumnarValue(value[i], writer, tables, depth + 1, maxBytes);
+		for (let i = 0; i < value.length; i++) encodeColumnarValue(value[i], writer, tables, depth + 1, maxBytes, budget);
 		return;
 	}
 	if (isPlainRecord(value)) {
 		const keys = sortedOwnKeys(value);
+		if (keys.length > budget.maxItems - budget.items) {
+			throw new RangeError("object fieldCount exceeds maximum item count");
+		}
 		writer.writeU8(TAG_OBJECT);
 		writer.writeVarUint(keys.length);
 		for (const k of keys) {
 			writer.writeVarUint(internKey(tables, k));
-			encodeColumnarValue(value[k], writer, tables, depth + 1, maxBytes);
+			encodeColumnarValue(value[k], writer, tables, depth + 1, maxBytes, budget);
 		}
 		return;
 	}
 	// Lossless canonical fallback for Map, Set, BigInt, and numeric typed arrays supported by @ts-drp/canonical.
-	const remainingDepth = Math.max(1, COLUMNAR_SNAPSHOT_V2_MAX_DEPTH - depth + 1);
-	const canonicalFallbackBytes = encodeCanonical(value, { maxBytes, maxDepth: remainingDepth });
+	const remainingItems = Math.max(1, budget.maxItems - budget.items + 1);
+	const remainingDepth = Math.max(1, budget.maxDepth - depth + 1);
+	const canonicalFallbackBytes = encodeCanonical(value, {
+		maxBytes,
+		maxDepth: remainingDepth,
+		maxItems: remainingItems,
+	});
+	const fallbackItems = countCanonicalItems(value, remainingItems);
+	budget.items += fallbackItems - 1;
+	if (budget.items > budget.maxItems) {
+		throw new RangeError("columnar snapshot fallback value exceeds aggregate item budget");
+	}
 	writer.writeU8(TAG_CANONICAL_FALLBACK);
 	writer.writeVarUint(canonicalFallbackBytes.byteLength);
 	writer.writeBytes(canonicalFallbackBytes);
@@ -1356,12 +1378,20 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 	collectTables(input.application, tables, 0);
 
 	writer.writeVarUint(tables.keys.length);
+	if (tables.keys.length > COLUMNAR_SNAPSHOT_V2_MAX_ITEMS) {
+		throw new RangeError(`columnar snapshot key table (${tables.keys.length}) exceeds maxItems (${COLUMNAR_SNAPSHOT_V2_MAX_ITEMS})`);
+	}
 	for (const k of tables.keys) writer.writeString(k);
 
 	writer.writeVarUint(tables.hex32List.length);
 	for (const h of tables.hex32List) writer.writeBytes(h);
 
-	encodeColumnarValue(input.application, writer, tables, 0, maxDecompressedBytes);
+	const encodeBudget: DecodeBudget = {
+		items: 0,
+		maxDepth: COLUMNAR_SNAPSHOT_V2_MAX_DEPTH,
+		maxItems: COLUMNAR_SNAPSHOT_V2_MAX_ITEMS,
+	};
+	encodeColumnarValue(input.application, writer, tables, 0, maxDecompressedBytes, encodeBudget);
 
 	const uncompressed = writer.finish();
 	if (uncompressed.byteLength > maxDecompressedBytes) {
