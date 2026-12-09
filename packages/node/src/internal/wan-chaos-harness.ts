@@ -458,6 +458,7 @@ export function createWanChaosMultiSignerMesh(
 ): WanChaosMultiSignerMesh {
 	const handlers = new Map<string, Set<(message: MultiSignerWireMessage, fromPeerId: string) => void>>();
 	const disconnected = new Set<string>();
+	const peerGeneration = new Map<string, number>();
 	const retransmitTimers = new Set<ReturnType<typeof setTimeout>>();
 	let meshClosed = false;
 
@@ -501,6 +502,8 @@ export function createWanChaosMultiSignerMesh(
 		attempt: number
 	): void => {
 		if (meshClosed || disconnected.has(fromPeerId) || disconnected.has(toPeerId)) return;
+		const fromGen = peerGeneration.get(fromPeerId) ?? 0;
+		const toGen = peerGeneration.get(toPeerId) ?? 0;
 		const byteLength = estimateWireBytes(message);
 		const result = engine.transmit({
 			byteLength,
@@ -508,7 +511,14 @@ export function createWanChaosMultiSignerMesh(
 			payload: message,
 			to: toPeerId,
 			deliver: (deliveredMsg) => {
-				if (meshClosed || disconnected.has(toPeerId)) return;
+				if (
+					meshClosed ||
+					disconnected.has(toPeerId) ||
+					(peerGeneration.get(fromPeerId) ?? 0) !== fromGen ||
+					(peerGeneration.get(toPeerId) ?? 0) !== toGen
+				) {
+					return;
+				}
 				const peerHandlers = handlers.get(toPeerId);
 				if (peerHandlers === undefined) return;
 				for (const handler of [...peerHandlers]) {
@@ -525,7 +535,13 @@ export function createWanChaosMultiSignerMesh(
 		) {
 			const timer = setTimeout(() => {
 				retransmitTimers.delete(timer);
-				if (!meshClosed) sendToPeer(fromPeerId, toPeerId, message, attempt + 1);
+				if (
+					!meshClosed &&
+					(peerGeneration.get(fromPeerId) ?? 0) === fromGen &&
+					(peerGeneration.get(toPeerId) ?? 0) === toGen
+				) {
+					sendToPeer(fromPeerId, toPeerId, message, attempt + 1);
+				}
 			}, Math.max(1, Math.round(options.reliableRetransmitMs * engine.config.timeScale)));
 			retransmitTimers.add(timer);
 		}
@@ -545,6 +561,7 @@ export function createWanChaosMultiSignerMesh(
 		connectedPeers: () => [...handlers.keys()].filter((peerId) => !disconnected.has(peerId)),
 		disconnect: (peerId: string) => {
 			disconnected.add(peerId);
+			peerGeneration.set(peerId, (peerGeneration.get(peerId) ?? 0) + 1);
 		},
 		reconnect: (peerId: string) => {
 			disconnected.delete(peerId);
