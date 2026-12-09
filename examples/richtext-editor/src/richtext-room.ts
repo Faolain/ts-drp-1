@@ -122,6 +122,10 @@ interface RichTextRoomProjection {
 	readonly writerAuthors: readonly string[];
 	readonly blueprintState: BlueprintWireState;
 	readonly richTextState: RichTextState;
+	readonly authenticatedClosedBase?: Readonly<{
+		readonly closedEpoch: number;
+		readonly base: RichTextBaseSnapshot;
+	}>;
 }
 
 export type RichTextLocalEditInput =
@@ -329,7 +333,7 @@ export function createRichTextRoom(
 	let localEditCounter = 0;
 	let sessionNonce = randomHex(8);
 	let lastTombstonesBeforeCompaction: number | null = null;
-	const lastStateByEpoch = new Map<number, RichTextState>();
+	const pendingArchives = new Map<number, RichTextBaseSnapshot>();
 	let closeRequested = false;
 	let opening: Promise<RichTextRoomSnapshot> | undefined;
 	let closing: Promise<void> | undefined;
@@ -356,6 +360,40 @@ export function createRichTextRoom(
 		onError: (error) => console.warn("Rich-text ephemeral manager error", error),
 	});
 
+	const enqueuePendingArchiveBase = (closedEpoch: number, base: RichTextBaseSnapshot): void => {
+		if (closedEpoch < 0) return;
+		const manager = archiveManager;
+		if (manager !== undefined && manager.snapshot().entries.some((entry) => entry.epoch === closedEpoch)) {
+			pendingArchives.delete(closedEpoch);
+			return;
+		}
+		if (!pendingArchives.has(closedEpoch)) {
+			pendingArchives.set(closedEpoch, base);
+		}
+	};
+
+	const flushPendingArchives = async (): Promise<number> => {
+		const manager = archiveManager;
+		if (manager === undefined || pendingArchives.size === 0) return 0;
+		const epochs = [...pendingArchives.keys()].sort((a, b) => a - b);
+		let archived = 0;
+		for (const epoch of epochs) {
+			if (archiveManager !== manager) break;
+			const base = pendingArchives.get(epoch);
+			if (base === undefined) continue;
+			await manager.archiveClosedEpoch({
+				epoch,
+				author: localAuthor,
+				base,
+			});
+			if (archiveManager === manager) {
+				pendingArchives.delete(epoch);
+				archived += 1;
+			}
+		}
+		return archived;
+	};
+
 	const installProjection = (value: RichTextRoomProjection): void => {
 		const prevState = projection.richTextState;
 		if (value.richTextState.epoch > prevState.epoch) {
@@ -365,46 +403,44 @@ export function createRichTextRoom(
 			}
 		}
 		projection = value;
-		if (descriptor.getVisibleText(value.richTextState).length > 0 || value.richTextState.runs.length > 0) {
-			lastStateByEpoch.set(value.richTextState.epoch, value.richTextState);
-			while (lastStateByEpoch.size > 4) {
-				const oldestKey = lastStateByEpoch.keys().next().value;
-				if (oldestKey === undefined) break;
-				lastStateByEpoch.delete(oldestKey);
-			}
-		}
 		acceptedOperationDigest = digest("ts-drp/richtext-accepted/v1", encodeCanonical(value.acceptedDigests));
+		if (value.authenticatedClosedBase !== undefined) {
+			enqueuePendingArchiveBase(value.authenticatedClosedBase.closedEpoch, value.authenticatedClosedBase.base);
+			void flushPendingArchives()
+				.then((count) => {
+					if (count > 0) emit();
+				})
+				.catch((error: unknown) => console.warn("Rich-text epoch archival failed; retained for retry", error));
+		}
 	};
 
 	const archiveClosedEpochIfNeeded = async (closedEpoch: number, sourceState: RichTextState): Promise<void> => {
-		const manager = archiveManager;
-		if (manager === undefined || closedEpoch < 0) return;
+		if (closedEpoch < 0) return;
 		const compacted = descriptor.compactEpoch(sourceState);
-		await manager.archiveClosedEpoch({
-			epoch: closedEpoch,
-			author: localAuthor,
-			base: Object.freeze({
+		enqueuePendingArchiveBase(
+			closedEpoch,
+			Object.freeze({
 				epoch: closedEpoch,
 				text: compacted.base.text,
 				marks: compacted.base.marks,
-			}),
-		});
+			})
+		);
+		await flushPendingArchives();
 	};
 
 	const applyEpochAdvance = (nextEpoch: number): boolean => {
 		if (!Number.isSafeInteger(nextEpoch) || nextEpoch <= currentEpoch) return false;
-		const closedEpoch = currentEpoch;
-		const snapshotForArchive = lastStateByEpoch.get(closedEpoch);
-		lastStateByEpoch.delete(closedEpoch);
 		currentEpoch = nextEpoch;
 		rollovers += 1;
 		if (!ephemeralManager.closed()) {
 			ephemeralManager.onRollover(nextEpoch);
 		}
-		if (snapshotForArchive !== undefined) {
-			void archiveClosedEpochIfNeeded(closedEpoch, snapshotForArchive)
-				.then(() => emit())
-				.catch((error: unknown) => console.warn("Rich-text epoch archival failed", error));
+		if (pendingArchives.size > 0) {
+			void flushPendingArchives()
+				.then((count) => {
+					if (count > 0) emit();
+				})
+				.catch((error: unknown) => console.warn("Rich-text epoch archival retry failed", error));
 		}
 		return true;
 	};
@@ -467,7 +503,7 @@ export function createRichTextRoom(
 	};
 
 	const resetState = (): void => {
-		lastStateByEpoch.clear();
+		pendingArchives.clear();
 		installProjection(emptyProjection(localAuthor, localPeerId));
 		archiveManager = undefined;
 		docId = "";
@@ -976,10 +1012,11 @@ export function createRichTextRoom(
 			manualRolloverInFlight = run;
 			return run;
 		},
-		readArchivedEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
+		async readArchivedEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
 			if (archiveManager === undefined) {
-				return Promise.reject(new TypeError("richtext room is not open"));
+				throw new TypeError("richtext room is not open");
 			}
+			await flushPendingArchives().catch(() => 0);
 			return archiveManager.readEpoch(epoch);
 		},
 		async eraseArchivedEpoch(
@@ -988,6 +1025,7 @@ export function createRichTextRoom(
 			if (archiveManager === undefined) {
 				throw new TypeError("richtext room is not open");
 			}
+			await flushPendingArchives().catch(() => 0);
 			const result = await archiveManager.eraseEpoch(epoch);
 			emit();
 			return result;
@@ -1158,7 +1196,8 @@ function applyOperationsIntoProjection(
 	creatorPeerId: string,
 	initialWire: BlueprintWireState,
 	initialRtState: RichTextState,
-	initialDigests: readonly string[]
+	initialDigests: readonly string[],
+	authenticatedClosedBase?: Readonly<{ readonly closedEpoch: number; readonly base: RichTextBaseSnapshot }>
 ): RichTextRoomProjection {
 	let roster = initialWire.roster;
 	let hosts = initialWire.hosts.length === 0 ? Object.freeze([creatorAuthor]) : initialWire.hosts;
@@ -1269,6 +1308,7 @@ function applyOperationsIntoProjection(
 		writerAuthors: Object.freeze(roster.map(({ author }) => author)),
 		blueprintState,
 		richTextState: rtState,
+		...(authenticatedClosedBase === undefined ? {} : { authenticatedClosedBase }),
 	});
 }
 
@@ -1308,13 +1348,36 @@ function foldRichTextOperations(
 	}
 	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers
 	// (when rtCompact wasn't explicitly issued), while keeping `baseWire` byte-identical to `authenticatedBase`.
+	let authenticatedClosedBase:
+		| Readonly<{ readonly closedEpoch: number; readonly base: RichTextBaseSnapshot }>
+		| undefined;
 	if (authenticatedBase !== undefined) {
 		while (rtState.epoch < targetEpoch) {
 			rtState = descriptor.compactEpoch(rtState);
 		}
+		if (targetEpoch > 0) {
+			const closedEpoch = targetEpoch - 1;
+			const closedBase = rtState.runs.length > 0 ? descriptor.compactEpoch(rtState).base : rtState.base;
+			authenticatedClosedBase = Object.freeze({
+				closedEpoch,
+				base: Object.freeze({
+					epoch: closedEpoch,
+					text: closedBase.text,
+					marks: closedBase.marks,
+				}),
+			});
+		}
 	}
 
-	return applyOperationsIntoProjection(operations, creatorAuthor, creatorPeerId, baseWire, rtState, []);
+	return applyOperationsIntoProjection(
+		operations,
+		creatorAuthor,
+		creatorPeerId,
+		baseWire,
+		rtState,
+		[],
+		authenticatedClosedBase
+	);
 }
 
 function emptyProjection(creatorAuthor: string, creatorPeerId: string): RichTextRoomProjection {
@@ -1386,7 +1449,8 @@ function createRichTextRoomApplication(
 				creatorPeerId,
 				input.projection.blueprintState,
 				input.projection.richTextState,
-				input.projection.acceptedDigests
+				input.projection.acceptedDigests,
+				input.projection.authenticatedClosedBase
 			),
 	});
 }
