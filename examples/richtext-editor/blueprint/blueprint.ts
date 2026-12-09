@@ -78,6 +78,11 @@ function compareText(left: string, right: string): number {
 function validHex64(value: unknown): value is string {
 	return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 }
+function validCrdtAuthor(value: unknown, expectedAuthor?: string): value is string {
+	if (typeof value !== "string") return false;
+	if (!/^[0-9a-f]{64}(\u001fe(0|[1-9][0-9]*))?$/u.test(value)) return false;
+	return expectedAuthor === undefined || value.slice(0, 64) === expectedAuthor;
+}
 function keysSubsetOf(value: unknown, allowed: readonly string[]): value is BlueprintRecord {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
 	const record = value as BlueprintRecord;
@@ -86,12 +91,14 @@ function keysSubsetOf(value: unknown, allowed: readonly string[]): value is Blue
 	}
 	return true;
 }
-function validItemId(value: unknown, allowBase: boolean): boolean {
+function validItemId(value: unknown, allowBase: boolean, expectedAuthor?: string): boolean {
 	return (
 		isCanonicalArray(value) &&
 		value.length === 2 &&
 		typeof value[0] === "string" &&
-		(allowBase ? value[0].length === 0 || validHex64(value[0]) : validHex64(value[0])) &&
+		(allowBase
+			? value[0].length === 0 || validCrdtAuthor(value[0], expectedAuthor)
+			: validCrdtAuthor(value[0], expectedAuthor)) &&
 		isSafeInteger(value[1]) &&
 		value[1] >= 0
 	);
@@ -103,7 +110,7 @@ function validDeleteTarget(value: unknown): boolean {
 	const len = value[2];
 	return (
 		typeof targetAuthor === "string" &&
-		(targetAuthor.length === 0 || validHex64(targetAuthor)) &&
+		(targetAuthor.length === 0 || validCrdtAuthor(targetAuthor)) &&
 		isSafeInteger(startSeq) &&
 		startSeq >= 0 &&
 		isSafeInteger(len) &&
@@ -158,9 +165,7 @@ function validOpId(value: unknown, expectedAuthor?: string): value is OpIdTuple 
 		value.length === 3 &&
 		isSafeInteger(value[0]) &&
 		value[0] >= 0 &&
-		typeof value[1] === "string" &&
-		validHex64(value[1]) &&
-		(expectedAuthor === undefined || value[1] === expectedAuthor) &&
+		validCrdtAuthor(value[1], expectedAuthor) &&
 		isSafeInteger(value[2]) &&
 		value[2] >= 0
 	);
@@ -176,9 +181,8 @@ function compareStoredOps(left: StoredOp, right: StoredOp): number {
 }
 function validInsertPayload(value: unknown, author: string): boolean {
 	if (!exactKeys(value, ["itemId", "originLeft", "originRight", "text"])) return false;
-	if (!validItemId(value.itemId, false)) return false;
+	if (!validItemId(value.itemId, false, author)) return false;
 	const itemId = value.itemId as readonly [string, number];
-	if (itemId[0] !== author) return false;
 	if (typeof value.text !== "string" || value.text.length === 0 || value.text.length > 65536) return false;
 	if (itemId[1] > 9007199254740991 - value.text.length) return false;
 	if (value.originLeft !== null && !validItemId(value.originLeft, true)) return false;
@@ -207,9 +211,8 @@ function validEditOp(value: unknown, author: string): value is EditOp {
 			return false;
 		}
 		if (!isSafeInteger(record.fallbackOffset) || record.fallbackOffset < 0) return false;
-		if (!validItemId(record.itemId, false)) return false;
+		if (!validItemId(record.itemId, false, author)) return false;
 		const itemId = record.itemId as readonly [string, number];
-		if (itemId[0] !== author) return false;
 		if (typeof record.text !== "string" || record.text.length === 0 || record.text.length > 65536) return false;
 		if (itemId[1] > 9007199254740991 - record.text.length) return false;
 		if (record.originLeft !== null && !validItemId(record.originLeft, true)) return false;

@@ -392,7 +392,6 @@ export function createRichTextRoom(
 		const snapshotForArchive = lastArchivedState;
 		currentEpoch = nextEpoch;
 		rollovers += 1;
-		rolloverRebinds += 1;
 		if (!ephemeralManager.closed()) {
 			ephemeralManager.onRollover(nextEpoch);
 		}

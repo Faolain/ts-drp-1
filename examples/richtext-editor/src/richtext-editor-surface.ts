@@ -175,7 +175,32 @@ function normalizeLineEndings(value: string): string {
 	return value.replace(/\r\n?/gu, "\n");
 }
 
+function isEmptyEditorPlaceholder(editorEl: HTMLElement): boolean {
+	let brCount = 0;
+	let hasText = false;
+	const inspect = (node: Node): void => {
+		if (hasText || brCount > 1) return;
+		if (node.nodeType === Node.TEXT_NODE) {
+			if ((node.nodeValue ?? "").length > 0) hasText = true;
+			return;
+		}
+		if (node.nodeType !== Node.ELEMENT_NODE) return;
+		const el = node as HTMLElement;
+		if (el.tagName === "BR") {
+			brCount += 1;
+			return;
+		}
+		for (let i = 0; i < el.childNodes.length; i += 1) {
+			const child = el.childNodes[i];
+			if (child !== undefined) inspect(child);
+		}
+	};
+	inspect(editorEl);
+	return !hasText && brCount === 1;
+}
+
 function readPlainTextFromEditor(editorEl: HTMLElement): string {
+	if (isEmptyEditorPlaceholder(editorEl)) return "";
 	let out = "";
 	const walk = (node: Node, isRoot: boolean): void => {
 		if (node.nodeType === Node.TEXT_NODE) {
@@ -203,6 +228,7 @@ function readPlainTextFromEditor(editorEl: HTMLElement): string {
 
 function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset: number): number | null {
 	if (!editorEl.contains(targetNode)) return null;
+	if (isEmptyEditorPlaceholder(editorEl)) return 0;
 	let count = 0;
 	let found = false;
 	const walk = (node: Node, isRoot: boolean): void => {
