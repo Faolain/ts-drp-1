@@ -1711,6 +1711,26 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
+	const setCachedAheRetirementImage = (
+		objectId: StorageObjectId,
+		entry: Readonly<{
+			revision: number;
+			control: AheRetirementControl | null;
+			head: AheHeadState;
+			imageDigest: string;
+			metadataBytes: number;
+		}>
+	): void => {
+		if (entry.revision !== aheRetirementImageCacheRev) {
+			aheRetirementImageCache.clear();
+			aheRetirementImageCacheRev = entry.revision;
+		}
+		if (aheRetirementImageCache.size >= 64) {
+			aheRetirementImageCache.clear();
+		}
+		aheRetirementImageCache.set(objectId, entry);
+	};
+
 	const acquireRetirementControlWithTx = async (
 		objectId: StorageObjectId,
 		tx?: OpfsRetirementTransaction
@@ -1737,7 +1757,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				const admitted = admitOpfsAheRetirementControl(db, parsed.value, rec.bytes);
 				if (!admitted.ok) throw { __retRefusal: admitted };
 				if (tx === undefined && !session.inTransaction) {
-					aheRetirementImageCache.set(
+					setCachedAheRetirementImage(
 						parsed.value,
 						Object.freeze({
 							revision: session.ownerRevision("ahe"),
@@ -1861,10 +1881,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		});
 		if (!computed.ok) return computed;
 		if (!session.inTransaction && session.ownerRevision("ahe") === currentRev) {
-			if (aheRetirementImageCache.size >= 64) {
-				aheRetirementImageCache.clear();
-			}
-			aheRetirementImageCache.set(objectId, computed.value);
+			setCachedAheRetirementImage(objectId, computed.value);
 		}
 		return {
 			ok: true as const,

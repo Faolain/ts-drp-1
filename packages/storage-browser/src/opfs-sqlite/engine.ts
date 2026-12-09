@@ -384,6 +384,10 @@ export async function openOpfsSqliteDatabase(databaseName: string): Promise<Sqli
 		// (ftruncate + inode/extent metadata fsync on every commit) while preserving 100% synchronous=FULL
 		// crash-atomicity via SyncAccessHandle.flush() without WAL shared memory or COOP/COEP headers.
 		rawDb.exec("PRAGMA journal_mode = PERSIST;");
+		// Bound the persistent rollback journal to 1 MiB so large snapshot reclamation
+		// transactions cannot retain arbitrarily large OPFS quota while normal small
+		// transactions avoid per-commit ftruncate/extent metadata fsyncs.
+		rawDb.exec("PRAGMA journal_size_limit = 1048576;");
 		rawDb.exec("PRAGMA synchronous = FULL;");
 		rawDb.exec("PRAGMA temp_store = MEMORY;");
 		const jmStmt = rawDb.prepare("PRAGMA journal_mode;");

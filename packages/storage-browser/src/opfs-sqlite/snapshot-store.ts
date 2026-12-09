@@ -1880,6 +1880,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				) {
 					throw failure("stale-scope", "snapshot role reconciliation contradicts the native protected frontier");
 				}
+				if (owner.recoveryScopes < 0 || owner.recoveryContentBytes < 0) {
+					throw failure("poisoned", "snapshot role accounting would underflow");
+				}
 				return Object.freeze({
 					retiredScopes: Object.freeze([] as SnapshotQuarantineScopeKey[]),
 					recoveryScopes: owner.recoveryScopes,
