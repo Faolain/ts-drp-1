@@ -1736,7 +1736,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; bypassMemberInstallBatch?: boolean; objectId?: string }>
 	): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
-		const hasUnflushedInDb = session.runReadSync((db): boolean => {
+		const hasUnflushedInDb = await session.runRead((db): boolean => {
 			const t = OPFS_ROOM_TABLES.issuance;
 			const stmt = db.prepare(
 				`SELECT 1 FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
@@ -1748,6 +1748,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return false;
 		});
+		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		if (!hasUnflushedInDb) {
 			if (!session.inTransaction) {
 				pendingPublishedMarks.clear();
@@ -1755,12 +1756,18 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return;
 		}
+		const writeOptions =
+			options?.isolateFromMemberInstallBatch === true
+				? { isolateFromMemberInstallBatch: true }
+				: options?.objectId !== undefined && options?.bypassMemberInstallBatch !== true
+					? { objectId: options.objectId }
+					: { bypassMemberInstallBatch: true };
 		await session.runWrite(
 			["issuance"],
 			(db) => {
 				flushPendingPublishedMarksInTx(db);
 			},
-			options
+			writeOptions
 		);
 	};
 

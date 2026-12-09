@@ -1631,6 +1631,94 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				expect(coord3.hasPendingPublishedMarks()).toBe(false);
 				await hold.release();
 				expect(session.commitMemberInstallBatch(true, tok ?? undefined)).toBe(false);
+
+				// 10. Codex Pass 5: explicit unscoped flushPendingPublishedMarks() checkpoints an open object-scoped batch
+				// without deadlocking AND waits cleanly for an active exclusive retirement transaction (no TRANSACTION_BUSY).
+				const commitA2 = await issuance.transactIssue(scopeA, async (seq) => {
+					const preimage = encodeCanonical({
+						anchor: "b".repeat(64),
+						author: scopeA.author,
+						authorSequence: seq,
+						dependencies: ["b".repeat(64)],
+						epoch: 0,
+						kind: "drp-vertex",
+						logicalTime: seq + 2,
+						objectId: scopeA.objectId,
+						operation: { action: "p5" },
+						protocolMajor: 3,
+					});
+					const digest = hashDomain("ts-drp/vertex/v3", preimage);
+					const signature = new Uint8Array(64).fill(0x33);
+					const envelope = { canonicalPreimageBytes: preimage, digest, signature };
+					return {
+						authorSequence: seq,
+						envelope,
+						issuedRecord: { authorSequence: seq, envelope, scope: scopeA },
+						outboxEntry: { authorSequence: seq, envelope, scope: scopeA },
+					};
+				});
+				const coordFull = registry.resolveCoordinator(issuance, journal3) as {
+					bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
+					flushPendingPublishedMarks(): Promise<void>;
+					hasPendingPublishedMarks(): boolean;
+				};
+				coordFull.bufferOutboxPublishedMark(
+					{ scope: scopeA, authorSequence: commitA2.authorSequence, digest: new Uint8Array(commitA2.envelope.digest) },
+					true
+				);
+				const tok5 = session.armMemberInstallBatch(["snapshot"], scopeA.objectId);
+				await session.runWrite(
+					["snapshot"],
+					(db) => {
+						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
+					},
+					{ objectId: scopeA.objectId }
+				);
+				expect(session.isMemberInstallBatchOpen).toBe(true);
+				await coordFull.flushPendingPublishedMarks();
+				expect(session.isMemberInstallBatchOpen).toBe(false);
+				expect(coordFull.hasPendingPublishedMarks()).toBe(false);
+				session.commitMemberInstallBatch(true, tok5 ?? undefined);
+
+				// Re-buffer a pending mark and verify flushPendingPublishedMarks waits for an active exclusive write tx.
+				const commitA3 = await issuance.transactIssue(scopeA, async (seq) => {
+					const preimage = encodeCanonical({
+						anchor: "b".repeat(64),
+						author: scopeA.author,
+						authorSequence: seq,
+						dependencies: ["b".repeat(64)],
+						epoch: 0,
+						kind: "drp-vertex",
+						logicalTime: seq + 3,
+						objectId: scopeA.objectId,
+						operation: { action: "p5-ext" },
+						protocolMajor: 3,
+					});
+					const digest = hashDomain("ts-drp/vertex/v3", preimage);
+					const signature = new Uint8Array(64).fill(0x44);
+					const envelope = { canonicalPreimageBytes: preimage, digest, signature };
+					return {
+						authorSequence: seq,
+						envelope,
+						issuedRecord: { authorSequence: seq, envelope, scope: scopeA },
+						outboxEntry: { authorSequence: seq, envelope, scope: scopeA },
+					};
+				});
+				coordFull.bufferOutboxPublishedMark(
+					{ scope: scopeA, authorSequence: commitA3.authorSequence, digest: new Uint8Array(commitA3.envelope.digest) },
+					true
+				);
+				const extTx = await session.beginExclusiveWriteTransaction(["snapshot"]);
+				let flushFinished = false;
+				const flushPromise = coordFull.flushPendingPublishedMarks().then(() => {
+					flushFinished = true;
+				});
+				await new Promise((r) => setTimeout(r, 15));
+				expect(flushFinished).toBe(false);
+				extTx.commit();
+				await flushPromise;
+				expect(flushFinished).toBe(true);
+				expect(coordFull.hasPendingPublishedMarks()).toBe(false);
 			} finally {
 				await journal3.close();
 			}
