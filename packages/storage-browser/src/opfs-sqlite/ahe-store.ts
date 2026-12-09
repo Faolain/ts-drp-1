@@ -204,6 +204,19 @@ function isMutation(kind: StorageAdapterCommand["kind"]): boolean {
 	return kind !== "readHead" && kind !== "readGenerationPage" && kind !== "getBlob";
 }
 
+function cloneAheReadValue<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (value instanceof Uint8Array) return new Uint8Array(value) as unknown as T;
+	if (Array.isArray(value)) {
+		return Object.freeze(value.map((item) => cloneAheReadValue(item))) as unknown as T;
+	}
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		out[k] = cloneAheReadValue(v);
+	}
+	return Object.freeze(out) as unknown as T;
+}
+
 // ============================================================================
 // Bounded Read & Retirement Control SQL Helpers
 // ============================================================================
@@ -1353,31 +1366,22 @@ export async function createOpfsBrowserRoomAheDurableStore(
 					readCommandCacheRev = rev;
 				}
 				if (cmd.command.kind === "readHead") {
-					cacheKey = `rh:${cmd.command.objectId}`;
+					cacheKey = JSON.stringify(["rh", cmd.command.objectId]);
 				} else if (cmd.command.kind === "getBlob") {
-					cacheKey = `gb:${cmd.command.digest}`;
+					cacheKey = JSON.stringify(["gb", cmd.command.digest]);
 				} else if (cmd.command.kind === "readGenerationPage") {
-					const cur = cmd.command.cursor;
-					const curKey = cur === undefined ? "" : typeof cur === "string" ? cur : JSON.stringify(cur);
-					cacheKey = `rgp:${cmd.command.objectId}:${curKey}:${cmd.command.limit}`;
+					cacheKey = JSON.stringify(["rgp", cmd.command.objectId, cmd.command.cursor ?? null, cmd.command.limit]);
 				}
 				if (cacheKey !== undefined) {
 					const cached = readCommandCache.get(cacheKey);
 					if (cached !== undefined) {
-						if (cmd.command.kind === "getBlob" && cached.ok && cached.value instanceof Uint8Array) {
-							return { ok: true, value: new Uint8Array(cached.value) };
-						}
-						return cached;
+						return cloneAheReadValue(cached);
 					}
 				}
 			}
 			const res = session.runReadSync(executeInTx);
 			if (canCacheRead && cacheKey !== undefined && res.ok && session.ownerRevision("ahe") === rev && readCommandCache.size < 512) {
-				if (cmd.command.kind === "getBlob" && res.value instanceof Uint8Array) {
-					readCommandCache.set(cacheKey, { ok: true, value: new Uint8Array(res.value) });
-				} else {
-					readCommandCache.set(cacheKey, res);
-				}
+				readCommandCache.set(cacheKey, cloneAheReadValue(res));
 			}
 			return res;
 		} catch (cause) {
@@ -1556,6 +1560,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
+	let aheRetirementImageCacheRev = -1;
 	const aheRetirementImageCache = new Map<
 		string,
 		Readonly<{
@@ -1796,7 +1801,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}>
 	> => {
 		const currentRev = session.ownerRevision("ahe");
-		const cached = aheRetirementImageCache.get(objectId);
+		if (currentRev !== aheRetirementImageCacheRev) {
+			aheRetirementImageCache.clear();
+			aheRetirementImageCacheRev = currentRev;
+		}
+		const cached = !session.inTransaction ? aheRetirementImageCache.get(objectId) : undefined;
 		if (cached !== undefined && cached.revision === currentRev) {
 			return {
 				ok: true as const,
@@ -1825,7 +1834,12 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			};
 		});
 		if (!computed.ok) return computed;
-		aheRetirementImageCache.set(objectId, computed.value);
+		if (!session.inTransaction && session.ownerRevision("ahe") === currentRev) {
+			if (aheRetirementImageCache.size >= 64) {
+				aheRetirementImageCache.clear();
+			}
+			aheRetirementImageCache.set(objectId, computed.value);
+		}
 		return {
 			ok: true as const,
 			value: Object.freeze({
@@ -1851,15 +1865,15 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 		let cacheKey: string | undefined;
 		if (request.kind === "head") {
-			cacheKey = `h:${request.objectId}`;
+			cacheKey = JSON.stringify(["h", request.objectId]);
 		} else if (request.kind === "keys") {
-			cacheKey = `k:${request.objectId}`;
+			cacheKey = JSON.stringify(["k", request.objectId]);
 		} else if (request.kind === "generation") {
-			cacheKey = `g:${request.objectId}:${request.generationId}`;
+			cacheKey = JSON.stringify(["g", request.objectId, request.generationId]);
 		} else if (request.kind === "blob") {
-			cacheKey = `b:${request.digest}`;
+			cacheKey = JSON.stringify(["b", request.digest]);
 		} else if (request.kind === "promotion") {
-			cacheKey = `p:${request.objectId}:${request.generationId}:${request.digest}`;
+			cacheKey = JSON.stringify(["p", request.objectId, request.generationId, request.digest]);
 		}
 		if (cacheKey !== undefined && boundedReadCache.has(cacheKey)) {
 			const cached = boundedReadCache.get(cacheKey);

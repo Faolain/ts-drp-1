@@ -313,6 +313,7 @@ export class OpfsRoomDatabaseSession {
 	#memberInstallBatchArmed = false;
 	#batchTxActive = false;
 	#batchSavepointSeq = 0;
+	#batchIdleWaiters: Set<() => void> = new Set();
 	readonly #batchTouchedOwners = new Set<OpfsRoomOwner>();
 	readonly #revisions: Record<OpfsRoomOwner, number> = {
 		ahe: 0,
@@ -364,6 +365,13 @@ export class OpfsRoomDatabaseSession {
 		return true;
 	}
 
+	#notifyBatchIdle(): void {
+		if (this.#batchIdleWaiters.size === 0) return;
+		const waiters = [...this.#batchIdleWaiters];
+		this.#batchIdleWaiters.clear();
+		for (const wake of waiters) wake();
+	}
+
 	commitMemberInstallBatch(disarm = true): boolean {
 		if (disarm) {
 			this.#memberInstallBatchArmed = false;
@@ -378,6 +386,7 @@ export class OpfsRoomDatabaseSession {
 			if (touched.length > 0) this.bumpOwners(touched);
 			const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
 			for (const cb of callbacks) cb();
+			this.#notifyBatchIdle();
 			return true;
 		} catch (error) {
 			this.#batchTxActive = false;
@@ -390,6 +399,7 @@ export class OpfsRoomDatabaseSession {
 				// Preserve primary commit error.
 			}
 			if (touched.length > 0) this.bumpOwners(touched);
+			this.#notifyBatchIdle();
 			throw error;
 		}
 	}
@@ -413,6 +423,7 @@ export class OpfsRoomDatabaseSession {
 		}
 		// Invalidate any owner caches that may have observed uncommitted state inside the batch.
 		if (touched.length > 0) this.bumpOwners(touched);
+		this.#notifyBatchIdle();
 		return true;
 	}
 
@@ -469,6 +480,7 @@ export class OpfsRoomDatabaseSession {
 		} else {
 			this.#memberInstallBatchArmed = false;
 		}
+		this.#notifyBatchIdle();
 		this.db.close();
 	}
 
@@ -602,12 +614,26 @@ export class OpfsRoomDatabaseSession {
 	async runWrite<T>(
 		owners: readonly OpfsRoomOwner[],
 		fn: (db: SqliteSyncDb) => T,
-		options?: Readonly<{ allowDuringReadHold?: boolean; nonBlocking?: boolean; bypassMemberInstallBatch?: boolean }>
+		options?: Readonly<{
+			allowDuringReadHold?: boolean;
+			nonBlocking?: boolean;
+			bypassMemberInstallBatch?: boolean;
+			isolateFromMemberInstallBatch?: boolean;
+		}>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		const isolated = options?.isolateFromMemberInstallBatch === true;
+		const bypass = isolated || options?.bypassMemberInstallBatch === true;
 		for (;;) {
 			if (this.#externalTxActive) {
 				await this.#externalTxTail;
+				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+				continue;
+			}
+			if (isolated && this.#batchTxActive) {
+				await new Promise<void>((resolve) => {
+					this.#batchIdleWaiters.add(resolve);
+				});
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
@@ -622,7 +648,7 @@ export class OpfsRoomDatabaseSession {
 			// Synchronous re-check passed with zero intervening awaits before opening/joining write tx.
 			break;
 		}
-		if (this.#memberInstallBatchArmed && options?.bypassMemberInstallBatch !== true) {
+		if (this.#memberInstallBatchArmed && !bypass) {
 			if (!this.#batchTxActive) {
 				this.db.exec("BEGIN IMMEDIATE");
 				this.#inTransaction = true;
@@ -630,6 +656,7 @@ export class OpfsRoomDatabaseSession {
 				this.#batchTouchedOwners.clear();
 			}
 			const spName = `opfs_mi_op_${++this.#batchSavepointSeq}`;
+			const callbackMark = this.#pendingCommitCallbacks.length;
 			this.db.exec(`SAVEPOINT ${spName}`);
 			this.#writeDepth++;
 			try {
@@ -639,6 +666,7 @@ export class OpfsRoomDatabaseSession {
 				this.bumpOwners(owners);
 				return result;
 			} catch (error) {
+				this.#pendingCommitCallbacks.length = callbackMark;
 				try {
 					this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
 					this.db.exec(`RELEASE SAVEPOINT ${spName}`);
@@ -649,6 +677,11 @@ export class OpfsRoomDatabaseSession {
 			} finally {
 				this.#writeDepth--;
 			}
+		}
+		// Establish a durable transaction boundary if a non-isolated bypass (e.g., pre-sign admission)
+		// arrives while a batch transaction is already open, preventing TRANSACTION_BUSY.
+		if (this.#batchTxActive) {
+			this.checkpointMemberInstallBatch();
 		}
 		return this.runWriteSync(owners, fn);
 	}
@@ -1159,24 +1192,28 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						) {
 							throw new TypeError("single-commit issuance and journal batches do not correspond");
 						}
-						return session.runWrite(["issuance", "journal"], (db) => {
-							if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
-								const actual = computeRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
-								if (actual !== input.expectedCreatorRoomCurrencyDigest) {
-									throw new Error("CREATOR_ROOM_CURRENCY_STALE");
+						return session.runWrite(
+							["issuance", "journal"],
+							(db) => {
+								if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
+									const actual = computeRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
+									if (actual !== input.expectedCreatorRoomCurrencyDigest) {
+										throw new Error("CREATOR_ROOM_CURRENCY_STALE");
+									}
 								}
-							}
-							const issued = issuance.commitInTx(db, input.issuance);
-							const appended = journal.appendInTx(db, input.journal);
-							return Object.freeze({
-								commits: issued.commits,
-								journalRows: appended.journalRows,
-								...(appended.journalNativeImage === undefined
-									? {}
-									: { journalNativeImage: appended.journalNativeImage }),
-								flushedPublishedMarks: issued.flushedPublishedMarks,
-							});
-						});
+								const issued = issuance.commitInTx(db, input.issuance);
+								const appended = journal.appendInTx(db, input.journal);
+								return Object.freeze({
+									commits: issued.commits,
+									journalRows: appended.journalRows,
+									...(appended.journalNativeImage === undefined
+										? {}
+										: { journalNativeImage: appended.journalNativeImage }),
+									flushedPublishedMarks: issued.flushedPublishedMarks,
+								});
+							},
+							{ isolateFromMemberInstallBatch: true }
+						);
 					},
 					captureCreatorRoomCurrencyDigest: async (objectId: string): Promise<string> => {
 						if (session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");

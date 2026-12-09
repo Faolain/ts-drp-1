@@ -584,7 +584,7 @@ function copyIssuedRow(raw: unknown, cache?: Map<string, ValidatedIssuedRowCache
 		rawDigest instanceof Uint8Array &&
 		rawSignature instanceof Uint8Array
 	) {
-		const key = `${objectId}\0${author}\0${authorSequence}`;
+		const key = JSON.stringify([objectId, author, authorSequence]);
 		const cached = cache.get(key);
 		if (
 			cached !== undefined &&
@@ -618,7 +618,7 @@ function copyIssuedRow(raw: unknown, cache?: Map<string, ValidatedIssuedRowCache
 		if (cache.size >= ISSUED_ROW_CACHE_MAX_ENTRIES) {
 			cache.clear();
 		}
-		cache.set(`${objectId}\0${author}\0${authorSequence}`, {
+		cache.set(JSON.stringify([objectId, author, authorSequence]), {
 			preimage: canonicalPreimageBytes,
 			digest,
 			signature,
@@ -1429,10 +1429,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const readIssuedCache = new Map<string, DurableIssueCommit | null>();
 	let readOutboxPageCacheRev = -1;
 	const readOutboxPageCache = new Map<string, readonly DurableIssuanceOutboxRecord[]>();
+	let settlementPlanCacheRev = -1;
 	const settlementPlanCache = new Map<
 		string,
 		Readonly<{ revision: number; plan: SettlementPlan | null }>
 	>();
+	let recoveryCensusCacheRev = -1;
 	const recoveryCensusCache = new Map<
 		string,
 		Readonly<{
@@ -1446,8 +1448,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	>();
 
 	const getCachedSettlementPlan = (scope: DurableIssueScope): SettlementPlan | null | undefined => {
-		const cached = settlementPlanCache.get(`${scope.objectId}\0${scope.author}`);
-		if (cached !== undefined && cached.revision === session.ownerRevision("issuance")) {
+		const rev = session.ownerRevision("issuance");
+		if (rev !== settlementPlanCacheRev) {
+			settlementPlanCache.clear();
+			settlementPlanCacheRev = rev;
+			return undefined;
+		}
+		const cached = settlementPlanCache.get(JSON.stringify([scope.objectId, scope.author]));
+		if (cached !== undefined && cached.revision === rev) {
 			return cached.plan;
 		}
 		return undefined;
@@ -1459,13 +1467,20 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		canPopulate = false
 	): SettlementPlan | null => {
 		const rev = session.ownerRevision("issuance");
-		const key = `${scope.objectId}\0${scope.author}`;
+		if (rev !== settlementPlanCacheRev) {
+			settlementPlanCache.clear();
+			settlementPlanCacheRev = rev;
+		}
+		const key = JSON.stringify([scope.objectId, scope.author]);
 		const cached = settlementPlanCache.get(key);
 		if (cached !== undefined && cached.revision === rev) {
 			return cached.plan;
 		}
 		const plan = readSettlementPlanInTx(db, scope);
 		if (canPopulate && !session.inTransaction) {
+			if (settlementPlanCache.size >= 256) {
+				settlementPlanCache.clear();
+			}
 			settlementPlanCache.set(key, Object.freeze({ revision: rev, plan }));
 		}
 		return plan;
@@ -1473,8 +1488,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 	const getCachedRecoveryCensus = (objectId: string, allowPendingMarks = false) => {
 		if (!allowPendingMarks && pendingPublishedMarks.size !== 0) return undefined;
+		const rev = session.ownerRevision("issuance");
+		if (rev !== recoveryCensusCacheRev) {
+			recoveryCensusCache.clear();
+			recoveryCensusCacheRev = rev;
+			return undefined;
+		}
 		const cached = recoveryCensusCache.get(objectId);
-		if (cached !== undefined && cached.revision === session.ownerRevision("issuance")) {
+		if (cached !== undefined && cached.revision === rev) {
 			return cached;
 		}
 		return undefined;
@@ -1577,7 +1598,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				closed ||
 				session.closed ||
 				pendingPublishedMarks.size === 0 ||
-				session.hasReadHold("issuance")
+				session.hasReadHold("issuance") ||
+				session.isMemberInstallBatchArmed ||
+				session.isMemberInstallBatchOpen
 			) {
 				if (
 					idlePublishTimerEligible &&
@@ -1590,7 +1613,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				return;
 			}
-			void flushPendingPublishedMarks().catch(() => undefined);
+			void flushPendingPublishedMarks({ isolateFromMemberInstallBatch: true }).catch(() => undefined);
 		}, delayMs);
 	};
 
@@ -1618,7 +1641,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scope = copyDurableIssueScope(input.scope);
 		const digest = copyDurableIssuanceBytes(input.digest);
 		if (digest === undefined) return;
-		const key = `${scope.objectId}\0${scope.author}\0${input.authorSequence}`;
+		const key = JSON.stringify([scope.objectId, scope.author, input.authorSequence]);
 		pendingPublishedMarks.set(
 			key,
 			Object.freeze({
@@ -1691,7 +1714,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		return count;
 	};
 
-	const flushPendingPublishedMarks = async (): Promise<void> => {
+	const flushPendingPublishedMarks = async (
+		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean }>
+	): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		const hasUnflushedInDb = session.runReadSync((db): boolean => {
 			const t = OPFS_ROOM_TABLES.issuance;
@@ -1712,9 +1737,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return;
 		}
-		await session.runWrite(["issuance"], (db) => {
-			flushPendingPublishedMarksInTx(db);
-		});
+		await session.runWrite(
+			["issuance"],
+			(db) => {
+				flushPendingPublishedMarksInTx(db);
+			},
+			options?.isolateFromMemberInstallBatch === true ? { isolateFromMemberInstallBatch: true } : undefined
+		);
 	};
 
 	const commitIssueInTx = (
@@ -1812,7 +1841,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				scope.objectId,
 				scope.author
 			);
-			settlementPlanCache.delete(`${scope.objectId}\0${scope.author}`);
+			settlementPlanCache.delete(JSON.stringify([scope.objectId, scope.author]));
 		}
 
 		bumpRetirementControlRevisionInTx(db, scope.objectId);
@@ -2684,7 +2713,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		const canUseCache = !session.inTransaction;
 		const rev = session.ownerRevision("issuance");
-		const cacheKey = `${scope.objectId}\0${scope.author}\0${authorSequence}`;
+		const cacheKey = JSON.stringify([scope.objectId, scope.author, authorSequence]);
 		if (canUseCache) {
 			if (readIssuedCacheRev !== rev) {
 				readIssuedCache.clear();
@@ -2765,7 +2794,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		const canUseCache = !session.inTransaction && pendingPublishedMarks.size === 0;
 		const rev = session.ownerRevision("issuance");
-		const pageKey = `${scopeFilter?.objectId ?? ""}\0${scopeFilter?.author ?? ""}\0${afterKey === null ? "" : `${afterKey[0]}\0${afterKey[1]}\0${afterKey[2]}`}\0${limit}`;
+		const pageKey = JSON.stringify([
+			scopeFilter === undefined ? null : [scopeFilter.objectId, scopeFilter.author],
+			afterKey,
+			limit,
+		]);
 		if (canUseCache) {
 			if (readOutboxPageCacheRev !== rev) {
 				readOutboxPageCache.clear();
@@ -2847,7 +2880,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				const bufferedMark =
 					pendingPublishedMarks.size > 0
-						? pendingPublishedMarks.get(`${outRow.objectId}\0${outRow.author}\0${outRow.authorSequence}`)
+						? pendingPublishedMarks.get(JSON.stringify([outRow.objectId, outRow.author, outRow.authorSequence]))
 						: undefined;
 				const effectivePublishState =
 					bufferedMark !== undefined && bytesEqual(bufferedMark.digest, outRow.digest)
@@ -3012,6 +3045,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					plans: Object.freeze(rows.plans),
 				});
 				if (!session.inTransaction && pendingPublishedMarks.size === 0) {
+					if (recoveryCensusCacheRev !== currentRev) {
+						recoveryCensusCache.clear();
+						recoveryCensusCacheRev = currentRev;
+					} else if (recoveryCensusCache.size >= 64) {
+						recoveryCensusCache.clear();
+					}
 					recoveryCensusCache.set(
 						input.objectId,
 						Object.freeze({

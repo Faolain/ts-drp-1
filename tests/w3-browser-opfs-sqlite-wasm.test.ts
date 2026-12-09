@@ -1274,4 +1274,187 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		}
 		expect(mock.heldLocks.size).toBe(0);
 	});
+
+	it("enforces Codex batch isolation, savepoint callback rollback, open-batch bypass checkpointing, collision-free cache keys, and detached AHE reads", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-codex-hardening-"));
+		tempDirs.push(dir);
+		const mock = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const dbName = "w4-codex-hardening-room";
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const session = await acquireOpfsRoomSession(dbName);
+		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
+
+		try {
+			// 1. Failed SAVEPOINT inside an open member-install batch MUST discard its onWriteCommit callbacks.
+			let abortedSpCallbackFired = false;
+			let committedSpCallbackFired = false;
+			await session.runMemberInstallBatch(async () => {
+				await session.runWrite(["snapshot"], (db) => {
+					db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
+					session.onWriteCommit(() => {
+						committedSpCallbackFired = true;
+					});
+				});
+				await expect(
+					session.runWrite(["snapshot"], () => {
+						session.onWriteCommit(() => {
+							abortedSpCallbackFired = true;
+						});
+						throw new Error("INNER_SAVEPOINT_BOOM");
+					})
+				).rejects.toThrow("INNER_SAVEPOINT_BOOM");
+			});
+			expect(committedSpCallbackFired).toBe(true);
+			expect(abortedSpCallbackFired).toBe(false);
+
+			// 2. isolateFromMemberInstallBatch writes MUST wait for an open batch and survive batch rollback!
+			const isolatedObjId = "isolated-survives-rollback";
+			let isolatedCompleted = false;
+			let isolatedPromise!: Promise<void>;
+			await expect(
+				session.runMemberInstallBatch(async () => {
+					await session.runWrite(["ahe"], (db) => {
+						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("batch-aborted-obj");
+					});
+					expect(session.isMemberInstallBatchOpen).toBe(true);
+					// Launch an isolated write while the batch transaction is open.
+					isolatedPromise = session.runWrite(
+						["ahe"],
+						(db) => {
+							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(isolatedObjId);
+							isolatedCompleted = true;
+						},
+						{ isolateFromMemberInstallBatch: true }
+					);
+					await new Promise((r) => setTimeout(r, 15));
+					// Must still be waiting for the open batch to finish!
+					expect(isolatedCompleted).toBe(false);
+					throw new Error("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
+				})
+			).rejects.toThrow("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
+			await isolatedPromise;
+			expect(isolatedCompleted).toBe(true);
+			const abortedRow = session.runReadSync((db) =>
+				db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("batch-aborted-obj")
+			);
+			const isolatedRow = session.runReadSync((db) =>
+				db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get(isolatedObjId)
+			);
+			expect(abortedRow).toBeUndefined();
+			expect(isolatedRow?.object_id).toBe(isolatedObjId);
+
+			// 3. bypassMemberInstallBatch arriving when a batch tx is ALREADY open MUST checkpoint cleanly (no TRANSACTION_BUSY).
+			await session.runMemberInstallBatch(async () => {
+				await session.runWrite(["ahe"], (db) => {
+					db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("pre-bypass-obj");
+				});
+				expect(session.isMemberInstallBatchOpen).toBe(true);
+				const commitsBeforeBypass = mock.commitCount;
+				await session.runWrite(
+					["ahe"],
+					(db) => {
+						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("bypass-obj");
+					},
+					{ bypassMemberInstallBatch: true }
+				);
+				// Checkpoint committed the open batch + bypass committed its own durable tx (2 commits, 0 TRANSACTION_BUSY).
+				expect(mock.commitCount).toBe(commitsBeforeBypass + 2);
+				expect(session.isMemberInstallBatchOpen).toBe(false);
+			});
+
+			// 4. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias in issuance read caches!
+			const scopeA = { objectId: "obj:x", author: "y" };
+			const scopeB = { objectId: "obj", author: "x:y" };
+			const buildForScope = (scope: { objectId: string; author: string }, tag: string) => {
+				const preimage = encodeCanonical({
+					anchor: "b".repeat(64),
+					author: scope.author,
+					authorSequence: 0,
+					dependencies: ["b".repeat(64)],
+					epoch: 0,
+					kind: "drp-vertex",
+					logicalTime: 1,
+					objectId: scope.objectId,
+					operation: { action: tag },
+					protocolMajor: 3,
+				});
+				const digest = hashDomain("ts-drp/vertex/v3", preimage);
+				const signature = new Uint8Array(64).fill(tag === "A" ? 0x11 : 0x22);
+				const envelope = { canonicalPreimageBytes: preimage, digest, signature };
+				return {
+					authorSequence: 0,
+					envelope,
+					issuedRecord: { authorSequence: 0, envelope, scope },
+					outboxEntry: { authorSequence: 0, envelope, scope },
+				};
+			};
+			const commitA = await issuance.transactIssue(scopeA, async () => buildForScope(scopeA, "A"));
+			const commitB = await issuance.transactIssue(scopeB, async () => buildForScope(scopeB, "B"));
+			const readA1 = await issuance.readIssued(scopeA, 0);
+			const readB1 = await issuance.readIssued(scopeB, 0);
+			const readA2 = await issuance.readIssued(scopeA, 0);
+			const readB2 = await issuance.readIssued(scopeB, 0);
+			expect(readA1?.envelope.signature[0]).toBe(0x11);
+			expect(readB1?.envelope.signature[0]).toBe(0x22);
+			expect(readA2?.envelope.signature[0]).toBe(0x11);
+			expect(readB2?.envelope.signature[0]).toBe(0x22);
+			expect(Buffer.from(readA2!.envelope.digest).toString("hex")).toBe(
+				Buffer.from(commitA.envelope.digest).toString("hex")
+			);
+			expect(Buffer.from(readB2!.envelope.digest).toString("hex")).toBe(
+				Buffer.from(commitB.envelope.digest).toString("hex")
+			);
+			const outboxAll = await issuance.readOutboxPage({ limit: 10 });
+			const outboxA = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
+			const outboxB = await issuance.readOutboxPage({ scope: scopeB, limit: 10 });
+			const outboxAfterB = await issuance.readOutboxPage({ afterKey: [scopeB.objectId, scopeB.author, 0], limit: 10 });
+			expect(outboxAll).toHaveLength(2);
+			expect(outboxA).toHaveLength(1);
+			expect(outboxB).toHaveLength(1);
+			expect(outboxAfterB).toHaveLength(1);
+			expect(outboxA[0]!.commit.envelope.signature[0]).toBe(0x11);
+			expect(outboxB[0]!.commit.envelope.signature[0]).toBe(0x22);
+			expect(outboxAfterB[0]!.commit.envelope.signature[0]).toBe(0x11);
+
+			// 5. Detached AHE readGenerationPage / readHead cache clones return distinct frozen objects every time.
+			const aheObj = `ahe-detach:${"7".repeat(32)}` as never;
+			const genId = "c".repeat(64) as never;
+			const blob = new Uint8Array([1, 2, 3, 4]);
+			const dRes = digestBlob(blob);
+			expect(dRes.ok).toBe(true);
+			if (dRes.ok) {
+				await ahe.beginGeneration({
+					objectId: aheObj,
+					generationId: genId,
+					baseExpectedHead: { kind: "none", objectId: aheObj },
+					closure: [{ digest: dRes.value, byteLength: blob.byteLength }],
+				});
+				const page1 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
+				const page2 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
+				expect(page1.ok && page2.ok).toBe(true);
+				if (page1.ok && page2.ok) {
+					expect(page1.value).not.toBe(page2.value);
+					expect(page1.value.generations).not.toBe(page2.value.generations);
+					expect(page1.value.generations[0]).not.toBe(page2.value.generations[0]);
+					expect(Object.isFrozen(page2.value.generations)).toBe(true);
+					expect(Object.isFrozen(page2.value.generations[0]!.closure)).toBe(true);
+				}
+				const head1 = await ahe.readHead(aheObj);
+				const head2 = await ahe.readHead(aheObj);
+				expect(head1.ok && head2.ok).toBe(true);
+				if (head1.ok && head2.ok) {
+					expect(head1.value).not.toBe(head2.value);
+					expect(Object.isFrozen(head2.value)).toBe(true);
+				}
+			}
+		} finally {
+			await ahe.close();
+			await issuance.close();
+			session.releaseRef();
+		}
+		expect(mock.heldLocks.size).toBe(0);
+	});
 });

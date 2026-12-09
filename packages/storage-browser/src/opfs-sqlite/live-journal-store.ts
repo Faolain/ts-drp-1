@@ -554,6 +554,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	let closed = false;
 	let poisoned = false;
 
+	let retirementImageCacheRev = -1;
 	const retirementImageCache = new Map<
 		string,
 		Readonly<{
@@ -564,20 +565,20 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		}>
 	>();
 
-	const durableSnapshotCache = new Map<
-		string,
-		Readonly<{
-			revision: number;
-			durable: ReturnType<typeof loadDurableSnapshot>;
-		}>
-	>();
+	let durableSnapshotCacheRev = -1;
+	const durableSnapshotCache = new Map<string, ReturnType<typeof loadDurableSnapshot>>();
 
 	const readCachedJournalImageDigest = (
 		db: SqliteSyncDb,
 		objectId: string
 	): Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> => {
+		const currentRev = session.ownerRevision("journal");
+		if (currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
 		const cached = retirementImageCache.get(objectId);
-		if (cached !== undefined && cached.revision === session.ownerRevision("journal")) {
+		if (cached !== undefined && cached.revision === currentRev) {
 			return { imageDigest: cached.image.imageDigest, controlBytes: cached.controlRec?.bytes ?? null };
 		}
 		const controlRec = readOpfsJournalRetirementControlRecord(db, objectId);
@@ -590,16 +591,24 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		scope: LiveJournalScope,
 		header: SqlRow
 	): ReturnType<typeof loadDurableSnapshot> => {
+		if (session.inTransaction) {
+			return loadDurableSnapshot(db, scope, header);
+		}
 		const rev = session.ownerRevision("journal");
-		const key = `${scope.objectId}\0${scope.epoch}\0${scope.anchorDigest}`;
+		if (rev !== durableSnapshotCacheRev) {
+			durableSnapshotCache.clear();
+			durableSnapshotCacheRev = rev;
+		}
+		const key = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
 		const cached = durableSnapshotCache.get(key);
-		if (cached !== undefined && cached.revision === rev) {
-			return cached.durable;
+		if (cached !== undefined) {
+			return cached;
 		}
 		const durable = loadDurableSnapshot(db, scope, header);
-		if (!session.inTransaction) {
-			durableSnapshotCache.set(key, Object.freeze({ revision: rev, durable }));
+		if (durableSnapshotCache.size >= 16) {
+			durableSnapshotCache.clear();
 		}
+		durableSnapshotCache.set(key, durable);
 		return durable;
 	};
 
@@ -980,7 +989,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const seenDigests = new Set<string>();
 		const seenRefs = new Set<string>();
 		for (const row of input.rows) {
-			const refKey = `${row.author}\0${row.authorSequence}`;
+			const refKey = JSON.stringify([row.author, row.authorSequence]);
 			if (
 				seenDigests.has(row.vertexDigest) ||
 				seenRefs.has(refKey) ||

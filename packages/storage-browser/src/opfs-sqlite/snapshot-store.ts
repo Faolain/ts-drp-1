@@ -1679,6 +1679,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		});
 	};
 
+	let recoveryRoleInventoryCacheRev = -1;
 	const recoveryRoleInventoryCache = new Map<
 		string,
 		Readonly<{
@@ -1697,6 +1698,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		throwIfAborted(opts?.signal);
 		const canUseCache = !session.inTransaction;
 		const rev = session.ownerRevision("snapshot");
+		if (canUseCache && rev !== recoveryRoleInventoryCacheRev) {
+			recoveryRoleInventoryCache.clear();
+			recoveryRoleInventoryCacheRev = rev;
+		}
 		const cached = canUseCache ? recoveryRoleInventoryCache.get(input.objectId) : undefined;
 		if (cached !== undefined && cached.revision === rev) {
 			const custody = Object.freeze({});
@@ -1782,6 +1787,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			const frozenScopes = Object.freeze(scopes);
 			const frozenLegacyScopes = Object.freeze(legacyScopes);
 			if (canUseCache && session.ownerRevision("snapshot") === rev) {
+				if (recoveryRoleInventoryCache.size >= 64) {
+					recoveryRoleInventoryCache.clear();
+				}
 				recoveryRoleInventoryCache.set(
 					input.objectId,
 					Object.freeze({
@@ -2022,6 +2030,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		});
 	};
 
+	let retirementImageCacheRev = -1;
 	const retirementImageCache = new Map<
 		string,
 		Readonly<{ revision: number; observation: SnapshotRetirementImageObservation }>
@@ -2031,8 +2040,13 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		input: Readonly<{ objectId: string }>
 	): Promise<SnapshotRetirementImageObservation> => {
 		assertOpen();
+		const canUseCache = !session.inTransaction;
 		const currentRev = session.ownerRevision("snapshot");
-		const cached = retirementImageCache.get(input.objectId);
+		if (canUseCache && currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
+		const cached = canUseCache ? retirementImageCache.get(input.objectId) : undefined;
 		if (cached !== undefined && cached.revision === currentRev) {
 			return cached.observation;
 		}
@@ -2044,7 +2058,12 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				image,
 			});
 		});
-		retirementImageCache.set(input.objectId, Object.freeze({ revision: currentRev, observation }));
+		if (canUseCache && session.ownerRevision("snapshot") === currentRev) {
+			if (retirementImageCache.size >= 64) {
+				retirementImageCache.clear();
+			}
+			retirementImageCache.set(input.objectId, Object.freeze({ revision: currentRev, observation }));
+		}
 		return observation;
 	};
 
