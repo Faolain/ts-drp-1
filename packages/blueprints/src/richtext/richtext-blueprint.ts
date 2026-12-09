@@ -49,6 +49,7 @@ import {
 	encodeCompactRichTextOp,
 	isCompactRichTextOperation,
 } from "./compact-ops.js";
+import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	applyRichTextOperation,
 	assertValidAuthor,
@@ -64,7 +65,6 @@ import {
 	getRichTextTombstoneCount,
 	getRichTextVisibleLength,
 	getRichTextVisibleText,
-	markProvedRichTextOp,
 	rebaseDisplacedRichTextOp,
 	resolveRichTextMarks,
 } from "./yata-peritext.js";

@@ -28,6 +28,7 @@ import {
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
 } from "./types.js";
+import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	assertValidAuthor,
 	assertValidUnicodeString,
@@ -36,7 +37,6 @@ import {
 	buildRemoveMarkOp,
 	buildReplaceRangeOp,
 	getAlignedInsertContextAtOffset,
-	markProvedRichTextOp,
 	nextSafeRichTextLamport,
 	utf8ByteLength,
 } from "./yata-peritext.js";

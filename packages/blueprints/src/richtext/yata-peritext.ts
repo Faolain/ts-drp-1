@@ -25,6 +25,7 @@ import {
 	type RichTextState,
 	type YataRun,
 } from "./types.js";
+import { isProvedRichTextOp, markProvedRichTextOp } from "./internal-proved-ops.js";
 
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
 const EXPAND_POLICY_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
@@ -71,15 +72,6 @@ interface RichTextRuntimeIndex {
 
 /** Strict single-owner WeakMap: every `RichTextRuntimeIndex` belongs to at most ONE `RichTextState` at a time. */
 const stateIndexCache = new WeakMap<RichTextState, RichTextRuntimeIndex>();
-
-/** Deep-frozen, pre-validated `RichTextEditOperation` objects (eliminates redundant re-validation in `applyRichTextOperation`). */
-const provedRichTextOps = new WeakSet<RichTextEditOperation>();
-
-/** Mark an already-validated, deep-frozen `RichTextEditOperation` as proved for fast-path application. */
-export function markProvedRichTextOp<T extends RichTextEditOperation>(op: T): T {
-	provedRichTextOps.add(op);
-	return op;
-}
 
 /** Align a UTF-16 offset backward onto a valid Unicode codepoint boundary (never inside a surrogate pair). */
 export function alignOffsetToCodePointBoundary(text: string, offset: number): number {
@@ -4003,7 +3995,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 	const op = rawOp.sourceEpoch < state.epoch ? rebaseDisplacedRichTextOp(state, rawOp) : rawOp;
 	if (op === null) return state;
 
-	const opProved = provedRichTextOps.has(op);
+	const opProved = isProvedRichTextOp(op);
 	const nextLamport = Math.max(state.maxLamport, op.opId[0]);
 
 	switch (op.action) {
