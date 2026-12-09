@@ -945,7 +945,10 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 	});
 
 	it("binds OPFS room retirement acquisitions and transitions to the session transaction (Codex Pass 11)", async () => {
-		const mockOpfs = installNodeSqliteOpfsEngine();
+		const dir = mkdtempSync(join(tmpdir(), "w3-retire-tx-"));
+		tempDirs.push(dir);
+		const mockOpfs = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mockOpfs.engine);
 		const databaseName = "w3-retirement-tx-rollback";
 		const objectId = `room-retire:${"a".repeat(32)}` as StorageObjectId;
 		await prepareOpfsBrowserRoomDatabase({ databaseName });
@@ -1116,6 +1119,20 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				});
 			} finally {
 				await journalStore.close();
+			}
+
+			// 4. Codex Pass 14 regression: compareAndMarkOutboxPublished rejects never-issued addresses!
+			const issuanceStore = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName });
+			try {
+				await expect(
+					issuanceStore.compareAndMarkOutboxPublished({
+						scope: { objectId, author: "author:never" },
+						authorSequence: 0,
+						digest: new Uint8Array(32).fill(1),
+					})
+				).rejects.toThrow(/never been issued/i);
+			} finally {
+				await issuanceStore.close();
 			}
 		} finally {
 			await Promise.all([aheStore.close(), voteStore.close()]);

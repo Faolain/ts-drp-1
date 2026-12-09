@@ -63,6 +63,7 @@ import {
 	captureReserveBlockInput,
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
+	createDurableIssuanceRecordPrunedError,
 	createIssuanceRetirementControlRead,
 	decodeIssuanceRetirementControl,
 	type DurableIssuanceAdoptIssuedInput,
@@ -86,6 +87,7 @@ import {
 	type DurableIssuanceSequenceBlockState,
 	type DurableIssuanceSignFromBlockInput,
 	durableIssuanceAddressIsPruned,
+	durableIssuanceLineageConsumed,
 	durableIssuanceLineagesEqual,
 	encodeIssuanceRetirementControl,
 	findCoveringGapRange,
@@ -112,6 +114,7 @@ import {
 	SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES,
 	sequenceBlockCapacityChargeBytes,
+	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "@ts-drp/issuance-store/maintenance";
 import {
@@ -679,21 +682,72 @@ function readRetirementRowsInTx(
 ): IssuanceRetirementRows {
 	const t = OPFS_ROOM_TABLES.issuance;
 	const maxRows = limits?.maxRows;
+	const maxBytes = limits?.maxBytes;
+	if (limits !== undefined) {
+		let preCount = 0;
+		for (const tbl of [t.lineages, t.issuedRecords, t.outbox, t.settlementPlans] as const) {
+			const n = db.prepare(`SELECT count(*) AS n FROM ${tbl} WHERE object_id=?`).get(objectId)?.n;
+			if (typeof n !== "number") throw issuanceRetirementRefusal("issuance recovery census unreadable");
+			preCount += n;
+			if (preCount > limits.maxRows) {
+				throw issuanceRetirementRefusal("issuance recovery census exceeds row entitlement");
+			}
+		}
+		const preIssuedBytes = Number(
+			db
+				.prepare(
+					`SELECT coalesce(sum(length(canonical_preimage)+length(digest)+length(signature)),0) AS n FROM ${t.issuedRecords} WHERE object_id=?`
+				)
+				.get(objectId)?.n ?? 0
+		);
+		const preOutboxBytes = Number(
+			db.prepare(`SELECT coalesce(sum(length(digest)),0) AS n FROM ${t.outbox} WHERE object_id=?`).get(objectId)?.n ?? 0
+		);
+		const prePlanBytes = Number(
+			db
+				.prepare(
+					`SELECT coalesce(sum(length(CAST(entries_json AS BLOB))),0) AS n FROM ${t.settlementPlans} WHERE object_id=?`
+				)
+				.get(objectId)?.n ?? 0
+		);
+		const prePendingBytes = Number(
+			db
+				.prepare(`SELECT coalesce(sum(length(pending_unsigned)),0) AS n FROM ${t.lineages} WHERE object_id=?`)
+				.get(objectId)?.n ?? 0
+		);
+		if (preIssuedBytes + preOutboxBytes + prePlanBytes + prePendingBytes > limits.maxBytes) {
+			throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
+		}
+	}
 	let rowCount = 0;
-	const chargeRow = (): void => {
+	let approxBytes = 0;
+	const chargeRow = (bytes = 0): void => {
 		rowCount++;
+		approxBytes += bytes;
 		if (maxRows !== undefined && rowCount > maxRows) {
 			throw issuanceRetirementRefusal("issuance recovery census exceeds row entitlement");
 		}
+		if (maxBytes !== undefined && approxBytes > maxBytes) {
+			throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
+		}
 	};
-	const lineageRows = db
-		.prepare(
-			`SELECT object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned FROM ${t.lineages} WHERE object_id=? ORDER BY author`
-		)
-		.all(objectId);
+	const remainingLimit = (): number | undefined => (maxRows === undefined ? undefined : Math.max(0, maxRows - rowCount) + 1);
+	const linLim = remainingLimit();
+	const lineageRows =
+		linLim === undefined
+			? db
+					.prepare(
+						`SELECT object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned FROM ${t.lineages} WHERE object_id=? ORDER BY author`
+					)
+					.all(objectId)
+			: db
+					.prepare(
+						`SELECT object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned FROM ${t.lineages} WHERE object_id=? ORDER BY author LIMIT ?`
+					)
+					.all(objectId, linLim);
 	const lineages: IssuanceRetirementRows["lineages"][number][] = [];
 	for (const r of lineageRows) {
-		chargeRow();
+		chargeRow(r.pending_unsigned instanceof Uint8Array ? r.pending_unsigned.byteLength : 0);
 		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
 			throw failure("ISSUANCE_RECOVERY_CORRUPT", "lineage row key malformed");
 		}
@@ -740,40 +794,64 @@ function readRetirementRowsInTx(
 		});
 	}
 
-	const issuedRows = db
-		.prepare(
-			`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? ORDER BY author, author_sequence`
-		)
-		.all(objectId);
+	const issLim = remainingLimit();
+	const issuedRows =
+		issLim === undefined
+			? db
+					.prepare(
+						`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? ORDER BY author, author_sequence`
+					)
+					.all(objectId)
+			: db
+					.prepare(
+						`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? ORDER BY author, author_sequence LIMIT ?`
+					)
+					.all(objectId, issLim);
 	const issued: NativeIssuedRow[] = [];
 	for (const r of issuedRows) {
-		chargeRow();
 		const parsed = copyIssuedRow(r);
 		if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "issued row malformed");
+		chargeRow(parsed.canonicalPreimageBytes.byteLength + parsed.digest.byteLength + parsed.signature.byteLength);
 		issued.push(parsed);
 	}
 
-	const outboxRows = db
-		.prepare(
-			`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? ORDER BY author, author_sequence`
-		)
-		.all(objectId);
+	const outLim = remainingLimit();
+	const outboxRows =
+		outLim === undefined
+			? db
+					.prepare(
+						`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? ORDER BY author, author_sequence`
+					)
+					.all(objectId)
+			: db
+					.prepare(
+						`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? ORDER BY author, author_sequence LIMIT ?`
+					)
+					.all(objectId, outLim);
 	const outbox: NativeOutboxRow[] = [];
 	for (const r of outboxRows) {
-		chargeRow();
 		const parsed = copyOutboxRow(r);
 		if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox row malformed");
+		chargeRow(parsed.digest.byteLength);
 		outbox.push(parsed);
 	}
 
-	const planRows = db
-		.prepare(
-			`SELECT object_id, author, revision, fence_sequence, entries_json FROM ${t.settlementPlans} WHERE object_id=? ORDER BY author`
-		)
-		.all(objectId);
+	const planLim = remainingLimit();
+	const planRows =
+		planLim === undefined
+			? db
+					.prepare(
+						`SELECT object_id, author, revision, fence_sequence, entries_json FROM ${t.settlementPlans} WHERE object_id=? ORDER BY author`
+					)
+					.all(objectId)
+			: db
+					.prepare(
+						`SELECT object_id, author, revision, fence_sequence, entries_json FROM ${t.settlementPlans} WHERE object_id=? ORDER BY author LIMIT ?`
+					)
+					.all(objectId, planLim);
 	const plans: SettlementPlan[] = [];
 	for (const r of planRows) {
-		chargeRow();
+		chargeRow(typeof r.entries_json === "string" ? r.entries_json.length : 0);
 		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
 			throw failure("ISSUANCE_RECOVERY_CORRUPT", "plan row key malformed");
 		}
@@ -1682,10 +1760,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					);
 				}
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
-				activeBlock.cursor = newIssuedThrough;
-				if (activeBlock.cursor >= activeBlock.to) {
-					activeBlocks.delete(activeKey);
-				}
+				session.onWriteCommit(() => {
+					activeBlock.cursor = newIssuedThrough;
+					if (activeBlock.cursor >= activeBlock.to) {
+						activeBlocks.delete(activeKey);
+					}
+				});
 			});
 			return cloneDurableIssueCommit(validated);
 		}
@@ -2072,31 +2152,56 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		await session.runWrite(["issuance"], (db) => {
 			flushPendingPublishedMarksInTx(db);
 			const t = OPFS_ROOM_TABLES.issuance;
-			const row = db
+			const lineage = readNativeLineage(db, scope);
+			const rawIssued = db
+				.prepare(
+					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
+				)
+				.get(scope.objectId, scope.author, input.authorSequence);
+			const rawOutbox = db
 				.prepare(
 					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
 				.get(scope.objectId, scope.author, input.authorSequence);
-			if (row === undefined) return;
-			const parsed = copyOutboxRow(row);
-			if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox row malformed");
-			if (!bytesEqual(parsed.digest, expectedDigest)) return;
-			if (parsed.publishState === "published") return;
+
+			const consumed = durableIssuanceLineageConsumed(lineage, input.authorSequence);
+			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, input.authorSequence);
+			if (rawIssued === undefined && rawOutbox === undefined) {
+				if (!consumed) throw invalid("publication address has never been issued");
+				if (pruned) throw createDurableIssuanceRecordPrunedError(scope, input.authorSequence);
+				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
+			}
+			if (rawIssued === undefined || rawOutbox === undefined || !consumed || pruned) {
+				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
+			}
+			const parsedIssued = copyIssuedRow(rawIssued);
+			const parsedOutbox = copyOutboxRow(rawOutbox);
+			if (
+				parsedIssued === undefined ||
+				parsedOutbox === undefined ||
+				!bytesEqual(parsedIssued.digest, parsedOutbox.digest) ||
+				!durablePreimageMatchesScopeAndSequence(parsedIssued.canonicalPreimageBytes, scope, input.authorSequence)
+			) {
+				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
+			}
+			assertIssuanceRetirementRecordAllowed(
+				db,
+				scope,
+				input.authorSequence,
+				parsedIssued.canonicalPreimageBytes,
+				parsedIssued.digest
+			);
+			if (!bytesEqual(parsedIssued.digest, expectedDigest)) {
+				throw invalid("publication digest does not identify the issued closure");
+			}
 
 			const plan = readSettlementPlanInTx(db, scope);
 			if (plan !== null) {
-				const outboxRows = db
-					.prepare(`SELECT author_sequence, publish_state FROM ${t.outbox} WHERE object_id=? AND author=?`)
-					.all(scope.objectId, scope.author)
-					.map((r) => ({
-						authorSequence: Number(r.author_sequence),
-						publishState:
-							Number(r.author_sequence) === input.authorSequence
-								? ("published" as const)
-								: (String(r.publish_state) as "pending" | "published"),
-					}));
-				assertSettlementExpiryPublicationExclusive(plan, outboxRows);
+				assertSettlementExpiryPublicationExclusive(plan, [
+					{ authorSequence: input.authorSequence, publishState: "published" },
+				]);
 			}
+			if (parsedOutbox.publishState === "published") return;
 
 			const res = db
 				.prepare(
@@ -2120,21 +2225,44 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		return session.runReadSync((db) => {
 			const t = OPFS_ROOM_TABLES.issuance;
-			const row = db
+			const rawIssued = db
 				.prepare(
 					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
 				.get(scope.objectId, scope.author, authorSequence);
-			if (row === undefined) {
-				const lineage = readNativeLineage(db, scope);
-				if (durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence)) {
-					return null;
+			const rawOutbox = db
+				.prepare(
+					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
+				)
+				.get(scope.objectId, scope.author, authorSequence);
+			const lineage = readNativeLineage(db, scope);
+			const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
+			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence);
+			if (rawIssued === undefined && rawOutbox === undefined) {
+				if (consumed && !pruned) {
+					const sb = readSequenceBlockLineageInTx(db, scope);
+					const exempt =
+						sb !== null &&
+						((authorSequence >= sb.issuedThrough && authorSequence < lineage.next) ||
+							findCoveringGapRange(readSequenceBlockGapsInTx(db, scope), authorSequence) !== undefined);
+					if (!exempt) {
+						throw failure("ISSUANCE_RECOVERY_CORRUPT", "consumed issued closure is absent above the pruning watermark");
+					}
 				}
 				return null;
 			}
-			const parsed = copyIssuedRow(row);
-			if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "issued record malformed");
-			return issuedCommitFromRow(parsed);
+			const parsedIssued = rawIssued === undefined ? undefined : copyIssuedRow(rawIssued);
+			const parsedOutbox = rawOutbox === undefined ? undefined : copyOutboxRow(rawOutbox);
+			if (
+				parsedIssued === undefined ||
+				parsedOutbox === undefined ||
+				!bytesEqual(parsedIssued.digest, parsedOutbox.digest) ||
+				!consumed ||
+				pruned
+			) {
+				throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored issued closure is incomplete or malformed");
+			}
+			return issuedCommitFromRow(parsedIssued);
 		});
 	};
 
@@ -2160,10 +2288,34 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		return session.runReadSync((db) => {
 			const t = OPFS_ROOM_TABLES.issuance;
-			const where = scopeFilter !== undefined ? " WHERE o.object_id = ? AND o.author = ?" : "";
-			const params: Array<string | number> =
-				scopeFilter !== undefined ? [scopeFilter.objectId, scopeFilter.author] : [];
-			const sql = `SELECT o.object_id, o.author, o.author_sequence, o.digest AS outbox_digest, o.publish_state, r.canonical_preimage, r.digest, r.signature FROM ${t.outbox} o LEFT JOIN ${t.issuedRecords} r ON o.object_id=r.object_id AND o.author=r.author AND o.author_sequence=r.author_sequence${where} ORDER BY o.object_id, o.author, o.author_sequence`;
+			let where = "";
+			const params: Array<string | number> = [];
+			if (scopeFilter !== undefined) {
+				if (afterKey !== null) {
+					if (
+						scopeFilter.objectId < afterKey[0] ||
+						(scopeFilter.objectId === afterKey[0] && scopeFilter.author < afterKey[1])
+					) {
+						return Object.freeze([]);
+					}
+					if (scopeFilter.objectId === afterKey[0] && scopeFilter.author === afterKey[1]) {
+						where = " WHERE o.object_id = ? AND o.author = ? AND o.author_sequence > ?";
+						params.push(scopeFilter.objectId, scopeFilter.author, afterKey[2]);
+					} else {
+						where = " WHERE o.object_id = ? AND o.author = ?";
+						params.push(scopeFilter.objectId, scopeFilter.author);
+					}
+				} else {
+					where = " WHERE o.object_id = ? AND o.author = ?";
+					params.push(scopeFilter.objectId, scopeFilter.author);
+				}
+			} else if (afterKey !== null) {
+				where =
+					" WHERE (o.object_id > ? OR (o.object_id = ? AND (o.author > ? OR (o.author = ? AND o.author_sequence > ?))))";
+				params.push(afterKey[0], afterKey[0], afterKey[1], afterKey[1], afterKey[2]);
+			}
+			params.push(limit);
+			const sql = `SELECT o.object_id, o.author, o.author_sequence, o.digest AS outbox_digest, o.publish_state, r.canonical_preimage, r.digest, r.signature FROM ${t.outbox} o LEFT JOIN ${t.issuedRecords} r ON o.object_id=r.object_id AND o.author=r.author AND o.author_sequence=r.author_sequence${where} ORDER BY o.object_id, o.author, o.author_sequence LIMIT ?`;
 			const rows = db.prepare(sql).all(...params);
 
 			const records: DurableIssuanceOutboxRecord[] = [];
@@ -2186,12 +2338,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				if (outRow === undefined || issRow === undefined || !bytesEqual(outRow.digest, issRow.digest)) {
 					throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox/issued record pair is inconsistent");
 				}
-				if (afterKey !== null) {
-					const cmp = compareDurableIssuanceCompoundKeys(
-						[outRow.objectId, outRow.author, outRow.authorSequence],
-						afterKey
-					);
-					if (cmp <= 0) continue;
+				if (
+					afterKey !== null &&
+					compareDurableIssuanceCompoundKeys([outRow.objectId, outRow.author, outRow.authorSequence], afterKey) <= 0
+				) {
+					continue;
 				}
 				records.push(
 					Object.freeze({
@@ -2199,7 +2350,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						publishState: outRow.publishState,
 					})
 				);
-				if (records.length >= limit) break;
 			}
 			return Object.freeze(records);
 		});
@@ -2231,8 +2381,26 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				if (existing === null || existing.revision !== input.expectedRevision) {
 					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan expected revision mismatch");
 				}
-				assertSettlementPlanProgressTransition(existing, input.plan);
 			}
+			assertSettlementPlanProgressTransition(existing ?? null, input.plan, input.declineHandBack);
+
+			const expiryOutboxStates: Array<{ authorSequence: number; publishState: "pending" | "published" }> = [];
+			const outboxStateStmt = db.prepare(
+				`SELECT publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
+			);
+			for (const entry of input.plan.entries) {
+				if (entry.sourceObjectId !== undefined || !settlementEntryIsAuthenticatedExpiry(entry)) continue;
+				const row = outboxStateStmt.get(input.scope.objectId, input.scope.author, entry.sourceSequence);
+				if (row === undefined) continue;
+				if (row.publish_state !== "pending" && row.publish_state !== "published") {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored outbox publication state is malformed");
+				}
+				expiryOutboxStates.push({
+					authorSequence: entry.sourceSequence,
+					publishState: row.publish_state,
+				});
+			}
+			assertSettlementExpiryPublicationExclusive(input.plan, expiryOutboxStates);
 
 			const rec = readRetirementControlRecordInTx(db, input.scope.objectId);
 			if (rec !== null) {
