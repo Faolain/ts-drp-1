@@ -1228,6 +1228,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				...(parsedIntent === undefined ? {} : { classificationIntent: parsedIntent }),
 			});
 			const custody = Object.freeze({});
+			capturedInventories.set(
+				custody,
+				Object.freeze({
+					objectId: input.objectId,
+					owner: ownerStatus,
+					scopes: Object.freeze(scopes),
+					legacyScopes: Object.freeze(legacyScopes),
+				})
+			);
 			return Object.freeze({
 				custody,
 				owner: ownerStatus,
@@ -1236,6 +1245,16 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			});
 		});
 	};
+
+	const capturedInventories = new WeakMap<
+		object,
+		Readonly<{
+			objectId: string;
+			owner: SnapshotRecoveryOwnerStatus;
+			scopes: SnapshotRecoveryRoleInventory["scopes"];
+			legacyScopes: NonNullable<SnapshotRecoveryRoleInventory["legacyScopes"]>;
+		}>
+	>();
 
 	const reconcileRecoveryRoles = async (
 		input: Readonly<{
@@ -1247,37 +1266,106 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 	): Promise<SnapshotRecoveryRoleReceipt> => {
 		assertOpen();
 		throwIfAborted(opts?.signal);
-		const protectedSet = new Set(input.protectedScopes.map(scopeKeyStr));
+		const custody = snapshotQuarantineContract.captureRecoveryRoleCustody(input);
+		const inventory = capturedInventories.get(custody);
+		if (inventory === undefined) {
+			throw failure("invalid-carrier", "snapshot role inventory is foreign, copied or consumed");
+		}
+		const captured = snapshotQuarantineContract.captureRecoveryRoleProtection(input);
+		capturedInventories.delete(custody);
+		const decision =
+			captured.retirementDecision === undefined
+				? undefined
+				: snapshotQuarantineContract.consumeRecoveryRoleRetirementDecision(
+						captured.retirementDecision,
+						storeObj,
+						captured.custody,
+						captured.protectedScopes
+					);
+		const protectedSet = new Set(captured.protectedScopes.map(scopeKeyStr));
+		if (
+			decision?.classification === undefined &&
+			captured.protectedScopes.some(
+				(scope) =>
+					scope.objectId !== inventory.objectId ||
+					!inventory.scopes.some((row) => scopeKeyStr(row.scope) === scopeKeyStr(scope))
+			)
+		) {
+			throw failure("incomplete", "snapshot protected role is absent from the captured census");
+		}
+		const retiring =
+			decision?.classification === undefined
+				? inventory.scopes.filter((row) => !protectedSet.has(scopeKeyStr(row.scope)))
+				: [];
+		const expectedScopeSig = inventory.scopes
+			.map((row) => `${scopeKeyStr(row.scope)}:${row.incarnation}:${row.contentBytes}`)
+			.sort();
 		const t = OPFS_ROOM_TABLES.snapshot;
 		return session.runWrite(["snapshot"], (db) => {
-			const rows = db
+			// Revalidate live inventory against the captured inventory inside the write transaction.
+			const owner = readSnapshotOwnerRow(db);
+			if (
+				owner.recoveryScopes !== inventory.owner.recoveryScopes ||
+				owner.recoveryContentBytes !== inventory.owner.recoveryContentBytes ||
+				owner.legacyUnclassifiedScopes !== inventory.owner.legacyUnclassifiedScopes ||
+				owner.legacyUnclassifiedContentBytes !== inventory.owner.legacyUnclassifiedContentBytes
+			) {
+				throw failure("stale-scope", "snapshot recovery owner state changed after inventory capture");
+			}
+			const liveRows = db
 				.prepare(
-					`SELECT object_id, epoch, anchor, manifest_digest, exact_manifest_bytes, total_bytes, retention FROM ${t.scopes}`
+					`SELECT object_id, epoch, anchor, manifest_digest, exact_manifest_bytes, total_bytes, retention, incarnation, descriptors, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND retention='recovery' ORDER BY epoch, anchor, manifest_digest`
 				)
-				.all();
+				.all(inventory.objectId);
+			const liveSig: string[] = [];
+			for (const r of liveRows) {
+				const sk = scopeFromRow(r);
+				const inc = String(r.incarnation);
+				const manifest = copyBytes(r.exact_manifest_bytes);
+				const certBytes =
+					r.received_certificate_bytes instanceof Uint8Array ? r.received_certificate_bytes.byteLength : 0;
+				const parsedCarrier = typeof r.descriptors === "string" ? (JSON.parse(r.descriptors) as unknown) : null;
+				const carrier = snapshotQuarantineContract.captureRecoveryDescriptorCarrier(parsedCarrier, sk, inc);
+				const contentBytes = snapshotQuarantineContract.addRecoveryContentBytes(
+					snapshotQuarantineContract.recoveryContentBytes(Number(r.total_bytes), manifest.byteLength, certBytes),
+					carrier.extraContentBytes
+				);
+				liveSig.push(`${scopeKeyStr(sk)}:${inc}:${contentBytes}`);
+			}
+			liveSig.sort();
+			if (
+				liveSig.length !== expectedScopeSig.length ||
+				liveSig.some((value, index) => value !== expectedScopeSig[index])
+			) {
+				throw failure("stale-scope", "snapshot recovery scopes changed after inventory capture");
+			}
+
 			const retiredScopes: SnapshotQuarantineScopeKey[] = [];
 			let deletedScopes = 0;
 			let deletedBytes = 0;
-			for (const r of rows) {
-				const sk = scopeFromRow(r);
-				if (protectedSet.has(scopeKeyStr(sk)) || (protectedReadScopes.get(scopeKeyStr(sk)) ?? 0) > 0) continue;
-				if (String(r.retention) !== "recovery") continue;
-				const manifest = copyBytes(r.exact_manifest_bytes);
-				const contentBytes = snapshotQuarantineContract.recoveryContentBytes(
-					Number(r.total_bytes),
-					manifest.byteLength
-				);
-				db.prepare(`DELETE FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`).run(
-					sk.objectId,
-					sk.epoch,
-					sk.anchor,
-					sk.manifestDigest
-				);
-				retiredScopes.push(sk);
+			for (const target of retiring) {
+				const key = scopeKeyStr(target.scope);
+				if ((protectedReadScopes.get(key) ?? 0) > 0) {
+					throw failure("stale-scope", "snapshot recovery scope is protected by an active read");
+				}
+				const res = db
+					.prepare(
+						`DELETE FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
+					)
+					.run(
+						target.scope.objectId,
+						target.scope.epoch,
+						target.scope.anchor,
+						target.scope.manifestDigest,
+						target.incarnation
+					);
+				if (res.changes !== 1) {
+					throw failure("stale-scope", "snapshot recovery scope disappeared before deletion");
+				}
+				retiredScopes.push(target.scope);
 				deletedScopes++;
-				deletedBytes += contentBytes;
+				deletedBytes += target.contentBytes;
 			}
-			const owner = readSnapshotOwnerRow(db);
 			const nextScopes = Math.max(0, owner.recoveryScopes - deletedScopes);
 			const nextBytes = Math.max(0, owner.recoveryContentBytes - deletedBytes);
 			db.prepare(`UPDATE ${t.owner} SET recovery_scopes=?, recovery_content_bytes=? WHERE id=1`).run(

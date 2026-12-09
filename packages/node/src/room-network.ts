@@ -378,7 +378,9 @@ interface RoomRegistration {
 	advertisedAuthor: string | undefined;
 	readonly sequenceBlocksSupportedAuthors: Set<string>;
 	readonly capabilityAdvertisedPeers: Set<string>;
+	readonly capabilityAdvertInflightPeers: Set<string>;
 	readonly svV2AdvertisedPeers: Set<string>;
+	readonly svV2AdvertInflightPeers: Set<string>;
 	/** Phase 7a: optional bounded archive manifest/segment responder backed by local archive custody. */
 	archiveHandler: ArchiveSegmentWireHandler | undefined;
 	readonly archiveControllers: Set<AbortController>;
@@ -480,7 +482,9 @@ export class NodeRoomNetworkAdapter {
 					for (const registration of this.#byObjectId.values()) {
 						registration.svV2Peers.delete(peerId);
 						registration.capabilityAdvertisedPeers.delete(peerId);
+						registration.capabilityAdvertInflightPeers.delete(peerId);
 						registration.svV2AdvertisedPeers.delete(peerId);
+						registration.svV2AdvertInflightPeers.delete(peerId);
 						registration.svLastProgressKey.delete(peerId);
 						registration.svPendingRequests.delete(peerId);
 						registration.svDeltaOverflowRetries.delete(peerId);
@@ -652,7 +656,9 @@ export class NodeRoomNetworkAdapter {
 		registration.svSync = undefined;
 		registration.svV2Peers.clear();
 		registration.capabilityAdvertisedPeers.clear();
+		registration.capabilityAdvertInflightPeers.clear();
 		registration.svV2AdvertisedPeers.clear();
+		registration.svV2AdvertInflightPeers.clear();
 		registration.svLastProgressKey.clear();
 		registration.svInflightPeers.clear();
 		registration.svPendingRequests.clear();
@@ -793,7 +799,9 @@ export class NodeRoomNetworkAdapter {
 			advertisedAuthor: undefined,
 			sequenceBlocksSupportedAuthors: new Set(),
 			capabilityAdvertisedPeers: new Set(),
+			capabilityAdvertInflightPeers: new Set(),
 			svV2AdvertisedPeers: new Set(),
+			svV2AdvertInflightPeers: new Set(),
 			archiveHandler: undefined,
 			archiveControllers: new Set(),
 			archiveJobs: new Set(),
@@ -1013,11 +1021,31 @@ export class NodeRoomNetworkAdapter {
 				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
 		for (const peer of peers) {
 			if (peer === this.#networkNode.peerId) continue;
-			if (this.#summaryPeersScoped && !force && registration.capabilityAdvertisedPeers.has(peer)) continue;
-			if (this.#summaryPeersScoped && registration.capabilityAdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
-				registration.capabilityAdvertisedPeers.add(peer);
+			if (
+				this.#summaryPeersScoped &&
+				!force &&
+				(registration.capabilityAdvertisedPeers.has(peer) || registration.capabilityAdvertInflightPeers.has(peer))
+			) {
+				continue;
 			}
-			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+			if (this.#summaryPeersScoped) {
+				registration.capabilityAdvertInflightPeers.add(peer);
+			}
+			void this.#networkNode
+				.sendMessage(peer, message)
+				.then(() => {
+					if (
+						this.#summaryPeersScoped &&
+						!registration.closed &&
+						registration.capabilityAdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+					) {
+						registration.capabilityAdvertisedPeers.add(peer);
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					registration.capabilityAdvertInflightPeers.delete(peer);
+				});
 		}
 	}
 
@@ -2096,11 +2124,24 @@ export class NodeRoomNetworkAdapter {
 				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
 		for (const peer of peers) {
 			if (peer === this.#networkNode.peerId) continue;
-			if (!force && registration.svV2AdvertisedPeers.has(peer)) continue;
-			if (registration.svV2AdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
-				registration.svV2AdvertisedPeers.add(peer);
+			if (!force && (registration.svV2AdvertisedPeers.has(peer) || registration.svV2AdvertInflightPeers.has(peer))) {
+				continue;
 			}
-			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+			registration.svV2AdvertInflightPeers.add(peer);
+			void this.#networkNode
+				.sendMessage(peer, message)
+				.then(() => {
+					if (
+						!registration.closed &&
+						registration.svV2AdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+					) {
+						registration.svV2AdvertisedPeers.add(peer);
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					registration.svV2AdvertInflightPeers.delete(peer);
+				});
 		}
 	}
 

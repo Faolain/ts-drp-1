@@ -132,7 +132,7 @@ import {
 	retentionValueDigest,
 } from "../internal/room-retention.js";
 
-import type { SqliteSyncDb } from "./engine.js";
+import { randomHex, type SqliteSyncDb } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
@@ -613,8 +613,20 @@ function assertIssuanceRetirementRecordAllowed(
 	}
 }
 
-function readRetirementRowsInTx(db: SqliteSyncDb, objectId: string): IssuanceRetirementRows {
+function readRetirementRowsInTx(
+	db: SqliteSyncDb,
+	objectId: string,
+	limits?: Readonly<{ readonly maxRows: number; readonly maxBytes: number }>
+): IssuanceRetirementRows {
 	const t = OPFS_ROOM_TABLES.issuance;
+	const maxRows = limits?.maxRows;
+	let rowCount = 0;
+	const chargeRow = (): void => {
+		rowCount++;
+		if (maxRows !== undefined && rowCount > maxRows) {
+			throw issuanceRetirementRefusal("issuance recovery census exceeds row entitlement");
+		}
+	};
 	const lineageRows = db
 		.prepare(
 			`SELECT object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned FROM ${t.lineages} WHERE object_id=? ORDER BY author`
@@ -622,6 +634,7 @@ function readRetirementRowsInTx(db: SqliteSyncDb, objectId: string): IssuanceRet
 		.all(objectId);
 	const lineages: IssuanceRetirementRows["lineages"][number][] = [];
 	for (const r of lineageRows) {
+		chargeRow();
 		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
 			throw failure("ISSUANCE_RECOVERY_CORRUPT", "lineage row key malformed");
 		}
@@ -675,6 +688,7 @@ function readRetirementRowsInTx(db: SqliteSyncDb, objectId: string): IssuanceRet
 		.all(objectId);
 	const issued: NativeIssuedRow[] = [];
 	for (const r of issuedRows) {
+		chargeRow();
 		const parsed = copyIssuedRow(r);
 		if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "issued row malformed");
 		issued.push(parsed);
@@ -687,6 +701,7 @@ function readRetirementRowsInTx(db: SqliteSyncDb, objectId: string): IssuanceRet
 		.all(objectId);
 	const outbox: NativeOutboxRow[] = [];
 	for (const r of outboxRows) {
+		chargeRow();
 		const parsed = copyOutboxRow(r);
 		if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox row malformed");
 		outbox.push(parsed);
@@ -699,6 +714,7 @@ function readRetirementRowsInTx(db: SqliteSyncDb, objectId: string): IssuanceRet
 		.all(objectId);
 	const plans: SettlementPlan[] = [];
 	for (const r of planRows) {
+		chargeRow();
 		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
 			throw failure("ISSUANCE_RECOVERY_CORRUPT", "plan row key malformed");
 		}
@@ -1152,10 +1168,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const t = OPFS_ROOM_TABLES.issuance;
 		let count = 0;
 		const touchedObjects = new Set<string>();
+		const snapshot = [...pendingPublishedMarks.entries()];
 		const stmt = db.prepare(
 			`UPDATE ${t.outbox} SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
 		);
-		for (const mark of pendingPublishedMarks.values()) {
+		for (const [, mark] of snapshot) {
 			const res = stmt.run(mark.objectId, mark.author, mark.authorSequence, mark.digest);
 			if (res.changes > 0) {
 				count += res.changes;
@@ -1163,7 +1180,15 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 		}
 		for (const objectId of touchedObjects) bumpRetirementControlRevisionInTx(db, objectId);
-		pendingPublishedMarks.clear();
+		// Remove flushed marks ONLY after the enclosing SQLite transaction commits, so a rollback
+		// never drops successfully published marks from the in-memory retry buffer.
+		session.onWriteCommit(() => {
+			for (const [key, mark] of snapshot) {
+				if (pendingPublishedMarks.get(key) === mark) {
+					pendingPublishedMarks.delete(key);
+				}
+			}
+		});
 		return count;
 	};
 
@@ -1185,6 +1210,20 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
 		if (commit.authorSequence !== lineage.next) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", `expected sequence ${lineage.next}, got ${commit.authorSequence}`);
+		}
+		if (
+			lineage.pendingUnsigned !== undefined &&
+			(lineage.pendingUnsigned.authorSequence !== commit.authorSequence ||
+				!issuanceRetirementBytesEqual(
+					lineage.pendingUnsigned.canonicalPreimageBytes,
+					commit.envelope.canonicalPreimageBytes
+				) ||
+				!issuanceRetirementBytesEqual(lineage.pendingUnsigned.digest, commit.envelope.digest))
+		) {
+			throw failure(
+				"ISSUANCE_COMMIT_INVALID",
+				"pending unsigned intent exists for this ordinal with different bytes"
+			);
 		}
 		assertIssuanceRetirementRecordAllowed(
 			db,
@@ -1255,7 +1294,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 	const createSingleNativeSignAdmission = (
 		scope: DurableIssueScope,
-		expectedSequence: number
+		expectedSequence: number,
+		persistPendingUnsigned = false
 	): Readonly<{
 		admission: DurableUnsignedVertexSignAdmission;
 		getAdmitted: () => Readonly<{ bytes: Uint8Array; digest: Uint8Array }> | undefined;
@@ -1278,7 +1318,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				throw invalid("native sign sequence does not match reserved authorSequence");
 			}
 			const capturedContext = captureIssuanceNativeSignContext(context);
-			session.runReadSync((db) => {
+			const validateAndOptionallyPersist = (db: SqliteSyncDb): void => {
 				assertIssuanceRetirementRecordAllowed(db, scope, expectedSequence, captured.bytes, captured.digest);
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
 					const rows = readRetirementRowsInTx(db, scope.objectId);
@@ -1293,9 +1333,72 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					}
 				}
-			});
+				if (persistPendingUnsigned) {
+					const t = OPFS_ROOM_TABLES.issuance;
+					const liveLineage = readNativeLineage(db, scope);
+					if (liveLineage.exhausted || liveLineage.next !== expectedSequence) {
+						throw failure("ISSUANCE_RETRY_REQUIRED", "issuance lineage moved before entering sign");
+					}
+					if (liveLineage.pendingUnsigned !== undefined) {
+						const sameIntent =
+							liveLineage.pendingUnsigned.authorSequence === expectedSequence &&
+							issuanceRetirementBytesEqual(liveLineage.pendingUnsigned.canonicalPreimageBytes, captured.bytes) &&
+							issuanceRetirementBytesEqual(liveLineage.pendingUnsigned.digest, captured.digest);
+						if (!sameIntent) {
+							throw failure(
+								"ISSUANCE_COMMIT_INVALID",
+								"persisted pending unsigned intent differs from candidate bytes"
+							);
+						}
+						if (liveLineage.pendingUnsigned.phase !== "entered") {
+							const enteredBytes = encodeCanonical({
+								kind: "v3-issuance-pending-unsigned-1",
+								incarnation: liveLineage.pendingUnsigned.incarnation,
+								authorSequence: expectedSequence,
+								canonicalPreimageBytes: captured.bytes,
+								digest: captured.digest,
+								phase: "entered",
+							});
+							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
+								enteredBytes,
+								scope.objectId,
+								scope.author
+							);
+							bumpRetirementControlRevisionInTx(db, scope.objectId);
+						}
+					} else {
+						const enteredBytes = encodeCanonical({
+							kind: "v3-issuance-pending-unsigned-1",
+							incarnation: randomHex(32),
+							authorSequence: expectedSequence,
+							canonicalPreimageBytes: captured.bytes,
+							digest: captured.digest,
+							phase: "entered",
+						});
+						if (liveLineage.present) {
+							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
+								enteredBytes,
+								scope.objectId,
+								scope.author
+							);
+						} else {
+							db.prepare(
+								`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, NULL, ?)`
+							).run(scope.objectId, scope.author, expectedSequence, enteredBytes);
+						}
+						bumpRetirementControlRevisionInTx(db, scope.objectId);
+					}
+				}
+			};
 			admitted = Object.freeze({ bytes: captured.bytes, digest: captured.digest });
-			signing = Promise.resolve()
+			const prepareStep = persistPendingUnsigned
+				? // Persist durable entered-intent BEFORE invoking the signer so worker death after
+					// signing and before commit can never reuse this ordinal for different bytes.
+					session.runWrite(["issuance"], validateAndOptionallyPersist)
+				: Promise.resolve().then(() => {
+						session.runReadSync(validateAndOptionallyPersist);
+					});
+			signing = prepareStep
 				.then(() => {
 					assertOpen();
 					return sign();
@@ -1440,7 +1543,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 
 		const seq = lineage.next;
-		const nativeGate = createSingleNativeSignAdmission(scope, seq);
+		const nativeGate = createSingleNativeSignAdmission(scope, seq, true);
 		let signed: DurableIssueCommit;
 		try {
 			signed = await buildAndSign(seq, nativeGate.admission);
@@ -1902,9 +2005,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const input = captureDurableIssuanceRecoveryCensusInput(rawInput);
 		const currentRev = session.ownerRevision("issuance");
 		const observation = session.runReadSync((db) => {
-			const rows = readRetirementRowsInTx(db, input.objectId);
+			const rows = readRetirementRowsInTx(db, input.objectId, input.limits);
 			const controlRec = readRetirementControlRecordInTx(db, input.objectId);
 			const image = issuanceRetirementImage(rows, input.objectId);
+			if (image.logicalBytes > input.limits.maxBytes) {
+				throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
+			}
 			return Object.freeze({
 				rows,
 				image,
@@ -2134,8 +2240,15 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			const chargeBytes = sequenceBlockCapacityChargeBytes(blockSize, maxRowBytes, true);
 			const usage = computeObjectUsageInTx(db, scope.objectId, scope);
-			if (usage.totalBytes + chargeBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes * 64) {
-				throw failure("ISSUANCE_SUBSTRATE_FAILURE", "sequence block exceeds object capacity budget");
+			if (
+				usage.totalRows + blockSize * 2 + 2 > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+				usage.totalBytes + chargeBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes
+			) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"sequence block capacity pre-charge exceeds issuance store limits",
+					"resource-exhausted"
+				);
 			}
 
 			if (lineage.present) {

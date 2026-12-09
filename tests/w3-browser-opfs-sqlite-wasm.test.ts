@@ -639,6 +639,17 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			// Give exclusive tx a tick to enter BEGIN IMMEDIATE.
 			await new Promise((r) => setTimeout(r, 5));
 
+			// Unrelated reads during an unfinished exclusive tx MUST be refused fail-closed (no dirty reads!).
+			expect(() =>
+				session.runReadSync((db) => db.prepare("SELECT object_id FROM ahe_objects").all())
+			).toThrow(/exclusive write transaction is active/iu);
+
+			// Native read reservations MUST wait until the exclusive tx finishes!
+			const resPromise = session.acquireNativeReadReservation("ahe", { objectId: "obj-committed" }).then((hold) => {
+				events.push("read-reservation-acquired");
+				return hold.release();
+			});
+
 			// Launch a concurrent runWrite while exclusive tx is active -> MUST wait until exclusive tx rolls back!
 			const concurrentWritePromise = session.runWrite(["ahe"], (db) => {
 				events.push("concurrent-write");
@@ -647,15 +658,16 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 
 			// Release exclusive tx so it aborts and rolls back.
 			releaseExclusive();
-			await Promise.all([exclusivePromise, concurrentWritePromise]);
+			await Promise.all([exclusivePromise, concurrentWritePromise, resPromise]);
 
-			// Exclusive rolled back BEFORE concurrent write ran; concurrent write committed durably!
-			expect(events).toEqual([
+			// Exclusive rolled back BEFORE concurrent write or read reservation ran; concurrent write committed durably!
+			expect(events.slice(0, 3)).toEqual([
 				"exclusive-start",
 				"exclusive-throw",
 				"exclusive-caught:intentional-exclusive-abort",
-				"concurrent-write",
 			]);
+			expect(events).toContain("concurrent-write");
+			expect(events).toContain("read-reservation-acquired");
 			const rows = session.runReadSync((db) =>
 				db.prepare("SELECT object_id FROM ahe_objects ORDER BY object_id").all()
 			);
@@ -664,5 +676,76 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			session.releaseRef();
 		}
 		expect(mock.heldLocks.size).toBe(0);
+	});
+
+	it("enforces caller-provided recovery census row/byte limits and retries failed capability advertisements", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-sqlite-codex-fixes-"));
+		tempDirs.push(dir);
+		const mock = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const dbName = "codex-limits-room";
+		const objectId = `creator-limits:${"f".repeat(32)}`;
+		const scope = { objectId, author: "author-limits" };
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		try {
+			await issuance.transactIssue(scope, (authorSequence) => {
+				const envelope = {
+					canonicalPreimageBytes: encodeCanonical({
+						author: scope.author,
+						authorSequence,
+						epoch: 0,
+						kind: "drp-vertex",
+						objectId: scope.objectId,
+						protocolMajor: 3,
+					}),
+					digest: Uint8Array.of(0x99, 0x88, 0x77, authorSequence + 1),
+					signature: Uint8Array.of(0x66, 0x55, 0x44, authorSequence + 1),
+				};
+				return Promise.resolve({
+					authorSequence,
+					envelope,
+					issuedRecord: { authorSequence, envelope, scope },
+					outboxEntry: { authorSequence, envelope, scope },
+				});
+			});
+			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
+			// 1 lineage + 1 issued + 1 outbox = 3 rows -> maxRows: 1 MUST fail closed!
+			await expect(
+				maint.readBoundedRecoveryCensus({ objectId, limits: { maxRows: 1, maxBytes: 1_048_576 } })
+			).rejects.toThrow(/row entitlement/iu);
+			// maxBytes: 1 MUST fail closed!
+			await expect(
+				maint.readBoundedRecoveryCensus({ objectId, limits: { maxRows: 1024, maxBytes: 1 } })
+			).rejects.toThrow(/byte entitlement/iu);
+		} finally {
+			await issuance.close();
+		}
+
+		// Failed capability send MUST allow retry on next trigger instead of permanently suppressing the peer.
+		let attempts = 0;
+		const fake = makeFakeNetworkNode("local-retry-peer");
+		const origSend = fake.network.sendMessage;
+		fake.network.sendMessage = async (to: string, msg: Message) => {
+			attempts++;
+			if (attempts === 1) throw new Error("transient send failure");
+			return origSend(to, msg);
+		};
+		const adapter = new NodeRoomNetworkAdapter(fake.network as never, { close: () => undefined } as never);
+		try {
+			const port = adapter.open("room-retry-cap", undefined, async () => undefined, () => undefined);
+			port.advertiseAuthorSequenceBlocks?.("b".repeat(64));
+			fake.simulateConnect("peer-flaky");
+			await new Promise((r) => setTimeout(r, 15));
+			expect(attempts).toBe(1);
+			// Second connect event retries cleanly because the first attempt rejected!
+			fake.simulateConnect("peer-flaky");
+			await new Promise((r) => setTimeout(r, 15));
+			expect(attempts).toBe(2);
+			expect(fake.directSent.filter((m) => m.to === "peer-flaky").length).toBe(1);
+		} finally {
+			await adapter.closeAll();
+		}
 	});
 });

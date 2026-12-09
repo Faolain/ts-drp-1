@@ -1511,6 +1511,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	): Promise<StoreResult<AheRetirementControl>> => {
 		if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+		const refusalSentinel = Symbol("opfs-ahe-retirement-refusal");
 		try {
 			return await session.runWrite(["ahe"], (db): StoreResult<AheRetirementControl> => {
 				const rec = readOpfsAheRetirementControlRecord(db, objectId);
@@ -1528,6 +1529,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				if (admitted.value.imageDigest !== expectedImageDigest) {
 					return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
 				}
+				const abortError = (refusal: StoreResult<AheRetirementControl>): Error => {
+					const err = new Error("OPFS AHE retirement mutation refused");
+					Reflect.set(err, refusalSentinel, refusal);
+					return err;
+				};
 				if (mutation !== undefined) {
 					if (mutation.kind === "reclaim") {
 						applyAheReclamationInTx(db, mutation, true);
@@ -1535,7 +1541,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 						const cmds = aheRetirementNativeCommands(mutation);
 						for (const rawCmd of cmds) {
 							const prepared = prepareStorageAdapterCommand(rawCmd);
-							if (!prepared.ok) return prepared;
+							if (!prepared.ok) throw abortError(prepared);
 							const facts = loadAheFacts(db, prepared.value);
 							let evaluation = evaluateStorageAdapterCommand(prepared.value, facts);
 							if (
@@ -1551,19 +1557,19 @@ export async function createOpfsBrowserRoomAheDurableStore(
 								);
 								const decoded =
 									genFact?.generationRecord ? decodeGenerationRecordV1(genFact.generationRecord) : undefined;
-								if (decoded === undefined || !decoded.ok) return { ok: false, reason: "NON_CANONICAL_RECORD" };
+								if (decoded === undefined || !decoded.ok) throw abortError({ ok: false, reason: "NON_CANONICAL_RECORD" });
 								const auth = verifyAheClosure(db, targetCmd.objectId, decoded.value, "candidate");
-								if (!auth.ok) return auth;
+								if (!auth.ok) throw abortError(auth);
 								evaluation = evaluateStorageAdapterCommand(prepared.value, facts, auth.value);
 							}
-							if (!evaluation.result.ok) return evaluation.result;
+							if (!evaluation.result.ok) throw abortError(evaluation.result);
 							for (const write of evaluation.writes) applyAheWrite(db, write);
 						}
 					}
 				}
 				const encoded = encodeAheRetirementControl(next);
 				const postAdmit = admitOpfsAheRetirementControl(db, objectId, encoded);
-				if (!postAdmit.ok) return postAdmit;
+				if (!postAdmit.ok) throw abortError(postAdmit);
 				db.prepare(`UPDATE ${OPFS_ROOM_TABLES.ahe.retirementControls} SET record = ? WHERE object_id = ?`).run(
 					encoded,
 					objectId
@@ -1571,6 +1577,9 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				return { ok: true, value: next };
 			});
 		} catch (cause) {
+			if (cause instanceof Error && Reflect.has(cause, refusalSentinel)) {
+				return Reflect.get(cause, refusalSentinel) as StoreResult<AheRetirementControl>;
+			}
 			if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 			if (cause instanceof PersistedStorageError) {
 				poisoned = true;

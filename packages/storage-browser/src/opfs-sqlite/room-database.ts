@@ -317,6 +317,7 @@ export class OpfsRoomDatabaseSession {
 		signing: new Set(),
 		snapshot: new Set(),
 	};
+	readonly #pendingCommitCallbacks: Array<() => void> = [];
 
 	constructor(databaseName: string, db: SqliteSyncDb) {
 		this.databaseName = databaseName;
@@ -403,9 +404,12 @@ export class OpfsRoomDatabaseSession {
 		}
 	}
 
-	acquireNativeReadReservation(owner: OpfsRoomOwner, input: unknown): Promise<NativeReadReservation> {
+	async acquireNativeReadReservation(owner: OpfsRoomOwner, input: unknown): Promise<NativeReadReservation> {
 		captureNativeReadReservationInput(input);
-		if (this.closed) return Promise.reject(new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed"));
+		while (this.#externalTxActive) {
+			await this.#externalTxTail;
+		}
+		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		const pinnedRevision = this.#revisions[owner];
 		this.#readHolds[owner]++;
 		let released = false;
@@ -413,25 +417,26 @@ export class OpfsRoomDatabaseSession {
 			if (released || this.closed) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
 			if (this.#revisions[owner] !== pinnedRevision) throw new Error("NATIVE_READ_RESERVATION_STALE");
 		};
-		return Promise.resolve(
-			Object.freeze({
-				check: async (): Promise<void> => {
-					assertValid();
-				},
-				release: async (): Promise<void> => {
-					if (released) return;
-					released = true;
-					if (this.#readHolds[owner] > 0) this.#readHolds[owner]--;
-					if (this.#readHolds[owner] === 0) {
-						for (const wake of [...this.#readWaiters[owner]]) wake();
-					}
-				},
-			})
-		);
+		return Object.freeze({
+			check: async (): Promise<void> => {
+				assertValid();
+			},
+			release: async (): Promise<void> => {
+				if (released) return;
+				released = true;
+				if (this.#readHolds[owner] > 0) this.#readHolds[owner]--;
+				if (this.#readHolds[owner] === 0) {
+					for (const wake of [...this.#readWaiters[owner]]) wake();
+				}
+			},
+		});
 	}
 
 	runReadSync<T>(fn: (db: SqliteSyncDb) => T): T {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		if (this.#externalTxActive) {
+			throw new OpfsSqliteError("TRANSACTION_BUSY", "OPFS room session exclusive write transaction is active");
+		}
 		return fn(this.db);
 	}
 
@@ -504,6 +509,14 @@ export class OpfsRoomDatabaseSession {
 		}
 	}
 
+	onWriteCommit(callback: () => void): void {
+		if (this.#inTransaction) {
+			this.#pendingCommitCallbacks.push(callback);
+		} else {
+			callback();
+		}
+	}
+
 	runWriteSync<T>(owners: readonly OpfsRoomOwner[], fn: (db: SqliteSyncDb) => T): T {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		if (this.#inTransaction) {
@@ -527,9 +540,12 @@ export class OpfsRoomDatabaseSession {
 			this.db.exec("COMMIT");
 			this.#inTransaction = false;
 			this.bumpOwners(owners);
+			const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
+			for (const cb of callbacks) cb();
 			return result;
 		} catch (error) {
 			this.#inTransaction = false;
+			this.#pendingCommitCallbacks.length = 0;
 			try {
 				this.db.exec("ROLLBACK");
 			} catch {

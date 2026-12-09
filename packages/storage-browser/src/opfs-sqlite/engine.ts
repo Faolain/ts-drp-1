@@ -118,13 +118,20 @@ export async function opfsRoomDirectoryExists(databaseName: string): Promise<boo
 		await parent.getDirectoryHandle(slug, { create: false });
 		return true;
 	} catch (error) {
-		if (error instanceof DOMException && (error.name === "NotFoundError" || error.name === "TypeMismatchError")) {
+		const name =
+			error instanceof DOMException
+				? error.name
+				: error !== null && typeof error === "object"
+					? Reflect.get(error, "name")
+					: undefined;
+		if (name === "NotFoundError" || name === "TypeMismatchError") {
 			return false;
 		}
-		if (error !== null && typeof error === "object" && Reflect.get(error, "name") === "NotFoundError") {
-			return false;
-		}
-		return false;
+		throw new OpfsSqliteError(
+			"OPFS_ACCESS_FAILED",
+			`failed to inspect OPFS room directory for ${databaseName}`,
+			{ cause: error }
+		);
 	}
 }
 

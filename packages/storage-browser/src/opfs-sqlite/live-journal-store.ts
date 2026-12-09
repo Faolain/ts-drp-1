@@ -743,8 +743,15 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const byRefStmt = db.prepare(
 			`SELECT 1 FROM ${t.acceptedEntries} WHERE object_id = ? AND epoch = ? AND anchor_digest = ? AND local_author = ? AND local_author_sequence = ?`
 		);
+		// Pre-validate every row in the batch (including duplicates within the batch itself)
+		// BEFORE inserting any row so a conflict on a later row never leaves partial writes committed.
+		const seenDigests = new Set<string>();
+		const seenRefs = new Set<string>();
 		for (const row of input.rows) {
+			const refKey = `${row.author}\0${row.authorSequence}`;
 			if (
+				seenDigests.has(row.vertexDigest) ||
+				seenRefs.has(refKey) ||
 				byDigestStmt.get(input.scope.objectId, input.scope.epoch, input.scope.anchorDigest, row.vertexDigest) !==
 					undefined ||
 				byRefStmt.get(input.scope.objectId, input.scope.epoch, input.scope.anchorDigest, row.author, row.authorSequence) !==
@@ -752,6 +759,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			) {
 				return Object.freeze({ ok: false, kind: "evidence-conflict" });
 			}
+			seenDigests.add(row.vertexDigest);
+			seenRefs.add(refKey);
+		}
+		for (const row of input.rows) {
 			insertStmt.run(
 				input.scope.objectId,
 				input.scope.epoch,
@@ -1208,24 +1219,48 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ control: rec.control, bytes: rec.bytes, image, frames });
 		});
 
+		let currentControlBytes = loaded.bytes;
 		return Object.freeze({
 			ok: true as const,
 			value: createJournalRetirementControlRead(
 				loaded.control,
 				loaded.image,
-				async (next: LiveJournalRetirementControl) => {
+				async (next, deletions, nextCarriers) => {
 					const b = unavailable();
 					if (b !== undefined) return b;
 					return session.runWrite(["journal"], (db) => {
 						const live = readOpfsJournalRetirementControlRecord(db, objectId);
-						if (live === null || !sameControlBytes(live.bytes, loaded.bytes)) {
+						if (live === null || !sameControlBytes(live.bytes, currentControlBytes)) {
 							return Object.freeze({ ok: false as const, kind: "retirement-stale" as const });
 						}
-						const nextBytes = encodeJournalRetirementControl(next);
-						db.prepare(`UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`).run(
+						if (deletions !== undefined && deletions.length > 0) {
+							const delEntryStmt = db.prepare(
+								`DELETE FROM ${t.acceptedEntries} WHERE object_id = ? AND epoch = ? AND anchor_digest = ? AND journal_sequence = ?`
+							);
+							const delScopeStmt = db.prepare(
+								`DELETE FROM ${t.scopes} WHERE object_id = ? AND epoch = ? AND anchor_digest = ?`
+							);
+							for (const item of deletions) {
+								if ("row" in item) {
+									delEntryStmt.run(
+										item.scope.objectId,
+										item.scope.epoch,
+										item.scope.anchorDigest,
+										item.row.journalSequence
+									);
+								} else {
+									delScopeStmt.run(item.scope.objectId, item.scope.epoch, item.scope.anchorDigest);
+								}
+							}
+						}
+						const nextBytes = new Uint8Array(nextCarriers.controlBytes);
+						const nextPlanBytes = nextCarriers.planBytes === undefined ? null : new Uint8Array(nextCarriers.planBytes);
+						db.prepare(`UPDATE ${t.retirementControls} SET record = ?, plan_record = ? WHERE object_id = ?`).run(
 							nextBytes,
+							nextPlanBytes,
 							objectId
 						);
+						currentControlBytes = nextBytes;
 						return Object.freeze({ ok: true as const, value: next });
 					});
 				},
