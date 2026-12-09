@@ -583,5 +583,25 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const cold2 = applyRichTextOperation(Object.freeze({ ...cold1 }), opZ);
 		expect(getRichTextVisibleText(warm2)).toBe(getRichTextVisibleText(cold2));
 		expect(warm2).toEqual(cold2);
+
+		// Codex Pass-7 P2: item sequence range overflow near MAX_SAFE_INTEGER is rejected on builders, compact decode, and apply!
+		expect(() => buildInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
+		expect(() => buildCompactInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
+		expect(() => buildReplaceRangeOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, 1, "ab")).toThrow(TypeError);
+		expect(() =>
+			decodeCompactRichTextOp([0, 1, Number.MAX_SAFE_INTEGER, null, null, "ab", 0, 0], AUTHOR_A)
+		).toThrow(TypeError);
+		expect(() =>
+			applyRichTextOperation(s0, {
+				action: "insert",
+				opId: [1, AUTHOR_A, Number.MAX_SAFE_INTEGER],
+				itemId: [AUTHOR_A, Number.MAX_SAFE_INTEGER],
+				originLeft: null,
+				originRight: null,
+				text: "ab",
+				sourceEpoch: 0,
+				fallbackOffset: 0,
+			})
+		).toThrow(TypeError);
 	});
 });

@@ -412,6 +412,9 @@ export function encodeCompactRichTextOp(
 				throw new TypeError("compact insert requires itemId to match authenticated opId author and seq");
 			}
 			assertValidUnicodeString(op.text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+			if (seq > Number.MAX_SAFE_INTEGER - op.text.length) {
+				throw new TypeError("compact insert sequence range exceeds MAX_SAFE_INTEGER");
+			}
 			const fallbackOffset = captureInt(op.fallbackOffset, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			return Object.freeze([
 				RICHTEXT_COMPACT_OP_CODES.insert,
@@ -596,6 +599,9 @@ export function encodeCompactRichTextOp(
 					throw new TypeError("compact replaceRange insert requires itemId to match authenticated opId author and seq");
 				}
 				assertValidUnicodeString(op.insert.text, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
+				if (seq > Number.MAX_SAFE_INTEGER - op.insert.text.length) {
+					throw new TypeError("compact replaceRange sequence range exceeds MAX_SAFE_INTEGER");
+				}
 				insertTuple = Object.freeze([
 					encodeCompactItemRef(op.insert.originLeft, effectiveAuthor),
 					encodeCompactItemRef(op.insert.originRight, effectiveAuthor),
@@ -703,6 +709,9 @@ export function decodeCompactRichTextOp(
 				"insert text",
 				RICHTEXT_LIMITS.maxInsertLength
 			);
+			if (seq > Number.MAX_SAFE_INTEGER - text.length) {
+				throw new TypeError("compact insert sequence range exceeds MAX_SAFE_INTEGER");
+			}
 			const fallbackOffset = captureInt(payload[offset + 6], 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			return markProvedRichTextOp(
 				Object.freeze({
@@ -852,15 +861,19 @@ export function decodeCompactRichTextOp(
 				| undefined;
 			if (rawInsert !== null) {
 				const iTuple = captureDenseArray(rawInsert, 3);
+				const insertText = assertValidUnicodeString(
+					iTuple[2] as string,
+					"replaceRange insert text",
+					RICHTEXT_LIMITS.maxInsertLength
+				);
+				if (seq > Number.MAX_SAFE_INTEGER - insertText.length) {
+					throw new TypeError("compact replaceRange sequence range exceeds MAX_SAFE_INTEGER");
+				}
 				insertSpec = Object.freeze({
 					itemId: Object.freeze([effectiveAuthor, seq] as const),
 					originLeft: decodeCompactItemRef(iTuple[0], effectiveAuthor, true),
 					originRight: decodeCompactItemRef(iTuple[1], effectiveAuthor, true),
-					text: assertValidUnicodeString(
-						iTuple[2] as string,
-						"replaceRange insert text",
-						RICHTEXT_LIMITS.maxInsertLength
-					),
+					text: insertText,
 				});
 			}
 			const fallbackStart = captureInt(payload[offset + 5], 0, RICHTEXT_LIMITS.maxTotalRunChars);
@@ -893,6 +906,9 @@ export function buildCompactInsertOp(
 	assertValidAuthor(author, false, false);
 	const safeSeq = captureInt(seq, 0);
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+	if (safeSeq > Number.MAX_SAFE_INTEGER - text.length) {
+		throw new TypeError("rich-text item sequence range exceeds MAX_SAFE_INTEGER");
+	}
 	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, offset);
 	const lamport = nextSafeRichTextLamport(state);
 	return Object.freeze([

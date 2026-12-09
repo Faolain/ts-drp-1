@@ -4006,6 +4006,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 			if (op.text.length === 0) return state;
 			const itemId = opProved ? op.itemId : freezeItemId(op.itemId)!;
 			if (!opProved && itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
+			if (!opProved) assertSafeItemRange(itemId[1], op.text.length);
 			const originLeft = opProved ? op.originLeft : freezeItemId(op.originLeft);
 			const originRight = opProved ? op.originRight : freezeItemId(op.originRight);
 			const prevIndex = getRuntimeIndex(state);
@@ -4138,6 +4139,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 				}
 				insItemId = opProved ? op.insert.itemId : freezeItemId(op.insert.itemId)!;
 				if (!opProved && insItemId[0].length === 0) throw new TypeError("insert author cannot be empty");
+				if (!opProved) assertSafeItemRange(insItemId[1], op.insert.text.length);
 				insOriginLeft = opProved ? op.insert.originLeft : freezeItemId(op.insert.originLeft);
 				insOriginRight = opProved ? op.insert.originRight : freezeItemId(op.insert.originRight);
 				insText = op.insert.text;
@@ -4202,6 +4204,22 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 // LOCAL OPERATION BUILDERS (visible offsets -> YATA/Peritext ops)
 // ============================================================================
 
+function assertSafeItemRange(seq: number, len: number): void {
+	if (!Number.isSafeInteger(seq) || seq < 0 || seq > Number.MAX_SAFE_INTEGER - len) {
+		throw new TypeError("rich-text item sequence range exceeds MAX_SAFE_INTEGER");
+	}
+}
+
+function assertSafeDerivedItemId(id: RichTextItemId | null): void {
+	if (id === null) return;
+	if (!Number.isSafeInteger(id[1]) || id[1] < 0) {
+		throw new TypeError("invalid derived rich-text itemId seq");
+	}
+}
+
+function assertSafeDerivedAnchor(anchor: PeritextAnchor): void {
+	if (anchor.itemId !== null) assertSafeDerivedItemId(anchor.itemId);
+}
 function normalizeNonNegSeq(seq: number): number {
 	if (!Number.isSafeInteger(seq) || seq < 0) throw new TypeError("invalid rich-text seq");
 	return Object.is(seq, -0) ? 0 : seq;
@@ -4218,7 +4236,10 @@ export function buildInsertOp(
 	const safeSeq = normalizeNonNegSeq(seq);
 	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+	assertSafeItemRange(safeSeq, text.length);
 	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, safeOffset);
+	assertSafeDerivedItemId(originLeft);
+	assertSafeDerivedItemId(originRight);
 	const lamport = nextSafeRichTextLamport(state);
 	return markProvedRichTextOp(
 		Object.freeze({
@@ -4283,6 +4304,8 @@ export function buildAddMarkOp(
 	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
+	assertSafeDerivedAnchor(anchors.start);
+	assertSafeDerivedAnchor(anchors.end);
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
 	const normalizedAttrs = normalizeAttrs(markType, attrs, true);
 	const lamport = nextSafeRichTextLamport(state);
@@ -4321,6 +4344,8 @@ export function buildRemoveMarkOp(
 	const from = alignVisibleOffset(state, safeStart);
 	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
+	assertSafeDerivedAnchor(anchors.start);
+	assertSafeDerivedAnchor(anchors.end);
 	// When removing a mark all the way to the document start or end, anchor on the document boundary
 	// so older `expand: "before" | "after" | "both"` marks do not leak formatting past the removed boundary.
 	const startAnchor: PeritextAnchor =
@@ -4365,6 +4390,7 @@ export function buildReplaceRangeOp(
 	const safeStart = assertSafeIntegerOffset(start, "replaceRange start");
 	const safeEnd = assertSafeIntegerOffset(end, "replaceRange end");
 	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
+	assertSafeItemRange(safeSeq, insertText.length);
 	const from = alignVisibleOffset(state, safeStart);
 	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const deleteTargets = getDeleteTargetsForRange(state, from, to);
@@ -4379,6 +4405,8 @@ export function buildReplaceRangeOp(
 		| undefined;
 	if (insertText.length > 0) {
 		const { originLeft, originRight } = getInsertOriginsAtOffset(state, from);
+		assertSafeDerivedItemId(originLeft);
+		assertSafeDerivedItemId(originRight);
 		insertSpec = Object.freeze({
 			itemId: Object.freeze([author, safeSeq] as const),
 			originLeft,
