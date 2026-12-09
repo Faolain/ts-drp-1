@@ -358,7 +358,7 @@ function decodeMarkAttrsVal(
 	rawVal: unknown,
 	requireParameterized: boolean
 ): RichTextMarkAttrs | undefined {
-	if (rawVal === null || rawVal === undefined) {
+	if (rawVal === null) {
 		if (requireParameterized && markType === "link") throw new TypeError("link mark requires non-empty href");
 		if (requireParameterized && markType === "comment") throw new TypeError("comment mark requires non-empty commentId");
 		return undefined;

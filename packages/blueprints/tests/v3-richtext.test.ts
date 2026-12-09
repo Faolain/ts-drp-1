@@ -515,5 +515,31 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(() => buildCompactInsertOp(emptyDoc, AUTHOR_A, 0, Number.POSITIVE_INFINITY, "a")).toThrow(TypeError);
 		const allDeletedDoc = applyRichTextOperation(s0, buildDeleteOp(s0, AUTHOR_A, 0, 0, 6));
 		expect(() => buildCompactInsertOp(allDeletedDoc, AUTHOR_A, 1, 0.5, "a")).toThrow(TypeError);
+
+		// Codex Pass-3 P1: right-origin run split before `dest` (originLeft=null, originRight=["", 2] on "abcd")
+		// invalidates prefix cache from the earliest split index so warm and cold item lookups match identically!
+		const sAbcd = createRichTextState("abcd");
+		expect(getItemIdAtVisibleOffset(sAbcd, 3)).toEqual(["", 3]);
+		const rightSplitInsert = Object.freeze({
+			action: "insert" as const,
+			opId: Object.freeze([1, AUTHOR_A, 0] as const),
+			itemId: Object.freeze([AUTHOR_A, 0] as const),
+			originLeft: null,
+			originRight: Object.freeze(["", 2] as const),
+			text: "x",
+			sourceEpoch: 0,
+			fallbackOffset: 2,
+		});
+		const afterRightSplitWarm = applyRichTextOperation(sAbcd, rightSplitInsert);
+		const afterRightSplitCold = Object.freeze({ ...afterRightSplitWarm });
+		expect(getRichTextVisibleText(afterRightSplitWarm)).toBe("abxcd");
+		for (let i = 0; i < 5; i += 1) {
+			expect(getItemIdAtVisibleOffset(afterRightSplitWarm, i)).toEqual(getItemIdAtVisibleOffset(afterRightSplitCold, i));
+		}
+
+		// Codex Pass-3 P3: compact mark decoders reject explicit `undefined` attribute slots!
+		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 2, undefined], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([3, 1, 0, 0, 0, 1, 0, 0, 2, undefined], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 2, undefined, 2], AUTHOR_A)).toThrow(TypeError);
 	});
 });

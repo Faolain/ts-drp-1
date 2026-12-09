@@ -1373,19 +1373,20 @@ function integrateInsertIntoRuns(
 
 	// Split at `originLeft` (so `runs[leftIdx]` ends exactly at `originLeft`).
 	let didSplitLeft = false;
+	let earliestMutatedIdx = runs.length;
 	if (leftIdx >= 0 && originLeft !== null) {
 		const leftRun = runs[leftIdx]!;
 		const offsetInLeft = originLeft[1] - leftRun.id[1];
 		if (offsetInLeft < leftRun.len - 1) {
 			splitRunInPlace(runs, leftIdx, offsetInLeft + 1);
 			didSplitLeft = true;
+			if (leftIdx < earliestMutatedIdx) earliestMutatedIdx = leftIdx;
 		}
 	}
 
 	// Resolve and split at `originRight` (so `runs[rightIdx]` starts exactly at `originRight`).
 	let rightIdx = runs.length;
 	let didSplitRight = false;
-	let splitRightBeforeLeft = false;
 	if (originRight !== null && preRightIdx >= 0) {
 		let foundRight: number;
 		if (!didSplitLeft) {
@@ -1404,7 +1405,7 @@ function integrateInsertIntoRuns(
 			const offsetInRight = originRight[1] - rightRun.id[1];
 			if (offsetInRight > 0) {
 				splitRunInPlace(runs, foundRight, offsetInRight);
-				if (foundRight <= leftIdx) splitRightBeforeLeft = true;
+				if (foundRight < earliestMutatedIdx) earliestMutatedIdx = foundRight;
 				rightIdx = foundRight + 1;
 				didSplitRight = true;
 			} else {
@@ -1509,11 +1510,13 @@ function integrateInsertIntoRuns(
 	// Re-canonicalize any temporary split at leftIdx or rightIdx if the new item did not land inside that split!
 	if (didSplitLeft && leftIdx >= 0 && leftIdx + 1 < runs.length) {
 		const lenBeforeLeft = runs.length;
-		coalesceAround(runs, leftIdx);
+		const leftMerged = coalesceAround(runs, leftIdx);
+		if (leftMerged < earliestMutatedIdx) earliestMutatedIdx = leftMerged;
 		rightAfterDest -= lenBeforeLeft - runs.length;
 	}
 	if (didSplitRight && rightAfterDest > 0 && rightAfterDest < runs.length) {
-		coalesceAround(runs, rightAfterDest);
+		const rightMerged = coalesceAround(runs, rightAfterDest);
+		if (rightMerged < earliestMutatedIdx) earliestMutatedIdx = rightMerged;
 	}
 	if (!didSplitLeft && !didSplitRight && runs.length === beforeLen) {
 		return { changed: true, kind: "insertSingle", idx: dest };
@@ -1530,9 +1533,7 @@ function integrateInsertIntoRuns(
 	return {
 		changed: true,
 		kind: "rebuild",
-		dirtyFrom: splitRightBeforeLeft
-			? 0
-			: Math.max(0, leftIdx >= 0 ? Math.min(leftIdx, dest, survivingIdx) : Math.min(dest, survivingIdx)),
+		dirtyFrom: Math.max(0, Math.min(earliestMutatedIdx, dest, survivingIdx)),
 		touchedIdx: Math.min(survivingIdx, runs.length - 1),
 	};
 }
