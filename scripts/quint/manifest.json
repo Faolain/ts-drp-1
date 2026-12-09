@@ -18193,6 +18193,137 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt",
+			"modules": [
+				{
+					"main": "browserOpfsSqliteStrict",
+					"step": "step",
+					"tests": [
+						"opfsAtomicCommitTest",
+						"workerCrashRollbackAndHandoverTest",
+						"idbFallbackPreservedTest",
+						"dualWorkerHandleViolatesTest",
+						"unflushedCommitViolatesTest",
+						"splitBrainBackendViolatesTest",
+						"halfStagedCrashViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedOpfsAtomicCommit",
+								"reachedWorkerCrashRollback",
+								"reachedSecondWorkerRefused",
+								"reachedIdbFallbackPreserved"
+							],
+							"samples": 2000,
+							"maxSteps": 32,
+							"claim": "rows 519-524: DedicatedWorker opfs-sahpool SQLite-WASM enforces OS-level single-writer exclusivity (G12), single-commit BEGIN IMMEDIATE + synchronous SyncAccessHandle.flush() crash-atomicity (G1/G14/G15), and zero split-brain backend selection between idb-strict and opfs-sqlite-strict"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDualWorkerHandleMutant",
+							"invariants": [
+								"invExclusiveSahpoolLock"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnflushedCommitMutant",
+							"invariants": [
+								"invStrictFlushDurability"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSplitBrainBackendMutant",
+							"invariants": [
+								"invNoSplitBrainBackend"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepHalfStagedCrashMutant",
+							"invariants": [
+								"invAtomicSingleCommit"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDualWorkerHandleMutant",
+							"invariants": [
+								"invExclusiveSahpoolLock"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnflushedCommitMutant",
+							"invariants": [
+								"invStrictFlushDurability"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSplitBrainBackendMutant",
+							"invariants": [
+								"invNoSplitBrainBackend"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepHalfStagedCrashMutant",
+							"invariants": [
+								"invAtomicSingleCommit"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
