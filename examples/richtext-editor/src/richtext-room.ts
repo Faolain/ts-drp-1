@@ -633,21 +633,16 @@ export function createRichTextRoom(
 								const preSealState = projection.richTextState;
 								const clearedIds = projection.blueprintState.ops.map((item) => item.id);
 								const alreadyCompactedForCut =
-									projection.blueprintState.base.epoch >= targetBaseEpoch &&
-									clearedIds.length === 0 &&
-									descriptor.getTombstoneCount(preSealState) === 0;
+									projection.blueprintState.baseEpoch >= targetBaseEpoch ||
+									projection.blueprintState.base.epoch >= targetBaseEpoch;
 								if (!alreadyCompactedForCut && (clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0)) {
 									const compacted = descriptor.compactEpoch(preSealState);
-									const normalizedBase = Object.freeze({
-										...compacted.base,
-										epoch: targetBaseEpoch,
-									});
 									await boundSession.issue(
 										Object.freeze({
 											action: "rtCompact",
 											epoch: targetBaseEpoch,
 											payload: Object.freeze({
-												base: normalizedBase,
+												base: compacted.base,
 												clearedIds: Object.freeze(clearedIds),
 											}),
 										})
@@ -934,27 +929,21 @@ export function createRichTextRoom(
 				const preSealState = projection.richTextState;
 				const clearedIds = projection.blueprintState.ops.map((item) => item.id);
 				const alreadyCompactedForCut =
-					projection.blueprintState.base.epoch >= targetBaseEpoch &&
-					clearedIds.length === 0 &&
-					descriptor.getTombstoneCount(preSealState) === 0;
+					projection.blueprintState.baseEpoch >= targetBaseEpoch ||
+					projection.blueprintState.base.epoch >= targetBaseEpoch;
 
 				// Commit compacted zero-tombstone base synchronously (no async await before seal!)
 				// carrying exact `clearedIds` so any concurrent remote edit arriving mid-cut survives untouched.
-				// Retry-safe: if a prior attempt committed `rtCompact` for `targetBaseEpoch` before `sealEpoch`
-				// failed, reuse that compaction (or clamp `base.epoch` to `targetBaseEpoch`) instead of advancing
-				// the document CRDT epoch past the authenticated room epoch.
+				// Retry-safe: if a prior attempt already committed `rtCompact` for `targetBaseEpoch` before
+				// `sealEpoch` failed, reuse that compaction directly without re-compacting under the same epoch.
 				if (!alreadyCompactedForCut) {
 					const compacted = descriptor.compactEpoch(preSealState);
-					const normalizedBase = Object.freeze({
-						...compacted.base,
-						epoch: targetBaseEpoch,
-					});
 					await selected.issue(
 						Object.freeze({
 							action: "rtCompact",
 							epoch: targetBaseEpoch,
 							payload: Object.freeze({
-								base: normalizedBase,
+								base: compacted.base,
 								clearedIds: Object.freeze(clearedIds),
 							}),
 						})
