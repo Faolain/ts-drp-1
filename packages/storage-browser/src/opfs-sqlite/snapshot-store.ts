@@ -658,6 +658,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const t = OPFS_ROOM_TABLES.snapshot;
 
 		let batchActive = false;
+		let batchOwnerPort: SnapshotQuarantinePort | null = null;
 		let released = false;
 		let boundIncarnation: string | null = null;
 		const stagedChunks = new Map<number, Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>>();
@@ -793,16 +794,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				}
 				assertSingleManifestIdentityInTx(db);
 				assertTemporaryAdmissionInTx(db, declaration.totalBytes);
-				if (declaration.totalBytes > 1_048_576) {
-					ensureScopeInTx(db);
-				}
+				ensureScopeInTx(db);
 			});
 		}
 
 		const writeChunk = async (
 			rawDescriptor: SnapshotChunkDescriptor,
 			rawBytes: Uint8Array,
-			signal?: AbortSignal
+			signal?: AbortSignal,
+			port?: SnapshotQuarantinePort
 		): Promise<void> => {
 			assertScopeOpen();
 			throwIfAborted(signal);
@@ -819,7 +819,17 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			if (bytes.byteLength !== descriptor.byteLength) {
 				throw failure("malformed-input", "snapshot chunk byteLength does not match descriptor");
 			}
-			if (batchActive) {
+			if (batchActive && port !== undefined && port === batchOwnerPort) {
+				const prior = stagedChunks.get(descriptor.index);
+				if (prior !== undefined) {
+					if (
+						prior.descriptor.digest !== descriptor.digest ||
+						compareBytes(prior.bytes, bytes) !== 0
+					) {
+						throw failure("conflict", "snapshot chunk conflicts with staged bytes");
+					}
+					return;
+				}
 				stagedChunks.set(descriptor.index, Object.freeze({ descriptor, bytes: new Uint8Array(bytes) }));
 				return;
 			}
@@ -827,6 +837,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				const scopeRow = ensureScopeInTx(db);
 				if (String(scopeRow.state) === "poisoned") {
 					throw failure("poisoned", "snapshot quarantine is poisoned");
+				}
+				if (String(scopeRow.state) === "verified") {
+					throw failure("closed", "verified snapshot quarantine is immutable");
 				}
 				const existing = db
 					.prepare(
@@ -884,13 +897,16 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 
 		const readChunk = async (
 			rawDescriptor: SnapshotChunkDescriptor,
-			signal?: AbortSignal
+			signal?: AbortSignal,
+			port?: SnapshotQuarantinePort
 		): Promise<Uint8Array | undefined> => {
 			assertScopeOpen();
 			throwIfAborted(signal);
 			const descriptor = captureDescriptor(rawDescriptor);
-			const staged = stagedChunks.get(descriptor.index);
-			if (staged !== undefined) return new Uint8Array(staged.bytes);
+			if (batchActive && port !== undefined && port === batchOwnerPort) {
+				const staged = stagedChunks.get(descriptor.index);
+				if (staged !== undefined) return new Uint8Array(staged.bytes);
+			}
 			return session.runReadSync((db) => {
 				const scopeRow = db
 					.prepare(`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
@@ -909,13 +925,18 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			open: (signal: AbortSignal): SnapshotQuarantinePort => {
 				assertScopeOpen();
 				throwIfAborted(signal);
-				return Object.freeze({
-					write: (descriptor: SnapshotChunkDescriptor, body: Uint8Array) => writeChunk(descriptor, body, signal),
-					read: (descriptor: SnapshotChunkDescriptor) => readChunk(descriptor, signal),
+				const port: SnapshotQuarantinePort = Object.freeze({
+					write: (descriptor: SnapshotChunkDescriptor, body: Uint8Array) =>
+						writeChunk(descriptor, body, signal, port),
+					read: (descriptor: SnapshotChunkDescriptor) => readChunk(descriptor, signal, port),
 					discard: async (): Promise<void> => {
-						// Leave committed quarantine chunks intact until explicit cancel.
+						if (batchOwnerPort === port) batchOwnerPort = null;
 					},
 				});
+				if (batchActive && batchOwnerPort === null) {
+					batchOwnerPort = port;
+				}
+				return port;
 			},
 		});
 
@@ -1050,6 +1071,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 							stagedChunks.clear();
 						}
 						batchActive = false;
+						batchOwnerPort = null;
 						const missing = readMissingIndicesInTx(db, scopeKey, chunkCount);
 						if (missing.length !== 0) {
 							throw failure("incomplete", "snapshot quarantine is incomplete");
@@ -1131,12 +1153,35 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						owner.recoveryScopes + 1,
 						owner.recoveryContentBytes + scopeContentBytes
 					);
+					// Reclaim superseded temporary snapshots from earlier epochs for the same object (matching IDB).
+					const ctrl = readSnapshotRetirementControlRecord(db, scopeKey.objectId)?.control ?? null;
+					const superseded = db
+						.prepare(
+							`SELECT object_id, epoch, anchor, manifest_digest, incarnation FROM ${t.scopes} WHERE object_id=? AND retention='temporary' AND epoch < ?`
+						)
+						.all(scopeKey.objectId, scopeKey.epoch);
+					const delSuperseded = db.prepare(
+						`DELETE FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary' AND incarnation=?`
+					);
+					for (const cand of superseded) {
+						const candKey = scopeFromRow(cand);
+						const candInc = String(cand.incarnation);
+						if ((protectedReadScopes.get(scopeKeyStr(candKey)) ?? 0) > 0) continue;
+						if (
+							!snapshotRetirementContract.allows(ctrl, candKey, candInc) ||
+							snapshotRetirementContract.protected(ctrl, candKey, candInc)
+						) {
+							continue;
+						}
+						delSuperseded.run(candKey.objectId, candKey.epoch, candKey.anchor, candKey.manifestDigest, candInc);
+					}
 				});
 			},
 			cancel: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<void> => {
 				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				batchActive = false;
+				batchOwnerPort = null;
 				stagedChunks.clear();
 				await session.runWrite(["snapshot"], (db) => {
 					const row = db
@@ -1165,6 +1210,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			release: async (): Promise<void> => {
 				released = true;
 				batchActive = false;
+				batchOwnerPort = null;
 				stagedChunks.clear();
 			},
 		};
@@ -1176,11 +1222,13 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				begin: (): boolean => {
 					if (released || batchActive || closed || session.closed) return false;
 					batchActive = true;
+					batchOwnerPort = null;
 					return true;
 				},
 				abort: async (): Promise<void> => {
 					const entries = [...stagedChunks.values()];
 					batchActive = false;
+					batchOwnerPort = null;
 					stagedChunks.clear();
 					if (entries.length === 0 || released || closed || session.closed) return;
 					try {

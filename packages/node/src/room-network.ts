@@ -816,8 +816,8 @@ export class NodeRoomNetworkAdapter {
 				registration.unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, (peerId) => {
 					const target = typeof peerId === "string" && peerId.length > 0 ? peerId : undefined;
 					void this.#request(registration);
-					this.#sendCapabilityAdvertisement(registration, target);
-					this.#sendSvV2CapabilityAdvertisement(registration, target);
+					this.#sendCapabilityAdvertisement(registration, target, false, true);
+					this.#sendSvV2CapabilityAdvertisement(registration, target, false, true);
 				});
 			}
 		} catch (error) {
@@ -1003,7 +1003,12 @@ export class NodeRoomNetworkAdapter {
 		return true;
 	}
 
-	#sendCapabilityAdvertisement(registration: RoomRegistration, targetPeerId?: string, force = false): void {
+	#sendCapabilityAdvertisement(
+		registration: RoomRegistration,
+		targetPeerId?: string,
+		force = false,
+		includeConnectedOutstanding = false
+	): void {
 		if (registration.closed || registration.advertisedAuthor === undefined) return;
 		const payload = concatBytes(
 			CAPABILITY_ADVERT_PREFIX,
@@ -1015,11 +1020,14 @@ export class NodeRoomNetworkAdapter {
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
-		const peers =
-			targetPeerId !== undefined
-				? [targetPeerId]
-				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
-		for (const peer of peers) {
+		const peerSet = new Set<string>();
+		if (targetPeerId !== undefined) peerSet.add(targetPeerId);
+		if (targetPeerId === undefined || includeConnectedOutstanding) {
+			for (const peer of this.#networkNode.getAllPeers()) {
+				if (peer !== this.#networkNode.peerId) peerSet.add(peer);
+			}
+		}
+		for (const peer of peerSet) {
 			if (peer === this.#networkNode.peerId) continue;
 			if (
 				this.#summaryPeersScoped &&
@@ -2113,7 +2121,12 @@ export class NodeRoomNetworkAdapter {
 	 * @param peerId - The peer it goes to.
 	 * @returns The request message.
 	 */
-	#sendSvV2CapabilityAdvertisement(registration: RoomRegistration, targetPeerId?: string, force = false): void {
+	#sendSvV2CapabilityAdvertisement(
+		registration: RoomRegistration,
+		targetPeerId?: string,
+		force = false,
+		includeConnectedOutstanding = false
+	): void {
 		if (registration.closed || registration.svSync === undefined || !this.#summaryPeersScoped) return;
 		const payload = concatBytes(AUTHOR_SV_V2_CAPABILITY_PREFIX, Uint8Array.of(AUTHOR_SV_V2_VERSION));
 		const message = Message.create({
@@ -2122,11 +2135,14 @@ export class NodeRoomNetworkAdapter {
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
-		const peers =
-			targetPeerId !== undefined
-				? [targetPeerId]
-				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
-		for (const peer of peers) {
+		const peerSet = new Set<string>();
+		if (targetPeerId !== undefined) peerSet.add(targetPeerId);
+		if (targetPeerId === undefined || includeConnectedOutstanding) {
+			for (const peer of this.#networkNode.getAllPeers()) {
+				if (peer !== this.#networkNode.peerId) peerSet.add(peer);
+			}
+		}
+		for (const peer of peerSet) {
 			if (peer === this.#networkNode.peerId) continue;
 			if (!force && (registration.svV2AdvertisedPeers.has(peer) || registration.svV2AdvertInflightPeers.has(peer))) {
 				continue;

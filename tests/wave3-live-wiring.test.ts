@@ -713,6 +713,19 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				});
 				const certA = new Uint8Array([1, 2, 3, 4]);
 				const certB = new Uint8Array([9, 8, 7, 6]);
+				// Codex Pass 9 regression: writing to an already-verified scope rejects with code="closed"
+				// without poisoning the verified scope!
+				const verifiedPort = handle3.verificationQuarantine.open(new AbortController().signal);
+				try {
+					const badBytes = new Uint8Array(fix.chunks[0]!);
+					badBytes[0] ^= 0xff;
+					await expect(verifiedPort.write(fix.declaration.chunks[0]!, badBytes)).rejects.toMatchObject({
+						code: "closed",
+					});
+					expect((await handle3.status()).kind).toBe("verified");
+				} finally {
+					await verifiedPort.discard();
+				}
 				await handle3.retainForRecovery({ exactReceivedCertificateBytes: certA });
 				// Idempotent re-retain with identical bytes succeeds; different cert MUST throw conflict!
 				await expect(handle3.retainForRecovery({ exactReceivedCertificateBytes: certA })).resolves.toBeUndefined();
