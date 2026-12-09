@@ -70,6 +70,7 @@ import {
 	encodeSnapshotTransfer,
 } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
+import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 import {
 	ScriptedSnapshotChunkPort,
 	snapshotPeerAuthorization,
@@ -1098,22 +1099,24 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			// 3. Codex Pass 12 regression: OPFS live journal distinguishes wrong-scope from not-installed!
 			const journalStore = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
 			try {
-				const params = encodeCanonical({ kind: "w3-params" });
-				const preimage = encodeCanonical({ kind: "w3-anchor", epoch: 0 });
-				const anchorDigest = Buffer.from(hashDomain("ts-drp/epoch-anchor/v3", preimage)).toString("hex");
+				const material = createLiveJournalMaterial();
 				const wrongAnchor = detHex32("wrong-anchor");
 				const installed = await journalStore.installGenesis({
-					scope: { objectId, epoch: 0, anchorDigest },
-					exactCanonicalAnchorPreimageBytes: preimage,
-					detachedAnchorSignature: new Uint8Array(64).fill(7),
-					exactCanonicalParametersCarrierBytes: params,
+					objectId: material.objectId,
+					exactCanonicalAnchorPreimageBytes: new Uint8Array(material.anchorBytes),
+					detachedAnchorSignature: new Uint8Array(material.signature),
+					exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
 				});
 				expect(installed.ok).toBe(true);
-				expect(await journalStore.readiness({ objectId, epoch: 0, anchorDigest: wrongAnchor })).toEqual({
+				expect(
+					await journalStore.readiness({ objectId: material.objectId, epoch: 0, anchorDigest: wrongAnchor })
+				).toEqual({
 					ok: false,
 					kind: "wrong-scope",
 				});
-				expect(await journalStore.readiness({ objectId, epoch: 1, anchorDigest: wrongAnchor })).toEqual({
+				expect(
+					await journalStore.readiness({ objectId: material.objectId, epoch: 1, anchorDigest: wrongAnchor })
+				).toEqual({
 					ok: true,
 					ready: false,
 					kind: "not-installed",
