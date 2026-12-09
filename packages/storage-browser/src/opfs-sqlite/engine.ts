@@ -1,4 +1,5 @@
 import { hashDomain } from "@ts-drp/canonical";
+import { readBrowserStorageManager } from "../internal/storage-manager.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const OPFS_ROOM_ROOT_DIR = "drp-opfs-room-v1";
@@ -91,7 +92,7 @@ export function detectOpfsSahpoolSupport(): boolean {
 			? globalThis instanceof dedicatedWorkerCtor
 			: typeof workerCtor === "function" && globalThis instanceof workerCtor;
 	if (!inDedicatedWorker) return false;
-	const storage = globalThis.navigator?.storage;
+	const storage = readBrowserStorageManager();
 	if (storage === undefined || typeof storage.getDirectory !== "function") return false;
 	const fileHandleCtor = Reflect.get(globalThis, "FileSystemFileHandle") as
 		| { prototype?: { createSyncAccessHandle?: unknown } }
@@ -109,7 +110,7 @@ export async function opfsRoomDirectoryExists(databaseName: string): Promise<boo
 	if (injectedTestEngine !== undefined) {
 		return injectedTestEngine.exists(databaseName);
 	}
-	const storage = globalThis.navigator?.storage;
+	const storage = readBrowserStorageManager();
 	if (storage === undefined || typeof storage.getDirectory !== "function") return false;
 	try {
 		const root = await storage.getDirectory();

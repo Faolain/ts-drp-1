@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/method-signature-style -- mirrors the neutral function-valued port */
+import { readBrowserStorageManager } from "./internal/storage-manager.js";
+
 export { NativeReadReservationOwner } from "./internal/native-read-reservation.js";
 export {
 	createBrowserRoomHeadAuthority,
@@ -23,7 +25,7 @@ type BrowserStorageCapacityPort = Readonly<{
  * @returns Safe receiver-preserving wrappers around the available storage manager methods.
  */
 export function createBrowserStorageCapacityPort(): BrowserStorageCapacityPort {
-	const storage = globalThis.navigator?.storage;
+	const storage = readBrowserStorageManager();
 	if (storage === undefined) return Object.freeze({});
 
 	const port: { -readonly [Key in keyof BrowserStorageCapacityPort]: BrowserStorageCapacityPort[Key] } = {};
